@@ -156,9 +156,9 @@ def run(out, binary, hold_ms=0):
     run_peer(out, binary, hold_ms, Peer, verify, attached=False)
 
 
-def run_peer(out, binary, hold_ms, peer_type, check, *, attached, scripts=False, fields=False, gradient=False, layers=False, curve=False, rendering=False, handoff=False, color=False, flags=False, rotation=False, render_edit=False, physics=False, prefab_mask=False, ui_child=False, urp_pair=None, audio_pair=False, element=False):
+def run_peer(out, binary, hold_ms, peer_type, check, *, attached, scripts=False, fields=False, gradient=False, layers=False, curve=False, rendering=False, handoff=False, color=False, flags=False, rotation=False, render_edit=False, physics=False, prefab_mask=False, ui_child=False, urp_pair=None, audio_pair=False, element=False, particles=False):
     need(urp_pair in (None, "Light", "Camera"), "Choose a built-in Camera or Light")
-    need(sum((attached, gradient, layers, curve, rendering, handoff, color, flags, rotation, render_edit, physics, prefab_mask, ui_child, urp_pair is not None, audio_pair, element)) <= 1, 'Select only one Inspector replay')
+    need(sum((attached, gradient, layers, curve, rendering, handoff, color, flags, rotation, render_edit, physics, prefab_mask, ui_child, urp_pair is not None, audio_pair, element, particles)) <= 1, 'Select only one Inspector replay')
     need(not fields or (attached and not scripts), "The field finder needs its own attached fixture")
     need(not scripts or attached, 'The script filter requires an attached-component fixture')
     binary = binary.resolve(strict=True)
@@ -172,6 +172,8 @@ def run_peer(out, binary, hold_ms, peer_type, check, *, attached, scripts=False,
                MAGS_CHECK_INPUT="inspector-enum", MAGS_CHECK_DRAW="1", MAGS_DISABLE_STREAM="1",
                MAGS_ENUM_NONCE=peer.nonce, MAGS_ENUM_HOLD_MS=str(hold_ms),
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    if particles:
+        env["MAGS_PARTICLE_PAIR"] = "1"
     if element:
         env["MAGS_ELEMENT_EDIT"] = "1"
     if audio_pair:
@@ -248,7 +250,9 @@ def run_peer(out, binary, hold_ms, peer_type, check, *, attached, scripts=False,
     with (out / "observations.json").open("x") as evidence:
         json.dump(dict(scope="native GPUI with synthetic peer", observations=observed,
                        reads=peer.reads, writes=peer.sets), evidence, indent=2)
-    if element:
+    if particles:
+        print(f"PASS native GPUI synthetic Inspector · {len(observed)} observations · both particle reviews · stale blocked · emitter and renderer in slots 8 and 9")
+    elif element:
         print(f"PASS native GPUI synthetic Inspector · {len(observed)} observations · invalid and stale edits blocked · slot 10 · item 13 · one exact edit")
     elif audio_pair:
         print(f"PASS native GPUI synthetic Inspector · {len(observed)} observations · six audio reviews · stale action blocked · silent source and Echo · slots 8 and 9")

@@ -61,10 +61,11 @@ def expected():
     return trace
 
 
-class AudioPeer(Peer):
+class PairPeer(Peer):
+    """Both native pair fixtures require the same exact review and one-shot progression."""
     def __init__(self, out):
         super().__init__(out)
-        self.marker = self.root / ".mags-audio-pair-fixture"
+        self.marker = self.root / self.marker_name
         with self.marker.open("x") as f:
             f.write(self.nonce)
         self.scope = "a"
@@ -73,7 +74,57 @@ class AudioPeer(Peer):
     def isolated(self):
         super().isolated()
         need(self.marker.resolve(strict=True) == self.marker and self.marker.stat().st_nlink == 1
-             and self.marker.read_text() == self.nonce, "Audio fixture challenge changed")
+             and self.marker.read_text() == self.nonce, "Pair fixture challenge changed")
+
+    def request(self, req, log):
+        self.isolated()
+        need(req["id"] not in self.seen and req["role"] == "studio" and same(req["protocol"], 1),
+             "Wrong role, repeated request or incompatible protocol")
+        self.seen.add(req["id"])
+        args = req["args"]
+        if req["command"] == "ping":
+            need(not self.handshake and args == {}, "Unexpected handshake")
+            self.handshake = True
+            return dict(**self.identity, epoch=EPOCH, commands=["ping", "editor_objects"])
+        need(self.handshake and req["command"] == "editor_objects" and req["timeoutMs"] == 6000,
+             "Unexpected operation")
+        if same(args, dict(action="snapshot", editorEpoch=EPOCH)):
+            need(self.snapshots == 0, "Unexpected reconnect")
+            self.snapshots += 1
+            return self.state(snapshot=True)
+        need(self.snapshots == 1, "Missing first snapshot")
+        rows = events(log)
+
+        def exactly(step):
+            return same(rows, self.trace()[:self.steps.index(step)+1])
+
+        if same(args, STATUS):
+            if self.scope == "a" and rows and rows[-1]["step"] == "race":
+                need(self.reads == ["a"] and exactly("race"), "Incomplete initial reviews")
+                self.scope = "b"  # Same owner, signatures and revision. Only the open scene set changed.
+            return self.state()
+        if same(args, self.query):
+            fresh = self.scope == "b"
+            need(self.reads == (["a"] if fresh else []) and not self.sets and
+                 exactly("search-again" if fresh else "search"), "Unexpected catalog request")
+            self.reads.append(self.scope)
+            return dict(self.state(), catalog=self.catalog())
+        need(self.scope == "b" and self.reads == ["a", "b"], "Stale or unreviewed operation")
+        if not self.sets:
+            need(exactly("confirm") and same(args, self.add()), "Stale or substituted component pair")
+            self.revision = 3
+            self.sets.append(args)
+            return self.state(receipt=True)
+        need(exactly("previous") and same(args, PREVIOUS), "Repeated add or wrong source read")
+        self.reads.append(0)
+        return self.state()
+
+
+class AudioPeer(PairPeer):
+    marker_name = ".mags-audio-pair-fixture"
+    capture_name = "MAGS_AUDIO_PAIR_CAPTURE"
+    steps, capture_steps, query = STEPS, CAPTURE, QUERY
+    trace, add = staticmethod(expected), staticmethod(add)
 
     def state(self, snapshot=False, receipt=False):
         state = super().state(snapshot=snapshot)
@@ -113,62 +164,19 @@ class AudioPeer(Peer):
         return dict(page=0, pages=1, items=items, count=len(items), signature="1" * 64, assemblySearch=True,
                     query="Audio", treeRevision=1, sceneSet=self.scope * 32)
 
-    def request(self, req, log):
-        self.isolated()
-        need(req["id"] not in self.seen and req["role"] == "studio" and same(req["protocol"], 1),
-             "Wrong role, repeated request or incompatible protocol")
-        self.seen.add(req["id"])
-        args = req["args"]
-        if req["command"] == "ping":
-            need(not self.handshake and args == {}, "Unexpected handshake")
-            self.handshake = True
-            return dict(**self.identity, epoch=EPOCH, commands=["ping", "editor_objects"])
-        need(self.handshake and req["command"] == "editor_objects" and req["timeoutMs"] == 6000,
-             "Unexpected operation")
-        if same(args, dict(action="snapshot", editorEpoch=EPOCH)):
-            need(self.snapshots == 0, "Unexpected reconnect")
-            self.snapshots += 1
-            return self.state(snapshot=True)
-        need(self.snapshots == 1, "Missing first snapshot")
-        rows = events(log)
-
-        def exactly(step):
-            return same(rows, expected()[:through(step)])
-
-        if same(args, STATUS):
-            if self.scope == "a" and rows and rows[-1]["step"] == "race":
-                need(self.reads == ["a"] and exactly("race"), "Incomplete initial reviews")
-                self.scope = "b"  # Same owner, signatures and revision. Only the open scene set changed.
-            return self.state()
-        if same(args, QUERY):
-            fresh = self.scope == "b"
-            need(self.reads == (["a"] if fresh else []) and not self.sets and
-                 exactly("search-again" if fresh else "search"), "Unexpected catalog request")
-            self.reads.append(self.scope)
-            return dict(self.state(), catalog=self.catalog())
-        need(self.scope == "b" and self.reads == ["a", "b"], "Stale or unreviewed operation")
-        if not self.sets:
-            need(exactly("confirm") and same(args, add()), "Stale or substituted Audio Source pair")
-            self.revision = 3
-            self.sets.append(args)
-            return self.state(receipt=True)
-        need(exactly("previous") and same(args, PREVIOUS), "Repeated add or wrong source read")
-        self.reads.append(0)
-        return self.state()
-
 
 def verify(peer, log, *, capture=False):
     peer.isolated()
     trace = events(log)
     need(peer.handshake and peer.snapshots == 1 and peer.scope == "b" and peer.revision == 3
-         and same(peer.reads, ["a", "b", 0]) and same(peer.sets, [add()]) and same(trace, expected()),
+         and same(peer.reads, ["a", "b", 0]) and same(peer.sets, [peer.add()]) and same(trace, peer.trace()),
          "Missing review, focus, stale refusal or source readback")
     actual = [line for line in log.splitlines()
-              if line.startswith(("MAGS_ENUM", "MAGS_RECEIPT", "MAGS_AUDIO_PAIR_CAPTURE"))]
+              if line.startswith(("MAGS_ENUM", "MAGS_RECEIPT", "MAGS_AUDIO_PAIR_CAPTURE", "MAGS_PARTICLE_PAIR_CAPTURE"))]
     messages = []
     for row in trace:
-        if capture and row["step"] in CAPTURE:
-            messages.append("MAGS_AUDIO_PAIR_CAPTURE " + row["step"])
+        if capture and row["step"] in peer.capture_steps:
+            messages.append(peer.capture_name + " " + row["step"])
         messages.append("MAGS_ENUM")
         if row["step"] in ("search", "search-again", "confirm", "previous"):
             messages.append('MAGS_RECEIPT "inspect" ok=true')

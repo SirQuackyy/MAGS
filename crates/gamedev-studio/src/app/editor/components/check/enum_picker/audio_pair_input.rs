@@ -1,4 +1,4 @@
-//! Synthetic peer only. Every confirmation must be mounted and painted before
+//! Audio and particle pair synthetic peers. Every confirmation must paint before
 //! keyboard cancellation, including when the scene set has changed.
 use super::*;
 use anyhow::Context as _;
@@ -23,9 +23,33 @@ const LABELS: [&str; 4] = [
     "confirm-audio-filter",
 ];
 
-fn marked(root: &Path, nonce: &str) -> bool {
-    let marker = root.join(".mags-audio-pair-fixture");
-    std::env::var("MAGS_AUDIO_PAIR").as_deref() == Ok("1")
+const PARTICLES: [&str; 2] = ["Particle System Renderer", "Particle System"];
+const PARTICLE_LABELS: [&str; 5] = [
+    "confirm-component-object",
+    "confirm-particle-system",
+    "confirm-particle-renderer",
+    "confirm-particle-defaults",
+    "confirm-particle-focus",
+];
+
+fn marked(root: &Path, nonce: &str, particles: bool) -> bool {
+    let (name, flag, other) = if particles {
+        (
+            ".mags-particle-pair-fixture",
+            "MAGS_PARTICLE_PAIR",
+            "MAGS_AUDIO_PAIR",
+        )
+    } else {
+        (
+            ".mags-audio-pair-fixture",
+            "MAGS_AUDIO_PAIR",
+            "MAGS_PARTICLE_PAIR",
+        )
+    };
+    let marker = root.join(name);
+    std::env::var(flag).as_deref() == Ok("1")
+        && std::env::var_os(other).is_none()
+        && std::env::var_os("MAGS_ELEMENT_EDIT").is_none()
         && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("inspector-enum")
         && [
             "MAGS_GRADIENT_VIEW",
@@ -59,14 +83,43 @@ pub(super) async fn run(
     (window, pane, channel): Owner,
     hold: u64,
 ) -> Result<()> {
+    let particles = std::env::var_os("MAGS_PARTICLE_PAIR").is_some();
+    let (query, fixture, pair_key, op, pair_tag, other_tag) = if particles {
+        (
+            "Particle",
+            "particlePairFixture",
+            "particlePair",
+            pair::PARTICLES,
+            "component-particles",
+            "component-audio-pair",
+        )
+    } else {
+        (
+            "Audio",
+            "audioPairFixture",
+            "audioPair",
+            pair::AUDIO,
+            "component-audio-pair",
+            "component-particles",
+        )
+    };
+    let labels: &[&str] = if particles { &PARTICLE_LABELS } else { &LABELS };
+    let names: &[&str] = if particles { &PARTICLES } else { &FILTERS };
+    let source_key = if particles {
+        "enum-offline.emitter"
+    } else {
+        "enum-offline.source"
+    };
     let mut retired: Option<Arc<()>> = None;
     let mut prior = Value::Null;
     let mut steps = vec!["ctrl-3", "open", "search"];
-    for _ in FILTERS {
+    for _ in names {
         steps.extend(["review", "cancel", "down"]);
     }
+    if !particles {
+        steps.push("legacy");
+    }
     steps.extend([
-        "legacy",
         "home",
         "pick",
         "race",
@@ -77,15 +130,21 @@ pub(super) async fn run(
         "search-again",
         "fresh",
         "confirm",
-        "filter",
+        if particles { "renderer" } else { "filter" },
         "previous",
-        "source",
+        if particles { "emitter" } else { "source" },
     ]);
     for (i, step) in steps.into_iter().enumerate() {
         let started = Instant::now();
         let index = match step {
             "review" | "cancel" | "down" => (i - 3) / 3,
-            "legacy" | "home" => 6,
+            "legacy" | "home" => {
+                if particles {
+                    1
+                } else {
+                    6
+                }
+            }
             _ => 0,
         };
         let listed = matches!(
@@ -95,16 +154,19 @@ pub(super) async fn run(
         let reviewing = matches!(step, "cancel" | "race" | "stale" | "escape" | "confirm");
         let searching = matches!(step, "search" | "search-again");
         let stale = matches!(step, "stale" | "escape" | "dismiss");
-        let expanded = matches!(step, "filter" | "previous");
-        let created = expanded || step == "source";
+        let expanded = matches!(step, "filter" | "renderer" | "previous");
+        let created = expanded || matches!(step, "source" | "emitter");
         let changed =
             stale || matches!(step, "reopen" | "search-again" | "fresh" | "confirm") || created;
-        let mut capture =
-            hold > 0 && matches!(step, "pick" | "stale" | "confirm" | "filter" | "source");
+        let mut capture = hold > 0
+            && matches!(
+                step,
+                "pick" | "stale" | "confirm" | "filter" | "source" | "renderer" | "emitter"
+            );
         let (field, focus, hit, mut row) = loop {
             ensure!(
                 started.elapsed() < Duration::from_secs(12),
-                "Missing audio paint at {step} row {index}"
+                "Missing {query} paint at {step} row {index}"
             );
             this.update(cx, |s, cx| {
                 s.editor.lab_targets.borrow_mut().clear();
@@ -116,8 +178,8 @@ pub(super) async fn run(
                 let c = &e.components;
                 ensure!(
                     session(s, root, nonce)
-                        && marked(root, nonce)
-                        && e.state["audioPairFixture"] == true
+                        && marked(root, nonce, particles)
+                        && e.state[fixture] == true
                         && e.windows.main == Some(window)
                         && s.active_inspector_window(cx) == Some(window)
                         && channel.upgrade().is_some_and(|tx| e
@@ -126,7 +188,7 @@ pub(super) async fn run(
                             .is_some_and(|link| tx.same_channel(&link.send)))
                         && (step == "ctrl-3" || e.panel == Panel::Inspector)
                         && clear_for_picker(s),
-                    "Unexpected audio owner at {step}"
+                    "Unexpected {query} owner at {step}"
                 );
                 if c.pending || e.busy || (step == "stale" && e.state["sceneSet"] == "a".repeat(32)) {
                     return Ok(None);
@@ -158,26 +220,26 @@ pub(super) async fn run(
                 if listed || reviewing {
                     let item = &c.catalog["items"][index];
                     ensure!(
-                        c.catalog["count"] == 7
-                            && c.catalog["query"] == "Audio"
+                        c.catalog["count"] == if particles {2} else {7}
+                            && c.catalog["query"] == query
                             && (c.catalog["sceneSet"] != e.state["sceneSet"]) == stale
                             && !pair::ordinary(item),
                         "Wrong catalog at {step}"
                     );
-                    if index == 6 {
+                    if !particles && index == 6 {
                         ensure!(
                             pair::audio_base(&item["type"])
                                 && item["reason"] == ""
                                 && pair::request(&c.catalog, item).is_none()
                         );
                     } else {
-                        let req = pair::request(&c.catalog, item).context("Missing Audio Source pair")?;
+                        let req = pair::request(&c.catalog, item).context("Missing reviewed pair")?;
                         ensure!(
-                            req["label"] == FILTERS[index]
-                                && req["op"] == pair::AUDIO
+                            req["label"] == names[index]
+                                && req["op"] == op
                                 && pair::owner(&e.state, &req) != stale
                                 && grant.is_none_or(|q| q == &req && c.confirmed(q.clone()).is_ok()),
-                            "Wrong filter at {step}"
+                            "Wrong pair at {step}"
                         );
                     }
                 }
@@ -202,7 +264,11 @@ pub(super) async fn run(
                     );
                 }
                 let (key, slot) = if created {
-                    let (n, key, ty, slot) = if expanded {
+                    let (n, key, ty, slot) = if particles && expanded {
+                        (0, "enum-offline.renderer", "UnityEngine.ParticleSystemRenderer",9u64)
+                    } else if particles {
+                        (7, source_key, "UnityEngine.ParticleSystem",8)
+                    } else if expanded {
                         (
                             0,
                             "enum-offline.filter",
@@ -220,7 +286,7 @@ pub(super) async fn run(
                             && part["hidden"] == false
                             && part["missing"] == false
                             && ui::slot_number(data, n) == Some(slot),
-                        "Wrong audio slot at {step}"
+                        "Wrong {query} slot at {step}"
                     );
                     if expanded {
                         let source = &data["added"]["companion"];
@@ -229,12 +295,17 @@ pub(super) async fn run(
                                 && data["added"]["key"] == key
                                 && data["detail"]["key"] == key
                                 && source["slot"] == 8
-                                && source["key"] == "enum-offline.source"
-                                && source["playOnAwake"] == false
-                                && source["clipAssigned"] == false
-                                && c.notice == "Added Audio Source and Audio Echo Filter · Undo in Unity",
-                            "Missing silent source receipt"
+                                && source["key"] == source_key,
+                            "Missing paired component receipt"
                         );
+                        if particles {
+                            ensure!(data["added"]["particleDefaults"]==json!({"playOnAwake":false,"loop":false})
+                                && c.notice=="Added Particle System and Renderer · Undo in Unity","Missing emitter defaults");
+                        } else {
+                            ensure!(source["playOnAwake"] == false && source["clipAssigned"] == false
+                                && c.notice == "Added Audio Source and Audio Echo Filter · Undo in Unity",
+                                "Missing silent source receipt");
+                        }
                     } else {
                         ensure!(data["added"].is_null() && data["focusSlot"].is_null());
                     }
@@ -249,10 +320,11 @@ pub(super) async fn run(
                     && d.input.read(cx).text.is_empty()));
                 let tag = match step {
                     "open" | "reopen" => Some("component-search"),
-                    "pick" | "fresh" => Some("component-audio-pair"),
-                    "filter" => Some("component-fold"),
+                    "pick" | "fresh" => Some(pair_tag),
+                    "filter" | "renderer" => Some("component-fold"),
                     "previous" => Some("inspector-prev"),
                     "source" => Some("component-read-source"),
+                    "emitter" => Some("component-read-emitter"),
                     _ if reviewing => Some(if stale {
                         "component-cancel"
                     } else {
@@ -265,7 +337,7 @@ pub(super) async fn run(
                 let mut pointer = None;
                 if let Some(tag) = tag {
                     let Some(rect) = hits.get(tag) else {
-                        if reviewing || matches!(step, "source" | "filter") {
+                        if reviewing || matches!(step, "source" | "filter" | "emitter" | "renderer") {
                             c.scroll.scroll_to_bottom();
                         } else {
                             c.scroll.scroll_to_top_of_item(1);
@@ -290,17 +362,17 @@ pub(super) async fn run(
                     !hits.contains_key("component-add")
                         && !hits.contains_key("component-required")
                         && !hits.contains_key("component-ui-child")
-                        && !hits.contains_key("component-urp"),
+                        && !hits.contains_key("component-urp") && !hits.contains_key(other_tag),
                     "Alternative Add exposed at {step}"
                 );
                 if hits.contains_key("component-confirm") != (reviewing && !stale)
-                    || (stale && hits.contains_key("component-audio-pair"))
+                    || (stale && hits.contains_key(pair_tag))
                 {
                     return Ok(None);
                 }
                 if reviewing && !stale {
                     let mut y = visible.top();
-                    for tag in LABELS {
+                    for &tag in labels {
                         let Some(rect) = hits.get(tag) else {
                             return Ok(None);
                         };
@@ -317,7 +389,7 @@ pub(super) async fn run(
                         hits["component-confirm"].top() >= y && hits.contains_key("component-cancel"),
                         "Incomplete review controls"
                     );
-                } else if LABELS.iter().any(|tag| hits.contains_key(tag)) {
+                } else if labels.iter().any(|tag| hits.contains_key(tag)) {
                     return Ok(None);
                 }
                 let focus = if reviewing {
@@ -332,7 +404,7 @@ pub(super) async fn run(
                     retired = Some(c.token.clone().context("Missing review ticket")?);
                 }
                 let trace = json!({"step":step,"owner":e.state["selection"]["id"],"revision":e.state["revision"],"dirty":created,
-                                "sceneSet":scope,"review":grant.map(|q|&q["audioPair"]),"confirm":hits.contains_key("component-confirm"),
+                                "sceneSet":scope,"review":grant.map(|q|&q[pair_key]),"confirm":hits.contains_key("component-confirm"),
                                 "click":pointer.is_some(),"row":(listed||reviewing).then_some(index),"stale":stale,
                                 "page":data["page"],"count":data["count"],"key":key,"slot":slot,"expanded":expanded,"search":null});
                 Ok(Some((
@@ -345,7 +417,11 @@ pub(super) async fn run(
             if let Some(ready) = ready {
                 if capture {
                     capture = false;
-                    println!("MAGS_AUDIO_PAIR_CAPTURE {step}");
+                    if particles {
+                        println!("MAGS_PARTICLE_PAIR_CAPTURE {step}");
+                    } else {
+                        println!("MAGS_AUDIO_PAIR_CAPTURE {step}");
+                    }
                     std::io::stdout().flush()?;
                     wait(cx, hold).await;
                     continue;
@@ -366,9 +442,9 @@ pub(super) async fn run(
                     f.read(cx).focus_handle().is_focused(w) && !f.read(cx).composition_pending()
                 );
                 f.update(cx, |input, cx| {
-                    input.replace_text_in_range(None, "Audio", w, cx)
+                    input.replace_text_in_range(None, query, w, cx)
                 });
-                ensure!(f.read(cx).text == "Audio" && !f.read(cx).composition_pending());
+                ensure!(f.read(cx).text == query && !f.read(cx).composition_pending());
                 row["search"] = json!(f.read(cx).text);
             } else {
                 ensure!(focus.is_focused(w), "Unexpected picker focus at {step}");
@@ -417,7 +493,7 @@ pub(super) async fn run(
                     Keystroke::parse(if searching { "enter" } else { "ctrl-3" }).unwrap(),
                     cx,
                 );
-            } else if !matches!(step, "race" | "filter" | "source") {
+            } else if !matches!(step, "race" | "filter" | "source" | "renderer" | "emitter") {
                 let key = match step {
                     "cancel" | "escape" | "dismiss" => "escape",
                     "review" | "legacy" | "stale" | "fresh" => "enter",

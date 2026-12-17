@@ -1117,7 +1117,7 @@ impl Cards<'_> {
                         .child(measured("confirm-particle-system", explained_line("confirm-particle-system", "1  Particle System", system)))
                         .child(measured("confirm-particle-renderer", explained_line("confirm-particle-renderer", "2  Particle System Renderer", renderer)))
                         .child(measured("confirm-particle-defaults", label("Play On Awake off · Looping off").id("confirm-particle-defaults")))
-                        .child(type_line("confirm-particle-focus", &format!("Open {name}")).text_color(rgb(ACCENT)))
+                        .child(measured("confirm-particle-focus", type_line("confirm-particle-focus", &format!("Open {name}")).text_color(rgb(ACCENT))))
                         .child(label("Unity renderer defaults · One Undo"));
                 }
                 if audio {
@@ -1318,6 +1318,7 @@ impl Cards<'_> {
                     Some("component-read-mixer-b")
                 }
                 ("property-edit", _) if _action["elementIndex"] == 13 => Some("property-edit-item-13"),
+                ("component-read", "Particle System") => Some("component-read-emitter"),
                 ("component-read", "Audio Source") => Some("component-read-source"),
                 ("component-read", "Camera") => Some("component-read-camera"),
                 ("component-read", "Light") => Some("component-read-light"),
