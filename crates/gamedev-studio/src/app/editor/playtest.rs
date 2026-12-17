@@ -98,6 +98,21 @@ impl Journal {
         })
     }
 
+    // Unlike an empty journal waiting for its first bind, an unbound
+    // monitor must not publish pixels from an earlier project visit.
+    pub(super) fn can_paint_monitor(
+        &self,
+        link: Option<&std::path::Path>,
+        lab: Option<&std::path::Path>,
+        published: Option<&Arc<Studio>>,
+        active: Option<&Arc<Studio>>,
+    ) -> bool {
+        let current = published.map(|s| (s.paths.root.as_path(), s));
+        self.project.as_ref().is_some_and(|owner| {
+            owner.can_paint_monitor(link, lab, current, active)
+        })
+    }
+
     fn owns_event(&self, history: &HistoryToken, id: u64) -> bool {
         self.identity.matches(history) && self.entries.iter().any(|r| r.0 == id)
     }
