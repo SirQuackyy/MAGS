@@ -1,6 +1,7 @@
 //! Multi-project workspace on the backend: status of every listed project, closing background
 //! engines, the workspace-wide daily token cap, and the shared asset library / shared kits.
 
+mod switch;
 use super::Backend;
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
@@ -78,6 +79,7 @@ impl Backend {
         let this = self.clone();
         let root = root.to_path_buf();
         self.spawn("workspace", async move {
+            let _publication=this.switch_publish.lock().await;
             this.engines.close(&root).await?;
             this.log(Level::Info, "workspace", format!("closed {}", root.display()));
             Ok(())
@@ -86,6 +88,7 @@ impl Backend {
 
     /// Forget a project (the folder is not touched). Its engine is closed first.
     pub fn remove_project(self: &Arc<Self>, root: &Path) -> Result<()> {
+        let _publication=self.switch_publish.try_lock().context("A project is switching. Refresh the list before removing it.")?;
         if self.engines.active_root().as_deref() == Some(root) {
             bail!("switch to another project before removing this one from the workspace");
         }
