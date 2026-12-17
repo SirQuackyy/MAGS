@@ -553,7 +553,7 @@ impl Cards<'_> {
                 if tag == "component-search" && matches!(ev, gpui::ClickEvent::Keyboard(_)) {
                     return;
                 }
-                if matches!(tag, "component-add" | "component-required" | "component-ui-child" | "component-urp" | "component-audio-pair") {
+                if matches!(tag, "component-add" | "component-required" | "component-ui-child" | "component-urp" | "component-audio-pair" | "component-particles") {
                     cx.stop_propagation();
                 }
                 if let Some(owner) = &offer_owner {
@@ -955,7 +955,9 @@ impl Cards<'_> {
             let name = text(item, "name");
             let ty = text(item, "type");
             let menu = text(item, "menu");
-            let reason = if pair::audio_base(&item["type"]) {
+            let reason = if pair::particle_name(&item["type"]).is_some() && text(item, "reason").is_empty() {
+                "Update AgentBridge or add both in Unity."
+            } else if pair::audio_base(&item["type"]) {
                 "Choose Audio Source or Audio Listener."
             } else if pair::audio_base(&item["prerequisite"]) {
                 "Add Audio Source first or update AgentBridge."
@@ -964,7 +966,10 @@ impl Cards<'_> {
             let offer = offered(data, item).filter(|q| owns_offer(&self.app.editor.state, q));
             let audio = offer.as_ref().is_some_and(|q| q["op"] == pair::AUDIO);
             let urp = offer.as_ref().is_some_and(|q| q["op"] == pair::URP);
-            let subtitle = if audio {
+            let particles = offer.as_ref().is_some_and(|q| q["op"] == pair::PARTICLES);
+            let subtitle = if particles {
+                "Emitter + renderer".to_owned()
+            } else if audio {
                 "Needs an Audio Source".to_owned()
             } else if urp {
                 "Requires URP data".to_owned()
@@ -1003,7 +1008,9 @@ impl Cards<'_> {
                     .text_color(rgb(ACCENT)),
                 );
             } else if let Some(request) = offer {
-                let (tag, title, hint) = if audio {
+                let (tag, title, hint) = if particles {
+                    ("component-particles", "Add pair…", "Review a one-shot Particle System and its renderer.")
+                } else if audio {
                     ("component-audio-pair", "Add pair…", "Review the Audio Source and filter on this object.")
                 } else if urp {
                     ("component-urp", "Add pair…", "Review the component and its required Universal Render Pipeline data.")
@@ -1027,7 +1034,7 @@ impl Cards<'_> {
                 .id(("catalog-item", index))
                 .tooltip(tip(type_hint(&format!(
                     "{}\n{ty}",
-                    if urp || audio { "Review both components before adding." }
+                    if urp || audio || particles { "Review both components before adding." }
                     else if reason.is_empty() { menu } else { reason }
                 ))));
             out = out.child(self.picker_control(entry, catalog::Spot::Row(index), cx));
@@ -1060,7 +1067,8 @@ impl Cards<'_> {
         let child = action["op"] == ui_child::OP;
         let urp = action["op"] == pair::URP;
         let audio = action["op"] == pair::AUDIO;
-        let verb = if urp || audio {
+        let particles = action["op"] == pair::PARTICLES;
+        let verb = if urp || audio || particles {
             "Add both"
         } else if child {
             "Create child"
@@ -1079,6 +1087,7 @@ impl Cards<'_> {
         let heading = match reviewed {
             Some((Some(slot), _)) if revert => format!("Revert field on component #{slot}?"),
             Some((Some(slot), _)) => format!("Remove component #{slot}?"),
+            Some((None, _)) if particles => "Add particle pair?".to_owned(),
             Some((None, _)) if urp => format!("Add {name} with URP data?"),
             Some((None, _)) if audio => "Add source and filter?".to_owned(),
             Some((None, _)) if child => "Create empty UI child?".to_owned(),
@@ -1099,6 +1108,18 @@ impl Cards<'_> {
                 } else {
                     review_identity(ty)
                 };
+                if particles {
+                    let extra = text(&action["particlePair"], "extra");
+                    let (system, renderer) = if name == "Particle System" { (ty, extra) } else { (extra, ty) };
+                    let measured = |tag, line| self.measured(tag, action, line);
+                    return d
+                        .child(measured("confirm-component-object", explained_line("confirm-component-object", &target, &full_path)))
+                        .child(measured("confirm-particle-system", explained_line("confirm-particle-system", "1  Particle System", system)))
+                        .child(measured("confirm-particle-renderer", explained_line("confirm-particle-renderer", "2  Particle System Renderer", renderer)))
+                        .child(measured("confirm-particle-defaults", label("Play On Awake off · Looping off").id("confirm-particle-defaults")))
+                        .child(type_line("confirm-particle-focus", &format!("Open {name}")).text_color(rgb(ACCENT)))
+                        .child(label("Unity renderer defaults · One Undo"));
+                }
                 if audio {
                     let source = text(&action["audioPair"], "extra");
                     let measured = |tag, line| self.measured(tag, action, line);
@@ -1225,7 +1246,9 @@ impl Cards<'_> {
                                 "component-confirm",
                                 0,
                                 verb,
-                                if audio {
+                                if particles {
+                                    format!("Add a one-shot system and renderer, then open {name}")
+                                } else if audio {
                                     format!("Add a silent Audio Source and {name}")
                                 } else if urp {
                                     format!("Add {name} and its required URP data")

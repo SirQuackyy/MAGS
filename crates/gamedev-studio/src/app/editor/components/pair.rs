@@ -1,10 +1,12 @@
-//! Unity offers only exact built-in pairs. A filter follows its Audio Source,
-//! while a Camera or Light precedes the URP data. No ordinary Add authorizes two slots.
+//! Unity offers only exact built-in pairs. The order of the requested card and
+//! its companion is defined by the pairing, never by an unchecked client slot.
+//! No ordinary Add authorizes two slots.
 use super::ui_child::{clean, hash};
 use super::*;
 
 pub(super) const URP: &str = "addUrp";
 pub(super) const AUDIO: &str = "addAudioFilter";
+pub(super) const PARTICLES: &str = "addParticles";
 
 fn class(v: &Value) -> Option<(&str, &str)> {
     let mut parts = clean(v, 1024)?.split(", ");
@@ -50,16 +52,38 @@ pub(super) fn audio_filter(ty: &Value) -> Option<&'static str> {
     })
 }
 
+pub(super) fn particle_name(ty: &Value) -> Option<&'static str> {
+    let (name, "UnityEngine.ParticleSystemModule") = class(ty)? else {
+        return None;
+    };
+    match name {
+        "UnityEngine.ParticleSystem" => Some("Particle System"),
+        "UnityEngine.ParticleSystemRenderer" => Some("Particle System Renderer"),
+        _ => None,
+    }
+}
+
 pub(super) fn ordinary(item: &Value) -> bool {
     item["reason"] == ""
         && !audio_base(&item["type"])
+        && particle_name(&item["type"]).is_none()
+        && item.get("particlePair").is_none()
         && item.get("audioPair").is_none()
         && item.get("urpPair").is_none()
         && item.get("uiChild").is_none()
 }
 
-fn label(pair: &Value, audio: bool) -> Option<&'static str> {
-    if audio {
+fn label(pair: &Value, op: &str) -> Option<&'static str> {
+    if op == PARTICLES {
+        let primary = particle_name(&pair["primary"])?;
+        if primary == particle_name(&pair["extra"])?
+            || pair["playOnAwake"] != false
+            || pair["loop"] != false
+        {
+            return None;
+        }
+        Some(primary)
+    } else if op == AUDIO {
         if class(&pair["extra"]) != Some(("UnityEngine.AudioSource", "UnityEngine.AudioModule"))
             || pair["playOnAwake"] != false
             || pair["clipAssigned"] != false
@@ -67,30 +91,38 @@ fn label(pair: &Value, audio: bool) -> Option<&'static str> {
             return None;
         }
         audio_filter(&pair["primary"])
-    } else {
+    } else if op == URP {
         if clean(&pair["pipelineName"], 128).is_none() || !hash(&pair["pipeline"], 32) {
             return None;
         }
         urp_type(pair)
+    } else {
+        None
     }
 }
 
-pub(super) fn grant(q: &Value) -> Option<&Value> {
-    match q["op"].as_str()? {
-        AUDIO if q.get("urpPair").is_none() => q.get("audioPair"),
-        URP if q.get("audioPair").is_none() => q.get("urpPair"),
+fn pair_kind(item: &Value) -> Option<(&'static str, &'static str)> {
+    match (
+        item.get("audioPair"),
+        item.get("urpPair"),
+        item.get("particlePair"),
+    ) {
+        (Some(_), None, None) => Some(("audioPair", AUDIO)),
+        (None, Some(_), None) => Some(("urpPair", URP)),
+        (None, None, Some(_)) => Some(("particlePair", PARTICLES)),
         _ => None,
     }
 }
 
+pub(super) fn grant(q: &Value) -> Option<&Value> {
+    let (key, op) = pair_kind(q)?;
+    (q["op"] == op).then_some(&q[key])
+}
+
 pub(super) fn request(catalog: &Value, item: &Value) -> Option<Value> {
-    let (key, op) = match (item.get("audioPair"), item.get("urpPair")) {
-        (Some(_), None) => ("audioPair", AUDIO),
-        (None, Some(_)) => ("urpPair", URP),
-        _ => return None,
-    };
+    let (key, op) = pair_kind(item)?;
     let pair = &item[key];
-    let label = label(pair, op == AUDIO)?;
+    let label = label(pair, op)?;
     let scene = clean(&pair["scene"], 768)?;
     let query = catalog["query"].as_str()?;
     let rows = catalog["items"].as_array()?;
@@ -153,6 +185,9 @@ pub(super) fn matches(before: &Value, args: &Value, state: &Value) -> bool {
         return false;
     };
     let audio = args["op"] == AUDIO;
+    let particles = args["op"] == PARTICLES;
+    let second =
+        audio || particles && particle_name(&pair["primary"]) == Some("Particle System Renderer");
     let page = &state["inspector"];
     let primary = &page["added"];
     let extra = &primary["companion"];
@@ -167,7 +202,7 @@ pub(super) fn matches(before: &Value, args: &Value, state: &Value) -> bool {
     if count == 0
         || count > i32::MAX as u64 - 2
         || pair["count"] != count
-        || label(pair, audio).is_none()
+        || label(pair, args["op"].as_str().unwrap_or_default()).is_none()
         || args["type"] != pair["primary"]
         || args["id"] != pair["owner"]
         || !same_object(state, pair)
@@ -175,9 +210,10 @@ pub(super) fn matches(before: &Value, args: &Value, state: &Value) -> bool {
         || state["selection"]["dirty"] != true
         || !state["inspectorError"].is_null()
         || !hash(&page["signature"], 64)
-        || primary["slot"] != count + if audio { 2 } else { 1 }
-        || extra["slot"] != count + if audio { 1 } else { 2 }
+        || primary["slot"] != count + if second { 2 } else { 1 }
+        || extra["slot"] != count + if second { 1 } else { 2 }
         || (audio && (extra["playOnAwake"] != false || extra["clipAssigned"] != false))
+        || (particles && primary["particleDefaults"] != json!({"loop":false,"playOnAwake":false}))
         || extra["type"] != pair["extra"]
         || extra_key == primary["key"]
         || !extra_key
@@ -194,7 +230,7 @@ pub(super) fn matches(before: &Value, args: &Value, state: &Value) -> bool {
     let Some(rows) = page["components"].as_array() else {
         return false;
     };
-    let companion_slot = count + if audio { 1 } else { 2 };
+    let companion_slot = count + if second { 1 } else { 2 };
     let mut seen = 0;
     for (i, row) in rows.iter().enumerate() {
         if row["key"] == extra_key
@@ -234,6 +270,125 @@ mod tests {
         json!({"selection":{"id":"board","scene":SCENE,"name":"Board","prefab":false,"dirty":true},
             "activeScene":SCENE,"treeRevision":7,"epoch":"u","sceneSet":"c".repeat(32),
             "playing":false,"dirty":true,"revision":12})
+    }
+
+    const SYSTEM: &str = "UnityEngine.ParticleSystem, UnityEngine.ParticleSystemModule";
+    const RENDERER: &str = "UnityEngine.ParticleSystemRenderer, UnityEngine.ParticleSystemModule";
+
+    fn particles(renderer: bool, count: u64) -> Value {
+        let (primary, extra) = if renderer {
+            (RENDERER, SYSTEM)
+        } else {
+            (SYSTEM, RENDERER)
+        };
+        json!({"query":"Particle","page":0,"pages":1,"sceneSet":"c".repeat(32),
+            "treeRevision":7,"signature":"a".repeat(64),"items":[{
+                "reason":"Paired in Unity.","type":primary,"name":particle_name(&json!(primary)).unwrap(),
+                "particlePair":{"version":1,"primary":primary,"extra":extra,"owner":"board",
+                "ownerName":"Board","scene":SCENE,"count":count,"playOnAwake":false,"loop":false}}]})
+    }
+
+    #[test]
+    fn only_native_emitter_and_renderer_form_a_particle_review() {
+        for renderer in [false, true] {
+            let page = particles(renderer, 2);
+            let item = &page["items"][0];
+            let q = request(&page, item).unwrap();
+            assert_eq!(q["op"], PARTICLES);
+            assert!(reviewed(&page, &q) && owner(&source(), &q));
+            assert!(!ordinary(item));
+            assert!(!ordinary(&json!({"type":item["type"],"reason":""})));
+            for (path, bad) in [
+                (
+                    "/items/0/particlePair/primary",
+                    json!("UnityEngine.ParticleSystem, Script"),
+                ),
+                ("/items/0/particlePair/extra", item["type"].clone()),
+                (
+                    "/items/0/particlePair/extra",
+                    json!("UnityEngine.MeshRenderer, UnityEngine.CoreModule"),
+                ),
+                ("/items/0/particlePair/playOnAwake", json!(true)),
+                ("/items/0/particlePair/loop", json!(0)),
+                ("/items/0/particlePair/count", json!(0)),
+                ("/items/0/type", item["particlePair"]["extra"].clone()),
+                ("/items/0/name", json!("Particle System Force Field")),
+                ("/items/0/reason", json!("")),
+            ] {
+                let mut invalid = page.clone();
+                *invalid.pointer_mut(path).unwrap() = bad;
+                assert!(request(&invalid, &invalid["items"][0]).is_none(), "{path}");
+                assert!(!reviewed(&invalid, &q) && !ordinary(&invalid["items"][0]));
+            }
+            for added in ["uiChild", "audioPair", "urpPair", "prerequisite"] {
+                let mut mixed = page.clone();
+                mixed["items"][0][added] = json!({});
+                assert!(request(&mixed, &mixed["items"][0]).is_none());
+            }
+            for path in [
+                "/selection/name",
+                "/selection/id",
+                "/selection/scene",
+                "/sceneSet",
+                "/treeRevision",
+            ] {
+                let mut stale = source();
+                *stale.pointer_mut(path).unwrap() = json!("other");
+                assert!(!owner(&stale, &q));
+            }
+        }
+        assert!(ordinary(
+            &json!({"type":"UnityEngine.ParticleSystemForceField, UnityEngine.ParticleSystemModule","reason":""})
+        ));
+    }
+
+    #[test]
+    fn particle_receipt_follows_the_chosen_member_across_page_boundaries() {
+        for count in [2u64, 6, 7, 8, 15] {
+            for renderer in [false, true] {
+                let catalog = particles(renderer, count);
+                let mut q = request(&catalog, &catalog["items"][0]).unwrap();
+                q["id"] = json!("board");
+                q["revision"] = json!(11);
+                let before = json!({"count":count,"components":[{"key":"u.old"}]});
+                let slot = count + 1 + u64::from(renderer);
+                let companion = count + 2 - u64::from(renderer);
+                let primary = if renderer { "u.renderer" } else { "u.system" };
+                let secondary = if renderer { "u.system" } else { "u.renderer" };
+                let mut rows: Vec<Value> = (0..count)
+                    .map(|j| json!({"type":"UnityEngine.BoxCollider","key":format!("u.{j}")}))
+                    .collect();
+                rows.push(json!({"key":"u.system","type":"UnityEngine.ParticleSystem","missing":false,"hidden":false}));
+                rows.push(json!({"key":"u.renderer","type":"UnityEngine.ParticleSystemRenderer","missing":false,"hidden":false}));
+                let page = (slot - 1) / 8;
+                let entries: Vec<_> = rows.into_iter().skip(page as usize * 8).take(8).collect();
+                let mut state = source();
+                state["componentEdited"] = json!(true);
+                state["inspectorStamp"] = json!("verified");
+                state["inspector"] = json!({"count":count+2,"page":page,"pages":(count+2).div_ceil(8),
+                    "focusSlot":slot,"signature":"b".repeat(64),"components":entries,
+                    "detail":{"key":primary,"page":0,"pages":1,"properties":[]},
+                    "added":{"slot":slot,"type":q["type"],"key":primary,
+                        "particleDefaults":{"playOnAwake":false,"loop":false},
+                        "companion":{"slot":companion,"key":secondary,"type":q["particlePair"]["extra"]}}});
+                assert!(matches(&before, &q, &state), "{renderer} {count}");
+                for (path, bad) in [
+                    ("/inspector/added/slot", json!(companion)),
+                    ("/inspector/added/companion/key", json!(primary)),
+                    ("/inspector/added/companion/key", json!("other.renderer")),
+                    ("/inspector/added/companion/slot", json!(slot)),
+                    ("/inspector/added/companion/type", q["type"].clone()),
+                    ("/inspector/added/particleDefaults/loop", json!(true)),
+                    ("/inspector/added/particleDefaults/playOnAwake", Value::Null),
+                    ("/inspector/detail/key", json!(secondary)),
+                    ("/inspector/count", json!(count + 1)),
+                ] {
+                    let mut stale = state.clone();
+                    *stale.pointer_mut(path).unwrap() = bad;
+                    assert!(!matches(&before, &q, &stale), "{renderer} {count} {path}");
+                }
+            }
+        }
     }
 
     const AUDIO_SOURCE: &str = "UnityEngine.AudioSource, UnityEngine.AudioModule, Version=0.0.0.0";

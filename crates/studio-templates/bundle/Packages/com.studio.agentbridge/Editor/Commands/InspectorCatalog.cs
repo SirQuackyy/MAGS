@@ -58,6 +58,16 @@ namespace Studio.AgentBridge
             var row = new JObject {
                 ["type"] = entry.Id, ["name"] = entry.Name, ["menu"] = entry.Menu, ["reason"] = issue
             };
+            if (issue == EditorInspectorEdit.ParticlesRequired)
+            {
+                try
+                {
+                    var offer = ParticleOffer(go, entry.Type);
+                    if (offer != null) row["particlePair"] = offer;
+                }
+                catch (Exception) { /* Keep the Unity handoff and single-slot refusal. */ }
+                return row;
+            }
             if (issue == EditorInspectorEdit.UrpRequired)
             {
                 // Plain Add stays blocked, including for older clients. The
@@ -207,6 +217,101 @@ namespace Studio.AgentBridge
             (EditorSceneManager.IsPreviewScene(go.scene) ||
              (go.scene == UnityEngine.SceneManagement.SceneManager.GetActiveScene() &&
               !string.IsNullOrEmpty(go.scene.path)));
+
+        // Unity adds its native renderer along with the system. Never issue a
+        // second Add to repair a missing renderer or reuse an existing one.
+        static JObject ParticleOffer(GameObject go, Type requested)
+        {
+            var system = typeof(ParticleSystem);
+            var renderer = typeof(ParticleSystemRenderer);
+            if ((requested != system && requested != renderer) || !PairTarget(go) ||
+                go.GetComponent<Renderer>() || go.GetComponent<ParticleSystem>() ||
+                Entries.Count(e => e.Type == system) != 1 || Entries.Count(e => e.Type == renderer) != 1 ||
+                EditorInspectorEdit.AddIssue(go, system) != EditorInspectorEdit.ParticlesRequired ||
+                EditorInspectorEdit.AddIssue(go, renderer) != EditorInspectorEdit.ParticlesRequired)
+                return null;
+            return new JObject {
+                ["version"]=1, ["owner"]=EditorObjects.Id(go), ["ownerName"]=go.name, ["scene"]=go.scene.path,
+                ["primary"]=requested.AssemblyQualifiedName,
+                ["extra"]=(requested == system ? renderer : system).AssemblyQualifiedName,
+                ["count"]=go.GetComponents<Component>().Length, ["playOnAwake"]=false, ["loop"]=false
+            };
+        }
+
+        static bool ParticleDefaults(ParticleSystem system)
+        {
+            if (!system || system.isPlaying) return false;
+            var main = system.main;
+            return !main.playOnAwake && !main.loop;
+        }
+
+        internal static Component[] AddParticles(GameObject go, JObject args, Action attached)
+        {
+            const string stale = "Could not verify the particle system and renderer. Check Unity before continuing.";
+            JObject Current() => VerifyOffer(go, args, "addParticles", "particlePair", attached);
+            var offer = Current();
+            var scene = go.scene;
+            var before = go.GetComponents<Component>();
+            var pair = new Component[2];
+            int group = -1;
+            void Owner()
+            {
+                if (Undo.GetCurrentGroup() != group || !go || go.scene != scene || !PairTarget(go) ||
+                    EditorApplication.isPlayingOrWillChangePlaymode || EditorInspectorEdit.HierarchyIssue(go) != "" ||
+                    go.name != (string)offer["ownerName"] || EditorObjects.Id(go) != (string)offer["owner"] ||
+                    (!EditorSceneManager.IsPreviewScene(scene) && (Selection.count != 1 || Selection.activeGameObject != go)))
+                    throw new CliException(stale);
+            }
+            void Readback()
+            {
+                Owner();
+                if (!pair[0] || !pair[1] || pair[0].gameObject != go || pair[1].gameObject != go ||
+                    !ParticleDefaults(pair[0] as ParticleSystem) || !(pair[1] is ParticleSystemRenderer) ||
+                    !go.GetComponents<Component>().SequenceEqual(before.Concat(pair)))
+                    throw new CliException(stale);
+            }
+            EditorInspectorEdit.GroupChange(go, "MAGS Add Particle System and Renderer", () =>
+            {
+                group = Undo.GetCurrentGroup();
+                var system = Undo.AddComponent(go, typeof(ParticleSystem)) as ParticleSystem;
+                Owner();
+                var parts = go.GetComponents<Component>();
+                if (!system || parts.Length != before.Length + 2 || !parts.Take(before.Length).SequenceEqual(before) ||
+                    parts[before.Length] != system || !(parts[before.Length + 1] is ParticleSystemRenderer renderer))
+                    throw new CliException(stale);
+                pair[0] = system;
+                pair[1] = renderer;
+                // Only the newly added emitter is configured. Do not stop
+                // child systems, start a preview or create/assign materials.
+                Undo.RecordObject(system, "Configure one-shot emitter");
+                Owner();
+                if (system.isPlaying) system.Stop(false, ParticleSystemStopBehavior.StopEmittingAndClear);
+                var main = system.main;
+                main.playOnAwake = false;
+                main.loop = false;
+                Readback();
+            }, Readback, () => Current());
+            return pair;
+        }
+
+        internal static JObject ReadParticles(GameObject go, Component[] pair, string requested)
+        {
+            bool renderer = requested == typeof(ParticleSystemRenderer).AssemblyQualifiedName;
+            var slots = go.GetComponents<Component>();
+            if ((!renderer && requested != typeof(ParticleSystem).AssemblyQualifiedName) ||
+                pair == null || pair.Length != 2 || !pair[0] || !pair[1] || slots.Length < 3 ||
+                slots[slots.Length-2] != pair[0] || slots[slots.Length-1] != pair[1] ||
+                !ParticleDefaults(pair[0] as ParticleSystem) || !(pair[1] is ParticleSystemRenderer))
+                throw new CliException("Particle slots or defaults changed. Check Unity.");
+            var page = EditorInspector.ReadAdded(go, pair[renderer ? 1 : 0]);
+            var companion = pair[renderer ? 0 : 1];
+            page["added"]["companion"] = new JObject {
+                ["type"]=companion.GetType().AssemblyQualifiedName, ["slot"]=slots.Length - (renderer ? 1 : 0),
+                ["key"]=EditorInspector.Key(companion)
+            };
+            page["added"]["particleDefaults"] = new JObject { ["playOnAwake"]=false, ["loop"]=false };
+            return page;
+        }
 
         static bool AudioFilter(Type t) => t == typeof(AudioChorusFilter) || t == typeof(AudioDistortionFilter) ||
             t == typeof(AudioEchoFilter) || t == typeof(AudioHighPassFilter) || t == typeof(AudioLowPassFilter) ||

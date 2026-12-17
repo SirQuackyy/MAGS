@@ -529,7 +529,7 @@ namespace Studio.AgentBridge
                 if (req.Command=="editor_objects" && (string)req.Args["action"]=="inspect" &&
                     ((string)req.Args["op"]=="revert" || (string)req.Args["op"]=="createUiChild" ||
                      (string)req.Args["op"]=="addUrp" || (string)req.Args["op"]=="addAudioFilter" ||
-                     (string)req.Args["op"]=="setElement") &&
+                     (string)req.Args["op"]=="addParticles" || (string)req.Args["op"]=="setElement") &&
                     (req.Role!="studio" || exitOnComplete))
                     throw new CliException("This Inspector review requires the attached desktop.");
                 if ((req.Command=="lighting_study" || req.Command=="lighting_apply_reviewed" ||

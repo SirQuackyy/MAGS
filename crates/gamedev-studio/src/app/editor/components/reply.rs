@@ -88,7 +88,7 @@ impl Editor {
         let Operation::Objects(args) = op else {
             return Some(result);
         };
-        if args["action"] != "inspect" || !matches!(args["op"].as_str(), Some("read" | "add" | ui_child::OP | pair::URP | pair::AUDIO | element::OP)) {
+        if args["action"] != "inspect" || !matches!(args["op"].as_str(), Some("read" | "add" | ui_child::OP | pair::URP | pair::AUDIO | pair::PARTICLES | element::OP)) {
             return Some(result);
         }
         let panel = &self.components;
@@ -121,7 +121,7 @@ impl Editor {
                         map.remove(key);
                     }
                 }
-                if matches!(args["op"].as_str(),Some(pair::URP|pair::AUDIO)) {
+                if matches!(args["op"].as_str(),Some(pair::URP|pair::AUDIO|pair::PARTICLES)) {
                     ensure!(panel.origin == identity(&state) && args["revision"] == self.state["revision"]
                         && pair::owner(&self.state,args) && pair::reviewed(&panel.catalog,&source)
                         && pair::matches(&panel.data,args,&state),

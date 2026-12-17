@@ -397,7 +397,7 @@ namespace Studio.AgentBridge
                 if (command=="catalog")
                 {
                     var catalog=InspectorCatalog.Page(go,args);
-                    if (catalog["items"].Any(item=>item["uiChild"]!=null || item["urpPair"]!=null || item["audioPair"]!=null))
+                    if (catalog["items"].Any(item=>item["uiChild"]!=null || item["urpPair"]!=null || item["audioPair"]!=null || item["particlePair"]!=null))
                     {
                         catalog["treeRevision"]=treeRevision;
                         catalog["sceneSet"]=state["sceneSet"];
@@ -443,14 +443,15 @@ namespace Studio.AgentBridge
                                 ["query"]=((string)args["type"]).Split(',')[0], ["page"]=0 });
                         return state;
                     }
-                    if (command!="add" && command!="addUrp" && command!="addAudioFilter" && command!="remove" && command!="toggle" && command!="set" && command!="setElement" && command!="revert")
+                    if (command!="add" && command!="addUrp" && command!="addAudioFilter" && command!="addParticles" && command!="remove" && command!="toggle" && command!="set" && command!="setElement" && command!="revert")
                         throw new CliException("Unknown Inspector action.");
                     if (command=="setElement" && (args["revision"]?.Type!=JTokenType.Integer ||
                         args["editorEpoch"]?.Type!=JTokenType.String || (string)args["editorEpoch"]!=Bridge.Epoch ||
                         args["id"]?.Type!=JTokenType.String))
                         throw new CliException("Refresh the collection in the attached Editor.");
                     if (command=="add") InspectorCatalog.CheckType((string)args["type"]);
-                    var pair=command=="addUrp" ? InspectorCatalog.AddUrpPair(go,args,VerifyStructuralOwner)
+                    var pair=command=="addParticles" ? InspectorCatalog.AddParticles(go,args,VerifyStructuralOwner)
+                        : command=="addUrp" ? InspectorCatalog.AddUrpPair(go,args,VerifyStructuralOwner)
                         : command=="addAudioFilter" ? InspectorCatalog.AddAudioPair(go,args,VerifyStructuralOwner) : null;
                     var addedComponent=pair!=null ? pair[0] : EditorInspectorEdit.ApplyGuarded(go,args,()=>
                     {
@@ -472,7 +473,8 @@ namespace Studio.AgentBridge
                                 read["key"]=args["key"];
                                 read["propertyPage"]=args["propertyPage"] ?? 0;
                             }
-                            state["inspector"]=command=="addAudioFilter" ? InspectorCatalog.ReadAudioPair(go,pair)
+                            state["inspector"]=command=="addParticles" ? InspectorCatalog.ReadParticles(go,pair,(string)args["type"])
+                                : command=="addAudioFilter" ? InspectorCatalog.ReadAudioPair(go,pair)
                                 : pair!=null ? InspectorCatalog.ReadUrpPair(go,pair)
                                 : command=="setElement" ? EditorInspector.ReadEditedElement(go,args)
                                 : command=="add" ? EditorInspector.ReadAdded(go,addedComponent)

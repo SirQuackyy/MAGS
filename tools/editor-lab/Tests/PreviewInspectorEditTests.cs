@@ -1005,6 +1005,107 @@ public class PreviewInspectorEditTests
     }
 
     Type Picker => edit.Assembly.GetType("Studio.AgentBridge.InspectorCatalog",true);
+    JObject ParticleRequest(Type primary)
+    {
+        var page=(JObject)Call(Picker,"Page",go,new JObject { ["query"]=primary.FullName,["page"]=0 });
+        var row=page["items"][0];
+        Assert.AreEqual(primary.AssemblyQualifiedName,(string)row["type"]);
+        Assert.IsNotEmpty((string)row["reason"],"Older clients must never issue a plain add.");
+        Assert.IsNull(row["prerequisite"]);
+        Assert.IsNull(row["audioPair"]);
+        var offer=row["particlePair"];
+        Assert.IsNotNull(offer);
+        Assert.AreEqual(1,(int)offer["version"]);
+        Assert.AreEqual(row["type"],offer["primary"]);
+        Assert.AreEqual((primary==typeof(ParticleSystem)?typeof(ParticleSystemRenderer):
+                         typeof(ParticleSystem)).AssemblyQualifiedName,(string)offer["extra"]);
+        Assert.IsFalse((bool)offer["playOnAwake"]);
+        Assert.IsFalse((bool)offer["loop"]);
+        return new JObject { ["op"]="addParticles",["type"]=row["type"],["label"]=row["name"],
+            ["particlePair"]=offer,["signature"]=page["signature"],["query"]=page["query"],["page"]=0 };
+    }
+
+    [TestCase(typeof(ParticleSystem))]
+    [TestCase(typeof(ParticleSystemRenderer))]
+    public void NativeParticlePairOpensRequestedSlotAndUndoesBothTogether(Type primary)
+    {
+        bool renderer=primary==typeof(ParticleSystemRenderer);
+        // One native pair straddling the page boundary, whichever row was chosen.
+        for (int i=0;i<5;i++) go.AddComponent<BoxCollider>();
+        var before=go.GetComponents<Component>();
+        var request=ParticleRequest(primary);
+        var plain=(JObject)Request(null,"add");
+        plain["type"]=primary.AssemblyQualifiedName;
+        Rejected(()=>Apply(plain));
+        var pair=(Component[])Call(Picker,"AddParticles",go,JObject.Parse(request.ToString()),null);
+        CollectionAssert.AreEqual(before.Concat(pair),go.GetComponents<Component>());
+        var emitter=pair[0] as ParticleSystem;
+        Assert.IsTrue(emitter);
+        Assert.IsInstanceOf<ParticleSystemRenderer>(pair[1]);
+        Assert.IsFalse(emitter.main.playOnAwake);
+        Assert.IsFalse(emitter.main.loop);
+        Assert.IsFalse(emitter.isPlaying);
+        foreach (var c in pair) Assert.IsNotEmpty((string)Call(edit,"RemoveIssue",c));
+        var page=(JObject)Call(Picker,"ReadParticles",go,pair,primary.AssemblyQualifiedName);
+        Assert.AreEqual(renderer ? 1 : 0,(int)page["page"]);
+        Assert.AreEqual(renderer ? 9 : 8,(int)page["focusSlot"]);
+        Assert.AreEqual(Key(pair[renderer ? 1 : 0]),(string)page["detail"]["key"]);
+        Assert.AreEqual(Key(pair[renderer ? 0 : 1]),(string)page["added"]["companion"]["key"]);
+        Assert.AreEqual(renderer ? 8 : 9,(int)page["added"]["companion"]["slot"]);
+        Assert.IsFalse((bool)page["added"]["particleDefaults"]["loop"]);
+        Assert.IsFalse((bool)page["added"]["particleDefaults"]["playOnAwake"]);
+        Rejected(()=>Call(Picker,"AddParticles",go,request,null));
+        Rejected(()=>Call(Picker,"ReadParticles",go,pair.Reverse().ToArray(),primary.AssemblyQualifiedName));
+        Rejected(()=>Call(Picker,"ReadParticles",go,pair,typeof(SpriteRenderer).AssemblyQualifiedName));
+        Undo.PerformUndo();
+        CollectionAssert.AreEqual(before,go.GetComponents<Component>());
+        Assert.IsFalse(pair[0]);
+        Assert.IsFalse(pair[1]);
+        Assert.IsTrue(box);
+    }
+
+    [Test]
+    public void ParticlePairRejectsConflictingRendererAndStaleOfferBeforeAdd()
+    {
+        var request=ParticleRequest(typeof(ParticleSystem));
+        var oldGroup=Undo.GetCurrentGroup();
+        var before=go.GetComponents<Component>();
+        foreach (string key in new[]{"playOnAwake","loop","owner","scene","count","extra","primary","version"})
+        {
+            var bad=(JObject)request.DeepClone();
+            bad["particlePair"][key]=true;
+            Rejected(()=>Call(Picker,"AddParticles",go,bad,null));
+        }
+        foreach (string key in new[]{"type","label","op","signature","query","page","uiChild","audioPair","urpPair"})
+        {
+            var bad=(JObject)request.DeepClone();
+            bad[key]="changed";
+            Rejected(()=>Call(Picker,"AddParticles",go,bad,null));
+        }
+        var plain=(JObject)Request(null,"add");
+        plain["type"]=typeof(MeshFilter).AssemblyQualifiedName;
+        plain["particlePair"]=request["particlePair"];
+        Rejected(()=>Apply(plain));
+        Rejected(()=>Call(Picker,"AddAudioPair",go,request,null));
+        Assert.AreEqual(oldGroup,Undo.GetCurrentGroup());
+        CollectionAssert.AreEqual(before,go.GetComponents<Component>());
+        int calls=0;
+        SpriteRenderer other=null;
+        Action late=()=>{if (++calls==2) other=go.AddComponent<SpriteRenderer>();};
+        Rejected(()=>Call(Picker,"AddParticles",go,request,late));
+        Assert.AreEqual(2,calls);
+        Assert.IsTrue(other);
+        CollectionAssert.AreEqual(before.Concat(new Component[]{other}),go.GetComponents<Component>());
+        foreach (var k in new[]{typeof(ParticleSystem),typeof(ParticleSystemRenderer)})
+        {
+            var page=(JObject)Call(Picker,"Page",go,new JObject { ["query"]=k.FullName });
+            Assert.IsNull(page["items"][0]["particlePair"]);
+            Assert.IsNotEmpty((string)page["items"][0]["reason"]);
+        }
+        Assert.IsFalse(go.GetComponent<ParticleSystem>());
+        Assert.IsFalse(go.GetComponent<ParticleSystemRenderer>());
+    }
+
     JObject AudioRequest(Type filter)
     {
         var page=(JObject)Call(Picker,"Page",go,new JObject { ["query"]=filter.FullName,["page"]=0 });

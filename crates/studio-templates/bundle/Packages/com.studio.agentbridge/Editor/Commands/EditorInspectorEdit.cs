@@ -105,6 +105,7 @@ namespace Studio.AgentBridge
             }
         }
 
+        internal const string ParticlesRequired = "Add the paired particle system and renderer in Unity.";
         internal const string UrpRequired = "Add this component with its URP data in Unity.";
         internal static string AddIssue(GameObject go,Type type) => DescribeAddIssue(go,type,out _);
 
@@ -134,7 +135,7 @@ namespace Studio.AgentBridge
                 type!=typeof(AudioSource))
                 return "Already attached. Add another instance in Unity if supported.";
             if (type==typeof(ParticleSystem) || type==typeof(ParticleSystemRenderer))
-                return "Add the paired particle system and renderer in Unity.";
+                return ParticlesRequired;
             if ((type==typeof(Rigidbody) && parts.Any(c=>c is Rigidbody2D || c is CharacterController || c is ArticulationBody)) ||
                 (type==typeof(Rigidbody2D) && parts.Any(c=>c is Rigidbody)) ||
                 ((type==typeof(CharacterController) || type==typeof(ArticulationBody)) && parts.Any(c=>c is Rigidbody)))
@@ -842,7 +843,7 @@ namespace Studio.AgentBridge
             {
                 if (applying) throw new CliException("Finish the current Inspector change first.");
                 if (args["fieldFind"] != null) throw new CliException("Field search is read only.");
-                if (args["urpPair"]!=null || args["audioPair"]!=null || args["uiChild"]!=null)
+                if (args["urpPair"]!=null || args["audioPair"]!=null || args["particlePair"]!=null || args["uiChild"]!=null)
                     throw new CliException("Open the separate structural review in Add Component.");
                 Require(ObjectIssue(go));
                 var op=Text(args,"op",16);

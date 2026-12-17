@@ -32,6 +32,7 @@ pub(super) fn find_required(item: &Value) -> Option<Value> {
     let (name, assembly) = target.split_once(',')?;
     if pair::audio_base(&item["prerequisite"])
         || item.get("audioPair").is_some()
+        || item.get("particlePair").is_some()
         || text(item, "reason").is_empty()
         || text(item, "type").is_empty()
         || text(item, "name").is_empty()
@@ -137,7 +138,7 @@ impl Components {
                 self.picker.dismissed_read = false;
                 Spot::Row(0)
             }
-            "add" | ui_child::OP | pair::URP | pair::AUDIO => Spot::Review,
+            "add" | ui_child::OP | pair::URP | pair::AUDIO | pair::PARTICLES => Spot::Review,
             "cancel" => {
                 let Some(add) = self.confirm.as_ref().filter(|c| c["op"] == "add" || scoped_offer(c)) else {
                     return;
@@ -429,6 +430,41 @@ mod tests {
             "type":"UnityEngine.FixedJoint, UnityEngine.PhysicsModule","name":"Fixed Joint",
             "reason":"Add Rigidbody first.","prerequisite":"UnityEngine.Rigidbody, UnityEngine.PhysicsModule"
         }]})
+    }
+
+    #[test]
+    fn particle_keyboard_review_can_cancel_but_never_add_an_unpaired_system() {
+        let system = "UnityEngine.ParticleSystem, UnityEngine.ParticleSystemModule";
+        let renderer = "UnityEngine.ParticleSystemRenderer, UnityEngine.ParticleSystemModule";
+        let mut data = json!({"page":0,"pages":1,"query":"Particle","signature":"a".repeat(64),
+            "sceneSet":"b".repeat(32),"treeRevision":5,"items":[{
+                "name":"Particle System Renderer","type":renderer,"reason":"Use both.",
+                "particlePair":{"version":1,"owner":"parent","ownerName":"Board","scene":"Assets/Board.unity",
+                    "primary":renderer,"extra":system,"count":2,"playOnAwake":false,"loop":false}}]});
+        let q = offered(&data, &data["items"][0]).unwrap();
+        assert_eq!(navigate(Row(0), "enter", &data), Some(Request(q.clone())));
+        assert_eq!(navigate(Review, "enter", &data), Some(Stay));
+        assert_eq!(
+            navigate(Review, "escape", &data),
+            Some(Request(json!({"op":"cancel"})))
+        );
+        let mut c = Components {
+            catalog: data.clone(),
+            ..Default::default()
+        };
+        c.origin = json!(["u", "parent", "Assets/Board.unity", false]);
+        c.data = json!({"count":2});
+        assert_eq!(c.confirmed(q.clone()).unwrap(), q);
+        c.catalog["items"][0]["particlePair"]["loop"] = json!(true);
+        assert!(c.confirmed(q).is_err());
+        assert_eq!(navigate(Row(0), "enter", &c.catalog), Some(Stay));
+        data["items"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("particlePair");
+        assert_eq!(navigate(Row(0), "enter", &data), Some(Stay));
+        data["items"][0]["reason"] = json!("");
+        assert_eq!(navigate(Row(0), "enter", &data), Some(Stay));
     }
 
     #[test]
