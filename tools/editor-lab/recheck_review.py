@@ -105,6 +105,13 @@ def run(args):
 
     need(not git("remote") and not git("status", "--porcelain", "--untracked-files=no"), "Unexpected checkout")
     proofs = [json.loads(line.split(" ", 1)[1]) for line in lines if line.startswith("MAGS_CHECK_PROOF ")]
+    if args.scenario == "receipt":
+        from review_receipt import verify
+        evidence = verify(root, git, lines)
+        (out / "verified.json").write_text(json.dumps(evidence, indent=2) + "\n")
+        print("PASS native receipt presentation with simulated compile rows on a local Git diff")
+        print("No Unity run, recheck or merge. Stale callback refused.", evidence["candidate"])
+        return
     if args.scenario == "branch-recovery":
         from review_recovery import verify
         receipt = verify(root, git, lines)
@@ -263,7 +270,7 @@ def run(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--scenario", choices=("merge", "apply", "discard", "image", "scene", "model", "branch-recovery"), default="merge")
+    parser.add_argument("--scenario", choices=("merge", "apply", "discard", "image", "scene", "model", "branch-recovery", "receipt"), default="merge")
     parser.add_argument("--model-sample", type=Path, help="Marked, disconnected North Pier preview sample")
     parser.add_argument("--axes", action="store_true", help="Exercise local axes in compound scene review")
     parser.add_argument("--scene-pair", type=Path, help="Verified menu_review.py directory")
