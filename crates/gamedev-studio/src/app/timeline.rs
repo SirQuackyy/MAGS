@@ -66,6 +66,21 @@ impl TimelineUi {
             && self.fork_turn.is_none()
     }
 
+    #[cfg(debug_assertions)]
+    pub(in crate::app) fn select_recorded_fixture(&mut self) -> Option<i64> {
+        let id = self.events.iter().find(|event| {
+            event.kind == EventKind::ToolCall && event.item_id.as_deref() == Some("console-fixture")
+        })?.id;
+        self.view.select(Some(id));
+        Some(id)
+    }
+
+    #[cfg(debug_assertions)]
+    pub(in crate::app) fn shows_recorded_fixture(&self, id: i64) -> bool {
+        self.view.shows(id, EventKind::ToolCall)
+            && self.events.iter().any(|event| event.id == id && event.item_id.as_deref() == Some("console-fixture"))
+    }
+
     fn close_fork(&mut self, cx: &mut Context<StudioApp>) {
         if let (Some(thread), Some(turn)) = (&self.thread, self.fork_turn.take()) {
             let text = self.fork_input.update(cx, |t, _| t.take());

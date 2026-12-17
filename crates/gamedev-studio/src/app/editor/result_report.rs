@@ -34,14 +34,7 @@ pub(in crate::app) fn recorded_result<'a>(
     complete: bool,
     role: studio_core::Role,
 ) -> Result<&'a str, &'static str> {
-    let tool = title
-        .strip_prefix("⚙ ")
-        .and_then(|t| t.strip_prefix(studio_core::codex::agent::STUDIO_MCP_SERVER))
-        .and_then(|t| t.strip_prefix('.'))
-        .filter(|id| {
-            studio_core::capability_catalog::tools().any(|known| known == *id) && role.may_call(id)
-        });
-    if tool.is_none() {
+    if recorded_tool(title, role).is_none() {
         return Err("Only recognized Studio tool results for this role can be inspected.");
     }
     if !complete {
@@ -65,6 +58,14 @@ pub(in crate::app) fn recorded_result<'a>(
         return Err("The recorded result was empty.");
     }
     Ok(result)
+}
+
+pub(in crate::app) fn recorded_tool(title: &str, role: studio_core::Role) -> Option<&str> {
+    title
+        .strip_prefix("⚙ ")?
+        .strip_prefix(studio_core::codex::agent::STUDIO_MCP_SERVER)?
+        .strip_prefix('.')
+        .filter(|id| studio_core::capability_catalog::tools().any(|known| known == *id) && role.may_call(id))
 }
 
 fn bounded(s: &str, limit: usize) -> String {

@@ -185,6 +185,16 @@ pub(super) async fn open(home: PathBuf) -> Result<Fixture> {
         )?;
         studio.db.set_task_thread(&id, task, thread, None)?;
     }
+    if super::recorded_tool::enabled() {
+        use studio_core::{codex::protocol::method, timeline::Recorder};
+        Recorder::new(studio.db.clone()).on_notification(method::ITEM_COMPLETED, &json!({
+            "threadId":"light-thread", "turnId":"read-only-fixture",
+            "item":{"type":"mcpToolCall", "id":"console-fixture", "server":studio_core::codex::agent::STUDIO_MCP_SERVER,
+                "tool":"unity_console","status":"completed","arguments":{},
+                "result":{"structuredContent":{"status":"ok","count":3}}}
+        }));
+        ensure!(studio.timeline_events("light-thread")?.len() == 1);
+    }
     // An approval value in a disposable database only. Never call any
     // approval, scheduling, start or retry action to construct this snapshot.
     studio.db.set_gate(&id, GateState::Approved)?;

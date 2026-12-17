@@ -1,7 +1,14 @@
 //! One selected, saved event per workspace. Never send its arguments to the
 //! form, load an attachment named inside it or re-run a tool to fill a gap.
 use super::*;
-use crate::app::editor::result_report::{recorded_result, Document, Request};
+use crate::app::{
+    editor::{
+        result_report::{recorded_result, recorded_tool, Document, Request},
+        routes,
+        shortcuts::Command,
+    },
+    Tab,
+};
 use std::sync::Weak;
 use studio_core::{engine::Studio, Role};
 
@@ -12,6 +19,7 @@ pub(super) struct Recorded {
     id: i64,
     role: Role,
     report: Result<Document, String>,
+    opened_tool: Option<(Tab, &'static str)>,
 }
 
 impl Recorded {
@@ -20,9 +28,12 @@ impl Recorded {
     }
 
     fn current(&self, app: &StudioApp) -> bool {
+        app.tab == Tab::Blueprint && self.same_recording(app)
+    }
+
+    fn same_recording(&self, app: &StudioApp) -> bool {
         let t = &app.timeline_ui;
-        app.tab == crate::app::Tab::Blueprint
-            && t.view.shows(self.id, EventKind::ToolCall)
+        t.view.shows(self.id, EventKind::ToolCall)
             && t.thread.as_deref() == Some(self.thread.as_str())
             && t.view.current(&self.controls)
             && app.model.selected_idea.as_deref() == Some(t.idea.as_str())
@@ -117,11 +128,74 @@ impl StudioApp {
                 id: e.id,
                 role: thread.role,
                 report,
+                opened_tool: None,
             });
         }
-        match &self.timeline_ui.saved_result.as_ref().unwrap().report {
+        let recorded = self.timeline_ui.saved_result.as_ref().unwrap();
+        let result = match &recorded.report {
             Ok(document) => document.view(&self.nav.workflow_controls, browse, cx),
             Err(message) => note(message.clone()),
+        };
+        if !self.editor_visible() {
+            return result;
         }
+        let Some((tab, tool)) = recorded_tool(&e.title, thread.role).and_then(routes::lookup) else {
+            return result;
+        };
+        let id = recorded.id;
+        let ticket = recorded.controls.clone();
+        let open_tool = crate::widgets::button("recorded-open-tool", "Open tool", MUTED);
+        #[cfg(debug_assertions)]
+        let open_tool = crate::app::studio::tasks::mark_replay_target("recorded-open-tool", open_tool, cx);
+        div().flex().flex_col().gap_1()
+            .child(open_tool.on_click(cx.listener(move |app, _, w, cx| {
+                    if w.pending_input().is_some() || !app.editor_unobstructed()
+                        || !app.timeline_ui.saved_result.as_ref().is_some_and(|r| {
+                            r.id == id && ticket.ptr_eq(&r.controls) && r.current(app)
+                        })
+                    {
+                        return;
+                    }
+                    app.editor_command(Command::Locate(tab, tool), cx);
+                    if app.tool_is_open(tab, tool) {
+                        if let Some(recorded) = &mut app.timeline_ui.saved_result {
+                            recorded.opened_tool = Some((tab, tool));
+                        }
+                    }
+                    cx.notify();
+                })))
+            .child(result)
+    }
+
+    pub(in crate::app) fn back_to_recorded_tool_result(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
+        let recorded = self.timeline_ui.saved_result.as_ref()?;
+        let (tab, tool) = recorded.opened_tool?;
+        if !self.tool_is_open(tab, tool) || !recorded.same_recording(self) {
+            return None;
+        }
+        let id = recorded.id;
+        let ticket = recorded.controls.clone();
+        let back = crate::widgets::button("tool-back-to-history", "Back to recorded result", MUTED);
+        #[cfg(debug_assertions)]
+        let back = crate::app::studio::tasks::mark_replay_target("tool-back-to-history", back, cx);
+        Some(back.on_click(cx.listener(move |app, _, w, cx| {
+                if w.pending_input().is_some() || !app.editor_unobstructed()
+                    || !app.tool_is_open(tab, tool)
+                    || !app.timeline_ui.saved_result.as_ref().is_some_and(|r| {
+                        r.id == id && ticket.ptr_eq(&r.controls)
+                            && r.opened_tool == Some((tab, tool)) && r.same_recording(app)
+                    })
+                {
+                    return;
+                }
+                if let Some(recorded) = &mut app.timeline_ui.saved_result {
+                    recorded.opened_tool = None;
+                }
+                app.editor_command(Command::Page(Tab::Blueprint), cx);
+                cx.notify();
+            })))
     }
 }

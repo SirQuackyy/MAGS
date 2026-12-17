@@ -298,3 +298,27 @@ fn cached_document_remembers_its_place_but_an_earlier_visit_cannot_navigate_it()
     assert_eq!(report.current().0, &json!(7));
     assert!(!report.apply(fresh.current(&returned).unwrap()));
 }
+
+#[test]
+fn every_recorded_studio_tool_resolves_to_its_role_scoped_editor_home() {
+    use crate::app::editor::routes;
+    let server = studio_core::codex::agent::STUDIO_MCP_SERVER;
+    let mut tools = 0;
+    let mut grants = 0;
+    for id in studio_core::capability_catalog::tools() {
+        tools += 1;
+        let title = format!("⚙ {server}.{id}");
+        for role in studio_core::roles::ALL_ROLES {
+            let result = recorded_tool(&title, role).and_then(routes::lookup);
+            if role.may_call(id) {
+                assert_eq!(result.map(|(_, found)| found), Some(id));
+                grants += 1;
+            } else {
+                assert!(result.is_none(), "{role:?} must not open {id} from history");
+            }
+        }
+    }
+    assert_eq!((tools, grants), (191, 444));
+    let title = format!("⚙ other-server.{}", "unity_console");
+    assert!(studio_core::roles::ALL_ROLES.iter().all(|role| recorded_tool(&title, *role).is_none()));
+}

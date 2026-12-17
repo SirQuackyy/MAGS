@@ -90,7 +90,7 @@ def retry_script(before, after):
     ]
 
 
-def trace(log, retry=False):
+def trace(log, retry=False, recorded_tool=False):
     for pattern in ("MAGS_RECEIPT", "MAGS_FLOW_FAILED", "panicked at", "MAGS_CHECK_FAILED"):
         need(pattern not in log, "Unexpected command, failed replay or panic")
     events = []
@@ -108,6 +108,13 @@ def trace(log, retry=False):
     need(len(set(hashes)) == 3 and all(isinstance(x, str) and re.fullmatch("[a-f0-9]{40}", x)
                                       and x != "0" * 40 for x in hashes)
          and re.fullmatch("[a-f0-9]{64}", seed["plan"]), "Invalid Git or plan identity")
+    if recorded_tool:
+        steps = [("CLICK", "row-light"), ("CLICK", "timeline"), ("CLICK", "recorded-open-tool"),
+                 ("HISTORY", "opened"), ("CLICK", "tool-back-to-history"),
+                 ("HISTORY", "returned"), ("DONE", "")]
+        need(exact(events[1:], steps), "Wrong recorded result or return route")
+        return dict(fixture=seed, clicks=[v for k, v in steps if k == "CLICK"],
+                    returnedToRecordedTool=True, execution="synthetic history, no invocation")
     if retry:
         rows = [v for k, v in events if k == "RETRY"]
         need(len(rows) == 11 and all(isinstance(v, dict) for v in rows), "Missing recovery observation")
@@ -231,7 +238,7 @@ def retry_pins(conn):
             for records in ([], effects)]
 
 
-def database(root, seed, tree, blob, revisions=None):
+def database(root, seed, tree, blob, revisions=None, recorded_tool=False):
     db = checked(root / ".gamedev-studio/studio.db")
     for suffix in ("-wal", "-journal", "-shm"):
         sidecar = db.with_name(db.name + suffix)
@@ -277,11 +284,14 @@ def database(root, seed, tree, blob, revisions=None):
         need(not any(k.startswith(("plan-v1:", "inputs-v1:", "output-v1:", "main-merge:", "merge-done:",
                                    "mags-pause:", "mags-drain:", "mags-cancelled:", "effect-v1:", "verified-v1:"))
                      and k not in expected for k in metadata), "Unexpected task or workflow action")
-        for table in ("backlog", "checkpoints", "token_usage", "token_ledger", "thread_events", "turn_commits"):
+        for table in ("backlog", "checkpoints", "token_usage", "token_ledger", "turn_commits"):
             need(conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is None, "Unexpected execution evidence")
+        recorded = conn.execute("SELECT thread_id,item_id,kind,status,truncated FROM thread_events").fetchall()
+        expected_record = [("light-thread", "console-fixture", "tool-call", "completed", 0)] if recorded_tool else []
+        need(recorded == expected_record, "A recorded tool event was changed or executed")
 
 
-def run(binary, out, hold_ms, retry=False):
+def run(binary, out, hold_ms, retry=False, recorded_tool=False):
     need(sys.platform == "darwin" and 0 <= hold_ms <= 3500, "Use a Mac and a hold of 0–3500 ms")
     binary = binary.resolve(strict=True)
     need(binary.is_file() and os.access(binary, os.X_OK), "Missing development desktop")
@@ -307,15 +317,17 @@ def run(binary, out, hold_ms, retry=False):
                MAGS_WORKFLOW_HOLD_MS=str(hold_ms))
     if retry:
         env["MAGS_WORKFLOW_RETRY"] = "1"
+    if recorded_tool:
+        env["MAGS_WORKFLOW_RECORDED_TOOL"] = "1"
     log = out / "input.log"
     with log.open("x") as stream:
         subprocess.run([binary], cwd=out, env=env, stdout=stream, stderr=subprocess.STDOUT,
                        check=True, timeout=95)
-    result = trace(checked(log).read_text(), retry)
+    result = trace(checked(log).read_text(), retry, recorded_tool)
     need(identities(roots) == identity and not os.path.lexists(roots[0] / ".git"),
          "Replaced fixture, marker or repository")
     tree, blob = git_proof(roots[1], result["fixture"])
-    database(roots[1], result["fixture"], tree, blob, result.get("revisions"))
+    database(roots[1], result["fixture"], tree, blob, result.get("revisions"), recorded_tool)
     result.update(verifiedInputTree=tree, verifiedOutputBlob=blob, fixtureRecordsMatch=True,
                   recordedTokenRows=0, logSha256=sha(log.read_bytes()), binarySha256=binary_hash)
     with (out / "verified.json").open("x") as stream:
@@ -329,7 +341,10 @@ if __name__ == "__main__":
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--hold-ms", type=int, default=0)
-    parser.add_argument("--retry", action="store_true",
-                        help="Exercise local retry review and disputed receipt refusal without running tasks")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--retry", action="store_true",
+                      help="Exercise local retry review and disputed receipt refusal without running tasks")
+    mode.add_argument("--recorded-tool", action="store_true",
+                      help="Open the owning panel and return to the same read-only tool event")
     args = parser.parse_args()
-    run(args.binary, args.out, args.hold_ms, args.retry)
+    run(args.binary, args.out, args.hold_ms, args.retry, args.recorded_tool)

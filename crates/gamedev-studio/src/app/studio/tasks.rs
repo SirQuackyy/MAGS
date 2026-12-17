@@ -8,6 +8,8 @@ mod order;
 pub(super) mod retry;
 #[cfg(debug_assertions)]
 mod replay;
+#[cfg(debug_assertions)]
+pub(in crate::app) use replay::mark as mark_replay_target;
 pub(super) use order::priority;
 use order::{status, Rows};
 

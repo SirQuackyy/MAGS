@@ -55,7 +55,7 @@ static ROUTES: LazyLock<Vec<Route>> = LazyLock::new(|| {
 pub(in crate::app) fn route(tab: Tab) -> Option<&'static Route> {
     ROUTES.iter().find(|r| r.tab == tab)
 }
-pub(super) fn lookup(id: &str) -> Option<(Tab, &'static str)> {
+pub(in crate::app) fn lookup(id: &str) -> Option<(Tab, &'static str)> {
     ROUTES.iter().find_map(|r| {
         r.tools
             .split_ascii_whitespace()

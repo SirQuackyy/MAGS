@@ -12,6 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 mod fixture;
+mod recorded_tool;
 mod retry_check;
 use fixture::Fixture;
 
@@ -31,7 +32,7 @@ pub(super) fn mark_action(
     mark(target, view, cx)
 }
 
-pub(super) fn mark(
+pub(in crate::app) fn mark(
     name: &'static str,
     view: Stateful<Div>,
     cx: &Context<StudioApp>,
@@ -90,8 +91,13 @@ impl StudioApp {
                         {
                             current.take();
                         }
+                        let backend = s.backend.clone();
                         s.backend.rt.spawn(async move {
-                            fixture.studio.shutdown().await;
+                            if recorded_tool::enabled() && backend.engines.active().is_some_and(|active| Arc::ptr_eq(&active, &fixture.studio)) {
+                                backend.engines.shutdown_all().await;
+                            } else {
+                                fixture.studio.shutdown().await;
+                            }
                         })
                     });
                     let done = if let Ok(job) = closed {
@@ -129,7 +135,7 @@ struct Lab<'a> {
 impl Lab<'_> {
     fn check(&self, s: &StudioApp) -> Result<()> {
         ensure!(
-            s.tab == Tab::Blueprint
+            (s.tab == Tab::Blueprint || recorded_tool::enabled() && s.tool_is_open(Tab::CodeHealth, "unity_console"))
                 && s.backend.config().projects.is_empty()
                 && s.offline_lab_window(self.hub) == Some(self.window)
                 && s.model.selected_idea.as_ref() == Some(&self.f.id)
@@ -388,6 +394,9 @@ async fn run(
     wait(cx, 380).await;
     if retry_check::enabled() {
         return retry_check::run(&lab, cx, hold).await;
+    }
+    if recorded_tool::enabled() {
+        return recorded_tool::run(&lab, cx, hold).await;
     }
     lab.observe(cx, "start", "", false)?;
     lab.click(cx, "cursor").await?;

@@ -163,6 +163,10 @@ impl PanelOutput {
 }
 
 impl StudioApp {
+    pub(in crate::app) fn tool_is_open(&self, tab: Tab, id: &str) -> bool {
+        self.tab == tab && self.editor.tool_detail.is_some_and(|(owner, name)| owner == tab && name == id)
+    }
+
     // A project switch can race a tool finishing. Never show a path from a
     // different root or follow a relative traversal into another project.
     fn panel_outputs(&self, source: PanelOutput) -> Vec<PathBuf> {
@@ -237,6 +241,7 @@ impl StudioApp {
             .gap_2()
             .p_2()
             .children(back)
+            .children(self.back_to_recorded_tool_result(cx))
             .child(
                 row()
                     .flex_none()
