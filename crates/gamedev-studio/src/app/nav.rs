@@ -290,7 +290,8 @@ pub struct NavUi {
     pub repair_note: Option<(String, String, gpui::Entity<crate::widgets::TextInput>)>,
     pub repair_confirm: Option<(String, String)>,
     pub repair_pending: std::collections::HashMap<String, (&'static str, std::sync::Weak<()>)>,
-    pub confirm_workflow: Option<(String,bool)>,
+    pub(super) workflow_controls: std::sync::Arc<()>,
+    pub(super) confirm_workflow: Option<std::sync::Arc<super::studio::Confirmation>>,
     pub event_detail: Option<String>,
     /// Tab seen at the last render (to record recents however the tab changed).
     pub last_tab: Option<Tab>,
@@ -380,6 +381,9 @@ impl StudioApp {
         if self.nav.last_tab != Some(self.tab) {
             if self.tab != Tab::Blueprint { self.nav.show_graph = false; }
             self.nav.repair_preview = None;
+            self.nav.confirm_workflow = None;
+            self.nav.repair_confirm = None;
+            self.nav.workflow_controls = std::sync::Arc::new(());
             self.nav.last_tab = Some(self.tab);
             self.nav.guide_open = false;
             if push_recent(&mut self.nav.prefs.recent_tabs, self.tab) && self.nav.dirty_since_ms.is_none() {
