@@ -29,7 +29,11 @@ struct Transport {
     private struct CommandConflict: Decodable { let error: String }
     let profile:Profile
     let token:String
+    #if DEBUG && targetEnvironment(simulator) && MAGS_MERGE_FIXTURE
+    var send:(URLRequest) async throws -> (Data,URLResponse) = { _ in throw Issue.account }
+    #else
     var send:(URLRequest) async throws -> (Data,URLResponse) = { try await NoRedirect.session.data(for:$0) }
+    #endif
     private func request(_ path:String, body:Data? = nil, method:String = "GET", binary:Bool = false,isDecision:Bool = false,
                          authorize:(@MainActor () -> Bool)? = nil) async throws -> Data {
         _ = try profile.checked()

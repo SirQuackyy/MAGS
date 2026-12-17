@@ -1718,6 +1718,9 @@ private struct MergeCheckRows:View {
 }
 
 private struct MergeRecovery:View {
+    #if DEBUG && targetEnvironment(simulator) && MAGS_MERGE_FIXTURE
+    @EnvironmentObject private var simulator:MergeSimulator
+    #endif
     @EnvironmentObject private var studio:Studio
     let feed,scope,idea:String
     let paused:Bool
@@ -1808,7 +1811,12 @@ private struct MergeRecovery:View {
                 Text("Waiting for a repair option from this desktop. Keep MAGS open and check its connection.").font(.footnote)
             }
         }
-        .task(id:revision+String(reload)){await load()}
+        .task(id:revision+String(reload)){
+            await load()
+            #if DEBUG && targetEnvironment(simulator) && MAGS_MERGE_FIXTURE
+            await exerciseRepair()
+            #endif
+        }
         .task(id:peerKey+revision+target){await loadAdvice()}
         .onChange(of:revision){_,_ in
             approval=nil;showApproval=false;showAll=false;search="";showOptions=false
@@ -2060,13 +2068,14 @@ private struct MergeRecovery:View {
             Button(v.approvalTitle){approval=confirmation;showApproval=approval != nil}
                 .buttonStyle(EditorButton(primary:true)).disabled(!canSend || confirmation==nil || (editingFeedback && feedbackRevision==revision))
                 .confirmationDialog(v.approvalTitle+" on "+studio.desktopName(feed)+"?",isPresented:$showApproval,titleVisibility:.visible){
-                    Button(v.approvalTitle){
-                        guard let a=approval,a==confirmation else{status="The review changed. Inspect again.";return}
-                        send("repair-apply",expected:a.offer)
-                    }
+                    Button(v.approvalTitle){confirmApply()}
                     Button("Cancel",role:.cancel){}
                 }message:{Text(v.approvalDetail)}
         }
+    }
+    private func confirmApply() {
+        guard let a=approval,a==confirmation else{status="The review changed. Inspect again.";return}
+        send("repair-apply",expected:a.offer)
     }
     private func load() async {
         let key=revision
@@ -2237,6 +2246,9 @@ struct WorkflowMergeChecks:View {
 // Only a complete, verified diff can enable a local merge. Source code travels
 // through the same immutable workspace object path as the synced project files.
 private struct MacMergeReview: View {
+    #if DEBUG && targetEnvironment(simulator) && MAGS_MERGE_FIXTURE
+    @EnvironmentObject private var simulator:MergeSimulator
+    #endif
     @EnvironmentObject private var studio:Studio
     let feed,scope,session:String
     let offer:MacMerge
@@ -2314,8 +2326,10 @@ private struct MacMergeReview: View {
         .navigationTitle("Review merge")
         .navigationBarTitleDisplayMode(.inline)
         .task(id:offer.digest+String(current)){
-            if !current { confirmation=false;return }
-            await load()
+            if current {await load()} else {confirmation=false}
+            #if DEBUG && targetEnvironment(simulator) && MAGS_MERGE_FIXTURE
+            await exerciseMerge()
+            #endif
         }
         .confirmationDialog("Merge into "+(detail?.branch ?? "the project")+" on Mac?",isPresented:$confirmation,titleVisibility:.visible) {
             Button("Approve and merge on desktop"){Task{await decide()}}
@@ -2396,6 +2410,9 @@ private struct MacMergeReview: View {
 
 
 private struct MacMergeFile:View {
+    #if DEBUG && targetEnvironment(simulator) && MAGS_MERGE_FIXTURE
+    @EnvironmentObject private var simulator:MergeSimulator
+    #endif
     @EnvironmentObject private var studio:Studio
     let change:MacMerge.Change
     let plan:MacMerge.Detail
@@ -2446,6 +2463,16 @@ private struct MacMergeFile:View {
             } else { Text("This file has no line diff.").foregroundStyle(.secondary) }
         }
         .navigationTitle(change.name)
+        #if DEBUG && targetEnvironment(simulator) && MAGS_MERGE_FIXTURE
+        .task {
+            guard simulator.next=="lfs" else{return}
+            await preview()
+            precondition(notice==MacMerge.Change.PreviewIssue.lfsHash.rawValue && result==nil && store==nil)
+            await simulator.capture("lfs",enabled:false,reason:"lfsHash")
+            studio.devices=[simulator.owner()]
+            simulator.path.append(.repair)
+        }
+        #endif
         .navigationBarTitleDisplayMode(.inline)
         .environment(\.defaultMinListRowHeight,24)
     }
@@ -3520,3 +3547,86 @@ private struct FailureReport: View {
         }
     }
 }
+
+#if DEBUG && targetEnvironment(simulator) && MAGS_MERGE_FIXTURE
+// Drive the same views and handlers as the user. The simulator runner records
+// a frame for each state. No platform events or SwiftUI taps are synthesized.
+struct MergeSimulatorScreens:View {
+    @StateObject private var simulator=MergeSimulator()
+    var body:some View {
+        NavigationStack(path:$simulator.path) {
+            MacMergeReview(feed:simulator.feed,scope:simulator.scope,session:simulator.session,offer:simulator.initial)
+                .navigationDestination(for:MergeSimulator.Screen.self){page in
+                    switch page {
+                    case .file:
+                        MacMergeFile(change:simulator.detail.files[0],plan:simulator.detail,scope:simulator.scope)
+                    case .repair:
+                        List {
+                            MergeRecovery(feed:simulator.feed,scope:simulator.scope,idea:simulator.idea,paused:false)
+                        }.navigationTitle("Merge recovery").navigationBarTitleDisplayMode(.inline)
+                    }
+                }
+        }
+        .environmentObject(simulator).environmentObject(simulator.studio)
+        .safeAreaInset(edge:.bottom) {
+            Label("Offline fixture · Simulated Mac",systemImage:"iphone").font(.caption.bold())
+                .frame(maxWidth:.infinity).padding(7).background(Color.chrome)
+        }
+        .task(id:simulator.path) {
+            guard simulator.path.isEmpty,simulator.next=="away",let ticket=simulator.ticket else{return}
+            let app=simulator.studio
+            app.suspendDesktops()
+            app.devices=[simulator.owner(receipt:.init(id:ticket,op:"merge",state:"stale"))]
+            let hold=app.repairDecision(simulator.repair,feed:simulator.feed,scope:simulator.scope)
+            precondition(app.repairRequests.isEmpty && hold.pending(on:app.devices.first))
+            await simulator.capture("away",enabled:false,held:true)
+            simulator.path=[.repair]
+        }
+    }
+}
+
+private extension MacMergeReview {
+    func exerciseMerge() async {
+        switch simulator.next {
+        case "ready":
+            precondition(enabled && detail?.head==simulator.detail.head && reviewed?.digest==offer.digest)
+            await simulator.capture("ready",enabled:enabled)
+            studio.devices=[simulator.owner(simulator.replacement)]
+        case "changed":
+            await decide()
+            precondition(!enabled && !current && receipt==nil && !identity.pending(on:device))
+            precondition(device?.merges?.items==[simulator.replacement] && detail?.head==simulator.detail.head)
+            await simulator.capture("changed",enabled:enabled,reason:"integrationHead")
+            simulator.path=[.file]
+        default:break
+        }
+    }
+}
+
+private extension MergeRecovery {
+    func exerciseRepair() async {
+        guard let offer,offer==simulator.repair,verified?.stage=="review" else{return}
+        expanded=revision;showAll=true;search=""
+        let initial=simulator.next
+        if initial=="review" {
+            precondition(canSend && confirmation != nil && pendingApply==nil)
+            await simulator.capture("review",enabled:canSend)
+            approval=confirmation
+            confirmApply()
+            for _ in 0..<300 where request?.pending==true {try! await Task.sleep(for:.milliseconds(30))}
+            precondition(request?.error != nil && request?.receipt==nil && pendingApply != nil && !canSend)
+            await simulator.capture("lost",enabled:canSend,held:pendingApply != nil)
+            simulator.path=[]
+        } else if initial=="held",let ticket=simulator.ticket {
+            precondition(request==nil && pendingApply != nil && !canSend)
+            approval=confirmation
+            confirmApply()
+            precondition(request==nil && pendingApply != nil && !canSend)
+            await simulator.capture("held",enabled:canSend,held:pendingApply != nil,reason:"wrongOperation")
+            studio.devices=[simulator.owner(receipt:.init(id:ticket,op:"repair-apply",state:"stale"))]
+            precondition(request==nil && pendingApply==nil && canSend)
+            await simulator.capture("rejected",enabled:canSend,held:pendingApply != nil,reason:"exactStale")
+        }
+    }
+}
+#endif

@@ -1,6 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+#if !(DEBUG && targetEnvironment(simulator) && MAGS_MERGE_FIXTURE)
 @main struct Companion:App {
     @UIApplicationDelegateAdaptor(PhoneAlerts.self) var alerts
     @StateObject var studio=Studio()
@@ -38,6 +39,8 @@ import UniformTypeIdentifiers
         }
     }
 }
+
+#endif
 
 private struct WorkspaceTabs:View {
     @EnvironmentObject var alerts:PhoneAlerts

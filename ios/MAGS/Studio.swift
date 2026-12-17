@@ -119,7 +119,7 @@ import SwiftUI
     }
     func repairDecision(_ offer:RepairOffer,feed:String,scope:String)->DecisionIdentity {
         var identity=DecisionIdentity(scope:scope,feed:feed,idea:offer.id,kind:"repair-apply",digest:offer.digest,account:settingsKey)
-        #if COMPANION_TEST
+        #if COMPANION_TEST || (DEBUG && targetEnvironment(simulator) && MAGS_MERGE_FIXTURE)
         if let testRepairDefaults {identity.defaults=testRepairDefaults}
         #endif
         return identity
@@ -363,9 +363,17 @@ import SwiftUI
     private var refresh:Task<Credential,Error>?
     private var profileKey:String { "MAGS.connection" }
 
-    #if COMPANION_TEST
+    #if COMPANION_TEST || (DEBUG && targetEnvironment(simulator) && MAGS_MERGE_FIXTURE)
     var testTransport:Transport?
     var testRepairDefaults:UserDefaults?
+    #endif
+    #if DEBUG && targetEnvironment(simulator) && MAGS_MERGE_FIXTURE
+    init(mergeSimulator:Transport,defaults:UserDefaults) {
+        testTransport=mergeSimulator
+        testRepairDefaults=defaults
+    }
+    #endif
+    #if COMPANION_TEST
     init(journal:Journal,workspaceName:String) throws {
         self.journal=journal
         snapshot=try journal.load()
@@ -539,6 +547,10 @@ import SwiftUI
         notes=[];noteStore=nil;noteStorageError=nil;noteReceipt=nil
     }
     func client() async throws -> Transport {
+        #if DEBUG && targetEnvironment(simulator) && MAGS_MERGE_FIXTURE
+        guard let testTransport else{throw Issue.account}
+        return testTransport
+        #else
         #if COMPANION_TEST
         if let testTransport { return testTransport }
         #endif
@@ -562,6 +574,7 @@ import SwiftUI
         let fresh=try await request.value
         guard id==generation else { throw Issue.account }
         return Transport(profile:p,token:fresh.access)
+        #endif
     }
     @Published private(set) var preferences=PreferenceCache()
     @Published private(set) var settingsDelayed=false
