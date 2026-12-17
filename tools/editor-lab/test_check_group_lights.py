@@ -15,6 +15,9 @@ def edit_fixture():
     lines = log.splitlines()
     added = None
     for i, line in enumerate(lines):
+        if line.startswith("MAGS_GROUP_DRAIN "):
+            receipt = json.loads(line.split(" ", 1)[1])
+            lines[i] = "MAGS_GROUP_DRAIN " + json.dumps(dict(receipt, revision=15))
         if not line.startswith("MAGS_GROUP_STATE "):
             continue
         s = json.loads(line.split(" ", 1)[1])

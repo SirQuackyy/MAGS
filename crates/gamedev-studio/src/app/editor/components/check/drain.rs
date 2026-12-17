@@ -6,7 +6,7 @@ use super::*;
 
 const LIMIT: Duration = Duration::from_secs(8); // ordinary bridge reads time out at 6s
 
-pub(super) struct Owner {
+pub(in crate::app::editor) struct Owner {
     root: PathBuf,
     keys: Arc<AtomicU8>,
     pid: u32,
@@ -14,7 +14,12 @@ pub(super) struct Owner {
 }
 
 impl Owner {
-    pub(super) fn new(root: PathBuf, keys: Arc<AtomicU8>, pid: u32, epoch: String) -> Self {
+    pub(in crate::app::editor) fn new(
+        root: PathBuf,
+        keys: Arc<AtomicU8>,
+        pid: u32,
+        epoch: String,
+    ) -> Self {
         Self {
             root,
             keys,
@@ -48,6 +53,17 @@ impl Owner {
         app: &WeakEntity<StudioApp>,
         cx: &mut AsyncApp,
     ) -> Result<u64> {
+        self.finish_for(app, cx, marked).await
+    }
+
+    // Both attached Inspector replays use the same channel ownership proof,
+    // but each must retain its own explicit disposable fixture markers.
+    pub(in crate::app::editor) async fn finish_for(
+        self,
+        app: &WeakEntity<StudioApp>,
+        cx: &mut AsyncApp,
+        authorized: fn(&Path) -> bool,
+    ) -> Result<u64> {
         let start = Instant::now();
         let mut closing = None;
         loop {
@@ -57,7 +73,7 @@ impl Owner {
             );
             let done = app.update(cx, |s, _| -> Result<bool> {
                 ensure!(
-                    s.backend.studio().is_none() && marked(&self.root),
+                    s.backend.studio().is_none() && authorized(&self.root),
                     "Inspector lab retired"
                 );
                 let e = &s.editor;

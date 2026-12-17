@@ -7,13 +7,14 @@ agree with the native view. No launches of Unity, project edits or retries.
 import argparse
 import json
 import math
+import mmap
 import os
 from pathlib import Path
 import re
 import subprocess
 import threading
 
-from check_components import SCENE, fingerprint, need
+from check_components import SCENE, clear_mailbox, fingerprint, need
 from check_prefab import lantern
 from check_revert import preflight_lantern
 from probe import call
@@ -65,7 +66,44 @@ def light_comparison(step, required):
     return True
 
 
+def check_shutdown(log):
+    """No completion until the original overview receiver and every sender have exited."""
+    markers = [line for line in log.splitlines() if line.startswith("MAGS_")]
+    prefix = "MAGS_GROUP_DRAIN "
+    need(len(markers) >= 3 and markers[-1] == "MAGS_GROUP_DONE" and markers[-2].startswith(prefix)
+         and markers[-3].startswith("MAGS_GROUP_STATE ")
+         and sum(line.startswith("MAGS_GROUP_DRAIN") for line in markers) == 1
+         and sum(line.startswith("MAGS_GROUP_DONE") for line in markers) == 1
+         and not any(line.startswith(("MAGS_GROUP_FAILED", "MAGS_INPUT_TIMEOUT")) for line in markers),
+         "Missing, repeated or out-of-order group shutdown")
+
+    def unique(pairs):
+        data = dict(pairs)
+        need(len(data) == len(pairs), "Ambiguous shutdown evidence")
+        return data
+
+    restored = json.loads(markers[-3].split(" ", 1)[1], object_pairs_hook=unique)
+    data = json.loads(markers[-2][len(prefix):], object_pairs_hook=unique)
+    need(type(restored) is dict and restored.get("step") == "restored" and restored.get("dirty") is False
+         and restored.get("single") is True and restored.get("group") is None
+         and type(data) is dict and set(data) == {"workerClosed", "updatesEmpty", "waitMs", "revision", "tree"}
+         and data["workerClosed"] is True and data["updatesEmpty"] is True
+         and type(data["waitMs"]) is int and 0 <= data["waitMs"] <= 8000
+         and all(type(data[k]) is int and type(restored.get(k)) is int and data[k] == restored[k] > 0
+                 for k in ("revision", "tree")), "Unconfirmed comparison worker exit or changed restoration")
+    return data
+
+
+def completed_trace(root, out):
+    """Do not publish another status read before checking the worker and its mailbox."""
+    trace = (out / "input.log").read_text()
+    check_shutdown(trace)
+    clear_mailbox(root)
+    return trace
+
+
 def verify_trace(log, before, hold, require_light_comparison=False):
+    check_shutdown(log)
     first, second, parent = twins(before)
     steps, events, timings = [], [], []
     for line in log.splitlines():
@@ -74,6 +112,8 @@ def verify_trace(log, before, hold, require_light_comparison=False):
             need(match, "Unexpected, failed or mutating Unity command")
             events.append(match[1])
             timings.append(int(match[2]))
+        elif line.startswith("MAGS_GROUP_DRAIN "):
+            events.append("drained")
         elif line.startswith("MAGS_GROUP_STATE "):
             row = json.loads(line.split(" ", 1)[1])
             events.append(row["step"])
@@ -87,7 +127,7 @@ def verify_trace(log, before, hold, require_light_comparison=False):
                     "MAGS_GROUP_CLICK tree-first shift=false ctrl=true cmd=false", "selectGroup", "removed",
                     "MAGS_GROUP_CLICK tree-first shift=false ctrl=false cmd=true", "selectGroup", "added",
                     "MAGS_GROUP_CLICK inspector-second shift=false ctrl=false cmd=false", "select",
-                    "restored", "MAGS_GROUP_DONE"], "Unexpected, missing or reordered input or receipt")
+                    "restored", "drained", "MAGS_GROUP_DONE"], "Unexpected, missing or reordered input or receipt")
     prior = 0
     groups = []
     for s in steps:
@@ -192,6 +232,9 @@ def run(args, light_edit=None):
         need(beat["pid"] == args.pid and not beat.get("isPlaying")
              and Path(beat["projectPath"]).resolve(strict=True) == root, "Wrong attached Editor")
 
+    with app.open("rb") as binary, mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as image:
+        need(image.find(b"MAGS_GROUP_DRAIN") >= 0, "Use the development binary with comparison shutdown proof")
+    clear_mailbox(root)
     attached()
     ping = call(root, "ping", {})
     need(ping["pid"] == args.pid and Path(ping["projectPath"]).resolve(strict=True) == root
@@ -219,16 +262,18 @@ def run(args, light_edit=None):
                MAGS_GROUP_SECOND=second, MAGS_GROUP_PID=str(args.pid), MAGS_GROUP_EPOCH=ping["epoch"],
                MAGS_GROUP_TREE=str(before["treeRevision"]), MAGS_GROUP_HOLD_MS=str(args.hold_ms))
     extra = {}
+    clear_mailbox(root)
     if light_edit is not None:
         light_edit.arm(root, before, args, env)
     try:
         compare = launch(app, out, root, env, read, light_edit)
-        after = read("snapshot")
-        (out / "after.json").write_text(json.dumps(after, indent=2))
-        trace = (out / "input.log").read_text()
+        trace = completed_trace(root, out)
         if light_edit is not None:
             trace, extra = light_edit.check(root, trace, before, args.hold_ms)
         steps, times = verify_trace(trace, before, args.hold_ms, getattr(args, "require_light_comparison", False))
+        after = read("snapshot")
+        clear_mailbox(root)
+        (out / "after.json").write_text(json.dumps(after, indent=2))
         verify_reads(before, steps, compare, after)
     finally:
         final = fingerprint(root)

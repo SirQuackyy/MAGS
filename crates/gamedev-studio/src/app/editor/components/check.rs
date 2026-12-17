@@ -2,7 +2,7 @@
 //! No simulated operating-system input, retries of gestures, saves or fallback.
 use super::ui::catalog::Spot;
 use super::*;
-mod drain;
+pub(super) mod drain;
 mod enum_picker;
 pub(super) use enum_picker::handoff_input;
 mod find;

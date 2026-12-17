@@ -3,6 +3,7 @@
 //! requires its own one-use authorization in a disposable clone.
 mod edit;
 use super::*;
+use crate::app::editor::components::LabDrain;
 use gpui::{
     AppContext, AsyncApp, EntityInputHandler, Modifiers, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, PlatformInput, WeakEntity,
@@ -16,6 +17,7 @@ fn marked(root: &Path) -> bool {
     root.file_name().is_some_and(|name| name == "Lab")
         && root.canonicalize().ok().as_deref() == Some(root)
         && !root.join(".git").exists()
+        && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("hierarchy-selection")
         && std::env::var("MAGS_GROUP_FIXTURE").as_deref() == Ok("pier-twins-v1")
         && std::env::var("MAGS_DISABLE_STREAM").as_deref() == Ok("1")
         && [
@@ -41,8 +43,41 @@ impl StudioApp {
             return;
         }
         self._tasks.push(cx.spawn(async move |this, cx| {
-            if let Err(error) = run(&this, cx, root).await {
-                eprintln!("MAGS_GROUP_FAILED {error}");
+            let mut worker = None;
+            let result = run(&this, cx, root, &mut worker).await;
+            // "restored" only establishes a paint. An ordinary componentOverview
+            // poll may still be awaiting its own response in the mailbox.
+            // Ask the verified worker to finish even if a later gesture failed.
+            let stopped = match worker {
+                Some(owner) => owner.finish_for(&this, cx, marked).await,
+                None => Err(anyhow::anyhow!("group worker was never verified")),
+            };
+            match (result, stopped) {
+                (Ok((lab, revision)), Ok(ms)) => {
+                    let clean = this.update(cx, |s, _| {
+                        lab.valid(s)
+                            && !s.editor.busy
+                            && restored(&s.editor.state, &lab.second, revision, lab.tree)
+                    });
+                    if matches!(clean, Ok(true)) {
+                        println!(
+                            "MAGS_GROUP_DRAIN {}",
+                            json!({"workerClosed":true,"updatesEmpty":true,"waitMs":ms,
+                                "revision":revision,"tree":lab.tree})
+                        );
+                        println!("MAGS_GROUP_DONE");
+                    } else {
+                        eprintln!("MAGS_GROUP_FAILED selection changed during shutdown");
+                    }
+                }
+                (result, stopped) => {
+                    if let Err(error) = result {
+                        eprintln!("MAGS_GROUP_FAILED {error}");
+                    }
+                    if let Err(error) = stopped {
+                        eprintln!("MAGS_GROUP_FAILED shutdown: {error}");
+                    }
+                }
             }
             cx.update(|cx| cx.quit());
         }));
@@ -98,7 +133,20 @@ impl Lab {
     }
 }
 
-async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> Result<()> {
+fn restored(state: &Value, second: &str, revision: u64, tree: u64) -> bool {
+    state["selection"]["id"] == second
+        && state["selectionGroup"].is_null()
+        && state["revision"] == revision
+        && state["treeRevision"] == tree
+        && state["dirty"] == false
+}
+
+async fn run(
+    app: &WeakEntity<StudioApp>,
+    cx: &mut AsyncApp,
+    root: PathBuf,
+    worker: &mut Option<LabDrain>,
+) -> Result<(Lab, u64)> {
     let first = std::env::var("MAGS_GROUP_FIRST")?;
     let second = std::env::var("MAGS_GROUP_SECOND")?;
     let epoch = std::env::var("MAGS_GROUP_EPOCH")?;
@@ -145,7 +193,13 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
             "no clean, attached North Pier Hierarchy"
         );
         if let Some(result) = app.update(cx, |s, _| {
-            if !lab.valid(s) || s.editor.busy || s.editor.tree.search.is_some() {
+            if !lab.valid(s) {
+                return None;
+            }
+            worker.get_or_insert_with(|| {
+                LabDrain::new(lab.root.clone(), s.editor.keys.clone(), pid, epoch.clone())
+            });
+            if s.editor.busy || s.editor.tree.search.is_some() {
                 return None;
             }
             let e = &mut s.editor;
@@ -426,8 +480,7 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: PathBuf) -> R
             break;
         }
     }
-    println!("MAGS_GROUP_DONE");
-    Ok(())
+    Ok((lab, revision))
 }
 
 fn ensure_ready(
@@ -448,4 +501,23 @@ fn ensure_ready(
             && contains(&e.state, &lab.second)
     );
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn comparison_drain_rechecks_the_exact_clean_single_selection() {
+    let state = json!({"selection":{"id":"second","name":QUERY},"selectionGroup":null,
+        "revision":17,"treeRevision":3,"dirty":false});
+    assert!(restored(&state, "second", 17, 3));
+    for (path, value) in [
+        ("/selection/id", json!("first")),
+        ("/selectionGroup", json!({"count":2})),
+        ("/revision", json!(18)),
+        ("/treeRevision", json!(4)),
+        ("/dirty", json!(true)),
+    ] {
+        let mut changed = state.clone();
+        *changed.pointer_mut(path).unwrap() = value;
+        assert!(!restored(&changed, "second", 17, 3), "{path}");
+    }
 }

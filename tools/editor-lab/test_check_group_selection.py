@@ -1,9 +1,11 @@
 """Offline regression checks. No subprocess, Unity project or service."""
 import copy
 import json
+from pathlib import Path
+import tempfile
 import unittest
 
-from check_group_selection import QUERY, SCENE, twins, verify_reads, verify_trace
+from check_group_selection import QUERY, SCENE, check_shutdown, completed_trace, twins, verify_reads, verify_trace
 
 
 def fixture():
@@ -46,6 +48,8 @@ def fixture():
     trace.extend(["MAGS_GROUP_CLICK inspector-second shift=false ctrl=false cmd=false",
                   'MAGS_RECEIPT "select" ok=true ms=6'])
     state("restored", 13)
+    trace.append("MAGS_GROUP_DRAIN " + json.dumps(dict(workerClosed=True, updatesEmpty=True, waitMs=22,
+                                                      revision=13, tree=23)))
     trace.append("MAGS_GROUP_DONE")
     compare = dict(before, revision=10, selection=None, selectionGroup=group)
     compare.pop("rows")
@@ -60,6 +64,42 @@ class GroupReplayTests(unittest.TestCase):
         self.assertEqual(times, [9, 3, 4, 5, 6])
         self.assertEqual(len(steps), 7)
         verify_reads(before, steps, compare, after)
+
+    def test_worker_exit_belongs_to_the_last_selection_and_precedes_done(self):
+        before, _, _, log = fixture()
+        marker = log.splitlines()[-2]
+        data = check_shutdown(log)
+        self.assertEqual(data["waitMs"], 22)
+        for bad in (dict(updatesEmpty=False), dict(workerClosed=False), dict(workerClosed=1),
+                    dict(revision=12), dict(tree=24), dict(tree=True), dict(waitMs=8001),
+                    dict(waitMs=True), dict(waitMs=-1), dict(waitMs=.2), dict(extra=1)):
+            line = "MAGS_GROUP_DRAIN " + json.dumps(dict(data, **bad))
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                verify_trace(log.replace(marker, line), before, 1800)
+        for invalid in (log.replace(marker, ""), log + "\n" + marker,
+                        log.replace(marker, marker.replace("{", '{"tree": 23, ')),
+                        log.replace(marker + "\nMAGS_GROUP_DONE", "MAGS_GROUP_DONE\n" + marker),
+                        log.replace(marker, "MAGS_GROUP_FAILED uncertain\n" + marker)):
+            with self.assertRaises(ValueError):
+                check_shutdown(invalid)
+
+    def test_unclaimed_overview_is_preserved_and_blocks_the_next_read(self):
+        _, _, _, log = fixture()
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            trace = root / "input.log"
+            trace.write_text(log)
+            mail = root / "Library/AgentBridge"
+            for name in ("inbox", "outbox"):
+                (mail / name).mkdir(parents=True)
+            self.assertEqual(completed_trace(root, root), log)
+            for name in ("inbox", "outbox"):
+                late = mail / name / "late-overview.json"
+                late.write_bytes(b"original")
+                with self.assertRaises(ValueError):
+                    completed_trace(root, root)
+                self.assertEqual(late.read_bytes(), b"original")
+                late.unlink()
 
     def test_opt_in_paint_requires_exact_light_keys_and_stored_values(self):
         before, compare, after, log = fixture()

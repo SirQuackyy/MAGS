@@ -10,6 +10,8 @@ use crate::widgets::{
 mod added;
 #[cfg(debug_assertions)]
 mod check;
+#[cfg(debug_assertions)]
+pub(super) use check::drain::Owner as LabDrain;
 mod choices;
 mod color;
 mod field;
