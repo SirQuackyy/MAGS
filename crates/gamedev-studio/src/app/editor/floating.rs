@@ -107,6 +107,21 @@ impl Opening {
     fn wanted(&self, owner: &Arc<AtomicU8>, mode: Mode, placement: Option<Placement>) -> bool {
         Arc::ptr_eq(&self.owner, owner) && self.mode == mode && placement == Some(self.placement)
     }
+    fn clear_failed_placement(
+        &self,
+        owner: &Arc<AtomicU8>,
+        mode: Mode,
+        group: Group,
+        layouts: &mut layout::Layouts,
+    ) -> bool {
+        // The two preview placements live outside the original three docks.
+        if !self.wanted(owner, mode, layouts.placement(mode, group)) {
+            return false;
+        }
+        layouts.place(mode, group, None);
+        true
+    }
+
     fn current(
         self: &Arc<Self>,
         pending: &Option<Arc<Self>>,
@@ -416,12 +431,16 @@ impl Editor {
                     }
                     e.windows.opening[i] = None;
                     if opened.is_err()
-                        && request.wanted(&e.keys, e.mode, e.layouts.windows[e.mode as usize][i])
                         && e.windows.panes[i].is_none()
+                        && request.clear_failed_placement(&e.keys, e.mode, group, &mut e.layouts)
                     {
-                        e.layouts.place(mode, group, None);
                         if !e.save_unconfirmed {
-                            e.message = "Window unavailable · restored to dock".into();
+                            e.message = if group.preview_index().is_some() {
+                                "Preview window unavailable · main workspace unchanged"
+                            } else {
+                                "Window unavailable · restored to dock"
+                            }
+                            .into();
                         }
                         e.persist_layout(false);
                     }
@@ -509,4 +528,37 @@ fn pending_window_is_scoped_to_the_editor_mode_geometry_and_latest_request() {
     assert!(!old.current(&pending, &owner, Mode::Playtest, Some(requested)));
     assert!(!old.current(&pending, &owner, Mode::Studio, None));
     assert!(!old.current(&pending, &owner, Mode::Studio, Some(Placement::centered())));
+}
+
+#[test]
+fn failed_monitor_open_removes_only_the_matching_placement_in_the_original_session() {
+    let owner = Arc::new(AtomicU8::new(0));
+    let mode = Mode::Studio;
+    let requested = Placement([-600., 35., 380., 620.]);
+    let request = Opening {
+        owner: owner.clone(),
+        mode,
+        placement: requested,
+    };
+    let mut layout = layout::Layouts::default();
+    for group in Group::ALL {
+        layout.place(mode, group, Some(requested));
+        layout.place(Mode::Playtest, group, Some(requested));
+    }
+    for group in [ScenePreview, GamePreview] {
+        let mut active = layout;
+        let other = Arc::new(AtomicU8::new(0));
+        assert!(!request.clear_failed_placement(&other, mode, group, &mut active));
+        assert!(!request.clear_failed_placement(&owner, Mode::Playtest, group, &mut active));
+        assert_eq!(active, layout);
+        active.place(mode, group, Some(Placement::centered()));
+        assert!(!request.clear_failed_placement(&owner, mode, group, &mut active));
+        assert_eq!(active.placement(mode, group), Some(Placement::centered()));
+        active = layout;
+        assert!(request.clear_failed_placement(&owner, mode, group, &mut active));
+        assert!(!request.clear_failed_placement(&owner, mode, group, &mut active));
+        let mut expected = layout;
+        expected.place(mode, group, None);
+        assert_eq!(active, expected);
+    }
 }
