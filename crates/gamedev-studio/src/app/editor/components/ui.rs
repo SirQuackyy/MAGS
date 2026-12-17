@@ -189,6 +189,23 @@ fn catalog_identity(ty: &str) -> String {
     }
 }
 
+// Display only. Add uses the original full identifier for both tooltips
+// and dispatch. Keep escaped / generic names intact if splitting is ambiguous.
+fn review_identity(ty: &str) -> (&str, Option<&str>) {
+    if ty.contains(['[', ']', '\\', '"']) {
+        return (ty, None);
+    }
+    let mut parts = ty.split(',').map(str::trim);
+    match (parts.next(), parts.next()) {
+        (Some(class), Some(assembly))
+            if !class.is_empty() && !assembly.is_empty() && !assembly.contains('=') =>
+        {
+            (class, Some(assembly))
+        }
+        _ => (ty, None),
+    }
+}
+
 // Resolve confirmation text from the reviewed, exact identity. Do not fall
 // back to a same-named neighbor if a page is absent or ambiguous.
 pub(super) fn review_target<'a>(
@@ -885,11 +902,20 @@ impl Cards<'_> {
             .border_color(rgb(BORDER))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(heading))
             .when_some(reviewed, |d, (_, ty)| {
+                let (class, assembly) = if remove || revert {
+                    (ty, None)
+                } else {
+                    review_identity(ty)
+                };
                 d.child(div().min_w_0().truncate().child(compact_name(name)))
-                    .when(!remove && !revert, |d| {
-                        d.child(label(catalog_identity(ty)).min_w_0().truncate())
+                    .child(explained_line("confirm-component-type", class, ty))
+                    .when_some(assembly, |d, assembly| {
+                        d.child(explained_line(
+                            "confirm-component-assembly",
+                            &format!("From  ·  {assembly}"),
+                            ty,
+                        ))
                     })
-                    .child(type_line("confirm-component-type", ty))
                     .child(explained_line(
                         "confirm-component-object",
                         &target,
@@ -1060,6 +1086,28 @@ impl Cards<'_> {
 #[cfg(test)]
 mod confirmation_tests {
     use super::*;
+
+    #[test]
+    fn add_review_separates_the_type_and_assembly_without_repeating_wire_metadata() {
+        let input = "UnityEngine.Rigidbody, UnityEngine.PhysicsModule, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null";
+        assert_eq!(
+            review_identity(input),
+            ("UnityEngine.Rigidbody", Some("UnityEngine.PhysicsModule"))
+        );
+        for assembly in ["Pier.Runtime", "Ship.Runtime", "港.Runtime"] {
+            let full = format!("FX.Bell, {assembly}, Version=1.0.0.0");
+            assert_eq!(review_identity(&full), ("FX.Bell", Some(assembly)));
+        }
+        for raw in [
+            "FX.Bell",
+            "FX.Bell, ",
+            "FX.Bell, Version=1",
+            "FX.Bell[[Type, A]], B",
+            r"FX.Bell\,A, B",
+        ] {
+            assert_eq!(review_identity(raw), (raw, None));
+        }
+    }
 
     #[test]
     fn component_review_disambiguates_the_exact_saved_twin_only_on_a_matching_tree() {
