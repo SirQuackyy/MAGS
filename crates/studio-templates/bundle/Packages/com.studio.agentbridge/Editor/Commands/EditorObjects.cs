@@ -167,7 +167,7 @@ namespace Studio.AgentBridge
             if (key!=previous || lastSelection!=Selection.activeGameObject) { lastSelection=Selection.activeGameObject; previous=key; revision++; }
             var state=new JObject {
                 ["epoch"]=Bridge.Epoch, ["revision"]=revision, ["selection"]=selected,
-                ["groupSelection"]=1, ["selectionGroup"]=group,
+                ["groupSelection"]=1, ["selectionGroup"]=group, ["editGroupLights"]=1,
                 ["sceneDocuments"]=1, ["sceneSet"]=EditorSceneDocuments.Scope(),
                 ["componentInspector"]=1, ["assetUsage"]=1, ["assetVerify"]=true, ["assetMoves"]=true, ["assetReceipt"]=2, ["assetRevision"]=EditorAssets.Revision,
                 ["assetThumbnails"]=true, ["propertyEditing"]=true, ["objectRename"]=true, ["objectDeleteReview"]=1, ["treeRevision"]=treeRevision, ["moveSnap"]=Vector(EditorSnapSettings.move),
@@ -339,6 +339,14 @@ namespace Studio.AgentBridge
                 throw new CliException("This Move probe is read-only. Cancel it to finish.");
 #endif
             if (target && op!="commit") throw new CliException("An edit is in progress");
+            if (op=="editGroupLights")
+            {
+                var reply=EditorSelectionLights.Run(args,State,objects,snapshotRevision);
+                if ((bool?)reply["applied"]==true) revision++;
+                var updated=State();
+                updated["groupLightResult"]=reply;
+                return updated;
+            }
             if (op=="selectGroup")
             {
                 EditorSelectionGroup.Select(args,state,objects,snapshotRevision);

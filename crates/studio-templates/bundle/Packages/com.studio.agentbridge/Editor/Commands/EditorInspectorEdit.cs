@@ -356,8 +356,11 @@ namespace Studio.AgentBridge
                 throw new CliException("Unity opened another Undo group. The Inspector change may have applied. Check Unity and refresh before editing again.");
         }
 
-        static void Change(GameObject go,string label,Action write)
+        static void Change(GameObject go,string label,Action write) => GroupChange(go,label,write,null);
+
+        internal static void GroupChange(GameObject go,string label,Action write,Action readback)
         {
+            if (applying) throw new CliException("Finish the current Inspector change first.");
             // A component callback can open an unrelated Undo group even on the
             // Editor thread. Never collapse across groups or roll back a newer one.
             var scene=go.scene;
@@ -371,6 +374,8 @@ namespace Studio.AgentBridge
                 write();
                 RequireGroup(group.Value);
                 Undo.FlushUndoRecordObjects();
+                RequireGroup(group.Value);
+                readback?.Invoke();
                 RequireGroup(group.Value);
                 if (!go || go.scene!=scene || !scene.isLoaded)
                     throw new CliException("The target changed during the edit.");
