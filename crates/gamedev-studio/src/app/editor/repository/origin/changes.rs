@@ -1,5 +1,6 @@
 //! A separate on-demand delta. Never overwrite the cached Transfer rows or
 //! treat inspection of a bare sibling as a completed Fetch.
+mod fork;
 use super::*;
 use studio_core::gitops::inspection::{LocalRisk, OriginChange};
 
@@ -73,9 +74,20 @@ impl StudioApp {
         let (files, commits, outgoing) = match &receipt.push {
             PushPreview::FastForward { commits, files } => (files, *commits, true),
             PushPreview::Diverged => {
-                return panel
-                    .child(label("Branches diverged. Neither Pull nor Push can fast-forward. Compare both sides before resolving in Git.").text_color(rgb(AMBER)))
-                    .child(compare::Compare::origin_warnings(repo, e));
+                panel = panel.child(
+                    label("Branches diverged. Pull and Push are blocked.").text_color(rgb(AMBER)),
+                );
+                if let Some(diff) = &receipt.divergence {
+                    panel = self.origin_fork(panel, diff, at, cx);
+                } else {
+                    panel = panel.child(
+                        label(
+                            "Both file lists could not be verified. Compare the branches in Git.",
+                        )
+                        .text_color(rgb(AMBER)),
+                    );
+                }
+                return panel.child(compare::Compare::origin_warnings(repo, e));
             }
             _ => {
                 let Some(pull) = &receipt.pull else {
@@ -171,6 +183,32 @@ impl StudioApp {
             };
             panel = panel.child(line);
         }
+        panel = self.origin_pages(panel, pages, at, cx);
+        if outgoing {
+            let excluded = repo
+                .details
+                .as_ref()
+                .and_then(|d| d.changes.as_ref())
+                .map_or_else(
+                    || "Local changes unchecked".into(),
+                    |(n, _)| format!("{n} local changes excluded"),
+                );
+            panel.child(label(format!(
+                "{excluded}   ·   Committed files only. LFS and permissions unchecked."
+            )))
+        } else {
+            panel.child(compare::Compare::origin_warnings(repo, e))
+        }
+    }
+    fn origin_pages(
+        &self,
+        mut panel: Div,
+        pages: usize,
+        at: Instant,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let state = &self.editor.repo_browser.origin;
+        let page = state.page;
         if pages > 1 {
             let step =
                 |id: &'static str, title: &'static str, to: usize, cx: &mut Context<Self>| {
@@ -219,20 +257,6 @@ impl StudioApp {
                     }),
             );
         }
-        if outgoing {
-            let excluded = repo
-                .details
-                .as_ref()
-                .and_then(|d| d.changes.as_ref())
-                .map_or_else(
-                    || "Local changes unchecked".into(),
-                    |(n, _)| format!("{n} local changes excluded"),
-                );
-            panel.child(label(format!(
-                "{excluded}   ·   Committed files only. LFS and permissions unchecked."
-            )))
-        } else {
-            panel.child(compare::Compare::origin_warnings(repo, e))
-        }
+        panel
     }
 }

@@ -5,6 +5,8 @@ use super::details::label;
 use git2::{BranchType, ObjectType, Oid, Repository};
 use std::path::{Path, PathBuf};
 
+mod fork;
+pub use fork::{Divergence, ForkPath};
 mod guard;
 mod net;
 mod push;
@@ -57,6 +59,8 @@ pub struct OriginSnapshot {
     /// from the checked-out commit was not proved, never "up to date".
     pub pull: Option<PullPreview>,
     pub push: PushPreview,
+    /// Present only if both bounded tree walks and both ownership checks agree.
+    pub divergence: Option<Divergence>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -460,7 +464,20 @@ impl OriginReview {
         // Pull. Never recommend rebasing, merging or forcing either branch.
         let pull_ahead = linear_ahead.and(checkout_distance);
         let files = net::preview(self, root, &path, &source, pull_ahead)?;
-        let push = push::read(self, root, &path, &checked, linear_ahead, checkout_distance);
+        let inspect = |store: &Source| {
+            let mut divergence = None;
+            let push = push::read(
+                self,
+                root,
+                &path,
+                (store, &checked),
+                linear_ahead,
+                checkout_distance,
+                &mut divergence,
+            );
+            (push, divergence)
+        };
+        let (push, divergence) = inspect(&source);
         between();
         let check = self.open(&self.recheck(root)?).map_err(|_| Changed)?;
         if source.identity != check.identity || source.tip != check.tip {
@@ -479,7 +496,8 @@ impl OriginReview {
         {
             return Err(Changed);
         }
-        if push::read(self, root, &path, &checked, linear_ahead, checkout_distance) != push {
+        let (next_push, next_divergence) = inspect(&check);
+        if next_push != push || next_divergence != divergence {
             return Err(Changed);
         }
         if files.is_some()
@@ -523,6 +541,7 @@ impl OriginReview {
             changes,
             pull,
             push,
+            divergence,
         })
     }
 }

@@ -946,3 +946,54 @@ fn origin_guard_requires_a_new_review_if_same_branch_and_tree_have_a_new_commit(
     ));
     assert_eq!(before, tree(p.root.parent().unwrap()));
 }
+
+#[test]
+fn diverged_file_review_uses_both_stores_and_rechecks_the_branch_and_risks() {
+    for dirty in [false, true] {
+        let (p, head) = outgoing_pair(dirty);
+        let remote = p.advance("Changed on origin");
+        let plan = p.plan();
+        let before = tree(p.root.parent().unwrap());
+        let snapshot = plan.preview(&p.root).unwrap();
+        let compare = snapshot.divergence.unwrap();
+        assert_eq!(snapshot.push, PushPreview::Diverged);
+        assert!(snapshot.pull.is_none() && snapshot.changes.is_none());
+        assert_eq!((compare.local_commits, compare.origin_commits), (2, 1));
+        assert_eq!(compare.base, p.base.to_string());
+        assert_eq!(compare.paths.len(), 1);
+        let row = &compare.paths[0];
+        let file = |repo: &Repository, id| {
+            let commit = repo.find_commit(id).unwrap();
+            let files = commit.tree().unwrap();
+            let entry = files.get_name("Beacon.txt").unwrap();
+            Some((entry.filemode(), entry.id().to_string()))
+        };
+        assert_eq!(row.base, file(&p.local, p.base));
+        assert_eq!(row.local, file(&p.local, head));
+        assert_eq!(row.origin, file(&p.bare, remote));
+        assert!(row.different_edits());
+        assert_eq!(before, tree(p.root.parent().unwrap()));
+        assert!(!p.local.odb().unwrap().exists(remote));
+        assert!(!p.bare.odb().unwrap().exists(head));
+        let changed = plan.read(&p.root, || {
+            if dirty {
+                p.advance("Newer origin");
+            } else {
+                fs::write(p.root.join("Beacon.txt"), "Unsaved").unwrap();
+            }
+        });
+        assert_eq!(changed, Err(OriginIssue::Changed));
+    }
+}
+
+#[test]
+fn unreviewable_origin_path_keeps_divergence_blocked_without_partial_local_results() {
+    let (p, _) = outgoing_pair(false);
+    let mut b = p.bare.treebuilder(None).unwrap();
+    b.insert("unsafe", p.bare.blob(b"other").unwrap(), 0o120000)
+        .unwrap();
+    replace_tree(&p, b.write().unwrap());
+    let preview = p.plan().preview(&p.root).unwrap();
+    assert_eq!(preview.push, PushPreview::Diverged);
+    assert!(preview.divergence.is_none() && preview.pull.is_none());
+}

@@ -437,6 +437,7 @@ mod tests {
             changes: None,
             pull: None,
             push: PushPreview::Unverified,
+            divergence: None,
         };
         assert_eq!(summary(&snapshot(Some(0))), "Origin matched the cached ref");
         assert_eq!(summary(&snapshot(Some(1))), "1 new commit at origin");

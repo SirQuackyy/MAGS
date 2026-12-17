@@ -63,9 +63,10 @@ pub(super) fn read(
     plan: &OriginReview,
     root: &Path,
     bare: &Path,
-    origin: &[Oid],
+    (store, origin): (&Source, &[Oid]),
     tracking_distance: Option<usize>,
     checkout_distance: Option<usize>,
+    comparison: &mut Option<Divergence>,
 ) -> PushPreview {
     use PushPreview::*;
     if plan.push_binding.is_none() {
@@ -119,10 +120,14 @@ pub(super) fn read(
                 _ => Unverified,
             };
         }
-        if origin.contains(&id) {
+        if let Some(remote) = origin.iter().position(|seen| *seen == id) {
             // Neither tip was on the opposite path. Both paths consist
             // solely of single-parent commits back to the shared ancestor.
-            return if distance > 0 { Diverged } else { Unverified };
+            if distance == 0 || remote == 0 {
+                return Unverified;
+            }
+            *comparison = fork::review(plan, root, bare, &source, store, id, (distance, remote));
+            return Diverged;
         }
         let Ok(c) = source.repo.find_commit(id) else {
             return Unverified;
