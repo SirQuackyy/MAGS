@@ -104,13 +104,21 @@ SWITCH_EVENTS = [
 ]
 
 
-def verify(log, projects=False, events=False, switch=False):
+def guarded_events():
+    return [dict(item, workflowGuards={
+        "retired": True, "previousInputCleared": True,
+        "repairDraft": "restored" if item["to"] == "Beta" else "absent",
+    }) if isinstance(item, dict) and "reused" in item else item for item in SWITCH_EVENTS]
+
+
+def verify(log, projects=False, events=False, switch=False, workflow_guards=False):
+    need(not workflow_guards or switch, "Confirmations require the production picker")
     need(sum(map(bool, (projects, events, switch))) <= 1, "Use separate fixtures for replay modes")
     for marker in ("MAGS_SLOT", "MAGS_THREAD", "MAGS_SWITCH", "MAGS_PROJECTS"):
         need(all(line.startswith(marker) for line in log.splitlines() if marker in line), "Ambiguous replay marker")
     for denied in ("MAGS_RECEIPT", "MAGS_THREAD_BLOCKED", "MAGS_THREAD_FAILED",
                    "panicked at", "First unsent", "Second unsent", "Other thread",
-                   "query draft", "note draft", "Late result"):
+                   "query draft", "note draft", "repair draft", "Late result"):
         need(denied not in log, "Dispatch, failure or draft exposed in log")
     records = []
     for line in log.splitlines():
@@ -137,7 +145,8 @@ def verify(log, projects=False, events=False, switch=False):
             records.append(item)
         else:
             records.append(line)
-    extension = SLOT_EVENTS + SWITCH_EVENTS if switch else SLOT_EVENTS if events else []
+    picks = guarded_events() if workflow_guards else SWITCH_EVENTS
+    extension = SLOT_EVENTS + picks if switch else SLOT_EVENTS if events else []
     expected = EXPECTED[:-1] + extension + EXPECTED[-1:]
     need(exact(records, expected), "Wrong observation, missing handoff or repeated input")
     steps = [line for line in log.splitlines() if "MAGS_PROJECTS" in line]
@@ -276,7 +285,8 @@ def verify_disk(roots, baseline, switch=False):
     return observed
 
 
-def run(binary, out, hold_ms, projects=False, events=False, switch=False):
+def run(binary, out, hold_ms, projects=False, events=False, switch=False, workflow_guards=False):
+    need(not workflow_guards or switch, "Pass --switch with --workflow-guards")
     need(sum(map(bool, (projects, events, switch))) <= 1, "Use separate marked fixtures")
     if switch:
         need(sys.version_info >= (3, 11), "Use Python 3.11+ to inspect saved project preferences")
@@ -292,6 +302,9 @@ def run(binary, out, hold_ms, projects=False, events=False, switch=False):
             if switch:
                 need(data.find(b"MAGS_THREAD_PICKER") >= 0 and data.find(b"MAGS_SWITCH") >= 0,
                      "Missing project picker replay")
+            if workflow_guards:
+                need(data.find(b"MAGS_THREAD_WORKFLOW_GUARDS") >= 0 and data.find(b"workflowGuards") >= 0,
+                     "Missing workflow confirmation replay")
             if events or switch:
                 need(data.find(b"MAGS_THREAD_EVENTS") >= 0 and data.find(b"MAGS_SLOT") >= 0,
                      "Missing desktop event replay")
@@ -310,11 +323,13 @@ def run(binary, out, hold_ms, projects=False, events=False, switch=False):
         env["MAGS_THREAD_EVENTS"] = "1"
     if switch:
         env["MAGS_THREAD_PICKER"] = "1"
+    if workflow_guards:
+        env["MAGS_THREAD_WORKFLOW_GUARDS"] = "1"
     log = out / "input.log"
     with log.open("x") as stream:
         subprocess.run([binary], cwd=out, env=env, stdout=stream, stderr=subprocess.STDOUT,
                        check=True, timeout=70)
-    result = verify(file(log).read_text(), projects, events, switch)
+    result = verify(file(log).read_text(), projects, events, switch, workflow_guards)
     if switch:
         result["preferences"] = switch_preferences(roots)
     result.update(projects=verify_disk(roots, baseline, switch), binarySha256=binary_hash,
@@ -336,5 +351,7 @@ if __name__ == "__main__":
                            help="Delay project publication while two real engine channels forward synthetic events")
     extension.add_argument("--switch", action="store_true",
                            help="Add two production Switch clicks between the already-open disposable Studios")
+    parser.add_argument("--workflow-guards", action="store_true",
+                        help="With --switch, seed inert pending actions and check feedback ownership")
     args = parser.parse_args()
-    run(args.binary, args.out, args.hold_ms, args.projects, args.events, args.switch)
+    run(args.binary, args.out, args.hold_ms, args.projects, args.events, args.switch, args.workflow_guards)

@@ -85,6 +85,29 @@ class TraceTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     lab.verify(log.replace(old, new, 1), switch=True)
 
+    def test_pending_reviews_and_repair_notes_cannot_follow_the_project_switch(self):
+        def line(row):
+            if isinstance(row, str):
+                return row
+            kind = "SLOT" if "visible" in row else "SWITCH" if "reused" in row else "THREAD"
+            return f"MAGS_{kind} " + json.dumps(row)
+        extra = "\n".join(map(line, lab.SLOT_EVENTS + lab.guarded_events()))
+        log = trace().replace("MAGS_THREAD_DONE", extra + "\nMAGS_THREAD_DONE")
+        report = lab.verify(log, switch=True, workflow_guards=True)
+        self.assertEqual([r["workflowGuards"]["repairDraft"] for r in report["switches"]],
+                         ["absent", "restored"])
+        for old, new in [('"retired": true', '"retired": false'),
+                         ('"previousInputCleared": true', '"previousInputCleared": 1'),
+                         ('"absent"', '"restored"'), ('"restored"', '"absent"'),
+                         ('"workflowGuards"', '"unguarded"'), ('MAGS_THREAD_DONE', 'Beta repair draft')]:
+            self.assertIn(old, log)
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                lab.verify(log.replace(old, new, 1), switch=True, workflow_guards=True)
+        with self.assertRaises(ValueError):
+            lab.verify(log, switch=True)
+        with self.assertRaises(ValueError):
+            lab.verify(trace(), workflow_guards=True)
+
     def test_identity_order_stream_and_stage(self):
         for key, replacement in (('"Alpha"', '"Beta"'), ('"second"', '"primary"'),
                                  ('"sequence": 2', '"sequence": 1'),

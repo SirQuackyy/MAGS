@@ -40,6 +40,111 @@ fn loaded(backend: &Backend, a: &Fixture, b: &Fixture) -> bool {
         })
 }
 
+// Inert local state only. No workflow exists with this id and there is no
+// button to approve it on the Projects tab. Never send an actual request.
+const ABSENT: &str = "absent-workflow-marker";
+const VERSION: &str = "inert-revision";
+
+struct InertReview {
+    controls: std::sync::Weak<()>,
+    armed: std::sync::Weak<crate::app::studio::Confirmation>,
+    input: Entity<TextInput>,
+}
+
+impl InertReview {
+    fn seed(s: &mut StudioApp, from: &Fixture, cx: &mut Context<StudioApp>) -> Result<Self> {
+        use crate::app::studio::Confirmation;
+        ensure!(
+            enabled()
+                && owns(s, from)
+                && s.tab == Tab::Workspace
+                && s.workspace_section_key() == "Projects"
+                && s.nav.repair_note.is_none()
+                && s.nav.confirm_workflow.is_none()
+                && s.nav.repair_confirm.is_none()
+                && s.nav.film_sources.is_empty()
+                && !s.model.ideas.contains_key(ABSENT)
+        );
+        let input = cx.new(|cx| {
+            let mut text = TextInput::new(cx, "Offline note", true);
+            text.text = format!("{} repair draft", from.label);
+            text
+        });
+        let marker = if from.label == "Beta" {
+            Confirmation::End {
+                idea: ABSENT.into(),
+                remove: true,
+            }
+        } else {
+            Confirmation::Film {
+                idea: ABSENT.into(),
+                previous: VERSION.into(),
+                options: json!(null),
+                count: 0,
+                cloud: true,
+            }
+        };
+        let armed = Arc::new(marker);
+        s.nav.confirm_workflow = Some(armed.clone());
+        s.nav.repair_confirm = Some((ABSENT.into(), VERSION.into()));
+        s.nav.repair_note = Some((ABSENT.into(), VERSION.into(), input.clone()));
+        s.nav.film_sources.insert(ABSENT.into(), Default::default());
+        s.nav.film_focus = ABSENT.into();
+        s.nav.film_anchor = ABSENT.into();
+        s.nav.film_cloud = true;
+        cx.notify();
+        Ok(Self {
+            controls: Arc::downgrade(&s.nav.workflow_controls),
+            armed: Arc::downgrade(&armed),
+            input,
+        })
+    }
+
+    fn painted(&self, s: &StudioApp, from: &Fixture, cx: &Context<StudioApp>) -> bool {
+        s.tab == Tab::Workspace
+            && owns(s, from)
+            && self
+                .controls
+                .ptr_eq(&Arc::downgrade(&s.nav.workflow_controls))
+            && s.nav
+                .confirm_workflow
+                .as_ref()
+                .is_some_and(|v| self.armed.ptr_eq(&Arc::downgrade(v)))
+            && s.nav
+                .repair_confirm
+                .as_ref()
+                .is_some_and(|(id, h)| id == ABSENT && h == VERSION)
+            && s.nav.film_sources.contains_key(ABSENT)
+            && s.nav.film_cloud
+            && self.input.read(cx).text == format!("{} repair draft", from.label)
+    }
+
+    fn retired(&self, s: &StudioApp, to: &Fixture, cx: &Context<StudioApp>) -> bool {
+        owns(s, to)
+            && !self
+                .controls
+                .ptr_eq(&Arc::downgrade(&s.nav.workflow_controls))
+            && self.armed.upgrade().is_none()
+            && self.input.read(cx).text.is_empty()
+            && s.nav.confirm_workflow.is_none()
+            && s.nav.repair_confirm.is_none()
+            && s.nav.film_sources.is_empty()
+            && s.nav.film_anchor.is_empty()
+            && s.nav.film_focus.is_empty()
+            && !s.nav.film_cloud
+            && match (&s.nav.repair_note, to.label) {
+                (None, "Alpha") => true,
+                (Some((id, h, field)), "Beta") => {
+                    id == ABSENT
+                        && h == VERSION
+                        && field != &self.input
+                        && field.read(cx).text == "Beta repair draft"
+                }
+                _ => false,
+            }
+    }
+}
+
 pub(super) async fn run(
     lab: &Lab<'_>,
     cx: &mut AsyncApp,
@@ -102,6 +207,19 @@ pub(super) async fn run(
             );
             Ok(())
         })??;
+        let review = if std::env::var("MAGS_THREAD_WORKFLOW_GUARDS").as_deref() == Ok("1") {
+            let review = lab
+                .this
+                .update(cx, |s, cx| InertReview::seed(s, from, cx))??;
+            wait(cx, 180).await;
+            ensure!(
+                lab.this.update(cx, |s, cx| review.painted(s, from, cx))?,
+                "Missing inert review before {step}"
+            );
+            Some(review)
+        } else {
+            None
+        };
         lab.click_on(cx, from, "recent-switch", Tab::Workspace)
             .await?;
         let begin = Instant::now();
@@ -159,11 +277,17 @@ pub(super) async fn run(
         })??;
         wait(cx, 320).await;
         lab.observe(cx, to, step, "primary", draft, false)?;
-        println!(
-            "MAGS_SWITCH {}",
-            json!({"from":from.label,"to":to.label,"loaded":2,"reused":true,
-            "policy":"keep-running","paused":"Alpha","service":false,"saved":true,"backgroundNotice":true})
-        );
+        let mut result = json!({"from":from.label,"to":to.label,"loaded":2,"reused":true,
+            "policy":"keep-running","paused":"Alpha","service":false,"saved":true,"backgroundNotice":true});
+        if let Some(review) = review {
+            ensure!(
+                lab.this.update(cx, |s, cx| review.retired(s, to, cx))?,
+                "A workflow action or repair draft crossed owners"
+            );
+            result["workflowGuards"] = json!({"retired":true,"previousInputCleared":true,
+                "repairDraft":if to.label=="Beta" {"restored"}else{"absent"}});
+        }
+        println!("MAGS_SWITCH {}", result);
     }
     Ok(())
 }
