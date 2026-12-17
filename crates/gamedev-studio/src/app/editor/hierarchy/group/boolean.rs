@@ -276,52 +276,36 @@ fn action(
     })
 }
 
-pub(super) fn panel(app: &StudioApp, type_name: &str, cx: &mut Context<StudioApp>) -> Option<Div> {
+fn visible_review<'a>(app: &'a StudioApp, cx: &gpui::App) -> Option<&'a Arc<Review>> {
+    let review = app.editor.tree.boolean_review.as_ref()?;
+    review
+        .current(&app.editor, app.active_inspector_window(cx)?)
+        .then_some(review)
+}
+
+pub(super) fn review_panel(app: &StudioApp, cx: &mut Context<StudioApp>) -> Option<Div> {
     let e = &app.editor;
-    let (_, label_text) = field_for(type_name)?;
-    let yes = request(e, type_name, true)?;
+    let review = visible_review(app, cx)?;
+    let (_, label_text) = field_for(review.request["type"].as_str()?)?;
+    let count = target_count(&review.request, &review.targets)?;
+    let answer = if review.request["value"] == true {
+        "On"
+    } else {
+        "Off"
+    };
     let mut body = div()
         .flex()
         .flex_col()
         .gap_1()
         .min_w_0()
-        .child(label(label_text));
-    let visible_review = e.tree.boolean_review.as_ref().filter(|r| {
-        app.active_inspector_window(cx)
-            .is_some_and(|w| r.current(e, w))
-    });
-    if let Some(review) = visible_review {
-        if review.request["type"] != type_name {
-            return None;
-        }
-        let count = target_count(&review.request, &review.targets)?;
-        let answer = if review.request["value"] == true {
-            "On"
-        } else {
-            "Off"
-        };
-        body = body.child(label(format!("Set {label_text} to {answer} on {count}?")));
-        for (index, target) in review.targets.as_array()?.iter().enumerate() {
-            let path = e
-                .tree
-                .selected_path(target["id"].as_str())
-                .unwrap_or_default();
-            let from = if target["before"] == true {
-                "On"
-            } else {
-                "Off"
-            };
-            let slot = target["slot"].as_u64()?;
-            body = body.child(
-                row()
-                    .id(("group-boolean-target", index))
-                    .min_w_0()
-                    .tooltip(crate::app::perf::tip(path.clone()))
-                    .child(div().min_w_0().flex_1().truncate().child(path))
-                    .child(label(format!("#{slot} · {from}"))),
-            );
-        }
-        body = body.child(label("Scene instances · One Unity Undo")).child(
+        .rounded_md()
+        .p_2()
+        .bg(rgb(0x1b2432))
+        .child(label(format!(
+            "Set {label_text} to {answer} · {count} to change"
+        )))
+        .child(label("Scene instances · One Unity Undo"))
+        .child(
             row()
                 .child(action(
                     e,
@@ -342,31 +326,65 @@ pub(super) fn panel(app: &StudioApp, type_name: &str, cx: &mut Context<StudioApp
                     cx,
                 )),
         );
-    } else {
-        let no = request(e, type_name, false)?;
+    for (index, target) in review.targets.as_array()?.iter().enumerate() {
+        let path = e.tree.selected_path(target["id"].as_str())?;
+        let slot = target["slot"].as_u64()?;
+        let before = target["before"].as_bool()?;
+        let from = if before { "On" } else { "Off" };
+        let transition = if from == answer {
+            format!("#{slot} · {from} · Unchanged")
+        } else {
+            format!("#{slot} · {from} → {answer}")
+        };
         body = body.child(
             row()
-                .child(action(
-                    e,
-                    "group-boolean-off",
-                    "Review off",
-                    "review",
-                    no,
-                    None,
-                    cx,
-                ))
-                .child(action(
-                    e,
-                    "group-boolean-on",
-                    "Review on",
-                    "review",
-                    yes,
-                    None,
-                    cx,
-                )),
+                .id(("group-boolean-target", index))
+                .min_w_0()
+                .tooltip(crate::app::perf::tip(path.clone()))
+                .child(div().min_w_0().flex_1().truncate().child(path))
+                .child(label(transition)),
         );
     }
     Some(body)
+}
+
+pub(super) fn panel(app: &StudioApp, type_name: &str, cx: &mut Context<StudioApp>) -> Option<Div> {
+    if visible_review(app, cx).is_some() {
+        return None;
+    }
+    let e = &app.editor;
+    let (_, label_text) = field_for(type_name)?;
+    let yes = request(e, type_name, true)?;
+    let no = request(e, type_name, false)?;
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .min_w_0()
+            .child(label(label_text))
+            .child(
+                row()
+                    .child(action(
+                        e,
+                        "group-boolean-off",
+                        "Review off",
+                        "review",
+                        no,
+                        None,
+                        cx,
+                    ))
+                    .child(action(
+                        e,
+                        "group-boolean-on",
+                        "Review on",
+                        "review",
+                        yes,
+                        None,
+                        cx,
+                    )),
+            ),
+    )
 }
 
 #[cfg(test)]
