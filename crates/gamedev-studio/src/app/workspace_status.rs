@@ -67,6 +67,7 @@ impl Connection {
     // A new watch or binding must not display the earlier workspace's
     // checkpoint, action catalog, device proof, or cloud review choices.
     pub(super) fn reset_reports(&mut self) {
+        self.job_session = Some(Arc::new(()));
         self.head.clear();
         self.jobs.clear();
         self.route.clear();
@@ -126,6 +127,8 @@ impl StudioApp {
         }
         f.cloud_choices.clear();
         f.cloud_confirmation = None;
+        f.job_review = None;
+        f.job_notice = None;
         f.workspace_status.page = None;
         f.workspace_status.request = None;
         f.workspace_status.first = 0;

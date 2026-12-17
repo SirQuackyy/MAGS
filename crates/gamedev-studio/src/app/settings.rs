@@ -6,6 +6,8 @@ mod shared_workflows;
 mod cloud_preferences;
 #[path = "cloud_submission.rs"]
 mod cloud_submission;
+#[path = "job_review.rs"]
+mod job_review;
 #[path = "workspace_status.rs"]
 mod workspace_status;
 use super::StudioApp;
@@ -33,6 +35,7 @@ struct Connection {
     flow_error: bool,
     queue: cloud_preferences::Queue,
     queue_owner: std::sync::Weak<studio_core::engine::Studio>,
+    job_session: Option<std::sync::Arc<()>>,
     connected: bool,
     resume_checked: bool,
     watch_open: bool,
@@ -51,6 +54,7 @@ impl Connection {
             && self.queue_owner.ptr_eq(&std::sync::Arc::downgrade(studio))
     }
     fn close_queue(&mut self) {
+        self.job_session = Some(std::sync::Arc::new(()));
         self.queue.close();
         self.queue_owner = Default::default();
     }
@@ -175,6 +179,8 @@ pub struct SettingsForm {
     cloud_confirmation: Option<(std::path::PathBuf,String,String)>,
     cloud_action: Entity<TextInput>,
     cloud_request: Entity<TextInput>,
+    job_review: Option<std::sync::Arc<job_review::Review>>,
+    job_notice: Option<&'static str>,
     connections: Connections,
     pub unity_path: Entity<TextInput>,
     pub build_dir: Entity<TextInput>,
@@ -203,7 +209,10 @@ fn input(cx: &mut Context<StudioApp>, placeholder: &str, value: String) -> Entit
 
 impl SettingsForm {
     pub fn new(cfg: &StudioConfig, cx: &mut Context<StudioApp>) -> Self {
+        cx.observe_self(|app, _| app.retire_job_review()).detach();
         Self {
+            job_review: None,
+            job_notice: None,
             synced: crate::backend::preferences::values(cfg),
             workflow_prompt: cx.new(|cx| TextInput::new(cx, "Feature request or review feedback", true)),
             cloud_choices: Default::default(),
@@ -271,7 +280,12 @@ impl StudioApp {
     }
 
     fn start_project_session(&self, root: &std::path::Path, action: &'static str, argument: Option<std::ffi::OsString>, automatic: bool, repeat: Option<&str>) {
+        self.start_bound_session(root, action, argument, automatic, repeat, None);
+    }
+
+    fn start_bound_session(&self, root: &std::path::Path, action: &'static str, argument: Option<std::ffi::OsString>, automatic: bool, repeat: Option<&str>, review: Option<std::sync::Arc<job_review::Review>>) {
         let Some(studio) = self.backend.studio().filter(|s| s.paths.root == root) else { return };
+        if review.as_ref().is_some_and(|r| !r.owns(&studio)) { return; }
         let watch = matches!(action, "watch" | "pair-cloud" | "pair-local");
         let state = self.settings.connections.clone();
         if action == "stop" {
@@ -310,8 +324,21 @@ impl StudioApp {
         }
         let submission = if action == "submit" {
             use cloud_submission::Decision;
+            // Preserve the existing SQL claim. Fence a reviewed request at
+            // its admission boundary, including a reopen at the same path.
+            let guard = if let Some(r) = &review {
+                let mut map = state.lock().unwrap();
+                let view = map.entry(root.to_owned()).or_default();
+                if retry_session(&studio,self.backend.studio()).is_none()
+                    || !r.matches_connection(&studio,view,true) || repeat != r.repeat.as_deref() {
+                    view.message = "Cloud context changed. Review the request again.".into();
+                    return;
+                }
+                Some(map)
+            } else { None };
             let decision = argument.as_deref().and_then(|s|s.to_str())
                 .and_then(|body| cloud_submission::claim(&studio.db, body, repeat).ok());
+            drop(guard);
             let counts = cloud_submission::counts(&studio.db).ok();
             let mut map = state.lock().unwrap();
             let view = map.entry(root.to_owned()).or_default();
@@ -362,6 +389,13 @@ impl StudioApp {
             let mut started = false;
             let mut acknowledged = false;
             let result: anyhow::Result<()> = async {
+                if let Some(r) = &review {
+                    let valid = retry_session(&studio,b.studio()).is_some()
+                        && state.lock().unwrap().get(&root).is_some_and(|v| r.matches_connection(&studio,v,false));
+                    // No adapter has started. The existing never_started path
+                    // releases this exact local claim without any retry.
+                    anyhow::ensure!(valid, "Cloud context changed before submission.");
+                }
                 let mut argument = argument;
                 let input = if action=="submit" { argument.take().and_then(|s| s.into_string().ok()) } else { None };
                 let reviews = matches!(action, "watch" | "pair-cloud" | "pair-local");
@@ -552,7 +586,10 @@ impl StudioApp {
                         }
                         let mut map = state.lock().unwrap();
                         let view = map.entry(root.clone()).or_default();
-                        if line=="MAGS_CONNECTED" {view.connected=!view.disconnected;}
+                        if line=="MAGS_CONNECTED" {
+                            if !view.connected { view.job_session=Some(std::sync::Arc::new(())); }
+                            view.connected=!view.disconnected;
+                        }
                         if line=="MAGS_SYNC_LIMIT" {view.sync_limited=true;}
                         if line=="MAGS_ACTIVITY_LIMIT" {view.activity_limited=true;}
                         if line.starts_with("MAGS_HEAD ") {view.sync_limited=false;}
@@ -573,6 +610,7 @@ impl StudioApp {
                                 continue;
                             }
                         } else if line.starts_with("MAGS_HEAD ") {
+                            if view.head != text { view.job_session = Some(std::sync::Arc::new(())); }
                             view.checkpoint_at = Some(std::time::Instant::now());
                             view.head = text.clone();
                             if let Some(reports)=reports {
@@ -770,6 +808,8 @@ impl StudioApp {
         let import_root = root.clone();
         let export_root = root.clone();
         let repeat_root = root.clone();
+        let manual = (self.editor_visible() && (!in_workspace || jobs_only))
+            .then(|| self.manual_job_controls(&studio, &view, cx));
         let panel = panel.when(self.editor_visible(), |d|d.child(service_facts(&view, live)));
         let panel = if jobs_only {
             panel.child(self.receipt_history(&studio, cx))
@@ -841,6 +881,9 @@ impl StudioApp {
             .when(!in_workspace,|d|d.child(div().text_xs().text_color(rgb(ACCENT)).child([view.route,view.head,view.jobs].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "))))
         };
         if in_workspace && !jobs_only { return panel; }
+        if self.settings.job_review.is_some() && manual.is_some() {
+            return panel.child(manual.unwrap());
+        }
         let mut tools=div().flex().flex_wrap().gap_2();
         for (index, tool) in view.tools.iter().enumerate() {
             let selected=self.settings.cloud_action.read(cx).text==*tool;
@@ -850,15 +893,16 @@ impl StudioApp {
                     this.settings.cloud_action.update(cx,|field,cx|{field.text=id.clone();cx.notify();});
                 })));
         }
-        panel
+        let panel = panel
             .child(div().text_sm().text_color(rgb(TEXT)).child("Independent cloud task"))
             .when(view.connected,|panel|panel.child(action("refresh-cloud-tools","Refresh available tools","catalog",cx)))
             .when(cfg!(target_os = "macos") && view.connected, |panel| panel.child(action("workspace-tool-library", "Browse cloud tool library", "tool-library", cx)).child(action("workspace-repository", "Open repository", "repository", cx)))
             .when(!cfg!(target_os = "macos"), |panel| panel.child(tools))
             .child(div().text_xs().text_color(rgb(MUTED)).child("Uses the last synced version. Choose studio/codex with a prompt or enter an enabled role/tool with JSON arguments. The cloud may change files and consume credits. Keep this connection open until you see a receipt."))
             .child(self.settings.cloud_action.clone())
-            .child(self.settings.cloud_request.clone())
-            .child(button("cloud-submit", "Run on cloud checkpoint", ACCENT).on_click(cx.listener(move |this, _, _, cx| {
+            .child(self.settings.cloud_request.clone());
+        if let Some(review) = manual { return panel.child(review); }
+        panel.child(button("cloud-submit", "Run on cloud checkpoint", ACCENT).on_click(cx.listener(move |this, _, _, cx| {
                 let action = this.settings.cloud_action.read(cx).text.trim();
                 let request = this.settings.cloud_request.read(cx).text.trim();
                 if let Some(body) = cloud_payload(action, request) {
