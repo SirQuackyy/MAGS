@@ -41,6 +41,9 @@ def expected_rows(head, digests):
 def verify(data, head, digests, before_repair=False):
     need('MAGS_LFS_GUARD' not in data and 'MAGS_RECEIPT' not in data and 'MAGS_POINTER' not in data,
          'Blocked or unrelated action in the LFS lab')
+    clicks = re.findall(r'^MAGS_LFS_CONFIRM index=(\d+)$', data, re.M)
+    need(clicks == (['0', '1'] if before_repair else ['0', '1', '1']),
+         f'Wrong confirmed rows or missed button before the transfer readback ({len(clicks)} clicks)')
     rows = [json.loads(line[len(PREFIX):]) for line in data.splitlines() if line.startswith(PREFIX)]
     wanted = expected_rows(head, digests)
     if before_repair:
