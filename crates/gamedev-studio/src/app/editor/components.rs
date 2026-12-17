@@ -9,6 +9,7 @@ use crate::widgets::{
 };
 #[cfg(debug_assertions)]
 mod check;
+mod choices;
 mod field;
 mod handoff;
 mod nested;
@@ -248,6 +249,8 @@ impl Components {
                         && row.is_some_and(|v| {
                             if v["unityDrawer"] == true {
                                 false
+                            } else if v["kind"] == "enum" {
+                                v["editable"] == true && choices::valid_set(v, &q)
                             } else if v["kind"] == "summary" {
                                 ui::summary_edit(v).is_some_and(|kind| q["kind"] == kind)
                             } else {
