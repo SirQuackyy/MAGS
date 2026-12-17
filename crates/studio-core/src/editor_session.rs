@@ -10,6 +10,7 @@ use std::{
 };
 
 mod document;
+pub mod diagnostics;
 mod snap;
 
 const SAVE_DIALOG_SECONDS: u64 = 120;
@@ -51,7 +52,9 @@ impl EditorSession {
         let root = project.canonicalize()?;
         let bridge = UnityBridge::new(root.clone(), None);
         let h = bridge.heartbeat().context("Unity offline")?;
+        diagnostics::note("Heartbeat read");
         check(&root, &h, crate::db::now_ms())?;
+        diagnostics::note("Project and heartbeat verified");
         let opts = CallOptions {
             timeout: Duration::from_secs(4),
             allow_batch: false,
@@ -80,6 +83,8 @@ impl EditorSession {
             commands: serde_json::from_value(ping["commands"].clone())?,
         };
         session.validate()?;
+        diagnostics::note("Editor identity verified");
+        if diagnostics::active() { diagnostics::receipt::reconcile(&session.bridge.mailbox())?; }
         Ok(session)
     }
     pub fn supports(&self, name: &str) -> bool {
@@ -169,6 +174,7 @@ impl EditorSession {
             "Use the guarded scene dialog."
         );
         self.validate()?;
+        diagnostics::note("Heartbeat verified");
         ensure!(self.supports(name), "Unsupported by attached AgentBridge");
         if let Some(epoch) = &self.epoch {
             args["editorEpoch"] = json!(epoch);

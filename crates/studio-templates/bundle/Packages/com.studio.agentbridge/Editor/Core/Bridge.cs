@@ -657,8 +657,37 @@ namespace Studio.AgentBridge
             return o.ToString(Formatting.None);
         }
 
+        static void SaveDesktopReceipt(string path, string json)
+        {
+            try
+            {
+                string id = Path.GetFileNameWithoutExtension(path);
+                if (!Guid.TryParseExact(id, "D", out _) || path != BridgePaths.OutboxFile(id)) return;
+                string folder = Path.Combine(BridgePaths.Root, "studio-receipts");
+                if (!File.Exists(Path.Combine(folder, id + ".pending")) ||
+                    (File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0) return;
+                var result = JObject.Parse(json);
+                if ((string)result["id"] != id || (int?)result["protocol"] != Protocol ||
+                    result["ok"]?.Type != JTokenType.Boolean) return;
+                string error = (string)result["error"] ?? "";
+                if (error.StartsWith("interrupted:", StringComparison.Ordinal) ||
+                    error.StartsWith("failed to serialise result:", StringComparison.Ordinal)) return;
+                var receipt = new JObject { ["protocol"] = Protocol, ["id"] = id, ["ok"] = (bool)result["ok"] };
+                AtomicFile.TryWrite(Path.Combine(folder, id + ".json"), receipt.ToString(Formatting.None), out _);
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException ||
+                ex is ArgumentException || ex is JsonException || ex is InvalidCastException || ex is FormatException)
+            {
+                // A missing receipt leaves the desktop locked after a lost
+                // acknowledgement. Always deliver the original response.
+            }
+        }
+
         internal static void WriteResponse(string path, string json)
         {
+            // Keep the terminal status independently of outbox delivery. No
+            // paths, logs, values or command arguments go into this receipt.
+            SaveDesktopReceipt(path, json);
             if (!AtomicFile.TryWrite(path, json, out _))
                 s_pendingWrites.Add(new KeyValuePair<string, string>(path, json));
         }

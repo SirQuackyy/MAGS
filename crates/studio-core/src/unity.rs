@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 mod timeline;
+use crate::editor_session::diagnostics::{self,receipt};
 
 pub const PROTOCOL: u32 = 1;
 pub const HEARTBEAT_FRESH_MS: i64 = 5_000;
@@ -379,24 +380,48 @@ impl UnityBridge {
         }
         let bytes = serde_json::to_vec(&Self::request_json(&id, command, &args, opts))?;
         check()?;
-        atomic_write(&inbox.join(format!("{id}.json")), &bytes)?;
+        let ticket=receipt::Ticket::begin(&mb,command,&args,&id)?;
+        let pending=inbox.join(format!("{id}.json"));
+        if let Err(error)=atomic_write(&pending, &bytes) {
+            if let Some(ticket)=ticket { ticket.finish()?; }
+            return Err(error);
+        }
+        diagnostics::published(&id);
+        let mut claimed=false;
+        let taken=inbox.join(format!("{id}.json.taken"));
         let out = outbox.join(format!("{id}.json"));
         let start = Instant::now();
         let mut delay = Duration::from_millis(2);
         loop {
             if out.is_file() {
                 let s = std::fs::read_to_string(&out)?;
-                let _ = std::fs::remove_file(&out);
                 let response: BridgeResponse = serde_json::from_str(&s).context("bad live bridge response")?;
                 if response.id != id || response.protocol != PROTOCOL {
                     bail!("Unity live response does not match this request or bridge protocol");
                 }
                 if let Some(lease)=&lease{lease.validate_reply(self)?;}
                 timeline::verify_reply(&self.project, command, &args, &response)?;
+                diagnostics::reply(response.duration_ms,response.ok);
+                if let Some(ticket)=ticket {
+                    if receipt::interrupted(&response) {
+                        bail!("Unity was interrupted. Check the original receipt before editing again.");
+                    }
+                    ticket.finish()?;
+                }
+                let _ = std::fs::remove_file(&out);
                 return Ok(response);
             }
+            if !claimed && diagnostics::active() && taken.is_file() {
+                diagnostics::note("Claimed by Unity");
+                claimed=true;
+            }
             if start.elapsed() > opts.timeout {
-                let _ = std::fs::remove_file(inbox.join(format!("{id}.json")));
+                // Unity takes a request by atomic rename. Only a successful
+                // withdrawal proves it could not have been executed.
+                if std::fs::remove_file(&pending).is_ok() {
+                    diagnostics::note("Withdrawn before pickup");
+                    if let Some(ticket)=ticket { ticket.finish()?; }
+                }
                 bail!("unity bridge `{command}` timed out after {:?}", opts.timeout);
             }
             tokio::time::sleep(delay).await;
