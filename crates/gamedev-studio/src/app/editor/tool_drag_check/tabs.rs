@@ -1,0 +1,304 @@
+//! Extra phases after the normal four-edge drag and cold reopen. Fresh
+//! window-local hits only, in the same disposable preset and named shelf.
+use super::*;
+use crate::app::{nav, palette::Cmd};
+use gpui::{AsyncApp, EntityInputHandler, Keystroke, WeakEntity};
+
+pub(super) const MARKS: [&str; 4] = [
+    "layout-open-lighting",
+    "layout-forget-lighting",
+    "layout-open-materials",
+    "layout-forget-materials",
+];
+const NAME: &str = "Art desk";
+const DRAG: &[&str] = &["down", "grip", "activate", "hover", "release", "placed"];
+
+#[derive(Default)]
+struct Visit {
+    seen: Option<(Tab, Arc<()>)>,
+    number: u8,
+    moving: Option<Arc<()>>,
+}
+
+impl Visit {
+    fn check(&mut self, app: &StudioApp, tool: Tab, changed: bool, dragging: bool) -> Result<()> {
+        let e = &app.editor;
+        ensure!(
+            app.tab == tool
+                && e.dock.history.first() == Some(&tool)
+                && e.panel == Panel::Scene
+                && !e.dock.scene_focus
+                && e.game.is_none()
+                && e.link.is_none()
+                && e.layouts.active == Mode::Studio
+                && e.windows.panes.iter().all(Option::is_none)
+                && e.layouts.tools[0].below
+                && !e.layouts.tools[0].leading,
+            "changed panel context"
+        );
+        let token = &e.dock.visit_token;
+        if let Some((tab, prior)) = &self.seen {
+            ensure!(
+                (*tab != tool) == changed && !Arc::ptr_eq(prior, token) == changed,
+                "wrong tool visit"
+            );
+        } else {
+            ensure!(!changed, "missing initial visit")
+        }
+        if changed || self.seen.is_none() {
+            self.number += 1;
+            self.seen = Some((tool, token.clone()));
+        }
+        match (&self.moving, &e.dock.moving, dragging) {
+            (Some(owned), Some(current), true) => {
+                ensure!(Arc::ptr_eq(owned, current), "replaced drag")
+            }
+            (None, Some(token), true) => self.moving = Some(token.clone()),
+            (_, None, false) => self.moving = None,
+            _ => anyhow::bail!("unexpected drag state"),
+        }
+        Ok(())
+    }
+}
+
+struct Session<'a> {
+    owner: &'a Owner,
+    app: &'a WeakEntity<StudioApp>,
+    phase: &'a str,
+    visit: Visit,
+}
+
+impl Session<'_> {
+    fn current(&self, s: &StudioApp, w: &Window, cx: &gpui::App, tool: Tab) -> Result<()> {
+        self.owner.owns(s, w, tool)?;
+        ensure!(
+            w.is_window_active()
+                && cx.active_window() == Some(self.owner.window)
+                && !w.modifiers().modified()
+                && w.pending_input().is_none()
+                && self
+                    .owner
+                    .root
+                    .join(".mags-tool-tabs")
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_file() && m.len() == 0),
+            "focus, IME or marker"
+        );
+        Ok(())
+    }
+
+    async fn gesture(
+        &mut self,
+        cx: &mut AsyncApp,
+        tool: Tab,
+        edge: &'static str,
+        action: &'static str,
+        hold: u64,
+    ) -> Result<()> {
+        let steps = if edge == "tabs" {
+            std::slice::from_ref(&action)
+        } else {
+            DRAG
+        };
+        let mut gesture = Gesture {
+            edge,
+            tool,
+            start: None,
+            hover: None,
+        };
+        for &step in steps {
+            let wait = if action == "initial" {
+                1250
+            } else if edge == "center" && step == "release" {
+                hold * 1000
+            } else {
+                430
+            };
+            cx.background_executor()
+                .timer(Duration::from_millis(wait))
+                .await;
+            let window = self.owner.window;
+            let result = cx.update_window(window, |_, w, cx| -> Result<()> {
+                let (mut row, mut pos) = self.app.update(cx, |s, cx| -> Result<_> {
+                    self.current(s, w, cx, tool)?;
+                    let e = &s.editor;
+                    let drag = matches!(step, "activate" | "hover" | "release");
+                    self.visit
+                        .check(s, tool, matches!(step, "visited" | "returned"), drag)?;
+                    let measured = if edge == "tabs" { "start" } else { step };
+                    self.owner.sample(s, w, &mut gesture, measured)
+                })??;
+                let hit = match step {
+                    "switch-lighting" => Some(0),
+                    "switch-materials" => Some(2),
+                    "remove-materials" => Some(3),
+                    _ => None,
+                };
+                if let Some(i) = hit {
+                    let raw: [f32; 4] = serde_json::from_value(row["tabs"][i].clone())
+                        .map_err(|_| anyhow::anyhow!("missing named tab hit"))?;
+                    let p = gpui::point(px((raw[0] + raw[2]) * 0.5), px((raw[1] + raw[3]) * 0.5));
+                    ensure!(valid(p, w), "tab outside viewport");
+                    pos = Some(p);
+                    row["position"] = json!([f32::from(p.x), f32::from(p.y)]);
+                    row["id"] = json!(MARKS[i]);
+                }
+                let shelf = self
+                    .owner
+                    .root
+                    .join("Library/Preferences/gamedev-studio/editor-named-layouts.json");
+                row["named"] = if shelf.exists() {
+                    serde_json::from_slice(&fs::read(&shelf)?)?
+                } else {
+                    Value::Null
+                };
+                row["step"] = json!(step);
+                row["phase"] = json!(self.phase);
+                row["visit"] = json!(self.visit.number);
+                row["page"] = json!(nav::meta(tool).id);
+                if let Some(at) = pos {
+                    if hit.is_some() {
+                        deliver("down", at, w, cx);
+                        deliver("release", at, w, cx);
+                    } else {
+                        deliver(step, at, w, cx);
+                    }
+                }
+                w.refresh();
+                println!("MAGS_TOOL_DRAG {row}");
+                Ok(())
+            })?;
+            if let Err(e) = result {
+                anyhow::bail!("{action} {step}: {e}")
+            }
+        }
+        Ok(())
+    }
+
+    async fn library(&mut self, cx: &mut AsyncApp, tool: Tab, restore: bool) -> Result<()> {
+        let steps: &[&'static str] = if restore {
+            &["ctrl-k", "query", "open", "restore"]
+        } else {
+            &["ctrl-k", "query", "open", "name", "save"]
+        };
+        for &step in steps {
+            cx.background_executor()
+                .timer(Duration::from_millis(370))
+                .await;
+            cx.update_window(self.owner.window, |_, w, cx| -> Result<()> {
+                let text = self.app.update(cx, |s, cx| -> Result<_> {
+                    self.current(s, w, cx, tool)?;
+                    self.visit.check(s, tool, false, false)?;
+                    match step {
+                        "ctrl-k" => ensure!(
+                            s.editor_unobstructed() && s.focus.is_focused(w),
+                            "main focus"
+                        ),
+                        "query" | "open" => {
+                            let field = s.palette_input.read(cx);
+                            ensure!(
+                                s.palette_open
+                                    && !field.composition_pending()
+                                    && field.focus_handle().is_focused(w),
+                                "palette focus"
+                            );
+                            if step == "query" {
+                                return Ok(Some((s.palette_input.clone(), "Manage layouts")));
+                            }
+                            ensure!(
+                                field.text == "Manage layouts"
+                                    && s.palette_matches(cx).get(s.palette_sel).is_some_and(
+                                        |h| matches!(
+                                            h.item.cmd,
+                                            Cmd::Editor(Command::ManageLayouts)
+                                        )
+                                    ),
+                                "wrong palette command"
+                            );
+                        }
+                        _ => {
+                            let input = s
+                                .tab_lab_name(NAME, restore, w, cx)
+                                .ok_or_else(|| anyhow::anyhow!("wrong named snapshot or field"))?;
+                            ensure!(
+                                input.read(cx).text == if step == "save" { NAME } else { "" },
+                                "layout name"
+                            );
+                            if step == "name" {
+                                return Ok(Some((input, NAME)));
+                            }
+                        }
+                    }
+                    Ok(None)
+                })??;
+                if let Some((input, value)) = text {
+                    input.update(cx, |v, cx| v.replace_text_in_range(None, value, w, cx));
+                } else {
+                    w.dispatch_keystroke(
+                        Keystroke::parse(if step == "ctrl-k" { step } else { "enter" }).unwrap(),
+                        cx,
+                    );
+                }
+                println!("MAGS_TOOL_TAB_KEY {step}");
+                Ok(())
+            })??;
+        }
+        // The layout modal may have painted different tab positions. Consume
+        // those marks without ever acting on them.
+        self.app.update(cx, |s, cx| {
+            s.editor.lab_targets.borrow_mut().clear();
+            cx.notify()
+        })?;
+        Ok(())
+    }
+}
+
+pub(super) async fn run(
+    owner: &Owner,
+    app: &WeakEntity<StudioApp>,
+    cx: &mut AsyncApp,
+    phase: &str,
+    hold: u64,
+) -> Result<()> {
+    use Tab::{Lighting, Materials};
+    let mut s = Session {
+        owner,
+        app,
+        phase,
+        visit: Visit::default(),
+    };
+    let tool = if phase == "tabs-pair" {
+        Materials
+    } else {
+        Lighting
+    };
+    s.gesture(cx, tool, "tabs", "initial", hold).await?;
+    if phase == "tabs-cold" {
+        s.gesture(cx, Lighting, "tabs", "remove-materials", hold)
+            .await?;
+        s.gesture(cx, Lighting, "tabs", "removed", hold).await?;
+        s.library(cx, Lighting, true).await?;
+        s.gesture(cx, Lighting, "tabs", "restored", hold).await?;
+        s.gesture(cx, Lighting, "tabs", "switch-materials", hold)
+            .await?;
+        s.gesture(cx, Materials, "tabs", "visited", hold).await?;
+    } else {
+        s.gesture(cx, tool, "center", "add", hold).await?;
+        if phase == "tabs" {
+            s.gesture(cx, tool, "duplicate", "duplicate", hold).await?;
+        } else {
+            s.gesture(cx, Materials, "tabs", "switch-lighting", hold)
+                .await?;
+            s.gesture(cx, Lighting, "tabs", "visited", hold).await?;
+            s.gesture(cx, Lighting, "tabs", "switch-materials", hold)
+                .await?;
+            s.gesture(cx, Materials, "tabs", "returned", hold).await?;
+            s.library(cx, Materials, false).await?;
+            s.gesture(cx, Materials, "tabs", "saved", hold).await?;
+        }
+    }
+    cx.background_executor()
+        .timer(Duration::from_secs(hold))
+        .await;
+    Ok(())
+}

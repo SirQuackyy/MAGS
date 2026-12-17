@@ -203,6 +203,17 @@ pub(in crate::app::editor) fn overlay(
         .justify_center()
         .rounded_md()
         .text_xs();
+    #[cfg(debug_assertions)]
+    let center = center.relative().children(mark(
+        e,
+        if saved.can_add(tab) {
+            "tool-edge-center"
+        } else if saved.has(tab) {
+            "tool-edge-kept"
+        } else {
+            "tool-edge-unavailable"
+        },
+    ));
     middle = if saved.can_add(tab) {
         let ticket = token.clone();
         middle.child(

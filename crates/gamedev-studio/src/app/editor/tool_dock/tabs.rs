@@ -69,6 +69,19 @@ pub(in crate::app::editor) fn strip(
     }
     let mut strip = shell::strip().id("layout-tool-tabs").overflow_x_scroll();
     for tab in tabs.iter() {
+        let measure = |button: gpui::Stateful<gpui::Div>, _remove: bool| {
+            #[cfg(debug_assertions)]
+            if let Some(key) = match (tab, _remove) {
+                (Tab::Lighting, false) => Some("layout-open-lighting"),
+                (Tab::Lighting, true) => Some("layout-forget-lighting"),
+                (Tab::Materials, false) => Some("layout-open-materials"),
+                (Tab::Materials, true) => Some("layout-forget-materials"),
+                _ => None,
+            } {
+                return button.relative().children(super::edges::mark(e, key));
+            }
+            button
+        };
         let visit = Arc::downgrade(&e.dock.visit_token);
         let remove = visit.clone();
         let id = nav::meta(tab).id;
@@ -81,6 +94,7 @@ pub(in crate::app::editor) fn strip(
                 .child(
                     div()
                         .id(SharedString::from(format!("layout-open-{id}")))
+                        .map(|button| measure(button, false))
                         .px_2()
                         .py_1()
                         .cursor_pointer()
@@ -102,6 +116,7 @@ pub(in crate::app::editor) fn strip(
                 .child(
                     div()
                         .id(SharedString::from(format!("layout-forget-{id}")))
+                        .map(|button| measure(button, true))
                         .cursor_pointer()
                         .px_2()
                         .py_1()

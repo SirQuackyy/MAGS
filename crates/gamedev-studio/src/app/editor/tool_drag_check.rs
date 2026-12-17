@@ -4,6 +4,7 @@ use super::*;
 use gpui::{AppContext, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Point};
 use std::{cell::Cell, fs, path::Path, rc::Rc};
 
+mod tabs;
 type Rect = Bounds<Pixels>;
 const EDGES: [&str; 4] = ["left", "right", "top", "bottom"];
 const MARKS: [&str; 7] = [
@@ -60,7 +61,14 @@ fn clean(root: &Path) -> bool {
             .is_ok_and(|m| m.is_file() && m.len() > 8 && m.len() <= 16 * 1024 * 1024)
         && std::env::var("MAGS_DISABLE_STREAM").as_deref() == Ok("1")
         && std::env::var("MAGS_CHECK_DRAW").as_deref() == Ok("1")
-        && std::env::var("MAGS_EDITOR_START").as_deref() == Ok("lighting")
+        && std::env::var("MAGS_EDITOR_START").as_deref()
+            == Ok(
+                if std::env::var("MAGS_TOOL_DRAG_PHASE").as_deref() == Ok("tabs-pair") {
+                    "materials"
+                } else {
+                    "lighting"
+                },
+            )
         && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("tool-drag")
 }
 
@@ -93,19 +101,12 @@ fn valid(p: Point<Pixels>, w: &Window) -> bool {
 }
 
 impl Owner {
-    fn sample(
-        &self,
-        app: &StudioApp,
-        w: &Window,
-        gesture: &mut Gesture,
-        step: &str,
-    ) -> Result<(Value, Option<Point<Pixels>>)> {
+    fn owns(&self, app: &StudioApp, w: &Window, tab: Tab) -> Result<()> {
         let e = &app.editor;
         ensure!(
             app.backend.studio().is_none()
                 && app.editor_visible()
-                && app.editor_unobstructed()
-                && app.tab == Tab::Lighting
+                && app.tab == tab
                 && e.mode == Mode::Studio
                 && e.panel == Panel::Scene
                 && !e.connected
@@ -125,6 +126,19 @@ impl Owner {
                 && clean(&self.root),
             "owner, saved Scene or workspace changed"
         );
+        Ok(())
+    }
+
+    fn sample(
+        &self,
+        app: &StudioApp,
+        w: &Window,
+        gesture: &mut Gesture,
+        step: &str,
+    ) -> Result<(Value, Option<Point<Pixels>>)> {
+        self.owns(app, w, gesture.tool)?;
+        ensure!(app.editor_unobstructed(), "tool covered by another panel");
+        let e = &app.editor;
         let mut map = e.lab_targets.borrow_mut();
         // Consume marks even when a target disappears. A stale drop rectangle
         // from a previous edge never counts as proof of a new overlay.
@@ -135,7 +149,13 @@ impl Owner {
         let shown = overlay.iter().filter(|b| b.is_some()).count();
         ensure!(shown == 0 || shown == 4, "partial overlay");
         let slot = EDGES.iter().position(|d| *d == gesture.edge);
-        let target = slot.and_then(|n| overlay[n]);
+        let center = map.remove("tool-edge-center");
+        let kept = map.remove("tool-edge-kept");
+        let target = match gesture.edge {
+            "center" => center,
+            "duplicate" => kept,
+            _ => slot.and_then(|n| overlay[n]),
+        };
         let pos = match step {
             "start" | "placed" | "reopened" => {
                 ensure!(
@@ -230,18 +250,25 @@ impl Owner {
         let layout: Value = serde_json::from_str(&serde_json::to_string(&e.layouts)?)?;
         let size = w.viewport_size();
         let sample = json!({
-            "step":step,"edge":gesture.edge,"active":true,"tool":"Lighting","still":e.cached.as_ref().unwrap().label(false),
+            "step":step,"edge":gesture.edge,"active":true,"tool":format!("{:?}",gesture.tool),"still":e.cached.as_ref().unwrap().label(false),
             "viewport":[f32::from(size.width),f32::from(size.height)],
             "layout":layout,"saved":saved,"modified":modified,
             "scene":rect(scene),"panel":rect(panel),"title":title.map(rect),
             "overlay":overlay.map(|v|v.map(rect)),
             "position":pos.map(|p|[f32::from(p.x),f32::from(p.y)])
         });
+        let mut sample = sample;
+        if matches!(gesture.edge, "center" | "duplicate" | "tabs") {
+            sample["center"] = json!(center.map(rect));
+            sample["kept"] = json!(kept.map(rect));
+            sample["tabs"] = json!(tabs::MARKS.map(|key| map.remove(key).map(rect)));
+        }
         Ok((sample, pos))
     }
 }
 
 struct Gesture {
+    tool: Tab,
     edge: &'static str,
     start: Option<Point<Pixels>>,
     hover: Option<Point<Pixels>>,
@@ -290,7 +317,11 @@ fn deliver(step: &str, at: Point<Pixels>, w: &mut Window, cx: &mut gpui::App) {
 
 async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> Result<()> {
     let phase = std::env::var("MAGS_TOOL_DRAG_PHASE")?;
-    ensure!(matches!(phase.as_str(), "move" | "reopen"), "phase");
+    let center = matches!(phase.as_str(), "tabs" | "tabs-pair" | "tabs-cold");
+    ensure!(
+        center || matches!(phase.as_str(), "move" | "reopen"),
+        "phase"
+    );
     let hold = std::env::var("MAGS_TOOL_DRAG_HOLD")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
@@ -343,6 +374,9 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> R
         lost,
         _watch: watch,
     };
+    if center {
+        return tabs::run(&owner, &this, cx, &phase, hold).await;
+    }
     let trials: &[(&str, &[&str])] = if phase == "move" {
         &[
             ("right", &["start"]),
@@ -372,6 +406,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> R
     };
     for &(edge, steps) in trials {
         let mut gesture = Gesture {
+            tool: Tab::Lighting,
             edge,
             start: None,
             hover: None,
