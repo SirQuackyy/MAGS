@@ -1,4 +1,4 @@
-//! Read-only fallback when no Editor can respond to a new camera request.
+//! Read-only fallback when offline or the attached peer has no screenshot command.
 //! Stored captures are never frame receipts and have no picking surface.
 use super::*;
 use std::io::Read;
@@ -9,7 +9,7 @@ pub(super) struct Capture {
     modified: SystemTime,
 }
 impl Capture {
-    pub(super) fn label(&self) -> String {
+    pub(super) fn label(&self, connected: bool) -> String {
         let age = match self.modified.elapsed().map(|d| d.as_secs()) {
             Ok(t) if t < 60 => "less than a minute ago".to_string(),
             Ok(t) if t < 3600 => format!("{} min ago", t / 60),
@@ -17,7 +17,11 @@ impl Capture {
             Ok(t) => format!("{} d ago", t / 86400),
             Err(_) => "time unknown".into(),
         };
-        format!("Saved capture   ·   {age}   ·   Offline   ·   Read-only")
+        if connected {
+            format!("Saved still · Read-only · {age} · Screenshot unavailable")
+        } else {
+            format!("Saved capture   ·   {age}   ·   Offline   ·   Read-only")
+        }
     }
 }
 
@@ -80,12 +84,24 @@ fn latest(root: &Path) -> Option<Capture> {
 }
 
 impl Editor {
+    pub(super) fn can_capture_still(&self) -> bool {
+        self.connected && self.peer.as_ref().is_some_and(|peer| peer.screenshot)
+    }
+
+    pub(super) fn showing_reference(&self) -> bool {
+        self.still.is_some() || self.cached.is_some() || self.cache_request.is_some()
+    }
+
     pub(super) fn still_label(&self) -> &'static str {
         if self.still.is_some() {
-            "Stream"
+            if self.picture.is_some() {
+                "Stream"
+            } else {
+                "Hide still"
+            }
         } else if self.cached.is_some() || self.cache_request.is_some() {
             "Hide still"
-        } else if !self.connected {
+        } else if !self.can_capture_still() {
             "Saved still"
         } else {
             "Still"
@@ -102,7 +118,16 @@ impl Editor {
         let Some(link) = &self.link else {
             return;
         };
+        if self.can_capture_still() || self.showing_reference() {
+            return;
+        }
         let root = link.root.clone();
+        let requested_root = root.clone();
+        let connected = self.connected;
+        let project = self.peer.as_ref().map(|peer| peer.project.clone());
+        self.cancel_camera();
+        self.align_paint.set(None);
+        self.camera_bounds.set(None);
         let key = Arc::new(());
         let token = Arc::downgrade(&key);
         self.cache_request = Some(key);
@@ -111,11 +136,21 @@ impl Editor {
         cx.spawn(async move |app, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { latest(&root) })
+                .spawn(async move {
+                    let canonical = root.canonicalize().ok()?;
+                    if connected && project.as_ref() != Some(&canonical) {
+                        return None;
+                    }
+                    latest(&canonical)
+                })
                 .await;
             let _ = app.update(cx, |app, cx| {
+                if app.output_root().as_ref() != Some(&requested_root) {
+                    return;
+                }
                 let e = &mut app.editor;
-                if e.connected
+                if e.connected != connected
+                    || e.can_capture_still()
                     || !e
                         .cache_request
                         .as_ref()
@@ -126,8 +161,12 @@ impl Editor {
                 e.cache_request = None;
                 e.missing_capture = result.is_none();
                 e.cached = result;
-                e.message = if e.cached.is_some() {
+                e.message = if e.cached.is_some() && connected {
+                    "Screenshot unavailable · displaying a saved, read-only still"
+                } else if e.cached.is_some() {
                     "Unity offline · displaying a saved capture"
+                } else if connected {
+                    "No readable saved still · open this project in Unity"
                 } else {
                     "No saved capture found · open Unity and reconnect"
                 }
@@ -159,7 +198,131 @@ mod tests {
             .save(folder.join("saved.png"))
             .unwrap();
         let shot = latest(root).unwrap();
-        assert!(shot.label().contains("Read-only"));
-        assert!(shot.label().contains("Offline"));
+        assert!(shot.label(false).contains("Read-only"));
+        assert!(shot.label(false).contains("Offline"));
+        assert!(shot.label(true).starts_with("Saved still · Read-only"));
+        assert!(!shot.label(true).contains("Offline"));
+    }
+
+    fn peer_editor(
+        screenshot: bool,
+        modern: bool,
+    ) -> (Editor, async_channel::Receiver<(Operation, Instant)>) {
+        let (send, requests) = async_channel::bounded(2);
+        let mut e = Editor {
+            link: Some(Connection {
+                root: PathBuf::new(),
+                send,
+                updates: async_channel::bounded(1).1,
+                frames: async_channel::bounded(1).1,
+                game: async_channel::bounded(1).1,
+            }),
+            ..Default::default()
+        };
+        e.received(Reply::Connected(Peer {
+            version: "fixture".into(),
+            pid: 42,
+            project: PathBuf::new(),
+            epoch: modern.then(|| "epoch".into()),
+            screenshot,
+        }));
+        if modern {
+            e.received(Reply::Snapshot(
+                json!({"epoch":"epoch","playing":false,"rows":[]}),
+            ));
+        } else {
+            e.received(Reply::Legacy(
+                json!({"roots":[]}),
+                json!({"isPlaying":false}),
+            ));
+        }
+        (e, requests)
+    }
+
+    #[test]
+    fn only_explicit_screenshot_capability_can_capture_even_for_a_legacy_peer() {
+        for modern in [false, true] {
+            for screenshot in [false, true] {
+                let (mut e, requests) = peer_editor(screenshot, modern);
+                assert_eq!(e.modern, modern);
+                assert_eq!(
+                    e.still_label(),
+                    if screenshot { "Still" } else { "Saved still" }
+                );
+                e.send(Operation::Still);
+                assert_eq!(e.busy, screenshot);
+                if screenshot {
+                    assert!(matches!(requests.try_recv(), Ok((Operation::Still, _))));
+                }
+                e.received(Reply::Lost("disconnected".into()));
+                assert!(!e.can_capture_still());
+                assert_eq!(e.still_label(), "Saved still");
+                assert!(requests.try_recv().is_err());
+            }
+        }
+        let unknown = Editor {
+            connected: true,
+            ..Default::default()
+        };
+        assert!(!unknown.can_capture_still());
+    }
+
+    #[test]
+    fn pending_and_loaded_stills_block_live_reference_actions_but_leave_game_independent() {
+        let (mut e, requests) = peer_editor(false, true);
+        let image = Arc::new(RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::new(1, 1),
+        )]));
+        let frame = || Picture {
+            size: PreviewSize::Full,
+            image: image.clone(),
+            input: true,
+            camera_ack: Some(77),
+            transform_preview: true,
+            axes: None,
+            stream: 7,
+            seq: 5,
+            capture: now(),
+            drops: 0,
+        };
+        e.picture = Some(frame());
+        assert!(e.navigable(7));
+        for loading in [true, false] {
+            e.cache_request = loading.then(|| Arc::new(()));
+            e.cached = (!loading).then(|| Capture {
+                image: image.clone(),
+                modified: SystemTime::now(),
+            });
+            assert!(e.showing_reference());
+            assert_eq!(e.still_label(), "Hide still");
+            assert!(!e.navigable(7));
+            for action in [
+                "pick",
+                "frame",
+                "alignToView",
+                "handleMode",
+                "snapQuery",
+                "begin",
+            ] {
+                e.object(action, json!({"stream":7,"sequence":5}));
+                assert!(!e.busy, "{action}");
+                assert!(requests.try_recv().is_err(), "{action}");
+            }
+        }
+        e.mode = Mode::Playtest;
+        e.state = json!({"playing":true,"paused":false});
+        e.game = Some(frame());
+        assert!(e.game_ready());
+        e.game = None;
+        assert!(!e.game_ready());
+        e.state["playing"] = json!(false);
+        e.cached = None;
+        e.picture = Some(frame());
+        assert!(e.navigable(7));
+        e.object("pick", json!({"stream":7,"sequence":5}));
+        assert!(matches!(
+            requests.try_recv(),
+            Ok((Operation::Objects(_), _))
+        ));
     }
 }

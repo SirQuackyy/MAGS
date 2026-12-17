@@ -28,6 +28,18 @@ fn route(bridge: &UnityBridge, connected: bool) -> Route {
     Route::Launch
 }
 
+// An attached Editor may restart while its stale hierarchy is still displayed.
+// In particular, legacy handshakes have no epoch. Never ping a substituted PID.
+fn expected_heartbeat(bridge: &UnityBridge, peer: &Peer) -> bool {
+    bridge.project == peer.project
+        && bridge.heartbeat().is_some_and(|h| {
+            h.pid == peer.pid
+                && h.unity_version == peer.version
+                && Path::new(&h.project_path).is_absolute()
+                && Path::new(&h.project_path).canonicalize().ok().as_ref() == Some(&peer.project)
+        })
+}
+
 fn matches_session(session: &EditorSession, epoch: Option<&str>, pinned: Option<u32>) -> bool {
     session.pid > 0
         && session.pid <= i32::MAX as u32
@@ -118,9 +130,16 @@ impl StudioApp {
             cx.notify();
             return;
         }
+        let expected = e.peer.clone();
+        if e.connected && expected.is_none() {
+            e.message = "Reconnect to verify the attached Editor.".into();
+            cx.notify();
+            return;
+        }
         let session = e.keys.clone();
         let epoch = e.state["epoch"].as_str().map(str::to_owned);
-        let connected = e.connected || pinned.is_some();
+        let connected = e.connected || pinned.is_some() || expected.is_some();
+        let checked = expected.clone();
         e.opening_unity = true;
         #[cfg(debug_assertions)]
         {
@@ -139,9 +158,22 @@ impl StudioApp {
                     Err("Unity may still be using this project. Wait for it to reconnect.")
                 }
                 Route::Attach => {
+                    if checked
+                        .as_ref()
+                        .is_some_and(|peer| !expected_heartbeat(&bridge, peer))
+                    {
+                        return Err("Editor changed. Reconnect before switching.");
+                    }
                     let editor = EditorSession::attach(&canonical).await.map_err(|_| {
                         "Unity is busy or its identity changed. Reconnect and try again."
                     })?;
+                    if checked.as_ref().is_some_and(|peer| {
+                        editor.pid != peer.pid
+                            || editor.epoch != peer.epoch
+                            || editor.version != peer.version
+                    }) {
+                        return Err("Editor changed. Reconnect before switching.");
+                    }
                     Ok(Some((canonical, editor)))
                 }
                 Route::Launch => Ok(None),
@@ -160,6 +192,7 @@ impl StudioApp {
                 e.opening_unity=false;
                 cx.notify();
                 if !same || cx.active_window()!=Some(window)
+                    || e.peer != expected || (connected && !e.connected)
                     || e.legacy || e.link.as_ref().is_some_and(|link|link.root!=root) {
                     e.message="Project or focus changed. Open Unity again when ready.".into();
                     return None;
@@ -230,7 +263,8 @@ impl StudioApp {
                 let e = &mut app.editor;
                 if !Arc::ptr_eq(&session,&e.keys) {return;}
                 e.opening_unity=false;
-                e.message = if confirmed && same && e.state["epoch"].as_str()==epoch.as_deref() {
+                e.message = if confirmed && same && e.peer==expected
+                    && (!connected || e.connected) && e.state["epoch"].as_str()==epoch.as_deref() {
                     "Unity is active"
                 } else {
                     "Switch not confirmed. Check the Unity window."
@@ -260,4 +294,36 @@ fn attached_missing_or_unverifiable_projects_never_launch_a_second_editor() {
     )
     .unwrap();
     assert_eq!(route(&b, false), Route::Attach);
+}
+
+#[test]
+fn legacy_handoff_rejects_a_changed_process_project_or_version_before_ping() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().canonicalize().unwrap();
+    let b = UnityBridge::new(&project, None);
+    let mut peer = Peer {
+        project: project.clone(),
+        pid: 23,
+        version: "Fixture".into(),
+        epoch: None,
+        screenshot: false,
+    };
+    std::fs::create_dir_all(b.mailbox()).unwrap();
+    assert!(!expected_heartbeat(&b, &peer));
+    std::fs::write(
+        b.mailbox().join("heartbeat.json"),
+        json!({"protocol":1, "pid":23, "projectPath":project,
+               "unityVersion":"Fixture", "utcMs":now()})
+        .to_string(),
+    )
+    .unwrap();
+    assert!(expected_heartbeat(&b, &peer));
+    peer.pid += 1;
+    assert!(!expected_heartbeat(&b, &peer));
+    peer.pid -= 1;
+    peer.version = "Other".into();
+    assert!(!expected_heartbeat(&b, &peer));
+    peer.version = "Fixture".into();
+    peer.project.push("elsewhere");
+    assert!(!expected_heartbeat(&b, &peer));
 }

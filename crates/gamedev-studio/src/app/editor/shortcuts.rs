@@ -360,7 +360,7 @@ impl Editor {
         let session = status["session"].as_str()?;
         if !self.modern
             || !self.connected
-            || self.still.is_some()
+            || self.showing_reference()
             || self.capture
             || picture.camera_ack.is_none()
             || now().saturating_sub(picture.capture) >= 500
@@ -1292,8 +1292,8 @@ impl StudioApp {
                     e.still = None
                 } else if e.cached.is_some() || e.cache_request.is_some(){
                     e.dismiss_cached(cx);
-                    e.message="Unity offline".into();
-                } else if !e.connected {
+                    e.message=if e.connected { "Saved still hidden" } else { "Unity offline" }.into();
+                } else if !e.can_capture_still() {
                     e.show_cached(cx);
                 } else {
                     e.send(Operation::Still)

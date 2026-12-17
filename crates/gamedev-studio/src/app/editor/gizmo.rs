@@ -134,7 +134,7 @@ impl Editor {
             || self.state["playing"] != false
             || self.camera_drag.is_some()
             || now().saturating_sub(frame.capture) >= 500
-            || self.still.is_some()
+            || self.showing_reference()
             || self.capture
         {
             return None;

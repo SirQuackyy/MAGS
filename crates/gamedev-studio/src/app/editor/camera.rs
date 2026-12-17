@@ -224,7 +224,7 @@ impl Editor {
     pub(super) fn navigable(&self, stream: u64) -> bool {
         self.connected
             && !self.capture
-            && self.still.is_none()
+            && !self.showing_reference()
             && self.drag.is_none()
             && self.state["playing"] == false
             && self.picture.as_ref().is_some_and(|p| {

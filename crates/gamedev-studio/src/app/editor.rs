@@ -154,8 +154,19 @@ enum Operation {
 
 const SAVE_UNCONFIRMED: &str = "Save As unconfirmed. Check the scene in Unity before saving again.";
 
+/// Capabilities belong to the exact, validated handshake, independently of
+/// hierarchy and stream support. A legacy peer can still provide screenshots.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Peer {
+    project: PathBuf,
+    version: String,
+    pid: u32,
+    epoch: Option<String>,
+    screenshot: bool,
+}
+
 enum Reply {
-    Connected(String),
+    Connected(Peer),
     Snapshot(Value),
     Poll(Value),
     Result(Operation, Result<Value>, Instant),
@@ -207,8 +218,15 @@ async fn work(
     history: History,
     save_origin: impl Fn(&std::path::Path) -> bool + Send + Sync,
 ) -> Result<()> {
-    let editor = history.observe("Connect", Instant::now(), EditorSession::attach(&root)).await?;
-    tx.send(Reply::Connected(editor.version.clone())).await?;
+    let project = root.canonicalize()?;
+    let editor = history.observe("Connect", Instant::now(), EditorSession::attach(&project)).await?;
+    tx.send(Reply::Connected(Peer {
+        project,
+        version: editor.version.clone(),
+        pid: editor.pid,
+        epoch: editor.epoch.clone(),
+        screenshot: editor.supports("screenshot"),
+    })).await?;
     let modern = editor.supports("editor_objects") && editor.epoch.is_some();
     if modern {
         tx.send(Reply::Snapshot(
@@ -603,6 +621,7 @@ pub(super) struct Editor {
     pub(super) lab_targets: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<&'static str, gpui::Bounds<gpui::Pixels>>>>,
     link: Option<Connection>,
     connected: bool,
+    peer: Option<Peer>,
     modern: bool,
     busy: bool,
     rows: Vec<Value>,
@@ -762,6 +781,17 @@ impl Editor {
         if self.busy || !self.connected {
             return;
         }
+        if matches!(op, Operation::Still) && !self.can_capture_still() {
+            return;
+        }
+        if self.showing_reference() && matches!(&op, Operation::Objects(args)
+            if matches!(args["action"].as_str(), Some("pick" | "frame" | "handleMode" | "alignToView" | "snapQuery"))
+                || (args["action"] == "begin" && (args.get("stream").is_some()
+                    || args.get("projection").is_some() || args.get("snapProbe").is_some())))
+        {
+            self.message = "Hide the still before using the live Scene.".into();
+            return;
+        }
         let scene_dialog = matches!(&op, Operation::Objects(args) if EditorSession::scene_dialog(args));
         let dialog = scene_dialog || matches!(&op, Operation::Objects(args) if EditorSession::save_dialog(args));
         if dialog && self.drag.is_some() {
@@ -861,11 +891,13 @@ impl Editor {
             eprintln!("MAGS_SNAP_FAILED unexpected displacement");
             return;
         }
+        if self.showing_reference() {
+            return;
+        }
         let (Some(d), Some(frame)) = (&mut self.drag, &self.picture) else {
             return;
         };
         if !frame.transform_preview
-            || self.still.is_some()
             || d.finish.is_some()
             || self.state["playing"] != false
             || !self.connected
@@ -935,8 +967,9 @@ impl Editor {
     fn received(&mut self, update: Reply) {
         self.diagnostics.received(&update);
         match update {
-            Reply::Connected(version) => {
-                self.version = version;
+            Reply::Connected(peer) => {
+                self.version = peer.version.clone();
+                self.peer = Some(peer);
                 self.message = "Loading hierarchy…".into();
             }
             Reply::Snapshot(v) => {
@@ -949,6 +982,7 @@ impl Editor {
                 self.message = self.last_tests.clone().unwrap_or_else(|| "Ready".into());
             }
             Reply::Legacy(v, mode) => {
+                self.modern = false;
                 self.state = json!({"playing":mode["isPlaying"],"paused":mode["isPaused"]});
                 self.rows = legacy_rows(&v["roots"]);
                 self.tree.rebuild(&self.rows, self.rows.len() >= 2048);
@@ -1038,6 +1072,8 @@ impl Editor {
                 }
             }
             Reply::Lost(s) => {
+                self.still = None;
+                self.peer = None;
                 self.document_watch = None;
                 self.tree.clear_requests();
                 self.connected = false;
@@ -1491,10 +1527,6 @@ impl StudioApp {
             *e = next;
             cx.notify();
         }
-        if e.connected && (e.cached.is_some() || e.cache_request.is_some() || e.missing_capture) {
-            e.dismiss_cached(cx);
-            cx.notify();
-        }
         if e.lower!=Panel::Project || (e.mode==Mode::Playtest && !e.journal.browsing && !e.maximized) || (!e.detached(Group::Assets) && (self.tab!=Tab::Home || e.maximized && e.panel!=Panel::Project)) {
             e.project.suspend(cx);
         } else if visible {
@@ -1514,7 +1546,7 @@ impl StudioApp {
         e.motion_lease.update(
             visible
                 && e.connected
-                && e.still.is_none()
+                && !e.showing_reference()
                 && e.state["playing"] == false,
             Instant::now(),
         );
@@ -1670,7 +1702,14 @@ impl StudioApp {
                     cx.drop_image(picture.image, None);
                 }
             }
+            let was_connected = e.connected;
+            let scene = (e.showing_reference() || e.missing_capture)
+                .then(|| e.state["activeScene"].clone());
             e.received(update);
+            if e.connected != was_connected || scene.is_some_and(|s| e.state["activeScene"] != s) {
+                e.dismiss_cached(cx);
+                e.still = None;
+            }
             e.components.update(&e.state, e.connected);
             cx.notify();
         }

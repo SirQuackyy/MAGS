@@ -18,7 +18,7 @@ impl Editor {
             && self.state["handleModes"]["version"] == 1
             && self.handle_projection() == Some(projection)
             && !self.capture
-            && self.still.is_none()
+            && !self.showing_reference()
             && !self.save_unconfirmed
             && frame.camera_ack.is_some()
             && frame.seq != 0

@@ -352,7 +352,7 @@ impl StudioApp {
             if !w.is_window_active()
                 || !self.focus.is_focused(w)
                 || self.palette_open
-                || e.still.is_some()
+                || e.showing_reference()
                 || e.state["playing"] != false
             {
                 e.cancel_camera();
@@ -1162,7 +1162,7 @@ impl StudioApp {
                     .object_fit(gpui::ObjectFit::Contain),
             );
             "Camera still".to_owned()
-        } else if let Some(shot) = e.cached.as_ref().filter(|_| !e.connected) {
+        } else if let Some(shot) = e.cached.as_ref() {
             viewport = viewport.child(
                 img(shot.image.clone())
                     .size_full()
@@ -1175,7 +1175,7 @@ impl StudioApp {
                     hits.borrow_mut().insert("review-saved-scene", bounds);
                 }).absolute().top_0().left_0().size_full());
             }
-            shot.label()
+            shot.label(e.connected)
         } else if let Some(frame) = &e.picture {
             let age = now().saturating_sub(frame.capture);
             let live = e.connected && age < 1000;
@@ -1214,7 +1214,7 @@ impl StudioApp {
             let activity = e.activity.clone();
             viewport = viewport
                 .when(nav_active, |d|camera::surface(d,stream,cx))
-                .when(live && !playing && e.modern, |d| {
+                .when(live && !playing && e.modern && !e.showing_reference(), |d| {
                     d.cursor_pointer().on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |app, event: &MouseDownEvent, w, cx| {
@@ -1222,7 +1222,7 @@ impl StudioApp {
                             let e = &mut app.editor;
                             if e.busy
                                 || e.drag.is_some()
-                                || e.still.is_some()
+                                || e.showing_reference()
                                 || !e.connected
                                 || now().saturating_sub(capture) >= 1000
                                 || e.state["playing"] != false
@@ -1339,6 +1339,12 @@ impl StudioApp {
                 };
                 format!("{kind}{quality}{fps}   #{seq}   {age} ms   {dropped} dropped{help}")
             }
+        } else if e.connected && e.cache_request.is_some() {
+            "Looking for a saved capture…".into()
+        } else if e.connected && e.missing_capture {
+            "No readable saved still · open this project in Unity".into()
+        } else if e.connected && !e.can_capture_still() {
+            "No frames · choose Saved still or open Unity".into()
         } else if e.connected {
             "No frames · choose Still or Retry".into()
         } else {
@@ -1980,7 +1986,7 @@ impl StudioApp {
                         e.preview_transform();
                         // A fresh stream already schedules one paint per new image.
                         // Pointer events can arrive hundreds of times a second.
-                        if e.still.is_none()
+                        if !e.showing_reference()
                             && e.picture.as_ref().is_some_and(|p| {
                                 p.transform_preview && now().saturating_sub(p.capture) < 100
                             })
