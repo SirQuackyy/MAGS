@@ -8,6 +8,7 @@ mod flag_input;
 mod gradient;
 pub(in crate::app::editor::components) mod handoff_input;
 mod layer_mask;
+mod render_input;
 
 const SCENE_NAME: &str = "Assets/Enum Fixture.unity";
 const KEY: &str = "enum-fixture.route";
@@ -171,6 +172,11 @@ async fn replay(
             }
         }
     };
+    let renderer = std::env::var_os("MAGS_RENDERING_EDIT").is_some();
+    ensure!(
+        !renderer || render_input::marked(root, nonce),
+        "Wrong rendering mask fixture"
+    );
     let script_flags = std::env::var_os("MAGS_SCRIPT_FLAGS").is_some();
     ensure!(
         !script_flags || flag_input::marked(root, nonce),
@@ -183,7 +189,7 @@ async fn replay(
         return handoff_input::run(this, cx, root, nonce, (window, pane, channel), hold).await;
     }
     let layers = std::env::var_os("MAGS_LAYER_MASK").is_some();
-    let mask = layers || script_flags;
+    let mask = layers || script_flags || renderer;
     ensure!(
         !layers || layer_mask::marked(root, nonce),
         "Wrong layer fixture"
@@ -249,7 +255,10 @@ async fn replay(
                 ensure!(s.active_inspector_window(cx) == Some(window) && clear_for_picker(s),
                     "Unexpected active window or overlay before {step}");
                 let command = c.field.as_ref().map(|d| &d.command);
-                if script_flags {
+                if renderer {
+                    ensure!(render_input::marked(root, nonce) && e.state["renderEditFixture"] == true
+                        && render_input::picker(i, command), "Wrong Renderer mask draft before {step}");
+                } else if script_flags {
                     ensure!(flag_input::marked(root, nonce) && e.state["flagFixture"] == true
                         && flag_input::picker(i, command), "Wrong script flags draft before {step}");
                 } else if mask {
@@ -269,6 +278,8 @@ async fn replay(
                 let blocked = draft.is_some_and(|d| d.error.as_deref() == Some("The selection changed. Cancel and reopen this field."));
                 let text = draft.map(|d| d.input.read(cx).text.clone());
                 let expected = match i {
+                    3 | 5 | 8 | 14 if renderer => Some("0"),
+                    4 | 6 | 9 | 10 | 11 | 15 if renderer => Some("0, 5"),
                     3 | 5 | 8 | 14 if mask => Some("0, 31"),
                     4 | 6 | 9 | 10 | 11 | 15 if mask => Some("0, 5, 31"),
                     3 | 5 | 8 | 14 => Some("Start"),
@@ -281,7 +292,9 @@ async fn replay(
                 let detail = &c.data["detail"];
                 let fields = &detail["properties"];
                 let expanded = matches!(i, 2..=9 | 13..=16);
-                if expanded && script_flags {
+                if expanded && renderer {
+                    ensure!(render_input::detail(i, detail), "Wrong Renderer mask page before {step}");
+                } else if expanded && script_flags {
                     ensure!(flag_input::detail(i, detail), "Wrong script flags page before {step}");
                 } else if expanded && mask {
                     ensure!(layer_mask::detail(i, detail), "Wrong layer page before {step}");
@@ -318,7 +331,10 @@ async fn replay(
                     "stale":invalidated,"refused":blocked,"click":at.is_some(),"expanded":expanded,
                     "value":fields[0]["value"],"options":fields[0]["options"],
                     "confirmed":c.notice == "Applied in Unity · Undo available"});
-                if script_flags {
+                if renderer {
+                    sample["value"] = fields[0]["renderingMaskPreview"]["mask"].clone();
+                    sample["options"] = fields[0]["renderingMaskPreview"]["slots"][5].clone();
+                } else if script_flags {
                     sample["value"] = fields[0]["flagEdit"]["bits"].clone();
                     sample["options"] = fields[0]["flagEdit"]["slots"][5].clone();
                 } else if mask {
