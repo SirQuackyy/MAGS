@@ -405,7 +405,7 @@ namespace Studio.AgentBridge
             }
             if (EditorApplication.isPlaying || PrefabStageUtility.GetCurrentPrefabStage()!=null)
                 throw new CliException("Open the main stage in Edit Mode");
-            var selected=Selection.activeGameObject;
+            var selected=Selection.count==1 ? Selection.activeGameObject : null;
             if (op=="undo" || op=="redo")
             {
                 if (op=="undo") Undo.PerformUndo(); else Undo.PerformRedo();

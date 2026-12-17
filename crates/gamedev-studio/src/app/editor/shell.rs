@@ -322,7 +322,11 @@ impl StudioApp {
                     && !self.editor.detached(Group::Hierarchy)),
         );
         let tool_inspector = self.tool_inspector(cx);
-        let components = self.inspector_components(cx);
+        let components = if self.editor.state["selectionGroup"].is_object() {
+            self.group_inspector(cx)
+        } else {
+            self.inspector_components(cx)
+        };
         if main && (self.palette_open || self.tab != Tab::Cutscenes) {
             self.cancel_storyboard_drag();
         }
@@ -620,12 +624,15 @@ impl StudioApp {
             return left.h_full();
         }
         let path = e.tree.selected_path(active);
-        let title = path
-            .as_deref()
-            .and_then(|p| p.rsplit("  /  ").next())
-            .or_else(|| selected["name"].as_str())
-            .unwrap_or("Select an object")
-            .to_owned();
+        let title = if let Some(count) = e.state["selectionGroup"]["count"].as_u64() {
+            format!("{count} objects selected")
+        } else {
+            path.as_deref()
+                .and_then(|p| p.rsplit("  /  ").next())
+                .or_else(|| selected["name"].as_str())
+                .unwrap_or("Select an object")
+                .to_owned()
+        };
         let mut inspector = div()
             .flex()
             .flex_col()
