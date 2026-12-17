@@ -110,10 +110,19 @@ fn stem_of(path: &str) -> String {
     Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-fn load_plan(root: &Path, name: &str) -> Result<cutscene::CutscenePlan> {
-    let e = cutscene::find(root, name)?;
-    let script = e.script.with_context(|| format!("{}: {}", e.path, e.problems.join("; ")))?;
-    cutscene::plan(&script, &stem_of(&e.path))
+fn reviewed(ctx: &Ctx, args: &Value) -> Result<(cutscene::ReviewedCutscene, Option<String>)> {
+    let name = s(args, "name").context("name is required")?;
+    let source = cutscene::ReviewedCutscene::named(&ctx.worktree, name)?;
+    let scene = if let Some(path) = s(args, "scenePath") {
+        let (_, rel) = ctx.read_path(path)?;
+        if !rel.starts_with("Assets/") || !rel.ends_with(".unity") {
+            bail!("scenePath must be an Assets/….unity scene");
+        }
+        Some(rel)
+    } else {
+        source.plan().scene.clone()
+    };
+    Ok((source, scene))
 }
 
 pub async fn run(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
@@ -157,22 +166,12 @@ pub async fn run(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
             }
         }
         "cutscene_build" => {
-            let n = s(&a, "name").context("name is required")?;
-            let plan = load_plan(&ctx.worktree, n)?;
-            let mut args = json!({ "plan": plan, "planSha256": cutscene::plan_digest(&plan)?, "save": a.get("save").and_then(Value::as_bool).unwrap_or(true) });
-            if let Some(p) = s(&a, "scenePath") {
-                let (_, rel) = ctx.read_path(p)?;
-                if !rel.starts_with("Assets/") || !rel.ends_with(".unity") {
-                    bail!("scenePath must be an Assets/….unity scene");
-                }
-                args["scenePath"] = json!(rel);
-            } else if let Some(sc) = &plan.scene {
-                args["scenePath"] = json!(sc);
-            }
-            let r = ctx.bridge().call("cutscene_build", args.clone(), &ctx.bridge_opts(240)).await?.into_result()?;
+            let (source, scene) = reviewed(&ctx, &a)?;
+            let save = a.get("save").and_then(Value::as_bool).unwrap_or(true);
+            let r = source.build_attached(&ctx.bridge(), ctx.bridge_opts(240), scene.as_deref(), save).await?;
             if let Some(idea) = ctx.idea.as_deref() {
                 // the timeline, signal assets and the scene the bridge wrote for this role
-                let mut paths = cutscene::written_paths(&plan, args["scenePath"].as_str().or(r["scene"].as_str()));
+                let mut paths = cutscene::written_paths(source.plan(), scene.as_deref().or(r["scene"].as_str()));
                 if let Some(created) = r["assets"].as_array() {
                     paths.extend(created.iter().filter_map(|v| v.as_str().map(String::from)));
                 }
@@ -181,29 +180,14 @@ pub async fn run(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
             Ok(r)
         }
         "cutscene_preview" => {
-            let n = s(&a, "name").context("name is required")?;
-            let plan = load_plan(&ctx.worktree, n)?;
+            let (source, scene) = reviewed(&ctx, &a)?;
             let count = a.get("count").and_then(Value::as_u64).unwrap_or(0).min(64) as usize;
-            let times = cutscene::preview_times(&plan, count);
-            let (w, h) = (a.get("width").and_then(Value::as_u64).unwrap_or(480).clamp(64, 1920), a.get("height").and_then(Value::as_u64).unwrap_or(270).clamp(36, 1080));
-            let scene = if let Some(path) = s(&a, "scenePath") {
-                let (_, rel) = ctx.read_path(path)?;
-                if !rel.starts_with("Assets/") || !rel.ends_with(".unity") {
-                    bail!("scenePath must be an Assets/….unity scene");
-                }
-                Some(rel)
-            } else {
-                plan.scene.clone()
-            };
-            let args = json!({
-                "timelinePath": plan.timeline_path, "planSha256": cutscene::plan_digest(&plan)?,
-                "root": plan.root_name, "scenePath": scene, "width": w, "height": h,
-                "times": times.iter().map(|(t, s)| json!({"t": t, "shot": s})).collect::<Vec<_>>(),
-            });
-            let mut r = ctx.bridge().call("cutscene_preview", args, &ctx.bridge_opts(240)).await?.into_result()?;
+            let w = a.get("width").and_then(Value::as_u64).unwrap_or(480).clamp(64, 1920) as u32;
+            let h = a.get("height").and_then(Value::as_u64).unwrap_or(270).clamp(36, 1080) as u32;
+            let mut r = source.preview_attached(&ctx.bridge(), ctx.bridge_opts(240), scene.as_deref(), count, w, h).await?;
             let frames: Vec<PathBuf> = r["frames"].as_array().map(|f| f.iter().filter_map(|x| x["path"].as_str().map(PathBuf::from)).collect()).unwrap_or_default();
             if !frames.is_empty() {
-                let out = ctx.previews_dir("cutscenes").join(format!("{}.png", heatmap::sanitize(&plan.name)));
+                let out = ctx.previews_dir("cutscenes").join(format!("{}.png", heatmap::sanitize(&source.plan().name)));
                 let o = out.clone();
                 let l = tokio::task::spawn_blocking(move || studio_media::contact_sheet::compose(&frames, 4, 1920, &o)).await??;
                 r["sheet"] = json!(out.to_string_lossy().replace('\\', "/"));
@@ -328,6 +312,105 @@ fn round2(v: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn role_fixture(root: &Path) -> Arc<Ctx> {
+        let mut cfg = studio_core::config::StudioConfig::default();
+        cfg.unity.allow_batch = true;
+        cfg.unity.editor_path = Some(root.join("absent-editor"));
+        Arc::new(Ctx {
+            project: root.into(), worktree: root.into(), role: Role::AnimationRigging,
+            idea: None, db: studio_core::db::Db::open_in_memory().unwrap(), cfg,
+            blender: crate::blender::BlenderProxy::new(vec![]), plugins: vec![], persona: None,
+        })
+    }
+
+    const TAKE: &str = "name = \"Shared\"\n[[shot]]\nid = \"intro\"\nduration = 2.0\nsubject = \"Beacon\"\n";
+
+    #[tokio::test]
+    async fn reviewed_mcp_tools_reject_output_aliases_and_never_fall_back_to_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let scripts = root.join(cutscene::SCRIPTS_DIR);
+        std::fs::create_dir_all(&scripts).unwrap();
+        std::fs::write(scripts.join("one.toml"), TAKE).unwrap();
+        let ctx = role_fixture(root);
+        for tool in ["cutscene_build", "cutscene_preview"] {
+            let args = json!({"name":"one"});
+            let err = run(ctx.clone(), tool, args.clone()).await.unwrap_err();
+            assert!(err.to_string().contains("Open this worktree in Unity"));
+            std::fs::write(scripts.join("two.toml"), TAKE).unwrap();
+            let err = run(ctx.clone(), tool, args).await.unwrap_err();
+            assert!(err.to_string().contains("Ambiguous"));
+            std::fs::remove_file(scripts.join("two.toml")).unwrap();
+        }
+        assert!(!root.join(".gamedev-studio/batch").exists());
+        assert!(!ctx.bridge().mailbox().exists());
+    }
+
+    #[tokio::test]
+    async fn attached_mcp_build_and_contact_preserve_the_role_and_validate_matching_receipts() {
+        use std::{fs, time::Duration};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let ctx = role_fixture(&root);
+        let scripts = root.join(cutscene::SCRIPTS_DIR);
+        fs::create_dir_all(&scripts).unwrap();
+        fs::write(scripts.join("one.toml"), TAKE).unwrap();
+        fs::create_dir_all(root.join("Assets")).unwrap();
+        let mb = ctx.bridge().mailbox();
+        for sub in ["inbox", "outbox", "shots"] {
+            fs::create_dir_all(mb.join(sub)).unwrap();
+        }
+        let plan = cutscene::plan(&cutscene::parse(TAKE).unwrap(), "one").unwrap();
+        let hash = cutscene::plan_digest(&plan).unwrap();
+        for tool in ["cutscene_build", "cutscene_preview"] {
+            let args = if tool == "cutscene_build" {
+                json!({"name":"one", "scenePath":"Assets/Alternate.unity", "save":false})
+            } else {
+                json!({"name":"one", "scenePath":"Assets/Alternate.unity", "width":64,"height":36})
+            };
+            let hb = json!({"projectPath":root,"utcMs":studio_core::db::now_ms(),"pid":77,
+                "protocol":1,"cutsceneProvenance":1});
+            fs::write(mb.join("heartbeat.json"), hb.to_string()).unwrap();
+            let editor = async {
+                let request = loop {
+                    if let Some(entry) = fs::read_dir(mb.join("inbox")).unwrap().flatten()
+                        .find(|e| e.path().extension().is_some_and(|ext| ext == "json")) {
+                        break entry;
+                    }
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                };
+                let wire: Value = serde_json::from_slice(&fs::read(request.path()).unwrap()).unwrap();
+                let id = wire["id"].as_str().unwrap();
+                assert_eq!(wire["role"], "animation-rigging");
+                assert_eq!(wire["command"], format!("{tool}_verified"));
+                assert_eq!(wire["args"]["planSha256"], hash);
+                assert_eq!(wire["args"]["scenePath"], "Assets/Alternate.unity");
+                let mut result = json!({"planSha256":hash,"planVerified":true});
+                if tool == "cutscene_build" {
+                    assert_eq!(wire["args"]["save"], false);
+                    assert_eq!(wire["args"]["plan"]["name"], "Shared");
+                } else {
+                    assert_eq!(wire["args"]["timelinePath"], plan.timeline_path);
+                    assert_eq!(wire["args"]["times"], json!([{"t":1.0,"shot":"intro"}]));
+                    let frame = mb.join("shots").join(format!("{id}_00.png"));
+                    image::RgbaImage::new(64, 36).save(&frame).unwrap();
+                    result["frames"] = json!([{"t":1.0,"shot":"intro","path":frame}]);
+                }
+                let response = json!({"id":id,"protocol":1,"ok":true,"result":result});
+                fs::remove_file(request.path()).unwrap();
+                fs::write(mb.join("outbox").join(request.file_name()), response.to_string()).unwrap();
+            };
+            let (reply, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+                tokio::join!(run(ctx.clone(), tool, args), editor)
+            }).await.unwrap();
+            let reply = reply.unwrap();
+            assert_eq!(reply["planSha256"], hash);
+            if tool == "cutscene_preview" {
+                assert!(Path::new(reply["sheet"].as_str().unwrap()).is_file());
+            }
+        }
+    }
 
     #[test]
     fn tools_are_registered_for_their_roles() {

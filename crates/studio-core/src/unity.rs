@@ -392,7 +392,7 @@ impl UnityBridge {
                     bail!("Unity live response does not match this request or bridge protocol");
                 }
                 if let Some(lease)=&lease{lease.validate_reply(self)?;}
-                timeline::verify_reply(command, &args, &response)?;
+                timeline::verify_reply(&self.project, command, &args, &response)?;
                 return Ok(response);
             }
             if start.elapsed() > opts.timeout {
@@ -473,6 +473,9 @@ impl UnityBridge {
             bail!("Linear and Hold camera keys require the attached Unity Editor.");
         }
         let command = timeline::command(command, &args)?;
+        if timeline::verified(command) {
+            bail!("Reviewed Timeline requests require the attached Unity Editor.");
+        }
         let exe = self.launch_executable()?;
         let dir = self.project.join(".gamedev-studio").join("batch");
         std::fs::create_dir_all(&dir)?;
@@ -557,7 +560,7 @@ impl UnityBridge {
             if resp.ok && (!status.success() || resp.id != id || resp.protocol != PROTOCOL) {
                 bail!("Unity {command} verification incomplete ({status} or mismatched response). See {}", log_path.display());
             }
-            timeline::verify_reply(command, &args, &resp)?;
+            timeline::verify_reply(&self.project, command, &args, &resp)?;
             return Ok(resp);
         }
     }

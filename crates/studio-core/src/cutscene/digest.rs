@@ -2,18 +2,39 @@
 //! compact plan. TOML formatting and comments do not affect this value.
 use super::CutscenePlan;
 use anyhow::Result;
-use sha2::{Digest, Sha256};
+use serde_json::Value;
 
 pub fn plan_digest(plan: &CutscenePlan) -> Result<String> {
-    // Hash the same JSON object that travels inside the request envelope.
-    let encoded = serde_json::to_vec(&serde_json::to_value(plan)?)?;
-    Ok(format!("{:x}", Sha256::digest(encoded)))
+    CutscenePlan::wire_digest(serde_json::to_value(plan)?)
+}
+
+impl CutscenePlan {
+    // Desktop and standalone MCP builds can unify different serde_json features.
+    // Canonicalize all object keys, including maps inside arrays. Never reorder
+    // the actual shots, samples, keyframes or cues, or round their numbers here.
+    pub(crate) fn wire_digest(mut value: Value) -> Result<String> {
+        value.sort_all_objects();
+        Ok(crate::golden::sha256_hex(&serde_json::to_vec(&value)?))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::cutscene::{parse, plan};
+
+    #[test]
+    fn digest_is_identical_with_sorted_or_insertion_order_maps_and_keeps_array_order() {
+        let sorted = r#"{"a":0,"shots":[{"offset":[1.125,2.25,3.5],"t":0.625}],"z":"last"}"#;
+        let other = r#"{"z":"last","shots":[{"t":0.625,"offset":[1.125,2.25,3.5]}],"a":0}"#;
+        let digest = |s: &str| CutscenePlan::wire_digest(serde_json::from_str(s).unwrap()).unwrap();
+        assert_eq!(digest(other), crate::golden::sha256_hex(sorted.as_bytes()));
+        assert_ne!(
+            digest(sorted),
+            digest(&other.replace("1.125,2.25", "2.25,1.125"))
+        );
+        assert_ne!(digest(sorted), digest(&other.replace("0.625", "0.62501")));
+    }
 
     #[test]
     fn comments_are_inert_and_camera_or_controller_changes_require_a_fresh_contact_sheet() {

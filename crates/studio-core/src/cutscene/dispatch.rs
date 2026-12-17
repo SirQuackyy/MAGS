@@ -1,6 +1,7 @@
 //! A script name can resolve to a different document between review and
 //! publication. Keep one immutable plan, and only use later reads as guards.
 use super::{find, list, parse, plan, plan_digest, preview_times, CutscenePlan, SCRIPTS_DIR};
+use crate::unity::{CallOptions, UnityBridge};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
@@ -58,7 +59,7 @@ impl ReviewedCutscene {
         Ok(reviewed)
     }
 
-    pub(super) fn named(root: &Path, name: &str) -> Result<Self> {
+    pub fn named(root: &Path, name: &str) -> Result<Self> {
         let entry = find(root, name)?;
         let path = local_file(&root.canonicalize()?, &entry.path)?;
         let bytes = fs::read_to_string(path)?;
@@ -66,7 +67,7 @@ impl ReviewedCutscene {
         Self::new(root, &entry.path, bytes.into(), name)
     }
 
-    pub(super) fn plan(&self) -> &CutscenePlan {
+    pub fn plan(&self) -> &CutscenePlan {
         &self.plan
     }
 
@@ -100,6 +101,68 @@ impl ReviewedCutscene {
         Ok(())
     }
 
+    // Role tools use the same reviewed source and late check as the desktop.
+    // Keep the worktree, caller role and timeout. Only the already attached
+    // Editor may consume a reviewed plan, even if batch is generally enabled.
+    async fn send_attached(
+        &self,
+        bridge: &UnityBridge,
+        mut opts: CallOptions,
+        command: &str,
+        mut args: Value,
+        scene: Option<&str>,
+    ) -> Result<Value> {
+        ensure!(bridge.project.canonicalize()? == self.root, STALE);
+        ensure!(
+            bridge.is_online(),
+            "Open this worktree in Unity to build or preview a Timeline."
+        );
+        opts.allow_batch = false;
+        if let Some(path) = scene {
+            ensure!(
+                path.starts_with("Assets/")
+                    && path.ends_with(".unity")
+                    && !path.contains('\\')
+                    && path.split('/').all(|part| !matches!(part, "" | "." | "..")),
+                "Choose a Unity scene under Assets."
+            );
+            args["scenePath"] = json!(path);
+        }
+        bridge
+            .call_live_checked(command, args, &opts, || {
+                self.check_dispatch(&bridge.project, || Ok(()))
+            })
+            .await?
+            .into_result()
+    }
+
+    pub async fn build_attached(
+        &self,
+        bridge: &UnityBridge,
+        opts: CallOptions,
+        scene: Option<&str>,
+        save: bool,
+    ) -> Result<Value> {
+        let mut args = self.build_args()?;
+        args["save"] = json!(save);
+        self.send_attached(bridge, opts, "cutscene_build", args, scene)
+            .await
+    }
+
+    pub async fn preview_attached(
+        &self,
+        bridge: &UnityBridge,
+        opts: CallOptions,
+        scene: Option<&str>,
+        count: usize,
+        width: u32,
+        height: u32,
+    ) -> Result<Value> {
+        let args = self.preview_args(count, width, height)?;
+        self.send_attached(bridge, opts, "cutscene_preview", args, scene)
+            .await
+    }
+
     pub(super) fn build_args(&self) -> Result<Value> {
         let plan = &self.plan;
         Ok(json!({ "plan": plan, "planSha256": plan_digest(plan)?, "save": true }))
@@ -123,7 +186,6 @@ impl ReviewedCutscene {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::unity::{CallOptions, UnityBridge};
 
     const REL: &str = "Design/cutscenes/review.toml";
     const TEXT: &str = r#"# reviewed take

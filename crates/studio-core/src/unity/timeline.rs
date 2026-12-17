@@ -1,9 +1,10 @@
 //! Preserve the public role-scoped tool name. Versioned internal commands
 //! prevent queued requests being silently accepted by a downgraded bridge.
 use super::{BridgeResponse, UnityBridge};
+use crate::cutscene::CutscenePlan;
 use anyhow::{ensure, Context, Result};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
+use std::path::Path;
 
 pub(super) fn command<'a>(original: &'a str, args: &Value) -> Result<&'a str> {
     let mapped = match original {
@@ -32,7 +33,7 @@ pub(super) fn command<'a>(original: &'a str, args: &Value) -> Result<&'a str> {
             .filter(|p| p.is_object())
             .context("Missing reviewed Timeline plan")?;
         ensure!(
-            digest == format!("{:x}", Sha256::digest(serde_json::to_vec(body)?)),
+            digest == CutscenePlan::wire_digest(body.clone())?,
             "Reviewed Timeline plan changed before dispatch."
         );
     } else {
@@ -56,10 +57,83 @@ pub(super) fn verified(name: &str) -> bool {
     )
 }
 
-pub(super) fn verify_reply(command: &str, args: &Value, reply: &BridgeResponse) -> Result<()> {
-    if reply.ok && verified(command) {
-        ensure!(reply.result["planVerified"]==true && reply.result["planSha256"]==args["planSha256"],
-            "Unity did not verify this Timeline revision. Inspect the result in Unity before issuing another request.");
+pub(super) fn verify_reply(
+    project: &Path,
+    command: &str,
+    args: &Value,
+    reply: &BridgeResponse,
+) -> Result<()> {
+    if !reply.ok || !verified(command) {
+        return Ok(());
+    }
+    ensure!(reply.error.is_none() && reply.result["error"].is_null()
+        && reply.result["planVerified"]==true && reply.result["planSha256"]==args["planSha256"],
+        "Unity did not verify this Timeline revision. Inspect the result in Unity before issuing another request.");
+    if command == "cutscene_preview_verified" {
+        verify_frames(project, args, reply)?;
+    }
+    Ok(())
+}
+
+fn verify_frames(project: &Path, args: &Value, reply: &BridgeResponse) -> Result<()> {
+    let times = args["times"]
+        .as_array()
+        .context("Missing requested Timeline samples.")?;
+    let frames = reply.result["frames"]
+        .as_array()
+        .context("Missing Timeline frames.")?;
+    ensure!(
+        (1..=crate::cutscene::MAX_SHOTS).contains(&times.len()) && times.len() == frames.len(),
+        "Unity returned {} frames for {} requested Timeline samples.",
+        frames.len(),
+        times.len()
+    );
+    let width = args["width"]
+        .as_u64()
+        .filter(|n| (64..=1920).contains(n))
+        .context("Invalid Timeline frame width.")?;
+    let height = args["height"]
+        .as_u64()
+        .filter(|n| (36..=1080).contains(n))
+        .context("Invalid Timeline frame height.")?;
+    let shots = project.canonicalize()?.join("Library/AgentBridge/shots");
+    for (i, (sample, frame)) in times.iter().zip(frames).enumerate() {
+        let shot = sample["shot"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .context("Missing requested shot.")?;
+        let at = sample["t"]
+            .as_f64()
+            .context("Missing requested Timeline time.")?;
+        // The bridge reports Math.Round(t, 3). Allow up to half a millisecond
+        // (plus representation noise), never an adjacent millisecond sample.
+        ensure!(
+            frame["error"].is_null()
+                && frame["shot"].as_str() == Some(shot)
+                && at.is_finite()
+                && at >= 0.
+                && frame["t"]
+                    .as_f64()
+                    .is_some_and(|t| t >= 0. && (t - at).abs() <= 0.000_500_001),
+            "Timeline sample {} is missing, failed or belongs to another shot or time.",
+            i + 1
+        );
+        let expected = shots.join(format!("{}_{i:02}.png", reply.id));
+        let path = Path::new(
+            frame["path"]
+                .as_str()
+                .context("Missing Timeline image path.")?,
+        );
+        ensure!(
+            path.is_absolute() && !path.is_symlink()
+                && path.canonicalize().is_ok_and(|file| file == expected)
+                && path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0)
+                && image::image_dimensions(path).is_ok_and(|size| size == (width as u32, height as u32))
+                // The contact sheet composer otherwise substitutes a blank tile for corrupt images.
+                && image::open(path).is_ok(),
+            "Missing or unrelated Timeline image for sample {}.",
+            i + 1
+        );
     }
     Ok(())
 }
@@ -84,7 +158,7 @@ mod tests {
     #[test]
     fn guarded_wire_commands_bind_the_plan_and_require_the_matching_receipt() {
         let plan = json!({"shots":[{"id":"lamp"}]});
-        let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&plan).unwrap()));
+        let digest = CutscenePlan::wire_digest(plan.clone()).unwrap();
         let mut args = json!({"plan":plan,"planSha256":digest});
         let build = command("cutscene_build", &args).unwrap();
         assert_eq!(build, "cutscene_build_verified");
@@ -92,12 +166,12 @@ mod tests {
             json!({"id":"a","ok":true,"result":{"planSha256":digest,"planVerified":true}}),
         )
         .unwrap();
-        verify_reply(build, &args, &resp).unwrap();
+        verify_reply(Path::new("."), build, &args, &resp).unwrap();
         resp.result["planVerified"] = json!(false);
-        assert!(verify_reply(build, &args, &resp).is_err());
+        assert!(verify_reply(Path::new("."), build, &args, &resp).is_err());
         resp.result["planVerified"] = json!(true);
         resp.result["planSha256"] = json!("f".repeat(64));
-        assert!(verify_reply(build, &args, &resp).is_err());
+        assert!(verify_reply(Path::new("."), build, &args, &resp).is_err());
         args["plan"]["shots"][0]["id"] = json!("changed");
         assert!(command("cutscene_build", &args).is_err());
         assert!(command("cutscene_preview", &args).is_err());
@@ -111,6 +185,92 @@ mod tests {
             "cutscene_preview"
         );
         assert!(command("cutscene_preview_verified", &json!({})).is_err());
+    }
+
+    #[test]
+    fn protected_previews_match_all_one_hundred_samples_in_order_and_ignore_no_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let shots = root.join("Library/AgentBridge/shots");
+        fs::create_dir_all(&shots).unwrap();
+        let digest = "1".repeat(64);
+        let mut times = vec![];
+        let mut frames = vec![];
+        for i in 0..100 {
+            let time = i as f64 + 0.125;
+            let shot = format!("shot{i}");
+            let image = shots.join(format!("test_{i:02}.png"));
+            image::RgbaImage::new(64, 36).save(&image).unwrap();
+            times.push(json!({"shot":shot,"t":time}));
+            frames.push(json!({"shot":shot,"t":time,"path":image}));
+        }
+        let args = json!({"planSha256":digest,"times":times,"width":64,"height":36});
+        let good: BridgeResponse = serde_json::from_value(json!({
+            "id":"test","ok":true,"result":{"planVerified":true,"planSha256":digest,"frames":frames}
+        }))
+        .unwrap();
+        let check =
+            |reply: &BridgeResponse| verify_reply(&root, "cutscene_preview_verified", &args, reply);
+        check(&good).unwrap();
+        for (key, value) in [
+            ("shot", json!("wrong")),
+            ("t", json!(0.126)),
+            ("t", Value::Null),
+            ("error", json!("no camera")),
+            ("path", frames[1]["path"].clone()),
+            ("path", Value::Null),
+        ] {
+            let mut changed = good.clone();
+            changed.result["frames"][0][key] = value;
+            assert!(check(&changed).is_err(), "{key}");
+        }
+        let mut changed = good.clone();
+        changed.result["frames"][0]["t"] = json!(0.12499999999999999);
+        check(&changed).unwrap();
+        changed.result["frames"]
+            .as_array_mut()
+            .unwrap()
+            .push(frames[0].clone());
+        assert!(check(&changed).is_err());
+        changed.result["frames"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(64);
+        assert!(check(&changed).is_err());
+        fs::write(shots.join("test_00.png"), b"corrupt").unwrap();
+        assert!(check(&good).is_err());
+        image::RgbaImage::new(64, 36)
+            .save(shots.join("test_00.png"))
+            .unwrap();
+        fs::remove_file(shots.join("test_99.png")).unwrap();
+        assert!(check(&good).is_err());
+    }
+
+    #[tokio::test]
+    async fn protected_requests_cannot_start_an_automatic_or_explicit_batch_editor() {
+        let temp = tempfile::tempdir().unwrap();
+        let b = UnityBridge::new(temp.path(), Some(temp.path().join("absent-editor")));
+        let opts = CallOptions {
+            allow_batch: true,
+            ..Default::default()
+        };
+        let plan = json!({"shots":[{"t":1,"id":"arrival"}]});
+        let hash = CutscenePlan::wire_digest(plan.clone()).unwrap();
+        let build = json!({"plan":plan,"planSha256":hash});
+        let preview = json!({"timelinePath":"Assets/Test.playable","planSha256":hash});
+        for (command, args) in [("cutscene_build", build), ("cutscene_preview", preview)] {
+            for result in [
+                b.call(command, args.clone(), &opts).await,
+                b.call_batch(command, args, &opts).await,
+            ] {
+                assert!(result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("attached Unity Editor"));
+            }
+        }
+        assert!(!temp.path().join(".gamedev-studio").exists());
+        assert!(!b.mailbox().exists());
     }
 
     #[tokio::test]
