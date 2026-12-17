@@ -150,6 +150,52 @@ namespace Studio.AgentBridge
             catch (Exception) { throw Conflict("The generated playable could not be checked."); }
         }
 
+        // Replacement deletes the old asset and its GUID. A loaded-object
+        // search cannot see a closed scene, an uninstantiated prefab or a
+        // serialized field on another asset. Query direct import edges in
+        // batches and refuse an incomplete scan. Readback never calls this.
+        internal static void RequirePrivatePlayable(string path, string ownerScene)
+        {
+            const int limit = 65536;
+            const int batch = 256;
+            const string incomplete = "External Timeline references could not be fully checked.";
+            try
+            {
+                if (EditorApplication.isUpdating || EditorApplication.isCompiling ||
+                    !AssetDatabase.IsOpenForEdit(path) || !AssetDatabase.IsOpenForEdit(path + ".meta"))
+                    throw Conflict(incomplete);
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                var inputs = new List<string>(batch);
+                void CheckBatch()
+                {
+                    if (inputs.Count == 0) return;
+                    var dependencies = AssetDatabase.GetDependencies(inputs.ToArray(), false);
+                    if (dependencies == null) throw Conflict(incomplete);
+                    if (dependencies.Contains(path, StringComparer.OrdinalIgnoreCase))
+                        throw Conflict("Another imported asset references this Timeline.");
+                    if (timer.ElapsedMilliseconds > 2000) throw Conflict(incomplete);
+                    inputs.Clear();
+                }
+
+                bool found = false;
+                int count = 0;
+                foreach (string candidate in AssetDatabase.GetAllAssetPaths())
+                {
+                    if (candidate == path) { found = true; continue; }
+                    if (candidate == ownerScene || !(candidate.StartsWith("Assets/", StringComparison.Ordinal) ||
+                        candidate.StartsWith("Packages/", StringComparison.Ordinal))) continue;
+                    if (++count > limit || timer.ElapsedMilliseconds > 2000) throw Conflict(incomplete);
+                    if (AssetDatabase.IsValidFolder(candidate)) continue;
+                    inputs.Add(candidate);
+                    if (inputs.Count == batch) CheckBatch();
+                }
+                if (!found) throw Conflict(incomplete);
+                CheckBatch();
+            }
+            catch (CliException) { throw; }
+            catch (Exception) { throw Conflict(incomplete); }
+        }
+
         // A copy made with Save As can keep the same director and asset
         // reference. Never let that copy replace the original scene's asset.
         static string SceneKey(GameObject root)

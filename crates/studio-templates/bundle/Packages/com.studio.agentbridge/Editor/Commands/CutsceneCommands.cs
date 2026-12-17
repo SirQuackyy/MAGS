@@ -352,6 +352,7 @@ namespace Studio.AgentBridge
                         if (a != null && r != null) kept.Add(new KeyValuePair<SignalAsset, UnityEvent>(a, r));
                     }
                 }
+                CutsceneProvenance.RequirePrivatePlayable(timelinePath, scene.path);
                 Undo.DestroyObjectImmediate(old);
             }
 
@@ -361,6 +362,7 @@ namespace Studio.AgentBridge
             // Never delete a newly appeared or differently identified asset.
             if (!ReferenceEquals(CutsceneProvenance.Check(timelinePath, rootName), prior))
                 throw new CliException("Timeline changed during the build. Inspect the rig and asset in Unity.");
+            if (prior) CutsceneProvenance.RequirePrivatePlayable(timelinePath, scene.path);
             if (prior && !AssetDatabase.DeleteAsset(timelinePath))
                 throw new CliException("Cannot replace the owned Timeline. Check write access and restore the scene before retrying.");
             if (CutsceneProvenance.Check(timelinePath, rootName))

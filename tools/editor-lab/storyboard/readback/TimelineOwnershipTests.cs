@@ -381,6 +381,51 @@ public sealed class TimelineOwnershipTests
         }
     }
 
+    [TestCase("prefab")]
+    [TestCase("closed scene")]
+    public void ExternalPlayableReferencesBlockReplacementButNotReadback(string kind)
+    {
+        WithBuild((root, timeline, camera) => {
+            string consumer = folder + (kind == "prefab" ? "/External.prefab" : "/Closed.unity");
+            if (kind == "prefab")
+            {
+                var other = Node("External");
+                try
+                {
+                    AddDirector(other, timeline);
+                    Assert.IsNotNull(PrefabUtility.SaveAsPrefabAsset(other, consumer));
+                }
+                finally { UnityEngine.Object.DestroyImmediate(other); }
+            }
+            else
+            {
+                var otherScene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                try
+                {
+                    var other = new GameObject("External");
+                    SceneManager.MoveGameObjectToScene(other, otherScene);
+                    AddDirector(other, timeline);
+                    Assert.IsTrue(EditorSceneManager.SaveScene(otherScene, consumer));
+                }
+                finally
+                {
+                    Assert.IsTrue(SceneManager.SetActiveScene(scene));
+                    Assert.IsTrue(EditorSceneManager.CloseScene(otherScene, true));
+                }
+                var closed = SceneManager.GetSceneByPath(consumer);
+                Assert.IsTrue(!closed.IsValid() || !closed.isLoaded);
+            }
+            CollectionAssert.Contains(AssetDatabase.GetDependencies(consumer, false), path);
+            var guid = AssetDatabase.AssetPathToGUID(path);
+            string revision = Field(ReadOpening(), "revision");
+            RefusedWithoutChanges(root, () => Build(), "Another imported asset references this Timeline");
+            Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(path));
+            Assert.AreSame(timeline, AssetDatabase.LoadMainAssetAtPath(path));
+            Assert.AreEqual(revision, Field(ReadOpening(), "revision"));
+            CollectionAssert.Contains(AssetDatabase.GetDependencies(consumer, false), path);
+        });
+    }
+
     [Test]
     public void UntouchedGeneratedTimelineCanRebuildAndKeepManualReactionAndUnrelatedDirtyAsset()
     {
