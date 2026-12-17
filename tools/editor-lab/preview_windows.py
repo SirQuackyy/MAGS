@@ -14,6 +14,7 @@ SHELF = PREFS / "editor-named-layouts.json"
 NAME = "Two screens"
 STEPS = ["down", "up", "w", "release", "ctrl-k", "shift-escape"]
 DISPLAYS = ("Scene", "Game")
+SIZES = ([742, 454], [644, 388])
 OPEN = {"initial": "00", "scene": "10", "magnified": "10", "scene-keys": "10", "pair": "11",
         "game-keys": "11", "saved": "11"}
 RESTART = {"restarted": "11", "game-closed": "10", "both-closed": "00",
@@ -32,22 +33,27 @@ def expected(phase):
     def probes(i, actions):
         return [("PROBE", (i, action)) for action in actions]
 
+    ready = [("FOREGROUND", phase)]
     if phase == "open":
-        return (state("initial") + layout_keys("scene") + state("scene")
+        return (ready + state("initial") + layout_keys("scene") + [("RESIZE", 0)] + state("scene")
                 + probes(0, ["zoom", "down", "pan", "up"]) + state("magnified") + probes(0, ["fit"]) + probes(0, STEPS)
-                + state("scene-keys") + layout_keys("game") + state("pair") + probes(1, STEPS)
+                + state("scene-keys") + layout_keys("game") + [("RESIZE", 1)] + state("pair") + probes(1, STEPS)
                 + state("game-keys") + layout_keys("save") + state("saved"))
     need(phase == "restart", "Wrong phase")
-    return (state("restarted") + probes(1, ["escape"]) + state("game-closed") + probes(0, ["escape"])
+    return (ready + state("restarted") + probes(1, ["escape"]) + state("game-closed") + probes(0, ["escape"])
             + state("both-closed") + layout_keys("restore") + state("restored") + probes(0, ["escape"])
             + state("scene-closed") + probes(1, ["escape"]) + state("finished"))
 
 
-def visible(pane, index):
+def visible(pane, index, place):
     window = DISPLAYS[index]
     need(type(pane) is dict and pane.get("platform") == "MAGS · " + window + " preview", "Wrong native title")
-    size = pane["size"]
-    need(geometry(size, 2) and 220 <= size[0] <= 8192 and 132 <= size[1] <= 8192, "Clipped monitor")
+    origin, viewport, size = pane.get("origin"), pane.get("viewport"), pane.get("size")
+    need(geometry(origin, 2) and all(abs(x) <= 65536 for x in origin)
+         and geometry(viewport, 2) and geometry(size, 2)
+         and viewport == size == SIZES[index], f"Clipped or unresized {window} monitor")
+    need(geometry(place, 4) and place == origin + viewport,
+         f"Physical {window} bounds differ from saved placement")
     if index == 0:
         need(pane["title"] == "Scene · saved still" and pane["image"] is True and
              all(label in pane["detail"] for label in ("Saved capture", "Offline", "Read-only")),
@@ -55,10 +61,6 @@ def visible(pane, index):
     else:
         need(pane["title"] == "Game · offline" and pane["image"] is False and
              pane["detail"] == "Connect Unity to see Game", "Offline Game borrowed or mislabeled pixels")
-
-
-def placement(place):
-    return geometry(place, 4) and (place == [0]*4 or 260 <= place[2] <= 8192 and 180 <= place[3] <= 8192)
 
 
 def check_named(layout, shelf):
@@ -74,6 +76,7 @@ def verify(raw, phase, saved=None):
     need(len(events) == len(actions) + 1 and events[-1] == "DONE", "Incomplete or repeated replay")
     need((phase == "open") == (saved is None), "Wrong launch history")
     states = {}
+    placements = [None, None] if saved is None else saved["layout"]["previews"][0].copy()
     base = None
     for event, (kind, value) in zip(events, actions):
         actual, _, body = event.partition(" ")
@@ -82,6 +85,19 @@ def verify(raw, phase, saved=None):
             need(body == value, "Wrong layout key or text")
             continue
         row = json.loads(body)
+        if kind == "FOREGROUND":
+            owners = ("main",) if phase == "open" else ("main", "scene", "game")
+            need(type(row) is dict and set(row) == {"phase", "window", "waitMs"}
+                 and row["phase"] == phase and row["window"] in owners
+                 and type(row["waitMs"]) is int and 0 <= row["waitMs"] <= 3000,
+                 "Invalid initial foreground owner or expired wait")
+            continue
+        if kind == "RESIZE":
+            need(type(row) is dict and row.get("window") == DISPLAYS[value] + "Preview"
+                 and geometry(row.get("from"), 2) and row["from"] == [850, 530]
+                 and geometry(row.get("to"), 2) and row["to"] == SIZES[value],
+                 "Unexpected resize target, initial bounds or dimensions")
+            continue
         if kind == "PROBE":
             i, action = value
             need(row["window"] == DISPLAYS[i] + "Preview" and row["step"] == action and
@@ -106,8 +122,10 @@ def verify(raw, phase, saved=None):
         for i, flag in enumerate(mask):
             pane, place = row["panes"][i], previews[0][i]
             if flag == "1":
-                need(placement(place), "Missing or inaccessible monitor placement")
-                visible(pane, i)
+                visible(pane, i, place)
+                if placements[i] is None:
+                    placements[i] = place
+                need(place == placements[i], f"{DISPLAYS[i]} moved at {value}")
                 enlarged = value == "magnified"
                 need(geometry(pane["offset"], 2) and type(pane["zoom"]) in (float, int)
                      and pane["zoom"] == (2 if enlarged else 1)
@@ -164,7 +182,7 @@ def run(args):
     binary = args.binary.resolve(strict=True)
     with binary.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as image:
         need(all(image.find(v) >= 0 for v in (b"MAGS_VIEWS_DONE", b"MAGS_VIEWS_PROBE", b"MAGS_VIEWS_STATE",
-             b".mags-preview-windows", b"MAGS_VIEWS_PHASE")), "Use the instrumented development binary")
+             b".mags-preview-windows", b"MAGS_VIEWS_PHASE", b"MAGS_VIEWS_RESIZE", b"MAGS_VIEWS_FOREGROUND")), "Use the instrumented development binary")
     need(not os.path.lexists(args.output), "Choose a fresh, private output directory")
     out = args.output.resolve()
     root = prepare(out, args.still)
@@ -179,8 +197,9 @@ def run(args):
     with (out/"result.json").open("x") as stream:
         json.dump(dict(scope="Mac GPUI, disconnected Studio with saved Scene and offline Game",
                        windows=2, states=13, inputProbes=21, escapeCloses=4, namedLayout=NAME, coldRestart=True,
+                       resizedWindows=2, verifiedBounds=saved["layout"]["previews"][0],
                        noGameInput=True, unchangedProject=True, binary=exe, namedSHA256=shelf), stream, indent=2)
-    print("Verified two preview windows, input isolation, four Escape closes, cold restart and named restore")
+    print("Verified two resized preview windows and physical placements, input isolation, four Escape closes, cold restart and named restore")
 
 
 if __name__ == "__main__":

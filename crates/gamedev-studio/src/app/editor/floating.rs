@@ -169,7 +169,27 @@ impl Render for Floating {
                     return div();
                 }
                 if group.preview_index().is_some() {
-                    return preview::monitor(group, &s.editor, focus, &mut self.lens, w);
+                    // The active Studio can change between editor ticks. Keep
+                    // the window and decoded images until the owner settles.
+                    let e = &s.editor;
+                    if !e.journal.can_paint_monitor(
+                        e.link.as_ref().map(|link| link.root.as_path()),
+                        e.lab.as_deref(),
+                        s.backend.studio().as_ref(),
+                        s.backend.engines.active().as_ref(),
+                    ) {
+                        self.lens.cancel();
+                        return div().size_full().bg(rgb(0x12151a)).child(
+                            div()
+                                .id("preview-window")
+                                .track_focus(&focus)
+                                .p_3()
+                                .text_xs()
+                                .text_color(rgb(0xaeb9c8))
+                                .child("Waiting for the active project…"),
+                        );
+                    }
+                    return preview::monitor(group, e, focus, &mut self.lens, w);
                 }
                 div().size_full().child(
                     div()

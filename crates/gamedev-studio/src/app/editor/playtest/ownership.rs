@@ -21,6 +21,22 @@ impl<T> JournalOwner<T> {
     pub(super) fn matches(&self, lab: Option<&Path>, current: Option<(&Path, &Arc<T>)>) -> bool {
         scene_dispatch::same_project(&self.root, lab, self.owner.as_ref(), current)
     }
+
+    pub(super) fn can_paint_monitor(
+        &self,
+        link: Option<&Path>,
+        lab: Option<&Path>,
+        published: Option<(&Path, &Arc<T>)>,
+        active: Option<&Arc<T>>,
+    ) -> bool {
+        link == Some(self.root.as_path())
+            && self.matches(lab, published)
+            && match (published, active) {
+                (Some((_, owner)), Some(slot)) => Arc::ptr_eq(owner, slot),
+                (None, None) => lab.is_some(),
+                _ => false,
+            }
+    }
 }
 
 #[derive(Default, Clone)]
@@ -84,6 +100,33 @@ mod tests {
         assert!(!lab.matches(Some(other), None));
         assert!(!lab.matches(None, Some((root, &b))));
         assert!(!lab.matches(Some(root), Some((root, &b))));
+    }
+
+    #[test]
+    fn monitor_waits_for_link_published_studio_and_active_slot_to_agree() {
+        let root = Path::new("Pier");
+        let other = Path::new("Cove");
+        let a = Arc::new(());
+        let b = Arc::new(());
+        let old = JournalOwner::new(root, Some(&a));
+        let same = Some((root, &a));
+        let new = Some((root, &b));
+        assert!(old.can_paint_monitor(Some(root), None, same, Some(&a)));
+        assert!(!old.can_paint_monitor(Some(root), None, same, Some(&b)));
+        assert!(!old.can_paint_monitor(Some(root), None, new, Some(&a)));
+        assert!(!old.can_paint_monitor(Some(root), None, new, Some(&b)));
+        assert!(!old.can_paint_monitor(Some(root), None, same, None));
+        assert!(!old.can_paint_monitor(Some(root), None, None, None));
+        assert!(!old.can_paint_monitor(None, None, same, Some(&a)));
+        assert!(!old.can_paint_monitor(Some(other), None, same, Some(&a)));
+        assert!(!old.can_paint_monitor(Some(root), Some(root), None, None));
+        assert!(old.can_paint_monitor(Some(root), None, same, Some(&a)));
+        let lab = JournalOwner::new(root, None);
+        assert!(lab.can_paint_monitor(Some(root), Some(root), None, None));
+        assert!(!lab.can_paint_monitor(Some(other), Some(root), None, None));
+        assert!(!lab.can_paint_monitor(Some(root), Some(other), None, None));
+        assert!(!lab.can_paint_monitor(Some(root), Some(root), same, Some(&a)));
+        assert!(!lab.can_paint_monitor(Some(root), Some(root), None, Some(&a)));
     }
 
     #[test]

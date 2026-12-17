@@ -8,6 +8,7 @@ one verified Ctrl+Z. A rejected or lost receipt is terminal. No save or replay.
 import argparse
 import hashlib
 import json
+import mmap
 import os
 from pathlib import Path
 import re
@@ -174,6 +175,31 @@ def check_trace(log, write, keys=False, prerequisite=False):
     return base, len(events), len(receipts)
 
 
+def check_shutdown(log):
+    """A gesture receipt does not prove that a concurrent overview poll finished."""
+    markers = [line for line in log.splitlines() if line.startswith("MAGS_")]
+    done = [line for line in markers if line.startswith("MAGS_COMPONENT_DONE ")]
+    drains = [line for line in markers if line.startswith("MAGS_INSPECTOR_DRAIN")]
+    need(len(done) == len(drains) == 1 and markers[-2:] == [done[0], drains[0]]
+         and drains[0].startswith("MAGS_INSPECTOR_DRAIN ")
+         and not any(line.startswith(("MAGS_COMPONENT_FAILED", "MAGS_INPUT_TIMEOUT")) for line in markers),
+         "Missing, late or repeated Inspector worker shutdown")
+    data = json.loads(drains[0].split(" ", 1)[1])
+    need(type(data) is dict and set(data) == {"workerClosed", "updatesEmpty", "waitMs"}
+         and data["workerClosed"] is True and data["updatesEmpty"] is True
+         and type(data["waitMs"]) is int and 0 <= data["waitMs"] <= 8000,
+         "Inspector worker or last overview reply was not confirmed")
+    return data
+
+
+def clear_mailbox(root):
+    """Strict disposable lab only. A stray reply belongs to its original caller."""
+    for folder in ("inbox", "outbox"):
+        directory = root/"Library"/"AgentBridge"/folder
+        need(directory.is_dir() and directory.resolve() == directory and not any(directory.iterdir()),
+             "Unresolved bridge traffic. Preserve the mailbox for inspection.")
+
+
 def run(args):
     prerequisite = getattr(args, "prerequisite", False)
     need(not (args.write and (args.keys or prerequisite)), "Keep keyboard and prerequisite checks read-only")
@@ -186,6 +212,9 @@ def run(args):
     app = args.binary.resolve(strict=True)
     out = args.out.resolve()
     need(root not in (out, *out.parents) and app.is_file(), "Use a new evidence directory outside the lab")
+    with app.open("rb") as binary, mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as image:
+        need(image.find(b"MAGS_INSPECTOR_DRAIN") >= 0, "Use the development binary with Inspector shutdown proof")
+    clear_mailbox(root)
     out.mkdir(parents=True, exist_ok=False)
     ping = call(root, "ping", {})
     need(ping["pid"] == args.pid and Path(ping["projectPath"]).resolve() == root
@@ -227,7 +256,10 @@ def run(args):
         final = fingerprint(root)
         (out / "hashes.json").write_text(json.dumps({"before": original, "after": final}, indent=2))
         need(original == final, "Unexpected change to project source files")
-    base, steps, receipts = check_trace(log.read_text(), args.write, keys, prerequisite)
+    recorded = log.read_text()
+    base, steps, receipts = check_trace(recorded, args.write, keys, prerequisite)
+    check_shutdown(recorded)
+    clear_mailbox(root)
     after = read("snapshot")
     need(after["selection"]["id"] == identity and after["rows"] == before["rows"]
          and (args.write or after["dirty"] is False), "Selection, scene or hierarchy changed")
@@ -247,6 +279,7 @@ def run(args):
              "The verified Inspector changed after the prerequisite review")
         result.update(prerequisite="FixedJoint → Rigidbody", inputRoutes=["keyboard", "pointer"],
                       pickerKeys=len(KEYS) + len(REQUIRED_KEYS), matchingReturns=2)
+    clear_mailbox(root)
     (out / "result.json").write_text(json.dumps(result, indent=2))
     print(json.dumps(result))
 

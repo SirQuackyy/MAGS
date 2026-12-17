@@ -9,6 +9,28 @@ use std::{cell::RefCell, fs};
 const NAME: &str = "Two screens";
 const PREFS: &str = "Library/Preferences/gamedev-studio";
 const GROUPS: [Group; 2] = [ScenePreview, GamePreview];
+// Distinct logical content sizes, both smaller than the default 850 x 530.
+// Cold startup and named restore must recover them without another resize.
+const SIZES: [[f32; 2]; 2] = [[742., 454.], [644., 388.]];
+
+unsafe extern "C" {
+    fn mags_preview_replay_foreground() -> std::ffi::c_int;
+}
+
+const STARTUP_MS: u128 = 3000;
+
+fn app_focus() -> Result<i32> {
+    // SAFETY: the macOS-only debug driver and all window updates run on
+    // GPUI's main thread. The observer takes no arguments or Rust pointers.
+    let state = unsafe { mags_preview_replay_foreground() };
+    ensure!((0..=2).contains(&state), "application lost foreground");
+    Ok(state)
+}
+
+fn foreground() -> Result<()> {
+    ensure!(app_focus()? == 1, "no active application key window");
+    Ok(())
+}
 
 thread_local! {
     static PAINT: RefCell<Option<(Handle,Group,Value)>> = const {RefCell::new(None)};
@@ -35,7 +57,11 @@ impl Editor {
                 |_, _, _| {},
                 move |bounds, _, w, _| {
                     let size = [f32::from(bounds.size.width), f32::from(bounds.size.height)];
+                    let origin = w.bounds().origin;
+                    let viewport = w.viewport_size();
                     let receipt = json!({
+                        "origin":[f32::from(origin.x),f32::from(origin.y)],
+                        "viewport":[f32::from(viewport.width),f32::from(viewport.height)],
                         "title": title, "detail": detail, "image": image,
                         "size": size, "platform": w.window_title(), "zoom": zoom, "offset":offset
                     });
@@ -157,6 +183,7 @@ impl Lab {
     }
 
     fn handles(&self, cx: &mut AsyncApp) -> Result<[Option<Handle>; 2]> {
+        ensure!(app_focus()? != 0, "external foreground");
         self.app.update(cx, |s, _| {
             self.guard(s)?;
             Ok(GROUPS.map(|g| {
@@ -167,22 +194,76 @@ impl Lab {
         })?
     }
 
+    // This is the only startup grace period. Never order a window forward here.
+    // Once AppKit has observed this process resigning, even a later return is fatal.
+    async fn first_foreground(&self, cx: &mut AsyncApp, phase: &str) -> Result<()> {
+        let start = Instant::now();
+        loop {
+            let elapsed = start.elapsed().as_millis();
+            ensure!(elapsed <= STARTUP_MS, "no initial foreground window");
+            if app_focus()? == 1 {
+                let panes = self.handles(cx)?;
+                if let Some(h) = cx.update(|app| app.active_window()) {
+                    let owner = if h == self.main {
+                        "main"
+                    } else if panes[0] == Some(h) {
+                        "scene"
+                    } else if panes[1] == Some(h) {
+                        "game"
+                    } else {
+                        anyhow::bail!("unowned initial key window");
+                    };
+                    if cx.update_window(h, |_, w, cx| {
+                        w.is_window_active() && cx.active_window() == Some(h)
+                    })? {
+                        foreground()?;
+                        println!(
+                            "MAGS_VIEWS_FOREGROUND {}",
+                            json!({
+                                "phase":phase, "window":owner, "waitMs":elapsed as u64
+                            })
+                        );
+                        return Ok(());
+                    }
+                }
+            }
+            delay(cx, 75).await;
+        }
+    }
+
     async fn focus(&self, cx: &mut AsyncApp, handle: Handle) -> Result<()> {
         let panes = self.handles(cx)?;
         let ours = |h| h == self.main || panes.contains(&Some(h));
         ensure!(ours(handle), "unowned window");
         // Never activate the application. Switch within it only if it owns
         // the current foreground window, with no retries after a blur.
-        let active = cx.update(|app| app.active_window());
-        ensure!(active.is_some_and(ours), "external foreground");
-        if active != Some(handle) {
-            cx.update_window(handle, |_, w, _| w.activate_window())?;
+        foreground()?;
+        let active = cx
+            .update(|app| app.active_window())
+            .filter(|&h| ours(h))
+            .ok_or_else(|| anyhow::anyhow!("external foreground"))?;
+        ensure!(
+            cx.update_window(active, |_, w, _| w.is_window_active())?,
+            "foreground window is not key"
+        );
+        if active != handle {
+            cx.update_window(handle, |_, w, cx| -> Result<()> {
+                foreground()?;
+                ensure!(
+                    cx.active_window() == Some(active),
+                    "focus changed before switch"
+                );
+                w.activate_window();
+                Ok(())
+            })??;
         }
         for _ in 0..24 {
             delay(cx, 75).await;
+            ensure!(app_focus()? != 0, "lost foreground during switch");
             if cx.update_window(handle, |_, w, cx| {
                 w.is_window_active() && cx.active_window() == Some(handle)
             })? {
+                foreground()?;
                 return Ok(());
             }
         }
@@ -192,6 +273,7 @@ impl Lab {
     async fn main_input(&self, cx: &mut AsyncApp, task: &str, step: &'static str) -> Result<()> {
         delay(cx, 260).await;
         cx.update_window(self.main, |_, w, cx| -> Result<()> {
+            foreground()?;
             ensure!(
                 w.is_window_active()
                     && cx.active_window() == Some(self.main)
@@ -296,6 +378,67 @@ impl Lab {
         Ok(())
     }
 
+    async fn resize_once(
+        &self,
+        cx: &mut AsyncApp,
+        handles: [Option<Handle>; 2],
+        i: usize,
+    ) -> Result<()> {
+        let handle = handles[i].ok_or_else(|| anyhow::anyhow!("no monitor to resize"))?;
+        self.focus(cx, handle).await?;
+        ensure!(
+            handles == self.handles(cx)?,
+            "monitor replaced before resize"
+        );
+        let to = SIZES[i];
+        let from = cx.update_window(handle, |_, w, cx| -> Result<_> {
+            foreground()?;
+            ensure!(
+                w.is_window_active()
+                    && cx.active_window() == Some(handle)
+                    && w.pending_input().is_none()
+                    && !w.modifiers().modified(),
+                "resize without exclusive monitor focus"
+            );
+            let size = w.viewport_size();
+            let from = [f32::from(size.width), f32::from(size.height)];
+            ensure!(from == [850., 530.], "unexpected initial monitor size");
+            w.resize(gpui::size(px(to[0]), px(to[1])));
+            Ok(from)
+        })??;
+        // NSWindow applies setContentSize asynchronously. Only observe it here.
+        let start = Instant::now();
+        loop {
+            delay(cx, 75).await;
+            ensure!(
+                handles == self.handles(cx)?,
+                "monitor replaced during resize"
+            );
+            let settled = cx.update_window(handle, |_, w, cx| -> Result<_> {
+                ensure!(
+                    w.is_window_active() && cx.active_window() == Some(handle),
+                    "lost foreground during resize"
+                );
+                let size = w.viewport_size();
+                Ok([f32::from(size.width), f32::from(size.height)] == to)
+            })??;
+            if settled {
+                break;
+            }
+            ensure!(
+                start.elapsed() < Duration::from_secs(3),
+                "resize not observed"
+            );
+        }
+        println!(
+            "MAGS_VIEWS_RESIZE {}",
+            json!({
+                "window":format!("{:?}", GROUPS[i]), "from":from, "to":to
+            })
+        );
+        Ok(())
+    }
+
     async fn inspect(
         &self,
         cx: &mut AsyncApp,
@@ -317,6 +460,11 @@ impl Lab {
                 "window counts at {step}"
             );
         };
+        match step {
+            "scene" => self.resize_once(cx, handles, 0).await?,
+            "pair" => self.resize_once(cx, handles, 1).await?,
+            _ => {}
+        }
         // Allow the real bounds observer and 350 ms preference write to settle.
         delay(cx, 850).await;
         ensure!(handles == self.handles(cx)?, "replaced windows");
@@ -380,6 +528,7 @@ impl Lab {
         for &action in actions {
             delay(cx, 145).await;
             let (point, consumed) = cx.update_window(handle, |_, w, cx| -> Result<_> {
+                foreground()?;
                 ensure!(
                     w.is_window_active()
                         && cx.active_window() == Some(handle)
@@ -492,9 +641,12 @@ async fn run(app: WeakEntity<StudioApp>, cx: &mut AsyncApp) -> Result<()> {
         .filter(|n| *n <= 8)
         .unwrap_or(2)
         * 1000;
+    // Arm the process-local observer before waiting for the offline still.
+    app_focus()?;
     let start = Instant::now();
     let lab = loop {
         delay(cx, 180).await;
+        app_focus()?;
         if let Some(lab) = app.update(cx, |s, cx| {
             let e = &mut s.editor;
             let root = e.lab.as_ref()?;
@@ -526,6 +678,7 @@ async fn run(app: WeakEntity<StudioApp>, cx: &mut AsyncApp) -> Result<()> {
             "disconnected still unavailable"
         );
     };
+    lab.first_foreground(cx, &phase).await?;
     let pair = [true, true];
     let scene = [true, false];
     let none = [false, false];
@@ -567,5 +720,5 @@ async fn run(app: WeakEntity<StudioApp>, cx: &mut AsyncApp) -> Result<()> {
         lab.input(cx, GamePreview, &["escape"]).await?;
         lab.inspect(cx, "finished", none).await?;
     }
-    Ok(())
+    foreground()
 }

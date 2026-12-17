@@ -1,8 +1,10 @@
 """Offline validation of the optional read-only prerequisite trace."""
 import json
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from check_components import KEYS, REQUIRED_KEYS, check_trace
+from check_components import KEYS, REQUIRED_KEYS, check_shutdown, check_trace, clear_mailbox
 
 
 def trace(required=True):
@@ -95,6 +97,53 @@ class PrerequisiteTrace(unittest.TestCase):
         lines[index], lines[index + 1] = lines[index + 1], lines[index]
         with self.assertRaises(ValueError):
             check_trace("\n".join(lines), False, True, True)
+
+
+class ShutdownProof(unittest.TestCase):
+    marker = 'MAGS_INSPECTOR_DRAIN {"workerClosed":true,"updatesEmpty":true,"waitMs":55}'
+
+    def test_historical_trace_readable_but_new_runs_need_the_worker_receipt(self):
+        old = trace()
+        self.assertEqual(check_trace(old, False, True, True)[1:], (31, 15))
+        with self.assertRaises(ValueError):
+            check_shutdown(old)
+        current = old + "\n" + self.marker
+        self.assertEqual(check_trace(current, False, True, True)[1:], (31, 15))
+        self.assertEqual(check_shutdown(current)["waitMs"], 55)
+        for invalid in [self.marker + "\n" + old, current + "\n" + self.marker,
+                        current + '\nMAGS_RECEIPT "inspect" ok=true ms=8',
+                        current + "\nMAGS_COMPONENT_FAILED stale"]:
+            with self.assertRaises(ValueError):
+                check_shutdown(invalid)
+
+    def test_shutdown_requires_actual_closed_worker_and_bounded_wait(self):
+        valid = trace() + "\n" + self.marker
+        for old, new in [('true', '1'), ('"updatesEmpty":true', '"updatesEmpty":false'),
+                         ('"workerClosed":true', '"workerClosed":false'), ('55', '8001'),
+                         ('55', '-1'), ('55', 'false'), ('55', '0.1'), ('55', 'null')]:
+            with self.assertRaises(ValueError):
+                check_shutdown(valid.replace(old, new))
+
+    def test_unclaimed_or_late_replies_remain_intact(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            mb = root / "Library/AgentBridge"
+            for d in ["inbox", "outbox"]:
+                (mb/d).mkdir(parents=True)
+            clear_mailbox(root)
+            for d, name in [("inbox", "op.json.taken"), ("inbox", "op.json"), ("outbox", "reply.json")]:
+                pending = mb/d/name
+                pending.write_bytes(b"unrelated or late")
+                with self.assertRaises(ValueError):
+                    clear_mailbox(root)
+                self.assertEqual(pending.read_bytes(), b"unrelated or late")
+                pending.unlink()
+            (mb/"outbox").rmdir()
+            with self.assertRaises(ValueError):
+                clear_mailbox(root)
+            (mb/"outbox").symlink_to(mb/"inbox", target_is_directory=True)
+            with self.assertRaises(ValueError):
+                clear_mailbox(root)
 
 
 if __name__ == "__main__":
