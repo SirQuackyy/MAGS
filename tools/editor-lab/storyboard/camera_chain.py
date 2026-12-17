@@ -74,7 +74,7 @@ def run(root, files, pid):
     send, epoch = session(root, pid)
     snapshot(send, epoch, True)
     need(fingerprint() == before, "The original scene or Timeline changed")
-    need(result["mode"] == "EditMode" and result["passed"] == 87
+    need(result["mode"] == "EditMode" and result["passed"] == 93
          and result["failed"] == result["skipped"] == result["inconclusive"] == 0,
          "Inspect the Timeline test results in the attached disposable Editor")
 
