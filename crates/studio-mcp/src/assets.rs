@@ -283,13 +283,8 @@ pub async fn sfx_generate(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
     let variations = a.get("variations").and_then(Value::as_u64).unwrap_or(4).clamp(1, 32) as u32;
     let name = s(&a, "name").unwrap_or(preset.name()).to_owned();
     // default seed: stable per (idea, name) so re-running reproduces the same takes
-    let seed = a.get("seed").and_then(Value::as_u64).unwrap_or_else(|| {
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        for b in name.bytes().chain(ctx.idea.as_deref().unwrap_or("").bytes()) {
-            h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
-        }
-        h & 0xFFFF_FFFF
-    });
+    let seed = a.get("seed").and_then(Value::as_u64)
+        .unwrap_or_else(|| sfx::default_seed(&name, ctx.idea.as_deref()));
     let opts = sfx::GenerateOptions {
         preset,
         variations,

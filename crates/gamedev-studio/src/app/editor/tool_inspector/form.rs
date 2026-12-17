@@ -1,6 +1,7 @@
 //! Local, session-bound drafts. The role-scoped tool and its own approval
 //! flow remain the only authority for execution.
 mod combat;
+mod sound;
 
 use super::{
     contracts::{self, FORMS},
@@ -56,6 +57,7 @@ pub(in crate::app::editor) struct Form {
     show_options: bool,
     shown: Option<String>,
     combat: Option<Result<combat::Report, String>>,
+    sound: Option<sound::Preview>,
     preview_key: Arc<()>,
     note: &'static str,
 }
@@ -147,6 +149,7 @@ impl Form {
                         if form.shown.is_some() && form.payload(cx).ok() != form.shown {
                             form.shown = None;
                             form.combat = None;
+                            form.sound = None;
                             form.note = ""
                         }
                         cx.notify();
@@ -167,6 +170,7 @@ impl Form {
             show_options: spec.required == "-",
             shown: None,
             combat: None,
+            sound: None,
             preview_key: Arc::new(()),
             note: "",
         }
@@ -357,6 +361,7 @@ impl Form {
                             form.preview_key = Arc::new(());
                             form.shown = Some(payload.clone());
                             form.note = "";
+                            form.begin_sound(&payload, cx);
                         }
                         w.focus(&app.pane_focus(w), cx);
                         cx.notify();
@@ -473,12 +478,12 @@ impl Form {
 
 pub(super) fn comparison(app: &StudioApp, cx: &mut Context<StudioApp>) -> Option<Div> {
     let form = app.editor.tool_form.as_ref()?;
-    if form.combat.is_some()
+    if (form.combat.is_some() || form.sound.is_some())
         && form.scope.current(app)
         && form.shown.is_some()
         && form.payload(cx).ok() == form.shown
     {
-        return form.combat_panel(cx);
+        return form.sound_panel(cx).or_else(|| form.combat_panel(cx));
     }
     None
 }

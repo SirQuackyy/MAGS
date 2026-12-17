@@ -712,6 +712,16 @@ pub struct GenerateOptions {
     pub overrides: Option<serde_json::Value>,
 }
 
+/// Stable seed for an unpinned batch. An editor preview has no selected
+/// workflow idea, so it can only promise parity when the seed is explicit.
+pub fn default_seed(name: &str, idea: Option<&str>) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in name.bytes().chain(idea.unwrap_or("").bytes()) {
+        hash = (hash ^ b as u64).wrapping_mul(0x0100_0000_01b3);
+    }
+    hash & 0xFFFF_FFFF
+}
+
 /// Stable per-(preset, seed, variation) seed.
 pub fn variation_seed(preset: Preset, seed: u64, variation: u32) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
