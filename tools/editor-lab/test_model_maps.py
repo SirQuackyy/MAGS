@@ -13,7 +13,7 @@ from model_uv import run, vector
 def trace(change=None):
     lines = []
     for i, (step, mode) in enumerate(zip(maps.STEPS, maps.MODES)):
-        frame = {2: "normal", 3: "metallic", 4: "roughness", 5: "second", 7: "uv1", 9: "model"}.get(i)
+        frame = {2: "normal", 3: "metallic", 4: "roughness", 5: "second", 7: "occlusion", 9: "uv1", 11: "model"}.get(i)
         if frame:
             lines.append("MAGS_UV_CAPTURE " + frame)
         hits = dict(model=[100, 30, 50, 26], uv0=[160, 30, 50, 26], uv1=[220, 30, 50, 26],
@@ -29,6 +29,7 @@ def trace(change=None):
             hits.update({"map-metallic": [190, 100, 80, 27], "map-roughness": [275, 100, 80, 27],
                          "material-image": [100, 130, 512, 370]})
             if mode != "roughness1":
+                hits["map-occlusion"] = [365, 100, 80, 27]
                 hits["map-normal"] = [100, 100, 80, 27]
                 hits["material-next"] = [560, 62, 24, 27]
             else:
@@ -43,7 +44,7 @@ def trace(change=None):
 class MaterialReplay(unittest.TestCase):
     def test_distinct_normal_metallic_roughness_and_second_same_named_material(self):
         rows = maps.verify(trace(), vector)
-        self.assertEqual(len(rows), 10)
+        self.assertEqual(len(rows), 12)
         images = [r["sample"]["map"]["bgra"] for r in rows[2:6]]
         self.assertEqual(len(set(images)), 4)
         self.assertEqual(images, [
@@ -52,6 +53,16 @@ class MaterialReplay(unittest.TestCase):
             "99dd0c343f0531380f8107898179ca7629e96caa3bdfe0b7546efc701a5957f2",
             "f5f3a45e7d411e4f3593fa21ec7555b0fdef0f87a5f4ea605d446759e10c0fe6",
         ])
+
+    def test_shared_mask_keeps_its_own_uv_set_strength_and_red_plane(self):
+        card = maps.verify(trace(), vector)[7]["sample"]["map"]
+        self.assertEqual((card["uv"], card["factor"], card["source"]), (1, .625, 2))
+        self.assertEqual(card["bgra"], "0c1bcf8e94b9162254c70e18e69b22cfa213e28e9ae3183bb2d3455f9dd02ce0")
+        for change in [dict(uv=0), dict(factor=.5), dict(bgra=maps.expected("metallic0")["bgra"])]:
+            with self.assertRaises(ValueError):
+                maps.verify(trace(lambda i, r: i == 7 and r["sample"]["map"].update(change)), vector)
+        with self.assertRaises(ValueError):
+            maps.verify(trace(lambda i, r: i == 5 and r["sample"]["hits"].update({"map-occlusion": [1, 1, 50, 25]})), vector)
 
     def test_wrong_data_channel_material_slot_factor_or_alpha_is_rejected(self):
         for key, bad in [("source", 1), ("material", False), ("material", 1), ("factor", .25),

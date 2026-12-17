@@ -8,7 +8,7 @@ use std::io::Write;
 const MODEL: &str = "Assets/Lantern.glb";
 const HASH: &str = "6946f3d61f5f7380afb82656309f1b211e26ece2e36a3705de0db0a699591597";
 
-const MAP_HASH: &str = "37ea6ee6f2ff798cc181a7510519facd2e41f384b840421581ab87faa34406cf";
+const MAP_HASH: &str = "12b988764c1d5fb16f8b36133f9a11e77f96be2a9a77a146e3e5d8ed4d247fbf";
 
 const LEVEL_HASH: &str = "fd9f00b8cdee1bb7d0d20d360f95d92a68b80512b8bb23cc425e082b9324bcac";
 fn levels() -> bool {
@@ -135,6 +135,8 @@ async fn run(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> Resu
             ("rough", "metallic0", "map-roughness", "metallic"),
             ("next", "roughness0", "material-next", "roughness"),
             ("prev", "roughness1", "material-prev", "second"),
+            ("occlusion", "roughness0", "map-occlusion", ""),
+            ("restore", "occlusion0", "map-roughness", "occlusion"),
             ("uv", "roughness0", "uv1", ""),
             ("back", "uv1", "material-maps", "uv1"),
             ("return", "roughness0", "model", ""),

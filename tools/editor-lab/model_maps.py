@@ -13,11 +13,11 @@ import zlib
 from review_inputs import need
 
 SIZE = 64
-HASH = "37ea6ee6f2ff798cc181a7510519facd2e41f384b840421581ab87faa34406cf"
-FRAMES = ["normal", "metallic", "roughness", "second", "uv1", "model"]
-STEPS = ["orbit", "maps", "metal", "rough", "next", "prev", "uv", "back", "return", "finish"]
+HASH = "12b988764c1d5fb16f8b36133f9a11e77f96be2a9a77a146e3e5d8ed4d247fbf"
+FRAMES = ["normal", "metallic", "roughness", "second", "occlusion", "uv1", "model"]
+STEPS = ["orbit", "maps", "metal", "rough", "next", "prev", "occlusion", "restore", "uv", "back", "return", "finish"]
 MODES = ["model", "model", "normal0", "metallic0", "roughness0", "roughness1",
-         "roughness0", "uv1", "roughness0", "model"]
+         "roughness0", "occlusion0", "roughness0", "uv1", "roughness0", "model"]
 
 
 def texel(image, x, y):
@@ -29,7 +29,7 @@ def texel(image, x, y):
             return (128, 128, 255, 0)
         return (128+8*dx, 128-8*dy, 128+math.isqrt(127*127-64*radius), 0)
     if image == 2:
-        return (15, x*4, 220 if radius < 160 else 30, y*4)
+        return (max(20, 250 - 2 * abs(150 - radius)), x*4, 220 if radius < 160 else 30, y*4)
     return (30, 220 if (x//8+y//8) % 2 else 45, x*4, 255-y*4)
 
 
@@ -65,6 +65,7 @@ def derivative(blob):
     second = copy.deepcopy(first)
     del second["normalTexture"]
     second["pbrMetallicRoughness"]["metallicRoughnessTexture"] = dict(index=3)
+    first["occlusionTexture"] = dict(index=2, texCoord=1, strength=.625)
     doc["materials"].append(second)
     original, = doc["meshes"][0]["primitives"]
     parts = []
@@ -82,13 +83,13 @@ def derivative(blob):
 
 def expected(mode):
     source, plane, factor = {"normal0": (1, None, .75), "metallic0": (2, 2, .5),
-                             "roughness0": (2, 1, .25), "roughness1": (3, 1, .25)}[mode]
+                             "roughness0": (2, 1, .25), "roughness1": (3, 1, .25), "occlusion0": (2, 0, .625)}[mode]
     pixels = bytearray()
     for y in range(SIZE):
         for x in range(SIZE):
             rgb = texel(source, x, y)[:3]
             pixels.extend((*rgb[::-1], 255) if plane is None else (*([rgb[plane]]*3), 255))
-    return dict(material=int(mode[-1]), name="Ceramic", source=source, factor=factor,
+    return dict(uv=1 if mode == "occlusion0" else 0, material=int(mode[-1]), name="Ceramic", source=source, factor=factor,
                 original=[SIZE, SIZE], bgra=hashlib.sha256(pixels).hexdigest(), partial=False)
 
 
@@ -97,7 +98,7 @@ def verify(log, vector):
                                     "MAGS_OUTPUT ", "panicked at")), "Blocked or unrelated input")
     lines = [s for s in log.splitlines() if s.startswith("MAGS_UV")]
     rows = []
-    frames = {2: "normal", 3: "metallic", 4: "roughness", 5: "second", 7: "uv1", 9: "model"}
+    frames = {2: "normal", 3: "metallic", 4: "roughness", 5: "second", 7: "occlusion", 9: "uv1", 11: "model"}
     for i, (step, mode) in enumerate(zip(STEPS, MODES)):
         if i in frames:
             need(lines and lines.pop(0) == "MAGS_UV_CAPTURE " + frames[i], "Missing or late channel capture")
@@ -123,11 +124,11 @@ def verify(log, vector):
                  "Wrong material, factor, source image or actual GPUI pixel buffer")
             required += ["map-metallic", "map-roughness", "material-image"]
             if mode == "roughness1":
-                need("map-normal" not in hits and "material-next" not in hits, "Unavailable channel was actionable")
+                need("map-normal" not in hits and "map-occlusion" not in hits and "material-next" not in hits, "Unavailable channel was actionable")
                 required.append("material-prev")
             else:
                 need("material-prev" not in hits, "Unexpected earlier material")
-                required += ["map-normal", "material-next"]
+                required += ["map-normal", "map-occlusion", "material-next"]
         for name in required:
             rect = hits.get(name)
             need(vector(rect, 4), f"Missing {name} before {step}")

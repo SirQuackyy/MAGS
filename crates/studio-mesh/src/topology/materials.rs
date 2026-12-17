@@ -13,6 +13,7 @@ pub enum Channel {
     Normal,
     Metallic,
     Roughness,
+    Occlusion,
 }
 
 /// Ordinal within the displayed list, distinct from the GLB material index.
@@ -33,16 +34,27 @@ pub struct Maps {
 pub struct Material {
     pub index: usize,
     pub name: String,
-    normal: Option<(usize, f32)>,
-    packed: Option<(usize, f32, f32)>,
+    normal: Option<(usize, f32, u32)>,
+    packed: Option<(usize, f32, f32, u32)>,
+    occlusion: Option<(usize, f32, u32)>,
 }
 
 impl Material {
+    /// Authored coordinate set before any extension-specific override.
+    pub fn tex_coord(&self, channel: Channel) -> Option<u32> {
+        match channel {
+            Channel::Normal => self.normal.map(|v| v.2),
+            Channel::Occlusion => self.occlusion.map(|v| v.2),
+            Channel::Metallic | Channel::Roughness => self.packed.map(|v| v.3),
+        }
+    }
+
     pub fn binding(&self, channel: Channel) -> Option<(usize, f32)> {
         match channel {
-            Channel::Normal => self.normal,
-            Channel::Metallic => self.packed.map(|(id, metal, _)| (id, metal)),
-            Channel::Roughness => self.packed.map(|(id, _, rough)| (id, rough)),
+            Channel::Normal => self.normal.map(|(id, scale, _)| (id, scale)),
+            Channel::Occlusion => self.occlusion.map(|(id, strength, _)| (id, strength)),
+            Channel::Metallic => self.packed.map(|(id, metal, _, _)| (id, metal)),
+            Channel::Roughness => self.packed.map(|(id, _, rough, _)| (id, rough)),
         }
     }
 }
@@ -64,9 +76,14 @@ impl Maps {
     /// A material without the preferred channel starts on its first actual map.
     pub fn choose(&self, slot: usize, preferred: Channel) -> Option<Choice> {
         let material = self.materials.get(slot)?;
-        let channel = [preferred, Channel::Normal, Channel::Metallic]
-            .into_iter()
-            .find(|&channel| material.binding(channel).is_some())?;
+        let channel = [
+            preferred,
+            Channel::Normal,
+            Channel::Metallic,
+            Channel::Occlusion,
+        ]
+        .into_iter()
+        .find(|&channel| material.binding(channel).is_some())?;
         Some(Choice { slot, channel })
     }
 
@@ -80,7 +97,8 @@ impl Maps {
         let normal = material.normal_texture();
         let pbr = material.pbr_metallic_roughness();
         let packed = pbr.metallic_roughness_texture();
-        if normal.is_none() && packed.is_none() {
+        let occlusion = material.occlusion_texture();
+        if normal.is_none() && packed.is_none() && occlusion.is_none() {
             return;
         }
         if self.materials.len() == MATERIALS {
@@ -94,13 +112,26 @@ impl Maps {
             .take(64)
             .filter(|c| !c.is_control())
             .collect::<String>();
-        let normal =
-            normal.map(|info| (self.capture(info.texture().source(), buffers), info.scale()));
+        let normal = normal.map(|info| {
+            (
+                self.capture(info.texture().source(), buffers),
+                info.scale(),
+                info.tex_coord(),
+            )
+        });
+        let occlusion = occlusion.map(|info| {
+            (
+                self.capture(info.texture().source(), buffers),
+                info.strength(),
+                info.tex_coord(),
+            )
+        });
         let packed = packed.map(|info| {
             (
                 self.capture(info.texture().source(), buffers),
                 pbr.metallic_factor(),
                 pbr.roughness_factor(),
+                info.tex_coord(),
             )
         });
         self.materials.push(Material {
@@ -108,6 +139,7 @@ impl Maps {
             name,
             normal,
             packed,
+            occlusion,
         });
     }
 
@@ -175,6 +207,7 @@ fn extract(pixels: &RgbaImage, channel: Channel) -> Preview {
         );
         match channel {
             Channel::Normal => Rgba([input[0], input[1], input[2], 255]),
+            Channel::Occlusion => Rgba([input[0], input[0], input[0], 255]),
             Channel::Metallic => Rgba([input[2], input[2], input[2], 255]),
             Channel::Roughness => Rgba([input[1], input[1], input[1], 255]),
         }
@@ -201,7 +234,7 @@ mod tests {
         pixels.write_to(&mut png, image::ImageFormat::Png).unwrap();
         let bytes = png.into_inner();
         payload.extend_from_slice(&bytes);
-        let first = json!({"name":"Glass","normalTexture":{"index":0,"scale":0.25},
+        let first = json!({"name":"Glass","occlusionTexture":{"index":0,"strength":0.625,"texCoord":1},"normalTexture":{"index":0,"scale":0.25},
              "pbrMetallicRoughness":{"metallicFactor":0.7,"roughnessFactor":0.4,
              "metallicRoughnessTexture":{"index":0}}});
         let second =
@@ -260,16 +293,21 @@ mod tests {
             maps.choose(0, Channel::Normal).unwrap().channel,
             Channel::Metallic
         );
-        assert!(
-            maps.preview(Choice {
+        assert!(maps
+            .preview(Choice {
                 slot: 0,
                 channel: Channel::Normal
             })
-            .is_err()
-        );
+            .is_err());
         assert!(maps.choose(2, Channel::Roughness).is_none());
         std::fs::write(file.path(), b"replacement").unwrap();
         for (channel, factor, first, last) in [
+            (
+                Channel::Occlusion,
+                0.625,
+                [121, 121, 121, 255],
+                [99, 99, 99, 255],
+            ),
             (Channel::Normal, 0.25, [121, 67, 208, 255], [99, 4, 33, 255]),
             (
                 Channel::Metallic,
@@ -280,6 +318,10 @@ mod tests {
             (Channel::Roughness, 0.4, [67, 67, 67, 255], [4, 4, 4, 255]),
         ] {
             let choice = maps.choose(1, channel).unwrap();
+            assert_eq!(
+                maps.items()[1].tex_coord(channel),
+                Some(u32::from(channel == Channel::Occlusion))
+            );
             assert_eq!(maps.items()[1].binding(channel), Some((0, factor)));
             let preview = maps.preview(choice).unwrap();
             assert_eq!(preview.original, (2, 1));
@@ -322,6 +364,26 @@ mod tests {
         wrong.record(card(), &buffers);
         assert_eq!(wrong.retained, 0);
         assert!(wrong.preview(choice).err().unwrap().contains("disagree"));
+    }
+
+    #[test]
+    fn occlusion_only_material_has_no_fabricated_normal_or_metallic_channel() {
+        let mut maps = Maps::default();
+        maps.materials.push(Material {
+            index: 4,
+            name: "Wood".into(),
+            normal: None,
+            packed: None,
+            occlusion: Some((3, 0., 1)),
+        });
+        let choice = maps.choose(0, Channel::Roughness).unwrap();
+        assert_eq!(choice.channel, Channel::Occlusion);
+        assert_eq!(maps.items()[0].binding(choice.channel), Some((3, 0.)));
+        assert_eq!(maps.items()[0].tex_coord(choice.channel), Some(1));
+        for missing in [Channel::Normal, Channel::Metallic, Channel::Roughness] {
+            assert!(maps.items()[0].binding(missing).is_none());
+            assert!(maps.items()[0].tex_coord(missing).is_none());
+        }
     }
 
     #[test]

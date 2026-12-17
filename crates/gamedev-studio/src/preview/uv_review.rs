@@ -433,7 +433,7 @@ mod hint_tests {
     #[test]
     fn material_hints_never_promote_the_channel_inspection_to_a_shaded_model() {
         use studio_mesh::topology::materials::{Channel, Choice};
-        for channel in [Channel::Normal, Channel::Metallic, Channel::Roughness] {
+        for channel in [Channel::Normal, Channel::Metallic, Channel::Roughness, Channel::Occlusion] {
             let view = View::material(Choice { slot: 2, channel });
             assert!(view.set.is_none() && !view.flagged);
             assert!(view.hint().contains("source channels") && !view.hint().contains("orbit"));

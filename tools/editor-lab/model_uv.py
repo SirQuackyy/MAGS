@@ -211,7 +211,7 @@ def run(args):
     if levels:
         print("PASS GPUI detail levels · all, fine, coarse, all · orbit held")
     elif maps:
-        print("PASS GPUI material maps · 10 observations · 6 captures · 4 exact channel buffers · orbit restored")
+        print("PASS GPUI material maps · 12 observations · 7 captures · 5 exact channel buffers · orbit restored")
     else:
         print("PASS GPUI UV preview · 7 observations · 4 window captures · original orbit restored")
 

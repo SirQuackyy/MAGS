@@ -148,6 +148,7 @@ impl Panel {
             ("map-normal", "Normal", Channel::Normal),
             ("map-metallic", "Metallic", Channel::Metallic),
             ("map-roughness", "Roughness", Channel::Roughness),
+            ("map-occlusion", "Occlusion", Channel::Occlusion),
         ] {
             let target = View::material(Choice { channel, ..choice });
             controls = if material.binding(channel).is_some() {
@@ -167,6 +168,9 @@ impl Panel {
             .justify_center()
             .overflow_hidden();
         let mut source = format!("Image #{id}");
+        if let Some(set) = material.tex_coord(choice.channel) {
+            source.push_str(&format!("  ·  UV {set}"));
+        }
         if let Some((_, result)) = self.surface.last.as_ref().filter(|(key, _)| *key == choice) {
             match result {
                 Ok(f) => {
@@ -191,6 +195,7 @@ impl Panel {
         #[cfg(debug_assertions)]
         let surface = surface.relative().children(self.measure("material-image"));
         let explanation = match choice.channel {
+            Channel::Occlusion => format!("Occlusion R  ·  Strength {factor}"),
             Channel::Normal => format!("Tangent normal RGB  ·  Scale {factor}"),
             Channel::Metallic => format!("Metallic B  ·  Factor {factor}"),
             Channel::Roughness => format!("Roughness G  ·  Factor {factor}"),
@@ -232,6 +237,7 @@ impl Panel {
         let frame = result.as_ref().ok()?;
         let pixels = frame.image.as_bytes(0)?;
         let channel = match choice.channel {
+            Channel::Occlusion => "occlusion",
             Channel::Normal => "normal",
             Channel::Metallic => "metallic",
             Channel::Roughness => "roughness",
@@ -239,7 +245,7 @@ impl Panel {
         Some((
             format!("{channel}{}", material.index),
             serde_json::json!({
-                "material":material.index,"name":material.name,"source":id,"factor":factor,
+                "material":material.index,"name":material.name,"source":id,"factor":factor,"uv":material.tex_coord(choice.channel),
                 "original":frame.original,"bgra":studio_core::golden::sha256_hex(pixels),"partial":maps.partial()
             }),
         ))
