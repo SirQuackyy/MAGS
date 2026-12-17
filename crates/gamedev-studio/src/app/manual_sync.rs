@@ -1,5 +1,8 @@
 //! Session-scoped evidence for the explicit Sync once action. A child exit,
 //! a watch report, or a checkpoint number alone is never an acknowledgement.
+#[cfg(debug_assertions)]
+#[path = "manual_sync/check.rs"]
+pub(super) mod check;
 use super::*;
 use std::{sync::Arc, time::Instant};
 
@@ -185,6 +188,26 @@ impl Connection {
 }
 
 impl Ledger {
+    pub(super) fn control(
+        &self,
+        blocked: bool,
+        enabled: impl FnOnce() -> gpui::Stateful<gpui::Div>,
+    ) -> gpui::Stateful<gpui::Div> {
+        if self.pending() || blocked {
+            div()
+                .id("sync-once-disabled")
+                .text_sm()
+                .text_color(rgb(MUTED))
+                .child(if self.pending() {
+                    "Syncing…"
+                } else {
+                    "Sync once paused"
+                })
+        } else {
+            enabled()
+        }
+    }
+
     pub(super) fn pending(&self) -> bool {
         self.running.is_some()
     }
