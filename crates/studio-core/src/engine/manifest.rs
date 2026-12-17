@@ -578,13 +578,13 @@ impl Studio {
             return self.db.finish_delivery(id, &n.id, n.status, summary, None);
         }
         let expected = git(wt, &["rev-parse", "HEAD"])?.trim().to_owned();
-        let runs = self.verify_runs(id, Some(&n.id), &expected).await?;
         let input: Input = serde_json::from_str(
             &self
                 .db
                 .meta_get(&format!("inputs-v1:{id}:{}", n.id))?
                 .context("Missing task input receipt")?,
         )?;
+        let runs = self.verify_runs(id, Some(&n.id), &input.snapshot, &expected).await?;
         let r = Repository::open(wt)?;
         let head = r.head()?.peel_to_commit()?;
         ensure!(

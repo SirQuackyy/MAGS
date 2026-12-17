@@ -36,9 +36,16 @@ impl Required {
         Ok(())
     }
 }
+// Project-relative fixtures are executable test inputs, but are not Unity
+// assets. Select them from the same commit and audit the same roots after
+// every stage. Never copy a local replay over the candidate's version.
+fn input_roots() -> impl Iterator<Item = &'static str> {
+    project_graph::UNITY_ROOTS.into_iter().chain(["Tests"])
+}
+
 fn export(root: &Path, head: &str) -> Result<(tempfile::TempDir, BTreeMap<String, String>)> {
     let repo = Repository::open(root)?;
-    let files = project_graph::files(&repo, head)?;
+    let files = project_graph::files(&repo, head, input_roots())?;
     ensure!(
         files.contains_key("ProjectSettings/ProjectVersion.txt"),
         "No Unity project at the required revision"
@@ -91,11 +98,13 @@ fn export(root: &Path, head: &str) -> Result<(tempfile::TempDir, BTreeMap<String
     Ok((dir, hashes))
 }
 fn unchanged(dir: &Path, expected: &BTreeMap<String, String>) -> Result<()> {
-    for root in ["Assets", "Packages", "ProjectSettings"] {
-        if !dir.join(root).try_exists()? {
-            continue;
+    for root in input_roots() {
+        let path = dir.join(root);
+        match path.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            other => ensure!(other?.is_dir(), "Expected a directory at {root}"),
         }
-        for entry in walkdir::WalkDir::new(dir.join(root)) {
+        for entry in walkdir::WalkDir::new(path).follow_root_links(false) {
             let entry = entry?;
             if entry.file_type().is_dir() {
                 continue;
@@ -114,21 +123,154 @@ fn unchanged(dir: &Path, expected: &BTreeMap<String, String>) -> Result<()> {
     }
     for (p, h) in expected {
         ensure!(
-            &review::sha256_file(&dir.join(p))? == h,
+            &review::sha256_file(&dir.join(p)).with_context(|| format!(
+                "Unity removed or could not read {p}. Check the imported revision."
+            ))? == h,
             "Unity rewrote {p}. Check the imported revision."
         );
     }
     Ok(())
 }
+// Coverage jobs describe a set of tests that does not have names until
+// the worker writes it. Resolve those names from the pinned Git diff.
+// Never let an unrelated green suite stand in for a new test.
+fn coverage_cases(
+    root: &Path,
+    base: &str,
+    head: &str,
+) -> Result<BTreeMap<String, BTreeSet<String>>> {
+    use crate::code_health::{arch::AsmdefJson, lints::CsFile};
+    use crate::coverage::discover::{test_classes_of, types_of, TestKind};
+
+    fn methods(repo: &Repository, file: git2::DiffFile<'_>) -> Result<BTreeSet<String>> {
+        let mut out = BTreeSet::new();
+        let Some(path) = file.path().and_then(Path::to_str) else {
+            return Ok(out);
+        };
+        if !file.exists() || !path.ends_with(".cs") {
+            return Ok(out);
+        }
+        let blob = repo.find_blob(file.id())?;
+        let code = CsFile {
+            path: path.to_owned(),
+            src: std::str::from_utf8(blob.content())?.to_owned(),
+        };
+        let classes = test_classes_of(&code, TestKind::Unknown);
+        if classes.is_empty() {
+            return Ok(out);
+        }
+        let types = types_of(&code);
+        for case in classes.into_iter().flat_map(|c| c.tests) {
+            let ty = types
+                .iter()
+                .find(|ty| {
+                    ty.name == case.class
+                        && ty
+                            .methods
+                            .iter()
+                            .any(|m| m.line == case.line && m.name == case.method)
+                })
+                .context("Could not identify the generated test class")?;
+            out.insert(if ty.namespace.is_empty() {
+                case.id
+            } else {
+                format!("{}.{}", ty.namespace, case.id)
+            });
+        }
+        Ok(out)
+    }
+
+    fn platform(repo: &Repository, tree: &git2::Tree<'_>, path: &Path) -> Result<&'static str> {
+        for parent in path
+            .ancestors()
+            .skip(1)
+            .take_while(|p| !p.as_os_str().is_empty())
+        {
+            let dir = repo.find_tree(tree.get_path(parent)?.id())?;
+            if let Some(entry) = dir
+                .iter()
+                .find(|e| e.name().is_ok_and(|n| n.ends_with(".asmdef")))
+            {
+                let blob = repo.find_blob(entry.id())?;
+                let asm: AsmdefJson = serde_json::from_str(
+                    std::str::from_utf8(blob.content())?.trim_start_matches('\u{feff}'),
+                )?;
+                return Ok(if asm.include_platforms == ["Editor"] {
+                    "edit-mode"
+                } else {
+                    "play-mode"
+                });
+            };
+        }
+        Ok(if path.iter().any(|c| c == "Editor") {
+            "edit-mode"
+        } else {
+            "play-mode"
+        })
+    }
+
+    let repo = Repository::open(root)?;
+    let before = repo.find_commit(base.parse()?)?.tree()?;
+    let after = repo.find_commit(head.parse()?)?.tree()?;
+    let mut options = git2::DiffOptions::new();
+    options.pathspec("Assets/").pathspec("Packages/");
+    let diff = repo.diff_tree_to_tree(Some(&before), Some(&after), Some(&mut options))?;
+    let mut previous = BTreeSet::new();
+    let mut cases = BTreeMap::<String, BTreeSet<String>>::new();
+    for delta in diff.deltas() {
+        previous.extend(methods(&repo, delta.old_file())?);
+        let added = methods(&repo, delta.new_file())?;
+        if !added.is_empty() {
+            let file = delta.new_file();
+            let path = file.path().context("Missing test path")?;
+            let kind = platform(&repo, &after, path)?;
+            cases.entry(kind.into()).or_default().extend(added);
+        }
+    }
+    for names in cases.values_mut() {
+        names.retain(|name| !previous.contains(name));
+    }
+    Ok(cases)
+}
+
+// Unity exits with status 2 for a failing case and may exit successfully
+// with ignored cases. Surface both outcomes without treating a skip as proof.
+fn suite_issue(text: &str) -> Option<String> {
+    let doc = roxmltree::Document::parse(text).ok()?;
+    let cases = || doc.descendants().filter(|n| n.has_tag_name("test-case"));
+    let case = cases()
+        .find(|n| n.attribute("result") == Some("Failed"))
+        .or_else(|| cases().find(|n| n.attribute("result") != Some("Passed")))?;
+    let name = case
+        .attribute("fullname")
+        .or_else(|| case.attribute("name"))?;
+    let state = case.attribute("result").unwrap_or("Unverified");
+    let message = case
+        .descendants()
+        .find(|n| n.has_tag_name("message"))
+        .and_then(|n| n.text())
+        .unwrap_or_default()
+        .lines()
+        .next()
+        .unwrap_or_default();
+    let line = format!("{state} · {name} · {message}");
+    Some(line.chars().filter(|c| !c.is_control()).take(400).collect())
+}
+
 fn suite(text: &str, names: Option<&BTreeSet<String>>) -> Result<String> {
-    let summary = merge_repair::automatic::test_summary(text)?;
+    let summary = merge_repair::automatic::test_summary(text)
+        .map_err(|e| suite_issue(text).map_or(e, anyhow::Error::msg))?;
     let doc = roxmltree::Document::parse(text)?;
     for test in names.into_iter().flatten() {
         ensure!(
             doc.descendants().any(|n| n.has_tag_name("test-case")
-                && ["name", "fullname", "methodname"]
+                && (["name", "fullname", "methodname"]
                     .iter()
-                    .any(|k| n.attribute(*k) == Some(test.as_str()))),
+                    .any(|k| n.attribute(*k) == Some(test.as_str()))
+                    || test
+                        .rsplit_once('.')
+                        .is_some_and(|(class, method)| n.attribute("classname") == Some(class)
+                            && n.attribute("methodname") == Some(method)))),
             "Required test '{test}' was not observed in the run"
         );
     }
@@ -156,9 +298,17 @@ impl Studio {
         }
         Ok(exe)
     }
-    fn required_runs(&self, id: &str, task: Option<&str>, head: &str) -> Result<Required> {
+    fn required_runs(
+        &self,
+        id: &str,
+        task: Option<&str>,
+        base: &str,
+        head: &str,
+    ) -> Result<Required> {
         let mut required = Required::default();
-        let bp = self.db.idea(id)?.context("Missing workflow")?.blueprint;
+        let row = self.db.idea(id)?.context("Missing workflow")?;
+        let bp = row.blueprint;
+        let mut generated = BTreeSet::new();
         let mut qa = false;
         if let Some(bp) = bp.as_ref() {
             for spec in bp.tasks.iter().filter(|t| task.is_none_or(|k| k == t.id)) {
@@ -175,8 +325,14 @@ impl Studio {
                             && !t.name.trim().is_empty(),
                         "Missing executable Unity test binding"
                     );
-                    // A built-in upgrade asks for both full suites. All
-                    // other contracts require the named case in the XML.
+                    if row.source.as_deref() == Some("coverage")
+                        && t.name == format!("new {} tests", t.kind)
+                    {
+                        generated.insert(t.kind.as_str());
+                        continue;
+                    }
+                    // Built-in upgrades request full suites; other explicit
+                    // bindings still require the named case in the XML.
                     if !matches!(
                         (t.kind.as_str(), t.name.as_str()),
                         ("edit-mode", "EditMode tests") | ("play-mode", "PlayMode tests")
@@ -187,6 +343,21 @@ impl Studio {
                             .or_default()
                             .insert(t.name.clone());
                     }
+                }
+            }
+        }
+        if !generated.is_empty() {
+            let cases = coverage_cases(&self.paths.root, base, head)?;
+            for kind in generated {
+                ensure!(
+                    cases.get(kind).is_some_and(|names| !names.is_empty()),
+                    "No new {kind} test methods found in the coverage changes"
+                );
+            }
+            for (kind, names) in cases {
+                if !names.is_empty() {
+                    required.add(&kind)?;
+                    required.names.entry(kind).or_default().extend(names);
                 }
             }
         }
@@ -216,9 +387,10 @@ impl Studio {
         &self,
         id: &str,
         task: Option<&str>,
+        base: &str,
         head: &str,
     ) -> Result<Vec<Run>> {
-        let required = self.required_runs(id, task, head)?;
+        let required = self.required_runs(id, task, base, head)?;
         if required.stages.is_empty() {
             return Ok(vec![]);
         }
@@ -228,27 +400,52 @@ impl Studio {
         let editor = review::sha256_file(&exe)?;
         let mut runs = vec![];
         let _lease = crate::unity::verification_slot().await?;
-        ensure!(!self.shutting_down.load(std::sync::atomic::Ordering::Acquire)
-            && !self.db.manually_paused(id, task)? && self.db.meta_get(&format!("mags-cancelled:{id}"))?.is_none(),
-            "Verification paused or cancelled");
+        ensure!(
+            !self
+                .shutting_down
+                .load(std::sync::atomic::Ordering::Acquire)
+                && !self.db.manually_paused(id, task)?
+                && self.db.meta_get(&format!("mags-cancelled:{id}"))?.is_none(),
+            "Verification paused or cancelled"
+        );
         // Cache only completed final validation for the exact candidate, plan,
         // engine, editor and host configuration. Executable proofs are checked
         // again under the batch lock. A partial task run can never fill it.
-        let key=if task.is_none() {
-            let scope=planning::digest(&("verified-v2",id,head,&editor,&cfg,
+        let key = if task.is_none() {
+            let scope = planning::digest(&(
+                "verified-v3",
+                id,
+                base,
+                head,
+                &editor,
+                &cfg,
                 &self.db.idea(id)?.context("Missing workflow")?.blueprint,
-                &required.stages,&required.names,std::env::consts::OS,std::env::consts::ARCH,
-                review::sha256_file(&std::env::current_exe()?)?))?;
-            let key=format!("verified-final:{scope}");
-            if let Some(prior)=self.db.meta_get(&key)?.and_then(|s|serde_json::from_str::<Vec<Run>>(&s).ok()){
-                if self.verify_tool(id,&prior,head).is_ok(){
-                    self.log(Level::Info,"verification",format!("Rechecked archived Unity evidence for {id} at {head}."));
-                    return Ok(prior)
+                &required.stages,
+                &required.names,
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+                review::sha256_file(&std::env::current_exe()?)?,
+            ))?;
+            let key = format!("verified-final:{scope}");
+            if let Some(prior) = self
+                .db
+                .meta_get(&key)?
+                .and_then(|s| serde_json::from_str::<Vec<Run>>(&s).ok())
+            {
+                if self.verify_tool(id, &prior, base, head).is_ok() {
+                    self.log(
+                        Level::Info,
+                        "verification",
+                        format!("Rechecked archived Unity evidence for {id} at {head}."),
+                    );
+                    return Ok(prior);
                 }
             }
-            self.db.meta_set(&key,"")?;
+            self.db.meta_set(&key, "")?;
             Some(key)
-        }else{None};
+        } else {
+            None
+        };
         let root = self.paths.root.clone();
         let sha = head.to_string();
         let (dir, hashes) = tokio::task::spawn_blocking(move || export(&root, &sha)).await??;
@@ -314,11 +511,15 @@ impl Studio {
                     .env("MAGS_FIXTURE_XML", &xml);
             }
             let status = cmd.status().await?;
-            ensure!(
-                status.success(),
-                "{stage} failed ({status}). See {}",
-                log.display()
-            );
+            if !status.success() {
+                let issue = fs::read_to_string(&xml)
+                    .ok()
+                    .as_deref()
+                    .and_then(suite_issue)
+                    .map(|reason| format!(" {reason}"))
+                    .unwrap_or_default();
+                bail!("{stage} failed ({status}).{issue} See {}", log.display());
+            }
             let text = fs::read_to_string(&log)?;
             ensure!(
                 !text.trim().is_empty()
@@ -331,7 +532,9 @@ impl Studio {
                 ("Passed".into(), None)
             } else {
                 (
-                    suite(&fs::read_to_string(&xml)?, required.names.get(key))?,
+                    suite(&fs::read_to_string(&xml)?, required.names.get(key)).with_context(
+                        || format!("{stage} verification incomplete. See {}", xml.display()),
+                    )?,
                     Some(review::sha256_file(&xml)?),
                 )
             };
@@ -355,14 +558,14 @@ impl Studio {
                 xml,
             });
         }
-        if let Some(key)=key {
-            self.verify_tool(id,&runs,head)?;
-            self.db.meta_set(&key,&serde_json::to_string(&runs)?)?;
+        if let Some(key) = key {
+            self.verify_tool(id, &runs, base, head)?;
+            self.db.meta_set(&key, &serde_json::to_string(&runs)?)?;
         }
         Ok(runs)
     }
-    pub(super) fn verify_tool(&self, id: &str, runs: &[Run], head: &str) -> Result<()> {
-        let required = self.required_runs(id, None, head)?;
+    pub(super) fn verify_tool(&self, id: &str, runs: &[Run], base: &str, head: &str) -> Result<()> {
+        let required = self.required_runs(id, None, base, head)?;
         let ordered = [
             ("compile", "Compile"),
             ("edit-mode", "EditMode"),
@@ -427,6 +630,119 @@ impl Studio {
 mod tests {
     use super::*;
     #[test]
+    fn verification_exports_only_pinned_test_inputs_and_detects_drift() -> Result<()> {
+        let repo = crate::worktree::tests::init_repo();
+        let root = repo.path();
+        const REPLAY: &str = "Tests/Replays/session/replay.json";
+        for (path, contents) in [
+            (
+                "ProjectSettings/ProjectVersion.txt",
+                "m_EditorVersion: 6000.0.0f1",
+            ),
+            (REPLAY, "pinned"),
+            ("Tests/Fixtures/expected.bin", "fixture"),
+            ("Docs/private.txt", "not a test input"),
+        ] {
+            let target = root.join(path);
+            fs::create_dir_all(target.parent().unwrap())?;
+            fs::write(target, contents)?;
+        }
+        let head = crate::worktree::commit_all(root, "pin fixtures")?.unwrap();
+        fs::write(root.join(REPLAY), "newer commit")?;
+        crate::worktree::commit_all(root, "advance branch")?;
+        fs::write(root.join(REPLAY), "local edit")?;
+        fs::write(root.join("Tests/local.json"), "untracked")?;
+
+        let (dir, hashes) = export(root, &head)?;
+        let copy = dir.path();
+        let replay = copy.join(REPLAY);
+        assert_eq!(fs::read(&replay)?, b"pinned");
+        assert_eq!(
+            fs::read(copy.join("Tests/Fixtures/expected.bin"))?,
+            b"fixture"
+        );
+        assert!(!copy.join("Tests/local.json").exists());
+        assert!(!copy.join("Docs").exists());
+        unchanged(copy, &hashes)?;
+
+        let extra = copy.join("Tests/Replays/extra.json");
+        fs::write(&extra, "untracked")?;
+        assert!(unchanged(copy, &hashes).is_err());
+        fs::remove_file(extra)?;
+        fs::write(&replay, "altered")?;
+        assert!(unchanged(copy, &hashes).is_err());
+        fs::remove_file(&replay)?;
+        assert!(unchanged(copy, &hashes).is_err());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn verification_rejects_linked_test_inputs() -> Result<()> {
+        use std::os::unix::fs::symlink;
+        let repo = crate::worktree::tests::init_repo();
+        let root = repo.path();
+        fs::create_dir_all(root.join("ProjectSettings"))?;
+        fs::write(root.join("ProjectSettings/ProjectVersion.txt"), "version")?;
+        fs::create_dir_all(root.join("Tests/Replays"))?;
+        fs::write(root.join("Tests/Replays/a.json"), "recording")?;
+        let head = crate::worktree::commit_all(root, "regular fixture")?.unwrap();
+        let (dir, hashes) = export(root, &head)?;
+        fs::remove_dir_all(dir.path().join("Tests"))?;
+        symlink(root.join("Tests"), dir.path().join("Tests"))?;
+        assert!(unchanged(dir.path(), &hashes).is_err());
+
+        symlink("../../.git/config", root.join("Tests/Replays/link"))?;
+        let linked = crate::worktree::commit_all(root, "linked fixture")?.unwrap();
+        assert!(export(root, &linked).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn generated_coverage_requires_new_cases_in_the_right_suite() -> Result<()> {
+        let repo = crate::worktree::tests::init_repo();
+        let root = repo.path();
+        let play = root.join("Assets/Play");
+        let edit = root.join("Assets/Edit");
+        fs::create_dir_all(&play)?;
+        fs::create_dir_all(&edit)?;
+        fs::write(play.join("Play.asmdef"), r#"{"name":"Play"}"#)?;
+        fs::write(
+            edit.join("Edit.asmdef"),
+            r#"{"name":"Edit","includePlatforms":["Editor"]}"#,
+        )?;
+        let path = play.join("Arena.cs");
+        let before = "namespace Game { public class Arena { [Test] public void Existing() {} } }";
+        fs::write(&path, before)?;
+        let base = crate::worktree::commit_all(root, "existing test")?.unwrap();
+        fs::write(
+            &path,
+            before.replace(
+                "Existing() {}",
+                "Existing() {} [UnityTest] public void Jump() {}",
+            ),
+        )?;
+        fs::write(
+            edit.join("Input.cs"),
+            "public class Input { [TestCase(1)] public void Read(int a) {} }",
+        )?;
+        let head = crate::worktree::commit_all(root, "add tests")?.unwrap();
+        fs::write(&path, before)?;
+        let names = coverage_cases(root, &base, &head)?;
+        assert_eq!(
+            names["play-mode"],
+            BTreeSet::from(["Game.Arena.Jump".into()])
+        );
+        assert_eq!(names["edit-mode"], BTreeSet::from(["Input.Read".into()]));
+        let xml = r#"<test-run passed="1" total="1" skipped="0" failed="0" inconclusive="0" result="Passed"><test-case result="Passed" classname="Input" methodname="Read" name="Read(1)" fullname="Input.Read(1)"/></test-run>"#;
+        assert!(suite(xml, names.get("edit-mode")).is_ok());
+        assert!(suite(xml, names.get("play-mode")).is_err());
+        assert!(suite(&xml.replace("Input", "Other"), names.get("edit-mode")).is_err());
+        assert!(coverage_cases(root, &head, &head)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn fixture_process() {
         if let (Some(log), Some(xml)) = (
             std::env::var_os("MAGS_FIXTURE_LOG"),
@@ -452,11 +768,11 @@ mod tests {
         let (tx, _) = crate::events::channel();
         let s = Studio::open(dir.path(), cfg, tx).await?;
         let id = s.db.create_idea("test", "test", "feature", None)?;
-        assert!(s.verify_tool(&id, &[], &head).is_err());
-        let runs = s.verify_runs(&id, None, &head).await?;
-        s.verify_tool(&id, &runs, &head)?;
-        let cached=s.verify_runs(&id,None,&head).await?;
-        assert_eq!(cached[0].archive,runs[0].archive);
+        assert!(s.verify_tool(&id, &[], &head, &head).is_err());
+        let runs = s.verify_runs(&id, None, &head, &head).await?;
+        s.verify_tool(&id, &runs, &head, &head)?;
+        let cached = s.verify_runs(&id, None, &head, &head).await?;
+        assert_eq!(cached[0].archive, runs[0].archive);
         let log = s
             .paths
             .studio_dir()
@@ -465,14 +781,27 @@ mod tests {
             .join(&runs[0].archive)
             .join("Compile.log");
         fs::write(&log, "other log")?;
-        assert!(s.verify_tool(&id, &runs, &head).is_err());
-        let refreshed=s.verify_runs(&id,None,&head).await?;
-        assert_ne!(refreshed[0].archive,runs[0].archive);
+        assert!(s.verify_tool(&id, &runs, &head, &head).is_err());
+        let refreshed = s.verify_runs(&id, None, &head, &head).await?;
+        assert_ne!(refreshed[0].archive, runs[0].archive);
         fs::remove_file(log)?;
-        assert!(s.verify_tool(&id, &runs, &head).is_err());
+        assert!(s.verify_tool(&id, &runs, &head, &head).is_err());
         s.shutdown().await;
         Ok(())
     }
+    #[test]
+    fn skipped_and_failed_cases_are_actionable_and_never_green() {
+        let skipped = r#"<test-run result="Skipped:Ignored" total="2" passed="1" failed="0" skipped="1" inconclusive="0"><test-case result="Passed" name="Normal"/><test-case result="Skipped" fullname="Game.Peer"><reason><message>Needs a runner</message></reason></test-case></test-run>"#;
+        let issue = suite(skipped, None).unwrap_err().to_string();
+        assert!(issue.contains("Game.Peer") && issue.contains("Needs a runner"));
+        let failed = r#"<test-run><test-case name="Optional" result="Skipped"/><test-case result="Failed" name="Replay"><failure><message>Missing file</message></failure></test-case></test-run>"#;
+        assert!(suite(failed, None)
+            .unwrap_err()
+            .to_string()
+            .contains("Replay"));
+        assert!(suite("<test-run/>", None).is_err());
+    }
+
     #[test]
     fn green_but_unrelated_suite_is_not_proof() {
         let xml = r#"<test-run passed="1" total="1" skipped="0" failed="0" inconclusive="0" result="Passed"><test-case result="Passed" name="OldTest"/></test-run>"#;

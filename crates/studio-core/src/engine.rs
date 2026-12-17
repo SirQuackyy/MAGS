@@ -2668,7 +2668,7 @@ impl Studio {
                 let mut runs=vec![];
                 if r.conflicts.is_empty() && r.gate_violations.is_empty(){
                     if let Ok(head)=&before_checks{
-                        match self.verify_runs(idea,None,head).await{
+                        match self.verify_runs(idea,None,&inputs.base,head).await{
                             Ok(raw)=>runs=raw,
                             Err(e)=>{
                                 r.gate_violations.push(format!("Required executable checks: {e:#}"));

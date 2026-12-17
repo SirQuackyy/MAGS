@@ -253,7 +253,7 @@ impl Studio {
         checks: &[merge_checks::Check],
         runs: Vec<verification::Run>,
     ) -> Result<(i64, String)> {
-        self.verify_tool(id, &runs, head)?;
+        self.verify_tool(id, &runs, &initial.base, head)?;
         let _project = self.write_guard("project")?;
         ensure!(
             self.inspect_candidate(id, c, initial)? == head,
@@ -352,7 +352,7 @@ impl Studio {
                 && merge_checks::complete(&proof.checks),
             "Candidate, inputs, policy, toolchain or destination changed. Recheck the merge."
         );
-        self.verify_tool(id, &proof.runs, &proof.head)?;
+        self.verify_tool(id, &proof.runs, &proof.inputs.base, &proof.head)?;
         Ok(proof)
     }
 }

@@ -6,13 +6,11 @@ use git2::{ObjectType, Oid, Repository};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 type Files = BTreeMap<String, Oid>;
+pub(super) const UNITY_ROOTS: [&str; 3] = ["Assets", "Packages", "ProjectSettings"];
+
 fn list(repo: &Repository, tree: &git2::Tree<'_>, prefix: &str, files: &mut Files) -> Result<()> {
     for e in tree.iter() {
         let path = format!("{prefix}{}", e.name().context("Invalid project path")?);
-        if prefix.is_empty() && !matches!(path.as_str(), "Assets" | "Packages" | "ProjectSettings")
-        {
-            continue;
-        }
         match e.kind() {
             Some(ObjectType::Tree) => {
                 list(repo, &repo.find_tree(e.id())?, &format!("{path}/"), files)?
@@ -25,9 +23,28 @@ fn list(repo: &Repository, tree: &git2::Tree<'_>, prefix: &str, files: &mut File
     }
     Ok(())
 }
-pub(super) fn files(repo: &Repository, id: &str) -> Result<Files> {
+pub(super) fn files(
+    repo: &Repository,
+    id: &str,
+    roots: impl IntoIterator<Item = &'static str>,
+) -> Result<Files> {
+    let tree = repo.find_commit(id.parse()?)?.tree()?;
     let mut out = Files::new();
-    list(repo, &repo.find_commit(id.parse()?)?.tree()?, "", &mut out)?;
+    for root in roots {
+        let Some(entry) = tree.get_name(root) else {
+            continue;
+        };
+        ensure!(
+            entry.kind() == Some(ObjectType::Tree),
+            "Expected a directory at {root}"
+        );
+        list(
+            repo,
+            &repo.find_tree(entry.id())?,
+            &format!("{root}/"),
+            &mut out,
+        )?;
+    }
     Ok(out)
 }
 static OBJECT: LazyLock<Regex> =
@@ -149,8 +166,8 @@ fn graph(repo: &Repository, f: &Files) -> Result<Graph> {
 }
 pub(super) fn check(root: &Path, base: &str, head: &str) -> Result<()> {
     let repo = Repository::open(root)?;
-    let old = files(&repo, base)?;
-    let new = files(&repo, head)?;
+    let old = files(&repo, base, UNITY_ROOTS)?;
+    let new = files(&repo, head, UNITY_ROOTS)?;
     if !old.contains_key("ProjectSettings/ProjectVersion.txt")
         && !new.contains_key("ProjectSettings/ProjectVersion.txt")
     {
