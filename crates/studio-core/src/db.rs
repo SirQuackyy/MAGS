@@ -3,6 +3,8 @@
 //! Tier-2 review items, pitches and telemetry.
 
 mod pause;
+mod retry;
+pub use retry::RetryReview;
 mod phone_receipt;
 mod resource_wait;
 mod planning;
@@ -493,10 +495,18 @@ impl Db {
     }
 
     pub fn retry_failed_revision(&self, idea: &str, request: Option<(&str, &str)>) -> Result<usize> {
+        self.retry_checked(idea, request, None)
+    }
+
+    pub(crate) fn retry_checked(&self, idea: &str, request: Option<(&str, &str)>, review: Option<&RetryReview>) -> Result<usize> {
         use sha2::{Digest, Sha256};
         let mut conn = self.conn.lock();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if tx.query_row("SELECT EXISTS(SELECT 1 FROM meta WHERE key='mags-deleted:'||?1 OR key='mags-cancelled:'||?1)",[idea],|r|r.get::<_,bool>(0))? {return Ok(0);}
+        if let Some(proof) = review {
+            anyhow::ensure!(request.is_none() && self.review_matches(&tx, idea, proof)?,
+                "Retry review changed or is blocked. Review the workflow again.");
+        }
         if let Some((id, expected)) = request {
             let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM meta WHERE key=?)",
                 [format!("mags-desktop-retry:{id}")], |r| r.get(0))?;
@@ -506,18 +516,16 @@ impl Db {
             if exists || Sha256::digest(state.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>() != expected { return Ok(0); }
         }
         let changed = tx.execute(
-            "WITH RECURSIVE retry(id) AS (
-                SELECT task_id FROM tasks WHERE idea_id=?1 AND status='failed'
-                UNION
-                SELECT t.task_id FROM tasks t, json_each(t.deps) d JOIN retry ON retry.id=d.value
-                WHERE t.idea_id=?1 AND t.status='cancelled'
-             )
+            &format!("{}
              UPDATE tasks SET status='pending', retries=0, updated_ms=?2
              WHERE idea_id=?1 AND task_id IN (SELECT id FROM retry)
                AND EXISTS(SELECT 1 FROM ideas WHERE id=?1 AND gate=?3)
-               AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status NOT IN ('done','failed','cancelled'))",
+               AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status NOT IN ('done','failed','cancelled'))", retry::ELIGIBLE),
             params![idea, now_ms(), enum_str(&GateState::Approved)],
         )?;
+        if let Some(proof) = review {
+            proof.record(&tx, changed)?;
+        }
         if changed > 0 {
             tx.execute("UPDATE backlog SET status='running',finished_ms=NULL,note='Retrying unfinished tasks' WHERE idea_id=? AND status='failed'",[idea])?;
         }
@@ -628,31 +636,33 @@ impl Db {
     }
 
     pub fn tasks(&self, idea: &str) -> Result<Vec<(TaskNode, Option<String>, Option<String>)>> {
-        self.with(|c| {
-            let mut st = c.prepare(
-                "SELECT task_id,role,title,detail,deps,consumes,status,attempts,thread_id,summary FROM tasks WHERE idea_id=?1 ORDER BY rowid",
-            )?;
-            let rows = st.query_map([idea], |r| {
-                let role: String = r.get(1)?;
-                Ok((
-                    TaskNode {
-                        id: r.get(0)?,
-                        role: role.parse().map_err(|e: String| {
-                            rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, e.into())
-                        })?,
-                        title: r.get(2)?,
-                        detail: r.get(3)?,
-                        deps: json_parse(&r.get::<_, String>(4)?)?,
-                        consumes_assets: json_parse(&r.get::<_, String>(5)?)?,
-                        status: enum_parse(&r.get::<_, String>(6)?)?,
-                        attempts: r.get(7)?,
-                    },
-                    r.get(8)?,
-                    r.get(9)?,
-                ))
-            })?;
-            rows.collect()
-        })
+        self.with(|c| Self::task_rows(c, idea))
+    }
+
+    fn task_rows(c: &Connection, idea: &str) -> rusqlite::Result<Vec<(TaskNode, Option<String>, Option<String>)>> {
+        let mut st = c.prepare(
+            "SELECT task_id,role,title,detail,deps,consumes,status,attempts,thread_id,summary FROM tasks WHERE idea_id=?1 ORDER BY rowid",
+        )?;
+        let rows = st.query_map([idea], |r| {
+            let role: String = r.get(1)?;
+            Ok((
+                TaskNode {
+                    id: r.get(0)?,
+                    role: role.parse().map_err(|e: String| {
+                        rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, e.into())
+                    })?,
+                    title: r.get(2)?,
+                    detail: r.get(3)?,
+                    deps: json_parse(&r.get::<_, String>(4)?)?,
+                    consumes_assets: json_parse(&r.get::<_, String>(5)?)?,
+                    status: enum_parse(&r.get::<_, String>(6)?)?,
+                    attempts: r.get(7)?,
+                },
+                r.get(8)?,
+                r.get(9)?,
+            ))
+        })?;
+        rows.collect()
     }
 
     // -------------------------------------------------------------- threads
