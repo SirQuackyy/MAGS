@@ -949,10 +949,6 @@ impl Editor {
                     self.components = Default::default();
                     self.tree = Default::default();
                     self.still = None;
-                    self.cached = None;
-                    self.cache_request = None;
-                    self.picture = None;
-                    self.game = None;
                     self.follow_motion = None;
                     self.align_paint.set(None);
                     self.last_scene_motion = None;
@@ -1576,6 +1572,16 @@ impl StudioApp {
             .detach();
         }
         while let Ok(update) = e.link.as_ref().unwrap().updates.try_recv() {
+            if matches!(&update, Reply::SceneReady { changed, snapshot, .. }
+                if *changed || snapshot["activeScene"] != e.state["activeScene"])
+            {
+                // The first frame from a new scene must replace an empty view.
+                // Retire old atlas entries explicitly even when hidden.
+                e.dismiss_cached(cx);
+                for picture in [e.picture.take(), e.game.take()].into_iter().flatten() {
+                    cx.drop_image(picture.image, None);
+                }
+            }
             e.received(update);
             e.components.update(&e.state, e.connected);
             cx.notify();
