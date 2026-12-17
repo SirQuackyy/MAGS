@@ -193,6 +193,17 @@ namespace Studio.AgentBridge
             return (bool)token;
         }
 
+        internal static FieldInfo DeclaredField(Type type,string name)
+        {
+            for (var t=type;t!=null;t=t.BaseType)
+            {
+                var field=t.GetField(name,BindingFlags.Instance|BindingFlags.DeclaredOnly|
+                    BindingFlags.Public|BindingFlags.NonPublic);
+                if (field!=null) return field;
+            }
+            return null;
+        }
+
         // SerializedProperty bypasses the built-in Range and Min drawers.
         // Only resolve the value fields exposed by Visible (no arrays or
         // managed references). Never invoke a custom inspector to validate.
@@ -204,10 +215,7 @@ namespace Studio.AgentBridge
             FieldInfo field=null;
             foreach (var part in p.propertyPath.Split('.'))
             {
-                field=null;
-                for (var t=type;t!=null && field==null;t=t.BaseType)
-                    field=t.GetField(part,BindingFlags.Instance|BindingFlags.DeclaredOnly|
-                        BindingFlags.Public|BindingFlags.NonPublic);
+                field=DeclaredField(type,part);
                 if (field==null) return null;
                 type=field.FieldType;
             }

@@ -123,10 +123,23 @@ fn frame(root: &Path, receipt: &Receipt, before: bool) -> Result<image::RgbaImag
     } else {
         ("b", &receipt.after)
     };
+    verified_png(root, &receipt.ticket, side, digest)
+}
+
+pub(super) fn verified_png(
+    root: &Path,
+    ticket: &str,
+    side: &str,
+    digest: &str,
+) -> Result<image::RgbaImage> {
+    ensure!(
+        hex(ticket, 32) && hex(digest, 64) && matches!(side, "a" | "b" | "before" | "after"),
+        "Invalid lighting image receipt."
+    );
     let path = root
         .canonicalize()?
         .join("Library/AgentBridge/shots")
-        .join(format!("{}-{side}.png", receipt.ticket));
+        .join(format!("{ticket}-{side}.png"));
     let meta = path.symlink_metadata()?;
     ensure!(
         meta.is_file() && meta.len() <= LIMIT && path.canonicalize()? == path,
@@ -137,7 +150,7 @@ fn frame(root: &Path, receipt: &Receipt, before: bool) -> Result<image::RgbaImag
         .take(LIMIT + 1)
         .read_to_end(&mut bytes)?;
     ensure!(
-        bytes.len() as u64 == meta.len() && sha256_hex(&bytes) == *digest,
+        bytes.len() as u64 == meta.len() && sha256_hex(&bytes) == digest,
         "The study frame changed. Compare again."
     );
     ensure!(

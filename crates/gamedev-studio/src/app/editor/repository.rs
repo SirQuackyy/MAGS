@@ -3,6 +3,7 @@
 mod archive;
 mod compare;
 mod lfs;
+mod origin;
 #[cfg(debug_assertions)]
 mod manual_check;
 mod save_point;
@@ -26,6 +27,7 @@ pub(super) struct Browser {
     staged: Option<studio_core::gitops::inspection::recovery::resolve::Staged>,
     download: lfs::Download,
     transfers: lfs::Transfers,
+    origin: origin::Preview,
     save: save_point::Save,
     checking: Option<Arc<()>>,
     checked: Option<(Pointer, CacheCheck, Instant)>,
@@ -47,6 +49,7 @@ fn count(d: &Details, view: usize) -> usize {
 impl Browser {
     pub(super) fn invalidate(&mut self) {
         self.index = 0;
+        self.origin = Default::default();
         self.compare = Default::default();
         self.download = Default::default();
         self.checked = None;
@@ -124,6 +127,9 @@ impl Browser {
         }
         self.from_project = None;
         self.lost_pointer = false;
+        if self.view != view {
+            self.origin = Default::default();
+        }
         if (view, index) != (self.view, self.index) {
             self.compare = Default::default();
             self.download = Default::default();
@@ -607,9 +613,7 @@ impl StudioApp {
             }
         }
         if view == 4 {
-            panel = panel.child(label(
-                "Cached Git commits only   ·   No fetch or sync requested",
-            ));
+            panel = panel.child(self.origin_panel(cx));
             if let Some(t) = &data.transfer {
                 panel = panel.child(e.repo_browser.compare.transfer_panel(t, index, repo, e, cx));
             }
@@ -802,6 +806,13 @@ impl StudioApp {
                 if started.elapsed()>Duration::from_secs(4){cx.update(|cx|cx.quit());return}
                 cx.background_executor().timer(Duration::from_millis(80)).await;
             };
+            if std::env::var_os("MAGS_ORIGIN_PREVIEW").is_some() {
+                if let Err(error)=origin::check::run(&this,cx,window).await {
+                    eprintln!("MAGS_ORIGIN_FAILURE {error}");
+                }
+                cx.update(|cx|cx.quit());
+                return;
+            }
             let mut activations=0;
             let mut keys=vec!["ctrl-0","ctrl-alt-i","down","right","down","down","down","down","down","up",
                 "right","ctrl-alt-i","down","ctrl-alt-i","right","ctrl-alt-l","right"];

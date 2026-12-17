@@ -236,6 +236,10 @@ impl StudioApp {
                 if let Some(view) = map.get_mut(&root) {
                     view.pending_pair = None;
                     view.repeat_job = None;
+                    view.manual.leave_project();
+                    if view.manual.pending() && view.message.starts_with("Checking connection") {
+                        view.message = "Project changed. Check the checkpoint before another sync.".into();
+                    }
                 }
             }
         }

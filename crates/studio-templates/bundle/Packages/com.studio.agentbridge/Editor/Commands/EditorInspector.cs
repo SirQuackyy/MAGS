@@ -554,7 +554,11 @@ namespace Studio.AgentBridge
         internal static JObject Property(SerializedProperty p)
         {
             string reason = Restriction(p);
-            bool writable = string.IsNullOrEmpty(reason);
+            // Writer and prefab revert validation both derive eligibility
+            // from this same fresh row. Do not export an alternate typed edit
+            // for a primitive field controlled by a project or package drawer.
+            bool drawer = string.IsNullOrEmpty(reason) && EditorInspectorDrawers.Owns(p);
+            bool writable = !drawer && string.IsNullOrEmpty(reason);
             string kind = "summary";
             JToken value = null;
             JArray options = null;
@@ -664,12 +668,14 @@ namespace Studio.AgentBridge
                 value = "Non-finite value";
                 reason = "Repair this value in Unity.";
             }
+            if (drawer) reason = "Edit with the custom drawer in Unity.";
             var field = new JObject {
                 ["path"]=p.propertyPath, ["label"]=Shorten(p.displayName, 128),
                 ["depth"]=p.depth, ["kind"]=kind, ["value"]=value,
                 ["editable"]=string.IsNullOrEmpty(reason), ["override"]=p.prefabOverride,
                 ["reason"]=reason
             };
+            if (drawer) field["unityDrawer"] = true;
             if (p.prefabOverride && p.isDefaultOverride) field["defaultOverride"] = true;
             if (options != null) field["options"] = options;
             if (kind == "summary")

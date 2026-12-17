@@ -18,7 +18,7 @@ fn enumeration(p: &Value) -> Option<(usize, &[Value])> {
 }
 
 fn can_edit(key: &str, p: &Value) -> bool {
-    if key.is_empty() || text(p, "path").is_empty() {
+    if p["unityDrawer"] == true || key.is_empty() || text(p, "path").is_empty() {
         return false;
     }
     if p["kind"] == "summary" {
@@ -511,7 +511,19 @@ impl Cards<'_> {
                     note =
                         note.child(self.probe_prefab_label(path, status, line(status.to_owned())));
                 }
-                if !nested && p["override"] == true && p["defaultOverride"] != true {
+                if p["unityDrawer"] == true {
+                    note = note.child(
+                        self.control(
+                            "property-drawer-unity",
+                            index,
+                            "Unity ↗",
+                            "Open this project in Unity to use the field’s custom drawer",
+                            json!({"op":"unity","drawer":true}),
+                            cx,
+                        )
+                        .flex_none(),
+                    );
+                } else if !nested && p["override"] == true && p["defaultOverride"] != true {
                     if let Some(action) = revert_request(&components.data, path) {
                         note = note.justify_between().child(
                             self.control(
@@ -532,7 +544,12 @@ impl Cards<'_> {
                                 json!({"op":"unity"}), cx).flex_none());
                     }
                 }
-                if !editable && !nested && preview.is_some() && p["override"] != true {
+                if !editable
+                    && !nested
+                    && preview.is_some()
+                    && p["override"] != true
+                    && p["unityDrawer"] != true
+                {
                     note = note.child(
                         self.control(
                             "property-preview-unity",
@@ -556,6 +573,26 @@ impl Cards<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_drawer_owns_ordinary_and_typed_values_even_with_conflicting_edit_flags() {
+        for mut field in [
+            json!({"path":"binding","kind":"string","value":"<Mouse>/leftButton","editable":true}),
+            json!({"path":"id","kind":"summary","value":"7","numberEdit":"UInt64","editable":false,"depth":0}),
+        ] {
+            assert!(request("component", &field, true).is_some());
+            let mut panel = Components::default();
+            panel.data =
+                json!({"signature":"verified","detail":{"key":"component","properties":[field]}});
+            let edit = json!({"op":"set","key":"component","path":field["path"],
+                "kind":field["numberEdit"],"value":"123"});
+            assert!(panel.prepare(edit.clone()).is_ok());
+            field["unityDrawer"] = json!(true);
+            panel.data["detail"]["properties"][0] = field.clone();
+            assert!(request("component", &field, true).is_none());
+            assert!(panel.prepare(edit).is_err());
+        }
+    }
 
     #[test]
     fn component_cards_require_the_selected_slots_serialized_details() {

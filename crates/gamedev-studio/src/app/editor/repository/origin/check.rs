@@ -1,0 +1,225 @@
+//! Offline only. Use genuine GPUI input against a new fixture, never invoke
+//! read methods on behalf of an absent, clipped or disabled control.
+use super::*;
+use gpui::{AppContext, Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+
+impl Preview {
+    pub(super) fn measure(
+        &self,
+        button: gpui::Stateful<Div>,
+        plan: &OriginReview,
+        receipt: Option<&OriginSnapshot>,
+    ) -> gpui::Stateful<Div> {
+        if std::env::var_os("MAGS_ORIGIN_PREVIEW").is_none() {
+            return button;
+        }
+        let observed = json!({"branch":plan.branch,"local":plan.local,"cached":plan.cached,"origin":plan.origin_id,
+            "tip":receipt.map(|s|&s.tip),"ahead":receipt.map(|s|s.linear_ahead),
+            "recent":receipt.map(|s|&s.recent),"summary":receipt.map(summary)});
+        let painted = self.painted.clone();
+        button.child(
+            gpui::canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let mask = window.content_mask().bounds;
+                    let at = bounds.center();
+                    if bounds.size.width > px(16.)
+                        && bounds.size.height > px(8.)
+                        && at.x > mask.origin.x
+                        && at.y > mask.origin.y
+                        && at.x < mask.origin.x + mask.size.width
+                        && at.y < mask.origin.y + mask.size.height
+                    {
+                        *painted.borrow_mut() = Some((bounds, observed));
+                    }
+                },
+            )
+            .absolute()
+            .size_full()
+            .top_0()
+            .left_0(),
+        )
+    }
+}
+
+pub(in crate::app::editor::repository) async fn run(
+    this: &gpui::WeakEntity<StudioApp>,
+    cx: &mut gpui::AsyncApp,
+    window: gpui::AnyWindowHandle,
+) -> Result<()> {
+    let token = std::env::var("MAGS_ORIGIN_PREVIEW")?;
+    ensure!(
+        token.len() == 32
+            && token.bytes().all(|c| c.is_ascii_hexdigit())
+            && std::env::var("MAGS_DISABLE_STREAM").as_deref() == Ok("1")
+            && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("workspace"),
+        "Unmarked origin replay"
+    );
+    let mut owner = None;
+    let mut previous = None;
+    let mut activated = false;
+    for (n, key) in [
+        "ctrl-0", "left", "preview", "recheck", "receipt", "right", "left", "return",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        this.update(cx, |app, cx| {
+            app.editor.repo_browser.origin.painted.borrow_mut().take();
+            cx.notify();
+        })?;
+        let start = Instant::now();
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(140))
+                .await;
+            ensure!(
+                start.elapsed() < Duration::from_secs(6),
+                "Origin replay blocked before {key}"
+            );
+            let sent = cx.update_window(window, |_, w, cx| -> Result<bool> {
+                let sample = this.update(cx, |app, _| -> Result<_> {
+                    let e = &app.editor;
+                    let Some(root) = e.lab.as_ref() else {
+                        anyhow::bail!("No origin lab")
+                    };
+                    let marker = root.join(".git/mags-origin-preview");
+                    ensure!(
+                        e.windows.main == Some(window)
+                            && w.window_handle() == window
+                            && app.backend.studio().is_none()
+                            && !e.connected
+                            && !e.capture
+                            && !e.dock.scene_focus
+                            && e.drag.is_none()
+                            && e.camera_drag.is_none()
+                            && root
+                                .join(".mags-disposable")
+                                .symlink_metadata()
+                                .is_ok_and(|m| m.is_file())
+                            && !root.join("ProjectSettings").exists()
+                            && marker
+                                .symlink_metadata()
+                                .is_ok_and(|m| m.is_file() && m.len() == 32)
+                            && std::fs::read(&marker).is_ok_and(|bytes| bytes == token.as_bytes())
+                            && Arc::ptr_eq(owner.get_or_insert_with(|| e.keys.clone()), &e.keys),
+                        "Origin fixture owner changed"
+                    );
+                    if !w.is_window_active()
+                        || !app.editor_unobstructed()
+                        || !app.focus.is_focused(w)
+                    {
+                        return Ok(None);
+                    }
+                    if n == 0 {
+                        return Ok(Some(None));
+                    }
+                    if app.tab != Tab::Workspace
+                        || !app.workspace_ui.browsing_repository()
+                        || e.repo_pending
+                        || e.repo_checked.is_none()
+                        || e.repo.as_ref().is_none_or(|r| r.details.is_none())
+                    {
+                        return Ok(None);
+                    }
+                    let b = &e.repo_browser;
+                    ensure!(
+                        current_plan(e).is_some_and(|p| marked_origin(root, p)
+                            && p.branch == "pier"
+                            && p.local == p.cached)
+                            && e.repo.as_ref().is_some_and(|r| r.upstream == Some((0, 0)))
+                            && b.view == if n == 1 || n == 6 { 0 } else { 4 },
+                        "Wrong branch or view at {key}"
+                    );
+                    if matches!(key, "left" | "right") {
+                        return Ok(Some(None));
+                    }
+                    if b.origin.pending.is_some() {
+                        return Ok(None);
+                    }
+                    let Some((bounds, data)) = b.origin.painted.borrow_mut().take() else {
+                        return Ok(None);
+                    };
+                    if matches!(key, "preview" | "return") {
+                        ensure!(
+                            b.origin.last.is_none() && data["tip"].is_null(),
+                            "Inherited prior preview"
+                        );
+                    } else {
+                        let Some((_, _, at, Ok(proof))) = &b.origin.last else {
+                            anyhow::bail!("Origin read unavailable")
+                        };
+                        ensure!(
+                            data["tip"].as_str() == Some(proof.tip.as_str())
+                                && previous != Some(*at),
+                            "Missing fresh visible receipt"
+                        );
+                        previous = Some(*at);
+                    }
+                    Ok(Some(Some((bounds, data))))
+                })??;
+                if !w.is_window_active() {
+                    if !activated && start.elapsed() >= Duration::from_millis(420) {
+                        activated = true;
+                        cx.activate(true);
+                        w.activate_window();
+                    }
+                    return Ok(false);
+                }
+                let Some(sample) = sample else {
+                    return Ok(false);
+                };
+                if let Some((bounds, data)) = sample {
+                    let position = bounds.center();
+                    let size = w.viewport_size();
+                    ensure!(
+                        position.x > px(0.)
+                            && position.y > px(0.)
+                            && position.x < size.width
+                            && position.y < size.height,
+                        "Clipped preview"
+                    );
+                    println!("MAGS_ORIGIN_INPUT {}", json!({"step":key,"proof":data}));
+                    if matches!(key, "preview" | "recheck") {
+                        let button = MouseButton::Left;
+                        w.dispatch_event(
+                            PlatformInput::MouseMove(MouseMoveEvent {
+                                position,
+                                pressed_button: None,
+                                modifiers: Default::default(),
+                            }),
+                            cx,
+                        );
+                        w.dispatch_event(
+                            PlatformInput::MouseDown(MouseDownEvent {
+                                position,
+                                button,
+                                click_count: 1,
+                                first_mouse: false,
+                                modifiers: Default::default(),
+                            }),
+                            cx,
+                        );
+                        w.dispatch_event(
+                            PlatformInput::MouseUp(MouseUpEvent {
+                                position,
+                                button,
+                                click_count: 1,
+                                modifiers: Default::default(),
+                            }),
+                            cx,
+                        );
+                    }
+                } else {
+                    println!("MAGS_ORIGIN_INPUT {}", json!({"step":key,"proof":null}));
+                    w.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+                }
+                Ok(true)
+            })??;
+            if sent {
+                break;
+            }
+        }
+    }
+    Ok(())
+}

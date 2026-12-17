@@ -411,6 +411,99 @@ public class PreviewInspectorEditTests
         Undo.ClearUndo(light);
     }
 
+    [Test]
+    public void InstalledInputControlDrawerCannotBeBypassedWithPlainText()
+    {
+        // Resolve the installed Input System by its real type without making
+        // either the bridge or this test assembly depend on that package.
+        var type=TypeCache.GetTypesDerivedFrom<MonoBehaviour>()
+            .Single(t=>t.FullName=="UnityEngine.InputSystem.OnScreen.OnScreenButton");
+        go.SetActive(false);
+        var button=go.AddComponent(type);
+        using var record=new SerializedObject(button);
+        const string path="m_ControlPath";
+        using var field=record.FindProperty(path);
+        Assert.IsNotNull(field);
+        string before=field.stringValue;
+        int group=Undo.GetCurrentGroup();
+        var row=(JObject)Call(read,"Property",field);
+        Assert.AreEqual("string",(string)row["kind"]);
+        Assert.IsTrue((bool)row["unityDrawer"]);
+        Assert.IsFalse((bool)row["editable"]);
+        StringAssert.Contains("drawer",(string)row["reason"]);
+        Assert.IsNull(Call(read,"EditKind",row));
+        var err=Assert.Throws<TargetInvocationException>(()=>Apply(Set(button,path,Quote("not a Button path"))));
+        Assert.AreEqual("CliException",err.InnerException?.GetType().Name);
+        StringAssert.Contains("read-only",err.InnerException.Message);
+        record.Update();
+        Assert.AreEqual(before,field.stringValue);
+        Assert.AreEqual(group,Undo.GetCurrentGroup());
+    }
+
+    public class SelectorAttribute : PropertyAttribute
+    {
+        public static int Created;
+        public SelectorAttribute() { Created++; }
+    }
+
+    [Serializable] public class BaseSettings { public int amount=7; }
+    [Serializable] public class ChildSettings : BaseSettings { public int quantity=1; }
+    [CustomPropertyDrawer(typeof(BaseSettings),true)]
+    [CustomPropertyDrawer(typeof(SelectorAttribute))]
+    public class SelectorDrawer : PropertyDrawer
+    {
+        public static int Created;
+        public SelectorDrawer() { Created++; }
+    }
+    public class BaseSelections : ScriptableObject
+    {
+        [SerializeField,Selector] string binding="preserved";
+        public string Binding => binding;
+    }
+    public class Selections : BaseSelections
+    {
+        public ChildSettings settings=new ChildSettings();
+        [Selector] public Vector2Int coordinate=Vector2Int.one;
+        [Min(1)] public int minimum=2;
+        [UnityEngine.Range(1,4)] public float gain=2;
+        [Header("Settings"),Tooltip("Shown")] public int ordinary=42;
+    }
+
+    [Test]
+    public void DrawerProtectionIncludesInheritedAndNestedFieldsWithoutInvokingProjectCode()
+    {
+        var fields=ScriptableObject.CreateInstance<Selections>();
+        try
+        {
+            using var record=new SerializedObject(fields);
+            int drawers=SelectorDrawer.Created, attributes=SelectorAttribute.Created;
+            JObject Read(string path)
+            {
+                using var field=record.FindProperty(path);
+                Assert.IsNotNull(field,path);
+                return (JObject)Call(read,"Property",field);
+            }
+            foreach (string path in new[]{"binding","coordinate","settings.amount","settings.quantity"})
+            {
+                var row=Read(path);
+                Assert.AreEqual(true,(bool?)row["unityDrawer"],path);
+                Assert.IsFalse((bool)row["editable"],path);
+                Assert.IsNull(Call(read,"EditKind",row),path);
+            }
+            foreach (string path in new[]{"minimum","gain","ordinary"})
+            {
+                var row=Read(path);
+                Assert.IsNull(row["unityDrawer"],path);
+                Assert.IsTrue((bool)row["editable"],path);
+            }
+            Assert.AreEqual("preserved",fields.Binding);
+            Assert.IsFalse(record.hasModifiedProperties);
+            Assert.AreEqual(drawers,SelectorDrawer.Created);
+            Assert.AreEqual(attributes,SelectorAttribute.Created);
+        }
+        finally { Object.DestroyImmediate(fields); }
+    }
+
     public enum Choice { First=5, Second=19 }
     [Serializable]
     public struct BoundsSettings

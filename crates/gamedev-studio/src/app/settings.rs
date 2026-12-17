@@ -440,17 +440,11 @@ impl StudioApp {
                     // releases this exact local claim without any retry.
                     anyhow::ensure!(valid, "Cloud context changed before submission.");
                 }
-                if let Some(request) = &once {
-                    let valid = retry_session(&studio,b.studio()).is_some()
-                        && state.lock().unwrap().get(&root).is_some_and(|v|
-                            v.reports_for(&studio) && v.reports.current(&report) && request.ready(v));
-                    anyhow::ensure!(valid, "Project or checkpoint changed before manual sync.");
-                }
                 let mut argument = argument;
                 let input = if action=="submit" { argument.take().and_then(|s| s.into_string().ok()) } else { None };
                 let reviews = matches!(action, "watch" | "pair-cloud" | "pair-local");
-                let mut child = studio_proc::tokio_command(&adapter)
-                    .env("MAGS_ELEVEN_V4", if reviews { "1" } else { "0" })
+                let mut command = studio_proc::tokio_command(&adapter);
+                command.env("MAGS_ELEVEN_V4", if reviews { "1" } else { "0" })
                     .env("MAGS_COMPOSER_V2", if reviews { "1" } else { "0" })
                     .env("MAGS_DEVLOG_V1", if reviews { "1" } else { "0" })
                     .env("MAGS_PAUSE_V1", if reviews { "1" } else { "0" })
@@ -460,7 +454,17 @@ impl StudioApp {
                     .current_dir(adapter.parent().unwrap()).stdin(if input.is_some() || reviews { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::null())
                     // A watch observes this PID and parks unfinished attempts
                     // before exiting. Other one-shot children die with the UI.
-                    .kill_on_drop(!reviews).spawn()?;
+                    .kill_on_drop(!reviews);
+                let mut child = if let Some(request) = &mut once {
+                    // Serialize the final check with both project activation and
+                    // binding changes. No lock crosses an await or child wait.
+                    let map = state.lock().unwrap();
+                    let active = b.studio.lock().unwrap();
+                    let valid = map.get(&root).is_some_and(|v| v.reports_for(&studio)
+                        && request.current(v, &report, &studio, active.as_ref()) && request.ready(v));
+                    anyhow::ensure!(valid, "Project or checkpoint changed before manual sync.");
+                    command.spawn()?
+                } else { command.spawn()? };
                 started = true;
                 if let Some(input) = input {
                     let mut stdin = child.stdin.take().unwrap();
@@ -476,6 +480,10 @@ impl StudioApp {
                 let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
                 while let Some(line) = lines.next_line().await? {
                     if let Some(request) = &mut once {
+                        // Drain a retired process without replaying it or accepting
+                        // progress, commands or receipts in another Studio.
+                        if !state.lock().unwrap().get(&root).is_some_and(|v| v.reports_for(&studio)
+                            && request.current(v, &report, &studio, b.studio().as_ref())) {continue;}
                         request.observe(&line);
                         // A later conflict or failed exit overrides the acknowledgement.
                         if line == "MAGS_SYNCED" { continue; }
@@ -653,6 +661,9 @@ impl StudioApp {
                         let view = map.entry(root.clone()).or_default();
                         if !view.reports_for(&studio) || !view.reports.current(&report)
                             || !workspace_status::scoped_line(action,view.watch_open,&line) {continue;}
+                        // The MAGS_HEAD read above may have outlived the owner.
+                        if once.as_mut().is_some_and(|request|
+                            !request.current(view, &report, &studio, b.studio().as_ref())) {continue;}
                         view.note_sync(action,&line);
                         if line=="MAGS_CONNECTED" {
                             if !view.connected { view.job_session=Some(std::sync::Arc::new(())); }
@@ -718,12 +729,17 @@ impl StudioApp {
                 }
                 Ok(())
             }.await;
-            if let Some(request) = once {
+            if let Some(mut request) = once {
                 let message = state.lock().unwrap().get_mut(&root).and_then(|entry| {
-                    let current = entry.reports_for(&studio) && entry.reports.current(&report);
+                    let active = b.studio.lock().unwrap();
+                    let current = entry.reports_for(&studio)
+                        && request.current(entry, &report, &studio, active.as_ref());
                     request.finish(entry, current, started, result.is_ok())
                 });
-                if let Some((level,line))=message { b.log(level,"sync",line); }
+                // An obsolete child must not report success or a generic worker
+                // error in the newly active project's Activity feed.
+                let Some((level,line))=message else { return Ok(()) };
+                b.log(level,"sync",line);
             }
             if let Some(ticket) = submission {
                 let safe_failure = !started && ticket.never_started(&studio.db).is_ok();

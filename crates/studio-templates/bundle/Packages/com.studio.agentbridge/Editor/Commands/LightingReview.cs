@@ -1,6 +1,8 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -65,6 +67,90 @@ namespace Studio.AgentBridge
                 throw new CliException("Review the linked, hidden or locked lighting object in Unity.");
         }
 
+#if STUDIO_HAS_URP
+        // A scene-local search cannot prove that a prefab or a closed scene
+        // does not reference this asset. Never edit an existing profile, even
+        // when there is only one visible consumer. A repeat starts from the
+        // current revision so unrelated artist overrides follow the scene.
+        static bool IsProfileRevision(string original, string assigned)
+        {
+            if (original == assigned) return true;
+            string stem = original.Substring(0, original.Length - ".asset".Length) + "_";
+            return assigned.StartsWith(stem, StringComparison.Ordinal) &&
+                assigned.EndsWith(".asset", StringComparison.Ordinal) &&
+                assigned.Length == stem.Length + 32 + ".asset".Length &&
+                Guid.TryParseExact(assigned.Substring(stem.Length, 32), "N", out _);
+        }
+
+        static string CheckProfilePath(string path)
+        {
+            string full = ProjectPaths.Root;
+            foreach (string part in path.Split('/'))
+            {
+                full = Path.Combine(full, part);
+                if ((Directory.Exists(full) || File.Exists(full)) &&
+                    (File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0)
+                    throw new CliException("A lighting path is linked outside the project.");
+            }
+            return full;
+        }
+
+        static void CheckProfileSource(string path, VolumeProfile profile)
+        {
+            if (!profile || AssetDatabase.GetAssetPath(profile) != path ||
+                (File.GetAttributes(ProjectPaths.Full(path)) & FileAttributes.ReparsePoint) != 0 ||
+                AssetDatabase.LoadAllAssetsAtPath(path).Any(a => a && EditorUtility.IsDirty(a)) ||
+                profile.components.Any(c => !c || AssetDatabase.GetAssetPath(c) != path))
+                throw new CliException("The lighting profile is linked, modified or has external overrides. Inspect it in Unity.");
+        }
+#endif
+
+        // Prepare the isolated asset before making the first scene edit. Both
+        // the reviewed action and the legacy command use this boundary.
+        static UnityEngine.Object PrepareProfile(Scene scene, JObject spec)
+        {
+#if STUDIO_HAS_URP
+            if (spec == null || !JUtil.Bool(spec["enabled"], true)) return null;
+            string path = ProjectPaths.NormalizeAssetPath((string)spec["profilePath"] ?? (ProfileDir + "/Studio_Volume.asset"));
+            if (!path.StartsWith("Assets/", StringComparison.Ordinal) || !path.EndsWith(".asset", StringComparison.OrdinalIgnoreCase))
+                throw new CliException("volume.profilePath must be an Assets/… .asset");
+            CheckProfilePath(path);
+            var source = AssetDatabase.LoadAssetAtPath<VolumeProfile>(path);
+            var go = FindRoot(scene, (string)spec["name"] ?? "Studio Lighting Volume");
+            var volume = go ? go.GetComponent<Volume>() : null;
+            if (volume && volume.sharedProfile && IsProfileRevision(path, AssetDatabase.GetAssetPath(volume.sharedProfile)))
+                source = volume.sharedProfile;
+            string destination = source
+                ? path.Substring(0, path.Length - ".asset".Length) + "_" + Guid.NewGuid().ToString("N") + ".asset"
+                : path;
+            string full = ProjectPaths.Full(destination);
+            if (File.Exists(full) || Directory.Exists(full) || File.Exists(full + ".meta") ||
+                AssetDatabase.LoadMainAssetAtPath(destination))
+                throw new CliException("The new lighting profile path is occupied. Save a new preset name.");
+            if (source)
+            {
+                string original = AssetDatabase.GetAssetPath(source);
+                CheckProfileSource(original, source);
+                if (!AssetDatabase.CopyAsset(original, destination))
+                    throw new CliException("Could not isolate the lighting profile. Inspect it in Unity.");
+                var copy = AssetDatabase.LoadAssetAtPath<VolumeProfile>(destination);
+                if (!copy || copy == source || copy.components.Count != source.components.Count ||
+                    copy.components.Any(c => !c || AssetDatabase.GetAssetPath(c) != destination))
+                    throw new CliException("The copied lighting overrides are not isolated. Inspect the new profile in Unity.");
+                return copy;
+            }
+            string dir = Path.GetDirectoryName(destination)?.Replace('\\', '/');
+            if (!string.IsNullOrEmpty(dir)) AssetFolders.Ensure(dir);
+            var created = ScriptableObject.CreateInstance<VolumeProfile>();
+            AssetDatabase.CreateAsset(created, destination);
+            if (AssetDatabase.GetAssetPath(created) != destination)
+                throw new CliException("Unable to create the new lighting profile.");
+            return created;
+#else
+            return null;
+#endif
+        }
+
         static void CheckLightingTargets(Scene scene, JObject plan)
         {
             if (plan["sun"] is JObject)
@@ -106,21 +192,13 @@ namespace Studio.AgentBridge
             if (path != (string)spec["profilePath"] || !path.StartsWith(ProfileDir + "/", StringComparison.Ordinal) ||
                 !path.EndsWith("_Volume.asset", StringComparison.Ordinal) || path.LastIndexOf('/') != ProfileDir.Length)
                 throw new CliException("Use a profile inside the Studio lighting directory.");
-            string full = ProjectPaths.Root;
-            foreach (string part in path.Split('/'))
-            {
-                full = Path.Combine(full, part);
-                if ((Directory.Exists(full) || File.Exists(full)) &&
-                    (File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0)
-                    throw new CliException("A lighting path is linked outside the project.");
-            }
+            string full = CheckProfilePath(path);
             var profile = AssetDatabase.LoadAssetAtPath<VolumeProfile>(path);
             if (File.Exists(full) || profile)
             {
-                if (!profile || !volume || volume.sharedProfile != profile || !AssetDatabase.IsOpenForEdit(path) ||
-                    AssetDatabase.LoadAllAssetsAtPath(path).Any(asset => asset && EditorUtility.IsDirty(asset)) ||
-                    SceneComponents<Volume>(scene).Any(other => other != volume && other.sharedProfile == profile))
-                    throw new CliException("The target profile is shared, modified or unowned. Save a new preset name.");
+                if (!profile || !volume || !IsProfileRevision(path, AssetDatabase.GetAssetPath(volume.sharedProfile)))
+                    throw new CliException("The target profile is unowned. Save a new preset name.");
+                CheckProfileSource(AssetDatabase.GetAssetPath(volume.sharedProfile), volume.sharedProfile);
             }
             var camera = MainCamera(scene);
             if (camera)
@@ -141,7 +219,54 @@ namespace Studio.AgentBridge
             CheckLightingTargets(scene, plan);
             stagedLighting = new SettingsReview(scene, (JObject)plan.DeepClone());
             return new JObject { ["epoch"] = Bridge.Epoch, ["scene"] = scene.path, ["ticket"] = stagedLighting.ticket,
-                ["settings"] = stagedLighting.settings.DeepClone() };
+                ["settings"] = stagedLighting.settings.DeepClone(), ["isolatedProfiles"] = true };
+        }
+
+        // This is not the static, fixed-exposure sun study. Both snapshots
+        // intentionally include the real post settings at that point in time.
+        // Bind pixels to one verified action, scene and camera pose. Never
+        // send a bridge-supplied path for the UI to dereference.
+        static JObject ReviewFrame(Scene scene, JObject args)
+        {
+            Reviewable(scene, args);
+            string side = (string)args["reviewFrame"];
+            var review = side == "before" ? stagedLighting : side == "after" ? appliedLighting : null;
+            if (review == null) throw new CliException("Lighting comparison expired.");
+            review.Check(scene, args);
+            Camera camera = MainCamera(scene);
+            if (!camera) throw new CliException("A main camera is required for this comparison.");
+            string stamp = CameraStamp(camera);
+            string dir = ProjectPaths.Root;
+            foreach (string part in new[] { "Library", "AgentBridge", "shots" })
+            {
+                dir = Path.Combine(dir, part);
+                if (!Directory.Exists(dir) || (File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
+                    throw new CliException("The local shots folder is unavailable.");
+            }
+            string path = Path.Combine(dir, review.ticket + "-" + side + ".png");
+            if (File.Exists(path) || File.Exists(path + ".tmp"))
+                throw new CliException("This comparison was already captured.");
+            ScreenshotCommand.RenderToPng(camera, 960, 540, path);
+            if (!camera || camera != MainCamera(scene) || stamp != CameraStamp(camera))
+                throw new CliException("The camera changed during the comparison.");
+            review.Check(SceneManager.GetActiveScene(), args);
+            using var file = File.OpenRead(path);
+            if (file.Length > 3000000) throw new CliException("Oversized lighting frame.");
+            using var hash = SHA256.Create();
+            return new JObject { ["ticket"] = review.ticket, ["scene"] = scene.path, ["epoch"] = Bridge.Epoch,
+                ["side"] = side, ["camera"] = stamp, ["sha256"] = Hex(hash.ComputeHash(file)),
+                ["lights"] = LightingList(scene) };
+        }
+
+        static string Hex(byte[] bytes) => BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant();
+
+        static string CameraStamp(Camera camera)
+        {
+            var culture = System.Globalization.CultureInfo.InvariantCulture;
+            string value = GlobalObjectId.GetGlobalObjectIdSlow(camera).ToString() + "|" +
+                camera.worldToCameraMatrix.ToString("R", culture) + "|" + camera.projectionMatrix.ToString("R", culture);
+            using var hash = SHA256.Create();
+            return Hex(hash.ComputeHash(Encoding.UTF8.GetBytes(value)));
         }
 
         [CliCommand("lighting_apply_reviewed", Description = "Apply one attached desktop plan to its unchanged saved scene.")]
@@ -159,6 +284,7 @@ namespace Studio.AgentBridge
                 throw new CliException("Lighting save unconfirmed. Inspect Unity before proceeding.");
             appliedLighting = new SettingsReview(scene, review.settings);
             result["settings"] = appliedLighting.settings.DeepClone();
+            result["lights"] = LightingList(scene);
             result["epoch"] = Bridge.Epoch;
             result["ticket"] = review.ticket;
             result["restoreTicket"] = appliedLighting.ticket;

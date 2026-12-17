@@ -24,7 +24,7 @@ use studio_media::exposure::Exposure;
 const CELLS: usize = 24;
 
 pub struct Shot {
-    pub path: PathBuf,
+    pub pixels: Arc<RenderImage>,
     pub view: String,
     pub exposure: Option<Exposure>,
 }
@@ -81,6 +81,17 @@ fn release_operation(
 }
 
 impl LightingUi {
+    fn clear_comparison(&mut self, cx: &mut Context<StudioApp>) {
+        if let Some(previous) = self.outcome.take() {
+            for shot in previous.before.into_iter().chain(previous.after) {
+                cx.defer(move |cx| cx.drop_image(shot.pixels, None));
+            }
+        }
+        if let Some(old) = self.heat.take() {
+            cx.defer(move |cx| cx.drop_image(old, None));
+        }
+    }
+
     pub fn new(cx: &mut Context<StudioApp>) -> Self {
         Self {
             trial: trial::Trial::default(),
@@ -150,19 +161,9 @@ fn bridge(root: &Path, editor: Option<PathBuf>) -> Result<UnityBridge> {
     Ok(b)
 }
 
-fn shots(r: &Value) -> Vec<Shot> {
-    r["shots"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|s| {
-                    let path = PathBuf::from(s["path"].as_str()?);
-                    let exposure = studio_media::exposure::analyze_path(&path).ok();
-                    Some(Shot { path, view: s["view"].as_str().unwrap_or("view").to_string(), exposure })
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+fn shot(frame: image::RgbaImage) -> Shot {
+    let exposure = Some(studio_media::exposure::analyze(&frame));
+    Shot { pixels: to_render_image(frame), view: "main".into(), exposure }
 }
 
 fn audit(r: &Value) -> Option<LightAudit> {
@@ -172,23 +173,18 @@ fn audit(r: &Value) -> Option<LightAudit> {
 
 /// Snapshot → apply → snapshot, with exposure, heat-map and light audit (explicit click only).
 async fn apply_with_compare(root: PathBuf, project: std::sync::Weak<studio_core::engine::Studio>, preset: LightingPreset) -> Result<ApplyOutcome> {
-    let review::Output { before, after, result: r, restore } = review::apply(&root, preset.plan(None)).await?;
-    let before_shots = before.as_ref().map(shots).unwrap_or_default();
-    let after_shots = after.as_ref().map(shots).unwrap_or_default();
-    let (heat, changed_pct) = match (before_shots.first(), after_shots.first()) {
-        (Some(x), Some(y)) => match (image::open(&x.path), image::open(&y.path)) {
-            (Ok(a), Ok(c)) => {
-                let d = studio_media::image_diff::compare(&a.to_rgba8(), &c.to_rgba8(), 8);
-                let pct = d.stats.changed_pct();
-                (Some(d.heatmap), Some(pct))
-            }
-            _ => (None, None),
-        },
-        _ => (None, None),
+    let review::Output { frames, after, result: r, restore } = review::apply(&root, preset.plan(None)).await?;
+    let (before_shots, after_shots, heat, changed_pct) = match frames {
+        Some((a, b)) => {
+            let diff = studio_media::image_diff::compare(&a, &b, 8);
+            let pct = diff.stats.changed_pct();
+            (vec![shot(a)], vec![shot(b)], Some(diff.heatmap), Some(pct))
+        }
+        None => (vec![], vec![], None, None),
     };
     let mut warnings: Vec<String> = r["warnings"].as_array().map(|a| a.iter().filter_map(|w| w.as_str().map(String::from)).collect()).unwrap_or_default();
-    if before.is_none() || after.is_none() {
-        warnings.push("A matching camera pair was unavailable. Check the saved scene in Unity.".into());
+    if heat.is_none() {
+        warnings.push("The camera pair could not be verified. Check the saved scene in Unity.".into());
     }
     if restore.is_none() {
         warnings.push("This bridge cannot verify a restore. Review the saved settings in Unity.".into());
@@ -199,7 +195,7 @@ async fn apply_with_compare(root: PathBuf, project: std::sync::Weak<studio_core:
         after: after_shots,
         heat,
         changed_pct,
-        audit: after.as_ref().and_then(audit),
+        audit: audit(&r).or_else(|| after.as_ref().and_then(audit)),
         warnings,
         restore, project,
         summary: format!("{} applied to {} — {volume}", preset.name, r["scene"].as_str().filter(|s| !s.is_empty()).unwrap_or("the open scene")),
@@ -267,10 +263,7 @@ impl StudioApp {
         }
         ui.bake_started = None;
         if root.is_none() || root != ui.loaded_for {
-            ui.outcome = None;
-            if let Some(old) = ui.heat.take() {
-                cx.defer(move |cx| cx.drop_image(old, None));
-            }
+            ui.clear_comparison(cx);
             ui.status = Some((false, "Project changed during this operation. Check Unity before retrying.".into()));
             return false;
         }
@@ -301,6 +294,7 @@ impl StudioApp {
                 Ok(o) => {
                     app.backend.log(Level::Info, "lighting", o.summary.clone());
                     app.lighting.status = Some((true, o.summary.clone()));
+                    app.lighting.clear_comparison(cx);
                     app.lighting.heat = o.heat.clone().map(to_render_image);
                     app.lighting.outcome = Some(o);
                 }
@@ -442,12 +436,12 @@ impl StudioApp {
             // be offered against a different scene or another worktree.
             self.lighting.trial.discard(cx);
             self.clear_sun_study(cx);
+            self.lighting.clear_comparison(cx);
             self.lighting = LightingUi::new(cx);
         }
         if self.lighting.outcome.as_ref().is_some_and(|o| !self.sun_current(&o.project)) {
-            self.lighting.outcome = None;
+            self.lighting.clear_comparison(cx);
             self.lighting.status = None;
-            if let Some(old) = self.lighting.heat.take() { cx.defer(move |cx| cx.drop_image(old, None)); }
         }
         if self.lighting.presets.is_empty() { self.lighting_reload(cx); }
         let trial = self.editor_visible().then(|| self.lighting_trial(cx));
@@ -628,13 +622,13 @@ impl StudioApp {
         // ---- results
         let mut results = div().flex().flex_col().gap_1();
         if let Some(o) = &ui.outcome {
-            let pic = |label: String, p: &Path| div().flex().flex_col().gap_0p5().child(div().text_xs().text_color(rgb(MUTED)).child(label)).child(div().rounded_md().bg(rgb(BG)).p_0p5().child(img(p.to_path_buf()).w(px(300.)).h(px(169.))));
+            let pic = |label: String, p: &Arc<RenderImage>| div().flex().flex_col().gap_0p5().child(div().text_xs().text_color(rgb(MUTED)).child(label)).child(div().rounded_md().bg(rgb(BG)).p_0p5().child(img(p.clone()).w(px(300.)).h(px(169.))));
             let mut row = div().flex().flex_wrap().gap_2();
             if let Some(b) = o.before.first() {
-                row = row.child(pic(format!("Before — {}", b.view), &b.path));
+                row = row.child(pic(format!("Before — {}", b.view), &b.pixels));
             }
             if let Some(a) = o.after.first() {
-                row = row.child(pic(format!("After — {}", a.view), &a.path));
+                row = row.child(pic(format!("After — {}", a.view), &a.pixels));
             }
             if let Some(h) = &ui.heat {
                 row = row.child(div().flex().flex_col().gap_0p5().child(div().text_xs().text_color(rgb(MUTED)).child(format!("What changed{}", o.changed_pct.map(|p| format!(" ({p:.0}% of pixels)")).unwrap_or_default()))).child(div().rounded_md().bg(rgb(BG)).p_0p5().child(img(h.clone()).w(px(300.)).h(px(169.)))));

@@ -1,11 +1,15 @@
 """Explicit full-preset save and in-memory RenderSettings restore, one disposable Pier lab only."""
 import argparse
+import hashlib
+import io
 import json
 import math
 import os
 from pathlib import Path
 import re
 import time
+
+from PIL import Image
 
 from lighting_sun import BUNDLE, NORTH, SUN, call, checked, digest, guard, need
 
@@ -23,24 +27,55 @@ PLAN = dict(name="Pier Review", save=True, sun=SUN,
                         components=[{"type": "ColorAdjustments", "params": {"contrast": 14.0}}]))
 
 
-def verify_apply(staged, result, epoch):
+def verify_apply(staged, result, epoch, profile=PROFILE, intensity=.438125):
     need(re.fullmatch("[0-9a-f]{32}", staged["ticket"]) and staged["epoch"] == epoch
          and staged["scene"] == NORTH and result["scene"] == NORTH and result["epoch"] == epoch
          and result["ticket"] == staged["ticket"] and result["restoreTicket"] != staged["ticket"]
          and re.fullmatch("[0-9a-f]{32}", result["restoreTicket"]) and result["saved"] is True
-         and set(result["assets"]) == {NORTH, PROFILE}, "Missing or mismatched preset save")
+         and len(result["assets"]) == 2 and set(result["assets"]) == {NORTH, profile}, "Missing or mismatched preset save")
     need(result["name"] == PLAN["name"] and result["sun"] == {"object": "Evening sun", "created": False}
-         and result["volume"]["profile"] == PROFILE and result["volume"]["object"] == VOLUME
+         and result["volume"]["profile"] == profile and result["volume"]["object"] == VOLUME
          and result["volume"]["cameraPostProcessing"] is True
          and result["volume"]["overrides"] == ["ColorAdjustments (1)"]
          and result["warnings"] == [], "Unexpected sun or post profile")
     current = result["settings"]
     need(current != staged["settings"] and current["ambientMode"] == "Trilight"
          and current["fog"] is True and current["fogMode"] == "Linear" and current["fogStart"] == 6.125
-         and current["fogEnd"] == 90.25 and math.isclose(current["reflectionIntensity"], .438125, abs_tol=1e-6)
+         and current["fogEnd"] == 90.25 and math.isclose(current["reflectionIntensity"], intensity, abs_tol=1e-6)
          and current["reflectionBounces"] == 3 and len(current["ambientSky"]) == 4
          and all(math.isclose(a, b, abs_tol=1e-6) for a,b in zip(current["ambientSky"], PLAN["ambient"]["sky"])),
          "Preset did not reach scene RenderSettings")
+
+
+def verify_frame(root, frame, review, side, camera=None):
+    ticket = review["ticket"] if side == "before" else review["restoreTicket"]
+    need(side in ("before","after") and re.fullmatch("[0-9a-f]{32}", ticket)
+         and frame["ticket"] == ticket and frame["side"] == side and frame["epoch"] == review["epoch"]
+         and frame["scene"] == NORTH and review["scene"] == NORTH
+         and re.fullmatch("[0-9a-f]{64}", frame["camera"]) and (camera is None or frame["camera"] == camera)
+         and re.fullmatch("[0-9a-f]{64}", frame["sha256"]) and "path" not in frame,
+         "Wrong lighting camera, side, receipt or epoch")
+    path = checked(root, f"Library/AgentBridge/shots/{ticket}-{side}.png")
+    need(path.is_file() and path.stat().st_nlink == 1 and path.stat().st_size <= 3_000_000,
+         "Unexpected comparison file")
+    with path.open("rb") as f:
+        data = f.read(3_000_001)
+    need(len(data) <= 3_000_000 and hashlib.sha256(data).hexdigest() == frame["sha256"],
+         "Unverified comparison pixels")
+    with Image.open(io.BytesIO(data)) as image:
+        need(image.format == "PNG" and image.size == (960,540), "Unexpected comparison dimensions")
+        image.load()
+    return data
+
+
+def verify_repeat(previous, staged, result, epoch):
+    target = result["volume"]["profile"]
+    need(staged["isolatedProfiles"] is True and staged["settings"] == previous["settings"]
+         and staged["ticket"] not in (previous["ticket"], previous["restoreTicket"])
+         and re.fullmatch(re.escape(PROFILE[:-6]) + "_[0-9a-f]{32}\\.asset", target),
+         "No independent profile for repeated Apply")
+    verify_apply(staged, result, epoch, target, .7625)
+    return target
 
 
 def verify_restore(staged, applied, restored):
@@ -66,7 +101,7 @@ def sealed(root, pid):
         need(digest(checked(root,rel)) == digest(BUNDLE/rel), "Install current lighting bridge in a fresh clone")
 
 
-def run(root, pid, out, allow_disposable_save=False):
+def run(root, pid, out, allow_disposable_save=False, repeat_profile=False):
     need(allow_disposable_save is True, "Requires explicit --allow-disposable-save")
     guard(root,pid)
     sealed(root,pid)
@@ -117,7 +152,12 @@ def run(root, pid, out, allow_disposable_save=False):
     old = send("lighting_snapshot", reviewPlan=PLAN)
     staged = send("lighting_snapshot", reviewPlan=PLAN)
     need(old["ticket"] != staged["ticket"] and old["settings"] == staged["settings"], "Stale plan was reused")
+    need(staged["isolatedProfiles"] is True, "Updated lighting bridge required")
     refused(APPLY, "lighting changed", ticket=old["ticket"])
+    refused("lighting_snapshot", "lighting changed", reviewFrame="before", ticket=old["ticket"])
+    first = send("lighting_snapshot", reviewFrame="before", ticket=staged["ticket"])
+    first_pixels = verify_frame(root, first, staged, "before")
+    refused("lighting_snapshot", "already captured", reviewFrame="before", ticket=staged["ticket"])
     need(state()["dirty"] is False and digest(checked(root,NORTH)) == before
          and not os.path.lexists(root/"Assets/_Project"), "Review or stale request changed the scene")
     applied = send(APPLY, ticket=staged["ticket"])
@@ -131,8 +171,36 @@ def run(root, pid, out, allow_disposable_save=False):
     time.sleep(.4)
     need(state()["dirty"] is False and saved==digest(checked(root,NORTH))
          and profile==digest(checked(root,PROFILE)), "A deferred edit dirtied the saved preset")
+    second = send("lighting_snapshot", reviewFrame="after", ticket=applied["restoreTicket"])
+    second_pixels = verify_frame(root, second, applied, "after", first["camera"])
+    need(first["sha256"] != second["sha256"], "The saved preset did not change any capture bytes")
+    for side, pixels in (("before",first_pixels), ("after",second_pixels)):
+        with (out/f"{side}.png").open("xb") as f:
+            f.write(pixels)
+    refused("lighting_snapshot","lighting changed",reviewFrame="after",ticket=staged["ticket"])
     refused(APPLY,"plan expired",ticket=staged["ticket"])
     refused(RESTORE,"lighting changed",ticket=staged["ticket"])
+    profile_meta = digest(checked(root, PROFILE + ".meta"))
+    original_saved = saved
+    copy_hash = copy_meta = copy_path = None
+    if repeat_profile:
+        updated = dict(PLAN, reflection=dict(PLAN["reflection"],intensity=.7625),
+                       volume=dict(PLAN["volume"],components=[
+                           {"type":"ColorAdjustments","params":{"contrast":27.0}}]))
+        previous = applied
+        staged = send("lighting_snapshot",reviewPlan=updated)
+        applied = send(APPLY, ticket=staged["ticket"])
+        copy_path = verify_repeat(previous, staged, applied, epoch)
+        time.sleep(.4)
+        saved = digest(checked(root, NORTH))
+        copy_hash = digest(checked(root, copy_path))
+        copy_meta = digest(checked(root, copy_path+".meta"))
+        repeated = state("snapshot")
+        need(not repeated["dirty"] and sum(r["name"]==VOLUME for r in repeated["rows"]) == 1
+             and saved != original_saved and copy_hash != profile and copy_meta != profile_meta
+             and profile == digest(checked(root, PROFILE)) and profile_meta == digest(checked(root,PROFILE+".meta")),
+             "Repeated Apply overwrote its source or did not save a new profile")
+        refused(RESTORE, "lighting changed", ticket=previous["restoreTicket"])
     selected = state("select", id=sun["id"], revision=state()["revision"])
     need(selected["selection"]["light"]==3.5 and not selected["dirty"], "Sun or selection changed")
     gesture = state("begin", id=sun["id"], revision=selected["revision"])
@@ -151,9 +219,15 @@ def run(root, pid, out, allow_disposable_save=False):
     need(final["dirty"] and final["selection"]["light"] == 3.5 and
          sum(r["name"]==VOLUME for r in final["rows"]) == 1, "Restore unexpectedly saved or changed sun or Volume")
     need(saved == digest(checked(root,NORTH)) and profile == digest(checked(root,PROFILE))
+         and profile_meta == digest(checked(root,PROFILE+".meta"))
+         and (not repeat_profile or (copy_hash == digest(checked(root,copy_path)) and
+                                    copy_meta == digest(checked(root,copy_path+".meta"))))
          and protected == {name:digest(checked(root,name)) for name in UNCHANGED},
          "Restore overwrote a file or an unrelated asset changed")
     proof = dict(scene=NORTH, before=before, saved=saved, profile=profile, stagedClean=True,
+                 firstSaved=original_saved, comparisonCamera=first["camera"], beforeFrame=first["sha256"],
+                 afterFrame=second["sha256"], repeatedProfile=copy_hash, originalProfileUnchanged=repeat_profile,
+                 staleFrameRefused=True, duplicateFrameRefused=True,
                  appliedSaved=True, appliedDirty=False, cleanAfterUpdate=True, changedSun=True, createdVolume=True, staleApplyRejected=True,
                  dirtyRestoreRejected=True, oneUndoToSaved=True, restoredExactly=True,
                  restoreSaved=False, finalDirty=True, unaffectedAssets=len(protected))
@@ -168,5 +242,6 @@ if __name__=="__main__":
     p.add_argument("--pid", required=True, type=int)
     p.add_argument("--out", required=True, type=Path)
     p.add_argument("--allow-disposable-save", action="store_true", required=True)
+    p.add_argument("--repeat-profile", action="store_true", help="Apply a second preset version, verify both profile assets and restore the earlier settings")
     args = p.parse_args()
-    print(json.dumps(run(args.root.absolute(),args.pid,args.out,args.allow_disposable_save)))
+    print(json.dumps(run(args.root.absolute(),args.pid,args.out,args.allow_disposable_save,args.repeat_profile)))

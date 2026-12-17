@@ -236,7 +236,9 @@ impl Components {
                     q["path"].as_str().is_some_and(|s| !s.is_empty())
                         && matches.next().is_none()
                         && row.is_some_and(|v| {
-                            if v["kind"] == "summary" {
+                            if v["unityDrawer"] == true {
+                                false
+                            } else if v["kind"] == "summary" {
                                 ui::summary_edit(v).is_some_and(|kind| q["kind"] == kind)
                             } else {
                                 v["editable"] == true
@@ -298,6 +300,12 @@ impl StudioApp {
     ) {
         let op = q["op"].as_str().unwrap_or_default().to_owned();
         if op == "unity" {
+            if q["drawer"] == true
+                && (!self.editor.components.accepts(ticket)
+                    || self.editor.components.origin != identity(&self.editor.state))
+            {
+                return;
+            }
             self.open_editor_project(cx);
             return;
         }
