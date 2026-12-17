@@ -42,7 +42,7 @@ def valid_box(b, w, h, min_w, min_h):
             and b[2]-b[0] >= min_w and b[3]-b[1] >= min_h)
 
 
-def check_paint(row, placement, where, tool="Lighting", narrow=False):
+def check_paint(row, placement, where, tool="Lighting", narrow=False, tool_in_context=False):
     label = row["still"]
     need(row["active"] is True and row["tool"] == tool and isinstance(label, str)
          and all(s in label for s in ("Saved capture", "Offline", "Read-only")), f"Missing saved Scene at {where}")
@@ -53,8 +53,9 @@ def check_paint(row, placement, where, tool="Lighting", narrow=False):
     need(valid_box(panel, w, h, 120, 90) and valid_box(scene, w, h, 120, 72),
          f"Tool or saved Scene hidden at {where}")
     if title is not None or row["step"] in ("down", "start", "placed", "reopened"):
-        need(valid_box(title, w, h, 12, 8) and inside(panel, center(title)) and not inside(scene, center(title)),
-             f"Title is outside {tool} at {where}")
+        need(valid_box(title, w, h, 12, 8)
+             and inside(panel, center(title)) != tool_in_context
+             and not inside(scene, center(title)), f"Title is outside {tool} at {where}")
     axis = 1 if placement in ("top", "bottom") else 0
     first, second = (panel, scene) if placement in ("left", "top") else (scene, panel)
     other = 1-axis

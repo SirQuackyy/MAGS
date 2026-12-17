@@ -199,7 +199,7 @@ def pointer_reorder(args, binary, out, root, previous, exe, before, cross=False)
             need(row["layout"] == row["saved"] == event["layout"] == layout, "Unexpected layout write")
             need(event["tabs"] == layout["tools"][0]["tabs"], "Changed tab order")
             need((event["modified"] != start) == reordered, "Unexpected save during drag")
-            base.check_paint(row, "bottom", phase)
+            base.check_paint(row, "bottom", phase, tool_in_context=cross and reordered)
         final = events[-1]
         if phase == name:
             committed = final["modified"]

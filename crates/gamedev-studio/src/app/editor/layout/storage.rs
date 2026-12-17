@@ -91,6 +91,7 @@ fn wire_shape<T: Preference>(prefs: &T) -> Result<Value> {
     fn tool(value: &mut Value) {
         if let Some(v) = value.as_object_mut() {
             v.entry("tabs").or_insert_with(|| json!([]));
+            v.entry("contextTabs").or_insert_with(|| json!([]));
             v.entry("leading").or_insert(Value::Bool(false));
         }
     }

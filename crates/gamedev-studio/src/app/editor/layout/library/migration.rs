@@ -175,3 +175,37 @@ fn named_cross_dock_layout_reopens_and_applies_only_its_preset() {
     duplicate.rows[0].tool.tabs.set(Tab::Lighting, true);
     assert!(duplicate.validate().is_err());
 }
+
+#[test]
+fn cross_dock_repair_preserves_backup_bytes_and_refuses_stale_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("editor-layouts.json");
+    let backup = path.with_extension("json.bak");
+    let mut active = Layouts::load(&path);
+    active.tools[0].tabs.set(Tab::Materials, true);
+    active.tools[0].context_tabs.set(Tab::Lighting, true);
+    active.write(&path, false).unwrap();
+    let mut saved = serde_json::to_value(active).unwrap();
+    saved["tools"][1]["contextTabs"] = json!([]);
+    let bytes = serde_json::to_vec_pretty(&saved).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    let mut stale = active;
+    stale.tools[0].tabs.set(Tab::Vfx, true);
+    assert!(stale.write(&path, false).is_err());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    let mut loaded = Layouts::load(&path);
+    assert!(loaded.tools[0].context_tabs.has(Tab::Lighting));
+    assert!(loaded.tools[1].context_tabs.is_empty());
+    assert!(matches!(loaded.source, Source::Current(..)));
+    let saved_backup = fs::read(&backup).unwrap();
+    fs::write(&path, b"{ truncated").unwrap();
+    let mut recovery = Layouts::load(&path);
+    assert!(matches!(recovery.source, Source::Backup(..)));
+    assert_eq!(recovery.tools[0], active.tools[0]);
+    assert!(recovery.write(&path, false).is_err());
+    recovery.write(&path, true).unwrap();
+    assert_eq!(fs::read(&backup).unwrap(), saved_backup);
+    assert_eq!(fs::read(path.with_extension("json.damaged")).unwrap(), b"{ truncated");
+    let reopened = Layouts::load(&path);
+    assert_eq!(reopened.tools, active.tools);
+}
