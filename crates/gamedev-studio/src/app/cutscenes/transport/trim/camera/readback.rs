@@ -15,7 +15,8 @@ use gpui::{App, Window};
 const BUSY: &str = "reading Unity camera…";
 const CHECKING: &str = "Checking the saved Unity camera…";
 const INTERRUPTED: &str = "Camera check interrupted. Review the source and retry.";
-const CHANGED: &str = "Unity changed. Choose Back, then Read Unity XYZ to compare again.";
+pub(super) const CHANGED: &str =
+    "Unity changed. Choose Back, then Read Unity XYZ to compare again.";
 const CHANGED_AT_SAVE: &str = "Unity changed. Your draft was kept. Undo the import to read again.";
 const UNAVAILABLE: &str = "Cannot read this track. Check the open project and the saved Timeline.";
 
@@ -99,6 +100,15 @@ impl Session {
         };
         match action {
             Act::Command(Command::Cancel) => self.review = None,
+            Act::CameraInspect(index) => {
+                let Ok(at) = r.changes.binary_search(&index) else {
+                    return;
+                };
+                if r.frame.select(index).is_err() {
+                    return;
+                }
+                r.at = at;
+            }
             Act::Command(Command::Row(previous)) if !r.changes.is_empty() => {
                 r.at = if previous {
                     r.at.saturating_sub(1)
@@ -168,6 +178,11 @@ impl Transport {
         let stale = stale || self.notice.as_deref() == Some(CHANGED);
         let at = r.frame.selected;
         let source = r.frame.imported.as_ref().unwrap();
+        let status = if r.graph_keys().any(|(i, skipped)| i == at && skipped) {
+            "Skipped"
+        } else {
+            "Included"
+        };
         let retimed = r
             .changes
             .iter()
@@ -274,7 +289,7 @@ impl Transport {
                 "Curve only · Keep all {} script positions and times", r.frame.keys.len()
             )))
             .when(!r.changes.is_empty(), |d| d
-                .child(format!("Change {} of {}  ·  Key {}  ·  {retimed} retimed  ·  Seconds from shot cut", r.at + 1, r.changes.len(), at + 1))
+                .child(format!("Change {} of {}  ·  Key {} {status}  ·  {retimed} retimed  ·  Seconds from shot cut", r.at + 1, r.changes.len(), at + 1))
                 .child(xyz("Script", &c.frame.keys[at], MUTED))
                 .child(xyz("Unity", &source.keys[at], TEXT))
                 .when(r.partial(), |d| d.child(xyz("Draft", &r.frame.keys[at], OK))))
@@ -339,12 +354,14 @@ impl StudioApp {
         if !w.is_window_active() || !self.cutscene_ui.transport.current_timeline_read(token) {
             return;
         }
-        if matches!(action, Act::CameraChannel(_) | Act::CameraKeys(_))
-            && !self
-                .cutscene_ui
-                .revision
-                .as_ref()
-                .is_some_and(|doc| self.can_read_timeline(doc, token, cx))
+        if matches!(
+            action,
+            Act::CameraChannel(_) | Act::CameraKeys(_) | Act::CameraInspect(_)
+        ) && !self
+            .cutscene_ui
+            .revision
+            .as_ref()
+            .is_some_and(|doc| self.can_read_timeline(doc, token, cx))
         {
             // A parked form or an external script edit must not install a new preview.
             if self.cutscene_ui.busy.is_none() {
@@ -468,11 +485,13 @@ impl StudioApp {
                     return false;
                 }
                 let request = match (c.review.is_some(), action) {
-                    (true, Act::ReadUnity(true) | Act::CameraChannel(_) | Act::CameraKeys(_))
-                        if *stale || ui.transport.notice.as_deref() == Some(CHANGED) =>
-                    {
-                        return true
-                    }
+                    (
+                        true,
+                        Act::ReadUnity(true)
+                        | Act::CameraChannel(_)
+                        | Act::CameraKeys(_)
+                        | Act::CameraInspect(_),
+                    ) if *stale || ui.transport.notice.as_deref() == Some(CHANGED) => return true,
                     (true, Act::ReadUnity(true)) => Request::Accept,
                     (true, Act::CameraKeys(pick)) => {
                         ui.transport.notice = c.choose_keys(pick).err().map(report);

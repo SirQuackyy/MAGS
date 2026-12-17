@@ -64,6 +64,12 @@ impl Review {
         self.channels.available != self.channels.included || self.skipping_keys()
     }
 
+    pub(in crate::app::cutscenes::transport::trim::camera) fn graph_keys(
+        &self,
+    ) -> impl Iterator<Item = (usize, bool)> + '_ {
+        self.changes.iter().map(|&i| (i, self.channels.omitted[i]))
+    }
+
     pub(super) fn skipping_keys(&self) -> bool {
         self.changes.iter().any(|&i| self.channels.omitted[i])
     }
