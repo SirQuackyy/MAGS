@@ -1,12 +1,12 @@
 //! A focus request lasts one paint. It never submits, restores history,
 //! changes a project or retains a copy of an unsent prompt.
 use super::*;
-use gpui::{Focusable, Window};
+use gpui::Window;
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, Weak};
 use studio_core::engine::Studio;
 
-pub(in crate::app) struct Request<T = Studio> {
+pub struct Request<T = Studio> {
     owner: Weak<T>,
     stamp: [u8; 32],
 }

@@ -285,7 +285,23 @@ def verify_disk(roots, baseline, switch=False):
     return observed
 
 
-def run(binary, out, hold_ms, projects=False, events=False, switch=False, workflow_guards=False):
+def verify_draft_focus(log, expected):
+    rows = [line for line in log.splitlines() if "MAGS_DRAFT_FOCUS" in line]
+    need(rows == (["MAGS_DRAFT_FOCUS Alpha ctrl-k enter stale-rejected",
+                   "MAGS_DRAFT_FOCUS Beta cmd-k enter stale-rejected"] if expected else []),
+         "Missing, stale or repeated request focus")
+    if expected:
+        switches = [i for i, row in enumerate(log.splitlines()) if row.startswith("MAGS_SWITCH ")]
+        controls = [i for i, row in enumerate(log.splitlines()) if row == "MAGS_PROJECTS click recent-switch"]
+        focus = [i for i, row in enumerate(log.splitlines()) if row in rows]
+        need(len(switches) == len(controls) == len(focus) == 2 and
+             controls[0] < focus[0] < switches[0] < controls[1] < focus[1] < switches[1],
+             "Request focus crossed a switch boundary")
+    return rows
+
+
+def run(binary, out, hold_ms, projects=False, events=False, switch=False, workflow_guards=False, resume=False):
+    need(not resume or switch, "Pass --switch with --resume-draft")
     need(not workflow_guards or switch, "Pass --switch with --workflow-guards")
     need(sum(map(bool, (projects, events, switch))) <= 1, "Use separate marked fixtures")
     if switch:
@@ -325,11 +341,16 @@ def run(binary, out, hold_ms, projects=False, events=False, switch=False, workfl
         env["MAGS_THREAD_PICKER"] = "1"
     if workflow_guards:
         env["MAGS_THREAD_WORKFLOW_GUARDS"] = "1"
+    if resume:
+        env["MAGS_RESUME_REQUEST"] = "1"
     log = out / "input.log"
     with log.open("x") as stream:
         subprocess.run([binary], cwd=out, env=env, stdout=stream, stderr=subprocess.STDOUT,
                        check=True, timeout=70)
     result = verify(file(log).read_text(), projects, events, switch, workflow_guards)
+    draft_rows = verify_draft_focus(file(log).read_text(), resume)
+    if resume:
+        result["focus"] = draft_rows
     if switch:
         result["preferences"] = switch_preferences(roots)
     result.update(projects=verify_disk(roots, baseline, switch), binarySha256=binary_hash,
@@ -353,5 +374,7 @@ if __name__ == "__main__":
                            help="Add two production Switch clicks between the already-open disposable Studios")
     parser.add_argument("--workflow-guards", action="store_true",
                         help="With --switch, seed inert pending actions and check feedback ownership")
+    parser.add_argument("--resume-draft", action="store_true",
+                        help="Use the command palette to focus the exact unsent request after both switches")
     args = parser.parse_args()
-    run(args.binary, args.out, args.hold_ms, args.projects, args.events, args.switch, args.workflow_guards)
+    run(args.binary, args.out, args.hold_ms, args.projects, args.events, args.switch, args.workflow_guards, args.resume_draft)
