@@ -247,9 +247,7 @@ impl Browser {
         })
     }
     fn folders(&self, files: &[PathBuf]) -> Vec<PathBuf> {
-        let Some(folder) = self.folder.as_deref() else {
-            return Vec::new();
-        };
+        let folder = self.folder.as_deref().unwrap_or_else(|| Path::new("Assets"));
         let mut out = std::collections::BTreeSet::new();
         for file in files {
             let Ok(sub) = file.strip_prefix(folder) else {
@@ -538,9 +536,11 @@ impl Browser {
         first: usize,
         cursor: Option<usize>,
         scroll: &gpui::ScrollHandle,
-        can_move: bool,
+        editor: &Editor,
+        w: &Window,
         cx: &mut Context<StudioApp>,
     ) -> Div {
+        let can_move = editor.asset_epoch().is_some() && editor.project_move_available();
         let mut grid = div()
             .id("assets")
             .flex()
@@ -606,6 +606,9 @@ impl Browser {
                     .on_click(cx.listener(move |s, ev: &gpui::ClickEvent, w, cx| {
                         s.choose_project_tile(&path, first + j, ev, w, cx);
                     }));
+            let tile = if selected {
+                tile.when_some(organize::AssetDrag::source(editor, w), |d, drag| drag.tile(d))
+            } else { tile };
             #[cfg(debug_assertions)]
             let tile = if files[i] == Path::new("Assets/PierWalk.cs") {
                 StudioApp::home_lab_target("home-asset", tile, cx)
@@ -670,6 +673,7 @@ impl Browser {
                     .when(active, |d| d.bg(rgb(0x284e9c)))
                     .hover(|d| d.bg(rgb(0x374767)))
                     .child(name)
+                    .when_some(location.clone(), |d, folder| organize::AssetDrag::folder(d, folder, cx))
                     .on_click(cx.listener(move |s, _, w, cx| {
                         s.editor.project.favorites_only = false;
                         s.editor.project.folder = location.clone();
