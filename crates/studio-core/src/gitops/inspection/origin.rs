@@ -55,6 +55,10 @@ pub struct OriginSnapshot {
     /// The net tree delta only when HEAD == cached and the bare branch
     /// is a verified linear advance. None never implies zero changes.
     pub changes: Option<Vec<OriginChange>>,
+    /// Complete net changes between the cached tracking commit and origin.
+    /// None means unverified. Some(empty) can still accompany new commits.
+    /// These paths would not be checked out by Fetch.
+    pub tracking_files: Option<Vec<OriginChange>>,
     /// Independent of the tracking comparison. None means a linear update
     /// from the checked-out commit was not proved, never "up to date".
     pub pull: Option<PullPreview>,
@@ -464,6 +468,13 @@ impl OriginReview {
         // Pull. Never recommend rebasing, merging or forcing either branch.
         let pull_ahead = linear_ahead.and(checkout_distance);
         let files = net::preview(self, root, &path, &source, pull_ahead)?;
+        let tracking = |store: &Source, checkout: &Option<Vec<OriginChange>>| match linear_ahead {
+            Some(0) => Ok(Some(Vec::new())),
+            Some(_) if self.cached == self.local => Ok(checkout.clone()),
+            Some(_) => net::changes(self, root, &path, store, &self.cached),
+            None => Ok(None),
+        };
+        let tracking_files = tracking(&source, &files)?;
         let inspect = |store: &Source| {
             let mut divergence = None;
             let push = push::read(
@@ -496,11 +507,15 @@ impl OriginReview {
         {
             return Err(Changed);
         }
+        if tracking(&check, &files).map_err(|_| Changed)? != tracking_files {
+            return Err(Changed);
+        }
         let (next_push, next_divergence) = inspect(&check);
         if next_push != push || next_divergence != divergence {
             return Err(Changed);
         }
         if files.is_some()
+            || tracking_files.is_some()
             || matches!(
                 push,
                 PushPreview::FastForward { .. } | PushPreview::Diverged
@@ -539,6 +554,7 @@ impl OriginReview {
             linear_ahead,
             recent,
             changes,
+            tracking_files,
             pull,
             push,
             divergence,

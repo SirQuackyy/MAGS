@@ -1,6 +1,7 @@
 //! A separate on-demand delta. Never overwrite the cached Transfer rows or
 //! treat inspection of a bare sibling as a completed Fetch.
 mod fork;
+mod tracking;
 use super::*;
 use studio_core::gitops::inspection::{LocalRisk, OriginChange};
 
@@ -209,6 +210,7 @@ impl StudioApp {
     ) -> Div {
         let state = &self.editor.repo_browser.origin;
         let page = state.page;
+        let tracking = state.tracking;
         if pages > 1 {
             let step =
                 |id: &'static str, title: &'static str, to: usize, cx: &mut Context<Self>| {
@@ -219,27 +221,7 @@ impl StudioApp {
                         .cursor_pointer()
                         .child(title)
                         .on_click(cx.listener(move |app, _, w, cx| {
-                            let e = &app.editor;
-                            let shown = &e.repo_browser.origin;
-                            if to >= pages
-                                || !w.is_window_active()
-                                || e.windows.main != Some(w.window_handle())
-                                || !app.editor_unobstructed()
-                                || e.capture
-                                || e.drag.is_some()
-                                || e.camera_drag.is_some()
-                                || e.repo_pending
-                                || e.repo_checked.is_none()
-                                || shown.pending.is_some()
-                                || shown.refresh_local()
-                                || !Arc::ptr_eq(&shown.generation, &generation)
-                                || shown.page != page
-                                || !shown.last.as_ref().is_some_and(
-                                    |(owner, source, stamp, outcome)| {
-                                        *stamp == at && outcome.is_ok() && bound(app, owner, source)
-                                    },
-                                )
-                            {
+                            if to >= pages || !available(app, w, &generation, tracking, page, at) {
                                 return;
                             }
                             app.editor.repo_browser.origin.page = to;
@@ -259,4 +241,35 @@ impl StudioApp {
         }
         panel
     }
+}
+
+fn available(
+    app: &StudioApp,
+    w: &gpui::Window,
+    generation: &Arc<()>,
+    tracking: bool,
+    page: usize,
+    at: Instant,
+) -> bool {
+    let e = &app.editor;
+    let shown = &e.repo_browser.origin;
+    shown.tracking == tracking
+        && w.is_window_active()
+        && e.windows.main == Some(w.window_handle())
+        && app.editor_unobstructed()
+        && !e.capture
+        && e.drag.is_none()
+        && e.camera_drag.is_none()
+        && !e.repo_pending
+        && e.repo_checked.is_some()
+        && shown.pending.is_none()
+        && !shown.refresh_local()
+        && Arc::ptr_eq(&shown.generation, generation)
+        && shown.page == page
+        && shown
+            .last
+            .as_ref()
+            .is_some_and(|(owner, source, stamp, outcome)| {
+                *stamp == at && outcome.is_ok() && bound(app, owner, source)
+            })
 }

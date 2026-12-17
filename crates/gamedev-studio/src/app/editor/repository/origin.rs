@@ -15,6 +15,7 @@ pub(super) struct Preview {
     generation: Arc<()>,
     pending: Option<Arc<()>>,
     page: usize,
+    tracking: bool,
     last: Option<(
         Owner,
         OriginReview,
@@ -79,6 +80,7 @@ impl Preview {
         self.pending = Some(ticket.rendered.clone());
         self.last = None;
         self.page = 0;
+        self.tracking = false;
         true
     }
 
@@ -183,7 +185,7 @@ impl StudioApp {
             } else if result.is_some() {
                 "Recheck origin"
             } else {
-                "Preview Pull and Push"
+                "Preview Fetch, Pull and Push"
             };
             let shown = plan.clone();
             let proof=format!("Local bare repository · read only\nOrigin ref   refs/heads/{}\nCached   refs/remotes/{}\nCheckout   {}\nCached revision   {}\nOrigin URL SHA-256   {}",plan.branch,origin,plan.local,plan.cached,plan.origin_id);
@@ -279,11 +281,17 @@ impl StudioApp {
         );
         panel = panel
             .child(
-                label(detail).text_color(rgb(if snapshot.linear_ahead.is_some() {
-                    0x9bc1ff
-                } else {
-                    0xffbe75
-                })),
+                row()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        label(detail).text_color(rgb(if snapshot.linear_ahead.is_some() {
+                            0x9bc1ff
+                        } else {
+                            0xffbe75
+                        })),
+                    )
+                    .child(self.tracking_toggle(*at, cx)),
             )
             .child(
                 div()
@@ -297,7 +305,11 @@ impl StudioApp {
                         short(&snapshot.tip)
                     )),
             );
-        panel = panel.child(self.origin_changes(plan, snapshot, *at, cx));
+        panel = panel.child(if state.tracking {
+            self.tracking_paths(plan, snapshot, *at, cx)
+        } else {
+            self.origin_changes(plan, snapshot, *at, cx)
+        });
         for (n, (id, title)) in snapshot.recent.iter().enumerate() {
             panel = panel.child(
                 div()
@@ -435,6 +447,7 @@ mod tests {
             linear_ahead,
             recent: vec![],
             changes: None,
+            tracking_files: None,
             pull: None,
             push: PushPreview::Unverified,
             divergence: None,

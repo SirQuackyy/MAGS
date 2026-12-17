@@ -997,3 +997,45 @@ fn unreviewable_origin_path_keeps_divergence_blocked_without_partial_local_resul
     assert_eq!(preview.push, PushPreview::Diverged);
     assert!(preview.divergence.is_none() && preview.pull.is_none());
 }
+
+#[test]
+fn fetch_uses_cached_tree_even_when_checkout_has_a_different_starting_commit() {
+    let (p, first, cached) = already_fetched();
+    let tip = p.advance("Changed after Fetch");
+    p.local.reference(BRANCH, first, true, "fixture").unwrap();
+    let before = tree(p.root.parent().unwrap());
+    let preview = p.plan().preview(&p.root).unwrap();
+    assert_eq!(preview.linear_ahead, Some(1));
+    assert!(preview.changes.is_none());
+    let files = preview.tracking_files.unwrap();
+    let checkout = preview.pull.unwrap().files.unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path, "Beacon.txt");
+    assert_ne!(files[0].before, checkout[0].before);
+    assert_eq!(files[0].after, checkout[0].after);
+    let old_tree = p.bare.find_commit(cached).unwrap().tree().unwrap();
+    let old_blob = old_tree.get_name("Beacon.txt").unwrap().id();
+    assert_eq!(files[0].before, Some((0o100644, old_blob.to_string())));
+    assert_eq!(before, tree(p.root.parent().unwrap()));
+    assert!(!p.local.odb().unwrap().exists(tip));
+}
+
+#[test]
+fn fetch_can_be_current_when_pull_is_pending_or_origin_differs_from_the_checkout() {
+    let (p, _, _) = already_fetched();
+    let snapshot = p.plan().preview(&p.root).unwrap();
+    assert_eq!(snapshot.linear_ahead, Some(0));
+    assert_eq!(snapshot.tracking_files, Some(vec![]));
+    assert_eq!(snapshot.pull.unwrap().commits, 2);
+    let (p, _) = outgoing_pair(false);
+    p.advance("Only origin");
+    let plan = p.plan();
+    let snapshot = plan.preview(&p.root).unwrap();
+    assert_eq!(snapshot.tracking_files.unwrap().len(), 1);
+    assert_eq!(snapshot.push, PushPreview::Diverged);
+    assert!(snapshot.pull.is_none());
+    let stale = plan.read(&p.root, || {
+        p.advance("Subsequent update");
+    });
+    assert_eq!(stale, Err(OriginIssue::Changed));
+}
