@@ -188,6 +188,7 @@ namespace Studio.AgentBridge
                 return new JObject { ["scene"] = scene.path, ["restored"] = true, ["previous"] = previous, ["saved"] = savedR, ["assets"] = assets };
             }
 
+            var isolatedProfile = PrepareProfile(scene, args["volume"] as JObject);
             JObject sunResult = null;
             if (args["sun"] is JObject sun) sunResult = ApplySun(scene, sun);
 
@@ -235,7 +236,7 @@ namespace Studio.AgentBridge
                 RenderSettings.reflectionBounces = Math.Max(1, Math.Min(5, JUtil.Int(refl["bounces"], 1)));
             }
 
-            JObject volume = ApplyVolume(scene, args["volume"] as JObject, assets, warnings);
+            JObject volume = ApplyVolume(scene, args["volume"] as JObject, assets, warnings, isolatedProfile);
             DynamicGI.UpdateEnvironment();
             // RecordObject normally flushes at end of frame. The Camera's
             // URP post switch is the last edit, after the profile save. Let
@@ -296,7 +297,7 @@ namespace Studio.AgentBridge
             return new JObject { ["object"] = JsonValue.HierarchyPath(light.transform), ["created"] = created };
         }
 
-        static JObject ApplyVolume(Scene scene, JObject spec, JArray assets, JArray warnings)
+        static JObject ApplyVolume(Scene scene, JObject spec, JArray assets, JArray warnings, UnityEngine.Object isolatedProfile)
         {
             if (spec == null) return null;
 #if STUDIO_HAS_URP
@@ -307,17 +308,9 @@ namespace Studio.AgentBridge
                 if (go != null) Undo.DestroyObjectImmediate(go);
                 return new JObject { ["enabled"] = false };
             }
-            string profilePath = ProjectPaths.NormalizeAssetPath((string)spec["profilePath"] ?? (ProfileDir + "/Studio_Volume.asset"));
-            if (!profilePath.StartsWith("Assets/", StringComparison.Ordinal) || !profilePath.EndsWith(".asset", StringComparison.OrdinalIgnoreCase))
-                throw new CliException("volume.profilePath must be an Assets/… .asset");
-            var profile = AssetDatabase.LoadAssetAtPath<VolumeProfile>(profilePath);
-            if (profile == null)
-            {
-                string dir = Path.GetDirectoryName(profilePath)?.Replace('\\', '/');
-                if (!string.IsNullOrEmpty(dir)) AssetFolders.Ensure(dir);
-                profile = ScriptableObject.CreateInstance<VolumeProfile>();
-                AssetDatabase.CreateAsset(profile, profilePath);
-            }
+            var profile = isolatedProfile as VolumeProfile;
+            if (!profile) throw new CliException("The new lighting profile is missing.");
+            string profilePath = AssetDatabase.GetAssetPath(profile);
             if (go == null)
             {
                 go = new GameObject(name);
@@ -753,12 +746,33 @@ namespace Studio.AgentBridge
 
         // ------------------------------------------------------------------ snapshot
 
+        static JArray LightingList(Scene scene)
+        {
+            var lights = new JArray();
+            foreach (Light l in SceneComponents<Light>(scene))
+            {
+                if (!l.enabled || !l.gameObject.activeInHierarchy) continue;
+                lights.Add(new JObject
+                {
+                    ["name"] = JsonValue.HierarchyPath(l.transform),
+                    ["kind"] = l.type.ToString(),
+                    ["mode"] = l.lightmapBakeType.ToString(),
+                    ["shadows"] = l.shadows.ToString(),
+                    ["position"] = V3(l.transform.position),
+                    ["range"] = l.type == LightType.Directional ? 0f : l.range,
+                    ["intensity"] = l.intensity,
+                });
+            }
+            return lights;
+        }
+
         [CliCommand("lighting_snapshot",
             Description = "Render the main camera and up to 4 orbit viewpoints of the active scene to PNGs and list every light (type, bake mode, shadows, range).")]
         public static object Snapshot(JObject args)
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode) throw new CliException("exit Play Mode before taking lighting snapshots");
             Scene scene = SceneManager.GetActiveScene();
+            if (args["reviewFrame"] != null) return ReviewFrame(scene, args);
             if (args["reviewPlan"] != null) return StageLighting(scene, args);
             int views = Math.Max(0, Math.Min(4, CliArgs.Int(args, "views", 2)));
             int width = Math.Max(256, Math.Min(1920, CliArgs.Int(args, "size", 960)));
@@ -813,26 +827,11 @@ namespace Studio.AgentBridge
                 }
             }
             if (shots.Count == 0) throw new CliException("nothing to render: add a camera or some geometry");
-            var lights = new JArray();
-            foreach (Light l in SceneComponents<Light>(scene))
-            {
-                if (!l.enabled || !l.gameObject.activeInHierarchy) continue;
-                lights.Add(new JObject
-                {
-                    ["name"] = JsonValue.HierarchyPath(l.transform),
-                    ["kind"] = l.type.ToString(),
-                    ["mode"] = l.lightmapBakeType.ToString(),
-                    ["shadows"] = l.shadows.ToString(),
-                    ["position"] = V3(l.transform.position),
-                    ["range"] = l.type == LightType.Directional ? 0f : l.range,
-                    ["intensity"] = l.intensity,
-                });
-            }
             return new JObject
             {
                 ["scene"] = scene.path,
                 ["shots"] = shots,
-                ["lights"] = lights,
+                ["lights"] = LightingList(scene),
                 ["renderSettings"] = CaptureRenderSettings(),
                 ["bounds"] = hasBounds ? BoundsJson(b) : null,
                 ["probes"] = new JObject { ["lightProbeGroups"] = SceneComponents<LightProbeGroup>(scene).Count, ["reflectionProbes"] = SceneComponents<ReflectionProbe>(scene).Count },
