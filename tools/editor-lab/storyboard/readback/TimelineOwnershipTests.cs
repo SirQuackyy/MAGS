@@ -281,7 +281,7 @@ public sealed class TimelineOwnershipTests
     static string Field(object value, string name) =>
         value.GetType().GetProperty("Item", new[] { typeof(string) }).GetValue(value, new object[] { name }).ToString();
 
-    object Build(bool save = false, string scenePath = "", string extraSignals = "")
+    object Build(bool save = false, string scenePath = "", string extraSignals = "", bool middle = false)
     {
         const string input = @"{'save':@SAVE@,'scenePath':'@SCENE@','planSha256':'@PLAN@','plan':{
           'version':1,'name':'Ownership','rootName':'Cutscene_Ownership','assetDir':'@DIR@',
@@ -289,7 +289,7 @@ public sealed class TimelineOwnershipTests
           'shots':[{'id':'opening','start':0,'clipStart':0,'end':2,'camera':{'space':'world',
             'keys':[{'t':0,'offset':[0,1,-4]},{'t':2,'offset':[1,2,-3]}]}}],
           'signals':[{'name':'Light','kind':'signal','time':0.5}@EXTRA@]}}";
-        return Command("BuildVerified", input.Replace("@DIR@", folder).Replace("@PLAN@", Plan)
+        return Command("BuildVerified", WithMiddle(input, middle).Replace("@DIR@", folder).Replace("@PLAN@", Plan)
             .Replace("@SCENE@", scenePath).Replace("@SAVE@", save ? "true" : "false")
             .Replace("@EXTRA@", string.IsNullOrEmpty(extraSignals) ? "" : "," + extraSignals));
     }
@@ -301,7 +301,7 @@ public sealed class TimelineOwnershipTests
         return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
     }
 
-    void WithBuild(Action<GameObject, TimelineAsset, GameObject> inspect)
+    void WithBuild(Action<GameObject, TimelineAsset, GameObject> inspect, bool middle = false)
     {
         var preview = scene;
         var previous = SceneManager.GetActiveScene();
@@ -331,7 +331,7 @@ public sealed class TimelineOwnershipTests
             Assert.AreSame(camera, scene.GetRootGameObjects().First());
             Undo.IncrementCurrentGroup();
             issued = true;
-            var result = Build();
+            var result = Build(middle: middle);
             Assert.IsFalse(bool.Parse(Field(result, "saved")));
             Assert.IsTrue(bool.Parse(Field(result, "planVerified")), Field(result, "warnings"));
             Assert.AreEqual(Plan, Field(result, "planSha256"));
@@ -482,7 +482,11 @@ public sealed class TimelineOwnershipTests
     // Exercise the same reader as the active-scene command, scoped to our
     // unsaved runner scene. Never save the runner's own scene or change its
     // active selection just to meet the desktop command's saved-scene guard.
-    object ReadOpening(string digest = null, string subject = null)
+    static string WithMiddle(string text, bool middle) => middle
+        ? text.Replace("{'t':2,'offset':[1,2,-3]}", "{'t':1,'offset':[0,2,-4]},{'t':2,'offset':[1,2,-3]}")
+        : text;
+
+    object ReadOpening(string digest = null, string subject = null, bool middle = false, bool readTimes = false)
     {
         string body = @"{'root':'Cutscene_Ownership','timelinePath':'@PATH@','planSha256':'@PLAN@',
           'shot':{'id':'opening','clipStart':0,'end':2,'camera':{@SPACE@,
@@ -490,7 +494,8 @@ public sealed class TimelineOwnershipTests
         var type = ownedRoot.DeclaringType.Assembly.GetType("Studio.AgentBridge.CutsceneCameraRead");
         var inspect = type.GetMethod("Inspect", BindingFlags.Static | BindingFlags.NonPublic);
         var parse = inspect.GetParameters()[1].ParameterType.GetMethod("Parse", new[] { typeof(string) });
-        var text = body.Replace("@PATH@", path).Replace("@PLAN@", digest ?? Plan)
+        var text = WithMiddle(body, middle).Replace("@PATH@", path).Replace("@PLAN@", digest ?? Plan)
+            .Replace("'root':", readTimes ? "'readKeyTimes':true,'root':" : "'root':")
             .Replace("@SPACE@", subject == null ? "'space':'world'" : "'space':'subject','subject':'" + subject + "'");
         return inspect.Invoke(null, new object[] { scene, parse.Invoke(null, new object[] { text }) });
     }
@@ -539,6 +544,51 @@ public sealed class TimelineOwnershipTests
             RefusedWithoutChanges(root, () => Build(), "Timeline conflict");
             RefusedWithoutChanges(root, () => Command("PreviewVerified", PreviewRequest()), "Timeline conflict");
         });
+    }
+
+    [TestCase(1.375f, true)]
+    [TestCase(1.37525f, false)]
+    public void SynchronizedCameraKeyRetimeIsOptInAndExact(float time, bool supported)
+    {
+        WithBuild((root, timeline, camera) => {
+            var initial = ReadOpening(middle: true, readTimes: true);
+            var track = timeline.GetOutputTracks().OfType<AnimationTrack>().Single();
+            var clip = ((AnimationPlayableAsset)track.GetClips().Single().asset).clip;
+            var bindings = "xyz".Select(axis => EditorCurveBinding.FloatCurve("Rig", typeof(Transform),
+                "m_LocalPosition." + axis)).ToArray();
+            var curves = bindings.Select(binding => {
+                var curve = AnimationUtility.GetEditorCurve(clip, binding);
+                Assert.AreEqual(3, curve.length);
+                var key = curve[1];
+                key.time = time;
+                Assert.AreEqual(1, curve.MoveKey(1, key));
+                return curve;
+            }).ToArray();
+            AnimationUtility.SetEditorCurves(clip, bindings, curves);
+            var extra = timeline.CreateTrack<ActivationTrack>(null, "Artist lighting");
+            EditorUtility.SetDirty(clip);
+            EditorUtility.SetDirty(timeline);
+            AssetDatabase.SaveAssetIfDirty(timeline);
+            RefusedWithoutChanges(root, () => ReadOpening(middle: true), "XYZ");
+            if (!supported)
+            {
+                RefusedWithoutChanges(root, () => ReadOpening(middle: true, readTimes: true), "XYZ");
+                return;
+            }
+            var before = Files().Select(Hash).ToArray();
+            var group = Undo.GetCurrentGroup();
+            var snapshot = ReadOpening(middle: true, readTimes: true);
+            Assert.AreNotEqual(Field(initial, "revision"), Field(snapshot, "revision"));
+            Assert.AreEqual(2, ReadAxis(snapshot, 1, 1));
+            object At(object value, object index) =>
+                value.GetType().GetProperty("Item", new[] { index.GetType() }).GetValue(value, new[] { index });
+            Assert.AreEqual(time, float.Parse(Field(At(At(snapshot, "keys"), 1), "t"),
+                System.Globalization.CultureInfo.InvariantCulture));
+            Assert.AreEqual(group, Undo.GetCurrentGroup());
+            CollectionAssert.AreEqual(before, Files().Select(Hash).ToArray());
+            Assert.IsTrue(timeline.GetRootTracks().Contains(extra));
+            RefusedWithoutChanges(root, () => Build(), "Timeline conflict");
+        }, middle: true);
     }
 
     [TestCase("wrong plan")]

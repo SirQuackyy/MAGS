@@ -438,7 +438,7 @@ impl Transport {
                                 .child(format!("Playhead   {:.3} s", f.cursor)),
                         )
                         .child(if review.is_some() {
-                            "·  Previewing saved Unity positions"
+                            "·  Previewing saved Unity keys"
                         } else if c.exact.is_some() {
                             if preview.is_some() {
                                 "·  Previewing entered values"
