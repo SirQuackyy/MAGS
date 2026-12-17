@@ -188,7 +188,10 @@ impl Lab<'_> {
             self.app.update(cx, |s, cx| -> Result<()> {
                 self.check(s)?;
                 s.editor.lab_targets.borrow_mut().clear();
-                if pass == 0 {
+                if target == "recorded-open-tool" {
+                    let scroll = &s.nav.sections.scroll;
+                    scroll.set_offset(point(px(0.), (-scroll.max_offset().y + px(82.) * pass as f32).min(px(0.))));
+                } else if pass == 0 {
                     s.nav.sections.scroll.set_offset(Default::default());
                 } else if pass >= 3 {
                     let handle = &s.nav.sections.scroll;
