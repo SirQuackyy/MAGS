@@ -14,6 +14,19 @@ def trace():
 
 
 class TraceTests(unittest.TestCase):
+    def test_draft_focus_is_ordered_once_per_exact_project(self):
+        rows = ["MAGS_PROJECTS click recent-switch", "MAGS_DRAFT_FOCUS Alpha ctrl-k enter stale-rejected",
+                "MAGS_SWITCH {}", "MAGS_PROJECTS click recent-switch",
+                "MAGS_DRAFT_FOCUS Beta cmd-k enter stale-rejected", "MAGS_SWITCH {}"]
+        log = "\n".join(rows)
+        self.assertEqual(lab.verify_draft_focus(log, True), [rows[1], rows[4]])
+        for altered in (rows[:4] + rows[5:], rows + [rows[1]], rows[:1] + [rows[4]] + rows[2:],
+                        [rows[1], rows[0]] + rows[2:], rows[:1] + ["ambiguous " + rows[1]] + rows[2:]):
+            with self.assertRaises(ValueError):
+                lab.verify_draft_focus("\n".join(altered), True)
+        with self.assertRaises(ValueError):
+            lab.verify_draft_focus(log, False)
+
     def test_full_sequence(self):
         accepted = lab.verify(trace())
         self.assertEqual(len(accepted["observations"]), 13)

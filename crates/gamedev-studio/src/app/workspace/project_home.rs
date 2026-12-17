@@ -81,9 +81,32 @@ impl StudioApp {
             .iter()
             .filter(|item| item.status == studio_core::db::BacklogStatus::Queued)
             .count();
-        let draft = !self.prompt.read(cx).text.trim().is_empty();
+        let visit = self.request_visit(cx);
+        let draft = visit.is_some();
         let mut dock=div().flex().flex_col().gap_2().p_3().rounded_md().bg(rgb(PANEL2))
-            .child(div().text_sm().text_color(rgb(TEXT)).child(if draft{"Continue your draft"}else{"Current project"}))
+            .child(div().flex().items_center().gap_2().flex_wrap()
+                .child(div().text_sm().text_color(rgb(TEXT)).child(if draft{"Unsent request"}else{"Current project"}))
+                .when_some(visit, |d,ticket| {
+                    let click = ticket.clone();
+                    d.child(button("resume-request", "Resume draft", ACCENT)
+                        .tab_index(0)
+                        .focus(|style|style.border_color(rgb(TEXT)))
+                        .tooltip(crate::app::perf::tip("Edit the current request in Agent without sending it"))
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            if s.workspace_section_key() == "Projects" && s.request_window_ready(w) {
+                                s.run_cmd(crate::app::palette::Cmd::ResumeDraft(click.clone()),cx);
+                            }
+                        }))
+                        .on_key_down(cx.listener(move |s, ev:&gpui::KeyDownEvent, w, cx| {
+                            if ev.keystroke.key == "enter" && ev.keystroke.modifiers == Default::default()
+                                && !ev.prefer_character_input && w.pending_input().is_none() {
+                                cx.stop_propagation();
+                                if !ev.is_held && s.workspace_section_key() == "Projects" && s.request_window_ready(w) {
+                                    s.run_cmd(crate::app::palette::Cmd::ResumeDraft(ticket.clone()),cx);
+                                }
+                            }
+                        })))
+                }))
             .child(div().text_xs().text_color(rgb(MUTED)).child(scene))
             .child(div().flex().flex_wrap().gap_1()
                 .child(jump("resume-scene","Scene",Command::Panel(Panel::Scene),cx))

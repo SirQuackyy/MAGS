@@ -199,6 +199,15 @@ pub(super) async fn run(
         (b, a, blue, amber, "alpha-switch", "A", "First unsent"),
         (a, b, amber, blue, "beta-switch", "B", "Second unsent"),
     ] {
+        let previous_draft = if std::env::var("MAGS_RESUME_REQUEST").as_deref() == Ok("1") {
+            Some(
+                lab.this
+                    .update(cx, |s, cx| s.request_visit(cx))?
+                    .context("Missing original request")?,
+            )
+        } else {
+            None
+        };
         let old = lab
             .this
             .update(cx, |s, _| Arc::downgrade(&s.chat_ui.controls))?;
@@ -268,6 +277,101 @@ pub(super) async fn run(
         send(next, delta(lane))?;
         send(&backend.tx, StudioEvent::log(Level::Info, "fixture", step))?;
         observe(lab, cx, to, to, lane, step, false).await?;
+        if let Some(previous) = previous_draft {
+            let (focus, query, field) = lab.this.update(cx, |s, cx| -> Result<_> {
+                ensure!(
+                    owns(s, to)
+                        && s.tab == Tab::Home
+                        && !s.palette_open
+                        && s.request_visit(cx).is_some_and(|now| now != previous)
+                        && s.prompt.read(cx).text == to.label
+                );
+                s.queue_request_visit(previous, cx);
+                Ok((s.focus.clone(), s.palette_input.clone(), s.prompt.clone()))
+            })??;
+            wait(cx, 180).await;
+            ensure!(lab
+                .this
+                .update(cx, |s, _| owns(s, to) && s.tab == Tab::Home)?);
+            let chord = if to.label == "Alpha" {
+                "ctrl-k"
+            } else {
+                "cmd-k"
+            };
+            cx.update_window(lab.window, |_, w, cx| -> Result<()> {
+                ensure!(
+                    w.is_window_active()
+                        && cx.active_window() == Some(lab.window)
+                        && !w.modifiers().modified()
+                        && w.pending_input().is_none()
+                );
+                w.focus(&focus, cx);
+                w.dispatch_keystroke(Keystroke::parse(chord).unwrap(), cx);
+                Ok(())
+            })??;
+            wait(cx, 220).await;
+            ensure!(lab.this.update(cx, |s, _| owns(s, to) && s.palette_open)?);
+            cx.update_window(lab.window, |_, w, cx| -> Result<()> {
+                ensure!(
+                    w.is_window_active()
+                        && cx.active_window() == Some(lab.window)
+                        && w.pending_input().is_none()
+                        && query.read(cx).focus_handle().is_focused(w)
+                );
+                query.update(cx, |q, cx| {
+                    q.replace_text_in_range(None, "resume draft", w, cx)
+                });
+                Ok(())
+            })??;
+            wait(cx, 180).await;
+            ensure!(
+                lab.this.update(cx, |s, cx| {
+                    owns(s, to)
+                        && s.palette_open
+                        && s.palette_sel == 0
+                        && s.palette_matches(cx).first().is_some_and(|hit| {
+                            matches!(
+                        &hit.item.cmd,crate::app::palette::Cmd::ResumeDraft(ticket)
+                            if Some(ticket)==s.request_visit(cx).as_ref())
+                        })
+                })?,
+                "Resume command was not the first result"
+            );
+            cx.update_window(lab.window, |_, w, cx| -> Result<()> {
+                ensure!(
+                    w.is_window_active()
+                        && cx.active_window() == Some(lab.window)
+                        && w.pending_input().is_none()
+                        && query.read(cx).focus_handle().is_focused(w)
+                );
+                w.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
+                Ok(())
+            })??;
+            wait(cx, 320).await;
+            ensure!(lab.this.update(cx, |s, cx| owns(s, to)
+                && !s.palette_open
+                && s.workspace_section_key() == "Projects"
+                && s.prompt.read(cx).text == to.label
+                && s.offline_lab_window(lab.hub) == Some(lab.window))?);
+            cx.update_window(lab.window, |_, w, cx| -> Result<()> {
+                ensure!(
+                    w.is_window_active()
+                        && cx.active_window() == Some(lab.window)
+                        && w.pending_input().is_none()
+                        && field.read(cx).focus_handle().is_focused(w)
+                        && !query.read(cx).focus_handle().is_focused(w)
+                );
+                Ok(())
+            })??;
+            println!("MAGS_DRAFT_FOCUS {} {chord} enter stale-rejected", to.label);
+            wait(
+                cx,
+                std::env::var("MAGS_THREAD_HOLD_MS")?
+                    .parse::<u64>()?
+                    .min(3500),
+            )
+            .await;
+        }
         lab.this.update(cx, |s, cx| -> Result<()> {
             ensure!(
                 owns(s, to)
