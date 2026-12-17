@@ -528,6 +528,9 @@ impl StudioApp {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.editor_input_owner(w, cx, "action") {
+            return;
+        }
         if let Command::Traverse(reverse) = action.0 {
             self.traverse_controls(reverse, w, cx);
             return;
@@ -646,6 +649,7 @@ impl StudioApp {
 
     fn traverse_controls(&mut self, reverse: bool, w: &mut Window, cx: &mut Context<Self>) {
         if !self.editor_visible()
+            || !self.editor_input_owner(w, cx, "tab")
             || (self.tab == Tab::Music && self.music_ui.editing.is_some()
                 && self.music_ui.text.read(cx).composition_pending())
             || !self.editor_unobstructed()
@@ -682,6 +686,9 @@ impl StudioApp {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.editor_input_owner(w, cx, "key") {
+            return;
+        }
         if self.editor.delete_review.is_some() {
             self.delete_review_key(ev, w, cx);
             return;
@@ -967,7 +974,8 @@ impl StudioApp {
             return;
         }
         #[cfg(debug_assertions)]
-        if e.lab.is_some() && matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(), Ok("keyboard-acceptance" | "keyboard-guards")) {
+        if e.lab.is_some() && (matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(), Ok("keyboard-acceptance" | "keyboard-guards"))
+            || profile::replay_ownership()) {
             println!("MAGS_CONTROL_ROUTE {cmd:?}");
         }
         #[cfg(debug_assertions)]

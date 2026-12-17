@@ -405,6 +405,27 @@ impl Editor {
     }
 }
 impl StudioApp {
+    // Focus handles survive deactivation. A deferred menu action can also
+    // arrive after a detached pane was retired but before its window closes.
+    pub(super) fn editor_input_owner(&self, w: &Window, cx: &gpui::App, _source: &str) -> bool {
+        let handle = w.window_handle();
+        let active = w.is_window_active() && cx.active_window() == Some(handle);
+        let owns = active
+            && (self.editor.windows.main == Some(handle)
+                // Home and the legacy shell may precede the first editor render.
+                || (self.editor.windows.main.is_none() && !self.editor_visible()
+                    && self.focus.is_focused(w))
+                || (self.editor_visible()
+                    && [Hierarchy, Inspector, Assets]
+                        .into_iter()
+                        .any(|g| self.editor.owns_pane(g, handle))));
+        #[cfg(debug_assertions)]
+        if !owns && self.editor.lab.is_some() && profile::replay_ownership() {
+            println!("MAGS_OWNER_BLOCK {_source}");
+        }
+        owns
+    }
+
     pub(super) fn pane_focus(&self, w: &Window) -> FocusHandle {
         self.editor
             .windows
