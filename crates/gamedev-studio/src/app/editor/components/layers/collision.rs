@@ -36,10 +36,41 @@ impl Pair {
     }
 }
 
+const BOX: &str = "UnityEngine.BoxCollider";
+
+fn shape(kind: &Value) -> bool {
+    matches!(
+        kind.as_str(),
+        Some(
+            "UnityEngine.CapsuleCollider"
+                | "UnityEngine.SphereCollider"
+                | "UnityEngine.MeshCollider"
+        )
+    )
+}
+
+fn bound(row: &Value, component: &Value) -> bool {
+    let review = &row["physicsOverride"];
+    match review["version"].as_u64() {
+        Some(1) => component["type"] == BOX,
+        Some(2) => {
+            shape(&component["type"])
+                && review["owner"] == component["type"]
+                && review["key"] == component["key"]
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn read(item: &Value, previous: i32) -> Option<Pair> {
     let review = &item["physicsOverride"];
-    if review.as_object()?.len() != 5 || review["version"] != 1 || review["path"] != item["path"] {
+    if review["path"] != item["path"] {
         return None;
+    }
+    match (review["version"].as_u64()?, review.as_object()?.len()) {
+        (1, 5) => (),
+        (2, 7) if shape(&review["owner"]) && !review["key"].as_str()?.is_empty() => (),
+        _ => return None,
     }
     let pair = Pair {
         include: signed(&review["include"])?,
@@ -60,7 +91,7 @@ pub(super) fn read(item: &Value, previous: i32) -> Option<Pair> {
 }
 
 // An old script may have a coincidentally identical field name. Require a
-// stronger grant only for actual BoxCollider rows or a declared override.
+// stronger grant only for supported native colliders or a declared override.
 pub(in crate::app::editor::components) fn matches(panel: &Value, row: &Value) -> bool {
     let announced = row.get("physicsOverride").is_some() || row["layerMaskEdit"] == 2;
     if !matches!(row["path"].as_str(), Some(INCLUDE | EXCLUDE)) {
@@ -74,13 +105,13 @@ pub(in crate::app::editor::components) fn matches(panel: &Value, row: &Value) ->
         .filter(|r| r["key"] == detail["key"]);
     let owner = members.next();
     if !announced {
-        return !owner.is_some_and(|r| r["type"] == "UnityEngine.BoxCollider");
+        return !owner.is_some_and(|r| r["type"] == BOX || shape(&r["type"]));
     }
     let Some(owner) = owner else {
         return false;
     };
     if members.next().is_some()
-        || owner["type"] != "UnityEngine.BoxCollider"
+        || !bound(row, owner)
         || owner["missing"] != false
         || owner["hidden"] != false
         || !detail["nested"].is_null()
@@ -120,6 +151,7 @@ pub(in crate::app::editor::components) fn matches(panel: &Value, row: &Value) ->
     .all(|(path, mask, editing_include)| {
         single(path).is_some_and(|p| {
             current(p) == Some(mask)
+                && bound(p, owner)
                 && p["layerTable"] == row["layerTable"]
                 && read(p, mask)
                     == Some(Pair {
@@ -179,6 +211,75 @@ mod tests {
                 assert!(!valid_set(field, &invalid));
             }
         }
+    }
+
+    fn typed_page(kind: &str) -> Value {
+        let mut panel = page(i32::MIN, i32::MIN);
+        panel["components"][0]["type"] = json!(kind);
+        for i in [0, 1] {
+            let stamp = &mut panel["detail"]["properties"][i]["physicsOverride"];
+            stamp["version"] = json!(2);
+            stamp["owner"] = json!(kind);
+            stamp["key"] = json!("box");
+        }
+        panel
+    }
+
+    #[test]
+    fn typed_three_dimensional_colliders_preserve_the_other_side_and_all_bits() {
+        for kind in [
+            "UnityEngine.SphereCollider",
+            "UnityEngine.CapsuleCollider",
+            "UnityEngine.MeshCollider",
+        ] {
+            let panel = typed_page(kind);
+            for i in [0, 1] {
+                let field = &panel["detail"]["properties"][i];
+                let input = draft("box", field).unwrap();
+                let request = finish(&panel, &input, "0, 31").unwrap();
+                assert_eq!(request["value"], i32::MIN | 1);
+                assert_eq!(request["physicsOverride"]["owner"], kind);
+                assert_eq!(request["physicsOverride"]["key"], "box");
+                assert!(valid_set(field, &request));
+                assert!(draft("another", field).is_none());
+                let mut wrong = request.clone();
+                wrong["key"] = json!("another");
+                assert!(!valid_set(field, &wrong));
+            }
+        }
+    }
+
+    #[test]
+    fn both_rows_must_prove_the_same_typed_owner_and_reject_legacy_downgrades() {
+        let panel = typed_page("UnityEngine.CapsuleCollider");
+        let input = draft("box", &panel["detail"]["properties"][0]).unwrap();
+        for (pointer, value) in [
+            ("/components/0/type", json!("UnityEngine.SphereCollider")),
+            ("/components/0/type", json!("UnityEngine.BoxCollider")),
+            ("/detail/properties/0/physicsOverride/key", json!("other")),
+            ("/detail/properties/1/physicsOverride/key", json!("other")),
+            (
+                "/detail/properties/1/physicsOverride/owner",
+                json!("UnityEngine.MeshCollider"),
+            ),
+            ("/detail/properties/1/physicsOverride/version", json!(1)),
+        ] {
+            let mut wrong = panel.clone();
+            *wrong.pointer_mut(pointer).unwrap() = value;
+            assert!(finish(&wrong, &input, "5").is_err(), "{pointer}");
+        }
+        for wrong in [
+            "UnityEngine.Rigidbody",
+            "UnityEngine.CapsuleCollider2D",
+            "UnityEngine.CharacterController",
+            "Fixture.Script",
+        ] {
+            let bad = typed_page(wrong);
+            assert!(current(&bad["detail"]["properties"][0]).is_none());
+        }
+        let mut legacy = page(0, 0);
+        legacy["components"][0]["type"] = json!("UnityEngine.CapsuleCollider");
+        assert!(!matches(&legacy, &legacy["detail"]["properties"][0]));
     }
 
     #[test]
