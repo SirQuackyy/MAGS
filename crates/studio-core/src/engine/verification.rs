@@ -48,6 +48,39 @@ impl Required {
         Ok(())
     }
 }
+// The Editor owns an open log handle. Only the immutable bytes inspected by
+// this verifier may become a receipt. Keep that archive off the writer's inode,
+// reject unstable output and never repair or overwrite an existing receipt.
+async fn seal_log(writer: &Path, archive: &Path) -> Result<String> {
+    ensure!(
+        fs::symlink_metadata(writer)?.is_file(),
+        "Invalid verification log"
+    );
+    let mut observed = fs::read_to_string(writer)?;
+    for _ in 0..8 {
+        tokio::time::sleep(std::time::Duration::from_millis(125)).await;
+        let current = fs::read_to_string(writer)?;
+        if observed != current {
+            observed = current;
+            continue;
+        }
+        ensure!(
+            fs::symlink_metadata(writer)?.is_file(),
+            "Invalid verification log"
+        );
+        let mut file = fs::File::create_new(archive)?;
+        file.write_all(observed.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        ensure!(
+            review::sha256_file(archive)? == crate::phone_assets::digest(&observed),
+            "Verification log changed during archival"
+        );
+        return Ok(observed);
+    }
+    bail!("Verification log is still changing. Recheck the merge.")
+}
+
 fn export(root: &Path, head: &str) -> Result<(tempfile::TempDir, BTreeMap<String, String>)> {
     let repo = Repository::open(root)?;
     let files = project_graph::files(&repo, head)?;
@@ -276,6 +309,10 @@ impl Studio {
             );
             let log = logs.join(format!("{stage}.log"));
             let xml = logs.join(format!("{stage}.xml"));
+            let scratch = tempfile::Builder::new()
+                .prefix("writer-")
+                .tempdir_in(&logs)?;
+            let writer = scratch.path().join(format!("{stage}.log"));
             ensure!(
                 !xml.try_exists()? && !log.try_exists()?,
                 "Existing results cannot authorize a new run"
@@ -289,7 +326,7 @@ impl Studio {
                 .args(["-batchmode", "-nographics", "-projectPath"])
                 .arg(dir.path())
                 .arg("-logFile")
-                .arg(&log);
+                .arg(&writer);
             if key == "compile" {
                 cmd.arg("-quit");
             } else {
@@ -301,16 +338,18 @@ impl Studio {
                 cmd = tokio::process::Command::new(&exe);
                 cmd.current_dir(dir.path())
                     .args(["--exact", "engine::verification::tests::fixture_process"])
-                    .env("MAGS_FIXTURE_LOG", &log)
+                    .env("MAGS_FIXTURE_LOG", &writer)
                     .env("MAGS_FIXTURE_XML", &xml);
             }
             let status = cmd.status().await?;
+            let text = seal_log(&writer, &log)
+                .await
+                .with_context(|| format!("{stage} produced no stable verification log"))?;
             ensure!(
                 status.success(),
                 "{stage} failed ({status}). See {}",
                 log.display()
             );
-            let text = fs::read_to_string(&log)?;
             ensure!(
                 !text.trim().is_empty()
                     && !text.contains("error CS")
@@ -321,9 +360,10 @@ impl Studio {
             let (result, xml) = if key == "compile" {
                 ("Passed".into(), None)
             } else {
+                let report = fs::read_to_string(&xml)?;
                 (
-                    suite(&fs::read_to_string(&xml)?, required.names.get(key))?,
-                    Some(review::sha256_file(&xml)?),
+                    suite(&report, required.names.get(key))?,
+                    Some(crate::phone_assets::digest(&report)),
                 )
             };
             unchanged(dir.path(), &hashes)?;
@@ -342,7 +382,7 @@ impl Studio {
                     .and_then(|s| s.to_str())
                     .context("Invalid verification directory")?
                     .to_owned(),
-                log: review::sha256_file(&log)?,
+                log: crate::phone_assets::digest(&text),
                 xml,
             });
         }
@@ -430,6 +470,37 @@ mod tests {
             fs::write(xml,r#"<test-run passed="1" total="1" skipped="0" failed="0" inconclusive="0" result="Passed"><test-case result="Passed" name="Fixture"/></test-run>"#).unwrap();
         }
     }
+    #[tokio::test]
+    async fn the_inspected_log_survives_a_late_writer_and_cannot_be_resealed() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let writer = root.path().join("active");
+        let archive = root.path().join("Compile.log");
+        assert!(seal_log(&writer, &archive).await.is_err());
+        assert!(!archive.exists());
+        let mut live = fs::File::create_new(&writer)?;
+        live.write_all(b"Compile completed")?;
+        let seen = seal_log(&writer, &archive).await?;
+        live.write_all(b"\nClosing helper")?;
+        assert_ne!(fs::read_to_string(&writer)?, seen);
+        assert_eq!(fs::read_to_string(&archive)?, seen);
+        assert!(seal_log(&writer, &archive).await.is_err());
+        assert_eq!(fs::read_to_string(&archive)?, seen);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reject_linked_compiler_output() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let writer = root.path().join("active");
+        let archive = root.path().join("Compile.log");
+        fs::write(root.path().join("other"), "old")?;
+        std::os::unix::fs::symlink(root.path().join("other"), &writer)?;
+        assert!(seal_log(&writer, &archive).await.is_err());
+        assert!(!archive.exists());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn required_run_cannot_disappear_or_be_substituted() -> Result<()> {
         let dir = crate::worktree::tests::init_repo();
