@@ -176,17 +176,57 @@ def verify(peer, trace):
     return events
 
 
-def run(out, binary, drift=False):
+class FolderPeer(Peer):
+    """Only snapshot, status and ping are valid. A draft must never request a plan."""
+    def __init__(self, out):
+        super().__init__(out, False)
+        directory = self.root / "Assets/Props"
+        directory.mkdir()
+        (directory / "Marker.png").write_bytes(png(50))
+        (directory / "Marker.png.meta").write_bytes(metadata("3" * 32))
+
+    def request(self, req, trace):
+        need(req["command"] == "ping" or req["args"].get("action") in {"snapshot", "status"},
+             "Drop attempted to plan or mutate an asset")
+        return super().request(req, trace)
+
+    def verify_drop(self, trace):
+        need("MAGS_MOVE_OFFLINE_FAILED" not in trace and self.snapshots == 1 and not self.moves
+             and not self.plans and self.pending is None, "Unexpected drop operation")
+        records = rows(trace)
+        need([r["step"] for r in records] == ["ctrl-5", "select"] and all(
+            r["active"] is True and r["dirty"] is False and r["focus"] == "pane" for r in records),
+            "Drop started outside Project")
+        marks = [line for line in trace.splitlines() if line.startswith("MAGS_FOLDER_DROP")]
+        need(marks == ["MAGS_FOLDER_DROP draft Props/01 Amber.png", "MAGS_FOLDER_DROP cancelled"],
+             "Missing or repeated drag or cancellation")
+        expected = dict(initial(), **{"Assets/Props/Marker.png": png(50),
+                                      "Assets/Props/Marker.png.meta": metadata("3" * 32)})
+        base = self.root / "Assets"
+        need(base.resolve(strict=True) == base and not base.is_symlink(), "Changed asset root")
+        paths = list(base.rglob("*"))
+        need(len(paths) == len(expected) + 1 and all(not p.is_symlink() for p in paths)
+             and all((self.root / k).is_file() and (self.root / k).stat().st_nlink == 1
+                     and (self.root / k).read_bytes() == v for k, v in expected.items()),
+             "Drop changed the asset or importer")
+        return dict(scope="native mouse, synthetic read-only bridge", steps=marks,
+                    unchanged=len(expected), plans=0, moves=0)
+
+
+def run(out, binary, drift=False, folder_drop=False):
+    need(not (folder_drop and drift), "Folder drops cannot commit")
     binary = binary.resolve(strict=True)
     out = out.resolve()
     out.mkdir()
-    peer = Peer(out, drift)
+    peer = FolderPeer(out) if folder_drop else Peer(out, drift)
     bridge = peer.bridge
     prefs = str(peer.root / "Library/Preferences")
     env = dict(PATH=os.defpath, HOME=str(out), XDG_CONFIG_HOME=prefs, APPDATA=prefs, LANG="en_US.UTF-8",
                MAGS_EDITOR="1", MAGS_EDITOR_LAB=str(peer.root), MAGS_CHECK_INPUT="asset-move-offline",
                MAGS_CHECK_DRAW="1", MAGS_DISABLE_STREAM="1", MAGS_MOVE_NONCE=peer.nonce,
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    if folder_drop:
+        env["MAGS_MOVE_DROP"] = "1"
     for key in ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "SYSTEMROOT"):
         if key in os.environ:
             env[key] = os.environ[key]
@@ -222,6 +262,11 @@ def run(out, binary, drift=False):
             if proc.poll() is None:
                 proc.kill()
     need(proc.returncode == 0 and not any((bridge / "inbox").glob("*.json")), "Exited with a pending request")
+    if folder_drop:
+        receipt = peer.verify_drop(log.read_text())
+        (out / "verified.json").write_text(json.dumps(receipt, indent=2))
+        print("PASS native folder drop and Escape, no request or write")
+        return
     events = verify(peer, log.read_text())
     (out / "observations.json").write_text(json.dumps(dict(drift=drift, events=events, plans=peer.plans,
                                                              moves=peer.moves), indent=2))

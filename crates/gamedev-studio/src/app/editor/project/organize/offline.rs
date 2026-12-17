@@ -133,6 +133,104 @@ fn mouse(w: &mut Window, cx: &mut gpui::App, position: Position, down: bool, up:
     }
 }
 
+fn moving(w: &mut Window, cx: &mut gpui::App, position: Position) {
+    w.dispatch_event(
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Default::default(),
+        }),
+        cx,
+    );
+}
+
+async fn drop_on_folder(
+    this: &gpui::WeakEntity<StudioApp>,
+    cx: &mut gpui::AsyncApp,
+    root: &Path,
+    nonce: &str,
+    window: gpui::AnyWindowHandle,
+) -> Result<()> {
+    let (source, target) = this.update(cx, |s, _| -> Result<_> {
+        let e = &s.editor;
+        ensure!(
+            session(s, root, nonce) && e.project.form.is_none() && e.project_focused(),
+            "drop scope changed"
+        );
+        Ok((
+            e.asset_replay_point(SOURCE).context("missing source")?,
+            e.project.drop_hit.get().context("missing folder target")?,
+        ))
+    })??;
+    ensure!(source != target, "overlapping drop targets");
+    for phase in 0..5 {
+        ensure!(
+            this.update(cx, |s, _| session(s, root, nonce))?,
+            "lost drop session"
+        );
+        cx.update_window(window, |_, w, cx| -> Result<()> {
+            ensure!(w.is_window_active(), "lost drop focus");
+            match phase {
+                0 => mouse(w, cx, source, true, false),
+                1 => moving(w, cx, gpui::point(source.x + px(12.), source.y)),
+                2 | 3 => moving(w, cx, target),
+                _ => mouse(w, cx, target, false, true),
+            }
+            Ok(())
+        })??;
+        cx.background_executor()
+            .timer(Duration::from_millis(140))
+            .await;
+    }
+    let field = this.update(cx, |s, cx| -> Result<_> {
+        let e = &s.editor;
+        let f = e
+            .project
+            .form
+            .as_ref()
+            .context("drop did not open move form")?;
+        ensure!(
+            session(s, root, nonce)
+                && f.window == window
+                && f.source == Path::new(SOURCE)
+                && f.field.read(cx).text == "Props/01 Amber.png"
+                && !f.checking
+                && !f.committing
+                && f.review.is_none(),
+            "incorrect or committed drop draft"
+        );
+        Ok(f.field.clone())
+    })??;
+    println!("MAGS_FOLDER_DROP draft Props/01 Amber.png");
+    cx.background_executor()
+        .timer(Duration::from_millis(2200))
+        .await;
+    ensure!(
+        this.update(cx, |s, _| session(s, root, nonce))?,
+        "project changed before cancellation"
+    );
+    cx.update_window(window, |_, w, cx| -> Result<()> {
+        ensure!(
+            w.is_window_active() && field.read(cx).focus_handle().is_focused(w),
+            "lost draft focus"
+        );
+        w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
+        Ok(())
+    })??;
+    cx.background_executor()
+        .timer(Duration::from_millis(300))
+        .await;
+    ensure!(
+        this.update(cx, |s, _| session(s, root, nonce)
+            && s.editor.project.form.is_none()
+            && s.editor.project.selected() == Some(Path::new(SOURCE))
+            && s.editor.project.moving.is_none())?,
+        "drop cancellation failed"
+    );
+    println!("MAGS_FOLDER_DROP cancelled");
+    Ok(())
+}
+
 async fn replay(
     this: &gpui::WeakEntity<StudioApp>,
     cx: &mut gpui::AsyncApp,
@@ -140,6 +238,7 @@ async fn replay(
     nonce: &str,
 ) -> Result<()> {
     let start = Instant::now();
+    let folder = std::env::var("MAGS_MOVE_DROP").as_deref() == Ok("1");
     let (window, pane, prompt, channel) = loop {
         cx.background_executor()
             .timer(Duration::from_millis(100))
@@ -152,7 +251,7 @@ async fn replay(
             let e = &s.editor;
             if !session(s, root, nonce)
                 || e.project.refreshing.is_some()
-                || e.files.len() != 2
+                || e.files.len() != if folder { 3 } else { 2 }
                 || e.busy
             {
                 return None;
@@ -251,6 +350,9 @@ async fn replay(
                 break result;
             }
         };
+        if folder && i == 2 {
+            return drop_on_folder(this, cx, root, nonce, window).await;
+        }
         cx.update_window(window, |_, w, cx| -> Result<()> {
             let prompt_focus = prompt.read(cx).focus_handle();
             let focus = if pane.is_focused(w) {

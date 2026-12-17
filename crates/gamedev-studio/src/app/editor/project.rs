@@ -107,6 +107,8 @@ fn to_tile(mut rgba: image::RgbaImage) -> Tile {
 pub(super) struct Browser {
     #[cfg(debug_assertions)]
     pub(super) start_sample: bool,
+    #[cfg(debug_assertions)]
+    drop_hit: std::rc::Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>>,
     folder: Option<PathBuf>,
     page: Vec<usize>,
     task: Option<Arc<()>>,
@@ -663,8 +665,10 @@ impl Browser {
         }
         for (index, (name, location)) in choices.into_iter().enumerate() {
             let active = !self.favorites_only && location == self.folder;
-            nav = nav.child(
-                div()
+            #[cfg(debug_assertions)]
+            let measure = location.as_deref() == Some(Path::new("Assets/Props"))
+                && std::env::var_os("MAGS_MOVE_DROP").is_some();
+            let folder_tile = div()
                     .id(("project-folder", index))
                     .flex_none()
                     .px_2()
@@ -684,8 +688,15 @@ impl Browser {
                         s.editor.search.clear();
                         w.focus(&s.pane_focus(w), cx);
                         cx.notify()
-                    })),
-            );
+                    }));
+            #[cfg(debug_assertions)]
+            let folder_tile = folder_tile.when(measure, |d| {
+                let hit = self.drop_hit.clone();
+                d.relative().child(gpui::canvas(|_, _, _| {}, move |b, _, _, _| {
+                    hit.set(Some(b.center()));
+                }).absolute().left_0().top_0().size_full())
+            });
+            nav = nav.child(folder_tile);
         }
         let mut bar = self.selection_badge(row().flex_none().child(nav.flex_1().min_w_0()), cx);
         if self.children.len() > 20 && query.is_empty() && !self.favorites_only {
