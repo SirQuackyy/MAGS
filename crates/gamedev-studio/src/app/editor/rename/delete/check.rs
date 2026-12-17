@@ -34,6 +34,56 @@ fn isolated(app: &StudioApp) -> Option<PathBuf> {
     .then(|| root.clone())
 }
 
+async fn activate_fixture(
+    this: &gpui::WeakEntity<StudioApp>,
+    cx: &mut gpui::AsyncApp,
+    root: &std::path::Path,
+    send: &async_channel::Sender<(Operation, Instant)>,
+) -> Result<()> {
+    let started = Instant::now();
+    let (window, focus) = loop {
+        cx.background_executor()
+            .timer(Duration::from_millis(100))
+            .await;
+        ensure!(
+            started.elapsed() < Duration::from_secs(12),
+            "no isolated window"
+        );
+        if let Some(window) = this.update(cx, |s, _| {
+            let e = &s.editor;
+            if isolated(s).as_deref() != Some(root)
+                || !send.same_channel(&e.link.as_ref()?.send)
+                || e.state["epoch"] != "offline-delete"
+                || !e.connected
+                || e.busy
+            {
+                return None;
+            }
+            Some((e.windows.main?, s.focus.clone()))
+        })? {
+            break window;
+        }
+    };
+    cx.update_window(window, |_, w, cx| {
+        cx.activate(true);
+        w.activate_window();
+        w.focus(&focus, cx);
+    })?;
+    let started = Instant::now();
+    while !cx.update_window(window, |_, w, _| {
+        w.is_window_active() && focus.is_focused(w)
+    })? {
+        ensure!(
+            started.elapsed() < Duration::from_secs(5),
+            "inactive fixture window"
+        );
+        cx.background_executor()
+            .timer(Duration::from_millis(80))
+            .await;
+    }
+    Ok(())
+}
+
 impl StudioApp {
     pub(in crate::app::editor) fn check_delete_review(&mut self, cx: &mut Context<Self>) {
         let Some(root) = isolated(self) else { return };
@@ -51,9 +101,14 @@ impl StudioApp {
         self.editor.received(Reply::Snapshot(snapshot()));
         self.editor.message = "Offline Delete input fixture · no Unity connection".into();
         self._tasks.push(cx.spawn(async move |this,cx| {
+            if let Err(reason) = activate_fixture(&this, cx, &root, &send).await {
+                println!("MAGS_DELETE_STOP {reason}");
+                cx.update(|cx| cx.quit());
+                return;
+            }
             let steps=["ctrl-1","wrong-panel","ctrl-4","held-delete","ime-delete","review-key",
                 "ack-cancel","enter","review-click","ack-escape","escape","review-action","ack-stale",
-                "tab","switch-twin","enter","prefab","blocked","reset","review-key","ack-confirm",
+                "tab","switch-twin","enter","prefab","blocked","reset","ctrl-5","project-delete","ctrl-4","review-key","ack-confirm",
                 "tab","held-enter","ime-enter","ctrl-z","enter","finish"];
             let key=if cfg!(target_os="macos") {"cmd-backspace"} else {"delete"};
             for (i,step) in steps.into_iter().enumerate(){
@@ -97,7 +152,8 @@ impl StudioApp {
                     let buttons=e.delete_review.as_ref().map(|d|(d.cancel.clone(),d.confirm.clone()));
                     let mut row=json!({"step":step,"i":i,"action":action,"panel":format!("{:?}",e.panel),
                         "selected":e.state["selection"]["id"],"prefab":e.state["selection"]["prefab"],
-                        "path":e.delete_review.as_ref().map(|d|d.path.clone()),"busy":e.busy});
+                        "path":e.delete_review.as_ref().map(|d|d.path.clone()),"busy":e.busy,
+                        "projectBlocked":e.message.starts_with("Project Delete is disabled.")});
                     row["ready"]=s.delete_ready().into();
                     cx.notify();
                     Some((handle,buttons,hit,row))
@@ -124,7 +180,7 @@ impl StudioApp {
                         other if other.starts_with("ack-")=>(),
                         other=>{
                             let chord=match other {
-                                "wrong-panel"|"held-delete"|"ime-delete"|"review-key"|"blocked"=>key,
+                                "wrong-panel"|"held-delete"|"ime-delete"|"review-key"|"blocked"|"project-delete"=>key,
                                 "held-enter"|"ime-enter"=>"enter",
                                 key=>key,
                             };

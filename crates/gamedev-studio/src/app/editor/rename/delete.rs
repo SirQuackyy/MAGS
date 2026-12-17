@@ -102,6 +102,14 @@ impl StudioApp {
         if !self.editor_unobstructed() {
             return;
         }
+        if self.tab == Tab::Home && self.editor.project_focused() {
+            if !self.editor.busy && self.editor.project.can_change_selection() {
+                self.editor.message =
+                    "Project Delete is disabled. MAGS cannot restore deleted assets yet.".into();
+                cx.notify();
+            }
+            return;
+        }
         let Some(target) = self.delete_target() else {
             self.editor.message="Delete needs one non-prefab leaf in the active Hierarchy and a ready Unity Editor.".into();
             cx.notify();

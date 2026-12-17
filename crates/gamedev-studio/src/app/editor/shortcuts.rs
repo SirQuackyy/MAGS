@@ -522,9 +522,11 @@ impl StudioApp {
                 return;
             }
         }
-        if action.0 == Command::ReviewDelete && (!w.is_window_active() || !self.focus.is_focused(w)
-            || self.editor.windows.main != Some(w.window_handle()) || self.editor.panel != Panel::Hierarchy) {
-            return;
+        if action.0 == Command::ReviewDelete {
+            let hierarchy = self.focus.is_focused(w) && self.editor.windows.main == Some(w.window_handle())
+                && self.editor.panel == Panel::Hierarchy;
+            let project = self.tab == Tab::Home && self.editor.project_focused() && self.project_owns_window(w);
+            if !w.is_window_active() || !(hierarchy || project) { return; }
         }
         if action.0 == Command::Rename && self.editor.panel == Panel::Project {
             if self.tab==Tab::Home && self.editor.can_rename_asset() && self.project_owns_window(w) {
@@ -727,7 +729,7 @@ impl StudioApp {
             && (hierarchy || project && self.editor.can_rename_asset()) && profile::current("f2")=="f2" {
                 Command::Rename
             } else { cmd };
-        if cmd==Command::ReviewDelete && (!hierarchy || ev.prefer_character_input || ev.is_held) { return; }
+        if cmd==Command::ReviewDelete && (!(hierarchy || project) || ev.prefer_character_input || ev.is_held) { return; }
         if cmd==Command::Rename && !hierarchy && !project {return;}
         if (matches!(cmd, Command::OpenAsset | Command::SelectAllAssets)
             || (self.editor.panel==Panel::Project && self.tab==Tab::Home

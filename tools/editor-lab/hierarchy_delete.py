@@ -14,7 +14,7 @@ from review_inputs import need
 
 STEPS = ("ctrl-1 wrong-panel ctrl-4 held-delete ime-delete review-key "
          "ack-cancel enter review-click ack-escape escape review-action ack-stale "
-         "tab switch-twin enter prefab blocked reset review-key ack-confirm "
+         "tab switch-twin enter prefab blocked reset ctrl-5 project-delete ctrl-4 review-key ack-confirm "
          "tab held-enter ime-enter ctrl-z enter finish").split()
 TWIN = "Offline fixture.unity  /  Pier  /  Lantern  ·  2"
 
@@ -25,14 +25,17 @@ def verify(lines):
     need([r["step"] for r in rows] == STEPS, "Incomplete or repeated input sequence")
     need([(i, r["action"]) for i, r in enumerate(rows) if r["action"] is not None] ==
          [(6, "reviewDelete"), (9, "reviewDelete"), (12, "reviewDelete"),
-          (20, "reviewDelete"), (26, "deleteObject")],
+          (23, "reviewDelete"), (29, "deleteObject")],
          "Expected four read-only offers and one exact confirmation")
     for i, row in enumerate(rows):
-        showing = i in (6, 7, 9, 10, 12, 13, 14, 15) or 20 <= i <= 25
-        expected = "confirm" if i == 14 or 22 <= i <= 25 else "cancel" if showing else "editor"
-        need(row["i"] == i and row["busy"] is (i == 26), f"Unexpected pending command at {i}")
+        showing = i in (6, 7, 9, 10, 12, 13, 14, 15) or 23 <= i <= 28
+        expected = "confirm" if i == 14 or 25 <= i <= 28 else "cancel" if showing else "editor"
+        need(row["i"] == i and row["busy"] is (i == 29), f"Unexpected pending command at {i}")
         if i > 0:
-            need(row["panel"] == ("Scene" if i < 3 else "Hierarchy"), f"Wrong panel at {i}")
+            panel = "Scene" if i < 3 else "Project" if i in (20, 21) else "Hierarchy"
+            need(row["panel"] == panel, f"Wrong panel at {i}")
+        if i == 21:
+            need(row["projectBlocked"] is True, "Missing Project Delete explanation")
         need(row["selected"] == ("first" if i in (14, 15) else "second"), f"Wrong twin at {i}")
         need(row["prefab"] is (i in (16, 17)), f"Unexpected prefab status at {i}")
         need(row["path"] == (TWIN if showing else None), f"Review path changed at {i}")

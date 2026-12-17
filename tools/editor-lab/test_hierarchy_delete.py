@@ -14,12 +14,13 @@ def fixture():
     }
     output = []
     for i, step in enumerate(STEPS):
-        focus = "confirm" if i == 25 else controls.get(step, "editor")
+        focus = "confirm" if i == 28 else controls.get(step, "editor")
         button = focus != "editor"
         output.append(dict(i=i, step=step, busy=step == "finish",
                            action="reviewDelete" if step.startswith("ack-") else
                            "deleteObject" if step == "finish" else None,
-                           panel="Scene" if i < 3 else "Hierarchy", prefab=i in (16, 17),
+                           panel="Scene" if i < 3 else "Project" if i in (20, 21) else "Hierarchy",
+                           prefab=i in (16, 17), projectBlocked=i in (21, 22),
                            selected="first" if i in (14, 15) else "second",
                            path=TWIN if button else None, ready=button and i not in (14, 15),
                            focus=focus))
@@ -45,8 +46,9 @@ class HierarchyDeleteEvidence(unittest.TestCase):
                             (6, "path", TWIN[:-5]), (7, "focus", "confirm"),
                             (9, "action", None), (10, "busy", True), (14, "ready", True),
                             (15, "focus", "confirm"), (15, "selected", "second"),
-                            (17, "prefab", False), (23, "action", "deleteObject"),
-                            (24, "action", "undo"), (26, "action", None)]:
+                            (17, "prefab", False), (21, "projectBlocked", False),
+                            (21, "action", "deleteObject"), (26, "action", "deleteObject"),
+                            (27, "action", "undo"), (29, "action", None)]:
             with self.subTest(i=i, key=key):
                 data = fixture()
                 data[i][key] = bad
