@@ -23,6 +23,8 @@ id = "gate"
 duration = 3.0
 subject = "Pier"
 "#;
+mod timing;
+
 const VALUES: [&str; 3] = ["Harbor/Gate", "Open", "0.625"];
 
 fn live_pid() -> Option<u32> {
@@ -155,6 +157,11 @@ fn marked(root: &Path) -> bool {
 }
 
 async fn open(root: PathBuf) -> Result<Arc<Studio>> {
+    if timing::enabled() {
+        ensure!(std::env::var_os("MAGS_ANIMATOR_ATTACHED").is_none()
+            && std::env::var_os("MAGS_ANIMATOR_RETENTION").is_none(),
+            "timing replay requires a fresh offline fixture");
+    }
     let home = PathBuf::from(std::env::var_os("HOME").context("missing lab home")?);
     ensure!(
         marked(&root)
@@ -308,6 +315,7 @@ impl Replay<'_> {
                         continue;
                     }
                     cx.update_window(self.window, |_, w, cx| -> Result<()> {
+                        if timing::enabled() { ensure!(w.is_window_active(), "lost timing window before {name}"); }
                         let size = w.viewport_size();
                         ensure!(
                             position.x > px(0.)
@@ -437,15 +445,16 @@ fn verify_link(text: &str) -> Result<()> {
     expected.shots[1].triggers.push(ShotTrigger {
         target: values()[0].into(),
         trigger: values()[1].into(),
-        at: 0.625,
+        at: if timing::enabled() { 3.0 } else { 0.625 },
     });
     ensure!(
         text.starts_with("# Animator input fixture\n") && cutscene::parse(text)? == expected,
         "unexpected script edit"
     );
     let plan = cutscene::plan(&expected, "lookout")?;
+    let time = if timing::enabled() { 5.0 } else { 2.625 };
     ensure!(
-        plan.signals.len() == 1 && plan.signals[0].time == 2.625 && plan.signals[0].shot == "gate",
+        plan.signals.len() == 1 && plan.signals[0].time == time && plan.signals[0].shot == "gate",
         "wrong cue"
     );
     Ok(())
@@ -589,7 +598,9 @@ impl Replay<'_> {
                             verify_link(&r.text)?;
                             ensure!(
                                 r.before.is_none()
-                                    && r.after.as_ref().is_some_and(|a| a.contains("Timeline 2.625 s"))
+                                    && r.after.as_ref().is_some_and(|a| a.contains(if timing::enabled() {
+                                        "Timeline 5.000 s"
+                                    } else { "Timeline 2.625 s" }))
                             );
                             "review"
                         }
@@ -611,11 +622,15 @@ impl Replay<'_> {
                 "closed"
             };
             ensure!(actual == stage, "wrong state after {step}, got {actual}");
-            let receipt = json!({
+            let mut receipt = json!({
                 "step":step, "stage":actual, "cues":cues, "dirty":script!=SCRIPT,
                 "shot":"gate", "diskCurrent":self.revision.matches_disk(),
                 "busy":s.cutscene_ui.busy.is_some(), "built":s.cutscene_ui.last_build.is_some()
             });
+            if timing::enabled() && cues == 1 {
+                let plan = cutscene::plan(&cutscene::parse(script)?, "lookout")?;
+                receipt["stagedMs"] = json!((plan.signals[0].time * 1000.).round() as i64);
+            }
             println!("MAGS_ANIMATOR_STATE {receipt}");
             Ok(())
         })
@@ -658,6 +673,16 @@ async fn replay(this: &WeakEntity<StudioApp>, cx: &mut AsyncApp, owner: &Arc<Stu
         revision,
         field,
     };
+    if timing::enabled() {
+        cx.update_window(window, |_, w, cx| {
+            cx.activate(true);
+            w.activate_window();
+        })?;
+        for _ in 0..35 {
+            if cx.update_window(window, |_, w, _| w.is_window_active())? { break; }
+            wait(cx, 100).await;
+        }
+    }
     lab.observe(cx, "start", SCRIPT, "closed")?;
     lab.click(cx, "cs-trigger-add").await?;
     lab.observe(cx, "add", SCRIPT, "form")?;
@@ -686,6 +711,9 @@ async fn replay(this: &WeakEntity<StudioApp>, cx: &mut AsyncApp, owner: &Arc<Stu
         lab.pick(cx,"cs-trigger-choice",true).await?;
     }
     lab.observe(cx, "filled", SCRIPT, "form")?;
+    if timing::enabled() {
+        lab.align_trigger(cx).await?;
+    }
     if std::env::var("MAGS_ANIMATOR_RETENTION").as_deref() == Ok("1") {
         lab.retention(cx)?;
     }

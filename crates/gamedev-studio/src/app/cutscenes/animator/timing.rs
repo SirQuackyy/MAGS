@@ -152,6 +152,24 @@ impl Guide {
         }
     }
 
+    #[cfg(debug_assertions)]
+    pub(super) fn check_timing(
+        &self,
+        script: &CutsceneScript,
+        index: usize,
+        text: &str,
+    ) -> Option<(f64, i64, usize)> {
+        let (local, at) = self.position(script, index, text)?;
+        Some((
+            local,
+            at,
+            self.keys
+                .iter()
+                .position(|k| k.tick == at)
+                .map_or(0, |i| i + 1),
+        ))
+    }
+
     fn label(&self, at: i64) -> String {
         let time = at as f64 / 1000.;
         if self.keys.is_empty() {
