@@ -99,6 +99,10 @@ fn target(app: &StudioApp, step: &str) -> Option<(gpui::AnyWindowHandle, gpui::P
 
 impl StudioApp {
     pub(in crate::app::editor) fn check_repeat(&mut self, cx: &mut Context<Self>) {
+        if std::env::var_os("MAGS_CHECK_FILE_REPORT").is_some() {
+            self.check_file_report(cx);
+            return;
+        }
         if std::env::var_os("MAGS_CHECK_PINNED_RGBA").is_some() {
             self.check_pinned_rgba(cx);
             return;

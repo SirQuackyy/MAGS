@@ -3,6 +3,8 @@
 use super::*;
 use std::fs::{File, Metadata};
 use std::sync::Weak;
+#[cfg(debug_assertions)]
+pub(super) mod input;
 #[cfg(test)]
 mod tests;
 
@@ -177,6 +179,8 @@ impl Item {
 
 #[derive(Default)]
 pub(super) struct State {
+    #[cfg(debug_assertions)]
+    painted: std::rc::Rc<std::cell::RefCell<Option<Value>>>,
     pub(super) oversized: Option<u64>,
     owner: Arc<()>,
     checking: bool,
@@ -254,6 +258,8 @@ impl Browser {
             .oversized
             .or_else(|| data.map(|d| d.bytes))
             .unwrap_or_default();
+        let kind = item.format();
+        let length = format!("{bytes} bytes");
         let mut card = div()
             .flex()
             .flex_col()
@@ -268,9 +274,9 @@ impl Browser {
             .child(
                 div()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(item.format()),
+                    .child(kind.clone()),
             )
-            .child(format!("{bytes} bytes"));
+            .child(length.clone());
         if let Some(data) = data {
             let grouping = if width > 330. {
                 32
@@ -279,16 +285,30 @@ impl Browser {
             } else {
                 8
             };
-            card =
-                card.child(label(item.reason()))
-                    .child(label("SHA-256 of the inspected file"))
-                    .child(
-                        div().font_family("Menlo").text_xs().children(
-                            data.sha.as_bytes().chunks(grouping).map(|line| {
-                                div().child(String::from_utf8_lossy(line).into_owned())
-                            }),
-                        ),
-                    );
+            let lines = data
+                .sha
+                .as_bytes()
+                .chunks(grouping)
+                .map(|line| String::from_utf8_lossy(line).into_owned())
+                .collect::<Vec<_>>();
+            let digest = div()
+                .font_family("Menlo")
+                .text_xs()
+                .children(lines.iter().map(|line| div().child(line.clone())));
+            #[cfg(debug_assertions)]
+            let digest = input::observe(
+                digest,
+                &self.report,
+                kind,
+                length,
+                lines,
+                item.reason(),
+                local_actions,
+            );
+            card = card
+                .child(label(item.reason()))
+                .child(label("SHA-256 of the inspected file"))
+                .child(digest);
             let owner = Arc::downgrade(&self.report.owner);
             let copy = owner.clone();
             let mut actions =
@@ -334,7 +354,8 @@ impl Browser {
             if let Some(selected) =
                 included_image(item, data).filter(|_| !self.confirm && self.pending.is_none())
             {
-                card = card.child(
+                card = card.child(repeat::measure(
+                    "output-report-image",
                     tool("output-report-image", "Inspect included image", false)
                         .tooltip(crate::app::perf::tip(selected.name()))
                         .on_click(cx.listener(move |s, _, _, cx| {
@@ -342,7 +363,8 @@ impl Browser {
                                 s.select_output(selected.clone(), cx);
                             }
                         })),
-                );
+                    cx,
+                ));
             }
         } else {
             card = card.child(div().text_color(rgb(WARN))

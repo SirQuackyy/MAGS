@@ -724,7 +724,12 @@ impl StudioApp {
                     let mut receipts = receipts::read(studio.as_ref().map(|s| &s.db), &review);
                     #[cfg(debug_assertions)]
                     if sample && review.is_empty() {
-                        if std::env::var_os("MAGS_CHECK_RECEIPT").is_some() {
+                        if std::env::var_os("MAGS_CHECK_FILE_REPORT").is_some() {
+                            match file_report::input::fixture(&path) {
+                                Ok(rows) => review = rows,
+                                Err(_) => eprintln!("MAGS_REPORT_BLOCKED fixture"),
+                            }
+                        } else if std::env::var_os("MAGS_CHECK_RECEIPT").is_some() {
                             match receipts::fixture(&path) {
                                 Ok((rows, saved)) => {
                                     review = rows;
@@ -1384,6 +1389,11 @@ impl StudioApp {
         .detach();
     }
     pub(super) fn output_page(&mut self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
+        #[cfg(debug_assertions)]
+        if self.editor.lab.is_some() && std::env::var_os("MAGS_CHECK_FILE_REPORT").is_some() {
+            // A transient loading message is not evidence for the finished frame.
+            self.editor.lab_targets.borrow_mut().clear();
+        }
         if self.editor.outputs.root != self.output_root() {
             let previous = self.editor.outputs.previous;
             self.editor.outputs.close(cx);
@@ -2052,7 +2062,7 @@ impl StudioApp {
                 .items_center()
                 .justify_center()
                 .p_4()
-                .child(label(msg))
+                .child(repeat::measure("output-message", label(msg).id("output-message"), cx))
                 .gap_3()
                 .when(thumbnail, |d| {
                     d.child(
@@ -2071,10 +2081,12 @@ impl StudioApp {
                 .child(entry.map(Item::preview_title).unwrap_or(title)),
         );
         if let Some(owner) = parent {
-            heading = heading.child(
+            heading = heading.child(repeat::measure(
+                "source-output",
                 tool("source-output", format!("‹  {}", owner.name()), true)
                     .on_click(cx.listener(move |s, _, _, cx| s.select_output(owner.clone(), cx))),
-            );
+                cx,
+            ));
         } else if let Some(i) = selected {
             for (id, txt, next) in [("prev-out", "‹", false), ("next-out", "›", true)] {
                 let it = filtered[(i + if next { 1 } else { count - 1 }) % count].clone();
