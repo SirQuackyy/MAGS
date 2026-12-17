@@ -149,6 +149,7 @@ struct Blueprint:View {
 }
 struct Welcome:View {
     @EnvironmentObject var s:Studio
+    @StateObject private var account=AccountCloud()
     @State private var importing=false
     @State private var creatingWorkspace=false
     #if DEBUG && targetEnvironment(simulator)
@@ -160,10 +161,9 @@ struct Welcome:View {
         ScrollView {
             VStack(alignment:.leading,spacing:22) {
                 HStack { StudioMark(size:34); Text("MAGS Companion").font(.headline.bold()) }
-                Blueprint().frame(height:184)
-                Text("Open your workspace").font(.title.bold())
-                Label("Connect to MAGS Cloud",systemImage:"icloud").font(.headline).foregroundStyle(Color.linkBlue)
-                Text("Import your cloud profile. Open an existing project or start a new workspace here. Cloud jobs can run while your computer is off.").foregroundStyle(.secondary)
+                AccountLanding(account:account)
+                if account.owner == nil {
+                DisclosureGroup("Existing service profiles") {
                 if let p=s.profile {
                     VStack(alignment:.leading,spacing:10){
                         Label("Service profile",systemImage:"checkmark.seal").foregroundStyle(Color.signal)
@@ -187,6 +187,8 @@ struct Welcome:View {
                 }.buttonStyle(.borderedProminent).foregroundStyle(Color.ink).controlSize(.large).disabled(s.busy)
                 Text("Choose the profile JSON from your trusted MAGS deployment. Check the service address before signing in.").font(.footnote).foregroundStyle(.secondary)
                 if let note=s.note { Text(note).foregroundStyle(.orange).font(.callout) }
+                }
+                }
             }.padding(26)
         }.background(Color.ink.ignoresSafeArea())
         .sheet(isPresented:$local){
@@ -578,5 +580,139 @@ struct CloudTools:View {
             let updated=try await s.write(in:base) { api in try await api.addAsset(tool,data:data,in:base) }
             status="Saved to checkpoint \(updated.head.revision)."
         } catch { status=error.localizedDescription }
+    }
+}
+
+private struct ModelPreference:View {
+    @ObservedObject var account:AccountCloud
+    let owner:String
+    let mode:String
+    let title:String
+    @State private var draft=""
+    @State private var editingRevision:Int?
+    var body:some View {
+        if let choice=account.models[mode] {
+            VStack(alignment:.leading,spacing:8) {
+                HStack {
+                    Text(title).font(.subheadline.bold())
+                    Spacer()
+                    Menu("Choose") {
+                        ForEach((mode=="local" ? ["default"] : []) + ["gpt-5.4-mini","gpt-5.4","gpt-6-luna"],id:\.self) { name in
+                            Button(name=="default" ? "Codex default" : name) {
+                                if editingRevision==nil {editingRevision=choice.revision}
+                                draft=name
+                            }
+                        }
+                    }
+                }
+                HStack {
+                    TextField("Model ID",text:Binding(get:{editingRevision==nil ? choice.id : draft},set:{value in
+                        if editingRevision==nil {editingRevision=choice.revision}
+                        draft=value
+                    })).textFieldStyle(.roundedBorder).autocorrectionDisabled().textInputAutocapitalization(.never)
+                    Button("Save"){
+                        guard let revision=editingRevision else{return}
+                        let model=draft.trimmingCharacters(in:.whitespacesAndNewlines)
+                        Task{await account.perform{
+                            try await account.setModel(mode,model,revision,owner)
+                            editingRevision=nil;draft=""
+                        }}
+                    }.disabled(editingRevision==nil || choice.revision != editingRevision || draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                }
+                if let revision=editingRevision {
+                    if revision != choice.revision {Text("Another device saved "+choice.id+".").font(.footnote)}
+                    Button("Use saved model"){editingRevision=nil;draft=""}.font(.footnote)
+                }
+            }
+        }
+    }
+}
+
+private struct AccountLanding:View {
+    @ObservedObject var account:AccountCloud
+    @State private var name=""
+    @State private var provider="openai"
+    @State private var secret=""
+    @State private var baseRevision:Int?
+    var body:some View {
+        VStack(alignment:.leading,spacing:18) {
+            if account.owner == nil {
+                Blueprint().frame(height:160)
+                Text("Your studio, anywhere").font(.largeTitle.bold())
+                Text("Sign in with the same account on your computer and phone to share projects and manage cloud access.").foregroundStyle(.secondary)
+                Button { Task {await account.login(false)} } label:{
+                    Text("Sign in").frame(maxWidth:.infinity)
+                }.buttonStyle(.borderedProminent).foregroundStyle(Color.ink)
+                Button { Task {await account.login(true)} } label:{
+                    Text("Create account").frame(maxWidth:.infinity)
+                }.buttonStyle(.bordered)
+                Label("Use your email and an authenticator app. Password recovery is available at sign-in.",systemImage:"lock.shield").font(.footnote).foregroundStyle(.secondary)
+            } else {
+                HStack {Text("Your studio").font(.title.bold());Spacer()
+                    Button("Refresh"){Task{await account.perform{try await account.refresh()}}}
+                }
+                Text("Projects").font(.headline)
+                ForEach(account.projects.indices,id:\.self){ i in
+                    let p=account.projects[i]
+                    VStack(alignment:.leading){
+                        Text(p["name"] ?? "Project").font(.headline)
+                        Text(p["status"]=="NEEDS_GITHUB" ? "Connect a private GitHub repository" : p["status"] ?? "").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                if let login=account.github {
+                Label("Private repositories belong to @\(login) on GitHub.",systemImage:"lock.fill").font(.footnote)
+                TextField("New project name",text:$name).textFieldStyle(.roundedBorder)
+                Button("Create private project"){Task{await account.perform{try await account.create(name);name=""}}}.disabled(name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                } else {
+                    Text("Connect your personal GitHub account in the MAGS portal, then refresh here. Your private repositories will stay under your GitHub account.").foregroundStyle(.secondary)
+                    Link("Sign in to GitHub",destination:URL(string:AccountCloud.profile.api+"/login")!)
+                        .buttonStyle(.borderedProminent)
+                }
+                Divider()
+                if let owner=account.owner {
+                    Text("Models for new jobs").font(.headline)
+                    Text("Choose a suggestion or enter an available model ID. Changes sync to your other devices.").font(.footnote).foregroundStyle(.secondary)
+                    ModelPreference(account:account,owner:owner,mode:"api",title:"OpenAI API · cloud").id(owner+"-api")
+                    ModelPreference(account:account,owner:owner,mode:"local",title:"Codex · local").id(owner+"-local")
+                    Divider()
+                }
+                Text("Connected devices").font(.headline)
+                Text(account.devices.joined(separator:" · ")).foregroundStyle(.secondary)
+                Divider()
+                Text("Provider keys").font(.headline)
+                Picker("Provider",selection:$provider){
+                    Text("OpenAI").tag("openai");Text("Tripo").tag("tripo")
+                    Text("ElevenLabs").tag("elevenlabs")
+                }.onChange(of:provider){_,_ in secret="";baseRevision=nil}
+                SecureField("New API key",text:$secret).textFieldStyle(.roundedBorder).autocorrectionDisabled().textInputAutocapitalization(.never)
+                    .onChange(of:secret){_,value in
+                        if value.isEmpty {baseRevision=nil}
+                        else if baseRevision==nil {baseRevision=account.revisions[provider]}
+                    }
+                HStack {
+                    Button("Save key"){Task{await account.perform{
+                        guard let rev=baseRevision else{throw Issue.conflict}
+                        try await account.save(provider,secret,rev);secret=""
+                    }}}.disabled(secret.count<8)
+                    if account.connected.contains(provider) {
+                        Button("Remove key",role:.destructive){Task{await account.perform{
+                            try await account.save(provider,nil,account.revisions[provider] ?? -1);secret=""
+                        }}}
+                    }
+                }
+                Button("Sign out"){secret="";name="";Task{await account.logout()}}
+            }
+            if account.busy {ProgressView()}
+            if let text=account.notice {Text(text).foregroundStyle(.orange).font(.footnote)}
+        }.disabled(account.busy).controlSize(.large)
+        .task {
+            await account.perform{try await account.refresh(register:true)}
+            while !Task.isCancelled {
+                do {try await Task.sleep(for:.seconds(30))} catch{return}
+                if account.owner != nil && secret.isEmpty && UIApplication.shared.applicationState == .active {
+                    await account.perform{try await account.refresh()}
+                }
+            }
+        }
     }
 }

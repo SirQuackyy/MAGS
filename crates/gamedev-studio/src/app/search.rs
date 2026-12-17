@@ -158,6 +158,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("companion-recovery.md", "Workflow recovery, pause and task results"),
     ("FEATURES.md", "Features — the full catalog"),
     ("project-layout.md", "Project layout & role ownership"),
+    ("aws-accounts.md", "MAGS sign-in, GitHub projects and provider keys"),
     ("agentbridge-protocol.md", "Unity bridge protocol"),
     ("agent-tool-parity.md", "Agent tool parity"),
     ("merge-recovery.md", "Recover a blocked merge, compare files and review agent proposals"),

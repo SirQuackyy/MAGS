@@ -2041,10 +2041,13 @@ version = "0.4.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "base64 0.22.1",
  "gpui",
  "gpui_platform",
  "image",
  "jiff 1.1.1",
+ "keyring",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
@@ -2059,6 +2062,9 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tray-icon",
+ "ureq",
+ "url",
+ "uuid",
 ]
 
 [[package]]

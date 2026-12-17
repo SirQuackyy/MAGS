@@ -31,6 +31,10 @@ anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+base64.workspace = true
+uuid.workspace = true
+url = "2.5"
+ureq.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
@@ -40,12 +44,17 @@ jiff.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 tray-icon.workspace = true
+keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+rustls.workspace = true
 
 # macOS: Metal backend; compile its shaders at run time so building from source needs only the
 # Xcode Command Line Tools (the offline `metal` compiler ships with full Xcode only).
 # `font-kit` is REQUIRED: without it gpui_platform_macos falls back to a no-op text system and the
 # window renders with no text at all (buttons, labels and titles all blank).
 [target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["runtime_shaders", "font-kit"] }
 
 [dev-dependencies]

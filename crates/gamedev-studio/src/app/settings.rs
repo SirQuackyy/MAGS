@@ -2,6 +2,8 @@
 
 #[path = "shared_workflows.rs"]
 mod shared_workflows;
+#[path = "account.rs"]
+mod account;
 use super::StudioApp;
 use crate::widgets::{button, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, rgb, Context, Entity, SharedString};
@@ -116,6 +118,13 @@ fn cloud_payload(action: &str, input: &str) -> Option<String> {
 }
 
 pub struct SettingsForm {
+    account: account::Overview,
+    account_busy: bool,
+    account_note: String,
+    account_name: Entity<TextInput>,
+    cloud_model: Entity<TextInput>,
+    local_model: Entity<TextInput>,
+    legacy_profiles: bool,
     workspace: Entity<TextInput>,
     workflow_prompt: Entity<TextInput>,
     cloud_choices: std::collections::HashMap<String,bool>,
@@ -149,6 +158,11 @@ fn input(cx: &mut Context<StudioApp>, placeholder: &str, value: String) -> Entit
 impl SettingsForm {
     pub fn new(cfg: &StudioConfig, cx: &mut Context<StudioApp>) -> Self {
         Self {
+            account: Default::default(), account_busy: false, account_note: String::new(),
+            account_name: input(cx, "New project name", String::new()),
+            cloud_model: input(cx, "Cloud model ID", String::new()),
+            local_model: input(cx, "Local model ID or default", String::new()),
+            legacy_profiles: false,
             synced: crate::backend::preferences::values(cfg),
             workflow_prompt: cx.new(|cx| TextInput::new(cx, "Feature request or review feedback", true)),
             cloud_choices: Default::default(),
@@ -228,11 +242,104 @@ impl StudioApp {
         format!("Sync · {}", view.head)
     }
 
+    fn account_action(&mut self, action:account::Action, cx:&mut Context<Self>){
+        if self.settings.account_busy {return}
+        let signing_out=matches!(&action,account::Action::Logout);
+        let creating=matches!(&action,account::Action::Create(_));
+        let model_edit=match &action {account::Action::SaveModel(mode,..)=>Some(*mode),_=>None};
+        self.settings.account_busy=true;
+        self.settings.account_note="Connecting securely…".into();
+        if let account::Action::Login(ref flow)=action {cx.open_url(&flow.url)}
+        cx.notify();
+        cx.spawn(async move |this,cx|{
+            let result=cx.background_executor().spawn(async move{account::perform(action)}).await;
+            let _=this.update(cx,|app,cx|{
+                let s=&mut app.settings;
+                s.account_busy=false;
+                if signing_out {
+                    s.account=Default::default();
+                    for field in [&s.cloud_model,&s.local_model,&s.account_name] {
+                        field.update(cx,|t,cx|{t.text.clear();cx.notify()});
+                    }
+                }
+                match result {
+                    Ok(mut data)=>{
+                        let reset = data.owner != s.account.owner || model_edit.is_none();
+                        for (mode,field,previous,next) in [
+                            ("api",&s.cloud_model,&s.account.cloud,&mut data.cloud),
+                            ("local",&s.local_model,&s.account.local,&mut data.local),
+                        ] {
+                            if reset || model_edit==Some(mode) || field.read(cx).text==previous.model {
+                                field.update(cx,|t,cx|{t.text=next.model.clone();cx.notify()});
+                            } else {
+                                // Keep the unsaved draft tied to its original server revision.
+                                next.revision=previous.revision;
+                                next.model=previous.model.clone();
+                            }
+                        }
+                        s.account=data;
+                        s.account_note.clear();
+                        if signing_out||creating {s.account_name.update(cx,|t,cx|{t.text.clear();cx.notify()});}
+                    },
+                    Err(_)=>s.account_note=if signing_out {"Couldn’t confirm sign-out. Remove this device from another session."}else if model_edit.is_some(){"Couldn’t save the model. Refresh to review recent changes and check the model ID."}else{"Couldn’t sync this account. Check your connection or sign in again."}.into(),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
     pub(super) fn cloud_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let panel = self.nav.sections.panel("Project sync");
-        let Some(studio) = self.backend.studio() else {
-            return panel.child(div().text_sm().text_color(rgb(MUTED)).child("Open or create the desktop project, then connect it here. Use the same pairing name on iPhone."));
-        };
+        let s=&self.settings;
+        let mut panel = self.nav.sections.panel("MAGS account");
+        if s.account.signed_in {
+            panel=panel
+                .child(div().text_sm().text_color(rgb(ACCENT)).child("Your studio"))
+                .child(div().text_sm().child("Models for new jobs"))
+                .child(div().text_sm().text_color(rgb(MUTED)).child("Enter a model ID available to your account. Use default for the local Codex default."))
+                .child(div().flex().gap_2().child(div().flex_1().child(s.cloud_model.clone()))
+                    .child(button("account-cloud-model","Save cloud model",ACCENT).on_click(cx.listener(|this,_,_,cx|{
+                        let s=&this.settings;
+                        let name=s.cloud_model.read(cx).text.trim().to_owned();
+                        if !name.is_empty(){this.account_action(account::Action::SaveModel("api",name,s.account.cloud.revision,s.account.owner.clone()),cx)}
+                    }))))
+                .child(div().flex().gap_2().child(div().flex_1().child(s.local_model.clone()))
+                    .child(button("account-local-model","Save local model",ACCENT).on_click(cx.listener(|this,_,_,cx|{
+                        let s=&this.settings;
+                        let name=s.local_model.read(cx).text.trim().to_owned();
+                        if !name.is_empty(){this.account_action(account::Action::SaveModel("local",name,s.account.local.revision,s.account.owner.clone()),cx)}
+                    }))))
+                .child(div().text_sm().child(format!("Projects · {}",s.account.projects.join("  ·  "))))
+                .child(div().text_sm().child(format!("Devices · {}",s.account.devices.join("  ·  "))))
+                .child(div().text_sm().text_color(rgb(MUTED)).child(s.account.github.as_ref().map(|u|format!("New private repositories belong to @{u} on GitHub.")).unwrap_or_else(||"Sign in to your own GitHub in the account portal, then refresh.".into())))
+                .when(s.account.github.is_some(),|panel|panel.child(div().flex().gap_2().child(div().flex_1().child(s.account_name.clone()))
+                    .child(button("account-new","Create private project",ACCENT).on_click(cx.listener(|this,_,_,cx|{
+                        let name=this.settings.account_name.read(cx).text.trim().to_owned();
+                        if !name.is_empty(){this.account_action(account::Action::Create(name),cx)}
+                    })))))
+                .child(div().flex().flex_wrap().gap_2()
+                    .child(button("account-refresh","Refresh",ACCENT).on_click(cx.listener(|this,_,_,cx|this.account_action(account::Action::Resume,cx))))
+                    .child(button("account-portal",if s.account.github.is_none(){"Sign in to GitHub"}else{"Manage account"},ACCENT).on_click(cx.listener(|_,_,_,cx|cx.open_url(account::API))))
+                    .child(button("account-exit","Sign out",MUTED).on_click(cx.listener(|this,_,_,cx|this.account_action(account::Action::Logout,cx)))));
+        } else {
+            let login=|id:&'static str,label:&'static str,create:bool,cx:&mut Context<Self>|button(id,label,if create{MUTED}else{ACCENT})
+                .on_click(cx.listener(move|this,_,_,cx|{
+                    if this.settings.account_busy{return}
+                    match account::Login::begin(create){
+                        Ok(flow)=>this.account_action(account::Action::Login(flow),cx),
+                        Err(_)=>{this.settings.account_note="Close the other sign-in window and try again.".into();cx.notify();}
+                    }
+                }));
+            panel=panel.child(div().text_sm().text_color(rgb(TEXT)).child("Your studio, anywhere"))
+                .child(div().text_sm().text_color(rgb(MUTED)).child("Use one account on your computer and phone. Sign in securely in your browser."))
+                .child(div().flex().flex_wrap().gap_2()
+                    .child(login("account-login","Sign in",false,cx))
+                    .child(login("account-signup","Create account",true,cx))
+                    .child(button("account-resume","Resume session",MUTED).on_click(cx.listener(|this,_,_,cx|this.account_action(account::Action::Resume,cx)))));
+        }
+        if !s.account_note.is_empty(){panel=panel.child(div().text_sm().text_color(rgb(MUTED)).child(s.account_note.clone()));}
+        let Some(studio) = self.backend.studio() else {return panel};
+        panel=panel.child(button("existing-profile",if s.legacy_profiles{"Hide existing profiles"}else{"Existing service profiles"},MUTED)
+            .on_click(cx.listener(|this,_,_,cx|{this.settings.legacy_profiles=!this.settings.legacy_profiles;cx.notify()})));
+        if !s.legacy_profiles {return panel}
         let root = studio.paths.root.clone();
         let view = self.settings.connections.lock().unwrap().get(&root).cloned().unwrap_or_default();
         let action = |id: &'static str, label: &'static str, verb: &'static str, cx: &mut Context<Self>| {
