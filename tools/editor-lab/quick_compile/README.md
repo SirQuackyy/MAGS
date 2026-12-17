@@ -74,3 +74,27 @@ Require one passing test, four `MAGS_UNITY_COMPILER` receipts alternating CS0103
 ### Offline checks
 
 Run `python3 -B -m unittest discover -s tools/editor-lab/quick_compile -p 'test_*.py'` without invoking the Editor. These cases use placeholders in temporary directories and exercise the seed verifier separately.
+
+### Review a checked compile without making a decision
+
+Use a closed, previously sealed QuickCompile seed, a core library test executable and a MAGS development executable with debug assertions. The two executables must include the receipt-only producer and archive viewer respectively. Use the same reviewed revision for both. Keep the local seed parent private, canonical and short as described above. The producer needs two new sibling directories named `QuickReceipt` and `QuickReceiptRun`. The script creates them once. Never remove or reuse an issued directory to retry an uncertain run.
+
+Set `Q` to the sealed seed, `SEAL` to its independently retained digest, `CORE` and `BIN` to the canonical executable paths, and `OUT` to a fresh absolute location outside a checkout or game. From the root of the reviewed MAGS source, run the stages separately.
+
+```bash
+set -eu
+umask 077
+S="$PWD/tools/editor-lab/quick_compile"
+P="$(dirname "$Q")"
+DIGEST="$(python3 -IB "$S/receipt.py" produce --core "$CORE" --seed "$Q" --seal "$SEAL")"
+test "$DIGEST" = "$(cat "$P/QuickReceiptRun/verified.sha256")"
+```
+
+This runs only the ignored `engine::verification::quick_compile::archive::quick_edit_unity_receipt_only` test. Unity compiles two private exports. The broken checkpoint must fail with CS0103 and the corrected candidate must pass. The producer uses the normal one-task scheduler with scripted Codex replies, verifies the candidate and sealed log while it owns the original checkout, and exits before all decision attempts. It retains the one-file fixture diff, hashes and IDs without exporting the original checkout, raw compiler log, service keys or database. The reviewed producer hash and successful test transcript bind the artifact to this local run. Keep the digest and transcript together in private storage.
+
+```bash
+python3 -IB "$S/receipt.py" replay --archive "$P/QuickReceipt" --digest "$DIGEST" \
+  --binary "$BIN" --out "$OUT"
+```
+
+Replay verifies the original producer transcript, receipt and seed digest before starting the desktop under the loopback-only profile. The desktop uses an empty disposable owner and the ordinary range and receipt UI. There is no decision target. It checks the packet before each click, expands the receipt twice, hides it and closes the review, then reopens the same snapshot and rejects the old callback. For a screenshot, watch `input.log` for the first `MAGS_ARCHIVE_REVIEW` with step `rv-receipt-hide`. The expanded panel remains visible for 1.6 seconds. A successful `verified.json` covers the archived compile and displayed identities. It does not establish live project readiness, Apply, Discard, recheck, EditMode or PlayMode results.
