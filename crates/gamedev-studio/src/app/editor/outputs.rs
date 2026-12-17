@@ -24,6 +24,7 @@ mod presentation;
 mod repeat;
 mod seams;
 mod texels;
+mod texture_impact;
 #[cfg(debug_assertions)]
 mod repeat_input;
 mod receipts;
@@ -1810,6 +1811,9 @@ impl StudioApp {
                 }
             }
             let comparison = b.loaded.as_ref().and_then(|l| l.comparison.as_ref());
+            if let Some(report) = comparison.and_then(|c| c.texture) {
+                info = info.child(report.panel(b, (w,h), cx));
+            }
             if item.parent_submission().is_some() {
                 if let Some(change) = comparison {
                     info = info.child(change.details());

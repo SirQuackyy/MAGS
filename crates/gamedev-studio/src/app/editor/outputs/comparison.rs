@@ -7,6 +7,7 @@ pub(super) struct Comparison {
     pub(super) plan: ImportPlan,
     selected: usize,
     pub(super) current: Option<Photo>,
+    pub(super) texture: Option<texture_impact::Report>,
     pub(super) pair: Option<versions::Pair>,
     pair_unavailable: bool,
 }
@@ -56,7 +57,7 @@ impl Comparison {
                     rel: change.destination.clone().into(),
                     review: None,
                 };
-                let loaded = decode_output(&target, active)?;
+                let loaded = decode_output(&target, &active)?;
                 ensure!(
                     loaded.sha == before.sha256 && loaded.bytes == before.bytes,
                     "Current file changed. Refresh Review."
@@ -64,7 +65,15 @@ impl Comparison {
                 current = loaded.photo;
             }
         }
+        let texture = texture_impact::Report::read(
+            output,
+            change.current.is_some(),
+            current.as_ref(),
+            &active,
+        );
+        ensure!(active(), "Selection changed");
         Ok(Some(Self {
+            texture,
             plan,
             selected,
             current,
