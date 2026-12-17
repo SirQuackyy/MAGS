@@ -27,6 +27,7 @@ enum Edit {
 
 #[derive(Clone, Default)]
 struct TimingFrame {
+    part: cue_read::Part,
     delta: [i32; 2],
     imported: Option<Arc<cutscene::CueValues>>,
 }
@@ -38,6 +39,7 @@ struct Timing {
     undo: Vec<TimingFrame>,
     redo: Vec<TimingFrame>,
     review: Option<Arc<cutscene::CueValues>>,
+    choices: Option<cue_read::Choices>,
     revision: Arc<()>,
     read_watch: Option<camera::readback::Watch>,
 }
@@ -70,6 +72,7 @@ enum Act {
     Edit,
     Camera,
     ReadUnity(bool),
+    CuePart(cue_read::Part),
     CameraChannel(Option<usize>),
     CameraKeys(camera::readback::KeyPick),
     CameraInspect(usize),
@@ -134,6 +137,7 @@ impl Transport {
             source,
             frame: TimingFrame::default(),
             review: None,
+            choices: None,
             revision: Arc::new(()),
             read_watch: None,
             length: false,
@@ -238,6 +242,7 @@ impl Transport {
         }
         d.revision = Arc::new(());
         d.review = None;
+        d.choices = None;
         self.notice = None;
         Ok(())
     }
@@ -336,9 +341,7 @@ impl Transport {
         let draft = self.draft.as_ref().unwrap();
         let d = draft.timing().unwrap();
         let (orig, old_length) = d.source.times([0; 2]);
-        let (time, length) = d.times();
-        let time = d.review.as_ref().map_or(time, |v| v.offset);
-        let length = d.review.as_ref().and_then(|v| v.clip_duration).or(length);
+        let (time, length) = d.display_times();
         let m = self.selected_event().unwrap();
         let p = &self.source.as_ref().unwrap().2;
         let (kind, colour) = m.style();
@@ -531,6 +534,7 @@ impl StudioApp {
             Act::Edit => t.arm(editor),
             Act::Camera => t.arm_camera(editor),
             Act::ReadUnity(_)
+            | Act::CuePart(_)
             | Act::CameraChannel(_)
             | Act::CameraKeys(_)
             | Act::CameraInspect(_) => return,

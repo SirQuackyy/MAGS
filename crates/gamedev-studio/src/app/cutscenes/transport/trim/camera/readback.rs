@@ -356,7 +356,7 @@ impl StudioApp {
         }
         if matches!(
             action,
-            Act::CameraChannel(_) | Act::CameraKeys(_) | Act::CameraInspect(_)
+            Act::CameraChannel(_) | Act::CameraKeys(_) | Act::CameraInspect(_) | Act::CuePart(_)
         ) && !self
             .cutscene_ui
             .revision
@@ -529,15 +529,29 @@ impl StudioApp {
             }
             Edit::Timing(d) => {
                 let request = match (d.review.is_some(), action) {
+                    (true, Act::ReadUnity(true) | Act::CuePart(_))
+                        if *stale || ui.transport.notice.as_deref() == Some(cue_read::CHANGED) =>
+                    {
+                        return true
+                    }
+                    (true, Act::CuePart(part)) => {
+                        ui.transport.notice = d.choose_part(part).err().map(report);
+                        cx.notify();
+                        return true;
+                    }
                     (true, Act::ReadUnity(true)) => Request::Accept,
                     (true, _) => {
                         if matches!(action, Act::Command(Command::Cancel)) {
                             d.review = None;
+                            d.choices = None;
                             d.revision = Arc::new(());
                             if !*stale {
                                 ui.transport.notice = None;
                             }
-                        } else if matches!(action, Act::Command(Command::Save)) && !*stale {
+                        } else if matches!(action, Act::Command(Command::Save))
+                            && !*stale
+                            && ui.transport.notice.is_none()
+                        {
                             ui.transport.notice =
                                 Some("Use the timing in a draft before saving.".into());
                         }
