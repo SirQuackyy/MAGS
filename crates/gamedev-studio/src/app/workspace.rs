@@ -130,8 +130,11 @@ impl StudioApp {
                 // Never send another project's request or reference images by accident.
                 let saved = self.park_draft(cx);
                 self.workspace_ui.drafts.insert(previous, saved);
-                self.constraints.update(cx, |p, _| p.text.clear());
-                self.feedback.update(cx, |p, _| p.text.clear());
+                self.constraints.update(cx, |p, _| p.take());
+                self.feedback.update(cx, |p, _| p.take());
+                self.decisions = Default::default();
+                self.palette_open = false;
+                self.retire_output_decisions(cx);
                 self.model = crate::state::Model { review_dirty: true, backlog_dirty: true, setup_dirty: true, ..Default::default() };
                 self.home = Default::default();
                 self.playtest_ui = Default::default();

@@ -520,6 +520,7 @@ pub(super) struct Browser {
     request: Option<Arc<()>>,
     task: Option<Arc<()>>,
     viewer: Option<Entity<AssetPreview>>,
+    decision_visit: Arc<()>,
     pub(super) confirm: bool,
     frame: usize,
     advance_at: Option<Instant>,
@@ -620,6 +621,7 @@ impl Browser {
         self.error = None;
         self.loading = false;
         self.confirm = false;
+        self.decision_visit = Arc::new(());
     }
     pub(super) fn close(&mut self, cx: &mut Context<StudioApp>) {
         self.release(cx);
@@ -1287,8 +1289,54 @@ fn photographic(
     )
 }
 
+/// A mouse-up on a previous selection, even on the same project path and
+/// numeric id, must never turn into a decision about the replacement.
+struct OutputDecision {
+    owner: crate::app::decisions::Owner,
+    selection: std::sync::Weak<()>,
+    item: ReviewItem,
+    plan: Option<studio_core::review::ImportPlan>,
+    confirm: bool,
+}
+
+impl OutputDecision {
+    fn capture(s: &StudioApp) -> Option<Arc<Self>> {
+        let b = &s.editor.outputs;
+        if s.editor.lab.is_some() || s.tab != Tab::Review || b.pending.is_some() || b.media_current {
+            return None;
+        }
+        Some(Arc::new(Self {
+            owner: crate::app::decisions::Owner::capture(s)?,
+            selection: Arc::downgrade(&b.decision_visit),
+            item: b.chosen.as_ref()?.decision_target()?.clone(),
+            plan: b.loaded.as_ref().and_then(|l|l.comparison.as_ref()).map(|c|c.plan.clone()),
+            confirm: b.confirm,
+        }))
+    }
+
+    fn listener(
+        painted: &Option<Arc<Self>>,
+        action: usize,
+    ) -> impl Fn(&mut StudioApp, &gpui::ClickEvent, &mut Window, &mut Context<StudioApp>) + 'static + use<> {
+        let painted = painted.clone();
+        move |s, _, w, cx| {
+            if let Some(ticket) = &painted {
+                if w.is_window_active() && cx.active_window()==Some(w.window_handle()) && w.pending_input().is_none() {
+                    s.decide_output(action, ticket, cx);
+                }
+            }
+        }
+    }
+}
+
 impl StudioApp {
-    fn decide_output(&mut self, action: usize, cx: &mut Context<Self>) {
+    pub(in crate::app) fn retire_output_decisions(&mut self, cx: &mut Context<Self>) {
+        if self.editor.lab.is_none() && self.editor.outputs.root.is_some() {
+            self.editor.outputs.close(cx);
+        }
+    }
+    fn decide_output(&mut self, action: usize, ticket:&OutputDecision, cx: &mut Context<Self>) {
+        let Some(studio) = ticket.owner.resolve(self) else { return };
         let b = &mut self.editor.outputs;
         let Some(it) = b.chosen.as_ref().and_then(Item::decision_target) else {
             return;
@@ -1296,22 +1344,12 @@ impl StudioApp {
         if it.status != ReviewStatus::Pending || b.pending.is_some() || b.media_current {
             return;
         }
-        let Some(studio) = self.backend.studio() else {
-            return;
-        };
+        if ticket.confirm != b.confirm || !ticket.selection.ptr_eq(&Arc::downgrade(&b.decision_visit))
+            || ticket.plan.as_ref()!=b.loaded.as_ref().and_then(|l|l.comparison.as_ref()).map(|c|&c.plan)
+            || !crate::app::decisions::same_row(it,&ticket.item) || self.editor.lab.is_some()
+            || b.root.as_ref()!=Some(&studio.paths.root) {return}
         let id = it.id;
-        let matches = studio.db.review_item(id).ok().flatten().is_some_and(|r| {
-            r.status == ReviewStatus::Pending
-                && r.sha256 == it.sha256
-                && r.path == it.path
-                && r.worktree == it.worktree
-                && r.revision == it.revision
-                && r.idea_id == it.idea_id
-                && r.auto_report == it.auto_report
-                && r.kind == it.kind
-                && r.role == it.role
-        });
-        if !matches || self.editor.lab.is_some() {
+        if !crate::app::decisions::current_pending(&studio,it) {
             b.error = Some("Review changed · refresh before deciding".into());
             cx.notify();
             return;
@@ -1337,6 +1375,7 @@ impl StudioApp {
             0 if plan.is_some() && b.error.is_none() => {
                 if !b.confirm {
                     b.confirm = true;
+                    b.decision_visit = Arc::new(());
                     cx.notify();
                     return;
                 }
@@ -1348,9 +1387,13 @@ impl StudioApp {
         };
         let token = Arc::new(());
         b.pending = Some(token.clone());
+        b.decision_visit = Arc::new(());
         b.decision_notice = None;
         let root = studio.paths.root.clone();
+        let owner = Arc::downgrade(&studio);
+        let reviewed = ticket.item.clone();
         let done = self.backend.rt.spawn(async move {
+            ensure!(crate::app::decisions::current_pending(&studio,&reviewed), "Review changed before dispatch");
             if let Some(receipt) = recovery {
                 studio.restore_import_receipt(id, receipt).await
             } else if decision == ReviewDecision::Accept {
@@ -1368,7 +1411,9 @@ impl StudioApp {
                 Err(_) => Some(receipts::UNKNOWN.to_owned()),
             };
             let _ = this.update(cx, |s, cx| {
-                if s.output_root().as_ref() != Some(&root) {
+                let Some(studio) = s.backend.studio() else {return};
+                if !owner.ptr_eq(&Arc::downgrade(&studio)) || !s.workspace_ui.owns_draft(&studio)
+                    || s.output_root().as_ref() != Some(&root) {
                     return;
                 }
                 let b = &mut s.editor.outputs;
@@ -1385,7 +1430,7 @@ impl StudioApp {
                     if same {
                         b.error = Some(reason);
                     }
-                } else if let Some(studio) = s.backend.studio() {
+                } else {
                     if matches!(action, 0 | 3) {
                         b.latest_import = Some(id);
                     }
@@ -1424,6 +1469,7 @@ impl StudioApp {
             self.editor.outputs.previous = previous;
             self.scan_outputs(None, cx)
         }
+        let decision = OutputDecision::capture(self);
         let b = &mut self.editor.outputs;
         let left = if width < 970. { 166. } else { 216. };
         let right = if width < 970. { 210. } else { 267. };
@@ -1843,7 +1889,7 @@ impl StudioApp {
                             .child(label("Restore the review record and clear matching staged copies. The Git commit stays unchanged."))
                             .when(b.pending.is_none(), |d| d.child(
                                 tool("restore-receipt", "Restore receipt", true)
-                                    .on_click(cx.listener(|s,_,_,cx| s.decide_output(3,cx)))
+                                    .on_click(cx.listener(OutputDecision::listener(&decision, 3)))
                             )),
                     };
                 } else if r.status == ReviewStatus::Pending {
@@ -1858,10 +1904,10 @@ impl StudioApp {
                                 row()
                                     .flex_wrap()
                                     .child(tool("reject-output", "Reject", false).on_click(
-                                        cx.listener(|s, _, _, cx| s.decide_output(2, cx)),
+                                        cx.listener(OutputDecision::listener(&decision, 2)),
                                     ))
                                     .child(tool("return-output", "Send back", false).on_click(
-                                        cx.listener(|s, _, _, cx| s.decide_output(1, cx)),
+                                        cx.listener(OutputDecision::listener(&decision, 1)),
                                     )),
                             )
                             .when(!has_note, |d| {
@@ -1882,7 +1928,7 @@ impl StudioApp {
                                         },
                                         true,
                                     )
-                                    .on_click(cx.listener(|s, _, _, cx| s.decide_output(0, cx))),
+                                    .on_click(cx.listener(OutputDecision::listener(&decision, 0))),
                                 )
                                 .when(b.confirm, |d| {
                                     d.child(label(
@@ -1892,6 +1938,7 @@ impl StudioApp {
                                         tool("cancel-output", "Cancel", false).on_click(
                                             cx.listener(|s, _, _, cx| {
                                                 s.editor.outputs.confirm = false;
+                                                s.editor.outputs.decision_visit = Arc::new(());
                                                 cx.notify()
                                             }),
                                         ),

@@ -1,6 +1,7 @@
 //! Project-aware studio with a single workspace and global approval banners.
 
 mod studio;
+mod decisions;
 mod render_check;
 pub(crate) mod editor;
 mod workflow;
@@ -135,6 +136,7 @@ pub struct StudioApp {
     backend: Arc<Backend>,
     model: Model,
     prompt: Entity<TextInput>,
+    decisions: decisions::State,
     constraints: Entity<TextInput>,
     feedback: Entity<TextInput>,
     project_path: Entity<TextInput>,
@@ -358,10 +360,7 @@ impl StudioApp {
         .detach();
         cx.subscribe(&constraints, |this: &mut Self, input, ev: &InputEvent, cx| {
             if let InputEvent::Submit(c) = ev {
-                if !c.is_empty() {
-                    this.gate(GateDecision::EditConstraints { constraints: vec![c.clone()] }, cx);
-                    input.update(cx, |i, _| i.text.clear());
-                }
+                this.submit_constraint(&input, c, cx);
             }
         })
         .detach();
@@ -384,6 +383,7 @@ impl StudioApp {
         cx.subscribe(&palette_input, |this: &mut Self, _, ev: &InputEvent, cx| {
             match ev {
                 InputEvent::Submit(_) => {
+                    if !this.palette_open {return}
                     let m = this.palette_matches(cx);
                     if let Some(e) = m.get(this.palette_sel.min(m.len().saturating_sub(1))).cloned() {
                         this.palette_open = false;
@@ -480,6 +480,7 @@ impl StudioApp {
             backend,
             model: Model::default(),
             prompt,
+            decisions: Default::default(),
             constraints,
             feedback,
             project_path,
@@ -772,20 +773,6 @@ impl StudioApp {
             self.tab = Tab::Workflows;
         }
         self.submit_with_attachments(text, vec![], cx);
-    }
-
-    fn gate(&mut self, d: GateDecision, cx: &mut Context<Self>) {
-        let (Some(studio), Some(idea)) = (self.backend.studio(), self.model.selected_idea.clone()) else { return };
-        self.backend.spawn("gate", async move { studio.decide_gate(idea, d).await });
-        cx.notify();
-    }
-
-    fn review_decide(&mut self, id: i64, d: ReviewDecision, cx: &mut Context<Self>) {
-        let Some(studio) = self.backend.studio() else { return };
-        self.backend.spawn("review", async move { studio.review_decision(id, d).await });
-        self.preview.update(cx, |p, cx| p.clear(cx));
-        self.selected_review = None;
-        cx.notify();
     }
 
     // ------------------------------------------------------------- panes
@@ -1191,6 +1178,7 @@ impl StudioApp {
                 .children(timeline);
         };
         let awaiting = gate == Some(GateState::AwaitingApproval);
+        self.bind_plan(&idea, &bp, awaiting, cx);
         let estimate = if awaiting { self.budget_estimate_line(&idea) } else { None };
         let sev = |s: &str| match s { "blocker" => ERR, "major" => WARN, _ => MUTED };
         div()
@@ -1211,19 +1199,12 @@ impl StudioApp {
                         div()
                             .flex().flex_wrap()
                             .gap_2()
-                            .child(primary("approve", "Approve plan", OK).on_click(cx.listener(|this, _, _, cx| this.gate(GateDecision::Approve, cx))))
+                            .child(primary("approve", "Approve plan", OK).on_click(self.plan_click(decisions::PlanAction::Approve,cx)))
                             .when(uncommitted > 0, |d| {
-                                d.child(primary("sp-approve", format!("💾 Save point & approve ({uncommitted} changes)"), WARN).on_click(cx.listener(|this, _, _, cx| {
-                                    let (Some(studio), Some(idea)) = (this.backend.studio(), this.model.selected_idea.clone()) else { return };
-                                    this.backend.spawn("gate", async move { studio.save_point_and_approve(idea).await });
-                                    this.uncommitted = 0;
-                                    cx.notify();
-                                })))
+                                d.child(primary("sp-approve", format!("💾 Save point & approve ({uncommitted} changes)"), WARN)
+                                    .on_click(self.plan_click(decisions::PlanAction::SaveAndApprove,cx)))
                             })
-                            .child(button("reject", "Reject", ERR).on_click(cx.listener(|this, _, _, cx| {
-                                let reason = this.feedback.update(cx, |f, _| f.take());
-                                this.gate(GateDecision::Reject { reason }, cx);
-                            }))),
+                            .child(button("reject", "Reject", ERR).on_click(self.plan_click(decisions::PlanAction::Reject,cx))),
                     )
                     .child(self.constraints.clone())
                     .child(div().text_xs().text_color(rgb(MUTED)).child("Enter adds the constraint and re-drafts the blueprint (with a fresh critique pass)."))
@@ -1407,12 +1388,7 @@ impl StudioApp {
             .gap_3()
             .child(sections.panel("Review queue")
                 .when(self.review.iter().any(|i| i.status == ReviewStatus::Pending && i.auto_pass), |d| {
-                d.child(button("accept-all", "✔ Accept all items that passed the automated checks", OK).on_click(cx.listener(|this, _, _, cx| {
-                    let ids: Vec<i64> = this.review.iter().filter(|i| i.status == ReviewStatus::Pending && i.auto_pass && Some(&i.idea_id) == this.model.selected_idea.as_ref().or(Some(&i.idea_id))).map(|i| i.id).collect();
-                    for id in ids {
-                        this.review_decide(id, ReviewDecision::Accept, cx);
-                    }
-                })))
+                d.child(button("accept-all", "✔ Accept all items that passed the automated checks", OK).on_click(self.passing_click(cx)))
             })
                 .children(items.into_iter().take(80).map(|it| {
                 let id = it.id;
@@ -1437,9 +1413,10 @@ impl StudioApp {
                     .child(div().flex_1().min_w_0().text_xs().text_color(rgb(TEXT)).truncate().child(it.path.rsplit('/').next().unwrap_or(&it.path).to_owned()))
                     .child(div().text_xs().text_color(rgb(MUTED)).child(format!("r{}", it.revision)))
                     .child(chip(format!("{:?}", it.status), c))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected_review = Some(id);
-                        if let Some(it) = this.review.iter().find(|i| i.id == id).cloned() {
+                    .on_click(self.workflow_click(cx,move |this, studio, cx| {
+                        if this.tab!=Tab::Review || !studio.db.review_item(id).ok().flatten().is_some_and(|now|decisions::same_row(&it,&now)){return}
+                        if let Some(it) = this.review.iter().find(|r| decisions::same_row(r,&it)).cloned() {
+                            this.selected_review = Some(id);
                             let abs = it.worktree.join(&it.path);
                             let abs = if abs.exists() { abs } else { it.destination.as_ref().map(|d| it.worktree.join(d)).unwrap_or(abs) };
                             this.preview.update(cx, |p, cx| p.load(abs, it.kind, it.previews.clone(), it.auto_report.clone(), cx));
@@ -1450,7 +1427,6 @@ impl StudioApp {
             .child(sections.panel("Selection")
                 .when_some(sel_item, |d, it| {
                 let pending = it.status == ReviewStatus::Pending;
-                let id = it.id;
                 d.child(section("INSPECTOR"))
                     .child(self.preview.clone())
                     .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} · {} · asset id {}", it.idea_id, it.role.display_name(), it.asset_id.clone().unwrap_or("-".into()))))
@@ -1460,19 +1436,9 @@ impl StudioApp {
                             div()
                                 .flex()
                                 .gap_2()
-                                .child(primary("accept", "✔ Accept & Import to Unity", OK).on_click(cx.listener(move |this, _, _, cx| this.review_decide(id, ReviewDecision::Accept, cx))))
-                                .child(button("sendback", "↺ Send Back for Improvement", ACCENT).on_click(cx.listener(move |this, _, _, cx| {
-                                    let feedback = this.feedback.update(cx, |f, _| f.take());
-                                    if feedback.trim().is_empty() {
-                                        this.backend.log(Level::Warn, "review", "write feedback for the agent first");
-                                        return;
-                                    }
-                                    this.review_decide(id, ReviewDecision::SendBack { feedback }, cx)
-                                })))
-                                .child(button("rjct", "✖ Reject", ERR).on_click(cx.listener(move |this, _, _, cx| {
-                                    let reason = this.feedback.update(cx, |f, _| f.take());
-                                    this.review_decide(id, ReviewDecision::Reject { reason: if reason.is_empty() { "rejected".into() } else { reason } }, cx)
-                                }))),
+                                .child(primary("accept", "✔ Accept & Import to Unity", OK).on_click(self.review_click(&it,decisions::ItemAction::Accept,cx)))
+                                .child(button("sendback", "↺ Send Back for Improvement", ACCENT).on_click(self.review_click(&it,decisions::ItemAction::SendBack,cx)))
+                                .child(button("rjct", "✖ Reject", ERR).on_click(self.review_click(&it,decisions::ItemAction::Reject,cx))),
                         )
                     })
             }))
