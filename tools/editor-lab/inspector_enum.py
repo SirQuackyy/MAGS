@@ -152,8 +152,8 @@ def run(out, binary, hold_ms=0):
     run_peer(out, binary, hold_ms, Peer, verify, attached=False)
 
 
-def run_peer(out, binary, hold_ms, peer_type, check, *, attached, scripts=False, fields=False, gradient=False, layers=False, curve=False, rendering=False, handoff=False, color=False, flags=False):
-    need(sum((attached, gradient, layers, curve, rendering, handoff, color, flags)) <= 1, 'Select only one Inspector replay')
+def run_peer(out, binary, hold_ms, peer_type, check, *, attached, scripts=False, fields=False, gradient=False, layers=False, curve=False, rendering=False, handoff=False, color=False, flags=False, rotation=False):
+    need(sum((attached, gradient, layers, curve, rendering, handoff, color, flags, rotation)) <= 1, 'Select only one Inspector replay')
     need(not fields or (attached and not scripts), "The field finder needs its own attached fixture")
     need(not scripts or attached, 'The script filter requires an attached-component fixture')
     binary = binary.resolve(strict=True)
@@ -175,6 +175,8 @@ def run_peer(out, binary, hold_ms, peer_type, check, *, attached, scripts=False,
         env["MAGS_GRADIENT_VIEW"] = "1"
     if curve:
         env["MAGS_CURVE_VIEW"] = "1"
+    if rotation:
+        env["MAGS_ROTATION_VIEW"] = "1"
     if color:
         env["MAGS_COLOR_VIEW"] = "1"
     if handoff:
@@ -224,6 +226,8 @@ def run_peer(out, binary, hold_ms, peer_type, check, *, attached, scripts=False,
         print("PASS native GPUI synthetic Inspector · 17 observations · 10 clicks · one fresh mask edit")
     elif flags:
         print("PASS native GPUI synthetic Inspector · 17 observations · 10 clicks · one fresh script flags edit")
+    elif rotation:
+        print("PASS native GPUI synthetic Inspector · raw and axis rotations · signed prior value · one fresh in-memory edit")
     elif color:
         print("PASS native GPUI synthetic Inspector · RGBA and stale alpha previews · two reads · one fresh in-memory edit")
     elif handoff:

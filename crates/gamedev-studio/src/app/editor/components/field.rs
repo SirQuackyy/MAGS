@@ -11,6 +11,8 @@ pub(super) struct Draft {
     pub(super) enum_hit: Option<std::rc::Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>>>,
     #[cfg(debug_assertions)]
     pub(super) color_hits: Option<color::Paint>,
+    #[cfg(debug_assertions)]
+    pub(super) rotation_hits: Option<rotation::Paint>,
     option_scroll: Option<gpui::ScrollHandle>,
 }
 
@@ -302,6 +304,12 @@ impl StudioApp {
             scroll
         });
         c.field = Some(Draft {
+            #[cfg(debug_assertions)]
+            rotation_hits: (command["kind"] == rotation::KIND && self.editor.lab.is_some()
+                && self.editor.state["rotationFixture"] == true
+                && std::env::var("MAGS_ROTATION_VIEW").as_deref() == Ok("1")
+                && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("inspector-enum"))
+                .then(Default::default),
             #[cfg(debug_assertions)]
             color_hits: (command["kind"] == "color" && self.editor.lab.is_some()
                 && self.editor.state["colorFixture"] == true

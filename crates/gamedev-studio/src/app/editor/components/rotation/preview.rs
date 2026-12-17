@@ -3,7 +3,9 @@ use gpui::{point, Bounds, PathBuilder, Pixels};
 
 const COLORS: [u32; 3] = [0xff7d7d, 0x81d793, 0x70b6ff];
 
-fn sample(label: &'static str, q: Q) -> gpui::Div {
+fn sample(label: &'static str, q: Q, _draft: &field::Draft) -> gpui::Div {
+    #[cfg(debug_assertions)]
+    let paint = _draft.rotation_hits.clone();
     // Fixed orthographic view from (1,1,-1), identical for both rotations.
     let axis = axes(q);
     let chart = gpui::canvas(
@@ -16,6 +18,8 @@ fn sample(label: &'static str, q: Q) -> gpui::Div {
             if scale < 4. {
                 return;
             }
+            #[cfg(debug_assertions)]
+            let mut drawn = 0;
             for ([x, y, z], ink) in axis.into_iter().zip(COLORS) {
                 let end = center
                     + point(
@@ -27,11 +31,31 @@ fn sample(label: &'static str, q: Q) -> gpui::Div {
                 path.line_to(end);
                 if let Ok(path) = path.build() {
                     window.paint_path(path, rgb(ink));
+                    #[cfg(debug_assertions)]
+                    {
+                        drawn += 1;
+                    }
                 }
                 window.paint_quad(gpui::fill(
                     Bounds::new(end - point(px(2.), px(2.)), gpui::size(px(4.), px(4.))),
                     rgb(ink),
                 ));
+            }
+            #[cfg(debug_assertions)]
+            if let Some(positions) = &paint {
+                let mask = window.content_mask().bounds;
+                if drawn == 3
+                    && scale >= 25.
+                    && mask.contains(&bounds.origin)
+                    && mask.contains(
+                        &(bounds.origin
+                            + point(bounds.size.width - px(1.), bounds.size.height - px(1.))),
+                    )
+                {
+                    let mut hits = positions.get();
+                    hits[usize::from(label == "Draft")] = Some((bounds, q));
+                    positions.set(hits);
+                }
             }
         },
     )
@@ -83,8 +107,8 @@ pub(in crate::app::editor::components) fn comparison(
     body = body
         .child(
             shell::row()
-                .child(sample("Original", before))
-                .child(sample("Draft", q)),
+                .child(sample("Original", before, draft))
+                .child(sample("Draft", q, draft)),
         )
         .child(info.child(div().flex_1()).child(change));
     Some(body)

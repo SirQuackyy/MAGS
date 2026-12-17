@@ -176,7 +176,7 @@ async fn replay(
         !script_flags || flag_input::marked(root, nonce),
         "Wrong script flags fixture"
     );
-    if std::env::var_os("MAGS_COLOR_VIEW").is_some() {
+    if std::env::var_os("MAGS_COLOR_VIEW").is_some() || std::env::var_os("MAGS_ROTATION_VIEW").is_some() {
         return color_input::run(this, cx, root, nonce, (window, pane, channel), hold).await;
     }
     if std::env::var_os("MAGS_HANDOFF_VIEW").is_some() {

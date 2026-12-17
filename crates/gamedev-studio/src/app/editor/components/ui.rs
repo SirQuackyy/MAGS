@@ -1138,6 +1138,9 @@ impl Cards<'_> {
                 {
                     Some("property-edit-color")
                 }
+                ("property-edit", _) if _action["path"] == "facing" && _action["kind"] == rotation::KIND => {
+                    Some("property-edit-rotation")
+                }
                 ("property-edit", _) if _action["path"] == "m_Intensity" => {
                     Some("property-intensity")
                 }

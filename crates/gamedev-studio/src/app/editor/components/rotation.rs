@@ -5,6 +5,10 @@ use super::*;
 pub(super) const KIND: &str = "Quaternion";
 type Q = [f32; 4];
 
+#[cfg(debug_assertions)]
+pub(super) type Paint =
+    std::rc::Rc<std::cell::Cell<[Option<(gpui::Bounds<gpui::Pixels>, [f32; 4])>; 2]>>;
+
 fn unit(value: &Value) -> Option<Q> {
     let numbers = value.as_array()?;
     if numbers.len() != 4 {
