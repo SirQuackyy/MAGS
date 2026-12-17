@@ -6,7 +6,7 @@ const MIN_HEIGHT: f32 = 680.;
 const MIN_WIDTH: f32 = 800.;
 const MIN_UPPER: f32 = 510.;
 
-fn height_for(width: f32, height: f32, ratio: f32) -> Option<f32> {
+pub(super) fn height_for(width: f32, height: f32, ratio: f32) -> Option<f32> {
     (width.is_finite()
         && height.is_finite()
         && ratio.is_finite()
@@ -20,6 +20,19 @@ impl Layouts {
         self.active == Mode::Studio
             && !matches!(tab, Tab::Home | Tab::Review | Tab::Lane(_))
             && self.placement(Mode::Studio, Group::Assets).is_none()
+    }
+
+    pub(in crate::app::editor) fn column_for(
+        &self,
+        tab: Tab,
+        geometry: &tool_dock::Geometry,
+    ) -> bool {
+        self.tool_assets
+            && self.project_under_tool
+            && self.can_offer_tool_row(tab)
+            && !geometry.below
+            && geometry.tool_width.is_finite()
+            && geometry.tool_width >= 580.
     }
 
     fn fresh_tool_row(&self, painted: &Self, tab: Tab) -> Option<Move> {
@@ -51,7 +64,7 @@ impl Editor {
     }
 
     pub(in crate::app::editor) fn tool_rail_inset(&self, tab: Tab, height: f32) -> f32 {
-        if self.tool_row_visible(tab) {
+        if self.tool_row_visible(tab) && !self.dock.asset_column {
             // The row is present only after the main viewport passed the width check.
             height_for(MIN_WIDTH, height, self.bottom).map_or(0., |h| h + 5.)
         } else {
@@ -125,6 +138,67 @@ impl Editor {
                     | Command::VerifyLocalLfs
                     | Command::CompareConflict
             )
+    }
+
+    pub(in crate::app::editor) fn tool_column_control(
+        &self,
+        tab: Tab,
+        cx: &mut Context<StudioApp>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let owner = Arc::downgrade(&self.keys);
+        let visit = Arc::downgrade(&self.dock.visit_token);
+        let surface = Arc::downgrade(&self.dock.asset_visit);
+        let painted = self.layouts;
+        let (label, tip) = if self.dock.asset_column {
+            (
+                "Full row",
+                "Move Project and Console below the whole window.",
+            )
+        } else if painted.project_under_tool {
+            ("Auto row", "Under-tool placement resumes when a side tool is at least 580 px wide. Click to keep the full row.")
+        } else {
+            (
+                "Under tool",
+                "Move Project and Console under the side tool when it is at least 580 px wide.",
+            )
+        };
+        let button = div()
+            .id("tool-column-toggle")
+            .px_1()
+            .h(px(24.))
+            .rounded_sm()
+            .flex_none()
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .child(label)
+            .when(painted.project_under_tool, |d| d.bg(rgb(0x2858c9)))
+            .hover(|d| d.bg(rgb(0x404858)))
+            .tooltip(crate::app::perf::tip(format!(
+                "{tip}\n{}",
+                shortcuts::label(Command::ToolRowPlacement)
+            )))
+            .on_click(cx.listener(move |s, _, w, cx| {
+                if !s.move_window(w)
+                    || !s.editor_unobstructed()
+                    || cx.active_window() != Some(w.window_handle())
+                    || s.tab != tab
+                    || !s.tool_column_ready()
+                    || !owner.ptr_eq(&Arc::downgrade(&s.editor.keys))
+                    || !visit.ptr_eq(&Arc::downgrade(&s.editor.dock.visit_token))
+                    || !surface.ptr_eq(&Arc::downgrade(&s.editor.dock.asset_visit))
+                    || painted != s.editor.layouts
+                {
+                    return;
+                }
+                w.focus(&s.pane_focus(w), cx);
+                s.editor_command(Command::ToolRowPlacement, cx);
+            }));
+        #[cfg(debug_assertions)]
+        let button = button
+            .relative()
+            .children(self.asset_row_mark("tool-column-toggle"));
+        button
     }
 
     pub(in crate::app::editor) fn tool_row_toggle(
@@ -205,6 +279,45 @@ impl Editor {
 }
 
 impl StudioApp {
+    pub(in crate::app) fn tool_column_ready(&self) -> bool {
+        let e = &self.editor;
+        self.editor_visible()
+            && e.tool_row_visible(self.tab)
+            && self.diff_review.is_none()
+            && !self.build_picker_open()
+            && !e.dock.scene_focus
+            && !e.capture
+            && e.drag.is_none()
+            && e.camera_drag.is_none()
+            && e.resizing.is_none()
+            && e.dock.moving.is_none()
+            && e.delete_review.is_none()
+            && !e.components.field_open()
+    }
+
+    pub(in crate::app::editor) fn tool_column_focused(&self, w: &Window) -> bool {
+        self.move_window(w)
+            && self.focus.is_focused(w)
+            && self.editor_unobstructed()
+            && self.tool_column_ready()
+    }
+
+    pub(in crate::app::editor) fn apply_tool_column(&mut self, cx: &mut Context<Self>) {
+        if !self.editor_unobstructed()
+            || self.editor.windows.main.is_none()
+            || self.editor.windows.main != cx.active_window()
+            || !self.tool_column_ready()
+        {
+            return;
+        }
+        let e = &mut self.editor;
+        let old = e.layouts;
+        e.layouts = Move::ToolColumn(!old.project_under_tool).preview(old, None);
+        e.save_layout();
+        e.library.remember(old, e.layouts);
+        cx.notify();
+    }
+
     // No new write routes. Mutating asset commands, their identity checks and
     // confirmation UI remain on the full Project page.
     pub(in crate::app::editor) fn tool_row_input(&mut self, cmd: Command, cx: &mut Context<Self>) {
@@ -269,6 +382,11 @@ mod tests {
         }
         assert!(!e.tool_row_command(Tab::Workspace, Command::Console));
         assert_eq!(e.rail_height(Tab::Workspace, 860.), 597.);
+        e.dock.show_asset_placement(Some(Tab::Workspace), true);
+        assert_eq!(e.rail_height(Tab::Workspace, 860.), 860.);
+        assert!(e.tool_row_focused(Tab::Workspace));
+        e.dock.show_asset_placement(Some(Tab::Workspace), false);
+        assert!(e.tool_row_focused(Tab::Workspace));
         e.capture = true;
         assert!(!e.tool_row_focused(Tab::Workspace));
         e.capture = false;
@@ -337,6 +455,119 @@ mod tests {
         assert!(!Move::choices(other, Tab::Materials, false).contains(&on));
         let prior = Snapshot::new("Before".into(), old);
         assert_eq!(Move::Undo.preview(next, Some(&prior)), old);
+    }
+
+    #[test]
+    fn tool_column_reflow_keeps_both_sides_named_layout_and_disk_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("layouts.json");
+        let names = dir.path().join("named.json");
+        let mut layouts = Move::ToolAssets(true).preview(Layouts::default(), None);
+        layouts.tools[0].tabs.set(Tab::Materials, true);
+        assert!(serde_json::to_value(layouts)
+            .unwrap()
+            .get("projectUnderTool")
+            .is_none());
+        let earlier = Snapshot::new("Prior".into(), layouts);
+        assert!(serde_json::to_value(&earlier)
+            .unwrap()
+            .get("projectUnderTool")
+            .is_none());
+        let mut saved = Move::ToolColumn(true).preview(layouts, None);
+        let pick = Move::choices(saved, Tab::Materials, false);
+        assert!(pick.contains(&Move::ToolColumn(false)));
+        assert!(!pick.contains(&Move::ToolColumn(true)));
+        assert_eq!(Move::Undo.preview(saved, Some(&earlier)), layouts);
+        saved.write(&path, false).unwrap();
+        let shelf = Shelf {
+            rows: vec![Snapshot::new("Material artist".into(), saved)],
+            ..Default::default()
+        };
+        Shelf::default().commit(&names, &shelf).unwrap();
+        let active_bytes = std::fs::read(&path).unwrap();
+        let named_bytes = std::fs::read(&names).unwrap();
+        let named = Shelf::load(&names).unwrap();
+        let mut restored = Layouts::default();
+        named.rows[0].apply(&mut restored);
+        // A named snapshot restores preferences, never the ownership token
+        // for another file. Compare every serialized field independently.
+        assert_eq!(restored.source, Source::New);
+        assert_eq!(
+            serde_json::to_vec(&restored).unwrap(),
+            serde_json::to_vec(&saved).unwrap()
+        );
+        assert_eq!(Layouts::load(&path), saved);
+        for mut view in [restored, Layouts::load(&path)] {
+            for leading in [true, false] {
+                view.tools[0].leading = leading;
+                let stable = view;
+                for (width, expected) in [
+                    (1310., true),
+                    (1160., true),
+                    (1159., false),
+                    (1080., false),
+                    (830., false),
+                    (1310., true),
+                ] {
+                    let geometry = view.tools[0].measure(width, 860., width * 0.19 + 5.);
+                    assert_eq!(view.column_for(Tab::Materials, &geometry), expected);
+                    assert!(geometry.camera_width() >= 240.);
+                    assert_eq!(view, stable);
+                }
+                view.tools[0].below = true;
+                let stacked = view.tools[0].measure(1310., 860., 0.);
+                assert!(!view.column_for(Tab::Materials, &stacked));
+                view.tools[0].below = false;
+                assert_eq!(view, stable);
+            }
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), active_bytes);
+        assert_eq!(std::fs::read(&names).unwrap(), named_bytes);
+    }
+
+    #[test]
+    fn tool_column_never_steals_detached_groups_or_another_presets_preferences() {
+        let default = Layouts::default();
+        let column = Move::ToolColumn(true);
+        let tab = Tab::Lighting;
+        assert_eq!(column.preview(default, None), default);
+        assert!(!Move::choices(default, tab, false).contains(&column));
+        let on = column.preview(Move::ToolAssets(true).preview(default, None), None);
+        let g = on.tools[0].measure(1440., 900., 200.);
+        assert!(on.column_for(tab, &g));
+        assert!(!on.column_for(Tab::Home, &g));
+        assert!(!on.column_for(Tab::Review, &g));
+        let floating = Move::Window(Group::Assets, true).preview(on, None);
+        assert!(!floating.column_for(tab, &g));
+        assert!(!Move::choices(floating, tab, true).contains(&Move::ToolColumn(false)));
+        assert_eq!(Move::ToolColumn(false).preview(floating, None), floating);
+        assert_eq!(
+            Move::Window(Group::Assets, false).preview(floating, None),
+            on
+        );
+        let hidden = Move::ToolAssets(false).preview(on, None);
+        assert!(!hidden.column_for(tab, &g));
+        assert_eq!(Move::ToolAssets(true).preview(hidden, None), on);
+        for active in [Mode::Review, Mode::Playtest] {
+            let mut other = Layouts { active, ..on };
+            let named = Snapshot::new("Other".into(), other);
+            assert!(!named.project_under_tool);
+            named.apply(&mut other);
+            assert!(!other.column_for(tab, &g));
+            assert!(other.project_under_tool);
+            assert_eq!(Move::ToolColumn(false).preview(other, None), other);
+            let invalid = Shelf {
+                rows: vec![Snapshot {
+                    project_under_tool: true,
+                    ..named
+                }],
+                ..Default::default()
+            };
+            assert!(invalid.validate().is_err());
+        }
+        let mut unsupported = g;
+        unsupported.tool_width = f32::INFINITY;
+        assert!(!on.column_for(tab, &unsupported));
     }
 
     #[test]

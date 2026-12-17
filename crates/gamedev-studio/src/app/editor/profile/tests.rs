@@ -376,6 +376,34 @@ fn tab_key_chords_have_one_owner_and_preserve_older_profile_assignments() {
 }
 
 #[test]
+fn tool_column_key_has_one_owner_and_yields_to_existing_custom_bindings() {
+    let raw = "ctrl-shift-alt-j";
+    let command = Command::ToolRowPlacement;
+    assert_eq!(REGISTRY.iter().filter(|r| r.0 == command || r.2 == raw).count(), 1);
+    assert!(REGISTRY.iter().any(|r| r.0 == command && r.2 == raw));
+    let mut key = Keystroke::parse(raw).unwrap();
+    assert_eq!(command_chord(&key).as_deref(), Some(raw));
+    assert!(check_target(raw, "").is_ok());
+    key.modifiers.platform = true;
+    assert_eq!(command_chord(&key), None);
+    key.modifiers.control = false;
+    assert_eq!(command_chord(&key).as_deref(), cfg!(target_os = "macos").then_some(raw));
+    key.modifiers.function = true;
+    assert_eq!(command_chord(&key), None);
+    let mut map = Remaps::from([("w".into(), raw.into())]);
+    assert!(valid(&map));
+    assert_eq!(binding(&map, raw), "");
+    assert_eq!(owner(&map, raw), Some("w"));
+    map.insert(raw.into(), "alt-f9".into());
+    assert!(valid(&map));
+    assert_eq!(owner(&map, "alt-f9"), Some(raw));
+    for reserved in ["ctrl-tab", "ctrl-shift-alt-right", "ctrl-pageup"] {
+        map.insert(raw.into(), reserved.into());
+        assert!(!valid(&map));
+    }
+}
+
+#[test]
 fn tab_key_cycle_respects_custom_bindings_modifiers_and_fixed_panel_switching() {
     for (next, raw, alias) in [
         (false, "ctrl-pageup", "alt-f8"),

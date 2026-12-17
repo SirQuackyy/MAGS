@@ -328,10 +328,16 @@ impl StudioApp {
         } else {
             None
         };
+        let column = tool_row.is_some()
+            && self.editor.layouts.column_for(self.tab, &placement.measure(width, height, rail));
         if main {
-            self.editor.dock.show_asset_row(tool_row.map(|_| self.tab));
+            self.editor.dock.show_asset_placement(tool_row.map(|_| self.tab), column);
         }
-        let tool_window_height = height - tool_row.map_or(0., |h| h + 5.);
+        let tool_window_height = if column {
+            height
+        } else {
+            height - tool_row.map_or(0., |h| h + 5.)
+        };
         let geometry = placement.measure(width, tool_window_height, rail);
         if docked && !changes {
             self.editor.dock.visit(self.tab);
@@ -1620,6 +1626,7 @@ impl StudioApp {
                         !show_log && e.lower == Panel::Console,
                     ))
                     .child(div().flex_1())
+                    .when(tool_row.is_some(), |d| d.child(e.tool_column_control(self.tab, cx)))
                     .when(tool_row.is_some() && e.lower == Panel::Project, |d| {
                         d.child(dock_button(cx, "full-project", "Full Project", false, |s| {
                             if s.editor.tool_row_visible(s.tab) {
@@ -1860,6 +1867,22 @@ impl StudioApp {
             let camera = camera.relative().children(e.asset_row_mark("tool-row-camera"));
             let tool = tool.relative().children(tool_dock::edges::mark(e, "tool-drag-panel"));
             let camera = camera.relative().children(tool_dock::edges::overlay(e, self.tab, width - rail >= 730., cx));
+            let mut lower = tool_row.map(|height| {
+                #[cfg(debug_assertions)]
+                let lower = lower.relative().children(e.asset_row_mark("tool-row-lower"));
+                lower.h(px(height)).flex_none().overflow_hidden()
+                    .on_mouse_down(MouseButton::Left, cx.listener(|s, _, _, _| {
+                        s.editor.focus_tool_row(s.tab);
+                    }))
+            });
+            // Bind only the upper surfaces. In column mode the Project row
+            // now lives inside panes and must keep its own keyboard focus.
+            let upper = |view: Div| view.when(tool_row.is_some(), |d| {
+                d.on_mouse_down(MouseButton::Left, cx.listener(|s, _, _, _| {
+                    s.editor.dock.leave_asset_row();
+                }))
+            });
+            let (left, camera, details, tool) = (upper(left), upper(camera), upper(details), upper(tool));
             let mut panes = row()
                 .flex_1()
                 .min_h_0()
@@ -1908,6 +1931,11 @@ impl StudioApp {
                             .flex_none(),
                     )
                     .child(details);
+                let tool = if column {
+                    col().child(tool.flex_1()).child(divider(cx, 1)).children(lower.take())
+                } else {
+                    tool
+                };
                 let tool = tool.flex_none().w(px(geometry.tool_width));
                 panes = if placement.leading {
                     panes.child(tool).child(divider(cx, 3)).child(scene)
@@ -1915,18 +1943,9 @@ impl StudioApp {
                     panes.child(scene).child(divider(cx, 3)).child(tool)
                 };
             }
-            if let Some(h) = tool_row {
-                #[cfg(debug_assertions)]
-                let lower = lower.relative().children(e.asset_row_mark("tool-row-lower"));
-                let lower = lower.h(px(h)).flex_none().overflow_hidden()
-                    .on_mouse_down(MouseButton::Left, cx.listener(|s, _, _, _| {
-                        s.editor.focus_tool_row(s.tab);
-                    }));
-                let upper = panes.on_mouse_down(MouseButton::Left, cx.listener(|s, _, _, _| {
-                    s.editor.dock.leave_asset_row();
-                }));
+            if let Some(lower) = lower {
                 col().flex_1().min_h_0().gap_0()
-                    .child(upper)
+                    .child(panes)
                     .child(divider(cx, 1))
                     .child(lower)
             } else {

@@ -59,6 +59,7 @@ pub enum Command {
     FetchLfs,
     CompareConflict,
     WorkspaceSection(bool),
+    ToolRowPlacement,
     MoveToolTab(bool),
     SwitchToolTab(bool),
     Still,
@@ -232,6 +233,7 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
     (Command::Cancel, "Cancel gesture", "escape"),
     (Command::SwitchToolTab(false), "Previous saved tool tab", "ctrl-pageup"),
     (Command::SwitchToolTab(true), "Next saved tool tab", "ctrl-pagedown"),
+    (Command::ToolRowPlacement, "Switch Project and Console between full row and under tool", "ctrl-shift-alt-j"),
     (Command::MoveToolTab(false), "Move active tool tab left", "ctrl-shift-alt-left"),
     (Command::MoveToolTab(true), "Move active tool tab right", "ctrl-shift-alt-right"),
 ];
@@ -303,6 +305,7 @@ pub fn install(cx: &mut gpui::App) {
             | Command::FetchLfs
             | Command::CompareConflict
             | Command::WorkspaceSection(_)
+            | Command::ToolRowPlacement
             | Command::MoveToolTab(_)
             | Command::SwitchToolTab(_)
             | Command::OpenAsset
@@ -606,6 +609,12 @@ impl StudioApp {
         }
         if action.0.camera_timeline() {
             if self.camera_tools_focused(w, action.0, cx) {
+                self.editor_command(action.0, cx);
+            }
+            return;
+        }
+        if action.0 == Command::ToolRowPlacement {
+            if self.tool_column_focused(w) {
                 self.editor_command(action.0, cx);
             }
             return;
@@ -948,6 +957,15 @@ impl StudioApp {
             }
             return;
         }
+        if cmd == Command::ToolRowPlacement {
+            if !ev.prefer_character_input && self.tool_column_focused(w) {
+                cx.stop_propagation();
+                if !ev.is_held {
+                    self.editor_action(&EditorAction(cmd), w, cx);
+                }
+            }
+            return;
+        }
         if cmd.tool_tab_command() {
             if ev.prefer_character_input || !self.tool_tab_focused(w, cmd) {
                 return;
@@ -1026,6 +1044,10 @@ impl StudioApp {
             {
                 self.camera_shortcut(cmd, cx);
             }
+            return;
+        }
+        if cmd == Command::ToolRowPlacement {
+            self.apply_tool_column(cx);
             return;
         }
         if cmd.tool_tab_command() {

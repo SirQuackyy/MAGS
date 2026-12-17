@@ -16,6 +16,7 @@ pub(super) enum Move {
     Stack(bool),
     WideAssets(bool),
     ToolAssets(bool),
+    ToolColumn(bool),
     DockAll,
     Undo,
 }
@@ -52,6 +53,9 @@ impl Move {
             moves.extend([Self::LeadingTool(false), Self::LeadingTool(true)]);
         }
         if layouts.can_offer_tool_row(tab) {
+            if layouts.tool_assets {
+                moves.push(Self::ToolColumn(!layouts.project_under_tool));
+            }
             moves.push(Self::ToolAssets(!layouts.tool_assets));
         }
         if current.tabs.has(tab) || current.tabs.can_add(tab) {
@@ -150,6 +154,8 @@ impl Move {
             ),
             Self::Stack(true) => ("Hierarchy + Tools", "Show both · 580 px or taller"),
             Self::Stack(false) => ("Hierarchy + Tools", "Use tabs"),
+            Self::ToolColumn(true) => ("Project + Console", "Under a side tool · 580 px wide"),
+            Self::ToolColumn(false) => ("Project + Console", "Span whole window"),
             Self::ToolAssets(true) => ("Project + Console", "Below tools · 680 px or taller"),
             Self::ToolAssets(false) => ("Project + Console", "Hide below tools"),
             Self::WideAssets(true) => ("Project and Console", "Full width below all panels"),
@@ -177,6 +183,13 @@ impl Move {
                 next.tools[i].leading = matches!(self, Self::LeadingTool(_));
             }
             Self::Stack(on) => next.stacked[i] = on,
+            Self::ToolColumn(on) => {
+                if next.active == Mode::Studio && next.tool_assets
+                    && next.placement(Mode::Studio, Group::Assets).is_none()
+                {
+                    next.project_under_tool = on;
+                }
+            }
             Self::ToolAssets(on) => {
                 if next.active == Mode::Studio && next.placement(Mode::Studio, Group::Assets).is_none() {
                     next.tool_assets = on;
@@ -252,7 +265,8 @@ impl Menu {
             && self.prior == e.library.previous
             && self.origin.mode == e.mode
     }
-    fn diagram(&self, prefs: Layouts) -> gpui::Div {
+    fn diagram(&self, e: &Editor, w: &Window) -> gpui::Div {
+        let prefs = e.layouts;
         let target = self.entries[self.selected];
         let after = target.preview(prefs, self.prior.as_ref());
         let slot = after.active as usize;
@@ -302,19 +316,36 @@ impl Menu {
             }
             return diagram;
         }
-        if matches!(target, Move::Tool(_) | Move::LeadingTool(_) | Move::ToolAssets(_)) {
+        if matches!(target, Move::Tool(_) | Move::LeadingTool(_) | Move::ToolAssets(_) | Move::ToolColumn(_)) {
+            let width = f32::from(w.viewport_size().width);
+            let height = f32::from(w.viewport_size().height);
+            let rail = if e.dock.expanded || e.detached(Group::Hierarchy) {
+                0.
+            } else {
+                (width * e.split).clamp(155., 390.) + 5.
+            };
+            let geometry = after.tools[slot].measure(width, height, rail);
+            let show = after.tool_assets && after.can_offer_tool_row(self.tab)
+                && !e.maximized && tool_assets::height_for(width, height, e.bottom).is_some();
+            let column = show && after.column_for(self.tab, &geometry);
+            let tool = if column {
+                div().flex().flex_col().flex_1().gap_1()
+                    .child(tile("Tool", false)).child(tile("Project + Console", true))
+            } else {
+                tile("Tool", true)
+            };
             let mut group = div().flex().gap_1().flex_1();
-            if after.tools[slot].below {
+            if geometry.below {
                 group = group.flex_col();
             }
             let group = if after.tools[slot].leading {
-                group.child(tile("Tool", true)).child(tile("Scene", false))
+                group.child(tool).child(tile("Scene", false))
             } else {
-                group.child(tile("Scene", false)).child(tile("Tool", true))
+                group.child(tile("Scene", false)).child(tool)
             };
             return diagram.flex_col().gap_1().child(group).when(
-                after.tool_assets && after.can_offer_tool_row(self.tab),
-                |d| d.child(tile("Project + Console", true)),
+                show && !column,
+                |d| d.child(tile(if after.project_under_tool { "Full row until the tool fits" } else { "Project + Console" }, true)),
             );
         }
         if after.active == Mode::Playtest {
@@ -632,7 +663,7 @@ impl StudioApp {
             .shadow_lg()
             .text_sm()
             .child(header)
-            .child(menu.diagram(self.editor.layouts))
+            .child(menu.diagram(&self.editor, w))
             .child(list)
             .child(
                 shell::label(

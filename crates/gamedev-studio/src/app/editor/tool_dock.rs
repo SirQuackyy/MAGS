@@ -133,14 +133,24 @@ pub(super) struct Dock {
     // panel keys to hidden or detached Project/Console content.
     pub asset_row: Option<Tab>,
     pub asset_focus: bool,
+    pub asset_column: bool,
     pub asset_visit: std::sync::Arc<()>,
     pub(super) snap: Option<shell::snap::Pin>,
 }
 impl Dock {
+    #[cfg(test)]
     pub(super) fn show_asset_row(&mut self, tab: Option<Tab>) {
-        if self.asset_row != tab {
+        self.show_asset_placement(tab, false);
+    }
+
+    pub(super) fn show_asset_placement(&mut self, tab: Option<Tab>, column: bool) {
+        let column = column && tab.is_some();
+        if self.asset_row != tab || self.asset_column != column {
+            self.asset_column = column;
+            // Resizing keeps keyboard ownership on the same visible panel,
+            // but a click or lookup painted at the old position must expire.
+            self.asset_focus &= tab.is_some() && self.asset_row == tab;
             self.asset_row = tab;
-            self.asset_focus = false;
             self.asset_visit = std::sync::Arc::new(());
         }
     }
@@ -193,6 +203,25 @@ mod tests {
         let third = Arc::downgrade(&dock.asset_visit);
         dock.show_asset_row(Some(Tab::Materials));
         assert!(third.upgrade().is_none());
+    }
+
+    #[test]
+    fn tool_column_reflow_preserves_focus_but_expires_the_earlier_surface() {
+        use std::sync::Arc;
+        let mut dock = Dock::default();
+        let tab = Some(Tab::Materials);
+        dock.show_asset_placement(tab, true);
+        dock.asset_focus = true;
+        for column in [false, true] {
+            let previous = Arc::downgrade(&dock.asset_visit);
+            dock.show_asset_placement(tab, column);
+            assert!(dock.asset_focus && previous.upgrade().is_none());
+            let stable = Arc::downgrade(&dock.asset_visit);
+            dock.show_asset_placement(tab, column);
+            assert!(stable.ptr_eq(&Arc::downgrade(&dock.asset_visit)));
+        }
+        dock.show_asset_placement(None, true);
+        assert!(!dock.asset_focus && !dock.asset_column);
     }
 
     #[test]

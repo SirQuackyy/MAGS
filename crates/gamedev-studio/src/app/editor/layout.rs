@@ -45,6 +45,8 @@ pub(super) struct Layouts {
     wide_assets: bool,
     #[serde(default, rename = "toolAssets", skip_serializing_if = "is_centered")]
     tool_assets: bool,
+    #[serde(default, rename = "projectUnderTool", skip_serializing_if = "is_centered")]
+    project_under_tool: bool,
     #[serde(default)]
     pub(super) windows: [[Option<floating::Placement>; 3]; 3],
     // Keep the original three-pane payload readable on older desktops.
@@ -91,6 +93,7 @@ impl Default for Layouts {
             stacked: [false; 3],
             wide_assets: false,
             tool_assets: false,
+            project_under_tool: false,
             active: Mode::Studio,
             ratios: [
                 Ratios {
@@ -232,6 +235,7 @@ impl Editor {
             if mode == Mode::Studio {
                 self.layouts.wide_assets = false;
                 self.layouts.tool_assets = false;
+                self.layouts.project_under_tool = false;
             }
             self.layouts.ratios[mode as usize] = Layouts::default().ratios[mode as usize];
         }

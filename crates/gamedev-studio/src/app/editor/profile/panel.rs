@@ -43,7 +43,7 @@ fn group(cmd: Command) -> usize {
         Tool(_) | Frame | Follow | HandleCenter | HandleGlobal | AlignSelection => 0,
         Undo | Redo | Save | SaveAs | NewScene | OpenScene | Copy | Paste | Duplicate | CreateChild | Rename
         | SelectAllAssets => 1,
-        Panel(_) | Page(_) | WorkspaceSection(_) | Console | Maximize | ToggleWindow => 2,
+        Panel(_) | Page(_) | WorkspaceSection(_) | Console | Maximize | ToggleWindow | ToolRowPlacement => 2,
         OpenUnity | RunBuild | BuildPreview | BuildProfiles | Play | Pause | Step | PreviewPlayback | MusicMute
         | MusicSolo | MusicLayer(_) | CameraFrame(_) | CameraCue(_) | InsertCameraKey | MoveCameraKey
         | VerifyLocalLfs | ReviewLfs | CompareConflict => 3,

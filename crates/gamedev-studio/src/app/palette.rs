@@ -248,6 +248,7 @@ impl StudioApp {
             }
             for &(command, label, _) in super::editor::shortcuts::REGISTRY {
                 if matches!(command,super::editor::shortcuts::Command::Palette){continue}
+                if command == super::editor::shortcuts::Command::ToolRowPlacement && !self.tool_column_ready() { continue; }
                 if command.tool_tab_command() && self.tool_tab_destination(command).is_none() { continue; }
                 if command.camera_timeline() && !self.camera_tools_ready(command, cx) { continue; }
                 items.push(search::Item { kind:search::Kind::Action, label:label.into(), detail:"Editor".into(),
