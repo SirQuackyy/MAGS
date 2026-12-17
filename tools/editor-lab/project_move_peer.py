@@ -252,9 +252,11 @@ class FolderPeer(Peer):
                     unchanged=len(expected), plans=0, moves=0)
 
 
-def run(out, binary, drift=False, folder_drop=False, pivot_image=None):
+def run(out, binary, drift=False, folder_drop=False, pivot_image=None, capture=None):
     need(not pivot_image or not (drift or folder_drop), "Select one replay")
     need(not (folder_drop and drift), "Folder drops cannot commit")
+    need(capture is None or folder_drop, "Capture requires the folder drop replay")
+    capture = capture.resolve(strict=True) if capture else None
     binary = binary.resolve(strict=True)
     out = out.resolve()
     out.mkdir()
@@ -278,6 +280,7 @@ def run(out, binary, drift=False, folder_drop=False, pivot_image=None):
 
     pulse()
     log = out / "input.log"
+    preview = out / "move-draft.png"
     with log.open("x") as output, subprocess.Popen([binary], env=env, cwd=out,
                                                    stdout=output, stderr=subprocess.STDOUT) as proc:
         try:
@@ -299,6 +302,9 @@ def run(out, binary, drift=False, folder_drop=False, pivot_image=None):
                     else:
                         reply.update(result=result)
                     publish(bridge / "outbox" / path.name, reply)
+                if capture and not preview.exists() and "MAGS_FOLDER_DROP draft " in log.read_text():
+                    subprocess.run([capture, str(proc.pid), preview], timeout=5,
+                                   stdout=subprocess.DEVNULL, check=True)
                 time.sleep(.01)
         finally:
             if proc.poll() is None:
@@ -311,6 +317,9 @@ def run(out, binary, drift=False, folder_drop=False, pivot_image=None):
         return
     if folder_drop:
         receipt = peer.verify_drop(log.read_text())
+        if capture:
+            need(preview.is_file(), "Move draft capture missing")
+            receipt["preview"] = preview.name
         (out / "verified.json").write_text(json.dumps(receipt, indent=2))
         print("PASS native folder drop and Escape, no request or write")
         return
