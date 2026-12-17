@@ -20,6 +20,9 @@ from hierarchy_groups import publish
 from review_inputs import need
 
 EPOCH = "home-offline"
+# The production Console acquires a project-specific worker lease before
+# publishing. Use an intentionally invalid Editor version for this fake peer.
+VERSION = b"m_EditorVersion: Home pin fixture\n"
 SCENE = "Assets/Fixture.unity"
 OBJECT = "GlobalObjectId_V1-2-0123456789abcdef0123456789abcdef-671-0"
 GUID = "76c39d89a86a74f5096e3a6f7ecd97fa"
@@ -118,6 +121,8 @@ class Peer:
         self.swapped = False
         for directory in (self.assets, self.bridge / "inbox", self.bridge / "outbox"):
             directory.mkdir(parents=True)
+        (self.root / "ProjectSettings").mkdir()
+        (self.root / "ProjectSettings/ProjectVersion.txt").write_bytes(VERSION)
         (self.root / ".mags-disposable").touch(exist_ok=False)
         (self.root / ".mags-home-fixture").write_text(self.nonce)
         for name in (ASSET, SIDECAR):
@@ -127,7 +132,12 @@ class Peer:
     def isolated(self):
         for path in (self.root, self.assets, self.bridge / "inbox", self.bridge / "outbox"):
             need(canonical(path).is_dir(), "Fixture not isolated")
-        need(not any(os.path.lexists(self.root / key) for key in (".git", "ProjectSettings"))
+        settings = canonical(self.root / "ProjectSettings")
+        version = settings / "ProjectVersion.txt"
+        need(not any(os.path.lexists(self.root / key) for key in (".git", "Packages"))
+             and list(settings.iterdir()) == [version]
+             and canonical(version).is_file() and version.stat().st_size == len(VERSION)
+             and version.read_bytes() == VERSION
              and canonical(self.root / ".mags-disposable").stat().st_size == 0
              and canonical(self.root / ".mags-home-fixture").read_text() == self.nonce
              and {asset.name for asset in self.assets.iterdir()} == {ASSET, SIDECAR},

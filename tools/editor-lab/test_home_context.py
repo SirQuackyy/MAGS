@@ -85,13 +85,29 @@ class ContextPeer(unittest.TestCase):
     def test_marker_config_or_source_change_denied(self):
         for path in [self.source.parent / "closed.exit", self.source / ".mags-disposable",
                      self.peer.root / ".mags-home-fixture", self.source / "Assets" / home.ASSET,
+                     self.peer.root / "ProjectSettings/ProjectVersion.txt",
                      self.peer.assets / home.SIDECAR]:
             old = path.read_bytes()
             path.write_bytes(b"bad")
             with self.subTest(name=path.name), self.assertRaises(ValueError):
                 self.peer.advance(transcript("replace"))
             path.write_bytes(old)
-        (self.peer.root / "ProjectSettings").mkdir()
+        (self.peer.root / "ProjectSettings/EditorSettings.asset").touch()
+        with self.assertRaises(ValueError):
+            self.peer.isolated()
+
+    def test_no_real_editor_or_redirected_version(self):
+        settings = self.peer.root / "ProjectSettings"
+        path = settings / "ProjectVersion.txt"
+        self.assertEqual(path.read_bytes(), b"m_EditorVersion: Home pin fixture\n")
+        redirect = self.peer.root / "version"
+        path.rename(redirect)
+        path.symlink_to(redirect)
+        with self.assertRaises(ValueError):
+            self.peer.isolated()
+        path.unlink()
+        redirect.rename(path)
+        (self.peer.root / "Packages").mkdir()
         with self.assertRaises(ValueError):
             self.peer.isolated()
 

@@ -27,6 +27,7 @@ fn isolated(root: &Path, nonce: &str) -> bool {
             "Assets/PierWalk.cs",
             "Assets/PierWalk.cs.meta",
             "Library/AgentBridge",
+            "ProjectSettings/ProjectVersion.txt",
         ]
         .iter()
         .all(|name| {
@@ -50,7 +51,11 @@ fn isolated(root: &Path, nonce: &str) -> bool {
             .join("Assets/PierWalk.cs.meta")
             .metadata()
             .is_ok_and(|m| m.is_file() && m.len() == 59)
-        && !root.join("ProjectSettings").exists()
+        && root.join("ProjectSettings").read_dir().is_ok_and(|d| d.count() == 1)
+        && root.join("ProjectSettings/ProjectVersion.txt").metadata()
+            .is_ok_and(|m| m.is_file() && m.len() == 34)
+        && std::fs::read(root.join("ProjectSettings/ProjectVersion.txt")).is_ok_and(|v| v == b"m_EditorVersion: Home pin fixture\n")
+        && !root.join("Packages").exists()
         && !root.join(".git").exists()
         && std::env::var("MAGS_DISABLE_STREAM").as_deref() == Ok("1")
         && studio_core::config::studio_config_dir()
