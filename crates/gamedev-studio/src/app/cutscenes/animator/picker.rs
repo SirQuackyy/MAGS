@@ -146,7 +146,68 @@ fn report(error: &anyhow::Error) -> String {
     }
 }
 
+fn route_rows(option: &cutscene::AnimatorTriggerOption) -> Div {
+    let mut rows = div().flex_1().min_w_0().flex().flex_col().gap_1();
+    if option.transitions.is_empty() {
+        return rows.child(note("No transition reported", MUTED));
+    }
+    for (i, route) in option.transitions.iter().enumerate() {
+        let rule = option
+            .transition_rules
+            .as_ref()
+            .and_then(|rules| rules.get(i));
+        rows = rows.child(
+            div()
+                .flex()
+                .flex_col()
+                .child(note(route.clone(), TEXT))
+                .child(note(
+                    rule.cloned().unwrap_or_else(|| {
+                        "Timing and conditions unavailable on this bridge.".into()
+                    }),
+                    MUTED,
+                )),
+        );
+    }
+    rows
+}
+
 impl Draft {
+    pub(super) fn reviewed_routes(&self, cx: &App) -> Option<Div> {
+        if !self.matches_check(cx) || self.picker.running() || self.picker.warning.is_some() {
+            return None;
+        }
+        let snapshot = self.picker.snapshot.as_ref()?;
+        let name = &self.picker.bound.as_ref()?[1];
+        let selected = snapshot
+            .triggers
+            .iter()
+            .find(|option| option.name == *name)?;
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(note(
+                    format!("Last checked · {} · Possible routes", snapshot.controller),
+                    LILAC,
+                ))
+                .when(snapshot.truncated, |d| {
+                    d.child(note(
+                        "Partial controller snapshot. Check Unity for omitted routes.",
+                        WARN,
+                    ))
+                })
+                .child(
+                    div()
+                        .id("cs-reviewed-routes")
+                        .max_h(px(128.))
+                        .overflow_y_scroll()
+                        .child(route_rows(selected)),
+                ),
+        )
+    }
+
     fn composing(&self, cx: &App) -> bool {
         self.fields
             .iter()
@@ -250,13 +311,7 @@ impl Draft {
             } else {
                 option.name.clone()
             };
-            let mut routes = div().flex_1().min_w_0().flex().flex_col();
-            if option.transitions.is_empty() {
-                routes = routes.child(note("No transition reported", MUTED));
-            }
-            for route in &option.transitions {
-                routes = routes.child(note(route.clone(), TEXT));
-            }
+            let routes = route_rows(option);
             let choose = button(
                 ("cs-trigger-use", slot as u64),
                 label,
@@ -459,10 +514,12 @@ mod tests {
                 AnimatorTriggerOption {
                     name: "Open".into(),
                     transitions: vec!["Closed → Opening".into()],
+                    transition_rules: Some(vec!["No exit wait · Blend 0.25 s".into()]),
                 },
                 AnimatorTriggerOption {
                     name: "Close".into(),
                     transitions: vec![],
+                    transition_rules: Some(vec![]),
                 },
             ],
             truncated: false,
@@ -501,6 +558,21 @@ mod tests {
                 selected(&fresh, &old.target, None, Some((&old, 0))).is_err(),
                 "case {case}"
             );
+        }
+    }
+
+    #[test]
+    fn same_route_with_a_different_blend_or_condition_requires_a_new_review() {
+        let old = snapshot();
+        for note in [
+            Some("No exit wait · Blend 0.5 s"),
+            Some("No exit wait · Blend 0.25 s · Also requires Locked = false"),
+            Some("Exit at 0.75 cycles · Blend 0.25 s"),
+            None,
+        ] {
+            let mut fresh = old.clone();
+            fresh.triggers[0].transition_rules = note.map(|s| vec![s.into()]);
+            assert!(selected(&fresh, &old.target, None, Some((&old, 0))).is_err());
         }
     }
 

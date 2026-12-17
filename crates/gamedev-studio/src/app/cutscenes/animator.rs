@@ -360,11 +360,11 @@ impl StudioApp {
                                 return;
                             };
                             draft.key = Rc::new(());
-                            draft.picker.clear();
                             draft.error = None;
                             if current {
                                 draft.review(cx);
                             } else {
+                                draft.picker.clear();
                                 draft.error = Some(STALE.into());
                             }
                         }
@@ -402,9 +402,11 @@ impl StudioApp {
             return;
         }
         draft.key = Rc::new(());
-        draft.picker.clear();
+        // Retain the read-only snapshot through Review and Back. Editing a
+        // field, changing the source or switching projects still retires it.
         draft.error = None;
         if !draft.source.current(self, cx) {
+            draft.picker.clear();
             draft.error = Some(STALE.into());
         } else {
             match step {
@@ -481,6 +483,7 @@ impl Draft {
                 .when_some(review.after.as_ref(), |d, new| {
                     d.child(note(format!("After  ·  {new}"), OK))
                 })
+                .when_some(self.reviewed_routes(cx), |d, routes| d.child(routes))
                 .child(note(
                     "Only the open script changes. Save script and Build in Unity are separate.",
                     MUTED,

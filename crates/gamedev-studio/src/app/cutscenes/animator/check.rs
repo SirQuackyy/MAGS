@@ -389,7 +389,10 @@ impl Replay<'_> {
                 let data=data.context("no checked controller snapshot")?;
                 ensure!(data.target==LIVE_VALUES[0] && data.scene_path==LIVE_SCENE && data.controller=="Beacon"
                     && !data.truncated && data.triggers.len()==2 && data.triggers[0].name=="LightUp"
-                    && data.triggers[0].transitions==["Idle → Lit"] && data.triggers[1].name=="Unused"
+                    && data.triggers[0].transitions==["Idle → Lit"]
+                    && data.triggers[0].transition_rules.as_ref().is_some_and(|r| r.len()==1
+                        && r[0].contains("No exit wait") && r[0].contains("Blend 0 "))
+                    && data.triggers[1].name=="Unused"
                     && data.triggers[1].transitions.is_empty(),"wrong controller or transition hints");
                 let fields=draft.fields.each_ref().map(|f|f.read(cx).text.as_str());
                 ensure!(fields == [LIVE_VALUES[0], if choose {LIVE_VALUES[1]} else {""}, LIVE_VALUES[2]],

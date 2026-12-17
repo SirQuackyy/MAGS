@@ -314,7 +314,7 @@ public sealed class TimelineTriggerBindingTests
     sealed class ProbeTrigger
     {
         public string name = null;
-        public string[] transitions = null;
+        public string[] transitions = null, transitionRules = null;
     }
 
     [Serializable]
@@ -430,6 +430,8 @@ public sealed class TimelineTriggerBindingTests
             CollectionAssert.AreEquivalent(new[] { "Open", "Close" }, reply.triggers.Select(t => t.name).ToArray());
             CollectionAssert.AreEqual(new[] { "Any State → Opened" }, reply.triggers.Single(t => t.name == "Open").transitions);
             Assert.IsEmpty(reply.triggers.Single(t => t.name == "Close").transitions);
+            StringAssert.Contains("No exit wait", reply.triggers.Single(t => t.name == "Open").transitionRules.Single());
+            Assert.IsEmpty(reply.triggers.Single(t => t.name == "Close").transitionRules);
             Assert.AreSame(original, actor.runtimeAnimatorController);
             Assert.IsFalse(actor.gameObject.activeSelf);
             Assert.AreEqual(undo, Undo.GetCurrentGroup());
@@ -508,6 +510,10 @@ public sealed class TimelineTriggerBindingTests
         var transition = source.AddTransition(sub.AddState("Closed"));
         transition.AddCondition(AnimatorConditionMode.If, 0, "Close");
         transition.AddCondition(AnimatorConditionMode.If, 0, "Enabled");
+        transition.hasExitTime = true;
+        transition.exitTime = 0.75f;
+        transition.hasFixedDuration = true;
+        transition.duration = 0.125f;
         var muted = source.AddTransition(sub.AddState("Unused"));
         muted.AddCondition(AnimatorConditionMode.If, 0, "Close");
         muted.mute = true;
@@ -515,6 +521,42 @@ public sealed class TimelineTriggerBindingTests
             var reply = Inspect(path);
             CollectionAssert.AreEqual(new[] { "Latch › Idle → Latch › Closed" },
                 reply.triggers.Single(t => t.name == "Close").transitions);
+            var rule = reply.triggers.Single(t => t.name == "Close").transitionRules.Single();
+            StringAssert.Contains("Exit at 0.75 cycles", rule);
+            StringAssert.Contains("Blend 0.125 s", rule);
+            StringAssert.Contains("Also requires Enabled = true", rule);
+        });
+    }
+
+    [Test]
+    public void LookupSeparatesAlternativeConditionsForTheSameDestination()
+    {
+        controller.AddParameter("Speed", AnimatorControllerParameterType.Float);
+        var machine = controller.layers[0].stateMachine;
+        var state = machine.AddState("Closing");
+        foreach (bool enabled in new[] { false, true })
+        {
+            var t = machine.defaultState.AddTransition(state);
+            t.hasExitTime = false;
+            t.hasFixedDuration = false;
+            t.duration = 0.25f;
+            t.AddCondition(AnimatorConditionMode.If, 0, "Close");
+            t.AddCondition(enabled ? AnimatorConditionMode.If : AnimatorConditionMode.IfNot, 0, "Enabled");
+            t.AddCondition(AnimatorConditionMode.Greater, 2.5f, "Speed");
+        }
+        WithActiveActor((_, path) => {
+            var before = Undo.GetCurrentGroup();
+            var choices = Inspect(path).triggers.Single(t => t.name == "Close");
+            CollectionAssert.AreEqual(new[] { "Idle → Closing", "Idle → Closing" }, choices.transitions);
+            Assert.AreEqual(2, choices.transitionRules.Length);
+            StringAssert.Contains("Enabled = false", choices.transitionRules[0]);
+            StringAssert.Contains("Enabled = true", choices.transitionRules[1]);
+            foreach (var rule in choices.transitionRules)
+            {
+                StringAssert.Contains("Blend 0.25 × source length", rule);
+                StringAssert.Contains("Speed > 2.5", rule);
+            }
+            Assert.AreEqual(before, Undo.GetCurrentGroup());
         });
     }
 
