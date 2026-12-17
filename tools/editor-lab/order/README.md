@@ -12,6 +12,36 @@ python3 -B -m unittest discover -s tools/editor-lab/order -p 'test*.py'
 python3 -Bu tools/editor-lab/order/prepare_inclusion.py "$P/flight99/Lab"
 ```
 
+## Managed run
+
+Set `pin` to the full committed revision of the frozen MAGS checkout. The
+default invocation verifies the source, package and Editor without creating a
+directory or starting Unity. Use Python 3.11 or later.
+
+```sh
+u="$T/north-inclusion-be"
+python3 -Bu tools/editor-lab/order/operate_inclusion.py "$P/flight99/Lab" --output "$u" --commit "$pin"
+```
+
+For an authorized single run, add both `--launch --write` to that command.
+The operator exclusively reserves the new name, prepares the copy and starts
+the signed arm64 Editor. It waits for 20 seconds of continuous fresh idle
+heartbeats, checks 47 saved hierarchy rows and records a separate redacted
+Console result before and after the inclusion check. The managed mode uses
+its own one-shot observer. Do not run the standalone steps below in that lab.
+
+The operator audits all 29 command receipts, then requests one clean shutdown.
+Unity checks the same PID, nonce, epoch, loaded scene set, exact build list,
+source hashes and idle mailbox on the main thread. After process exit the
+operator verifies the receipt, zero exit status, missing lock and heartbeat,
+empty queues, restoration and unchanged seed before writing `verified.json`.
+An intermediate `inclusion-proof/passed.json` alone cannot prove closure.
+A failed check preserves the lab for inspection. Never restart this command
+against an issued folder, kill the Editor or delete its outstanding requests
+as a substitute for verification.
+
+## Standalone checker
+
 For an authorized local run, choose a fresh direct child of `pass100`. The
 preparer checks the original source hashes, copies a fixed set of inputs into
 the new directory, and binds its ticket to that directory and the local bridge.
