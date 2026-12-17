@@ -186,6 +186,16 @@ impl Peek {
                         ),
                     );
                 }
+                // Paint from the same content bounds that the pointer uses.
+                // A flex image can retain its intrinsic height in a short dock.
+                let bounds = Bounds::new(
+                    point(px(f.left), px(f.top)),
+                    size(px(f.width), px(f.height)),
+                );
+                if window.paint_image(bounds, bounds, Default::default(), im, 0, false).is_err() {
+                    paint.set(None);
+                    return;
+                }
                 let (x, y) = f.position(v);
                 let mut rect = |x: f32, y: f32, w: f32, h: f32, c| {
                     window.paint_quad(gpui::fill(
@@ -216,7 +226,7 @@ impl Peek {
                     .flex_1()
                     .w_full()
                     .overflow_hidden()
-                    .child(img(im).size_full().object_fit(ObjectFit::Contain))
+                    .bg(rgb(0x14181e))
                     .child(guides)
                     .on_click(cx.listener(move |s, event: &gpui::ClickEvent, w, cx| {
                         if matches!(event, gpui::ClickEvent::Keyboard(_))
