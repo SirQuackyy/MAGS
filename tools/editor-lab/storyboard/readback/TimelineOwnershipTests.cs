@@ -682,7 +682,8 @@ public sealed class TimelineOwnershipTests
     {
         WithBuild((root, timeline, camera) => {
             var original = ReadOpening(middle: middle, curve: true);
-            Assert.AreEqual("auto", Field(original, "positionCurve"));
+            Assert.AreEqual("auto", Field(original, "positionCurve"), "Unmodified verified build");
+            Assert.AreEqual(Field(original, "revision"), Field(ReadOpening(middle: middle), "revision"));
             var track = timeline.GetOutputTracks().OfType<AnimationTrack>().Single();
             var clip = ((AnimationPlayableAsset)track.GetClips().Single().asset).clip;
             var bindings = "xyz".Select(axis => EditorCurveBinding.FloatCurve("Rig", typeof(Transform),
@@ -719,7 +720,8 @@ public sealed class TimelineOwnershipTests
             Assert.IsNull(old.GetType().GetProperty("Item", new[] { typeof(string) })
                 .GetValue(old, new object[] { "positionCurve" }), "Do not extend a legacy reply");
             var receipt = ReadOpening(middle: middle, readTimes: true, curve: true);
-            Assert.AreEqual(edit == "mixed" || edit == "weighted" ? "custom" : edit, Field(receipt, "positionCurve"));
+            Assert.AreEqual(edit == "mixed" || edit == "weighted" ? "custom" : edit, Field(receipt, "positionCurve"),
+                "Edited playable must be classified from all saved curves, never the original Auto mode");
             Assert.AreEqual(Field(original, "keys"), Field(receipt, "keys"));
             Assert.AreNotEqual(Field(original, "revision"), Field(receipt, "revision"));
             Assert.AreEqual(Field(old, "revision"), Field(receipt, "revision"));

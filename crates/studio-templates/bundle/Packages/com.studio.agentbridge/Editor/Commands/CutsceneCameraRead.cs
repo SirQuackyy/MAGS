@@ -207,7 +207,20 @@ namespace Studio.AgentBridge
                 ["planSha256"] = plan, ["revision"] = revision, ["keys"] = result };
             // Older desktops deserialize the exact original set of fields.
             if (args["readInterpolation"]?.Type == JTokenType.Boolean && (bool)args["readInterpolation"])
-                receipt["positionCurve"] = PositionCurve(axes);
+            {
+                // Unity may normalize tangent metadata when serializing a
+                // multi-key Transform track. Only an unmodified, sealed build
+                // with the original plan digest and identical XYZ values and
+                // times can retain its authored mode by provenance. Any change
+                // to the playable requires all three saved curves to match.
+                if (changed) receipt["positionCurve"] = PositionCurve(axes);
+                else
+                {
+                    var authored = CutsceneBuilder.PositionMode(shot, 0);
+                    receipt["positionCurve"] = authored == AnimationUtility.TangentMode.Linear ? "linear" :
+                        authored == AnimationUtility.TangentMode.Constant ? "hold" : "auto";
+                }
+            }
             return receipt;
         }
     }
