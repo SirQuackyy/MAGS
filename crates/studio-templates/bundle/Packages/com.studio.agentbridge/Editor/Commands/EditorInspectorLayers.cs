@@ -106,36 +106,39 @@ namespace Studio.AgentBridge
         static bool PhysicsField(SerializedObject so,string path) =>
             (path==IncludePath || path==ExcludePath) && (so.targetObject is BoxCollider ||
                 so.targetObject is CapsuleCollider || so.targetObject is SphereCollider ||
-                so.targetObject is MeshCollider);
+                so.targetObject is MeshCollider || so.targetObject is Rigidbody);
 
-        // Only the supported 3D colliders share this three-field review.
+        // A Rigidbody owns the two masks, but has no collider priority.
         // The two masks can be equal. Both the side and the sibling values
         // therefore belong to the review, even if the requested value is 0.
         static JObject PhysicsPair(SerializedObject so,string path)
         {
             if (!PhysicsField(so,path) || so.isEditingMultipleObjects ||
-                !EditorInspector.Visible(so,IncludePath) || !EditorInspector.Visible(so,ExcludePath) ||
-                !EditorInspector.Visible(so,PriorityPath)) return null;
+                !EditorInspector.Visible(so,IncludePath) || !EditorInspector.Visible(so,ExcludePath)) return null;
+            bool body=so.targetObject is Rigidbody;
+            if (!body && !EditorInspector.Visible(so,PriorityPath)) return null;
             using var include=so.FindProperty(IncludePath);
             using var exclude=so.FindProperty(ExcludePath);
             using var priority=so.FindProperty(PriorityPath);
             bool Mask(SerializedProperty p) => p!=null && p.depth==0 && p.editable &&
                 !p.hasMultipleDifferentValues && p.propertyType==SerializedPropertyType.LayerMask;
-            if (!Mask(include) || !Mask(exclude) || priority==null || priority.depth!=0 ||
+            if (!Mask(include) || !Mask(exclude)) return null;
+            if (body ? priority!=null : priority==null || priority.depth!=0 ||
                 priority.propertyType!=SerializedPropertyType.Integer ||
                 priority.numericType!=SerializedPropertyNumericType.Int32 || priority.hasMultipleDifferentValues)
                 return null;
             var pair=new JObject { ["version"]=1, ["path"]=path, ["include"]=include.intValue,
-                ["exclude"]=exclude.intValue, ["priority"]=priority.intValue };
-            // Preserve the original BoxCollider contract. Bind other shapes to
+                ["exclude"]=exclude.intValue };
+            if (!body) pair["priority"]=priority.intValue;
+            // Preserve the original BoxCollider contract. Bind other components to
             // their concrete class and exact session component in both rows.
             // Older desktops reject the extended review and can still read it.
             if (!(so.targetObject is BoxCollider))
             {
-                var collider=(Collider)so.targetObject;
+                var component=(Component)so.targetObject;
                 pair["version"]=2;
-                pair["owner"]=collider.GetType().FullName;
-                pair["key"]=EditorInspector.Key(collider);
+                pair["owner"]=component.GetType().FullName;
+                pair["key"]=EditorInspector.Key(component);
             }
             return pair;
         }
@@ -146,16 +149,16 @@ namespace Studio.AgentBridge
             if (!PhysicsField(so,path))
             {
                 if (args["physicsOverride"]!=null)
-                    throw new CliException("The field is not a supported 3D collider layer override.");
+                    throw new CliException("The field is not a supported 3D physics layer override.");
                 return;
             }
             var current=PhysicsPair(so,path);
             if (current==null || !(args["physicsOverride"] is JObject reviewed))
-                throw new CliException("Refresh to review both collider layer masks and priority.");
+                throw new CliException("Refresh to review both physics masks and component settings.");
             var expected=(JObject)reviewed.DeepClone();
             if (applied) expected[path==IncludePath ? "include" : "exclude"]=args["value"].DeepClone();
             if (!JToken.DeepEquals(current,expected))
-                throw new CliException("Collider layers or priority changed. Refresh the collider.");
+                throw new CliException("Physics layers changed. Refresh the component.");
         }
 
         static bool Supported(SerializedProperty p)

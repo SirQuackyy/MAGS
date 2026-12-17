@@ -163,11 +163,12 @@ pub(in crate::app::editor::components) fn picker(
                 let other = p.other();
                 let overlap = staged.map(|bits| p.overlap(bits)).unwrap_or(0);
                 panel
-                    .child(shell::label(format!(
-                        "Physics · {} · Priority {}",
-                        p.side(true),
-                        p.priority
-                    )))
+                    .child(shell::label(match p.priority {
+                        Some(priority) => {
+                            format!("Physics · {} · Priority {priority}", p.side(true))
+                        }
+                        None => format!("Rigidbody · {} · All attached colliders", p.side(true)),
+                    }))
                     .child(
                         shell::label(format!("{} unchanged · 0x{other:08X}", p.side(false)))
                             .text_xs(),
