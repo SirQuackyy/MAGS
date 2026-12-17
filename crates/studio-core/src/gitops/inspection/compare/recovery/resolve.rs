@@ -4,6 +4,7 @@
 use super::{
     directory, local_repo, prepare, read_file, safe_key, write_new, Conflict, Failure, Plan, PREFIX,
 };
+use crate::gitops::inspection::{inspect_workspace, RepositoryStatus};
 use crate::golden::sha256_hex;
 use git2::{Index, IndexEntry, Oid, Repository, RepositoryState};
 use serde::{Deserialize, Serialize};
@@ -125,7 +126,19 @@ fn working(root: &Path, path: &str) -> Result<Vec<u8>> {
 
 fn operation(repo: &Repository) -> Result<Option<String>> {
     let git = repo.path();
-    if !absent(&git.join("mags-save.pending")) || !absent(&git.join("HEAD.lock")) {
+    let head = repo.head().map_err(|_| Stale)?;
+    let branch = head.shorthand().map_err(|_| Unsupported)?;
+    if !head.is_branch()
+        || branch.split('/').any(|p| matches!(p, "" | "." | ".."))
+        || branch.contains(['\\', ':'])
+    {
+        return Err(Stale);
+    }
+    if !absent(&git.join("mags-save.pending"))
+        || !absent(&git.join("HEAD.lock"))
+        || !absent(&git.join("packed-refs.lock"))
+        || !absent(&git.join("refs/heads").join(format!("{branch}.lock")))
+    {
         return Err(Busy);
     }
     match repo.state() {
@@ -162,6 +175,46 @@ fn document(data: &[u8]) -> bool {
                         || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
                 })
         })
+}
+
+/// Locate the latest conflict by its exact path after a stale review. The
+/// previous row number and proposed side are intentionally not accepted.
+/// A replaced branch or missing conflict requires a new manual selection.
+pub fn reopen(
+    root: &Path,
+    branch: &str,
+    head: &str,
+    path: &str,
+) -> Result<(RepositoryStatus, usize)> {
+    if !supported(path) {
+        return Err(Unsupported);
+    }
+    let root = root.canonicalize().map_err(|_| Unsupported)?;
+    let repo = local_repo(&root)?;
+    clear(repo.path())?;
+    let status = inspect_workspace(&root).ok_or(Stale)?;
+    if status.branch.as_deref() != Some(branch)
+        || status.head.as_deref() != Some(head)
+        || status.detached
+    {
+        return Err(Stale);
+    }
+    let items = status
+        .details
+        .as_ref()
+        .and_then(|d| d.conflicts.as_deref())
+        .ok_or(Stale)?;
+    let mut rows = items
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| v.exact_path() == Some(path));
+    let (index, target) = rows.next().ok_or(Stale)?;
+    if rows.next().is_some() {
+        return Err(Stale);
+    }
+    super::check(&repo, target, Some(branch), Some(head)).map_err(|_| Stale)?;
+    clear(repo.path())?;
+    Ok((status, index))
 }
 
 pub fn review(root: &Path, branch: &str, head: &str, target: &Conflict) -> Result<Review> {
@@ -488,20 +541,27 @@ fn observe(root: &Path) -> Option<Interrupted> {
         return None;
     }
     let folder = git.join(&j.folder);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if folder.symlink_metadata().ok()?.mode() & 0o077 != 0 {
+            return None;
+        }
+    }
+    let manifest_raw = read_file(&folder.join("manifest.json"), 65536, true).ok()?;
     if !directory(&folder)
         || read_file(&folder.join("resolution.json"), 8192, true).ok()? != raw
         || sha256_hex(&read_file(&folder.join(BEFORE), MAX_INDEX, true).ok()?) != j.original
         || sha256_hex(&read_file(&folder.join(AFTER), MAX_INDEX, true).ok()?) != j.candidate
-        || sha256_hex(&read_file(&folder.join("manifest.json"), 65536, true).ok()?) != j.manifest
+        || sha256_hex(&manifest_raw) != j.manifest
         || sha256_hex(&working(&root, &j.path).ok()?) != j.work
     {
         return None;
     }
-    let manifest: serde_json::Value =
-        serde_json::from_slice(&read_file(&folder.join("manifest.json"), 65536, true).ok()?)
-            .ok()?;
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest_raw).ok()?;
     let versions = manifest["versions"].as_array()?;
     if versions.len() != 3
+        || manifest["format"] != "mags-git-conflict-v1"
         || manifest["selected"] != j.path
         || manifest["head"] != j.head
         || manifest["branch"] != j.branch
@@ -511,16 +571,56 @@ fn observe(root: &Path) -> Option<Interrupted> {
     {
         return None;
     }
+    // A digest alone cannot prove these files describe the intended
+    // one-entry transition. Recheck all three originals against the saved
+    // unmerged index and the exact chosen blob against the candidate index.
+    let path = Path::new(&j.path);
+    let before = Index::open(&folder.join(BEFORE)).ok()?;
+    let candidate = Index::open(&folder.join(AFTER)).ok()?;
+    let chosen = candidate.get_path(path, 0)?;
+    if !unrelated(&before, &candidate, &j.path)
+        || before.get_path(path, 0).is_some()
+        || (1..=3).any(|stage| candidate.get_path(path, stage).is_some())
+        || chosen.path != j.path.as_bytes()
+        || chosen.id.to_string() != j.blob
+        || chosen.mode != 0o100644
+    {
+        return None;
+    }
+    let mut matched_sides = 0;
     for (i, v) in versions.iter().enumerate() {
-        let file = format!("asset-{}.bin", ["base", "ours", "theirs"][i]);
+        let role = ["base", "ours", "theirs"][i];
+        let file = format!("asset-{role}.bin");
         let body = read_file(&folder.join(&file), MAX_DOC, true).ok()?;
-        if v["file"] != file
+        let entry = before.get_path(path, (i + 1) as i32)?;
+        let digest = sha256_hex(&body);
+        if !document(&body)
+            || entry.mode != 0o100644
+            || entry.path != j.path.as_bytes()
+            || Oid::hash_object_ext(git2::ObjectType::Blob, &body, entry.id.object_format()).ok()?
+                != entry.id
+            || v["file"] != file
+            || v["role"] != role
             || v["path"] != j.path
+            || v["mode"].as_u64() != Some(entry.mode as u64)
             || v["stage"].as_u64() != Some((i + 1) as u64)
-            || v["sha256"] != sha256_hex(&body)
+            || v["bytes"].as_u64() != Some(body.len() as u64)
+            || v["blob"] != entry.id.to_string()
+            || v["sha256"] != digest
+            || v["lfs_pointer"] != false
         {
             return None;
         }
+        if i != 0 && chosen.id == entry.id && j.work == digest {
+            matched_sides += 1;
+        }
+    }
+    if matched_sides != 1
+        || read_file(&git.join(PENDING), 8192, true).ok()? != raw
+        || sha256_hex(&working(&root, &j.path).ok()?) != j.work
+        || operation(&repo).ok()? != j.merge
+    {
+        return None;
     }
     let head = repo.head().ok()?;
     if !head.is_branch()
