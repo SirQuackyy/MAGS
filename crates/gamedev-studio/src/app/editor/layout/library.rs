@@ -22,6 +22,8 @@ struct Snapshot {
     tool: tool_dock::Placement,
     #[serde(default)]
     swapped: bool,
+    #[serde(default)]
+    stacked: bool,
     windows: [Option<floating::Placement>; 3],
 }
 impl Snapshot {
@@ -33,6 +35,7 @@ impl Snapshot {
             ratios: prefs.current(),
             tool: prefs.tools[i],
             swapped: prefs.swapped[i],
+            stacked: prefs.stacked[i],
             windows: prefs.windows[i],
         }
     }
@@ -41,6 +44,7 @@ impl Snapshot {
         prefs.ratios[i] = self.ratios;
         prefs.tools[i] = self.tool;
         prefs.swapped[i] = self.swapped;
+        prefs.stacked[i] = self.stacked;
         prefs.windows[i] = self.windows;
         prefs.active = self.mode;
     }
@@ -119,6 +123,7 @@ pub(in crate::app::editor) struct Library {
     form: Option<Form>,
     previous: Option<Snapshot>,
     pub(super) unsaved: bool,
+    pub(super) rail: rail::Rail,
 }
 struct Form {
     input: Entity<TextInput>,

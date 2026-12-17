@@ -57,6 +57,39 @@ impl StudioApp {
 
 async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
     let steps: &[&str] = match std::env::var("MAGS_LAYOUT_PHASE").as_deref() {
+        Ok("rail") => &[
+            "rail-toggle",
+            "rail-browse",
+            "end",
+            "home",
+            "left",
+            "down",
+            "right",
+            "down",
+            "down",
+            "down",
+            "down",
+            "down",
+            "enter",
+            "rail-browse",
+            "escape",
+            "ctrl-k",
+            "layouts",
+            "enter",
+            "draft",
+            "enter",
+            "rail-toggle",
+            "ctrl-k",
+            "layouts",
+            "enter",
+            "tab",
+            "down",
+            "down",
+            "down",
+            "down",
+            "enter",
+            "finish",
+        ],
         Ok("move") => &[
             "ctrl-k",
             "layouts",
@@ -203,7 +236,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             let menu=form.and_then(|f|f.moves.as_ref());
             let tree=e.lab_targets.borrow().get("layout-tree").copied();
             let details=e.lab_targets.borrow().get("layout-details").copied();
-            let state = json!({"step":step,"panel":form.is_some(),"mode":format!("{:?}",e.mode),
+            let mut state = json!({"step":step,"panel":form.is_some(),"mode":format!("{:?}",e.mode),
                 "move":menu.map(|m|format!("{:?}",m.entries[m.selected])),
                 "swap":e.layouts.reversed(app.tab), "below":e.layouts.tools[e.mode as usize].below,
                 "split":e.split,"right":e.right,
@@ -216,6 +249,9 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
                 "name":input.read(cx).text, "previous":e.library.previous.is_some(),
                 "remove":form.and_then(|f|f.remove),
                 "n":form.and_then(|f|f.shelf.as_ref()).map(|s|s.rows.len())});
+            if std::env::var("MAGS_LAYOUT_PHASE").as_deref() == Ok("rail") {
+                state["rail"] = e.rail_trace(app.tab);
+            }
             println!("MAGS_LAYOUT {state}");
             let hit = if step=="resize-rail"{tree}else{e.lab_targets.borrow_mut().remove(step)};
             Some((e.windows.main?, hit, input))
@@ -228,6 +264,8 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
         if matches!(
             step,
             "move-panel"
+                | "rail-toggle"
+                | "rail-browse"
                 | "resize-rail"
                 | "repair-shelf"
                 | "repair-presets"

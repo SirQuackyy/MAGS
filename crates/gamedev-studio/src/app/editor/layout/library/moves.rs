@@ -8,6 +8,7 @@ pub(super) enum Move {
     Window(Group, bool),
     Rails(bool),
     Tool(bool),
+    Stack(bool),
     DockAll,
     Undo,
 }
@@ -27,6 +28,9 @@ impl Move {
             moves.push(Self::Rails(!layouts.swapped[i]));
         }
         moves.push(Self::Tool(!layouts.tools[i].below));
+        if layouts.active != Mode::Playtest && tab != Tab::Review && panes[0].is_none() {
+            moves.push(Self::Stack(!layouts.stacked[i]));
+        }
         if panes.iter().any(Option::is_some) {
             moves.push(Self::DockAll);
         }
@@ -55,6 +59,8 @@ impl Move {
                 "Tool panel",
                 if below { "Below Scene" } else { "Beside Scene" },
             ),
+            Self::Stack(true) => ("Hierarchy + Tools", "Show both · 580 px or taller"),
+            Self::Stack(false) => ("Hierarchy + Tools", "Use tabs"),
             Self::DockAll => ("Dock all windows", "Main window"),
             Self::Undo => ("Undo layout change", "Previous arrangement"),
         }
@@ -68,6 +74,7 @@ impl Move {
             }
             Self::Rails(swapped) => next.swapped[i] = swapped,
             Self::Tool(below) => next.tools[i].below = below,
+            Self::Stack(on) => next.stacked[i] = on,
             Self::DockAll => next.windows[i] = Default::default(),
             Self::Undo => {
                 if let Some(previous) = prior {
@@ -154,7 +161,17 @@ impl Menu {
                 ));
         }
         if hidden[0].is_none() {
-            panels.push(tile("Hierarchy", true));
+            let mut left = tile("Hierarchy", true);
+            if after.stacked[slot] {
+                left = div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(left)
+                    .child(tile("Tools", true));
+            }
+            panels.push(left);
         }
         panels.push(center);
         if hidden[1].is_none() {
@@ -287,7 +304,7 @@ impl StudioApp {
         let old = e.layouts;
         e.layouts = choice.preview(old, None);
         e.maximized = false;
-        if matches!(choice, Move::Tool(_)) {
+        if matches!(choice, Move::Tool(_) | Move::Stack(_)) {
             e.dock.expanded = false;
         }
         e.windows.retire_pending_bounds();
@@ -444,6 +461,34 @@ mod tests {
         assert!(!reloaded.reversed(Tab::Home));
         assert!(!Move::choices(reloaded, Tab::Home, false).contains(&Move::Rails(true)));
         assert_eq!(Move::Rails(false).preview(moved, None), initial);
+    }
+    #[test]
+    fn simultaneous_rail_is_optional_per_preset_and_snapshot() {
+        let before = Layouts::default();
+        assert!(!before.stacked[0]);
+        let on = Move::Stack(true);
+        assert!(Move::choices(before, Tab::Home, false).contains(&on));
+        let after = on.preview(before, None);
+        assert_eq!(after.stacked, [true, false, false]);
+        assert!(Move::choices(after, Tab::Lighting, false).contains(&Move::Stack(false)));
+        let snapshot = Snapshot::new("Lighting".into(), after);
+        let mut restored = before;
+        snapshot.apply(&mut restored);
+        assert_eq!(restored, after);
+        let mut prior = serde_json::to_value(snapshot).unwrap();
+        prior.as_object_mut().unwrap().remove("stacked");
+        serde_json::from_value::<Snapshot>(prior)
+            .unwrap()
+            .apply(&mut restored);
+        assert_eq!(restored, before);
+        let detached = Move::Window(Group::Hierarchy, true).preview(before, None);
+        assert!(!Move::choices(detached, Tab::Home, false).contains(&on));
+        assert!(!Move::choices(before, Tab::Review, false).contains(&on));
+        let playtest = Layouts {
+            active: Mode::Playtest,
+            ..before
+        };
+        assert!(!Move::choices(playtest, Tab::Home, false).contains(&on));
     }
     #[test]
     fn choose_destinations_without_inverting_already_moved_panels() {

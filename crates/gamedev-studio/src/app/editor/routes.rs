@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 pub(in crate::app) fn title(tab: Tab) -> &'static str {
     match tab {
         Tab::Ship => "Build Profiles",
+        Tab::Workspace => "Workspace",
         _ => nav::meta(tab).label,
     }
 }
@@ -101,10 +102,11 @@ pub(in crate::app) fn locations(query: &str) -> Vec<search::Item> {
             let q = q.clone();
             r.tools.split_ascii_whitespace().filter_map(move |id| {
                 let readable = format!(
-                    "{} {} {}",
+                    "{} {} {} {}",
                     id.replace('_', " "),
                     title(r.tab).to_lowercase(),
-                    aliases(id)
+                    aliases(id),
+                    if r.tab == Tab::Workspace { "projects" } else { "" }
                 );
                 if !q
                     .split_whitespace()
@@ -200,11 +202,14 @@ pub(super) fn rail(
     tab: Tab,
     open: Option<(Tab, &'static str)>,
     tools: &tool_list::Tools,
+    mut keyboard: Option<&mut layout::rail::Rows>,
     cx: &mut Context<StudioApp>,
 ) -> Div {
     use super::shell::{col, label, row};
+    use layout::rail::Entry;
     let mut list = div()
         .id("studio-tools-tree")
+        .when_some(keyboard.as_ref(), |d, nav| d.track_scroll(&nav.scroll))
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
@@ -224,14 +229,21 @@ pub(super) fn rail(
                 continue;
             };
             if !header {
+                if let Some(nav) = &mut keyboard {
+                    nav.heading();
+                }
                 list = list.child(label(group).px_2().pt_1());
                 header = true;
             }
+            let cursor = keyboard
+                .as_mut()
+                .is_some_and(|nav| nav.push(Entry::Tool(target, name)));
             list = list.child(measure_tool(
                 group,
                 i == 0,
                 row()
                     .id((group, i))
+                    .when(cursor, |d| d.bg(rgb(0x345764)))
                     .h(px(26.))
                     .px_2()
                     .rounded_sm()
@@ -260,10 +272,14 @@ pub(super) fn rail(
         if group != prior {
             prior = group;
             let selected = group == expanded;
+            let cursor = keyboard
+                .as_mut()
+                .is_some_and(|nav| nav.push(Entry::Family(group, selected)));
             let count = ROUTES.iter().filter(|v| v.group == group).count();
             list = list.child(
                 row()
                     .id(("tool-family", i))
+                    .when(cursor, |d| d.bg(rgb(0x345764)))
                     .h(px(27.))
                     .px_2()
                     .rounded_sm()
@@ -283,6 +299,9 @@ pub(super) fn rail(
         if group == expanded {
             let target = r.tab;
             let (icon, tint) = nav::symbol(target);
+            let cursor = keyboard
+                .as_mut()
+                .is_some_and(|nav| nav.push(Entry::Page(target)));
             list = list.child(
                 row()
                     .id(("tool-page", i))
@@ -292,6 +311,7 @@ pub(super) fn rail(
                     .rounded_sm()
                     .cursor_pointer()
                     .when(tab == target, |d| d.bg(rgb(0x284e9c)))
+                    .when(cursor, |d| d.bg(rgb(0x345764)))
                     .hover(|d| d.bg(rgb(0x374767)))
                     .tooltip(crate::app::perf::tip(format!(
                         "{}  ·  {}\n{}\n{}",
@@ -332,6 +352,15 @@ pub(super) fn rail(
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+    #[test]
+    fn workspace_editor_title_keeps_legacy_name_and_route() {
+        assert_eq!(title(Tab::Workspace), "Workspace");
+        assert_eq!(nav::meta(Tab::Workspace).label, "Projects");
+        assert_eq!(nav::parse("workspace"), Some(Tab::Workspace));
+        assert!(locations("projects").iter().any(|item|
+            item.cmd == palette::Cmd::Editor(Command::Locate(Tab::Workspace, "shared_kits_list"))
+        ));
+    }
     #[test]
     fn user_language_finds_registered_tools_and_never_runs_them() {
         for (phrase, id) in [

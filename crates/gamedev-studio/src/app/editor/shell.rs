@@ -304,12 +304,21 @@ impl StudioApp {
             self.nav.window_width = outer;
             page
         });
+        let both_available = main
+            && !reviewing
+            && rail > 0.
+            && self.editor.both_available(self.tab, height);
+        let stacked = if main {
+            self.editor.rail_setup(both_available, w, &pane_focus, cx)
+        } else {
+            None
+        };
         let tree = self.hierarchy_tree(
             w,
             cx,
             floating == Some(Group::Hierarchy)
                 || (main
-                    && (self.tab == Tab::Home || self.editor.dock.tree)
+                    && (self.tab == Tab::Home || self.editor.dock.tree || stacked.is_some())
                     && !self.editor.detached(Group::Hierarchy)),
         );
         let tool_inspector = self.tool_inspector(cx);
@@ -509,8 +518,8 @@ impl StudioApp {
                 col()
                     .gap_2()
                     .p_3()
-                    .child(format!("⑂   {}", e.branch))
-                    .child(label(checkpoint))
+                    .child(div().truncate().child(format!("⑂   {}", e.branch)))
+                    .child(label(checkpoint).truncate())
                     .child(label(if e.connected {
                         format!("Unity    {}", e.version)
                     } else {
@@ -530,7 +539,19 @@ impl StudioApp {
             e.maximized && matches!(e.panel, Panel::Project | Panel::Console) && page.is_none();
         let solo_view = e.maximized && !solo_left && !solo_right && !solo_bottom;
         let tools_open = main && page.is_some();
-        let show_rail = tools_open && !e.dock.tree;
+        let show_rail = tools_open && !e.dock.tree && stacked.is_none();
+        let tree = if stacked.is_some() {
+            e.rail_measure("rail-hierarchy", tree).on_mouse_down(MouseButton::Left, cx.listener(
+                |s, _, _, _| s.editor.dock.tree = true,
+            ))
+        } else {
+            tree
+        };
+        let workspace = if stacked.is_some() {
+            e.rail_measure("rail-workspace", workspace)
+        } else {
+            workspace
+        };
         let left = col()
             .when(split, |d| d.flex_1())
             .when(!split, |d| {
@@ -542,7 +563,10 @@ impl StudioApp {
                 .flex_none()
             })
             .child(
-                strip()
+                if both_available {
+                    e.rail_header(self.tab, rail - 5., stacked.is_some(), cx)
+                } else {
+                    strip()
                     .when(tools_open, |d| {
                         d.child(dock_button(cx, "dock-tree", "Hierarchy", !show_rail, |s| {
                             s.editor.dock.tree = true;
@@ -577,6 +601,7 @@ impl StudioApp {
                         ))
                     })
                     .child(div().flex_1())
+                }
                     .child(control(
                         cx,
                         "float-tree",
@@ -586,9 +611,10 @@ impl StudioApp {
                     )),
             )
             .when(show_rail, |d| {
-                d.child(routes::rail(self.tab, e.open_family, &e.tool_list, cx))
+                d.child(routes::rail(self.tab, e.open_family, &e.tool_list, None, cx))
             })
             .when(!show_rail, |d| d.child(tree))
+            .when_some(stacked, |d, h| d.child(e.stacked_tools(self.tab, h, w, cx)))
             .when(!split, |d| d.child(workspace));
         if floating == Some(Group::Hierarchy) {
             return left.h_full();

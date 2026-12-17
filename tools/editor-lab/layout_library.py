@@ -38,6 +38,13 @@ def run(args):
             raise ValueError("Layout schema or project isolation failed")
         return rows, [(r["name"], r["mode"]) for r in data["rows"]]
 
+    if args.rail:
+        rows, names = replay("rail")
+        verify_rail(rows, names, json.loads(local.read_bytes()),
+                    json.loads(local.with_name("editor-layouts.json").read_bytes()))
+        print("PASS simultaneous Hierarchy, Tools and Workspace, keyboard scroll, Lighting,"
+              " panel focus, tabs, named and active preference")
+        return
     if args.recovery:
         from layout_recovery import verify
         verify(replay, lab, local, args.floating)
@@ -65,13 +72,52 @@ def run(args):
     print("PASS named layouts, private restart, duplicate denial, rename, focus, Undo, reset and removal")
 
 
+def verify_rail(rows, names, saved, active):
+    """Check actual pre-input focus, scroll offsets and painted screen boxes."""
+    steps = ("rail-toggle rail-browse end home left down right down down down down down "
+             "enter rail-browse escape ctrl-k layouts enter draft enter rail-toggle "
+             "ctrl-k layouts enter tab down down down down enter finish").split()
+    if ([r["step"] for r in rows] != steps or names != [("Panorama", "Studio")]
+            or any(r["error"] or r["unsaved"] or r["floating"] for r in rows)):
+        raise ValueError("Unexpected rail sequence, window or persistence error")
+    rail = [r["rail"] for r in rows]
+    for index, state in enumerate(rail):
+        visible = 1 <= index <= 20 or index == 30
+        if state["mounted"] != visible or state["on"] != visible:
+            raise ValueError(f"Wrong rail visibility before {index}")
+        if not visible:
+            continue
+        h, t, w = state["tree"], state["tools"], state["workspace"]
+        if (any(not box or box[2] < 145 for box in (h, t, w))
+                or h[1] < 90 or t[1] < 165 or w[1] < 75
+                or h[0] + h[1] > t[0] + 1 or t[0] + t[1] > w[0] + 1):
+            raise ValueError(f"Overlapping or inaccessible panel bounds before {index}")
+    if (not all(r["focused"] for r in rail[2:13])
+            or rail[3]["scroll"] >= -20 or abs(rail[4]["scroll"]) > 5
+            or rail[5]["row"] != 'Family("Projects", false)'
+            or rail[7]["row"] != 'Family("World", true)'
+            or rail[12]["row"] != "Page(Lighting)"):
+        raise ValueError("Tool focus, scroll, family expansion or keyboard choice failed")
+    if (any(r["tab"] != "Home" for r in rail[:13])
+            or any(r["tab"] != "Lighting" for r in rail[13:])
+            or rail[13]["focused"] or not rail[14]["focused"] or rail[15]["focused"]
+            or not rail[15]["sceneFocus"] or not rail[15]["treeFocus"]):
+        raise ValueError("Lighting, Escape or focus handoff failed")
+    if (rows[29]["move"] != "Stack(true)" or not saved["rows"][0]["stacked"]
+            or active["stacked"] != [True, False, False]):
+        raise ValueError("Keyboard docking, named layout or preset scope failed")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
     parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--rail", action="store_true", help="Test simultaneous tool and hierarchy navigation")
     parser.add_argument("--recovery", action="store_true", help="Test keyboard docking, resizing, backup repair and restart")
     parser.add_argument("--floating", action="store_true", help="Also open and redock a real Hierarchy window")
     args = parser.parse_args()
+    if args.rail and args.recovery:
+        parser.error("--rail and --recovery each require a fresh output directory")
     if args.floating and not args.recovery:
         parser.error("--floating requires --recovery")
     run(args)

@@ -2,6 +2,7 @@
 //! pending gesture or the user's Play state in a layout.
 use super::*;
 pub(super) mod library;
+pub(super) mod rail;
 mod storage;
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +38,8 @@ pub(super) struct Layouts {
     #[serde(default)]
     swapped: [bool; 3],
     #[serde(default)]
+    stacked: [bool; 3],
+    #[serde(default)]
     pub(super) windows: [[Option<floating::Placement>; 3]; 3],
 }
 
@@ -49,6 +52,7 @@ impl Default for Layouts {
             windows: Default::default(),
             tools: Default::default(),
             swapped: [false; 3],
+            stacked: [false; 3],
             active: Mode::Studio,
             ratios: [
                 Ratios {
@@ -186,6 +190,7 @@ impl Editor {
             self.layouts.windows[mode as usize] = Default::default();
             self.layouts.tools[mode as usize] = Default::default();
             self.layouts.swapped[mode as usize] = false;
+            self.layouts.stacked[mode as usize] = false;
             self.layouts.ratios[mode as usize] = Layouts::default().ratios[mode as usize];
         }
         self.install_layout(mode);
