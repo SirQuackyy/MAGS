@@ -414,3 +414,35 @@ fn selecting_linear_on_a_preset_materializes_keys_and_undo_restores_procedural_m
     assert!(!camera(&t).frame.custom);
     assert!(camera(&t).changes().is_err());
 }
+
+#[test]
+fn camera_hit_uses_the_visible_channel_when_distinct_keys_share_a_horizontal_pixel() {
+    let f = Frame {
+        keys: vec![
+            CameraKey {
+                t: 60.,
+                offset: [0., 100., -5.],
+            },
+            CameraKey {
+                t: 60.1,
+                offset: [3., 0., 5.],
+            },
+        ],
+        custom: true,
+        interpolation: CameraInterpolation::Linear,
+        selected: 0,
+        cursor: 60.,
+    };
+    // Both dots land at pixel 300. Each row has a different independent range.
+    for (y, expected) in [(49., 0), (27., 1), (63., 0), (85., 1), (121., 0), (99., 1)] {
+        assert!(
+            matches!(panel::hit(&f, 120., 300., y, 600.), Some(Action::Select(i)) if i == expected)
+        );
+    }
+    for y in [10., 38., 74., 110.] {
+        assert!(matches!(panel::hit(&f, 120., 300., y, 600.), Some(Action::Seek(t)) if t == 60.));
+    }
+    for y in [-1., 128., f32::NAN, f32::INFINITY] {
+        assert!(panel::hit(&f, 120., 300., y, 600.).is_none());
+    }
+}

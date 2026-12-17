@@ -8,15 +8,52 @@ const RULER: f32 = 20.;
 const ROW: f32 = 36.;
 const HEIGHT: f32 = ROW * 3. + RULER;
 
+fn key_x(t: f64, duration: f64, width: f32) -> f32 {
+    INSET + (t / duration).clamp(0., 1.) as f32 * (width - INSET * 2.)
+}
+
+// Paint and hit testing must share each channel's independent value range.
+// Distinct times can project onto the same horizontal pixel on a long shot.
+fn channel_y(frame: &Frame, axis: usize) -> impl Fn(f64) -> f32 {
+    let (lo, hi) = frame
+        .keys
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), key| {
+            (lo.min(key.offset[axis]), hi.max(key.offset[axis]))
+        });
+    let middle = RULER + ROW * (axis as f32 + 0.5);
+    move |value| middle - (((value - (hi + lo) / 2.) / (hi - lo).max(0.001)) as f32) * (ROW - 14.)
+}
+
 pub(super) fn hit(frame: &Frame, duration: f64, x: f32, y: f32, width: f32) -> Option<Action> {
-    if !x.is_finite() || !width.is_finite() || width <= 2. * INSET {
+    if !width.is_finite()
+        || width <= 2. * INSET
+        || !duration.is_finite()
+        || duration <= 0.
+        || !(0.0..=width).contains(&x)
+        || !(0.0..HEIGHT).contains(&y)
+    {
         return None;
     }
     let scale = width - INSET * 2.;
     let t = f64::from(((x - INSET) / scale).clamp(0., 1.)) * duration;
-    let i = frame.nearest(t);
-    if y >= RULER && ((frame.keys[i].t - t) / duration).abs() * f64::from(scale) <= 6. {
-        return Some(Action::Select(i));
+    if y >= RULER {
+        let axis = ((y - RULER) / ROW) as usize;
+        let at_y = channel_y(frame, axis);
+        let nearest = frame
+            .keys
+            .iter()
+            .enumerate()
+            .map(|(i, k)| {
+                let dx = x - key_x(k.t, duration, width);
+                let dy = y - at_y(k.offset[axis]);
+                (i, dx * dx + dy * dy)
+            })
+            .filter(|(_, distance)| *distance <= 6. * 6.)
+            .min_by(|(_, left), (_, right)| left.total_cmp(right));
+        if let Some((i, _)) = nearest {
+            return Some(Action::Select(i));
+        }
     }
     let cursor = if x >= width - INSET {
         duration
@@ -422,9 +459,7 @@ impl Session {
                         if width <= INSET * 2. {
                             return;
                         }
-                        let x = |t: f64| {
-                            INSET + (t / duration).clamp(0., 1.) as f32 * (width - INSET * 2.)
-                        };
+                        let x = |t: f64| key_x(t, duration, width);
                         let at = |x: f32, y: f32| point(b.origin.x + px(x), b.origin.y + px(y));
                         let rect = |x: f32, y: f32, dx: f32, dy: f32, color| {
                             fill(Bounds::new(at(x, y), size(px(dx), px(dy))), rgb(color))
@@ -441,22 +476,8 @@ impl Session {
                             ));
                         }
                         for (axis, (_, color)) in AXES.into_iter().enumerate() {
-                            let lo = frame
-                                .keys
-                                .iter()
-                                .map(|k| k.offset[axis])
-                                .fold(f64::INFINITY, f64::min);
-                            let hi = frame
-                                .keys
-                                .iter()
-                                .map(|k| k.offset[axis])
-                                .fold(f64::NEG_INFINITY, f64::max);
                             let top = RULER + ROW * axis as f32;
-                            let y = |value: f64| {
-                                top + ROW / 2.
-                                    - (((value - (hi + lo) / 2.) / (hi - lo).max(0.001)) as f32)
-                                        * (ROW - 14.)
-                            };
+                            let y = channel_y(&frame, axis);
                             w.paint_quad(rect(0., top, width, 1., 0x2c3647));
                             let mut path = PathBuilder::stroke(px(1.5));
                             path.move_to(at(x(0.), y(frame.keys[0].offset[axis])));

@@ -205,3 +205,36 @@ fn parked_timing_draft_keeps_history_and_rechecks_external_edits_on_return() {
     assert!(paused.commit(dir.path(), None).is_err());
     assert_eq!(fs::read_to_string(&path).unwrap(), changed);
 }
+
+#[test]
+fn retiming_a_trigger_onto_the_next_shots_trigger_preserves_selection_and_history() {
+    let source = BODY.replace("trigger=\"Wave\",at=0.117", "trigger=\"Wave\",at=2.9666")
+        + "triggers=[{target=\"Tower\",trigger=\"Wave\",at=0.0}]\n";
+    let (_dir, path, mut t) = timeline(&source, Lane::Signal);
+    let original = t.source.as_ref().unwrap().2.clone();
+    let index = t
+        .tracks
+        .events
+        .iter()
+        .position(|m| m.trigger(&original).is_some())
+        .unwrap();
+    t.select(index);
+    t.arm(None).unwrap();
+    assert!(t
+        .adjust(Command::Branch(true))
+        .unwrap_err()
+        .to_string()
+        .contains("already fires at 3.000 s"));
+    assert_eq!(t.selected, Some(index));
+    assert_eq!(t.position(), 2.967);
+    assert!(Arc::ptr_eq(&t.source.as_ref().unwrap().2, &original));
+    assert!(t.draft.as_ref().unwrap().timing().unwrap().undo.is_empty());
+    t.adjust(Command::Branch(false)).unwrap();
+    assert_eq!(t.position(), 2.933);
+    t.adjust(Command::Undo).unwrap();
+    assert_eq!(t.position(), 2.967);
+    assert!(t.adjust(Command::Branch(true)).is_err());
+    t.adjust(Command::Redo).unwrap();
+    assert_eq!(t.position(), 2.933);
+    assert_eq!(fs::read_to_string(path).unwrap(), source);
+}

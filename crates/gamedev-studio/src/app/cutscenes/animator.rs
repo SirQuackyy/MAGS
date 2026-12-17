@@ -135,7 +135,7 @@ fn prepare(
     let plan = cutscene::plan(&script, name)?;
     let after = staged
         .map(|link| -> Result<String> {
-            let time = ((plan.shots[index].start + link.at) * 1000.).round() / 1000.;
+            let time = cutscene::cue_time(&script, index, link.at)?;
             let matches = |s: &cutscene::SignalPlan| {
                 s.kind == "trigger"
                     && s.target.as_deref() == Some(link.target.as_str())
@@ -756,6 +756,18 @@ duration = 3.5
             assert!(change(SCRIPT, Edit::Add, [bad, "Open", "0"]).is_err());
         }
         assert!(change(SCRIPT, Edit::Add, ["Hero", "not valid", "0"]).is_err());
+    }
+
+    #[test]
+    fn review_matches_the_planner_at_a_fractional_millisecond_cut() {
+        let source = SCRIPT
+            .replace("duration = 2.0", "duration = 2.0006")
+            .replace("duration = 3.5", "duration = 3.5006");
+        let review = change(&source, Edit::Add, ["Set/Gate", "Open", "3.5006"]).unwrap();
+        assert!(review.after.unwrap().contains("Timeline 5.501 s"));
+        let plan = cutscene::plan(&cutscene::parse(&review.text).unwrap(), "Demo").unwrap();
+        assert_eq!(plan.signals[0].time, plan.shots[1].end);
+        assert_eq!(plan.signals[0].time, plan.duration);
     }
 
     #[test]

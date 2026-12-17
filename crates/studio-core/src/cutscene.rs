@@ -348,6 +348,7 @@ pub fn validate(s: &CutsceneScript, fallback_name: &str) -> Vec<String> {
         e.push("fade_in + fade_out are longer than the cutscene".into());
     }
     let mut ids = BTreeSet::new();
+    let mut trigger_ticks = BTreeSet::new();
     let mut signals = 0usize;
     let mut elapsed = 0.0;
     for (i, shot) in s.shots.iter().enumerate() {
@@ -467,6 +468,12 @@ pub fn validate(s: &CutsceneScript, fallback_name: &str) -> Vec<String> {
                 e.push(format!("{w}: trigger `{}` must be an Animator parameter name", t.trigger));
             }
             within(&format!("trigger {}", t.trigger), t.at, &mut e);
+            if t.at.is_finite() && start.is_finite() && shot.duration.is_finite() {
+                let tick = cue_tick(start, shot.duration, t.at);
+                if !trigger_ticks.insert((t.target.as_str(), t.trigger.as_str(), tick)) {
+                    e.push(format!("{w}: Trigger {} on {} already fires at {:.3} s. Choose a different Timeline millisecond.", t.trigger, t.target, tick as f64 / 1000.));
+                }
+            }
             signals += 1;
         }
     }
@@ -582,6 +589,23 @@ pub struct CutscenePlan {
 
 fn round3(v: f64) -> f64 {
     (v * 1000.0).round() / 1000.0
+}
+
+// Add an authored offset to the unrounded cut before projecting once onto
+// the Timeline clock. The within-shot tolerance must never push a final cue
+// past the published end of a fractional-millisecond shot.
+fn cue_tick(cut: f64, duration: f64, offset: f64) -> i64 {
+    ((cut + offset.min(duration)) * 1000.).round() as i64
+}
+
+/// Absolute seconds on the same millisecond clock as the generated Timeline.
+pub fn cue_time(s: &CutsceneScript, index: usize, offset: f64) -> Result<f64> {
+    let shot = s.shots.get(index).context("Cue shot no longer exists.")?;
+    let cut = s.shots[..index].iter().fold(0., |t, shot| t + shot.duration);
+    if !cut.is_finite() || !shot.duration.is_finite() || !offset.is_finite() || !(0.0..=shot.duration + 1e-9).contains(&offset) {
+        bail!("Cue must fall inside its shot.");
+    }
+    Ok(cue_tick(cut, shot.duration, offset) as f64 / 1000.)
 }
 
 fn camera_keys(preset: CameraPreset, offset: Option<[f64; 3]>, orbit_degrees: Option<f64>, clip_len: f64) -> Vec<CameraKey> {
@@ -726,24 +750,27 @@ pub fn plan(s: &CutsceneScript, fallback_name: &str) -> Result<CutscenePlan> {
     let mut audio = vec![];
     let mut animations = vec![];
     let mut signals = vec![];
+    let mut cut = 0.0;
     for (shot, p) in s.shots.iter().zip(&shots) {
+        let at_time = |offset| cue_tick(cut, shot.duration, offset) as f64 / 1000.;
         for d in &shot.dialogue {
-            let at = round3(p.start + d.at);
+            let at = at_time(d.at);
             if let Some(a) = &d.audio {
                 audio.push(AudioPlan { time: at, path: a.clone(), line: d.line.clone(), shot: p.id.clone() });
             }
             signals.push(SignalPlan { time: at, name: format!("Line.{}", d.line), kind: "line".into(), target: None, trigger: None, shot: p.id.clone() });
         }
         for a in &shot.animations {
-            animations.push(AnimPlan { time: round3(p.start + a.at), target: a.target.clone(), clip: a.clip.clone(), duration: a.duration, shot: p.id.clone() });
+            animations.push(AnimPlan { time: at_time(a.at), target: a.target.clone(), clip: a.clip.clone(), duration: a.duration, shot: p.id.clone() });
         }
         for sg in &shot.signals {
-            signals.push(SignalPlan { time: round3(p.start + sg.at), name: sg.name.clone(), kind: "signal".into(), target: None, trigger: None, shot: p.id.clone() });
+            signals.push(SignalPlan { time: at_time(sg.at), name: sg.name.clone(), kind: "signal".into(), target: None, trigger: None, shot: p.id.clone() });
         }
         for tr in &shot.triggers {
             let n: String = format!("{}.{}", leaf(&tr.target), tr.trigger).chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' }).collect();
-            signals.push(SignalPlan { time: round3(p.start + tr.at), name: n, kind: "trigger".into(), target: Some(tr.target.clone()), trigger: Some(tr.trigger.clone()), shot: p.id.clone() });
+            signals.push(SignalPlan { time: at_time(tr.at), name: n, kind: "trigger".into(), target: Some(tr.target.clone()), trigger: Some(tr.trigger.clone()), shot: p.id.clone() });
         }
+        cut += shot.duration;
     }
     audio.sort_by(|a, b| a.time.total_cmp(&b.time));
     animations.sort_by(|a, b| a.time.total_cmp(&b.time));
@@ -1026,6 +1053,51 @@ fade_out = 0.0
 
     fn script() -> CutsceneScript {
         parse(SCRIPT).unwrap()
+    }
+
+    #[test]
+    fn all_cue_lanes_share_the_unrounded_cut_and_reach_the_published_end() {
+        for (a, b, expected_end) in [(4.0006, 3.0006, 7.001), (4.0004, 3.0004, 7.001)] {
+            let mut s = script();
+            s.shots[0].duration = a;
+            s.shots[1].duration = b;
+            for offset in [0., 1.0006, b, b + 0.5e-9] {
+                let shot = &mut s.shots[1];
+                shot.dialogue[0].at = offset;
+                shot.animations[0].at = offset;
+                shot.triggers[0].at = offset;
+                shot.signals[0].at = offset;
+                let p = plan(&s, "intro").unwrap();
+                let expected = if offset >= b { expected_end } else { round3(a + offset) };
+                assert_eq!(p.shots[1].end, expected_end);
+                assert_eq!(cue_time(&s, 1, offset).unwrap(), expected);
+                assert_eq!(p.audio[0].time, expected);
+                assert_eq!(p.animations[0].time, expected);
+                assert_eq!(p.signals.len(), 3);
+                assert!(p.signals.iter().all(|cue| cue.time == expected));
+            }
+            assert!(cue_time(&s, 1, b + 0.1).is_err());
+            assert!(cue_time(&s, 1, f64::NAN).is_err());
+            assert!(cue_time(&s, 99, 0.).is_err());
+        }
+    }
+
+    #[test]
+    fn same_trigger_cannot_fire_on_one_timeline_tick_across_two_shots() {
+        let mut s = script();
+        let mut previous = s.shots[1].triggers[0].clone();
+        s.shots[1].triggers[0].at = 0.;
+        previous.at = 3.9996;
+        s.shots[0].triggers.push(previous);
+        assert!(plan(&s, "intro").unwrap_err().to_string().contains("already fires at 4.000 s"));
+        s.shots[0].triggers[0].at = 3.999;
+        assert!(plan(&s, "intro").is_ok());
+        s.shots[0].triggers[0].at = 4.;
+        s.shots[0].triggers[0].trigger = "Close".into();
+        assert!(plan(&s, "intro").is_ok());
+        s.shots[0].triggers[0].trigger = "Open".into();
+        s.shots[0].triggers[0].target = "Environment/Door".into();
+        assert!(plan(&s, "intro").is_ok());
     }
 
     #[test]
