@@ -1,5 +1,7 @@
 //! One review owns its decoded snapshots. Switching sides drops the transport,
 //! keeps the listening mode and never opens an output until the user presses Play.
+#[cfg(debug_assertions)]
+mod seam_check;
 use super::*;
 use std::path::Path;
 use studio_media::player::{
@@ -53,6 +55,8 @@ impl Session {
                 .then(|| "Audio output is unavailable on this platform".to_owned()),
             #[cfg(debug_assertions)]
             targets: Default::default(),
+            #[cfg(debug_assertions)]
+            probe: Default::default(),
         }))
     }
 }
@@ -68,6 +72,8 @@ pub struct AudioState {
     paired: bool,
     matched: bool,
     activation: Option<(gpui::AnyWindowHandle, gpui::Subscription)>,
+    #[cfg(debug_assertions)]
+    probe: seam_check::Probe,
     #[cfg(debug_assertions)]
     targets: std::rc::Rc<std::cell::RefCell<[Option<Bounds<Pixels>>; 2]>>,
 }
@@ -150,26 +156,29 @@ impl AudioState {
         } else {
             "Inspecting the loop point requires at least two audio frames."
         };
-        button(
+        let control = button(
             "audio-seam",
             if active { "Full clip" } else { "Inspect seam" },
             ACCENT,
-        )
-        .tooltip(crate::app::tooltip(hint))
-        .when(enabled, |b| {
-            b.on_click(cx.listener(move |view, _, w, cx| {
-                if view.generation != generation || !w.is_window_active() {
-                    return;
-                }
-                let Content::Audio(audio) = &mut view.content else {
-                    return;
-                };
-                if audio.switch_seam(active) {
-                    cx.notify();
-                }
-            }))
-        })
-        .when(!enabled, |b| b.opacity(0.45).cursor_default())
+        );
+        #[cfg(debug_assertions)]
+        let control = self.measure_seam(control);
+        control
+            .tooltip(crate::app::tooltip(hint))
+            .when(enabled, |b| {
+                b.on_click(cx.listener(move |view, _, w, cx| {
+                    if view.generation != generation || !w.is_window_active() {
+                        return;
+                    }
+                    let Content::Audio(audio) = &mut view.content else {
+                        return;
+                    };
+                    if audio.switch_seam(active) {
+                        cx.notify();
+                    }
+                }))
+            })
+            .when(!enabled, |b| b.opacity(0.45).cursor_default())
     }
 
     pub(super) fn stop(&mut self) {

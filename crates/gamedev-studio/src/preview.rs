@@ -643,6 +643,9 @@ impl AssetPreview {
         let seam = a.seam_view();
         let wf = seam.map_or(&a.clip.envelope, |s| &s.envelope).clone();
         let boundary = seam.is_some();
+        #[cfg(debug_assertions)]
+        let measure = (std::env::var("MAGS_CHECK_AUDIO_SEAM").as_deref() == Ok("1"))
+            .then(|| a.wave_measure());
         canvas(
             |_, _, _| {},
             move |bounds: Bounds<Pixels>, _, window, _| {
@@ -670,6 +673,8 @@ impl AssetPreview {
                     window.paint_quad(bar(1.5, 3., BG));
                     window.paint_quad(bar(0.5, 1., WARN));
                 }
+                #[cfg(debug_assertions)]
+                if let Some(measure) = &measure { measure(bounds, window); }
             },
         )
         .w_full()

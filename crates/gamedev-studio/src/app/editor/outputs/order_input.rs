@@ -7,8 +7,15 @@ use std::{cell::Cell, io::Write, rc::Rc};
 pub(super) struct Hits(Rc<Cell<[Option<Bounds<Pixels>>; 4]>>);
 
 impl Hits {
+    pub(super) fn sound(&self) -> Option<Bounds<Pixels>> {
+        self.0.get()[3]
+    }
+
     pub(super) fn mark(&self, d: gpui::Stateful<Div>, i: usize) -> gpui::Stateful<Div> {
-        if i > 3 || std::env::var_os("MAGS_CHECK_DEPENDENCY_ORDER").is_none() {
+        if i > 3
+            || (std::env::var_os("MAGS_CHECK_DEPENDENCY_ORDER").is_none()
+                && std::env::var("MAGS_CHECK_AUDIO_SEAM").as_deref() != Ok("1"))
+        {
             return d;
         }
         let stash = self.0.clone();

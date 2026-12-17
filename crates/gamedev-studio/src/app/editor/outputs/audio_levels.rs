@@ -1,9 +1,14 @@
 //! Native input, silent output. Test only the two marked Review snapshots.
+mod seam;
 use super::*;
 use gpui::{AppContext, Keystroke, MouseUpEvent, PlatformInput};
 
 impl StudioApp {
     pub(super) fn check_audio_levels(&mut self, cx: &mut Context<Self>) {
+        if std::env::var_os("MAGS_CHECK_AUDIO_SEAM").is_some() {
+            self.check_seam_audio(cx);
+            return;
+        }
         let eligible = self.backend.studio().is_none()
             && std::env::var("MAGS_DISABLE_STREAM").as_deref() == Ok("1")
             && std::env::var("MAGS_REVIEW_FIXTURE").as_deref() == Ok("1")
