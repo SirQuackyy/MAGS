@@ -1570,8 +1570,8 @@ impl StudioApp {
                             e.search.field.is_some(),
                         ))
                     })
-                    .when(e.mode != Mode::Playtest, |d| {
-                        d.child(control(cx, "edit-tests", "EditMode", Command::Tests, false))
+                    .when(e.mode != Mode::Playtest || (show_log && e.connected && !e.busy && e.state["playing"] == false), |d| {
+                        d.child(control(cx, "edit-tests", if show_log { "Run EditMode" } else { "EditMode" }, Command::Tests, false))
                     })
                     .child(control(
                         cx,

@@ -1,6 +1,8 @@
 //! Local-only Git evidence. No refresh from origin, no smudge filters, no
 //! implicit parent-repository discovery and no assumption about cloud storage.
 mod cache;
+mod playtest;
+pub use playtest::{playtest_revision, PlaytestRevision};
 mod compare;
 pub use compare::recovery;
 pub use compare::{compare_conflict, compare_conflict_pair, Comparison, CompareError, StagePreview};

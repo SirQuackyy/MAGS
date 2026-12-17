@@ -172,6 +172,7 @@ enum Reply {
     Snapshot(Value),
     Poll(Value),
     Result(Operation, Result<Value>, Instant),
+    Measured(Operation, Result<Value>, Instant, studio_core::gitops::inspection::PlaytestRevision),
     SceneAborted,
     SceneReady {
         action: &'static str,
@@ -465,6 +466,13 @@ async fn work(
                         continue;
                     }
                 }
+                let measured = playtest::qa::measured(&op);
+                let before = if matches!(op, Operation::Tests | Operation::Play("enter")) {
+                    let revision = playtest::qa::sample(&root).await;
+                    if rx.is_closed() { break; }
+                    ensure!(save_origin(&root), "Project changed. Reconnect before Play or EditMode.");
+                    revision
+                } else { Default::default() };
                 let result=history.observe(op.title(),start,async {match &op {
                     Operation::Objects(args) if matches!(args["action"].as_str(),Some("pick"|"frame"|"begin"|"handleMode"|"alignToView"|"snapQuery"))=>{
                         let (generation,camera)=camera_rx.borrow().clone();
@@ -509,7 +517,17 @@ async fn work(
                     ensure!(save_origin(&root), "Project changed. Reconnect to refresh the selection.");
                 }
                 let transition=matches!(op,Operation::Play("enter"|"exit")|Operation::Tests) && result.is_ok();
-                tx.send(Reply::Result(op,result,start)).await?;
+                let reply = if measured {
+                    let pin = match &op {
+                        Operation::Tests => playtest::qa::bracket(before, playtest::qa::sample(&root).await),
+                        Operation::Play("exit") => playtest::qa::sample(&root).await,
+                        _ => before,
+                    };
+                    if rx.is_closed() { break; }
+                    ensure!(save_origin(&root), "Project changed. Check Unity before retrying.");
+                    Reply::Measured(op, result, start, pin)
+                } else { Reply::Result(op, result, start) };
+                tx.send(reply).await?;
                 if transition { break; }
             },
             _=interval.tick()=>{
@@ -836,6 +854,7 @@ impl Editor {
         }
         if let Some(link) = &self.link {
             let entering = matches!(op, Operation::Play("enter"));
+            let tests = matches!(op, Operation::Tests);
             #[cfg(target_os = "macos")]
             let interaction = matches!(&op, Operation::Objects(args) if matches!(
                 args["action"].as_str(), Some("begin" | "commit" | "cancel" | "undo" | "redo")
@@ -843,6 +862,8 @@ impl Editor {
             if link.send.try_send((op, Instant::now())).is_ok() {
                 if entering {
                     self.record_play(playtest::Event::Sent);
+                } else if tests {
+                    self.qa_request();
                 }
                 // Keep the bounded precision lease through release and the
                 // first acknowledgement frames, including keyboard Undo.
@@ -1107,6 +1128,7 @@ impl Editor {
                 }
             }
             Reply::Lost(s) => {
+                self.journal.clear_context();
                 self.still = None;
                 self.peer = None;
                 self.document_watch = None;
@@ -1115,6 +1137,12 @@ impl Editor {
                 self.busy = false;
                 self.drag = None;
                 self.message = self.with_save_notice(s);
+            }
+            Reply::Measured(op, result, start, revision) => {
+                self.qa_receipt(&op, result.as_ref().ok(), revision);
+                // Preserve ordinary diagnostics, reconnection and error handling.
+                self.received(Reply::Result(op, result, start));
+                return;
             }
             Reply::Result(op, result, start) => {
                 // Validate once before either the Inspector or the shared
@@ -1284,10 +1312,10 @@ impl Editor {
                         self.console_sample = draft_context::Diagnostics::snapshot(&self.state["epoch"], &self.console);
                     }
                     Operation::Tests => {
-                        self.message = format!(
-                            "EditMode   {} passed   {} failed   {} ms",
-                            v["passed"], v["failed"], ms
-                        );
+                        self.message = match &self.last_tests {
+                            Some(summary) => format!("{summary}   {ms} ms"),
+                            None => "EditMode result unconfirmed · check Unity Test Runner".into(),
+                        };
                         self.last_tests = Some(self.message.clone());
                         self.connected = false;
                         self.retry_at = Some(Instant::now() + Duration::from_millis(1500));
@@ -1305,6 +1333,9 @@ impl Editor {
                     }
                 }
             }
+        }
+        if self.state["playing"] == true && was_stopped {
+            self.journal.clear_context();
         }
         // Play can also change in Unity, without a new MAGS connection.
         // Do not advertise an in-flight frame from the previous run or

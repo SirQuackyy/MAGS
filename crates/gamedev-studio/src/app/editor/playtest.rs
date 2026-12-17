@@ -4,6 +4,7 @@ use super::*;
 use shell::{col, label, row};
 use std::collections::VecDeque;
 pub(super) mod evidence;
+pub(super) mod qa;
 use evidence::Frames;
 
 const HISTORY: usize = 64;
@@ -11,6 +12,7 @@ const HISTORY: usize = 64;
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Event {
     Sent,
+    Qa(Box<qa::Report>),
     Reply(&'static str, bool, u128),
     Capture(bool),
     Input(u8, bool),
@@ -19,6 +21,7 @@ pub(super) enum Event {
 impl Event {
     fn description(&self) -> (&'static str, String, String) {
         match self {
+            Self::Qa(report) => report.description(),
             Self::Sent => ("MAGS", "Play requested".into(), "Sent to Unity".into()),
             Self::Reply(action, ok, ms) => (
                 if *ok { "Unity" } else { "Check" },
@@ -68,6 +71,7 @@ pub(super) struct Journal {
     start: Option<Instant>,
     entries: VecDeque<(u64, Duration, Event, Frames)>,
     frames: evidence::Work,
+    qa: qa::ContextLink,
     enlarged: Option<usize>,
     next: u64,
     selected: Option<u64>,
@@ -85,8 +89,12 @@ impl Journal {
     pub(super) fn len(&self) -> usize {
         self.entries.len()
     }
+    pub(super) fn clear_context(&mut self) {
+        self.qa = qa::ContextLink::default();
+    }
     fn push(&mut self, event: Event, frames: Frames) {
         if event == Event::Sent {
+            self.clear_context();
             for (_, _, _, old) in self.entries.drain(..) {
                 self.frames.retire(old);
             }
@@ -201,6 +209,13 @@ impl Journal {
         let mut warnings = Vec::new();
         for ((id, _, event, _), (_, x)) in self.entries.iter().zip(&marks) {
             let (color, height) = match event {
+                Event::Qa(report) if report.alert() => {
+                    alerts += 1;
+                    latest.get_or_insert(*id);
+                    warnings.push(*x);
+                    (WARN, 18.)
+                }
+                Event::Qa(_) => (0x9dbaff, 16.),
                 Event::Reply(_, false, _) => {
                     alerts += 1;
                     latest.get_or_insert(*id);
@@ -296,6 +311,7 @@ impl Journal {
             let color = match source {
                 "Unity" => OK,
                 "Check" => WARN,
+                "QA" if matches!(event, Event::Qa(report) if report.alert()) => WARN,
                 _ => 0x9dbaff,
             };
             list = list.child(
@@ -346,7 +362,24 @@ impl Journal {
                 .px_3()
                 .h(px(29.))
                 .flex_none()
-                .child(label(info).truncate()),
+                .child(label(info).flex_1().min_w_0().truncate())
+                .when_some(selected.and_then(|r| self.play_candidate(r.0)), |row, head| {
+                    row.child(div().id("playtest-qa-head").flex_none().px_1()
+                        .tooltip(crate::app::perf::tip(format!(
+                            "Git HEAD {head} was clean at Play and Stop. Run EditMode with this event selected to compare the checkout and link results."
+                        ))).child(label(format!("Git {}", head.chars().take(10).collect::<String>()))))
+                })
+                .when_some(selected.and_then(|r| self.counterpart(r.0).map(|other| (r.0, other))), |row, (from, (to, title))| {
+                    row.child(div().id("playtest-qa-link").flex_none().px_2().cursor_pointer()
+                        .text_color(rgb(0x9dbaff)).hover(|d| d.bg(rgb(0x374154))).child(title)
+                        .tooltip(crate::app::perf::tip("Same Git revision at Play, Stop and both EditMode checks. The selected event provides context. No replay or cause is inferred.".to_owned()))
+                        .on_click(cx.listener(move |app, _, w, cx| {
+                            let j = &app.editor.journal;
+                            if j.selected == Some(from) && j.counterpart(from).is_some_and(|r| r.0 == to) {
+                                app.inspect_play_event(to, false, w, cx);
+                            }
+                        })))
+                }),
         );
         panel.child(
             row()
@@ -354,8 +387,9 @@ impl Journal {
                 .min_h_0()
                 .items_stretch()
                 .child(list)
-                .when_some(selected, |d, (id, _, _, frames)| {
-                    d.child(frames.panel(*id, self.enlarged, cx))
+                .when_some(selected, |d, (id, _, event, frames)| match event {
+                    Event::Qa(report) => d.child(report.panel()),
+                    _ => d.child(frames.panel(*id, self.enlarged, cx)),
                 }),
         )
     }
