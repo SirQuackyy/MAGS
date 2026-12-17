@@ -6,6 +6,7 @@
 use super::{StudioApp, Tab};
 pub(super) mod sections;
 mod draft_owner;
+mod drafts;
 mod project_home;
 use sections::Section;
 use crate::widgets::{button, chip, primary, theme::*, TextInput};
@@ -31,7 +32,7 @@ pub struct WorkspaceUi {
     share_status: String,
     sharing: bool,
     statuses: Vec<ProjectStatus>,
-    drafts: std::collections::BTreeMap<PathBuf, (String, Vec<PathBuf>, String, super::path::ModulePath, super::desk::Notes)>,
+    drafts: std::collections::BTreeMap<PathBuf,drafts::Saved<super::desk::Notes>>,
     totals: Totals,
     shared: Vec<SharedAsset>,
     kits: Vec<SharedKit>,
@@ -126,13 +127,8 @@ impl StudioApp {
             self.workspace_ui.share_status.clear();
             if let Some(previous) = self.workspace_ui.seen_root.clone() {
                 // Never send another project's request or reference images by accident.
-                self.workspace_ui.drafts.insert(previous, (
-                    self.prompt.update(cx, |p, _| p.take()),
-                    std::mem::take(&mut self.attachments),
-                    self.backlog_input.update(cx, |p, _| p.take()),
-                    std::mem::take(&mut self.nav.modules),
-                    std::mem::take(&mut self.nav.notes),
-                ));
+                let saved = self.park_draft(cx);
+                self.workspace_ui.drafts.insert(previous, saved);
                 self.constraints.update(cx, |p, _| p.text.clear());
                 self.feedback.update(cx, |p, _| p.text.clear());
                 self.model = crate::state::Model { review_dirty: true, backlog_dirty: true, setup_dirty: true, ..Default::default() };
@@ -152,17 +148,12 @@ impl StudioApp {
                 self.nav.show_graph = false;
                 self.tab = Tab::Home;
             }
-            if let Some((text, refs, backlog, modules, notes)) = cur.as_ref().and_then(|root| self.workspace_ui.drafts.remove(root)) {
-                self.prompt.update(cx, |p, _| p.text = text);
-                self.attachments = refs;
-                self.nav.modules = modules;
-                self.nav.notes = notes;
-                self.backlog_input.update(cx, |p, _| p.text = backlog);
-            }
+            let saved=cur.as_ref().and_then(|root|self.workspace_ui.drafts.remove(root));
             self.workspace_ui.loaded_ms = 0;
             self.workspace_ui.seen_root = cur;
             self.workspace_ui.draft_owner.bind(active.as_ref());
             self.refresh_lists();
+            if let Some(saved)=saved { self.resume_draft(saved,cx); }
         }
     }
 

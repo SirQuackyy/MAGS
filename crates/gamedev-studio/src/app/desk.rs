@@ -313,25 +313,6 @@ impl StudioApp {
                         .child(format!("Manual step · {action}")),
                 );
             }
-            if let Some(snapshot) = self.settings_note(cx) {
-                links = links.child(
-                    button("desk-attach", "Copy settings to step", MUTED).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            if let Some(field) = this.nav.notes.get(meta(t).id) {
-                                field.update(cx, |input, cx| {
-                                    if !input.text.ends_with(&snapshot) {
-                                        if !input.text.is_empty() {
-                                            input.text.push_str(" · ");
-                                        }
-                                        input.text.push_str(&snapshot);
-                                        cx.notify();
-                                    }
-                                });
-                            }
-                        },
-                    )),
-                );
-            }
             let input = self
                 .nav
                 .notes
@@ -346,6 +327,29 @@ impl StudioApp {
                     })
                 })
                 .clone();
+            if let Some(snapshot) = self.settings_note(cx) {
+                let owner = input.downgrade();
+                links = links.child(
+                    button("desk-attach", "Copy settings to step", MUTED).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            if this.tab != t || !this.nav.modules.steps().contains(&t) { return; }
+                            if let Some(field) = this.nav.notes.get(meta(t).id).filter(|f|
+                                owner.upgrade().as_ref() == Some(*f)
+                            ) {
+                                field.update(cx, |input, cx| {
+                                    if !input.text.ends_with(&snapshot) {
+                                        if !input.text.is_empty() {
+                                            input.text.push_str(" · ");
+                                        }
+                                        input.text.push_str(&snapshot);
+                                        cx.notify();
+                                    }
+                                });
+                            }
+                        },
+                    )),
+                );
+            }
             bar = bar.child(links).child(input);
         } else {
             links = links.child(div().text_xs().text_color(rgb(MUTED))

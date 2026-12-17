@@ -81,12 +81,7 @@ impl StudioApp {
             for (index, status) in projects.into_iter().enumerate() {
                 let dest = status.root.clone();
                 let borrowed = Arc::downgrade(&owner);
-                let draft = self.workspace_ui.drafts.get(&dest).is_some_and(|d| {
-                    !d.0.trim().is_empty()
-                        || !d.1.is_empty()
-                        || !d.3.steps().is_empty()
-                        || !d.4.is_empty()
-                });
+                let draft = self.workspace_ui.drafts.get(&dest).is_some_and(|d| d.unfinished());
                 let when = ago(status.last_activity_ms, now);
                 let scene = self
                     .workspace_ui
