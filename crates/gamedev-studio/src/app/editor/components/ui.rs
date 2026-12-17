@@ -12,6 +12,10 @@ mod coordinates;
 mod prefab;
 mod properties;
 
+pub(super) fn coordinate_edit(p: &Value) -> Option<&str> {
+    coordinates::edit_kind(p)
+}
+
 pub(super) fn revert_request(data: &Value, path: &str) -> Option<Value> {
     properties::revert_request(data, path)
 }

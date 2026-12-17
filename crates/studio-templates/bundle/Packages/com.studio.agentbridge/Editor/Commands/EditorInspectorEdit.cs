@@ -193,10 +193,52 @@ namespace Studio.AgentBridge
                 throw new CliException($"Enter a value between {Bound(range.min)} and {Bound(range.max)}.");
         }
 
+        // Write one whole native value so Unity can record one Undo and
+        // preserve its own serialization and prefab override semantics.
+        static void AssignCoordinates(SerializedProperty p,string kind,JToken value)
+        {
+            int count=kind=="Vector2Int" ? 2 : kind=="Vector3Int" ? 3 :
+                kind=="Rect" || kind=="RectInt" ? 4 : 6;
+            if (p.propertyType.ToString()!=kind || !(value is JArray fields) || fields.Count!=count)
+                throw new CliException($"Expected exactly {count} values for {kind}.");
+            if (kind.EndsWith("Int",StringComparison.Ordinal))
+            {
+                var n=fields.Select(Integer).ToArray();
+                CheckLimits(p,n.Min());
+                if (count>=4)
+                    for (int i=0;i<count/2;i++)
+                    {
+                        int size=n[i+count/2];
+                        if (size<0 || (long)n[i]+size>int.MaxValue)
+                            throw new CliException("Use non-negative sizes with ends in the signed 32-bit range.");
+                    }
+                if (kind=="Vector2Int") p.vector2IntValue=new Vector2Int(n[0],n[1]);
+                else if (kind=="Vector3Int") p.vector3IntValue=new Vector3Int(n[0],n[1],n[2]);
+                else if (kind=="RectInt") p.rectIntValue=new RectInt(n[0],n[1],n[2],n[3]);
+                else p.boundsIntValue=new BoundsInt(n[0],n[1],n[2],n[3],n[4],n[5]);
+                return;
+            }
+            var f=fields.Select(Scalar).ToArray();
+            CheckLimits(p,f.Min());
+            for (int i=0;i<count/2;i++)
+            {
+                float size=f[i+count/2], extent=count==6 ? size*.5f : size;
+                if (size<0 || !float.IsFinite(f[i]+extent) ||
+                    (count==6 && (!float.IsFinite(f[i]-extent) || extent*2f!=size)))
+                    throw new CliException("Use non-negative sizes with finite, representable extents.");
+            }
+            if (kind=="Rect") p.rectValue=new Rect(f[0],f[1],f[2],f[3]);
+            else p.boundsValue=new Bounds(new Vector3(f[0],f[1],f[2]),new Vector3(f[3],f[4],f[5]));
+        }
+
         static void Assign(SerializedProperty p,string kind,JToken value)
         {
             switch (kind)
             {
+                case "Vector2Int": case "Vector3Int": case "Rect": case "RectInt":
+                case "Bounds": case "BoundsInt":
+                    AssignCoordinates(p,kind,value);
+                    break;
                 case "bool": p.boolValue=Flag(value); break;
                 case "int":
                     int number=Integer(value);
@@ -284,6 +326,15 @@ namespace Studio.AgentBridge
             }
         }
 
+        // Json.NET compares floating-point tokens approximately. Even a very
+        // small nonzero axis must not look like zero in a native readback.
+        static bool SameValue(JToken left,JToken right)
+        {
+            if (!(left is JArray a)) return JToken.DeepEquals(left,right);
+            return right is JArray b && a.Count==b.Count &&
+                a.Select((v,i)=>(double)v==(double)b[i]).All(equal=>equal);
+        }
+
         static void Set(Component c,JObject args)
         {
             var path=Text(args,"path",512);
@@ -296,12 +347,22 @@ namespace Studio.AgentBridge
                 p.name=="m_Script" || p.name=="m_Enabled")
                 throw new CliException("Field is not editable. Refresh Inspector.");
             var info=EditorInspector.Property(p);
-            if (info==null || (string)info["path"]!=path || info["editable"]?.Type!=JTokenType.Boolean ||
-                !(bool)info["editable"]) throw new CliException("Field is read-only. Refresh Inspector.");
-            string kind=(string)info["kind"];
+            string kind=EditorInspector.EditKind(info);
+            if (kind==null || (string)info["path"]!=path)
+                throw new CliException("Field is read-only. Refresh Inspector.");
+            if (info["coordinateEdit"]!=null && !JToken.DeepEquals(args["kind"],info["coordinateEdit"]))
+                throw new CliException("Coordinate type changed. Refresh Inspector.");
             Assign(p,kind,args["value"]);
-            var expected=EditorInspector.Property(p)?["value"];
-            if (expected==null || JToken.DeepEquals(info["value"],expected))
+            var expected=EditorInspector.EditValue(EditorInspector.Property(p));
+            if (info["coordinateEdit"]!=null)
+            {
+                var raw=(JArray)args["value"];
+                var requested=kind.EndsWith("Int",StringComparison.Ordinal) ?
+                    new JArray(raw.Select(Integer)) : new JArray(raw.Select(Scalar));
+                if (!SameValue(requested,expected))
+                    throw new CliException("Unity could not represent the requested coordinates.");
+            }
+            if (expected==null || SameValue(EditorInspector.EditValue(info),expected))
                 throw new CliException("Value is unchanged.");
             Change(c.gameObject,"MAGS Edit "+p.displayName,()=>
             {
@@ -310,7 +371,7 @@ namespace Studio.AgentBridge
                     throw new CliException("Unity rejected the property change.");
                 using var current=new SerializedObject(c);
                 using var check=current.FindProperty(path);
-                if (check==null || !JToken.DeepEquals(expected,EditorInspector.Property(check)?["value"]))
+                if (check==null || !SameValue(expected,EditorInspector.EditValue(EditorInspector.Property(check))))
                     throw new CliException("Unity changed the requested value. Check the field constraints.");
             });
         }
@@ -355,7 +416,7 @@ namespace Studio.AgentBridge
                 using var updated=new SerializedObject(c);
                 using var check=updated.FindProperty(path);
                 if (check==null || check.prefabOverride ||
-                    !JToken.DeepEquals(preview["value"],EditorInspector.Property(check)?["value"]))
+                    !SameValue(preview["value"],EditorInspector.EditValue(EditorInspector.Property(check))))
                     throw new CliException("Unity did not restore the reviewed prefab value.");
                 var other=OtherFields(updated,path);
                 if (siblings.Count!=other.Count || siblings.Any(pair=>!other.TryGetValue(pair.Key,out var now) ||

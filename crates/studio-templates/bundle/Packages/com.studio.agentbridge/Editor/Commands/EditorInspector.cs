@@ -218,8 +218,8 @@ namespace Studio.AgentBridge
                     (bool?)row["defaultOverride"] == true ? "default" :
                     (bool?)row["override"] == true ? "override" :
                     // A group can mix inherited and overridden children.
-                    kind == "summary" || kind == "array" ? "group" : "inherited";
-                if ((string)row["prefabOrigin"] != "override" || (bool?)row["editable"] != true ||
+                    (kind == "summary" && row["coordinateEdit"] == null) || kind == "array" ? "group" : "inherited";
+                if ((string)row["prefabOrigin"] != "override" || EditKind(row) == null ||
                     (int?)row["depth"] != 0) continue;
                 try
                 {
@@ -240,11 +240,12 @@ namespace Studio.AgentBridge
                 PrefabOrigin(c) != "source" || PrefabUtility.GetNearestPrefabInstanceRoot(c) !=
                     PrefabUtility.GetOutermostPrefabInstanceRoot(c)) return null;
             var current = Property(p);
-            if ((bool?)current["editable"] != true) return null;
-            switch ((string)current["kind"])
+            switch (EditKind(current))
             {
                 case "bool": case "int": case "float": case "enum": case "string":
-                case "vector2": case "vector3": case "vector4": case "color": break;
+                case "vector2": case "vector3": case "vector4": case "color":
+                case "Vector2Int": case "Vector3Int": case "Rect": case "RectInt":
+                case "Bounds": case "BoundsInt": break;
                 default: return null;
             }
             var source = PrefabUtility.GetCorrespondingObjectFromSource(c);
@@ -261,7 +262,9 @@ namespace Studio.AgentBridge
             if (field == null || field.depth != 0 || field.propertyType != p.propertyType ||
                 field.propertyPath != p.propertyPath || field.type != p.type) return null;
             var original = Property(field);
-            if (!JToken.DeepEquals(current["kind"], original["kind"]) || original["value"] == null ||
+            if (!JToken.DeepEquals(current["kind"], original["kind"]) || EditValue(original) == null ||
+                (current["coordinateEdit"] != null && (!(original["displayValues"] is JArray) ||
+                    !JToken.DeepEquals(current["value"], original["value"]))) ||
                 !JToken.DeepEquals(current["options"], original["options"])) return null;
             // Even equal displayed numbers do not authorize a replacement
             // asset, reimport, reparent or a different same-named component.
@@ -281,7 +284,7 @@ namespace Studio.AgentBridge
             using var sha = SHA256.Create();
             return new JObject {
                 ["proof"] = BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant(),
-                ["source"] = Shorten(Path.GetFileName(asset), 128), ["value"] = original["value"]
+                ["source"] = Shorten(Path.GetFileName(asset), 128), ["value"] = EditValue(original)
             };
         }
 
@@ -389,10 +392,16 @@ namespace Studio.AgentBridge
             return values.Length == 1 ? (JToken)new JValue(values[0]) : new JArray(values);
         }
 
-        // Supplemental display data only. Keep the protocol-1 summary,
-        // type name and edit restrictions even when a desktop understands
-        // these coordinates. No managed getter or serialized child walk.
-        static void DescribeCoordinates(SerializedProperty p, JObject row)
+        // Only trust rows freshly derived from the SerializedProperty. The
+        // source prefab and post-apply readbacks are intentionally read-only,
+        // but still need to compare their actual numbers, not a type label.
+        internal static string EditKind(JObject row) =>
+            (bool?)row["editable"] == true ? (string)row["kind"] : (string)row["coordinateEdit"];
+        internal static JToken EditValue(JObject row) => row["displayValues"] ?? row["value"];
+
+        // Keep protocol-1 summaries intact. Older peers can show the same
+        // values without acquiring write access from display metadata alone.
+        static void DescribeCoordinates(SerializedProperty p, JObject row, bool writable)
         {
             if (p.hasMultipleDifferentValues || p.serializedObject.isEditingMultipleObjects) return;
             JToken data;
@@ -442,7 +451,17 @@ namespace Studio.AgentBridge
                     break;
                 default: return;
             }
-            if (data != null) row["displayValues"] = data;
+            if (data == null) return;
+            row["displayValues"] = data;
+            if (!writable || p.depth != 0) return;
+            switch (p.propertyType)
+            {
+                case SerializedPropertyType.Vector2Int: case SerializedPropertyType.Vector3Int:
+                case SerializedPropertyType.Rect: case SerializedPropertyType.RectInt:
+                case SerializedPropertyType.Bounds: case SerializedPropertyType.BoundsInt:
+                    row["coordinateEdit"] = p.propertyType.ToString();
+                    break;
+            }
         }
 
         // A reference preview never opens an asset, invokes a custom Editor
@@ -530,6 +549,7 @@ namespace Studio.AgentBridge
         internal static JObject Property(SerializedProperty p)
         {
             string reason = Restriction(p);
+            bool writable = string.IsNullOrEmpty(reason);
             string kind = "summary";
             JToken value = null;
             JArray options = null;
@@ -627,7 +647,7 @@ namespace Studio.AgentBridge
                     break;
                 default:
                     value = Shorten(p.propertyType.ToString(), 96);
-                    reason = "Use the Unity Inspector for this field.";
+                    if (writable) reason = "Use the Unity Inspector for this field.";
                     break;
             }
             if (value == null)
@@ -644,7 +664,7 @@ namespace Studio.AgentBridge
             };
             if (p.prefabOverride && p.isDefaultOverride) field["defaultOverride"] = true;
             if (options != null) field["options"] = options;
-            if (kind == "summary") DescribeCoordinates(p, field);
+            if (kind == "summary") DescribeCoordinates(p, field, writable);
             if (reference != null)
             {
                 field["referenceStatus"] = reference["status"];
@@ -718,6 +738,7 @@ namespace Studio.AgentBridge
                 {
                     row["label"] = Shorten(label, 128);
                     row["editable"] = false;
+                    row.Remove("coordinateEdit");
                     if (string.IsNullOrEmpty((string)row["reason"]))
                         row["reason"] = "Edit this nested field in Unity.";
                 }
