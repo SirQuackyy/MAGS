@@ -1,7 +1,7 @@
 //! A separate on-demand delta. Never overwrite the cached Transfer rows or
 //! treat inspection of a bare sibling as a completed Fetch.
 use super::*;
-use studio_core::gitops::inspection::OriginChange;
+use studio_core::gitops::inspection::{LocalRisk, OriginChange};
 
 const AMBER: u32 = 0xffbe75;
 const PAGE_SIZE: usize = 4;
@@ -12,8 +12,41 @@ fn proof(entry: &Option<(i32, String)>) -> String {
         .map_or_else(|| "Absent".into(), |(mode, id)| format!("{mode:o}   {id}"))
 }
 
-fn summary_line(change: &OriginChange) -> (String, bool) {
-    let (mut risk, blocked) = compare::Compare::origin_file_evidence(change.risk, &change.path);
+fn excluded(risk: LocalRisk) -> &'static str {
+    match risk {
+        LocalRisk::NoReportedChange => "committed version only",
+        LocalRisk::Staged => "staged edits excluded",
+        LocalRisk::Working => "working edits excluded",
+        LocalRisk::StagedAndWorking => "staged and working edits excluded",
+        LocalRisk::Conflict => "conflict unresolved in checkout",
+        LocalRisk::Untracked => "untracked file excluded",
+        LocalRisk::Ignored => "ignored file excluded",
+        LocalRisk::Unsupported | LocalRisk::Unknown => "local file state unknown",
+    }
+}
+
+fn summary_line(change: &OriginChange, outgoing: bool) -> (String, bool) {
+    let (mut risk, blocked) = if outgoing {
+        let mut detail = format!("File — {}", excluded(change.risk.file));
+        if let Some(other) = change.risk.companion {
+            let pair = if change.path.ends_with(".meta") {
+                "Asset"
+            } else {
+                ".meta"
+            };
+            detail.push_str(&format!("   ·   {pair} — {}", excluded(other)));
+        }
+        (
+            detail,
+            change.risk.file != LocalRisk::NoReportedChange
+                || change
+                    .risk
+                    .companion
+                    .is_some_and(|v| v != LocalRisk::NoReportedChange),
+        )
+    } else {
+        compare::Compare::origin_file_evidence(change.risk, &change.path)
+    };
     if change.risk.operation {
         risk.push_str("   ·   Git operation, lock or recovery pending");
     }
@@ -37,33 +70,49 @@ impl StudioApp {
             return panel;
         };
         let state = &e.repo_browser.origin;
-        let Some(pull) = &receipt.pull else {
-            return panel
-                .child(
-                    label("Pull unavailable. Could not verify a linear history for this checkout.")
-                        .text_color(rgb(AMBER)),
-                )
-                .child(compare::Compare::origin_warnings(repo, e));
-        };
-        if pull.commits == 0 {
-            return panel.child(label("No incoming change at this check. No Pull was run."));
-        }
-        let Some(files) = &pull.files else {
-            return panel
-                .child(
-                    label("Pull file risk unavailable. Inspect the history and paths in Git.")
-                        .text_color(rgb(AMBER)),
-                )
-                .child(compare::Compare::origin_warnings(repo, e));
+        let (files, commits, outgoing) = match &receipt.push {
+            PushPreview::FastForward { commits, files } => (files, *commits, true),
+            PushPreview::Diverged => {
+                return panel
+                    .child(label("Branches diverged. Neither Pull nor Push can fast-forward. Compare both sides before resolving in Git.").text_color(rgb(AMBER)))
+                    .child(compare::Compare::origin_warnings(repo, e));
+            }
+            _ => {
+                let Some(pull) = &receipt.pull else {
+                    return panel
+                        .child(
+                            label(
+                                "Could not verify a fast-forward. Inspect both histories in Git.",
+                            )
+                            .text_color(rgb(AMBER)),
+                        )
+                        .child(compare::Compare::origin_warnings(repo, e));
+                };
+                if pull.commits == 0 {
+                    return panel
+                        .child(label("No incoming change at this check. No transfer ran."));
+                }
+                let Some(files) = &pull.files else {
+                    return panel
+                        .child(
+                            label(
+                                "Pull file risk unavailable. Inspect the history and paths in Git.",
+                            )
+                            .text_color(rgb(AMBER)),
+                        )
+                        .child(compare::Compare::origin_warnings(repo, e));
+                };
+                (files, pull.commits, false)
+            }
         };
         let page = state.page;
         let pages = files.len().div_ceil(PAGE_SIZE).max(1);
         let count = files.len();
         let deleted = files.iter().filter(|f| f.change == "Deleted").count();
-        let risks = files.iter().filter(|f| summary_line(f).1).count();
+        let risks = files.iter().filter(|f| summary_line(f, outgoing).1).count();
         let summary = format!(
             "Fast-forward only   ·   {} commit{}   ·   {count} paths   ·   {deleted} deleted   ·   Review {risks}",
-            pull.commits, if pull.commits == 1 { "" } else { "s" },
+            commits, if commits == 1 { "" } else { "s" },
         );
         panel = panel.child(label(summary).when(risks > 0, |d| d.text_color(rgb(AMBER))));
         if at.elapsed() > Duration::from_secs(15) {
@@ -73,10 +122,15 @@ impl StudioApp {
         }
         let first = page * PAGE_SIZE;
         for (offset, file) in files.iter().skip(first).take(PAGE_SIZE).enumerate() {
-            let (message, blocked) = summary_line(file);
+            let (message, blocked) = summary_line(file, outgoing);
             let title = format!("{}    {}", file.change, file.path);
+            let (from, to) = if outgoing {
+                ("Origin", "HEAD")
+            } else {
+                ("HEAD", "Origin")
+            };
             let evidence = format!(
-                "{}\nHEAD   {}\nOrigin   {}\n{}",
+                "{}\n{from}   {}\n{to}   {}\n{}",
                 file.path,
                 proof(&file.before),
                 proof(&file.after),
@@ -102,7 +156,13 @@ impl StudioApp {
                 if std::env::var("MAGS_ORIGIN_PULL").as_deref() == Ok("1") {
                     proof["pull"] = json!({"project":plan.project_fingerprint(),
                         "branch":plan.branch, "local":plan.local, "origin":receipt.tip,
-                        "commits":pull.commits, "deleted":deleted, "risks":risks,
+                        "commits":commits, "deleted":deleted, "risks":risks,
+                        "cachedDelta":receipt.changes.is_some()});
+                }
+                if std::env::var("MAGS_ORIGIN_PUSH").as_deref() == Ok("1") && outgoing {
+                    proof["push"] = json!({"project":plan.project_fingerprint(),
+                        "branch":plan.branch, "local":plan.local, "origin":receipt.tip,
+                        "commits":commits, "deleted":deleted, "risks":risks,
                         "cachedDelta":receipt.changes.is_some()});
                 }
                 state.measure_change(line, proof)
@@ -133,6 +193,7 @@ impl StudioApp {
                                 || e.repo_pending
                                 || e.repo_checked.is_none()
                                 || shown.pending.is_some()
+                                || shown.refresh_local()
                                 || !Arc::ptr_eq(&shown.generation, &generation)
                                 || shown.page != page
                                 || !shown.last.as_ref().is_some_and(
@@ -158,6 +219,20 @@ impl StudioApp {
                     }),
             );
         }
-        panel.child(compare::Compare::origin_warnings(repo, e))
+        if outgoing {
+            let excluded = repo
+                .details
+                .as_ref()
+                .and_then(|d| d.changes.as_ref())
+                .map_or_else(
+                    || "Local changes unchecked".into(),
+                    |(n, _)| format!("{n} local changes excluded"),
+                );
+            panel.child(label(format!(
+                "{excluded}   ·   Committed files only. LFS and permissions unchecked."
+            )))
+        } else {
+            panel.child(compare::Compare::origin_warnings(repo, e))
+        }
     }
 }

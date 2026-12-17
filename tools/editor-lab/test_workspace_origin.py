@@ -16,9 +16,9 @@ class OriginPreviewTests(unittest.TestCase):
             ('ctrl-0',None),('left',None),('preview',blank),('recheck',receipt),
             ('receipt',receipt),('right',None),('left',None),('return',blank)]]
 
-    def check(self, rows, extra='', refresh=False, impact=False, pull=None):
+    def check(self, rows, extra='', refresh=False, impact=False, pull=None, push=None, stale=False):
         data = '\n'.join('MAGS_ORIGIN_INPUT '+json.dumps(row) for row in rows)
-        return verify(data+'\n'+extra,*self.ids,refresh=refresh,impact=impact,pull_project=pull)
+        return verify(data+'\n'+extra,*self.ids,refresh=refresh,impact=impact,pull_project=pull,push_project=push,stale=stale)
 
     def test_correct_local_branch_and_new_commits_including_true_recheck(self):
         self.assertEqual(self.check(self.rows),self.rows[4]['proof'])
@@ -121,6 +121,51 @@ class OriginPreviewTests(unittest.TestCase):
             altered[index]["proof"]["net"] = copy.deepcopy(impact)
             with self.subTest(stale=index), self.assertRaises(ValueError):
                 self.check(altered, refresh=True, impact=True, pull=project)
+
+    def test_push_requires_exact_committed_pair_and_local_only_recovery_before_recheck(self):
+        project = "6" * 64
+        base, _, last, _ = self.ids
+        push = dict(project=project, branch="pier", local=last, origin=base,
+                    commits=2, deleted=0, risks=1, cachedDelta=False)
+        impact = dict(title="Modified    Beacon.txt", count=1, cachedTransfer=True, push=push,
+                      before=[0o100644, "bf8ae45e4d1e200e1efbfb7edc77f9767c63b52b"],
+                      after=[0o100644, "235602b0c1cde532aac407e17bbcdc0248cd68d6"],
+                      evidence="File — staged and working edits excluded", warn=True)
+        rows = copy.deepcopy(self.rows)
+        for row in rows:
+            saved = row["proof"]
+            if saved is None:
+                continue
+            saved.update(local=last, net=None)
+            if saved["tip"]:
+                saved.update(tip=base, ahead=0, recent=[], summary="Origin matched the cached ref",
+                             net=copy.deepcopy(impact))
+        self.assertEqual(self.check(rows, impact=True, push=project)["net"], impact)
+        with self.assertRaises(ValueError):
+            self.check(rows, impact=True, pull=project)
+        with self.assertRaises(ValueError):
+            self.check(rows, impact=True, push=project, stale=True)
+        rows[5:5] = [dict(step=k, proof=copy.deepcopy(rows[i]["proof"])) for k, i in
+                     [("recover", 2), ("refreshed", 2), ("preview", 2), ("updated", 4)]]
+        rows[5]["proof"]["recover"] = True
+        self.assertEqual(self.check(rows, impact=True, push=project, stale=True)["net"], impact)
+        for i, key, value in [(3, "local", base), (4, "origin", last), (8, "risks", 0),
+                              (8, "project", "f"*64), (8, "commits", True), (3, "branch", "other")]:
+            altered = copy.deepcopy(rows)
+            altered[i]["proof"]["net"]["push"][key] = value
+            with self.subTest(step=i, key=key), self.assertRaises(ValueError):
+                self.check(altered, impact=True, push=project, stale=True)
+        for i, key, value in [(5, "recover", False), (5, "net", impact), (6, "tip", base),
+                              (7, "recover", True), (8, "summary", "Pushed")]:
+            altered = copy.deepcopy(rows)
+            altered[i]["proof"][key] = value
+            with self.subTest(step=i, key=key), self.assertRaises(ValueError):
+                self.check(altered, impact=True, push=project, stale=True)
+        for key, value in [("before", impact["after"]), ("evidence", "File — staged and working edits at risk")]:
+            altered = copy.deepcopy(rows)
+            altered[8]["proof"]["net"][key] = value
+            with self.assertRaises(ValueError):
+                self.check(altered, impact=True, push=project, stale=True)
 
     def test_lost_extra_reordered_or_failed_input_is_not_accepted(self):
         for sample in [self.rows[:-1],self.rows+self.rows[-1:],list(reversed(self.rows))]:

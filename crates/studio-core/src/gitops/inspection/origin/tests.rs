@@ -617,3 +617,170 @@ fn pull_discards_stale_plan_after_checkout_movement_or_new_pending_operation() {
         assert_eq!(result, Err(OriginIssue::Changed), "case {change}");
     }
 }
+
+fn outgoing_pair(dirty: bool) -> (Pair, Oid) {
+    let p = Pair::new();
+    let first = commit(&p.local, "Ferry", &[p.base]);
+    let head = commit(&p.local, "Beacon", &[first]);
+    p.local.reference(BRANCH, head, true, "fixture").unwrap();
+    fs::remove_file(p.root.join("Unsaved.txt")).unwrap();
+    let file = p.root.join("Beacon.txt");
+    fs::write(&file, "Beacon").unwrap();
+    let mut index = p.local.index().unwrap();
+    index
+        .read_tree(&p.local.find_commit(head).unwrap().tree().unwrap())
+        .unwrap();
+    if dirty {
+        fs::write(&file, "Staged edit").unwrap();
+        index.add_path(Path::new("Beacon.txt")).unwrap();
+        fs::write(&file, "Working change").unwrap();
+    }
+    index.write().unwrap();
+    (p, head)
+}
+
+#[test]
+fn push_compares_only_committed_files_and_preserves_clean_and_dirty_inputs() {
+    use super::super::LocalRisk;
+    for dirty in [false, true] {
+        let (p, head) = outgoing_pair(dirty);
+        let plan = p.plan();
+        let before = tree(p.root.parent().unwrap());
+        let result = plan.preview(&p.root).unwrap();
+        assert_eq!(result.tip, p.base.to_string());
+        assert_eq!(result.linear_ahead, Some(0));
+        assert!(result.pull.is_none() && result.changes.is_none());
+        let PushPreview::FastForward { commits, files } = result.push else {
+            panic!("No bounded Push preview");
+        };
+        assert_eq!(commits, 2);
+        assert_eq!(files.len(), 1);
+        let f = &files[0];
+        assert_eq!(f.path, "Beacon.txt");
+        assert_eq!(f.change, "Modified");
+        let entry = |id| {
+            let t = p.local.find_commit(id).unwrap().tree().unwrap();
+            let entry = t.get_name("Beacon.txt").unwrap();
+            Some((0o100644, entry.id().to_string()))
+        };
+        assert_eq!(f.before, entry(p.base));
+        assert_eq!(f.after, entry(head));
+        assert_eq!(
+            f.risk.file,
+            if dirty {
+                LocalRisk::StagedAndWorking
+            } else {
+                LocalRisk::NoReportedChange
+            }
+        );
+        assert_eq!(before, tree(p.root.parent().unwrap()));
+        assert!(!p.bare.odb().unwrap().exists(head));
+    }
+}
+
+#[test]
+fn push_refuses_divergence_from_verified_origin_with_dirty_or_clean_checkout() {
+    for dirty in [false, true] {
+        let (p, _) = outgoing_pair(dirty);
+        let updated = p.advance("Remote only");
+        let plan = p.plan();
+        let before = tree(p.root.parent().unwrap());
+        let result = plan.preview(&p.root).unwrap();
+        assert_eq!(result.tip, updated.to_string());
+        assert_eq!(result.linear_ahead, Some(1));
+        assert!(result.pull.is_none());
+        assert_eq!(result.push, PushPreview::Diverged);
+        assert_eq!(before, tree(p.root.parent().unwrap()));
+        assert!(!p.local.odb().unwrap().exists(updated));
+        // The same divergence is visible after a separate local ref refresh.
+        assert_eq!(updated, commit(&p.local, "Remote only", &[p.base]));
+        p.local
+            .reference(TRACKED, updated, true, "fixture")
+            .unwrap();
+        let result = p.plan().preview(&p.root).unwrap();
+        assert_eq!(result.linear_ahead, Some(0));
+        assert_eq!(result.push, PushPreview::Diverged);
+    }
+}
+
+#[test]
+fn push_pins_the_approved_direct_origin_and_declines_alternate_destinations_and_modes() {
+    for (key, value) in [
+        (
+            "remote.origin.pushurl",
+            "https://fake-user@invalid.example/fake-private",
+        ),
+        ("remote.origin.mirror", "true"),
+        ("remote.origin.push", "+refs/heads/*:refs/heads/*"),
+        ("remote.origin.receivepack", "fake-private"),
+        ("branch.pier.pushremote", "other"),
+        ("remote.pushdefault", "other"),
+        ("push.default", "matching"),
+        ("push.followtags", "true"),
+        ("push.recursesubmodules", "on-demand"),
+        ("push.pushoption", "fake-private"),
+        (
+            "url.https://invalid.example/fake-private.pushinsteadof",
+            "file://",
+        ),
+    ] {
+        let (p, _) = outgoing_pair(false);
+        let original = p.plan();
+        let result = original.read(&p.root, || {
+            p.local.config().unwrap().set_str(key, value).unwrap();
+        });
+        assert_eq!(result, Err(OriginIssue::Changed), "{key}");
+        let plan = p.plan();
+        let preview = plan.preview(&p.root).unwrap();
+        assert_eq!(preview.push, PushPreview::Unbound, "{key}");
+        assert!(!format!("{plan:?} {preview:?}").contains("fake-private"));
+    }
+}
+
+#[test]
+fn push_rejects_a_stale_checkout_or_recovery_and_never_updates_a_moved_tip() {
+    for change in 0..4 {
+        let (p, head) = outgoing_pair(false);
+        let plan = p.plan();
+        let result = plan.read(&p.root, || match change {
+            0 => {
+                p.local.reference(BRANCH, p.base, true, "fixture").unwrap();
+            }
+            1 => {
+                p.advance("Remote only");
+            }
+            2 => {
+                fs::write(p.root.join("Beacon.txt"), "late edit").unwrap();
+            }
+            _ => {
+                fs::write(p.local.path().join("mags-save.pending"), "fixture").unwrap();
+            }
+        });
+        assert_eq!(result, Err(OriginIssue::Changed), "{change}");
+        assert!(!p.bare.odb().unwrap().exists(head));
+    }
+}
+
+#[test]
+fn push_never_guesses_an_unverified_source_or_suggests_forcing_a_ref() {
+    let (p, head) = outgoing_pair(false);
+    let first = p.advance("Ferry");
+    // A real origin already contains part of the outgoing path but the
+    // tracking ref has not caught up. Never recommend the cached proposal.
+    assert_eq!(
+        p.plan().preview(&p.root).unwrap().push,
+        PushPreview::Unverified
+    );
+    p.local.reference(TRACKED, first, true, "fixture").unwrap();
+    assert!(matches!(
+        p.plan().preview(&p.root).unwrap().push,
+        PushPreview::FastForward { commits: 1, .. }
+    ));
+    assert_eq!(p.advance("Beacon"), head);
+    assert_eq!(
+        p.plan().preview(&p.root).unwrap().push,
+        PushPreview::Current
+    );
+    p.advance("Later");
+    assert_eq!(p.plan().preview(&p.root).unwrap().push, PushPreview::Behind);
+}

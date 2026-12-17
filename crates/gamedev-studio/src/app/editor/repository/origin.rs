@@ -5,7 +5,7 @@ use super::*;
 use std::sync::Weak;
 use studio_core::{
     engine::Studio,
-    gitops::inspection::{OriginIssue, OriginReview, OriginSnapshot},
+    gitops::inspection::{OriginIssue, OriginReview, OriginSnapshot, PushPreview},
 };
 
 type Owner = Option<Weak<Studio>>;
@@ -37,7 +37,17 @@ struct Ticket {
     checked: Instant,
 }
 
+fn local_recovery(age: Duration, issue: Option<&OriginIssue>) -> bool {
+    age >= Duration::from_secs(15) || matches!(issue, Some(OriginIssue::Changed))
+}
+
 impl Preview {
+    fn refresh_local(&self) -> bool {
+        self.last
+            .as_ref()
+            .is_some_and(|(_, _, at, result)| local_recovery(at.elapsed(), result.as_ref().err()))
+    }
+
     fn ticket(&self, checked: Option<Instant>, refreshing: bool) -> Option<Ticket> {
         if refreshing || self.pending.is_some() {
             return None;
@@ -113,6 +123,31 @@ fn summary(snapshot: &OriginSnapshot) -> String {
 }
 
 impl StudioApp {
+    pub(super) fn push_target_line(&self) -> Option<Div> {
+        let e = &self.editor;
+        let state = &e.repo_browser.origin;
+        let (owner, plan, _, result) = state.last.as_ref()?;
+        if e.repo_pending
+            || state.refresh_local()
+            || state.pending.is_some()
+            || !bound(self, owner, plan)
+        {
+            return None;
+        }
+        let (status, caution) = match &result.as_ref().ok()?.push {
+            PushPreview::Unbound | PushPreview::Unverified => return None,
+            PushPreview::FastForward { .. } => ("Single-branch fast-forward preview", false),
+            PushPreview::Diverged => ("Blocked by divergent history", true),
+            PushPreview::Behind => ("Origin ahead. Review Pull first.", true),
+            PushPreview::Current => ("Same committed tip", false),
+        };
+        Some(
+            label(format!("Push to origin/{}   ·   {status}", plan.branch))
+                .flex_none()
+                .when(caution, |d| d.text_color(rgb(0xffbe75))),
+        )
+    }
+
     pub(super) fn origin_panel(&self, cx: &mut Context<Self>) -> Div {
         let e = &self.editor;
         let state = &e.repo_browser.origin;
@@ -133,13 +168,16 @@ impl StudioApp {
             .filter(|(owner, shown, _, _)| bound(self, owner, shown));
         let owner = self.backend.studio().as_ref().map(Arc::downgrade);
         if bound(self, &owner, plan) {
-            let title = if result.is_some() {
+            let local_only = state.refresh_local();
+            let title = if local_only {
+                "Refresh local branch"
+            } else if result.is_some() {
                 "Recheck origin"
             } else {
-                "Preview origin and Pull"
+                "Preview Pull and Push"
             };
             let shown = plan.clone();
-            let proof=format!("Local bare repository · read only\nSource   refs/heads/{}\nCached   refs/remotes/{}\nCheckout   {}\nCached revision   {}\nOrigin URL SHA-256   {}",plan.branch,origin,plan.local,plan.cached,plan.origin_id);
+            let proof=format!("Local bare repository · read only\nOrigin ref   refs/heads/{}\nCached   refs/remotes/{}\nCheckout   {}\nCached revision   {}\nOrigin URL SHA-256   {}",plan.branch,origin,plan.local,plan.cached,plan.origin_id);
             let action = div()
                 .id("preview-local-origin")
                 .text_color(rgb(ACCENT))
@@ -155,17 +193,38 @@ impl StudioApp {
                     if !w.is_window_active() {
                         return;
                     }
-                    s.preview_local_origin(shown.clone(), owner.clone(), ticket.clone(), cx);
+                    s.preview_local_origin(
+                        shown.clone(),
+                        owner.clone(),
+                        ticket.clone(),
+                        local_only,
+                        cx,
+                    );
                 }));
             #[cfg(debug_assertions)]
-            let action = state.measure(action, plan, result.and_then(|v| v.3.as_ref().ok()));
+            let action = state.measure(
+                action,
+                plan,
+                result
+                    .filter(|_| !local_only)
+                    .and_then(|v| v.3.as_ref().ok()),
+                local_only,
+            );
             panel = panel.child(row().child(action).child(label(origin).truncate()));
         } else {
             panel = panel.child(label("Waiting for the active branch check…"));
         }
+        if state.refresh_local() {
+            return panel.child(
+                label(
+                    "Branch check changed or expired. Refresh locally, then preview origin again.",
+                )
+                .text_color(rgb(0xffbe75)),
+            );
+        }
         let Some((_, _, at, receipt)) = result else {
             return panel.child(label(
-                "Inspect Fetch and fast-forward Pull   ·   No transfer or checkout",
+                "Check a single branch at a local origin   ·   No transfer or checkout",
             ));
         };
         let snapshot = match receipt {
@@ -184,8 +243,14 @@ impl StudioApp {
             .and_then(|name| name.to_str())
             .filter(|name| !name.chars().any(char::is_control))
             .unwrap_or("Project");
+        let operation = match &snapshot.push {
+            PushPreview::FastForward { .. } => "Push",
+            PushPreview::Diverged => "Diverged",
+            _ if snapshot.pull.is_some() => "Pull",
+            _ => "Compare",
+        };
         let identity = format!(
-            "Project   {project}\nProject path SHA-256   {}\nBranch   refs/heads/{}\nCheckout   {}\nCached   {}\nOrigin   {}\nOrigin URL SHA-256   {}\nOnly a fast-forward is modelled. No merge, rebase, submodule checkout or archive update.",
+            "Project   {project}\nProject path SHA-256   {}\nBranch   refs/heads/{}\nCheckout   {}\nCached   {}\nOrigin   {}\nOrigin URL SHA-256   {}\nFast-forward comparison only. Hooks, LFS uploads, permissions and submodules are unverified. No archive update.",
             plan.project_fingerprint(), plan.branch, plan.local, plan.cached, snapshot.tip, plan.origin_id,
         );
         panel = panel
@@ -202,7 +267,7 @@ impl StudioApp {
                     .truncate()
                     .tooltip(crate::app::perf::tip(identity))
                     .child(format!(
-                        "Pull   ·   {project} / {}   ·   HEAD {}    →    Origin {}",
+                        "{operation}   ·   {project} / {}   ·   HEAD {}    ·    Origin {}",
                         plan.branch,
                         short(&plan.local),
                         short(&snapshot.tip)
@@ -226,13 +291,18 @@ impl StudioApp {
         plan: OriginReview,
         owner: Owner,
         ticket: Ticket,
+        local_only: bool,
         cx: &mut Context<Self>,
     ) {
         if !bound(self, &owner, &plan) || !self.editor_unobstructed() {
             return;
         }
         let e = &mut self.editor;
-        if e.capture || e.drag.is_some() || e.camera_drag.is_some() {
+        if e.capture
+            || e.drag.is_some()
+            || e.camera_drag.is_some()
+            || e.repo_browser.origin.refresh_local() != local_only
+        {
             return;
         }
         let Some(root) = e.link.as_ref().map(|link| link.root.clone()) else {
@@ -243,6 +313,14 @@ impl StudioApp {
             .origin
             .reserve(&ticket, e.repo_checked, e.repo_pending)
         {
+            return;
+        }
+        if local_only {
+            // Retire the old sample and ask only for a local check. A new
+            // origin read always requires another explicitly painted click.
+            e.repo_browser.origin = Preview::default();
+            e.repo_checked = None;
+            cx.notify();
             return;
         }
         let session = e.keys.clone();
@@ -313,6 +391,13 @@ pub(super) mod check;
 mod tests {
     use super::*;
     #[test]
+    fn changed_target_or_expired_origin_requires_a_local_check_before_another_read() {
+        assert!(!local_recovery(Duration::from_millis(14_999), None));
+        assert!(local_recovery(Duration::from_secs(15), None));
+        assert!(local_recovery(Duration::ZERO, Some(&OriginIssue::Changed)));
+        assert!(!local_recovery(Duration::ZERO, Some(&OriginIssue::Missing)));
+    }
+    #[test]
     fn local_preview_never_promises_transfer_or_linear_history_on_unverified_tips() {
         let snapshot = |linear_ahead| OriginSnapshot {
             tip: "a".repeat(40),
@@ -320,6 +405,7 @@ mod tests {
             recent: vec![],
             changes: None,
             pull: None,
+            push: PushPreview::Unverified,
         };
         assert_eq!(summary(&snapshot(Some(0))), "Origin matched the cached ref");
         assert_eq!(summary(&snapshot(Some(1))), "1 new commit at origin");

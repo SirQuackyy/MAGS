@@ -1,4 +1,4 @@
-//! Walk only the differing trees in the already-verified bare repository.
+//! Walk only the differing trees in the already-verified direct store.
 //! No blob reads from the origin, checkout, ref updates, or Git subprocess.
 use super::super::transfer::{path_risk, TransferRisk};
 use super::*;
@@ -137,11 +137,21 @@ pub(super) fn preview(
     source: &Source,
     ahead: Option<usize>,
 ) -> Result<Option<Vec<OriginChange>>, OriginIssue> {
-    use OriginIssue::*;
     if !ahead.is_some_and(|n| n > 0) {
         return Ok(None);
     }
-    let old = Oid::from_str(&plan.local).map_err(|_| Unsupported)?;
+    changes(plan, root, path, source, &plan.local)
+}
+
+pub(super) fn changes(
+    plan: &OriginReview,
+    root: &Path,
+    path: &Path,
+    source: &Source,
+    from: &str,
+) -> Result<Option<Vec<OriginChange>>, OriginIssue> {
+    use OriginIssue::*;
+    let old = Oid::from_str(from).map_err(|_| Unsupported)?;
     let tree = |id| {
         source
             .repo
@@ -151,7 +161,7 @@ pub(super) fn preview(
     };
     let mut walk = Walk {
         source,
-        path,
+        path: source.repo.path(),
         trees_left: 128,
         entries_left: 8192,
         bytes_left: 2 * 1024 * 1024,

@@ -9,13 +9,17 @@ impl Preview {
         button: gpui::Stateful<Div>,
         plan: &OriginReview,
         receipt: Option<&OriginSnapshot>,
+        local_only: bool,
     ) -> gpui::Stateful<Div> {
         if std::env::var_os("MAGS_ORIGIN_PREVIEW").is_none() {
             return button;
         }
-        let observed = json!({"branch":plan.branch,"local":plan.local,"cached":plan.cached,"origin":plan.origin_id,
+        let mut observed = json!({"branch":plan.branch,"local":plan.local,"cached":plan.cached,"origin":plan.origin_id,
             "tip":receipt.map(|s|&s.tip),"ahead":receipt.map(|s|s.linear_ahead),
             "recent":receipt.map(|s|&s.recent),"summary":receipt.map(summary)});
+        if local_only {
+            observed["recover"] = json!(true);
+        }
         let painted = self.painted.clone();
         measured(button, move |bounds| {
             *painted.borrow_mut() = Some((bounds, observed))
@@ -108,14 +112,42 @@ pub(in crate::app::editor::repository) async fn run(
     let refresh = std::env::var("MAGS_ORIGIN_REFRESH").as_deref() == Ok("1");
     let impact = std::env::var("MAGS_ORIGIN_NET").as_deref() == Ok("1");
     let pull = std::env::var("MAGS_ORIGIN_PULL").as_deref() == Ok("1");
-    ensure!(!pull || impact, "Pull replay requires painted impact proof");
+    let push = std::env::var("MAGS_ORIGIN_PUSH").as_deref() == Ok("1");
+    let stale = std::env::var("MAGS_ORIGIN_STALE").as_deref() == Ok("1");
+    ensure!(
+        !(push && pull) && (!(push || pull) || impact),
+        "Wrong origin proof mode"
+    );
+    ensure!(
+        !stale || (push && !refresh),
+        "Recovery needs a distinct Push replay"
+    );
+    let ahead = if pull {
+        (0, 2)
+    } else if push {
+        (2, 0)
+    } else {
+        (0, 0)
+    };
     let mut previously_checked = None;
     let mut steps = vec!["ctrl-0", "left", "preview", "recheck", "receipt"];
-    if refresh {
-        steps.extend(["refresh", "refreshed", "preview", "updated"]);
+    if refresh || stale {
+        steps.extend([
+            if stale { "recover" } else { "refresh" },
+            "refreshed",
+            "preview",
+            "updated",
+        ]);
     }
     steps.extend(["right", "left", "return"]);
     for (n, key) in steps.into_iter().enumerate() {
+        if key == "recover" {
+            // Wait out the production freshness interval. Never change a
+            // clock, receipt or ref to manufacture an expired state.
+            cx.background_executor()
+                .timer(Duration::from_secs(16))
+                .await;
+        }
         this.update(cx, |app, cx| {
             app.editor.repo_browser.origin.painted.borrow_mut().take();
             app.editor.repo_browser.origin.refresh_bounds.take();
@@ -185,10 +217,10 @@ pub(in crate::app::editor::repository) async fn run(
                     ensure!(
                         current_plan(e).is_some_and(|p| marked_origin(root, p)
                             && p.branch == "pier"
-                            && (p.local != p.cached) == pull)
+                            && (p.local != p.cached) == (pull || push))
                             && e.repo
                                 .as_ref()
-                                .is_some_and(|r| r.upstream == Some((0, if pull { 2 } else { 0 })))
+                                .is_some_and(|r| r.upstream == Some(ahead))
                             && b.view == if key == "left" { 0 } else { 4 },
                         "Wrong branch or view at {key}"
                     );
@@ -216,6 +248,17 @@ pub(in crate::app::editor::repository) async fn run(
                             );
                             evidence
                         };
+                    }
+                    if key == "recover" {
+                        ensure!(
+                            data["recover"] == true && data["tip"].is_null()
+                                && b.origin.last.as_ref().is_some_and(|v|
+                                    Some(v.2) == previous && v.2.elapsed() >= Duration::from_secs(15)
+                                    && matches!(&v.3, Ok(proof) if matches!(proof.push, PushPreview::FastForward { .. }))),
+                            "Missing expired Push or fresh local recovery action"
+                        );
+                        previously_checked = e.repo_checked;
+                        return Ok(Some(Some((bounds, data))));
                     }
                     if key == "refresh" {
                         let Some(refresh) = b.origin.refresh_bounds.take() else {
@@ -278,7 +321,7 @@ pub(in crate::app::editor::repository) async fn run(
                         "Clipped preview"
                     );
                     println!("MAGS_ORIGIN_INPUT {}", json!({"step":key,"proof":data}));
-                    if matches!(key, "preview" | "recheck" | "refresh") {
+                    if matches!(key, "preview" | "recheck" | "refresh" | "recover") {
                         let button = MouseButton::Left;
                         w.dispatch_event(
                             PlatformInput::MouseMove(MouseMoveEvent {
