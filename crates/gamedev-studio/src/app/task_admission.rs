@@ -57,16 +57,35 @@ struct Owner {
     generation: u64,
 }
 impl Owner {
-    fn parse(raw: &str) -> Option<Self> {
-        if raw.len() > 384 {
-            return None;
-        }
-        let value: Self = serde_json::from_value(reply(raw)?).ok()?;
+    fn decode(fields: Value) -> Option<Self> {
+        let value: Self = serde_json::from_value(fields).ok()?;
         (hex(&value.scope, 40)
             && uuid(&value.feed)
             && uuid(&value.session)
             && (1..=MAX_GENERATION).contains(&value.generation))
         .then_some(value)
+    }
+
+    #[cfg(test)]
+    fn parse(raw: &str) -> Option<Self> {
+        if raw.len() > 384 {
+            return None;
+        }
+        Self::decode(reply(raw)?)
+    }
+
+    fn pulse(raw: &str) -> Option<(Self, bool)> {
+        if raw.len() > 384 {
+            return None;
+        }
+        let mut fields=reply(raw)?;
+        let probe_delivery = fields
+            .as_object_mut()?
+            .remove("phoneQueue")
+            .as_ref()
+            .and_then(Value::as_str)
+            != Some("idle");
+        Some((Self::decode(fields)?, probe_delivery))
     }
 }
 
@@ -293,20 +312,27 @@ pub(super) struct Admission {
     registration_retry: bool,
     registration_cache: registration::Cache,
     phone_poll: Option<phone::Poll>,
-    phone_polled_at: Option<Instant>,
+    phone_polled_at: Option<(Instant, bool)>,
+    phone_queue_idle: bool,
 }
 impl Admission {
     pub(super) fn confirmed_durable(&self) -> bool {
         self.confirmed.is_some() && self.proof.as_ref().is_some_and(|p| p.durable)
     }
-    pub(super) fn phone_poll(&mut self) -> Option<phone::Poll> {
+    pub(super) fn phone_poll(&mut self) -> Option<(phone::Poll, bool)> {
+        let probe_delivery = !self.phone_queue_idle;
+        if !probe_delivery && !self.proof.as_ref().is_some_and(|proof| proof.phone_planner_v2) {
+            return None;
+        }
         let now = Instant::now();
-        if self.phone_polled_at.is_some_and(|previous| now.duration_since(previous) < Duration::from_secs(8)) {
+        if self.phone_polled_at.is_some_and(|(previous, probed)| {
+            (probed || !probe_delivery) && now.duration_since(previous) < Duration::from_secs(8)
+        }) {
             return None;
         }
         let callback = self.phone_poll.clone()?;
-        self.phone_polled_at = Some(now);
-        Some(callback)
+        self.phone_polled_at = Some((now, probe_delivery));
+        Some((callback, probe_delivery))
     }
     pub(super) fn needs_drain_recovery(&self) -> bool {
         self.proof.as_ref().is_some_and(|p| p.draining) && !self.confirmed_durable()
@@ -315,6 +341,7 @@ impl Admission {
         self.registration_retry = false;
         self.phone_poll = None;
         self.phone_polled_at = None;
+        self.phone_queue_idle = false;
         if self.confirmed.take().is_some() {
             studio.set_dispatch_authorizer(None);
         }
@@ -415,6 +442,7 @@ impl Admission {
         epoch: u64,
         line: &str,
     ) -> bool {
+        self.phone_queue_idle = false;
         if !studio.requires_dispatch_authorizer() {
             return true;
         }
@@ -427,7 +455,10 @@ impl Admission {
             }
             return true;
         }
-        let Some(owner) = line.strip_prefix("MAGS_TASK_OWNER ").and_then(Owner::parse) else {
+        let Some((owner, probe_delivery)) = line
+            .strip_prefix("MAGS_TASK_OWNER ")
+            .and_then(Owner::pulse)
+        else {
             self.drain_pin = None;
             self.revoke(studio);
             return line != "MAGS_TASK_OWNER_CHANGED";
@@ -461,6 +492,7 @@ impl Admission {
                 seen: Received::now(),
             });
         }
+        self.phone_queue_idle = !probe_delivery;
         self.confirm(studio, state, adapter, expected, epoch, owner, proof)
     }
     #[allow(clippy::too_many_arguments)]
@@ -590,6 +622,44 @@ mod tests {
     use studio_core::engine::{DispatchSettlement, DurableDispatch};
 
     const PROJECT: &str = "00000000-0000-4000-8000-000000000001";
+    #[test]
+    fn queue_hint_leaves_the_confirmed_owner_unchanged() {
+        let mut message = pulse();
+        let (original, probe) = Owner::pulse(&message.to_string()).unwrap();
+        assert!(probe);
+        for (hint, expected) in [("idle", false), ("pending", true), ("unknown", true)] {
+            message["phoneQueue"] = json!(hint);
+            let (owner, probe) = Owner::pulse(&message.to_string()).unwrap();
+            assert!(owner == original);
+            assert_eq!(probe, expected);
+        }
+        let duplicate = message.to_string().replacen('{', r#"{"phoneQueue":"idle","#, 1);
+        assert!(Owner::pulse(&duplicate).is_none());
+    }
+
+    #[test]
+    fn pending_queue_can_poll_after_an_idle_recovery_tick() {
+        let mut proof = account::test_hold_proof(&"e".repeat(40));
+        proof.phone_planner_v2 = true;
+        let mut admission = Admission {
+            proof: Some(proof),
+            phone_poll: Some(Arc::new(|_| Box::pin(async { Ok(()) }))),
+            phone_queue_idle: true,
+            ..Admission::default()
+        };
+        assert_eq!(admission.phone_poll().map(|(_, probe)| probe), Some(false));
+        assert!(admission.phone_poll().is_none());
+
+        admission.phone_queue_idle = false;
+        assert_eq!(admission.phone_poll().map(|(_, probe)| probe), Some(true));
+        assert!(admission.phone_poll().is_none());
+
+        admission.phone_queue_idle = true;
+        admission.phone_polled_at = None;
+        admission.proof.as_mut().unwrap().phone_planner_v2 = false;
+        assert!(admission.phone_poll().is_none());
+    }
+
     fn pulse() -> Value {
         json!({"scope":"e".repeat(40),"feed":"00000000-0000-4000-8000-000000000012",
             "session":"00000000-0000-4000-8000-0000000000fa","generation":3})
@@ -1177,8 +1247,7 @@ mod tests {
             proof: Some(held.clone()),
             drain_pin: Some(pin),
             confirmed: Some((Uuid::new_v4(), now)),
-            registration_retry: false,
-            registration_cache: Default::default(),
+            ..Admission::default()
         };
         // Hold arrives first, then a failed heartbeat. The failure itself
         // cannot refresh the hold or convert it into launch permission.

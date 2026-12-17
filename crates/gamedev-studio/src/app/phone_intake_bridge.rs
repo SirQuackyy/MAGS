@@ -15,7 +15,7 @@ use studio_core::db::{
 use studio_core::engine::Studio;
 
 pub(super) type Poll =
-    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<()>> + Send>> + Send + Sync>;
+    Arc<dyn Fn(bool) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> + Send + Sync>;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -48,7 +48,7 @@ pub(super) fn poller(
     );
     let live = Arc::new(live);
     let busy = Arc::new(AtomicBool::new(false));
-    Arc::new(move || {
+    Arc::new(move |probe_delivery| {
         let (studio, account_project, path, owner, proof, live, busy) = (
             studio.clone(),
             account_project.clone(),
@@ -59,6 +59,9 @@ pub(super) fn poller(
             busy.clone(),
         );
         Box::pin(async move {
+            if !probe_delivery {
+                return Ok(());
+            }
             if busy.swap(true, Ordering::AcqRel) {
                 return Ok(());
             }
@@ -131,24 +134,29 @@ fn request_fenced_launch(
     current: impl Fn() -> bool,
     send: impl Fn(Value) -> Result<String>,
     cursor: &AtomicUsize,
+    probe_delivery: bool,
 ) -> Result<Option<(PhonePlannerReservation, PhonePlannerLaunch)>> {
     let mut pending = studio.pending_phone_launches(binding, desktop, scope)?;
-    let delivery = send(json!({
-        "op":"poll-phone-start-v1","session":desktop.session,"generation":desktop.generation,
-    }));
-    let delivery = match delivery {
-        Ok(raw) => serde_json::from_str::<DeliveryEnvelope>(&raw)?.delivery,
-        // A renewed desktop can recover older reservations even if the
-        // currently queued delivery belonged to its previous session.
-        Err(ref error)
-            if matches!(
-                error.downcast_ref::<ureq::Error>(),
-                Some(ureq::Error::StatusCode(409))
-            ) =>
-        {
-            None
+    let delivery = if probe_delivery {
+        let delivery = send(json!({
+            "op":"poll-phone-start-v1","session":desktop.session,"generation":desktop.generation,
+        }));
+        match delivery {
+            Ok(raw) => serde_json::from_str::<DeliveryEnvelope>(&raw)?.delivery,
+            // A renewed desktop can recover older reservations even if the
+            // currently queued delivery belonged to its previous session.
+            Err(ref error)
+                if matches!(
+                    error.downcast_ref::<ureq::Error>(),
+                    Some(ureq::Error::StatusCode(409))
+                ) =>
+            {
+                None
+            }
+            Err(error) => return Err(error),
         }
-        Err(error) => return Err(error),
+    } else {
+        None
     };
     let mut fresh = None;
     if let Some(delivery) = delivery {
@@ -224,7 +232,7 @@ fn fenced_poller(
     let live = Arc::new(live);
     let busy = Arc::new(AtomicBool::new(false));
     let cursor = Arc::new(AtomicUsize::new(0));
-    Arc::new(move || {
+    Arc::new(move |probe_delivery| {
         let (studio, binding, path, owner, proof, live, busy, cursor) = (
             studio.clone(),
             binding.clone(),
@@ -271,6 +279,7 @@ fn fenced_poller(
                     || current(verify.as_ref()),
                     |body| account::admit_task(&proof, &path, body, || current(verify.as_ref())),
                     &cursor,
+                    probe_delivery,
                 )
             })
             .await??;
