@@ -188,6 +188,7 @@ async fn replay(
         "Wrong rendering mask fixture"
     );
     let script_flags = std::env::var_os("MAGS_SCRIPT_FLAGS").is_some();
+    let flag_groups = script_flags && flag_input::grouped(root, nonce)?;
     ensure!(
         !script_flags || flag_input::marked(root, nonce),
         "Wrong script flags fixture"
@@ -273,7 +274,9 @@ async fn replay(
                         && render_input::picker(i, command), "Wrong Renderer mask draft before {step}");
                 } else if script_flags {
                     ensure!(flag_input::marked(root, nonce) && e.state["flagFixture"] == true
-                        && flag_input::picker(i, command), "Wrong script flags draft before {step}");
+                        && flag_input::grouped(root, nonce)? == flag_groups
+                        && e.state["flagGroupFixture"].as_bool() == flag_groups.then_some(true)
+                        && flag_input::picker(i, command, flag_groups), "Wrong script flags draft before {step}");
                 } else if mask {
                     ensure!(layer_mask::marked(root, nonce) && e.state["layerFixture"] == true
                         && layer_mask::picker(i, command), "Wrong layer draft before {step}");
@@ -293,6 +296,7 @@ async fn replay(
                 let expected = match i {
                     3 | 5 | 8 | 14 if renderer => Some("0"),
                     4 | 6 | 9 | 10 | 11 | 15 if renderer => Some("0, 5"),
+                    5 if flag_groups => Some("31"),
                     3 | 5 | 8 | 14 if mask => Some("0, 31"),
                     4 | 6 | 9 | 10 | 11 | 15 if mask => Some("0, 5, 31"),
                     3 | 5 | 8 | 14 => Some("Start"),
@@ -310,7 +314,7 @@ async fn replay(
                 } else if expanded && renderer {
                     ensure!(render_input::detail(i, detail), "Wrong Renderer mask page before {step}");
                 } else if expanded && script_flags {
-                    ensure!(flag_input::detail(i, detail), "Wrong script flags page before {step}");
+                    ensure!(flag_input::detail(i, detail, flag_groups), "Wrong script flags page before {step}");
                 } else if expanded && mask {
                     ensure!(layer_mask::detail(i, detail), "Wrong layer page before {step}");
                 } else if expanded {
@@ -354,7 +358,11 @@ async fn replay(
                     sample["options"] = fields[0]["renderingMaskPreview"]["slots"][5].clone();
                 } else if script_flags {
                     sample["value"] = fields[0]["flagEdit"]["bits"].clone();
-                    sample["options"] = fields[0]["flagEdit"]["slots"][5].clone();
+                    sample["options"] = if flag_groups {
+                        fields[0]["flagEdit"]["groups"][0].clone()
+                    } else {
+                        fields[0]["flagEdit"]["slots"][5].clone()
+                    };
                 } else if mask {
                     sample["value"] = fields[0]["displayValues"][0].clone();
                     sample["options"] = fields[0]["layerTable"][5].clone();

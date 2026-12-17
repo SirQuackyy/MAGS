@@ -111,6 +111,8 @@ pub(in crate::app::editor::components) fn picker(
                     Some(n) => format!("{n}/{count} · Set all"),
                     None => "Check flags".into(),
                 }));
+            #[cfg(debug_assertions)]
+            let entry = replay_hit(entry, draft, index == 0 && selected.is_some());
             list = list.child(if selected.is_some() {
                 entry
                     .cursor_pointer()
@@ -178,25 +180,11 @@ pub(in crate::app::editor::components) fn picker(
             entry.opacity(0.55)
         };
         #[cfg(debug_assertions)]
-        let entry = if let Some(hit) = draft.enum_hit.clone().filter(|_| bit == 5 && on.is_some()) {
-            entry.relative().child(
-                gpui::canvas(
-                    |_, _, _| {},
-                    move |bounds, _, window, _| {
-                        let at = bounds.center();
-                        if window.content_mask().bounds.contains(&at) {
-                            hit.set(Some(at));
-                        }
-                    },
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-            )
-        } else {
-            entry
-        };
+        let entry = replay_hit(
+            entry,
+            draft,
+            bit == 5 && on.is_some() && (!flags || command["flagEdit"]["version"] == 1),
+        );
         list = list.child(entry);
     }
     let keep = before & !editable;
@@ -237,5 +225,31 @@ pub(in crate::app::editor::components) fn picker(
                 )
             })
             .child(list),
+    )
+}
+
+#[cfg(debug_assertions)]
+fn replay_hit(
+    entry: gpui::Stateful<gpui::Div>,
+    draft: &field::Draft,
+    wanted: bool,
+) -> gpui::Stateful<gpui::Div> {
+    let Some(hit) = draft.enum_hit.clone().filter(|_| wanted) else {
+        return entry;
+    };
+    entry.relative().child(
+        gpui::canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let at = bounds.center();
+                if window.content_mask().bounds.contains(&at) {
+                    hit.set(Some(at));
+                }
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full(),
     )
 }
