@@ -112,6 +112,7 @@ pub(super) fn describe(
             ),
         };
         if from != to && summary.rotations.len() < MAX_YAML_CHANGES {
+            summary.rotation_pairs.push([a, b]);
             summary.rotations.push(YamlChange {
                 object: if multiple {
                     format!("{name} · transform {id}")
@@ -179,6 +180,7 @@ mod tests {
         let after = fixture("10", [0.5; 4]);
         let mut s = YamlSummary::default();
         describe(&before, &after, "Lamp", &mut s);
+        assert_eq!(s.rotation_pairs, vec![[[0., 0., 0., 1.], [0.5; 4]]]);
         let row = &s.rotations[0];
         assert_eq!(row.old.as_deref(), Some("0°"));
         assert_eq!(

@@ -71,6 +71,7 @@ pub struct ReviewUi {
     full: HashMap<usize, Load<Arc<Vec<String>>>>,
     assets: HashMap<usize, Load<AssetView>>,
     image_mode: image_compare::Mode,
+    rotation: rotation_compare::View,
     confirm_revert: Option<String>,
     busy: bool,
     rechecking: bool,
@@ -92,7 +93,7 @@ impl ReviewUi {
         });
         serde_json::json!({
             "scene":diff.and_then(|d| d.files.get(self.sel)).and_then(|f|f.yaml.as_ref()),
-            "raw":self.raw_yaml.contains(&self.sel),
+            "raw":self.raw_yaml.contains(&self.sel), "axes":self.rotation.lab_state(),
             "image":image,"mode":format!("{:?}",self.image_mode),
             "id":self.idea,"generation":self.generation,"wide":self.full_width,"busy":self.busy || self.rechecking || diff.is_none(),
             "quick":self.quick,"discard":self.confirm_discard,"discard_error":self.discard_error,"confirm":self.confirm_revert,"retry":self.retryable,
@@ -317,19 +318,22 @@ pub(super) fn split_row(kind: FileKind, a: Option<&DiffLine>, b: Option<&DiffLin
     div().flex().w_full().gap(px(2.)).child(half_cell(kind, a, true)).child(half_cell(kind, b, false))
 }
 
-fn yaml_panel(y: &YamlSummary) -> gpui::Div {
+mod rotation_compare;
+
+fn yaml_panel(app: &StudioApp, rv: &ReviewUi, y: &YamlSummary, cx: &mut Context<StudioApp>) -> gpui::Div {
     let mut d = div().flex().flex_col().gap_1().p_2().rounded_md().bg(rgb(BG)).text_xs().child(div().text_color(rgb(ACCENT)).child(y.headline()));
     if y.is_empty() {
         return d.child(div().text_color(rgb(MUTED)).child("No object or property changes (formatting / ordering only)."));
     }
-    for r in y.rotations.iter().take(100) {
+    for (i, r) in y.rotations.iter().take(100).enumerate() {
         d = d.child(div().flex().flex_col().gap_1().rounded_md().bg(rgb(PANEL)).p_2()
             .child(div().text_color(rgb(TEXT)).child(r.object.clone()))
             .child(div().flex().flex_wrap().items_center().gap_2()
                 .child(div().text_color(rgb(MUTED)).child(r.property.clone()))
                 .child(div().text_color(rgb(TEXT)).child(r.old.clone().unwrap_or_default()))
                 .child(div().text_color(rgb(MUTED)).child("→"))
-                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(OK)).child(r.new.clone().unwrap_or_default()))));
+                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(OK)).child(r.new.clone().unwrap_or_default())))
+            .when_some(y.rotation_pairs.get(i), |panel, pair| panel.child(rotation_compare::render(app,rv,i,*pair,cx))));
     }
     for a in y.added.iter().take(100) {
         d = d.child(div().text_color(rgb(OK)).child(format!("+ {a}")));
@@ -454,6 +458,7 @@ impl StudioApp {
             full: HashMap::new(),
             assets: HashMap::new(),
             image_mode: Default::default(),
+            rotation: Default::default(),
             confirm_revert: None,
             busy: false,
             rechecking: false,
@@ -489,6 +494,7 @@ impl StudioApp {
             full: HashMap::new(),
             assets: HashMap::new(),
             image_mode: Default::default(),
+            rotation: Default::default(),
             confirm_revert: None,
             busy: false,
             rechecking: false,
@@ -536,6 +542,7 @@ impl StudioApp {
         rv.target = None;
         rv.full.clear();
         rv.image_mode = Default::default();
+        rv.rotation = Default::default();
         rv.assets.clear();
         rv.folded.clear();
         rv.expanded.clear();
@@ -620,6 +627,7 @@ impl StudioApp {
         if let Some(i) = i {
             rv.confirm_discard = false;
             rv.image_mode = Default::default();
+            rv.rotation = Default::default();
             rv.sel = i;
             rv.confirm_revert = None;
         }
@@ -939,7 +947,7 @@ impl StudioApp {
         });
         let mut body = div().flex().flex_col().gap_2();
         if let Some(y) = &f.yaml {
-            body = body.child(section(if f.kind == FileKind::Meta { "IMPORT SETTINGS" } else { "WHAT CHANGED" })).child(yaml_panel(y));
+            body = body.child(section(if f.kind == FileKind::Meta { "IMPORT SETTINGS" } else { "WHAT CHANGED" })).child(yaml_panel(self,rv,y,cx));
         }
         if f.kind.is_media() {
             body = body.child(section("PREVIEW")).child(match rv.assets.get(&fi) {

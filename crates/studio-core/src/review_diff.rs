@@ -1143,6 +1143,9 @@ pub struct YamlSummary {
     pub changed: Vec<YamlChange>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rotations: Vec<YamlChange>,
+    /// Original numeric values for interactive comparisons in rotations order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rotation_pairs: Vec<[[f64; 4]; 2]>,
     pub truncated: bool,
 }
 

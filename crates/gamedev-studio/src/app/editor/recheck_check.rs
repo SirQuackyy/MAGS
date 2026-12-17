@@ -283,7 +283,26 @@ async fn replay(
     let mut candidate = String::new();
     let mut concurrent_change = false;
     let mut rechecks = 0;
-    let steps: &[&str] = if scene_review() {
+    let axes = scene_review() && std::env::var("MAGS_REVIEW_AXES").as_deref() == Ok("1");
+    let steps: &[&str] = if axes {
+        &[
+            "rv-axes",
+            "rv-axis-before",
+            "rv-axis-after",
+            "rv-axis-overlay",
+            "rv-axis-right",
+            "rv-axis-left",
+            "rv-axis-left",
+            "rv-axis-reset",
+            "rv-axes",
+            "rv-raw",
+            "rv-raw",
+            "rv-size",
+            "rv-size",
+            "rv-merge",
+            "finish",
+        ]
+    } else if scene_review() {
         &[
             "rv-raw", "rv-raw", "rv-size", "rv-size", "rv-merge", "finish",
         ]
@@ -377,6 +396,12 @@ async fn replay(
             "MAGS_CHECK_REVIEW {}",
             json!({"index":i,"step":step,"review":trace})
         );
+        if axes && step == "rv-axis-before" {
+            // Allow a capture of the painted overlay in this disposable replay.
+            cx.background_executor()
+                .timer(Duration::from_millis(1400))
+                .await;
+        }
         if step == "reopen" {
             this.update(cx, |app, cx| app.open_diff_review(id.to_owned(), cx))?;
             continue;
