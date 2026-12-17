@@ -202,6 +202,7 @@ struct SignIn {
         try await inputFiles(p,dir)
         try await foreground(p,dir)
         try await offlineReview(p,dir)
+        try await staleDecisionQueue(p,dir)
         try await offlineNotes(p,dir)
         let old=Data("Desktop draft".utf8)
         let file=Entry(path:"Docs/level.md",blob:.init(h:old.digest,size:old.count,parts:[old.digest]))
@@ -687,5 +688,76 @@ extension Reconnect {
         precondition(!WorkspaceLibraryItem.validName("../secret.key") && !WorkspaceLibraryItem.validName("access_token.json"))
         print("PASS • project library source reuse, two-part upload, credits, wrong hashes, duplicates and competing edits")
         print("PASS • batched inputs, verified multi-part attachment, replay, collision and concurrent desktop edit")
+    }
+
+    @MainActor static func staleDecisionQueue(_ p:Profile,_ dir:URL) async throws {
+        let journal=Journal(file:dir.appendingPathComponent("stale-decisions"))
+        let digest=Data("review artifact".utf8).digest
+        func job(_ id:String,_ revision:Int,_ state:String="review")->Job {
+            Job(id:id,state:state,commit:p.commit,input:digest,revision:revision,index:0,plan:["review"],outputs:[])
+        }
+        let a=job("stale-A",1), b=job("live-B",1), c=job("stale-C",1), d=job("live-D",1)
+        let start=try Snapshot().applying([a,b,c,d].enumerated().map {
+            Event(seq:Int64($0.offset+1),type:"submit",job:$0.element)
+        })
+        let oldApproval=try Draft.decision(a,approve:true,displayed:digest)
+        let receiptReplay=try Draft.decision(b,approve:true,displayed:digest)
+        let oldCancel=try Draft.decision(c,approve:false,displayed:nil)
+        let liveApproval=try Draft.decision(d,approve:true,displayed:digest)
+        var pending=start
+        for item in [oldApproval,receiptReplay,oldCancel,liveApproval] { pending=try pending.enqueue(item) }
+        try journal.save(pending)
+        let device=try Studio(journal:journal,workspaceName:"shared")
+        var sent:[String]=[]
+        // B was already approved remotely but lost its response. Its exact
+        // receipt must clear the draft rather than marking the revision stale.
+        var feed=[Event(seq:5,type:"review",job:job(a.id,2)),
+                  Event(seq:6,type:"approve",job:job(b.id,2,"completed")),
+                  Event(seq:7,type:"review",job:job(c.id,2))]
+        let api=Transport(profile:p,token:"fixture") { req in
+            let url=req.url!
+            var code=200
+            let data:Data
+            if url.path.hasSuffix("/commands") {
+                let command=try JSONDecoder().decode(Command.self,from:req.httpBody!)
+                sent.append(command.id)
+                if command.id==oldApproval.id || command.id==oldCancel.id {
+                    code=409
+                    data=try JSONEncoder().encode(["error":"refresh before changing a stale job"])
+                } else if command.id==receiptReplay.id {
+                    data=try JSONEncoder().encode(feed[1])
+                } else {
+                    precondition(command.id==liveApproval.id)
+                    let event=Event(seq:8,type:"approve",job:job(d.id,2,"completed"))
+                    feed.append(event)
+                    data=try JSONEncoder().encode(event)
+                }
+            } else if url.path.hasSuffix("/events") {
+                let raw=URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?.first?.value
+                let cursor=Int64(raw ?? "") ?? 0
+                data=try JSONEncoder().encode(feed.filter{$0.seq>cursor})
+            } else {
+                precondition(url.path.contains("/files/"))
+                data=try JSONEncoder().encode(Pointer(revision:0,digest:""))
+            }
+            return (data,HTTPURLResponse(url:url,statusCode:code,httpVersion:nil,headerFields:nil)!)
+        }
+        try await device.exchange(api)
+        precondition(sent==[oldApproval.id,receiptReplay.id,oldCancel.id,liveApproval.id])
+        precondition(!device.conflict && device.snapshot.cursor==8)
+        let reopened=try Studio(journal:journal,workspaceName:"shared")
+        reopened.profile=p
+        precondition(reopened.snapshot.outbox.map(\.id)==[oldApproval.id,oldCancel.id])
+        precondition(reopened.snapshot.decisionIsParked(oldApproval.id) && reopened.snapshot.decisionIsParked(oldCancel.id))
+        try await reopened.exchange(api)
+        precondition(sent.count==4,"A parked decision was retried on restart")
+        await reopened.discardRequest(oldApproval)
+        precondition(reopened.snapshot.outbox.map(\.id)==[oldCancel.id])
+        precondition(!reopened.snapshot.decisionIsParked(oldApproval.id) && reopened.snapshot.decisionIsParked(oldCancel.id))
+        let persisted=try journal.load()
+        precondition(!persisted.decisionIsParked(oldApproval.id) && persisted.decisionIsParked(oldCancel.id))
+        let fresh=try Draft.decision(job(a.id,2),approve:true,displayed:digest)
+        _=try reopened.snapshot.enqueue(fresh)
+        print("PASS • confirmed stale decisions stay parked across restart, other jobs and duplicate receipts flow")
     }
 }

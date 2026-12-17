@@ -624,9 +624,10 @@ import SwiftUI
         await sync()
     }
     func discardRequest(_ item:Draft) async {
-        guard !syncing,let profile,conflictID==item.id || !profile.permits(item) else { return }
+        guard !syncing,let profile,snapshot.outbox.contains(where:{$0.id==item.id}),
+              conflictID==item.id || snapshot.decisionIsParked(item.id) || !profile.permits(item) else { return }
         var next=snapshot
-        next.outbox.removeAll { $0.id==item.id }
+        next.removeRequest(item.id)
         do {
             try save(next)
             if conflictID==item.id { conflictID=nil }
@@ -668,9 +669,18 @@ import SwiftUI
         var deliveryError:Error?
         // Older builds could queue a generator the paired service cannot run.
         // Preserve these entries without blocking decisions for other jobs.
-        while !conflict,let first=snapshot.outbox.first(where:api.profile.permits) {
+        while !conflict,let first=snapshot.outbox.first(where:{
+            !snapshot.decisionIsParked($0.id) && api.profile.permits($0)
+        }) {
+            try Task.checkCancellation()
             do {
                 try await api.deliver(first)
+            } catch Issue.staleDecision {
+                try Task.checkCancellation()
+                var next=snapshot
+                next.parkDecision(first.id)
+                try save(next)
+                continue
             } catch Issue.conflict {
                 conflictID=first.id
                 break
@@ -685,7 +695,7 @@ import SwiftUI
             }
             try Task.checkCancellation()
             var next=snapshot
-            next.outbox.removeAll { $0.id==first.id }
+            next.removeRequest(first.id)
             try save(next)
             delivered=true
         }
@@ -709,7 +719,7 @@ import SwiftUI
             note=nil
         } catch is CancellationError { }
           catch Issue.conflict {
-            note=conflict ? "A queued decision is out of date. Open Sync to review the queue. Files still refresh." : "The workspace changed while saving. Your note is safe in Files."
+            note=conflict ? "A queued request could not be delivered. Open Sync to review the queue. Files still refresh." : "The workspace changed while saving. Your note is safe in Files."
         }
           catch { if !Task.isCancelled { note=error.localizedDescription } }
     }
