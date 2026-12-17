@@ -81,6 +81,100 @@ public class PreviewInspectorEditTests
         Assert.AreEqual(before,box.center);
     }
 
+    JObject ColorRequest(SpriteRenderer renderer,Color next)
+    {
+        int page=Array.IndexOf(go.GetComponents<Component>(),renderer)/8;
+        for (int n=0;;n++)
+        {
+            var panel=(JObject)Call(read,"Read",go,new JObject {
+                ["page"]=page, ["key"]=Key(renderer), ["propertyPage"]=n
+            });
+            var detail=panel["detail"];
+            var row=detail["properties"].SingleOrDefault(p=>(string)p["path"]=="m_Color");
+            if (row!=null)
+            {
+                Assert.AreEqual("color",(string)row["kind"]);
+                Assert.IsTrue((bool)row["editable"]);
+                var request=(JObject)Request(renderer,"set");
+                request["path"]="m_Color";
+                request["kind"]="color";
+                request["previousColor"]=row["value"].DeepClone();
+                request["value"]=new JArray(next.r,next.g,next.b,next.a);
+                request["page"]=page;
+                request["propertyPage"]=n;
+                return request;
+            }
+            if (n+1>=(int)detail["pages"]) throw new AssertionException("Missing SpriteRenderer color.");
+        }
+    }
+
+    [Test]
+    public void ColorKeepsReviewedAlphaAndOneUndoRestoresTheExactRenderer()
+    {
+        var renderer=go.AddComponent<SpriteRenderer>();
+        renderer.color=new Color(.5f,.25f,.75f,.31234568f);
+        var before=renderer.color;
+        Undo.RecordObject(box,"Unrelated collider change");
+        box.center=Vector3.down;
+        Undo.FlushUndoRecordObjects();
+        var next=new Color(32f/255,160f/255,1f,before.a);
+        var reviewed=ColorRequest(renderer,next);
+        // Model the real JSON boundary. Compare Unity floats at their own
+        // precision after Json.NET parses the decimal channels as doubles.
+        var request=JObject.Parse(reviewed.ToString());
+        Apply(request);
+        Assert.AreEqual(next,renderer.color);
+        CollectionAssert.AreEqual(new []{next.r,next.g,next.b,next.a},
+            ColorRequest(renderer,before)["previousColor"].Values<float>().ToArray());
+        Rejected(()=>Apply(request));
+        Undo.PerformUndo();
+        Assert.AreEqual(before,renderer.color);
+        Assert.AreEqual(Vector3.down,box.center);
+        Undo.PerformRedo();
+        Assert.AreEqual(next,renderer.color);
+        Undo.PerformUndo();
+        Assert.AreEqual(before,renderer.color);
+    }
+
+    [Test]
+    public void ColorRejectsRetypedStaleOrMalformedRequestsBeforeUndo()
+    {
+        var renderer=go.AddComponent<SpriteRenderer>();
+        renderer.color=new Color(.25f,.5f,1f,.75f);
+        var before=renderer.color;
+        var valid=ColorRequest(renderer,new Color(.75f,.25f,.5f,0f));
+        int group=Undo.GetCurrentGroup();
+        bool dirty=scene.isDirty;
+        void Reject(string key,JToken replacement)
+        {
+            var args=(JObject)valid.DeepClone();
+            if (replacement==null) args.Remove(key); else args[key]=replacement;
+            Rejected(()=>Apply(args));
+            Assert.AreEqual(before,renderer.color);
+            Assert.AreEqual(group,Undo.GetCurrentGroup());
+            Assert.AreEqual(dirty,scene.isDirty);
+        }
+        Reject("previousColor",new JArray(before.r,before.g,before.b,1f));
+        Reject("previousColor",new JArray(before.r,before.g,before.b));
+        Reject("previousColor",new JArray(before.r,before.g,before.b,"0.75"));
+        Reject("kind","vector4");
+        Reject("propertyPage",9999);
+        Reject("page",null);
+        Reject("propertyPage",null);
+        Reject("kind",null);
+        Reject("value",new JArray(1f,1f,1f,"0.5"));
+        Reject("value",valid["previousColor"].DeepClone());
+        var other=(JObject)Set(box,"m_IsTrigger","true");
+        other["previousColor"]=valid["previousColor"].DeepClone();
+        Rejected(()=>Apply(other));
+        Assert.IsFalse(box.isTrigger);
+        Assert.AreEqual(group,Undo.GetCurrentGroup());
+        renderer.color=Color.blue;
+        Rejected(()=>Apply(valid));
+        Assert.AreEqual(Color.blue,renderer.color);
+        Assert.AreEqual(group,Undo.GetCurrentGroup());
+    }
+
     JObject MaskRequest(Component component,int requested)
     {
         const string path="m_CullingMask";

@@ -477,6 +477,20 @@ namespace Studio.AgentBridge
                 throw new CliException("Field is read-only. Refresh Inspector.");
             if ((string)info["kind"]=="summary" && (args["kind"]?.Type!=JTokenType.String || (string)args["kind"]!=kind))
                 throw new CliException("Field type changed. Refresh Inspector.");
+            // A six-digit color keeps the reviewed alpha. Never reinterpret
+            // RGBA as another four-number field. Protocol-1 callers without
+            // previousColor still have to match the full component signature.
+            bool color=kind=="color";
+            if (color || (string)args["kind"]=="color" || args["previousColor"]!=null)
+            {
+                if (!color || (args["kind"]!=null && (string)args["kind"]!="color"))
+                    throw new CliException("Color field type changed. Refresh Inspector.");
+                if (args["previousColor"]!=null &&
+                    ((string)args["kind"]!="color" || args["page"]==null || args["propertyPage"]==null ||
+                     !(args["previousColor"] is JArray old) || old.Count!=4 ||
+                     !SameValue(new JArray(old.Select(Scalar)),info["value"])))
+                    throw new CliException("Color or alpha changed. Refresh Inspector.");
+            }
             bool mask=kind=="LayerMask";
             if (mask)
                 EditorInspectorLayers.Assign(p,args,Integer(args["previousMask"]),Integer(args["value"]));
@@ -490,13 +504,15 @@ namespace Studio.AgentBridge
                 (string)args["numberBits"]!=BitConverter.DoubleToInt64Bits(p.doubleValue).ToString("x16",CultureInfo.InvariantCulture)))
                 throw new CliException("The entered double could not be verified. Refresh Inspector.");
             var expected=EditorInspector.EditValue(EditorInspector.Property(p));
-            if (info["coordinateEdit"]!=null)
+            if (info["coordinateEdit"]!=null || color)
             {
                 var raw=(JArray)args["value"];
                 var requested=kind.EndsWith("Int",StringComparison.Ordinal) ?
                     new JArray(raw.Select(Integer)) : new JArray(raw.Select(Scalar));
                 if (!SameValue(requested,expected))
-                    throw new CliException("Unity could not represent the requested coordinates.");
+                    throw new CliException(color ?
+                        "Unity cannot store these color channels exactly. Edit the field in Unity." :
+                        "Unity could not represent the requested coordinates.");
             }
             if (expected==null || SameValue(EditorInspector.EditValue(info),expected))
                 throw new CliException("Value is unchanged.");

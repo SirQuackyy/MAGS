@@ -121,7 +121,7 @@ fn prepare_field_edit(request: &mut Value, text: &str) -> Result<()> {
     Ok(())
 }
 
-fn parse(kind: &str, text: &str) -> Result<Value> {
+pub(super) fn parse(kind: &str, text: &str) -> Result<Value> {
     let real = |s: &str| -> Result<Value> {
         let n = s
             .trim()
@@ -261,8 +261,8 @@ impl StudioApp {
             f.edit_selected_text(initial);
             f
         });
-        if choice.is_some() || command["kind"] == layers::KIND {
-            // Update the selection marker when the user types or pastes.
+        if choice.is_some() || command["kind"] == layers::KIND || command["kind"] == "color" {
+            // Refresh local previews and choice markers as the user types or pastes.
             cx.observe(&input, |_, _, cx| cx.notify()).detach();
         }
         cx.subscribe(&input, |s, field, ev: &InputEvent, cx| match ev {
@@ -390,6 +390,8 @@ impl StudioApp {
                 );
                 if request["kind"] == layers::KIND {
                     request = layers::finish(&c.data, &request, &text)?;
+                } else if request["kind"] == "color" {
+                    request = color::finish(&c.data, &request, &text)?;
                 } else if request["kind"] == "enum" {
                     request = choices::finish(&c.data, &request, &text)?;
                 } else if request["op"] == "jumpToChild" {
@@ -497,7 +499,7 @@ impl StudioApp {
                 Some("vector2") => "X, Y",
                 Some("vector3") => "X, Y, Z",
                 Some("vector4") => "X, Y, Z, W",
-                Some("color") => "Red, Green, Blue, Alpha",
+                Some("color") => "R, G, B, A floats · #RRGGBB · #RRGGBBAA",
                 Some(layers::KIND) => "Choose layers or type numbers like 0, 5, 31. Enter applies.",
                 Some("enum") => "Pick a value or use ↑ ↓  ·  Enter applies  ·  Esc cancels",
                 _ => "Enter applies the edit · Esc cancels",
@@ -520,6 +522,7 @@ impl StudioApp {
             .child(title.to_owned())
             .child(shell::label(hint))
             .child(draft.input.clone())
+            .when_some(color::comparison(draft, cx), |d, preview| d.child(preview))
             .when_some(choice_list(draft, cx), |d, list| d.child(list))
             .when_some(layers::picker(draft, cx), |d, list| d.child(list))
             .when_some(draft.error.clone(), |d, err| {

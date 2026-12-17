@@ -11,6 +11,7 @@ mod added;
 #[cfg(debug_assertions)]
 mod check;
 mod choices;
+mod color;
 mod field;
 mod handoff;
 mod layers;
@@ -307,6 +308,13 @@ impl Components {
                         && row.is_some_and(|v| {
                             if v["unityDrawer"] == true {
                                 false
+                            } else if q["kind"] == "color"
+                                || v["kind"] == "color"
+                                || q.get("previousColor").is_some()
+                            {
+                                color::valid_set(v, &q)
+                                    && self.data["page"].is_u64()
+                                    && detail["page"].is_u64()
                             } else if q["kind"] == layers::KIND
                                 || q.get("layerTable").is_some()
                                 || q.get("previousMask").is_some()
@@ -514,6 +522,32 @@ mod tests {
         assert!(c.confirmed(review).is_err());
         c.data["detail"]["properties"][0]["revert"]["value"] = json!(9007199254740992_u64);
         assert!(ui::revert_request(&c.data, "identifier").is_none());
+    }
+
+    #[test]
+    fn color_set_is_bound_to_original_channels_and_the_exact_field_page() {
+        let mut c = prefab_panel();
+        let draft = json!({"op":"edit","kind":"color","path":"m_Color","key":"A.42","value":[0.2,0.4,0.2,0.75]});
+        c.data["detail"]["properties"][0] = json!({"path":"m_Color","editable":true,
+            "kind":"color","value":draft["value"]});
+        let q = color::finish(&c.data, &draft, "#2C55AA").unwrap();
+        let prepared = c.prepare(q.clone()).unwrap();
+        assert_eq!(prepared["propertyPage"], 2);
+        assert_eq!(prepared["page"], 0);
+        assert_eq!(prepared["signature"], "instance-A");
+        assert_eq!(prepared["value"][3], 0.75);
+        for (key, raw) in [
+            ("kind", json!("vector4")),
+            ("previousColor", json!([0.2, 0.4, 0.2, 0.5])),
+            ("value", json!([0, 1, 0])),
+            ("layerTable", json!([])),
+        ] {
+            let mut wrong = q.clone();
+            wrong[key] = raw;
+            assert!(c.prepare(wrong).is_err());
+        }
+        c.data["detail"]["properties"][0]["kind"] = json!("vector4");
+        assert!(c.prepare(q).is_err());
     }
 
     #[test]
