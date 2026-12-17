@@ -2,7 +2,7 @@
 
 **14–16 December 2026 · engine-redesign · local development**
 
-The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 64 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
+The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 63 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
 
 The reference is the graphite and cobalt design. Keep Studio as the default layout inside the flagged editor and preserve the current shell until parity. Place the user’s current work in the center. Put navigation and inputs on the left, properties and decisions on the right, and related files, diagnostics or timing underneath. Use the same project, selection and revision when moving between them.
 
@@ -216,7 +216,7 @@ Studio, Playtest and Review support resizing and restore. Three groups detach, r
 
 Shutdown now waits for background polling tasks to stop. The last Studio owner explicitly releases the scheduler lock even if another file descriptor remains open. The 400 repeated local checks cover a live worker, a duplicate descriptor, immediate recovery and the legacy desktop guard. See [the recovery evidence](ledger.md#reopen49).
 
-Old and new packages were swapped in the lab. Fifty reconnects preserved the session and selection. A wrong owner, stale epoch and lost commit receipt were exercised. Losing the camera mid-drag now releases the gesture. A fresh begin succeeded without waiting for timeout. Three forced receiver suspensions recovered with fresh frames, bounded attempts and no edit replay. The upgraded Mac bridge negotiates camera deltas, geometry previews and selection projections independently. Old wire 2 and the original protocol 1 still have fallbacks.
+The Scene worker and direct Project and lighting panels now share an outstanding-write check, even without a history subscriber. Reconnecting must reconcile the original receipt. Old and new packages were swapped in the lab. Fifty reconnects preserved the session and selection. A wrong owner, stale epoch and lost commit receipt were exercised. Losing the camera mid-drag now releases the gesture. A fresh begin succeeded without waiting for timeout. Three forced receiver suspensions recovered with fresh frames, bounded attempts and no edit replay. The upgraded Mac bridge negotiates camera deltas, geometry previews and selection projections independently. Old wire 2 and the original protocol 1 still have fallbacks.
 
 - [ ] Add desktop reconciliation for every timed-out operation. Disable writes until the outcome is known.
 - [ ] Repeat under package import, compilation, teardown, domain reload and interrupted migration. Validate Windows IPC and authorization.
@@ -425,7 +425,7 @@ Project now shows the imported Unity thumbnail in the dock and on the selected t
 
 **Partial** · Depends on M09 M14 M15 · Reference pages 11,12
 
-The attached Timeline suite passed 102 EditMode cases after matching both fixture controllers’ blend lengths. A separate fixed-camera URP lighting comparison left the scene clean. The first Apply and Restore trial returned the expected values after Undo but left the lab dirty. Keep the full lighting gate open. See pass100/animation101/test102 and pass100/north101/exercise.
+The attached Timeline suite passed 102 EditMode cases after matching both fixture controllers’ blend lengths. A separate fixed-camera URP lighting comparison left the scene clean. The first Apply and Restore trial left the lab dirty after Undo. The fixed version restored the exact serialized Light and Transform and returned to clean in a new clone. An attached Timeline voice change invalidated a stale draft. Refresh, Undo, Redo and one Save aligned the voice and line at 875 ms while preserving the 300 ms marker. See pass100/animation101/test102, pass100/north102/exercise and pass100/read-cue-e/verified.json.
 
 Light intensity and Undo passed on a prefab fixture. The saved storyboard plays silently at a 30 fps timebase. Select a shot, step across the cut and see missing boards. Media keys also control video samples. Music shortcuts change lane mute, solo and intensity. Mix status accounts for links, gain and active lanes.
 
@@ -500,17 +500,17 @@ Transfer compares incoming and outgoing committed files against a shared Git bas
 
 **Partial** · Depends on M18 · Reference pages 09
 
-Workspace compares the base, local and incoming Git stages. The desktop fixture covered text and PNG versions. Core fixtures covered absent versions, LFS pointers, binary hashes, asset and metadata pairing, size limits and stale inputs. For supported text conflicts, Workspace can stage the reviewed local or incoming bytes after taking a private backup. The native tests left working files unchanged. Separate core checks terminated a child on both sides of the index rename and inspected the result twice without replay. The full path for edited results and reopening a stale comparison is still under test.
+Workspace compares the base, local and incoming Git stages. The desktop fixture covered text and PNG versions. Core fixtures covered absent versions, LFS pointers, binary hashes, asset and metadata pairing, size limits and stale inputs. For supported text conflicts, Workspace can stage the reviewed local or incoming bytes after taking a private backup. The native tests left working files unchanged. Separate core checks terminated a child on both sides of the index rename and inspected the result twice without replay. After a competing index change and insertion of an earlier conflict, the desktop refused the stale operation, found the original file by path and reopened its updated versions. The full path for edited results is still under test.
 
 - [x] Browse private recovery copies twice after a conflict clears. Detect changed and missing files, then restore the previous selection without staging.
 - [x] Compare the three Git stages and metadata. Export six verified versions privately, leave the index and HEAD unchanged and refuse stale metadata without creating a backup.
 - [x] Keep conflicts inside Workspace. Compare base, local and incoming hashes with text, binary and asset/meta previews.
 - [ ] Offer keep, merge and preserve-both choices where safe. Record recovery copies and journal stages before replacement.
-- [ ] Make conditional writes. Reopen a stale conflict, simulate crashes and reconcile a lost acknowledgement without replay.
+- [x] Make conditional writes. Reopen a stale conflict, simulate crashes and reconcile a lost acknowledgement without replay. Verified on local Git conflict stages. Remote sync recovery is tracked separately.
 
 **Acceptance**  Resolve text and binary races without data loss. Recover after a lost reply and crash. Stale base reopens the conflict.
 
-**Evidence**  pass100/native-d.log · pass100/review-d-comparison/input.log · pass100/review-d-pair/input.log · impact54/studio100d-tests.log · combined64/studio69c/recovery_history.log · combined64/studio68/recovery_save.log · combined64/studio68/recovery_stale.log · scene30/workspace20/notes-small.png · scene30/workspace20/texture-small.png · integration20-workspace.log
+**Evidence**  pass100/reopen-e.log · impact54/studio100e-tests.log · pass100/native-d.log · pass100/review-d-comparison/input.log · pass100/review-d-pair/input.log · impact54/studio100d-tests.log · combined64/studio69c/recovery_history.log · combined64/studio68/recovery_save.log · combined64/studio68/recovery_stale.log · scene30/workspace20/notes-small.png · scene30/workspace20/texture-small.png · integration20-workspace.log
 
 ### M20 · Service controls and cloud jobs
 
