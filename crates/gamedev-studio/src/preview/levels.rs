@@ -82,3 +82,46 @@ impl MeshState {
         )
     }
 }
+
+// The review dock scrolls for long clip lists. Fit common static models and their
+// source information together without reducing the renderer's native resolution.
+fn display_width(width: f32, height: f32, named: bool, animated: bool) -> f32 {
+    let available = (width - 26.).clamp(128., 512.);
+    // Padding, UV tabs, view toggles and four source lines. Allow room for a
+    // wrapped line in a narrow dock. Preserve a useful pointer target if short.
+    let rows = 188. + if named { 38. } else { 0. } + if animated { 96. } else { 0. };
+    let fit = ((height - rows).max(0.) * 512. / 400.).floor();
+    available.min(fit.max(320.))
+}
+
+impl AssetPreview {
+    pub(crate) fn model_review_width(&self, w: f32, h: f32) -> f32 {
+        match &self.content {
+            Content::Mesh(m) if !m.uv.showing_map() => {
+                display_width(w, h, m.levels.is_some(), !m.scene.clips.is_empty())
+            }
+            _ => (w - 26.).clamp(128., 512.),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::display_width;
+
+    #[test]
+    fn model_source_and_controls_fit_together_at_default_height() {
+        let width = display_width(695., 560., true, false);
+        assert!(width >= 400. && width * 400. / 512. + 226. <= 560.);
+        assert!(width < display_width(695., 560., false, false));
+        assert!(width > display_width(695., 560., true, true));
+        assert_eq!(display_width(695., 940., true, true), 512.);
+    }
+
+    #[test]
+    fn narrow_or_short_reviews_keep_a_scrollable_camera() {
+        assert_eq!(display_width(230., 570., true, true), 204.);
+        assert_eq!(display_width(695., 110., true, true), 320.);
+        assert_eq!(display_width(128., 40., true, false), 128.);
+    }
+}

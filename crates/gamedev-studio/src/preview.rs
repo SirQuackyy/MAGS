@@ -496,7 +496,7 @@ impl AssetPreview {
                     .child(scrub)
             })
             .child(div().text_xs().text_color(rgb(TEXT)).child(format!(
-                "Triangles {}   ·   Meshes {}   ·   Materials {}",
+                "Source  ·  {} triangles  ·  {} meshes  ·  {} materials",
                 m.scene.triangle_count(), m.scene.meshes.len(), m.scene.materials.len()
             )))
             .when(!m.scene.textures.is_empty(), |d| {
@@ -678,6 +678,9 @@ impl Render for AssetPreview {
                         .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
                             if let Content::Mesh(m) = &mut this.content {
                                 let dy = f32::from(ev.delta.pixel_delta(px(20.)).y);
+                                if dy == 0.0 || !dy.is_finite() { return; }
+                                // A zoom gesture belongs to the canvas, not the dock's scroll area.
+                                cx.stop_propagation();
                                 m.params.zoom = (m.params.zoom * (1.0 + dy * 0.002)).clamp(0.2, 8.0);
                                 m.dirty = true;
                                 cx.notify();

@@ -2045,7 +2045,7 @@ impl StudioApp {
                 .child(
                     div()
                         .mx_auto()
-                        .w(px(if model { (w - 26.).clamp(128., 512.) } else { (w - 26.).max(340.) }))
+                        .w(px(if model { viewer.read(cx).model_review_width(w, h) } else { (w - 26.).max(340.) }))
                         .child(viewer.clone()),
                 )
                 .into_any_element()
