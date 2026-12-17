@@ -295,7 +295,7 @@ impl Studio {
             .db
             .meta_get(&format!("verified-v1:{}", plan.id))?
             .context("Missing verification receipt")?;
-        let intent = Intent {
+        let mut intent = Intent {
             project: project(root)?,
             idea: plan.id.clone(),
             title: plan.title.clone(),
@@ -310,10 +310,14 @@ impl Studio {
             proof: digest(&proof),
             ticket: ticket.into(),
             at: crate::db::now_ms(),
+            live: None,
         };
         validate(root, &intent)?;
         ensure!(digest(&encode(plan)?) == expected, "Approval changed");
-        Ok(self.db.stage_phone_publication(&intent)?.then_some(intent))
+        Ok(self
+            .db
+            .stage_phone_publication(&mut intent)?
+            .then_some(intent))
     }
 
     pub(super) fn apply_phone_publication(&self, p: &Intent) -> Result<bool> {

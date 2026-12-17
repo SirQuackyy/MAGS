@@ -6,7 +6,21 @@ pub(super) fn explain(raw: &str) -> Option<&'static str> {
     let msg = raw.to_ascii_lowercase();
     let any = |terms: &[&str]| terms.iter().any(|t| msg.contains(t));
     Some(
-        if any(&[
+        // The fixture name in a structured hold is untrusted text. A path
+        // like "Tests/candidate moved.txt" is not a branch movement.
+        if msg.contains("cannot verify the approved execution plan") {
+            if msg.contains("missing required test fixture") {
+                "A required test fixture is missing from the current candidate. Restore the approved plan and test input on the owning desktop, then recheck. Completed tasks are saved."
+            } else if msg.contains("empty required test fixture") {
+                "A required test fixture is empty. Restore the approved plan and expected test contents on the owning desktop, then recheck. Completed tasks are saved."
+            } else {
+                "The approved task plan is missing or inconsistent. Restore its matching project journal and blueprint on the owning desktop, then recheck. Completed tasks are saved."
+            }
+        } else if msg.contains("missing required test fixture") {
+            "A required test fixture is missing from the checked candidate. Restore the declared test input on the owning desktop and recheck QA. Completed tasks are saved."
+        } else if msg.contains("empty required test fixture") {
+            "A required test fixture is empty. Restore its expected contents on the owning desktop and recheck QA."
+        } else if any(&[
             "destination changed",
             "branch changed",
             "changed branches",
@@ -18,16 +32,6 @@ pub(super) fn explain(raw: &str) -> Option<&'static str> {
             "missing its project base",
         ]) {
             "The target or one of the task branches moved. Rebuild the combined candidate and review its new checks."
-        } else if msg.contains("cannot verify the approved execution plan") {
-            if msg.contains("missing required test fixture") {
-                "A required test fixture is missing from the current candidate. Restore the approved plan and test input on the owning desktop, then recheck. Completed tasks are saved."
-            } else {
-                "The approved task plan is missing or inconsistent. Restore its matching project journal and blueprint on the owning desktop, then recheck. Completed tasks are saved."
-            }
-        } else if msg.contains("missing required test fixture") {
-            "A required test fixture is missing from the checked candidate. Restore the declared test input on the owning desktop and recheck QA. Completed tasks are saved."
-        } else if msg.contains("empty required test fixture") {
-            "A required test fixture is empty. Restore its expected contents on the owning desktop and recheck QA."
         } else if any(&["lfs", "large file storage"]) {
             "The repository is missing verified Git LFS bytes. Restore the pinned object on the owning desktop before checking again."
         } else if any(&[
@@ -333,6 +337,19 @@ mod tests {
         assert!(s.main_merge_commit(&id).is_none());
         s.shutdown().await;
         Ok(())
+    }
+
+    #[test]
+    fn plan_and_fixture_holds_outrank_branch_words_in_file_names() {
+        for kind in ["Missing", "Empty"] {
+            let fixture = format!("{kind} required test fixture Tests/candidate moved.txt");
+            let detail = explain(&fixture).unwrap();
+            assert!(detail.contains("test fixture") && !detail.contains("branches"));
+            let combined = format!("{} {fixture}", crate::engine::manifest::PLAN_HOLD);
+            let detail = explain(&combined).unwrap();
+            assert!(detail.contains("approved plan") && detail.contains("test fixture"));
+            assert!(!detail.contains("candidate moved") && !detail.contains("branches"));
+        }
     }
 
     #[test]

@@ -764,6 +764,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn publication_final_transaction_rejects_late_changes_and_cold_replay() -> Result<()> {
+        let (dir, s, id) = fixture().await;
+        let peer = rusqlite::Connection::open(s.db.path())?;
+        // A separate writer wins *after* the last offer and team review.
+        // Neither the check timestamp nor verified-v1 changes in this race.
+        for (n, key) in [
+            format!("plan-v1:{id}"),
+            format!("plan-copy-v2:{id}"),
+            format!("inputs-v1:{id}:review"),
+            format!("output-v1:{id}:review"),
+            format!("team-pr:{id}"),
+            format!("cross-input-v1:{id}/review"),
+            String::new(),
+        ].into_iter().enumerate() {
+            let plan = s.merge_offer(&id)?;
+            let expected = crate::phone_assets::digest(&encode(&plan)?);
+            let ticket = format!("mags-desktop-run:late-change-{n}");
+            let mut p = s.prepare_phone_merge(&plan, &expected, &ticket)?.unwrap();
+            assert_eq!(encode(&s.merge_offer(&id)?)?, encode(&plan)?);
+            s.team_merge_check(&id)?;
+            if key.is_empty() {
+                p = s.db.phone_publication()?.unwrap();
+                assert!(p.live.is_none());
+            } else {
+                peer.execute("INSERT INTO meta(key,value) VALUES(?1,'changed')", [&key])?;
+            }
+            assert!(!s.db.finish_phone_publication(&p, false, || {
+                panic!("stale evidence must be rejected before touching Git")
+            })?);
+            assert_eq!(s.db.meta_get(&ticket)?.as_deref(), Some("stale"));
+            assert!(s.db.phone_publication()?.is_none());
+            assert!(s.main_merge_commit(&id).is_none());
+            assert_eq!(git(dir.path(), &["rev-parse", "HEAD"])?.trim(), plan.base);
+            assert!(!dir.path().join(EXTRA).exists());
+            if !key.is_empty() {
+                peer.execute("DELETE FROM meta WHERE key=?1", [&key])?;
+            }
+        }
+        assert_eq!(s.db.tasks(&id)?[0].0.status, TaskStatus::Done);
+        s.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn publication_ignores_unrelated_receipts_while_retaining_the_checked_offer() -> Result<()> {
+        let (dir, s, id) = fixture().await;
+        let plan = s.merge_offer(&id)?;
+        let expected = crate::phone_assets::digest(&encode(&plan)?);
+        let p = s.prepare_phone_merge(&plan, &expected, "mags-desktop-run:parallel")?.unwrap();
+        s.db.meta_set(&format!("output-v1:{id}-other:review"), "unrelated")?;
+        assert!(s.apply_phone_publication(&p)?);
+        assert_eq!(git(dir.path(), &["rev-parse", "HEAD"])?.trim(), p.commit);
+        assert_eq!(s.db.meta_get(&p.ticket)?.as_deref(), Some("started"));
+        s.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn publication_rejects_replaced_evidence_symbolic_destinations_and_changed_branch() -> Result<()> {
         let (dir,s,id)=fixture().await;
         let root=dir.path();
