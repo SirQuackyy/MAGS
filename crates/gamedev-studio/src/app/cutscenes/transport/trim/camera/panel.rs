@@ -293,9 +293,21 @@ impl Transport {
                 let [x, y, z] = f.sample(time);
                 let revision = c.revision.clone();
                 let current = (time - f.cursor).abs() < 1e-9;
+                let probe = button(
+                    ("camera-interval", n),
+                    label,
+                    if current { ACCENT } else { MUTED },
+                );
+                #[cfg(debug_assertions)]
+                let probe = probe.when(
+                    std::env::var("MAGS_CAMERA_CUES").as_deref() == Ok("easing"),
+                    |b| {
+                        // The timing editor is not mounted while the camera panel is open.
+                        b.relative().child(self.target([1, 2, 7][n]))
+                    },
+                );
                 motion = motion.child(
-                    button(("camera-interval", n), label, if current { ACCENT } else { MUTED })
-                        .flex_none()
+                    probe.flex_none()
                         .px(px(6.))
                         .py(px(0.))
                         .tooltip(tip(format!(
