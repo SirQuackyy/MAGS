@@ -6,6 +6,13 @@ changelog in `crates/studio-templates/bundle/Packages/com.studio.agentbridge/CHA
 
 ## [Unreleased]
 
+## [0.6.0]
+
+- Recover interrupted workflows and refresh task timelines while keeping approved inputs tied to their verified revision.
+- Show why a blueprint is unavailable on iPhone and distinguish earlier merge checks from current results. Mac and iPhone sign in independently.
+- Improve recovery after Unity Editor startup or verification failures, recover paid Tripo downloads, and handle a temporarily busy GitHub CLI without replaying writes.
+- The AWS account service queues work for its assigned Unity Editor before the worker deadline starts. Waiting jobs retain their original IDs.
+
 ## [0.5.0]
 
 - Create an account or sign in from Mac and iPhone, then choose a project from the account list. Connect personal GitHub storage and manage devices, provider keys and local or cloud model preferences.
