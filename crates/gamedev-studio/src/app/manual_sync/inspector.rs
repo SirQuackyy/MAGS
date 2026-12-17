@@ -4,7 +4,7 @@ use crate::app::workspace::sections::Section;
 use studio_core::engine::Studio;
 
 impl Connection {
-    fn toggle_manual_details(&mut self, drawn: &Scope, expanded: bool) -> bool {
+    pub(super) fn toggle_manual_details(&mut self, drawn: &Scope, expanded: bool) -> bool {
         if !drawn.matches(self)
             || self.manual.pending()
             || self.manual.last.is_none()
@@ -17,7 +17,7 @@ impl Connection {
         true
     }
 
-    fn receipt_summary(&self) -> Option<receipt::Summary> {
+    pub(super) fn receipt_summary(&self) -> Option<receipt::Summary> {
         let (outcome, _) = self.manual.last?;
         let watch = self.last_watch_checkpoint();
         Some(self.manual.receipt?.summary(
@@ -40,22 +40,12 @@ impl StudioApp {
         if !workspace || view.manual.pending() {
             return view.manual.line();
         }
-        let (_, at) = view.manual.last?;
         let summary = view.receipt_summary()?;
         let owner = owner.clone();
         let branch = self.workspace_branch_observation();
         let expanded = view.manual.detail_open;
         let drawn = Scope::new(view);
-        let toggle = button(
-            "sync-receipt-details",
-            if expanded {
-                "Hide details"
-            } else {
-                "Inspect sync"
-            },
-            ACCENT,
-        )
-        .on_click(cx.listener(move |this, _, _, cx| {
+        let toggle = receipt_toggle(expanded).on_click(cx.listener(move |this, _, _, cx| {
             if !this.editor_visible()
                 || this.tab != crate::app::Tab::Workspace
                 || this.workspace_ui.section != Section::Sync
@@ -75,48 +65,74 @@ impl StudioApp {
                 cx.notify();
             }
         }));
-        let tone = if summary.caution { WARN } else { OK };
-        let mut panel = div()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .p_2()
-            .rounded_md()
-            .bg(rgb(0x181b20))
-            .text_xs()
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .items_center()
-                    .child(div().text_color(rgb(tone)).child(format!(
-                        "Sync once · {} · {}s ago",
-                        summary.title,
-                        at.elapsed().as_secs()
-                    )))
-                    .child(toggle),
-            )
-            .child(div().text_color(rgb(TEXT)).child(summary.observation));
-        if let Some(Err(issue)) = view.manual.scenes {
-            panel = panel.child(div().text_color(rgb(WARN)).child(issue.message()));
-        } else if summary.caution {
-            panel = panel.child(div().text_color(rgb(WARN)).child(summary.next));
-        }
-        if expanded {
-            panel = panel
-                .child(div().text_color(rgb(TEXT)).child(summary.process))
-                .when_some(view.manual.scenes.and_then(Result::ok), |d, scenes| {
-                    d.child(div().text_color(rgb(MUTED)).child(scenes.label()))
-                })
-                .child(div().text_color(rgb(MUTED)).child(receipt::LIMIT))
-                .when(!summary.caution, |d| {
-                    d.child(div().text_color(rgb(MUTED)).child(summary.next))
-                });
-        }
-        Some(panel)
+        receipt_panel(view, &summary, toggle)
     }
+}
+
+pub(super) fn receipt_toggle(expanded: bool) -> gpui::Stateful<gpui::Div> {
+    button(
+        "sync-receipt-details",
+        if expanded {
+            "Hide details"
+        } else {
+            "Inspect sync"
+        },
+        ACCENT,
+    )
+}
+
+pub(super) fn receipt_panel(
+    view: &Connection,
+    summary: &receipt::Summary,
+    toggle: gpui::Stateful<gpui::Div>,
+) -> Option<gpui::Div> {
+    let (_, at) = view.manual.last?;
+    let expanded = view.manual.detail_open;
+    let tone = if summary.caution { WARN } else { OK };
+    let mut panel = div()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .p_2()
+        .rounded_md()
+        .bg(rgb(0x181b20))
+        .text_xs()
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .items_center()
+                .child(div().text_color(rgb(tone)).child(format!(
+                    "Sync once · {} · {}s ago",
+                    summary.title,
+                    at.elapsed().as_secs()
+                )))
+                .child(toggle),
+        )
+        .child(
+            div()
+                .text_color(rgb(TEXT))
+                .child(summary.observation.clone()),
+        );
+    if let Some(Err(issue)) = view.manual.scenes {
+        panel = panel.child(div().text_color(rgb(WARN)).child(issue.message()));
+    } else if summary.caution {
+        panel = panel.child(div().text_color(rgb(WARN)).child(summary.next));
+    }
+    if expanded {
+        panel = panel
+            .child(div().text_color(rgb(TEXT)).child(summary.process))
+            .when_some(view.manual.scenes.and_then(Result::ok), |d, scenes| {
+                d.child(div().text_color(rgb(MUTED)).child(scenes.label()))
+            })
+            .child(div().text_color(rgb(MUTED)).child(receipt::LIMIT))
+            .when(!summary.caution, |d| {
+                d.child(div().text_color(rgb(MUTED)).child(summary.next))
+            });
+    }
+    Some(panel)
 }
 
 #[cfg(test)]

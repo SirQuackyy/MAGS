@@ -42,7 +42,9 @@ pub(super) async fn run(
     returning: bool,
 ) -> Result<()> {
     let peer = std::env::var("MAGS_SYNC_PEER").as_deref() == Ok("1");
-    if peer && !returning {
+    let details = std::env::var("MAGS_SYNC_DETAILS").as_deref() == Ok("1");
+    ensure!(!(peer && details), "Ambiguous manual sync fixture");
+    if (peer || details) && !returning {
         ensure!(
             this.update(cx, |app, _| app.lab_sync_seed_watch())?,
             "Cannot initialize the disconnected watch fixture"
@@ -56,6 +58,8 @@ pub(super) async fn run(
     })?;
     let steps: &[&str] = if returning {
         &["return"]
+    } else if details {
+        &["click", "repeat", "checkpoint", "inspect", "advance", "hide", "inspect-again", "show"]
     } else if peer {
         &[
             "click",
@@ -138,7 +142,7 @@ pub(super) async fn run(
                     std::io::stdout().flush()?;
                 }
                 match step {
-                    "click" | "repeat" => {
+                    "click" | "repeat" | "inspect" | "hide" | "inspect-again" => {
                         let button = MouseButton::Left;
                         w.dispatch_event(
                             PlatformInput::MouseMove(MouseMoveEvent {
@@ -169,12 +173,16 @@ pub(super) async fn run(
                         );
                     }
                     "show" | "return" => {}
+                    "advance" => ensure!(
+                        this.update(cx, |app, cx| app.lab_sync_advance_watch(cx))?,
+                        "Watch moved before inspection"
+                    ),
                     _ => ensure!(
                         this.update(cx, |app, cx| app.lab_sync_reply(step, cx))?,
                         "Missing manual attempt at {step}"
                     ),
                 }
-                if peer {
+                if peer || details {
                     // A disabled control need not invalidate itself. Require
                     // a newly visible paint before reading the peer reply.
                     this.update(cx, |_, cx| cx.notify())?;

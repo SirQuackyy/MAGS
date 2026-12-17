@@ -10,9 +10,10 @@ fn peer_enabled() -> bool {
 
 #[derive(Default)]
 pub(in crate::app::settings) struct Lab {
-    view: Connection,
+    pub(super) view: Connection,
+    inspector: inspect_check::Paint,
     attempt: Option<Attempt>,
-    started: u8,
+    pub(super) started: u8,
     painted: Rc<RefCell<Option<(Arc<()>, Bounds<Pixels>)>>>,
     report: Rc<RefCell<Option<(Arc<()>, SharedString, u32)>>>,
 }
@@ -71,7 +72,9 @@ impl StudioApp {
             .left_0()
             .size_full(),
         );
-        let receipt = if peer_enabled() {
+        let receipt = if inspect_check::enabled() {
+            self.inspect_sync_lab(&lab.view, &lab.inspector, cx)
+        } else if peer_enabled() {
             lab.view.manual.presented_line().map(|(row, text, color)| {
                 let report = lab.report.clone();
                 let version = lab.view.manual.version.clone();
@@ -156,11 +159,19 @@ impl StudioApp {
             state["watch"] = serde_json::json!({"open":lab.view.watch_open, "route":lab.view.route,
                 "checkpoint":lab.view.head, "conflict":lab.view.conflicting});
         }
+        if inspect_check::enabled() {
+            state["details"] = serde_json::Value::Null;
+            if ledger.last.is_some() {
+                let (toggle, card) = lab.inspector.observation(&lab.view)?;
+                state["details"] = card;
+                return Some((toggle, state));
+            }
+        }
         Some((bounds, state))
     }
 
     pub(in crate::app) fn lab_sync_seed_watch(&mut self) -> bool {
-        if !self.manual_fixture_only() || !peer_enabled() {
+        if !self.manual_fixture_only() || !(peer_enabled() || inspect_check::enabled()) {
             return false;
         }
         let lab = &mut self.settings.manual_lab;
@@ -169,8 +180,10 @@ impl StudioApp {
         }
         lab.view.watch_open = true;
         lab.view.route = "Local first · harbor".into();
-        lab.view.head = "Checkpoint 7".into();
-        lab.view.conflicting = true;
+        if !lab.view.observe_checkpoint(7, Instant::now(), true) {
+            return false;
+        }
+        lab.view.conflicting = peer_enabled();
         lab.view.manual.reset();
         true
     }
@@ -226,6 +239,8 @@ impl StudioApp {
             "conflict" => ("MAGS_CONFLICT", true, false),
             "restricted" => ("MAGS_SYNC_RESTRICTED", true, true),
             "confirmed" => ("MAGS_SYNCED", true, true),
+            "checkpoint" if inspect_check::enabled() && lab.started == 1 =>
+                ("MAGS_ROUTE local harbor\nMAGS_HEAD 8\nMAGS_SYNCED", true, true),
             "wrong-route" | "regression" => {
                 let Some(reply) = peer.as_deref() else {
                     return false;

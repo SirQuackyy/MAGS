@@ -3,6 +3,9 @@
 #[cfg(debug_assertions)]
 #[path = "manual_sync/check.rs"]
 pub(super) mod check;
+#[cfg(debug_assertions)]
+#[path = "manual_sync/inspect_check.rs"]
+mod inspect_check;
 #[path = "manual_sync/checkpoint.rs"]
 mod checkpoint;
 #[path = "manual_sync/receipt.rs"]
