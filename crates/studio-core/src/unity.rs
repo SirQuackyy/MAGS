@@ -8,6 +8,8 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+mod timeline;
+
 pub const PROTOCOL: u32 = 1;
 pub const HEARTBEAT_FRESH_MS: i64 = 5_000;
 
@@ -36,6 +38,8 @@ pub struct Heartbeat {
     /// Version of the opt-in Timeline camera position curve contract.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera_interpolation: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutscene_provenance: Option<u32>,
     pub utc_ms: i64,
 }
 
@@ -258,13 +262,17 @@ impl UnityBridge {
         if h.camera_interpolation != Some(1) {
             bail!("Linear and Hold need an updated AgentBridge with Timeline in Unity. Your saved keys are unchanged.");
         }
-        if h.protocol != PROTOCOL || h.pid == 0 || h.project_path.is_empty()
+        self.require_ready_timeline(&h)
+    }
+
+    fn require_ready_timeline(&self, h: &Heartbeat) -> Result<()> {
+        if h.protocol != PROTOCOL || h.pid == 0 || !Path::new(&h.project_path).is_absolute()
             || !(0..HEARTBEAT_FRESH_MS).contains(&now_ms().saturating_sub(h.utc_ms))
             || h.is_compiling || h.is_updating || h.is_playing || h.busy_job_id.is_some()
             || !self.project.canonicalize().is_ok_and(|expected|
                 Path::new(&h.project_path).canonicalize().is_ok_and(|actual| actual == expected))
         {
-            bail!("Wait for this project's attached Unity Editor to be ready in Edit Mode before building camera curves.");
+            bail!("Wait for this project's attached Unity Editor to be ready in Edit Mode before using this Timeline.");
         }
         Ok(())
     }
@@ -344,6 +352,12 @@ impl UnityBridge {
     }
 
     pub async fn call_live(&self, command: &str, args: Value, opts: &CallOptions) -> Result<BridgeResponse> {
+        self.call_live_checked(command, args, opts, || Ok(())).await
+    }
+
+    /// Run the final source check after any lease wait and before publication.
+    pub(crate) async fn call_live_checked<F: FnOnce() -> Result<()> + Send>(&self,
+        command: &str, args: Value, opts: &CallOptions, check: F) -> Result<BridgeResponse> {
         let lease=workers::WarmLease::reserve(self,command,opts.timeout).await?;
         let mb = self.mailbox();
         let inbox = mb.join("inbox");
@@ -359,8 +373,13 @@ impl UnityBridge {
         } else {
             command
         };
-        let req = Self::request_json(&id, command, &args, opts);
-        atomic_write(&inbox.join(format!("{id}.json")), req.to_string().as_bytes())?;
+        let command = timeline::command(command, &args)?;
+        if timeline::verified(command) {
+            self.require_timeline_proof()?;
+        }
+        let bytes = serde_json::to_vec(&Self::request_json(&id, command, &args, opts))?;
+        check()?;
+        atomic_write(&inbox.join(format!("{id}.json")), &bytes)?;
         let out = outbox.join(format!("{id}.json"));
         let start = Instant::now();
         let mut delay = Duration::from_millis(2);
@@ -373,6 +392,7 @@ impl UnityBridge {
                     bail!("Unity live response does not match this request or bridge protocol");
                 }
                 if let Some(lease)=&lease{lease.validate_reply(self)?;}
+                timeline::verify_reply(command, &args, &response)?;
                 return Ok(response);
             }
             if start.elapsed() > opts.timeout {
@@ -452,6 +472,7 @@ impl UnityBridge {
         if Self::custom_camera_curves(command, &args) {
             bail!("Linear and Hold camera keys require the attached Unity Editor.");
         }
+        let command = timeline::command(command, &args)?;
         let exe = self.launch_executable()?;
         let dir = self.project.join(".gamedev-studio").join("batch");
         std::fs::create_dir_all(&dir)?;
@@ -536,6 +557,7 @@ impl UnityBridge {
             if resp.ok && (!status.success() || resp.id != id || resp.protocol != PROTOCOL) {
                 bail!("Unity {command} verification incomplete ({status} or mismatched response). See {}", log_path.display());
             }
+            timeline::verify_reply(command, &args, &resp)?;
             return Ok(resp);
         }
     }

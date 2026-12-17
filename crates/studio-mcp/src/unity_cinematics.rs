@@ -159,7 +159,7 @@ pub async fn run(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
         "cutscene_build" => {
             let n = s(&a, "name").context("name is required")?;
             let plan = load_plan(&ctx.worktree, n)?;
-            let mut args = json!({ "plan": plan, "save": a.get("save").and_then(Value::as_bool).unwrap_or(true) });
+            let mut args = json!({ "plan": plan, "planSha256": cutscene::plan_digest(&plan)?, "save": a.get("save").and_then(Value::as_bool).unwrap_or(true) });
             if let Some(p) = s(&a, "scenePath") {
                 let (_, rel) = ctx.read_path(p)?;
                 if !rel.starts_with("Assets/") || !rel.ends_with(".unity") {
@@ -196,6 +196,7 @@ pub async fn run(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
                 plan.scene.clone()
             };
             let args = json!({
+                "timelinePath": plan.timeline_path, "planSha256": cutscene::plan_digest(&plan)?,
                 "root": plan.root_name, "scenePath": scene, "width": w, "height": h,
                 "times": times.iter().map(|(t, s)| json!({"t": t, "shot": s})).collect::<Vec<_>>(),
             });
