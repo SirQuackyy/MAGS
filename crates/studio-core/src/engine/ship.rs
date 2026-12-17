@@ -1,6 +1,7 @@
 //! Ship: multi-target player builds (desktop / Android / iOS / WebGL), publishing to itch.io
 //! and Steam, and GitHub Issues/Projects sync — the [`Studio`] side of the app's Ship tab.
 
+pub mod build_profile;
 mod run;
 
 use super::Studio;
@@ -66,10 +67,14 @@ impl Studio {
     /// Build a player for `target` from an idea's integration worktree (or the main project).
     /// Android signing passwords (when a keystore is configured) go only to a batch-mode Unity.
     pub async fn build_for_target(self: Arc<Self>, idea: Option<String>, target: BuildTarget, development: bool, signing: Option<AndroidSigning>) -> Result<PathBuf> {
-        if let Some(r) = self.build_runner() {
-            if target == BuildTarget::Android && !self.ship_settings().build.android.keystore.trim().is_empty() {
-                bail!("signed Android builds run on this machine only (keystore passwords never leave it) — clear Settings → Runners → builds, or build unsigned");
-            }
+        let runner = self.build_runner();
+        let android = (target == BuildTarget::Android)
+            .then(|| build_profile::android_for_build(&self.paths.root, runner.is_some()))
+            .transpose()
+            .inspect_err(|e| self.emit(StudioEvent::Build {
+                ok: false, message: e.to_string(), output: None,
+            }))?;
+        if let Some(r) = runner {
             self.set_last_build_target(target);
             return self.remote_build(r, idea, target, development).await;
         }
@@ -82,18 +87,18 @@ impl Studio {
             Some(i) => self.worktrees.ensure_integration(i)?.path,
             None => self.paths.root.clone(),
         };
-        let ship = self.ship_settings();
         let name = self.paths.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Game".into());
-        let out = target.output_path(&self.build_root(&project), &name, ship.build.android.app_bundle);
+        let out = target.output_path(&self.build_root(&project), &name, android.as_ref().is_some_and(|a| a.app_bundle));
         let mut extra = json!({});
         let mut env = vec![];
-        if target == BuildTarget::Android {
-            let a = &ship.build.android;
+        if let Some(a) = android.as_ref() {
             extra = json!({ "android": { "appBundle": a.app_bundle } });
             if !a.keystore.trim().is_empty() {
                 let s = signing.unwrap_or_default();
                 if s.keystore_pass.is_empty() || s.keyalias_pass.is_empty() {
-                    bail!("signed Android builds need ANDROID_KEYSTORE_PASS and ANDROID_KEYALIAS_PASS in Toolchain → Secrets vault (or clear [build.android] keystore for a debug-signed build)");
+                    let message = "Signed Android builds need ANDROID_KEYSTORE_PASS and ANDROID_KEYALIAS_PASS in Toolchain → Secrets vault.";
+                    self.emit(StudioEvent::Build { ok: false, message: message.into(), output: None });
+                    bail!(message);
                 }
                 extra["android"]["keystore"] = json!(a.keystore.trim());
                 extra["android"]["keyAlias"] = json!(a.key_alias.trim());
