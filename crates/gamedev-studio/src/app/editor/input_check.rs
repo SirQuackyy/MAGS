@@ -74,6 +74,10 @@ impl StudioApp {
             self.check_build_picker(cx);
             return;
         }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("hierarchy-delete") {
+            self.check_delete_review(cx);
+            return;
+        }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("hierarchy-rename") {
             self.check_object_rename(cx);
             return;

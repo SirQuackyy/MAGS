@@ -2,6 +2,8 @@
 //! retains the painted selection and the bridge independently pins its object.
 use super::*;
 use gpui::FocusHandle;
+#[cfg(debug_assertions)]
+mod check;
 
 pub(in crate::app::editor) struct Review {
     target: Target,

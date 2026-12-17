@@ -599,7 +599,7 @@ fn heading(
 
 fn measured(_e: &Editor, _name: &'static str, button: gpui::Stateful<Div>) -> gpui::Stateful<Div> {
     #[cfg(debug_assertions)]
-    if _e.lab.is_some() && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("hierarchy-groups") {
+    if _e.lab.is_some() && matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(), Ok("hierarchy-groups" | "hierarchy-delete")) {
         let hits = _e.lab_targets.clone();
         return button.relative().child(
             gpui::canvas(
@@ -707,7 +707,7 @@ fn tree_toolbar(e: &Editor, count: usize, cx: &mut Context<StudioApp>) -> Div {
     if e.state["objectDeleteReview"] == 1 && !e.detached(Group::Hierarchy) && tree.delete_candidate(active)
         && e.state["playing"] == false && e.state["selection"]["prefab"] == false {
         let current = active.to_owned();
-        bar = bar.child(row().id("review-delete").justify_center().w(px(22.)).h(px(23.)).rounded_sm()
+        let review = row().id("review-delete").justify_center().w(px(22.)).h(px(23.)).rounded_sm()
             .flex_none().cursor_pointer().hover(|d| d.bg(rgb(0x573a37)))
             .tooltip(crate::app::perf::tip(shortcuts::label(Command::ReviewDelete)))
             .child("−")
@@ -716,7 +716,8 @@ fn tree_toolbar(e: &Editor, count: usize, cx: &mut Context<StudioApp>) -> Div {
                 s.editor.focus_hierarchy();
                 w.focus(&s.pane_focus(w), cx);
                 s.editor_action(&shortcuts::EditorAction(Command::ReviewDelete), w, cx);
-            })));
+            }));
+        bar = bar.child(measured(e, "review-delete", review));
     }
     let find = row()
         .id("find-object")
