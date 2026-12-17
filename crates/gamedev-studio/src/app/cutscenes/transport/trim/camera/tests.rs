@@ -418,6 +418,7 @@ fn selecting_linear_on_a_preset_materializes_keys_and_undo_restores_procedural_m
 #[test]
 fn camera_hit_uses_the_visible_channel_when_distinct_keys_share_a_horizontal_pixel() {
     let f = Frame {
+        cue: None,
         ease_span: None,
         keys: vec![
             CameraKey {
@@ -515,7 +516,9 @@ fn camera_cue_navigation_does_not_consume_undo_or_move_a_key_until_requested() {
     assert_eq!(camera(&t).frame.cursor, 0.12);
     t.adjust(Command::Redo).unwrap();
     assert_eq!(camera(&t).frame.keys[1].t, 0.117);
-    assert_eq!(camera(&t).current_cue(), None);
+    // Redo returns to the precise Trigger used for insertion even when
+    // another cue was inspected after Undo.
+    assert_eq!(camera(&t).current_cue(), Some(3));
     assert!(t.adjust_camera(Action::Insert).is_err());
     assert_eq!(camera(&t).undo.len(), 1);
     t.draft.as_mut().unwrap().stale = true;

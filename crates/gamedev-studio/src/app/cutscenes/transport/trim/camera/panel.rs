@@ -102,6 +102,7 @@ fn overlay_keeps_old_and_moved_path_in_view_on_one_scale() {
         },
     ];
     let mut moved = Frame {
+        cue: None,
         ease_span: None,
         custom: true,
         selected: 0,

@@ -72,6 +72,7 @@ mod tests {
                     offset: [8., 64., -64.],
                 },
             ],
+            cue: None,
             ease_span: ease_span(3., 3., 5., 2.),
             interpolation: CameraInterpolation::Auto,
             cursor: 0.,

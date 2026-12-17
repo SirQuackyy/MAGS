@@ -56,7 +56,7 @@ pub(super) fn for_shot(
 
 impl Session {
     pub(super) fn current_cue(&self) -> Option<usize> {
-        self.cue.filter(|&i| {
+        self.frame.cue.filter(|&i| {
             self.cues
                 .get(i)
                 .is_some_and(|cue| cue.local == self.frame.cursor)

@@ -49,6 +49,9 @@ struct Frame {
     interpolation: CameraInterpolation,
     selected: usize,
     cursor: f64,
+    // Several lanes can share a timestamp. Restore the marker that actually
+    // owned this view when Undo or Redo stored it, never a later look-alike.
+    cue: Option<usize>,
     imported: Option<Arc<cutscene::CameraValues>>,
 }
 
@@ -100,7 +103,6 @@ pub(super) struct Session {
     index: usize,
     duration: f64,
     cues: Arc<[cues::Cue]>,
-    cue: Option<usize>,
     initial: Frame,
     frame: Frame,
     undo: Vec<Frame>,
@@ -151,23 +153,23 @@ impl Session {
             custom: !shot.camera_keys.is_empty(),
             interpolation: shot.camera_interpolation,
             selected: 0,
+            cue: None,
             imported: None,
             cursor: (position - planned.start).clamp(0., shot.duration),
         };
         let cues = cues::for_shot(&plan, index, shot.duration, tracks);
-        let cue = selected.and_then(|m| {
+        frame.cue = selected.and_then(|m| {
             cues.iter().position(|c| {
                 c.marker.index == m.index && c.marker.lane == m.lane && c.marker.time == m.time
             })
         });
-        if let Some(i) = cue {
+        if let Some(i) = frame.cue {
             frame.cursor = cues[i].local;
         }
         frame.selected = frame.nearest(frame.cursor);
         Ok(Self {
             base,
             cues,
-            cue,
             original: plan,
             index,
             duration: shot.duration,
@@ -234,28 +236,32 @@ impl Session {
             Action::Seek(time) => {
                 ensure!(time.is_finite(), "Invalid playhead position.");
                 self.frame.cursor = time.clamp(0., self.duration);
-                self.cue = None;
+                self.frame.cue = None;
                 return Ok(None);
             }
             Action::Cue(i) => {
                 let cue = self.cues.get(i).context("Cue no longer available.")?;
                 self.frame.cursor = cue.local;
-                self.cue = Some(i);
+                self.frame.cue = Some(i);
                 return Ok(None);
             }
             Action::Select(i) => {
                 self.frame.select(i)?;
-                self.cue = self.current_cue();
+                self.frame.cue = self.current_cue();
                 return Ok(None);
             }
             Action::Command(Command::Row(previous)) => {
-                let i = if previous {
-                    next.selected.saturating_sub(1)
+                // Match the disabled Prev/Next buttons. Re-selecting the
+                // endpoint would snap a separately positioned playhead to it.
+                let Some(i) = (if previous {
+                    next.selected.checked_sub(1)
                 } else {
-                    (next.selected + 1).min(next.keys.len() - 1)
+                    (next.selected + 1 < next.keys.len()).then_some(next.selected + 1)
+                }) else {
+                    return Ok(None);
                 };
                 self.frame.select(i)?;
-                self.cue = self.current_cue();
+                self.frame.cue = self.current_cue();
                 return Ok(None);
             }
             Action::Command(Command::Undo) => {
@@ -354,7 +360,7 @@ impl Session {
             self.original.clone()
         };
         let old = std::mem::replace(&mut self.frame, next);
-        self.cue = self.current_cue();
+        self.frame.cue = self.current_cue();
         match action {
             Some(Action::Command(Command::Undo)) => {
                 self.undo.pop();

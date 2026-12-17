@@ -176,4 +176,100 @@ mod tests {
         assert!(t.camera_action(CameraCue(true)).is_none());
         assert!(t.camera_action(InsertCameraKey).is_none());
     }
+
+    #[test]
+    fn undo_and_redo_restore_the_exact_cue_not_just_a_coincident_time() {
+        use Command::*;
+        let (_dir, path, mut t) = timeline(BODY, Lane::Voice);
+        t.arm_camera(None).unwrap();
+        // Dialogue, audio, an ordinary signal and a Trigger all round to
+        // the same shot tick. Insert on the voice then inspect the Trigger.
+        press(&mut t, InsertCameraKey);
+        press(&mut t, CameraCue(true));
+        press(&mut t, CameraCue(true));
+        assert_eq!(camera(&t).current_cue(), Some(3));
+        t.adjust(Undo).unwrap();
+        assert_eq!(camera(&t).current_cue(), Some(1));
+        assert_eq!(camera(&t).frame.selected, 0);
+        assert_eq!(camera(&t).frame.cursor, 0.117);
+        assert_eq!((camera(&t).undo.len(), camera(&t).redo.len()), (0, 1));
+        // Inspecting a different time before Redo must not erase the Trigger.
+        t.adjust_camera(Action::Cue(5)).unwrap();
+        t.adjust(Redo).unwrap();
+        assert_eq!(camera(&t).current_cue(), Some(3));
+        assert_eq!(camera(&t).frame.selected, 1);
+        assert_eq!(camera(&t).frame.keys[1].t, 0.117);
+        assert_eq!((camera(&t).undo.len(), camera(&t).redo.len()), (1, 0));
+        assert_eq!(std::fs::read_to_string(path).unwrap(), BODY);
+    }
+
+    #[test]
+    fn occupied_and_disabled_keys_do_not_destroy_redo_or_seek_away_from_the_cue() {
+        use Command::*;
+        let (_dir, _, mut t) = timeline(BODY, Lane::Voice);
+        t.arm_camera(None).unwrap();
+        t.adjust(Row(true)).unwrap();
+        assert_eq!(camera(&t).current_cue(), Some(1));
+        press(&mut t, InsertCameraKey);
+        t.adjust_camera(Action::Nudge(1, true)).unwrap();
+        t.adjust(Undo).unwrap();
+        let keys = camera(&t).frame.keys.clone();
+        assert!(t.adjust_camera(Action::Insert).is_err());
+        assert!(t.camera_action(InsertCameraKey).is_none());
+        t.adjust_camera(Action::Move).unwrap();
+        t.adjust(Row(false)).unwrap();
+        t.adjust_camera(Action::Cue(3)).unwrap();
+        t.adjust(Row(false)).unwrap();
+        assert_eq!(camera(&t).current_cue(), Some(3));
+        assert_eq!(camera(&t).frame.selected, 2);
+        assert!(t.adjust_camera(Action::Move).is_err());
+        assert!(t.camera_action(MoveCameraKey).is_none());
+        assert_eq!((camera(&t).undo.len(), camera(&t).redo.len()), (1, 1));
+        assert_eq!(camera(&t).frame.keys, keys);
+        t.adjust(Redo).unwrap();
+        assert_eq!(camera(&t).frame.selected, 1);
+        assert_eq!(camera(&t).frame.keys[1].offset[1], keys[1].offset[1] + 0.1);
+        assert_eq!(camera(&t).current_cue(), Some(1));
+    }
+
+    #[test]
+    fn move_across_another_key_and_multiple_cues_is_one_reversible_edit() {
+        use Command::*;
+        let (_dir, path, mut t) = timeline(BODY, Lane::Voice);
+        t.arm_camera(None).unwrap();
+        press(&mut t, InsertCameraKey);
+        t.adjust_camera(Action::Nudge(0, true)).unwrap();
+        t.adjust_camera(Action::Cue(4)).unwrap();
+        press(&mut t, InsertCameraKey);
+        t.adjust(Row(true)).unwrap();
+        t.adjust_camera(Action::Cue(5)).unwrap();
+        let original = camera(&t).frame.keys.clone();
+        let before = t.source.as_ref().unwrap().2.clone();
+        let depth = camera(&t).undo.len();
+        press(&mut t, MoveCameraKey);
+        let moved = camera(&t).frame.keys.clone();
+        assert_eq!(moved.len(), original.len());
+        assert_eq!(moved[1], original[2]);
+        assert_eq!(moved[2].offset, original[1].offset);
+        assert_eq!(moved[2].t, 0.9);
+        assert_eq!(camera(&t).frame.selected, 2);
+        assert_eq!(camera(&t).current_cue(), Some(5));
+        assert_eq!(camera(&t).undo.len(), depth + 1);
+        let after = t.source.as_ref().unwrap().2.clone();
+        assert_eq!(before.signals, after.signals);
+        assert_eq!(before.animations, after.animations);
+        assert_eq!(before.audio, after.audio);
+        t.adjust(Undo).unwrap();
+        assert_eq!(camera(&t).frame.keys, original);
+        assert_eq!(camera(&t).frame.selected, 1);
+        assert_eq!(camera(&t).current_cue(), Some(5));
+        assert_eq!(t.source.as_ref().unwrap().2, before);
+        t.adjust_camera(Action::Cue(0)).unwrap();
+        t.adjust(Redo).unwrap();
+        assert_eq!(camera(&t).frame.keys, moved);
+        assert_eq!(camera(&t).frame.selected, 2);
+        assert_eq!(camera(&t).current_cue(), Some(5));
+        assert_eq!(t.source.as_ref().unwrap().2, after);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), BODY);
+    }
 }
