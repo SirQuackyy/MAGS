@@ -232,13 +232,16 @@ namespace Studio.AgentBridge
             if (string.IsNullOrEmpty(scenePath)) scenePath = (string)plan["scene"];
             bool save = CliArgs.Bool(args, "save", true);
             SceneHandle handle = null;
+            bool openedForBuild = false, saved = false;
             Scene scene;
             if (!string.IsNullOrEmpty(scenePath))
             {
                 scenePath = ProjectPaths.NormalizeAssetPath(scenePath);
                 Scene loaded = SceneManager.GetSceneByPath(scenePath);
-                RequireCleanSave(loaded, save);
-                if (!(loaded.IsValid() && loaded.isLoaded)) save = true; // opened only for this build: keep the result
+                RequireCleanSave(loaded, save, planHash != null);
+                openedForBuild = !loaded.IsValid() || !loaded.isLoaded;
+                if (openedForBuild && !save)
+                    throw new CliException("Open the target scene in Unity before building with save disabled.");
                 handle = SceneHandle.Open(scenePath);
                 scene = handle.Scene;
             }
@@ -249,19 +252,28 @@ namespace Studio.AgentBridge
             try
             {
                 if (!scene.IsValid() || !scene.isLoaded) throw new CliException("no scene is open");
-                RequireCleanSave(scene, save);
-                return BuildIn(scene, plan, shots, name, timelinePath, assetDir, signalsDir, rootName, duration, save, prior, planHash);
+                RequireCleanSave(scene, save, planHash != null);
+                var result = BuildIn(scene, plan, shots, name, timelinePath, assetDir, signalsDir, rootName, duration, save, prior, planHash);
+                saved = (bool)result["saved"];
+                return result;
             }
             finally
             {
-                handle?.Dispose();
+                // Disposing an additive SceneHandle discards unsaved changes. A failed or
+                // interrupted write must leave the scene available for manual recovery.
+                if (!openedForBuild || CanReleaseBuiltScene(saved, scene.IsValid() && scene.isLoaded && scene.isDirty))
+                    handle?.Dispose();
             }
         }
 
-        static void RequireCleanSave(Scene scene, bool save)
+        static bool CanReleaseBuiltScene(bool saved, bool dirty) => saved && !dirty;
+
+        static void RequireCleanSave(Scene scene, bool save, bool verified)
         {
             if (save && scene.IsValid() && scene.isLoaded && scene.isDirty)
                 throw new CliException("Save or resolve the scene's unsaved changes in Unity before building the cutscene.");
+            if (save && verified && scene.IsValid() && scene.isLoaded && string.IsNullOrEmpty(scene.path))
+                throw new CliException("Save the untitled scene in Unity before building a verified cutscene with save enabled.");
         }
 
         // Never take ownership of an artist's scene object or an orphaned
@@ -316,7 +328,7 @@ namespace Studio.AgentBridge
             GameObject old = OwnedRoot(scene, rootName, timelinePath);
             if (!ReferenceEquals(prior, old ? old.GetComponent<PlayableDirector>().playableAsset : null))
                 throw new CliException("The cutscene destination changed while opening the scene. Review it in Unity.");
-            RequireCleanSave(scene, save);
+            RequireCleanSave(scene, save, planHash != null);
             if (old != null)
             {
                 CutsceneProvenance.RequireReusableReactions(old);
@@ -460,6 +472,8 @@ namespace Studio.AgentBridge
                 warnings.Add("Timeline built without a verified ownership record. Inspect the asset in Unity. An automatic replacement is blocked.");
             EditorSceneManager.MarkSceneDirty(scene);
             bool saved = save && !string.IsNullOrEmpty(scene.path) && EditorSceneManager.SaveScene(scene);
+            if (save && !string.IsNullOrEmpty(scene.path) && !CanReleaseBuiltScene(saved, scene.isDirty))
+                throw new CliException("The Timeline was generated but a clean scene save was not confirmed. Inspect the open scene in Unity before rebuilding.");
             Selection.activeGameObject = root;
             return new JObject
             {
@@ -1028,6 +1042,10 @@ namespace Studio.AgentBridge
     {
 #if STUDIO_HAS_CINEMACHINE3
         static int s_frame = 1000000;
+        // The assembly also supports Cinemachine 3.0, which lacks the overload
+        // that advances a separate frame for each sample in one Editor update.
+        static readonly System.Reflection.MethodInfo StepBrain = typeof(CinemachineBrain).GetMethod(
+            "ManualUpdate", new[] { typeof(int), typeof(float) });
 #endif
 
         sealed class Snapshot
@@ -1036,6 +1054,7 @@ namespace Studio.AgentBridge
             readonly List<(GameObject go, bool active)> _active = new List<(GameObject, bool)>();
             Camera _cam;
             float _fov, _near, _far, _ortho;
+            bool _orthographic;
 
             public static Snapshot Capture(PlayableDirector director, GameObject root, Camera main)
             {
@@ -1067,6 +1086,7 @@ namespace Studio.AgentBridge
                     s._near = main.nearClipPlane;
                     s._far = main.farClipPlane;
                     s._ortho = main.orthographicSize;
+                    s._orthographic = main.orthographic;
                 }
                 return s;
             }
@@ -1080,16 +1100,17 @@ namespace Studio.AgentBridge
                 foreach ((Transform t, Vector3 p, Quaternion r, Vector3 sc) in _transforms)
                 {
                     if (t == null) continue;
-                    t.localPosition = p;
-                    t.localRotation = r;
-                    t.localScale = sc;
+                    if (!t.localPosition.Equals(p)) t.localPosition = p;
+                    if (!t.localRotation.Equals(r)) t.localRotation = r;
+                    if (!t.localScale.Equals(sc)) t.localScale = sc;
                 }
                 if (_cam != null)
                 {
-                    _cam.fieldOfView = _fov;
-                    _cam.nearClipPlane = _near;
-                    _cam.farClipPlane = _far;
-                    _cam.orthographicSize = _ortho;
+                    if (_cam.orthographic != _orthographic) _cam.orthographic = _orthographic;
+                    if (_cam.fieldOfView != _fov) _cam.fieldOfView = _fov;
+                    if (_cam.nearClipPlane != _near) _cam.nearClipPlane = _near;
+                    if (_cam.farClipPlane != _far) _cam.farClipPlane = _far;
+                    if (_cam.orthographicSize != _ortho) _cam.orthographicSize = _ortho;
                 }
             }
         }
@@ -1118,8 +1139,10 @@ namespace Studio.AgentBridge
             if (!rig) throw new CliException("Missing camera rig for shot '" + id + "'. Check its Timeline in Unity.");
             var tracks = timeline.GetOutputTracks().ToArray();
             var move = tracks.OfType<AnimationTrack>().FirstOrDefault(t => t.name == "Move " + id);
-            if (move && (move.mutedInHierarchy || director.GetGenericBinding(move) != holder.GetComponent<Animator>()))
-                throw new CliException("The camera move for '" + id + "' is muted or bound to another object.");
+            var mover = holder.GetComponent<Animator>();
+            // Holders can start inactive until their activation clip runs.
+            if (move && (move.mutedInHierarchy || !mover || !mover.enabled || director.GetGenericBinding(move) != mover))
+                throw new CliException("The camera move for '" + id + "' is muted, disabled or bound to another object.");
             bool Matches(TimelineClip clip) => clip.displayName == id && clip.start <= time && time < clip.end;
 #if STUDIO_HAS_CINEMACHINE3
             var shots = tracks.OfType<CinemachineTrack>().FirstOrDefault(t => t.name == "Shots");
@@ -1172,18 +1195,25 @@ namespace Studio.AgentBridge
                 if (planHash != null && (!ReferenceEquals(director.playableAsset, prior) ||
                     !ReferenceEquals(CutsceneProvenance.Check(timelinePath, rootName, planHash), prior)))
                     throw new CliException("The director or playable changed. Check the current script in Unity.");
+                if (AnimationMode.InAnimationMode() || director.state == PlayState.Playing)
+                    throw new CliException("Stop playback and exit animation preview in Unity before sampling the Timeline.");
+                double previousTime = director.time;
                 Camera main = CutsceneBuilder.FindMainCamera(scene);
                 Camera[] expected = planHash == null ? null : times.Select(tt =>
                     RequireShot(director, ShotAt(tt), JUtil.Double(tt["t"], -1))).ToArray();
 #if STUDIO_HAS_CINEMACHINE3
+                if (expected != null && StepBrain == null)
+                    throw new CliException("Verified previews need Cinemachine with per-frame manual updates. Update Cinemachine in Unity.");
                 if (expected != null) main = expected[0];
+                var expectedRigs = expected == null ? null : times.Select(tt => root.transform.Find(
+                    CutsceneBuilder.CamerasName + "/Shot_" + ShotAt(tt) + "/" + CutsceneBuilder.RigName)
+                    .GetComponent<CinemachineCamera>()).ToArray();
 #endif
                 Snapshot snap = Snapshot.Capture(director, root, main);
 #if STUDIO_HAS_CINEMACHINE3
                 CinemachineBrain brain = main != null ? main.GetComponent<CinemachineBrain>() : null;
                 if (brain == null) brain = root.GetComponentInChildren<CinemachineBrain>(true);
                 CinemachineBrain.UpdateMethods prevUpdate = brain != null ? brain.UpdateMethod : CinemachineBrain.UpdateMethods.SmartUpdate;
-                if (brain != null) brain.UpdateMethod = CinemachineBrain.UpdateMethods.ManualUpdate;
 #endif
                 Directory.CreateDirectory(BridgePaths.Shots);
                 string id = Bridge.CurrentRequestId;
@@ -1191,6 +1221,9 @@ namespace Studio.AgentBridge
                 var frames = new JArray();
                 try
                 {
+#if STUDIO_HAS_CINEMACHINE3
+                    if (brain != null) brain.UpdateMethod = CinemachineBrain.UpdateMethods.ManualUpdate;
+#endif
                     director.RebuildGraph();
                     int i = 0;
                     foreach (JToken tt in times.Take(expected == null ? 64 : 100))
@@ -1200,12 +1233,20 @@ namespace Studio.AgentBridge
                         director.Evaluate();
                         Camera cam;
 #if STUDIO_HAS_CINEMACHINE3
-                        if (brain != null) brain.ManualUpdate(s_frame++, -1f);
+                        if (brain != null)
+                        {
+                            if (StepBrain != null) StepBrain.Invoke(brain, new object[] { s_frame++, -1f });
+                            else brain.ManualUpdate(); // legacy unverified preview only
+                        }
+                        if (expectedRigs != null && (!brain || !brain.isActiveAndEnabled ||
+                            !expectedRigs[i] || !expectedRigs[i].isActiveAndEnabled ||
+                            !brain.IsLiveChild(expectedRigs[i], false)))
+                            throw new CliException("The evaluated camera is not live for shot '" + ShotAt(tt) + "'. Check the Cinemachine blend in Unity.");
                         cam = brain != null ? brain.GetComponent<Camera>() : (ActiveShotCamera(root) ?? main);
 #else
                         cam = ActiveShotCamera(root) ?? main;
 #endif
-                        if (expected != null && (cam != expected[i] || !expected[i].isActiveAndEnabled))
+                        if (expected != null && (!expected[i] || cam != expected[i] || !expected[i].isActiveAndEnabled))
                             throw new CliException("The evaluated camera does not match shot '" + ShotAt(tt) + "'. Check the director in Unity.");
                         if (cam == null)
                         {
@@ -1227,15 +1268,32 @@ namespace Studio.AgentBridge
                 }
                 finally
                 {
-                    director.Stop();
+                    try
+                    {
+                        if (director) director.Stop();
+                    }
+                    finally
+                    {
+                        try
+                        {
+                            if (director) director.time = previousTime;
+                        }
+                        finally
+                        {
 #if STUDIO_HAS_CINEMACHINE3
-                    if (brain != null) brain.UpdateMethod = prevUpdate;
+                            try { if (brain != null) brain.UpdateMethod = prevUpdate; }
+                            finally { snap.Restore(); }
+#else
+                            snap.Restore();
 #endif
-                    snap.Restore();
+                        }
+                    }
                 }
                 return new JObject
                 {
                     ["root"] = StudioRequests.HierarchyPath(root.transform),
+                    ["timeline"] = timelinePath ?? AssetDatabase.GetAssetPath(director.playableAsset),
+                    ["scene"] = scene.path,
                     ["planVerified"] = planHash != null,
                     ["planSha256"] = planHash,
                     ["durationS"] = director.duration,

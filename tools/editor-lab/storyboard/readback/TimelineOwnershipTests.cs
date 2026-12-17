@@ -281,16 +281,16 @@ public sealed class TimelineOwnershipTests
     static string Field(object value, string name) =>
         value.GetType().GetProperty("Item", new[] { typeof(string) }).GetValue(value, new object[] { name }).ToString();
 
-    object Build(bool save = false)
+    object Build(bool save = false, string scenePath = "")
     {
-        const string input = @"{'save':@SAVE@,'planSha256':'@PLAN@','plan':{
+        const string input = @"{'save':@SAVE@,'scenePath':'@SCENE@','planSha256':'@PLAN@','plan':{
           'version':1,'name':'Ownership','rootName':'Cutscene_Ownership','assetDir':'@DIR@',
           'timelinePath':'@DIR@/Ownership.playable','signalsDir':'@DIR@/Signals','duration':2,
           'shots':[{'id':'opening','start':0,'clipStart':0,'end':2,'camera':{'space':'world',
             'keys':[{'t':0,'offset':[0,1,-4]},{'t':2,'offset':[1,2,-3]}]}}],
           'signals':[{'name':'Light','kind':'signal','time':0.5}]}}";
         return Command("BuildVerified", input.Replace("@DIR@", folder).Replace("@PLAN@", Plan)
-            .Replace("@SAVE@", save ? "true" : "false"));
+            .Replace("@SCENE@", scenePath).Replace("@SAVE@", save ? "true" : "false"));
     }
 
     static string Hash(string input)
@@ -487,6 +487,115 @@ public sealed class TimelineOwnershipTests
             Check(reject: true);
             RefusedWithoutChanges(root, () => Build(), problem == "shared director" ? "Another loaded director" : "Timeline conflict");
             if (changed && problem.StartsWith("dirty")) Assert.IsTrue(EditorUtility.IsDirty(changed));
+        });
+    }
+
+    [Test]
+    public void UnopenedSceneCannotTurnAnUnsavedBuildIntoASave()
+    {
+        Assert.IsTrue(File.Exists(".mags-timeline-issued") && !Directory.Exists(".git") && !File.Exists(".git"));
+        string copy = folder + "/Closed.unity";
+        Assert.IsTrue(AssetDatabase.CopyAsset("Assets/North Pier.unity", copy));
+        var original = Hash(copy);
+        var before = SceneManager.GetActiveScene();
+        int count = SceneManager.sceneCount;
+        int opens = 0;
+        void Opened(Scene s, OpenSceneMode mode) { if (s.path == copy) opens++; }
+        EditorSceneManager.sceneOpened += Opened;
+        try
+        {
+            var error = Assert.Throws<TargetInvocationException>(() => Build(false, copy));
+            Assert.AreEqual("Studio.AgentBridge.CliException", error.InnerException?.GetType().FullName);
+            StringAssert.Contains("Open the target scene", error.InnerException.Message);
+            Assert.AreEqual(0, opens);
+            Assert.AreEqual(count, SceneManager.sceneCount);
+            Assert.AreEqual(before, SceneManager.GetActiveScene());
+            Assert.AreEqual(original, Hash(copy));
+            Assert.IsFalse(File.Exists(path));
+        }
+        finally
+        {
+            EditorSceneManager.sceneOpened -= Opened;
+            var test = SceneManager.GetSceneByPath(copy);
+            if (test.IsValid() && test.isLoaded) EditorSceneManager.CloseScene(test, true);
+        }
+    }
+
+    [Test]
+    public void OnlyAConfirmedCleanSaveCanReleaseAnAdditivelyOpenedBuild()
+    {
+        // A failed SaveScene must not be simulated by writing a real read-only
+        // or locked asset. Exercise the exact disposition used by Build's finally.
+        var method = ownedRoot.DeclaringType.GetMethod("CanReleaseBuiltScene", BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.NotNull(method);
+        bool Release(bool saved, bool dirty) => (bool)method.Invoke(null, new object[] { saved, dirty });
+        Assert.IsFalse(Release(false, true));
+        Assert.IsFalse(Release(false, false));
+        Assert.IsFalse(Release(true, true));
+        Assert.IsTrue(Release(true, false));
+        var guard = ownedRoot.DeclaringType.GetMethod("RequireCleanSave", BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.NotNull(guard);
+        Assert.IsTrue(string.IsNullOrEmpty(scene.path) && !scene.isDirty);
+        var error = Assert.Throws<TargetInvocationException>(() => guard.Invoke(null, new object[] { scene, true, true }));
+        StringAssert.Contains("untitled scene", error.InnerException.Message);
+        guard.Invoke(null, new object[] { scene, false, true });
+    }
+
+    string PreviewRequest() => "{'root':'" + RootName + "','timelinePath':'" + path +
+        "','times':[{'t':0.75,'shot':'opening'}],'planSha256':'" + Plan + "'}";
+
+    [Test]
+    public void FailedEvaluationRestoresPlayheadRigAndOutputCamera()
+    {
+        WithBuild((root, timeline, camera) => {
+            var director = root.GetComponent<PlayableDirector>();
+            var output = camera.GetComponent<Camera>();
+            output.enabled = true;
+            var rig = root.transform.Find("Cameras/Shot_opening/Rig");
+            var group = rig.parent.parent;
+            // The binding and component are enabled. Only evaluation can reveal
+            // that the holder's activation did not make this rig live.
+            rig.gameObject.SetActive(false);
+            director.time = 0.375;
+            var position = rig.localPosition;
+            var rotation = rig.localRotation;
+            var outputPosition = output.transform.localPosition;
+            var outputRotation = output.transform.localRotation;
+            var fov = output.fieldOfView;
+            bool holderActive = rig.parent.gameObject.activeSelf;
+            bool groupActive = group.gameObject.activeSelf;
+            RefusedWithoutChanges(root, () => Command("PreviewVerified", PreviewRequest()), "evaluated camera");
+            Assert.That(director.time, Is.EqualTo(0.375).Within(1e-6));
+            Assert.IsFalse(rig.gameObject.activeSelf);
+            Assert.AreEqual(holderActive, rig.parent.gameObject.activeSelf);
+            Assert.AreEqual(groupActive, group.gameObject.activeSelf);
+            Assert.AreEqual(position, rig.localPosition);
+            Assert.That(Quaternion.Angle(rotation, rig.localRotation), Is.LessThan(0.01f));
+            Assert.AreEqual(outputPosition, output.transform.localPosition);
+            Assert.That(Quaternion.Angle(outputRotation, output.transform.localRotation), Is.LessThan(0.01f));
+            Assert.AreEqual(fov, output.fieldOfView);
+        });
+    }
+
+    [Test]
+    public void PreviewDoesNotInterruptExistingDirectorPlayback()
+    {
+        WithBuild((root, timeline, camera) => {
+            var director = root.GetComponent<PlayableDirector>();
+            camera.GetComponent<Camera>().enabled = true;
+            director.timeUpdateMode = DirectorUpdateMode.Manual;
+            try
+            {
+                director.Play();
+                Assert.AreEqual(PlayState.Playing, director.state);
+                var graph = director.playableGraph;
+                double previous = director.time;
+                RefusedWithoutChanges(root, () => Command("PreviewVerified", PreviewRequest()), "Stop playback");
+                Assert.AreEqual(PlayState.Playing, director.state);
+                Assert.IsTrue(graph.IsValid());
+                Assert.AreEqual(previous, director.time);
+            }
+            finally { director.Stop(); }
         });
     }
 

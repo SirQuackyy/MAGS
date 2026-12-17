@@ -179,6 +179,7 @@ public sealed class TimelineKeyframeTests
     [TestCase("wrong time")]
     [TestCase("disabled camera")]
     [TestCase("redirected move")]
+    [TestCase("disabled move")]
     public void VerifiedPreviewsCannotUseAnUnrelatedCamera(string change)
     {
         var preview = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("Studio.AgentBridge.CutscenePreview"))
@@ -191,6 +192,8 @@ public sealed class TimelineKeyframeTests
         var move = timeline.GetOutputTracks().Single(t => t.name == "Move sweep");
         var shotBinding = director.GetGenericBinding(shotTrack);
         var moveBinding = director.GetGenericBinding(move);
+        var mover = (Animator)moveBinding;
+        bool moving = mover.enabled;
         bool enabled = expected.enabled;
         try
         {
@@ -201,6 +204,7 @@ public sealed class TimelineKeyframeTests
             if (change == "redirected move")
                 director.SetGenericBinding(move, Rig("anchor").parent.GetComponent<Animator>());
             if (change == "disabled camera") expected.enabled = false;
+            if (change == "disabled move") mover.enabled = false;
             var error = Assert.Throws<TargetInvocationException>(() => Check());
             Assert.AreEqual("CliException", error.InnerException.GetType().Name);
         }
@@ -209,6 +213,7 @@ public sealed class TimelineKeyframeTests
             // SetUp creates one real Timeline for this entire fixture.
             director.SetGenericBinding(shotTrack, shotBinding);
             director.SetGenericBinding(move, moveBinding);
+            mover.enabled = moving;
             expected.enabled = enabled;
         }
         Assert.AreSame(shotBinding, director.GetGenericBinding(shotTrack));
