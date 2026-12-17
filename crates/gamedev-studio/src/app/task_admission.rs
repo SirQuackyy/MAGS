@@ -100,7 +100,13 @@ fn allowed(durable: bool, starts: bool, required: bool, intent: &DispatchIntent)
             || intent
                 .durable
                 .as_ref()
-                .is_some_and(|d| d.settlement.is_some()))
+                .and_then(|d| d.settlement.as_ref())
+                .is_some_and(|done| {
+                    matches!(
+                        done.outcome.as_str(),
+                        "done" | "retryable" | "unstarted" | "cancelled" | "fence"
+                    )
+                }))
 }
 
 fn admit(
@@ -125,8 +131,7 @@ fn admit(
     );
     let mut body = json!({"op":"admit-task","id":intent.id,"session":owner.session,"generation":owner.generation,
         "idea":intent.idea,"task":intent.task,"attempt":intent.attempt,"version":intent.version,"stamp":intent.stamp});
-    let mut settlement = false;
-    let mut unstarted = false;
+    let mut outcome = None;
     if let Some(durable) = &intent.durable {
         if !hex(&durable.origin, 64)
             || (!durable.previous.is_empty()
@@ -140,20 +145,26 @@ fn admit(
         if let Some(done) = &durable.settlement {
             if !matches!(
                 done.outcome.as_str(),
-                "done" | "retryable" | "unstarted" | "cancelled"
+                "done" | "retryable" | "unstarted" | "cancelled" | "fence" | "check"
             ) || !hex(&done.result, 64)
             {
                 return Err(DispatchError::Denied);
             }
-            settlement = true;
-            unstarted = done.outcome == "unstarted";
-            body["op"] = json!("settle-task-v2");
-            body["outcome"] = json!(done.outcome);
+            outcome = Some(done.outcome.as_str());
             body["result"] = json!(done.result);
+            match done.outcome.as_str() {
+                // Neither recovery request asserts the outcome of a winner.
+                "fence" => body["op"] = json!("fence-task-v2"),
+                "check" => body["op"] = json!("check-task-v2"),
+                _ => {
+                    body["op"] = json!("settle-task-v2");
+                    body["outcome"] = json!(done.outcome);
+                }
+            }
         }
     }
     // Exact echo, including an explicitly empty predecessor for first starts.
-    // The accepted and settled reply shapes are mutually exclusive.
+    // Admission, settlement and recovery replies are mutually exclusive.
     let mut expected = body.clone();
     expected
         .as_object_mut()
@@ -161,11 +172,17 @@ fn admit(
         .remove("op");
     expected["scope"] = json!(owner.scope);
     expected["feed"] = json!(owner.feed);
-    if settlement {
-        expected["settled"] = json!(true);
-    } else {
-        expected["admitted"] = json!(true);
-        expected["ttlMs"] = json!(15000);
+    match outcome {
+        Some("fence") => {
+            expected["fenced"] = json!(true);
+            expected["advanced"] = json!(false);
+        }
+        Some("check") => expected["checked"] = json!(true),
+        Some(_) => expected["settled"] = json!(true),
+        None => {
+            expected["admitted"] = json!(true);
+            expected["ttlMs"] = json!(15000);
+        }
     }
     if !current() {
         return Err(DispatchError::Unavailable);
@@ -179,10 +196,38 @@ fn admit(
     if !current() {
         return Err(DispatchError::Unavailable);
     }
+    if outcome == Some("check") {
+        // Availability describes an observation. Even "ready" requires
+        // a separate, fresh, one-use start decision.
+        let status = match received["availability"].as_str() {
+            Some("ready") => DispatchError::CheckReady,
+            Some("unseeded") => DispatchError::NotEnrolled,
+            Some("running") => DispatchError::ActiveElsewhere,
+            Some("done") => DispatchError::AlreadyComplete,
+            Some("cancelled") => DispatchError::AlreadyCancelled,
+            Some("history") => DispatchError::HistoryRequired,
+            _ => return Err(DispatchError::Denied),
+        };
+        expected["availability"] = received["availability"].clone();
+        return Err(if received == expected {
+            status
+        } else {
+            DispatchError::Denied
+        });
+    }
+    if outcome == Some("fence") {
+        // Never return worker authorization or a normal settlement ACK
+        // for a recovery request, including on exact success.
+        return Err(if received == expected {
+            DispatchError::Fenced
+        } else {
+            DispatchError::Denied
+        });
+    }
     if received == expected {
         return Ok(());
     }
-    if unstarted {
+    if outcome == Some("unstarted") {
         // Only this exact, authenticated settlement is proof that the
         // original nonce did not win and is fenced against a late start.
         expected["advanced"] = json!(false);
@@ -506,7 +551,7 @@ mod tests {
     }
 
     /// The Node harness calls the real service handler with a synthetic owner
-    /// and exports both replies. Build the actual Rust HTTP request, stopping
+    /// and exports its replies. Build the actual Rust HTTP request, stopping
     /// before send. This path never uses a credential store or a socket.
     #[test]
     fn task_admission_service_wire() {
@@ -540,6 +585,25 @@ mod tests {
             assert_eq!(doc["unstarted"]["status"], 200);
             cases.push((&doc["settlement"], Ok(())));
             cases.push((&doc["unstarted"], Err(DispatchError::NotStarted)));
+            assert_eq!(doc["fence"]["status"], 200);
+            assert_eq!(doc["fenceDenied"]["status"], 409);
+            assert_ne!(doc["fence"]["request"]["id"], doc["request"]["id"]);
+            assert_eq!(doc["fenceDenied"]["request"]["id"], doc["request"]["id"]);
+            cases.push((&doc["fence"], Err(DispatchError::Fenced)));
+            cases.push((&doc["fenceDenied"], Err(DispatchError::Conflict)));
+            for (name, status) in [
+                ("checkReady", DispatchError::CheckReady),
+                ("checkUnseeded", DispatchError::NotEnrolled),
+                ("checkRunning", DispatchError::ActiveElsewhere),
+            ] {
+                assert_eq!(doc[name]["status"], 200);
+                assert_eq!(doc[name]["request"]["op"], "check-task-v2");
+                cases.push((&doc[name], Err(status)));
+            }
+            assert_eq!(
+                doc["checkRunning"]["request"]["id"],
+                doc["fence"]["request"]["id"]
+            );
         }
         for (case, expected) in cases {
             let req = &case["request"];
@@ -553,10 +617,26 @@ mod tests {
                 durable: durable.then(|| DurableDispatch {
                     origin: req["origin"].as_str().unwrap().to_owned(),
                     previous: req["previous"].as_str().unwrap().to_owned(),
-                    settlement: req.get("outcome").map(|outcome| DispatchSettlement {
-                        outcome: outcome.as_str().unwrap().to_owned(),
-                        result: req["result"].as_str().unwrap().to_owned(),
-                    }),
+                    settlement: if matches!(
+                        req["op"].as_str(),
+                        Some("fence-task-v2" | "check-task-v2")
+                    ) {
+                        assert!(req.get("outcome").is_none());
+                        Some(DispatchSettlement {
+                            outcome: if req["op"] == "fence-task-v2" {
+                                "fence"
+                            } else {
+                                "check"
+                            }
+                            .to_owned(),
+                            result: req["result"].as_str().unwrap().to_owned(),
+                        })
+                    } else {
+                        req.get("outcome").map(|outcome| DispatchSettlement {
+                            outcome: outcome.as_str().unwrap().to_owned(),
+                            result: req["result"].as_str().unwrap().to_owned(),
+                        })
+                    },
                 }),
             };
             let raw = case["reply"].as_str().unwrap();
@@ -621,8 +701,16 @@ mod tests {
             let row = receipt.as_object_mut().unwrap();
             row.remove("admitted");
             row.remove("ttlMs");
-            receipt["settled"] = json!(true);
-            receipt["outcome"] = json!(value.outcome);
+            if value.outcome == "fence" {
+                receipt["fenced"] = json!(true);
+                receipt["advanced"] = json!(false);
+            } else if value.outcome == "check" {
+                receipt["checked"] = json!(true);
+                receipt["availability"] = json!("ready");
+            } else {
+                receipt["settled"] = json!(true);
+                receipt["outcome"] = json!(value.outcome);
+            }
             receipt["result"] = json!(value.result);
         }
         intent.durable = Some(durable);
@@ -637,6 +725,8 @@ mod tests {
             Some("cancelled"),
             Some("retryable"),
             Some("unstarted"),
+            Some("fence"),
+            Some("check"),
         ] {
             let (owner, intent, expected) = durable_fixture(outcome);
             let submit = |wire: String| {
@@ -646,12 +736,20 @@ mod tests {
                     &intent,
                     || true,
                     |_, body| {
-                        let mut sent = json!({"op":if outcome.is_some(){"settle-task-v2"}else{"start-task-v2"},
+                        let op = match outcome {
+                            Some("fence") => "fence-task-v2",
+                            Some("check") => "check-task-v2",
+                            Some(_) => "settle-task-v2",
+                            None => "start-task-v2",
+                        };
+                        let mut sent = json!({"op":op,
                     "id":intent.id,"session":owner.session,"generation":owner.generation,
                     "idea":intent.idea,"task":intent.task,"attempt":intent.attempt,"version":intent.version,
                     "stamp":intent.stamp,"origin":"a".repeat(64),"previous":"00000000-0000-4000-8000-000000000010"});
                         if let Some(done) = outcome {
-                            sent["outcome"] = json!(done);
+                            if !matches!(done, "fence" | "check") {
+                                sent["outcome"] = json!(done);
+                            }
                             sent["result"] = json!("d".repeat(64));
                         }
                         assert_eq!(body, sent);
@@ -659,7 +757,12 @@ mod tests {
                     },
                 )
             };
-            assert_eq!(submit(expected.to_string()), Ok(()));
+            let success = match outcome {
+                Some("fence") => Err(DispatchError::Fenced),
+                Some("check") => Err(DispatchError::CheckReady),
+                _ => Ok(()),
+            };
+            assert_eq!(submit(expected.to_string()), success);
             for key in expected.as_object().unwrap().keys() {
                 let mut receipt = expected.clone();
                 receipt.as_object_mut().unwrap().remove(key);
@@ -674,10 +777,10 @@ mod tests {
             }
             let mut fenced = expected.clone();
             fenced["advanced"] = json!(false);
-            let error = if outcome == Some("unstarted") {
-                DispatchError::NotStarted
-            } else {
-                DispatchError::Denied
+            let error = match outcome {
+                Some("unstarted") => DispatchError::NotStarted,
+                Some("fence") => DispatchError::Fenced,
+                _ => DispatchError::Denied,
             };
             assert_eq!(submit(fenced.to_string()), Err(error));
             for raw in [
@@ -699,6 +802,223 @@ mod tests {
                 Err(DispatchError::Conflict)
             );
         }
+    }
+
+    #[test]
+    fn task_admission_checks_are_observations_only_and_never_allowed_during_drain() {
+        let (owner, intent, expected) = durable_fixture(Some("check"));
+        let submit = |i: &DispatchIntent, ack: &Value| {
+            admit(PROJECT, &owner, i, || true, |_, _| Ok(ack.to_string()))
+        };
+        assert!(allowed(true, true, true, &intent));
+        for (durable, starts, required) in [
+            (true, false, true),
+            (true, true, false),
+            (false, true, true),
+            (false, true, false),
+        ] {
+            assert!(!allowed(durable, starts, required, &intent));
+        }
+        for (status, signal) in [
+            ("ready", DispatchError::CheckReady),
+            ("unseeded", DispatchError::NotEnrolled),
+            ("running", DispatchError::ActiveElsewhere),
+            ("done", DispatchError::AlreadyComplete),
+            ("cancelled", DispatchError::AlreadyCancelled),
+            ("history", DispatchError::HistoryRequired),
+        ] {
+            let mut ack = expected.clone();
+            ack["availability"] = json!(status);
+            assert_eq!(submit(&intent, &ack), Err(signal));
+            for other in [
+                None,
+                Some("done"),
+                Some("retryable"),
+                Some("unstarted"),
+                Some("cancelled"),
+                Some("fence"),
+            ] {
+                let (_, request, other_ack) = durable_fixture(other);
+                assert_eq!(submit(&intent, &other_ack), Err(DispatchError::Denied));
+                assert_eq!(submit(&request, &ack), Err(DispatchError::Denied));
+            }
+        }
+        for invalid in [
+            json!(true),
+            json!(1),
+            json!(""),
+            json!("Ready"),
+            json!("failed"),
+            json!("ready "),
+            json!(["running"]),
+            json!(null),
+        ] {
+            let mut ack = expected.clone();
+            ack["availability"] = invalid;
+            assert_eq!(submit(&intent, &ack), Err(DispatchError::Denied));
+        }
+        for (key, value) in [
+            ("advanced", json!(false)),
+            ("settled", json!(true)),
+            ("fenced", json!(true)),
+            ("admitted", json!(true)),
+            ("outcome", json!("check")),
+            ("result", json!("0".repeat(64))),
+            ("checked", json!(false)),
+        ] {
+            let mut ack = expected.clone();
+            ack[key] = value;
+            assert_eq!(submit(&intent, &ack), Err(DispatchError::Denied));
+        }
+        for invalid in [
+            String::new(),
+            "b".repeat(63),
+            "A".repeat(64),
+            "g".repeat(64),
+            "b".repeat(65),
+        ] {
+            let mut bad = intent.clone();
+            bad.durable
+                .as_mut()
+                .unwrap()
+                .settlement
+                .as_mut()
+                .unwrap()
+                .result = invalid;
+            assert_eq!(
+                admit(
+                    PROJECT,
+                    &owner,
+                    &bad,
+                    || true,
+                    |_, _| panic!("invalid check sent")
+                ),
+                Err(DispatchError::Denied)
+            );
+        }
+        assert_eq!(
+            admit(
+                PROJECT,
+                &owner,
+                &intent,
+                || true,
+                |_, _| Ok(expected
+                    .to_string()
+                    .replacen('{', r#"{"availability":"ready","#, 1))
+            ),
+            Err(DispatchError::Denied)
+        );
+        let held = Cell::new(false);
+        assert_eq!(
+            admit(
+                PROJECT,
+                &owner,
+                &intent,
+                || allowed(true, !held.get(), true, &intent),
+                |_, _| {
+                    held.set(true);
+                    Ok(expected.to_string())
+                }
+            ),
+            Err(DispatchError::Unavailable)
+        );
+        assert_eq!(
+            admit(
+                PROJECT,
+                &owner,
+                &intent,
+                || allowed(true, false, true, &intent),
+                |_, _| panic!("check sent during handoff")
+            ),
+            Err(DispatchError::Unavailable)
+        );
+    }
+
+    #[test]
+    fn task_admission_fence_proves_only_a_never_won_nonce() {
+        let (owner, intent, receipt) = durable_fixture(Some("fence"));
+        let check = |i: &DispatchIntent, ack: &Value| {
+            admit(PROJECT, &owner, i, || true, |_, _| Ok(ack.to_string()))
+        };
+        assert!(allowed(true, false, true, &intent));
+        assert!(!allowed(false, true, false, &intent));
+        assert_eq!(check(&intent, &receipt), Err(DispatchError::Fenced));
+        // The same task, nonce, result and owner cannot cross proof types.
+        for other in [
+            None,
+            Some("done"),
+            Some("retryable"),
+            Some("cancelled"),
+            Some("unstarted"),
+        ] {
+            let (_, request, mut ack) = durable_fixture(other);
+            assert_eq!(check(&request, &receipt), Err(DispatchError::Denied));
+            assert_eq!(check(&intent, &ack), Err(DispatchError::Denied));
+            if other == Some("unstarted") {
+                ack["advanced"] = json!(false);
+                assert_eq!(check(&request, &ack), Err(DispatchError::NotStarted));
+                assert_eq!(check(&intent, &ack), Err(DispatchError::Denied));
+            }
+        }
+        for (key, value) in [
+            ("admitted", json!(true)),
+            ("ttlMs", json!(15000)),
+            ("outcome", json!("fence")),
+            ("settled", json!(true)),
+            ("fenced", json!(false)),
+            ("advanced", json!(true)),
+            ("result", json!("e".repeat(64))),
+            ("id", json!(Uuid::new_v4().to_string())),
+        ] {
+            let mut other = receipt.clone();
+            other[key] = value;
+            assert_eq!(check(&intent, &other), Err(DispatchError::Denied));
+        }
+        for invalid in [
+            String::new(),
+            "a".repeat(63),
+            "A".repeat(64),
+            "g".repeat(64),
+            "a".repeat(65),
+        ] {
+            let mut bad = intent.clone();
+            bad.durable
+                .as_mut()
+                .unwrap()
+                .settlement
+                .as_mut()
+                .unwrap()
+                .result = invalid;
+            assert_eq!(
+                admit(
+                    PROJECT,
+                    &owner,
+                    &bad,
+                    || true,
+                    |_, _| panic!("invalid fence sent")
+                ),
+                Err(DispatchError::Denied)
+            );
+        }
+        let current = Cell::new(true);
+        assert_eq!(
+            admit(
+                PROJECT,
+                &owner,
+                &intent,
+                || current.get(),
+                |_, _| {
+                    current.set(false);
+                    Ok(receipt.to_string())
+                }
+            ),
+            Err(DispatchError::Unavailable)
+        );
+        let mut first = intent.clone();
+        first.durable.as_mut().unwrap().previous.clear();
+        let mut ack = receipt.clone();
+        ack["previous"] = json!("");
+        assert_eq!(check(&first, &ack), Err(DispatchError::Fenced));
     }
 
     #[test]

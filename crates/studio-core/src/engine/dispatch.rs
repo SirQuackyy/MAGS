@@ -86,14 +86,14 @@ impl Studio {
                 format!("Waiting for asset review · {}", missing.join(", "))
             } else if let Some(reason)=(view.has_links || view.pinned.contains(&n.id)).then(|| self.input_wait(idea,&n.id)).flatten() {
                 reason
+            } else if let Some(reason) = task_holds.get(&n.id) {
+                (*reason).into()
             } else if !gate_open {
                 "Waiting for agent access".into()
             } else if capacity_waiting {
                 "Agent capacity recovering · automatic retry".into()
             } else if !ready.contains(n.id.as_str()) {
                 "Waiting for the previous checkpoint to finish".into()
-            } else if let Some(reason) = task_holds.get(&n.id) {
-                (*reason).into()
             } else if let Some((r, at)) = view.waits.get(&n.id) {
                 if now < *at || !self.resource_ready(idea, &n.id).unwrap_or(false) {
                     format!("Waiting for {r} · automatic retry")

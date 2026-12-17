@@ -144,7 +144,9 @@ impl Entry {
                         s.outcome.as_str(),
                         "unstarted" | "retryable" | "done" | "cancelled"
                     )
-                    && (self.phase != "denied" || s.outcome == "unstarted") => {}
+                    && (self.phase != "denied"
+                        || s.outcome == "unstarted"
+                            && s.result == self.result("unstarted", "", None)?) => {}
             _ => return Err(INVALID.into()),
         }
         let payload = serde_json::to_string(&self.intent)?;
@@ -172,6 +174,16 @@ impl Entry {
             WHERE nonce=?1 AND phase=?2",
             params![self.intent.id,old,phase,payload,checksum,self.binding])?==1, INVALID)
     }
+    fn result(&self, outcome: &str, summary: &str, receipt: Option<&str>) -> Result<String> {
+        digest((
+            "dispatch-result-v2",
+            &self.intent.id,
+            outcome,
+            summary,
+            receipt,
+        ))
+    }
+
     fn queue(
         &mut self,
         c: &Connection,
@@ -179,19 +191,53 @@ impl Entry {
         summary: &str,
         receipt: Option<&str>,
     ) -> Result<()> {
-        let result = digest((
-            "dispatch-result-v2",
-            &self.intent.id,
-            outcome,
-            summary,
-            receipt,
-        ))?;
+        let result = self.result(outcome, summary, receipt)?;
         self.intent.durable.as_mut().ok_or(INVALID)?.settlement = Some(DispatchSettlement {
             outcome: outcome.into(),
             result,
         });
         self.advance(c, "pending")
     }
+
+    /// A negative cannot supersede another live start or skip an acknowledged
+    /// result. Check the actual history, including after a copy or restore.
+    fn matches_history(&self, c: &Connection) -> Result<bool> {
+        let parent: Option<String> = c
+            .query_row(
+                "SELECT nonce FROM dispatch_journal_v2 WHERE idea=?1 AND task=?2
+             AND seq<(SELECT seq FROM dispatch_journal_v2 WHERE nonce=?3)
+             AND phase!='denied' ORDER BY seq DESC LIMIT 1",
+                params![self.intent.idea, self.intent.task, self.intent.id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let used: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM meta WHERE key='dispatch-used-v1:'||?1)
+             OR EXISTS(SELECT 1 FROM dispatch_permit_v2 WHERE nonce=?1)",
+            [&self.intent.id],
+            |r| r.get(0),
+        )?;
+        Ok(!used && parent.as_deref().unwrap_or_default() == self.extra()?.previous)
+    }
+
+    /// A fence asks the service to prove a permanent refusal. It is never
+    /// a statement that a worker did not run. The service can compare its
+    /// result with a concurrent unstarted settlement from the original owner.
+    fn fence_request(&self, c: &Connection, current: &str) -> Result<Option<DispatchIntent>> {
+        if self.phase != "prepared" || self.instance == current {
+            return Ok(None);
+        }
+        if !self.matches_history(c)? {
+            return Ok(None);
+        }
+        let mut request = self.intent.clone();
+        request.durable.as_mut().ok_or(INVALID)?.settlement = Some(DispatchSettlement {
+            outcome: "fence".into(),
+            result: self.result("unstarted", "", None)?,
+        });
+        Ok(Some(request))
+    }
+
     fn predecessor(&self, next: u32) -> Result<()> {
         match self.phase.as_str() {
             "prepared" | "claimed" => return Err(UNCERTAIN.into()),
@@ -238,7 +284,7 @@ fn by_id(c: &Connection, id: &str) -> Result<Entry> {
     Ok(e)
 }
 
-fn head(c: &Connection, idea: &str, task: &str) -> Result<Option<Entry>> {
+fn latest(c: &Connection, idea: &str, task: &str) -> Result<Option<Entry>> {
     // Read and validate the newest record *including* negative receipts.
     // A corrupt phase must not cause an unresolved start to vanish.
     let id: Option<String> = c
@@ -252,7 +298,24 @@ fn head(c: &Connection, idea: &str, task: &str) -> Result<Option<Entry>> {
     let Some(id) = id else { return Ok(None) };
     let latest = by_id(c, &id)?;
     check(latest.extra()?.origin == origin(c, idea, task)?, INVALID)?;
+    Ok(Some(latest))
+}
+
+fn head(c: &Connection, idea: &str, task: &str) -> Result<Option<Entry>> {
+    effective_head(c, idea, task, latest(c, idea, task)?)
+}
+
+fn effective_head(
+    c: &Connection,
+    idea: &str,
+    task: &str,
+    raw: Option<Entry>,
+) -> Result<Option<Entry>> {
+    let Some(latest) = raw else {
+        return Ok(None);
+    };
     let e = if latest.phase == "denied" {
+        check(latest.matches_history(c)?, INVALID)?;
         let previous = &latest.extra()?.previous;
         if previous.is_empty() {
             return Ok(None);
@@ -290,19 +353,47 @@ fn instance(id: Uuid) -> String {
 }
 
 impl Db {
-    /// Never retry a prepared identity. A lost response leaves an unresolved
-    /// reservation, not permission to create a successor.
+    #[cfg(test)]
     pub(crate) fn prepare_durable_dispatch(
         &self,
         intent: &mut DispatchIntent,
         binding: &str,
+    ) -> Result<()> {
+        let prior =
+            self.durable_denial_check(&intent.idea, &intent.task, binding, intent.attempt)?;
+        self.prepare_durable_dispatch_checked(
+            intent,
+            binding,
+            prior.as_ref().map(|i| i.id.as_str()),
+        )
+    }
+
+    /// Never retry a prepared identity. A lost response leaves an unresolved
+    /// reservation, not permission to create a successor. An availability
+    /// check authorizes only the exact negative that was probed, even when
+    /// a concurrent refusal did not change the local graph or task attempt.
+    pub(crate) fn prepare_durable_dispatch_checked(
+        &self,
+        intent: &mut DispatchIntent,
+        binding: &str,
+        expected_denial: Option<&str>,
     ) -> Result<()> {
         let mut conn = self.conn.lock();
         sync_writes(&conn)?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         check(bound(&tx, binding)?, OWNER)?;
         check(intent.durable.is_none() && valid_id(&intent.id), INVALID)?;
-        let prior = head(&tx, &intent.idea, &intent.task)?;
+        let raw = latest(&tx, &intent.idea, &intent.task)?;
+        let denied = raw.as_ref().filter(|e| e.phase == "denied");
+        check(
+            denied.map(|e| e.intent.id.as_str()) == expected_denial,
+            CHANGED,
+        )?;
+        if let Some(entry) = denied {
+            check(entry.binding == binding, OWNER)?;
+            check(entry.intent.attempt == intent.attempt, CHANGED)?;
+        }
+        let prior = effective_head(&tx, &intent.idea, &intent.task, raw)?;
         if let Some(ref entry) = prior {
             check(entry.binding == binding, OWNER)?;
             entry.predecessor(intent.attempt)?;
@@ -553,6 +644,7 @@ impl Db {
         binding: &str,
         phase: &str,
         limit: usize,
+        exclude_instance: Option<&str>,
     ) -> Result<Vec<DispatchIntent>> {
         if limit == 0 {
             return Ok(Vec::new());
@@ -563,11 +655,13 @@ impl Db {
         let ids = {
             let mut stmt = tx.prepare(
                 "SELECT nonce FROM dispatch_journal_v2 WHERE binding=?1 AND phase=?2
+                AND (?4 IS NULL OR instance<>?4)
                 ORDER BY rotation,seq LIMIT ?3",
             )?;
-            let rows = stmt.query_map(params![binding, phase, limit.min(128) as i64], |r| {
-                r.get::<_, String>(0)
-            })?;
+            let rows = stmt.query_map(
+                params![binding, phase, limit.min(128) as i64, exclude_instance],
+                |r| r.get::<_, String>(0),
+            )?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
         let mut result = Vec::with_capacity(ids.len());
@@ -583,7 +677,13 @@ impl Db {
                     && head(&tx, &e.intent.idea, &e.intent.task)
                         .is_ok_and(|h| h.is_some_and(|last| last.intent == e.intent))
                 {
-                    result.push(e.intent);
+                    if let Some(current) = exclude_instance {
+                        if let Some(request) = e.fence_request(&tx, current)? {
+                            result.push(request);
+                        }
+                    } else {
+                        result.push(e.intent);
+                    }
                 }
             }
         }
@@ -597,16 +697,99 @@ impl Db {
         binding: &str,
         limit: usize,
     ) -> Result<Vec<DispatchIntent>> {
-        self.list_durable(binding, "pending", limit)
+        self.list_durable(binding, "pending", limit, None)
     }
     /// Diagnostic only. Another copy of a prepared database might have
     /// already spawned. Never infer non-execution from this listing.
+    #[cfg(test)]
     pub(crate) fn pending_durable_preparations(
         &self,
         binding: &str,
         limit: usize,
     ) -> Result<Vec<DispatchIntent>> {
-        self.list_durable(binding, "prepared", limit)
+        self.list_durable(binding, "prepared", limit, None)
+    }
+
+    /// Only a prior instance's valid prepared head can be fenced. Exclude
+    /// live preparations before limiting or rotating the page, including
+    /// when the caller holds a clone of the original Db.
+    pub(crate) fn orphaned_durable_preparations(
+        &self,
+        binding: &str,
+        limit: usize,
+    ) -> Result<Vec<DispatchIntent>> {
+        self.list_durable(
+            binding,
+            "prepared",
+            limit,
+            Some(&instance(self.durable_instance)),
+        )
+    }
+
+    /// Only call after verifying the service's permanent negative receipt.
+    /// Re-read the original immutable head under the write lock. A start,
+    /// receipt, owner change or another fence that won the race supersedes
+    /// this response. The transient request never becomes a journal payload.
+    pub(crate) fn acknowledge_durable_fence(
+        &self,
+        intent: &DispatchIntent,
+        binding: &str,
+    ) -> Result<bool> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if !bound(&tx, binding)? {
+            return Ok(false);
+        }
+        let Some(mut e) = head(&tx, &intent.idea, &intent.task)? else {
+            return Ok(false);
+        };
+        if e.binding != binding
+            || e.fence_request(&tx, &instance(self.durable_instance))?
+                .as_ref()
+                != Some(intent)
+        {
+            return Ok(false);
+        }
+        let result = e.result("unstarted", "", None)?;
+        e.intent.durable.as_mut().ok_or(INVALID)?.settlement = Some(DispatchSettlement {
+            outcome: "unstarted".into(),
+            result,
+        });
+        e.advance(&tx, "denied")?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// A permanent refusal is not a new attempt. Probe only its exact identity
+    /// and canonical result in one read snapshot, without creating an outbox
+    /// entry or changing the predecessor used by a later approved start.
+    pub(crate) fn durable_denial_check(
+        &self,
+        idea: &str,
+        task: &str,
+        binding: &str,
+        attempt: u32,
+    ) -> Result<Option<DispatchIntent>> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let Some(denied) = latest(&tx, idea, task)? else {
+            return Ok(None);
+        };
+        if denied.phase != "denied" {
+            return Ok(None);
+        }
+        check(denied.binding == binding && bound(&tx, binding)?, OWNER)?;
+        check(denied.intent.attempt == attempt && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND task_id=?2 AND attempts=?3)",
+            params![idea, task, attempt], |r| r.get::<_,bool>(0)
+        )?, CHANGED)?;
+        // Validate the effective head (including its own predecessor) using
+        // the same read snapshot. A denied first request has no predecessor.
+        let mut probe = denied.intent.clone();
+        let _ = effective_head(&tx, idea, task, Some(denied))?;
+        let ext = probe.durable.as_mut().ok_or(INVALID)?;
+        ext.settlement.as_mut().ok_or(INVALID)?.outcome = "check".into();
+        Ok(Some(probe))
     }
 
     fn settle_ack(&self, intent: &DispatchIntent, binding: &str, absent: bool) -> Result<bool> {
@@ -658,6 +841,7 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+    include!("durable/fence_tests.rs");
     const ACCOUNT: &str =
         "11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
 

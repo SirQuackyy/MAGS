@@ -1,6 +1,7 @@
 //! A preparation belongs to one process and never outlives its grant in memory.
 //! A persisted preparation alone cannot assert that a restored copy did not run.
-//! The journal is therefore settled by the original caller or a saved result.
+//! The original caller can settle a saved result. After a crash, a separate
+//! protocol may permanently bar an ungranted nonce. No timer grants a retry.
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -215,7 +216,32 @@ impl Studio {
     ) -> Result<()> {
         // Limit each heartbeat so a persistently unavailable service does not
         // build an unbounded queue or occupy any task execution capacity.
-        for intent in self.db.pending_durable_settlements(binding, 16)? {
+        let pending = self.db.pending_durable_settlements(binding, 16);
+        let orphaned = self.db.orphaned_durable_preparations(binding, 4);
+        // Keep the two queues independent. A corrupt page in one must not
+        // prevent progress in the other, including during a project hold.
+        let mut receipts = pending.as_ref().ok().into_iter().flatten();
+        let mut checks = orphaned.as_ref().ok().into_iter().flatten();
+        let mut batch = Vec::with_capacity(20);
+        for _ in 0..16 {
+            batch.extend(receipts.next());
+            batch.extend(checks.next());
+        }
+        for intent in batch {
+            let outcome = intent
+                .durable
+                .as_ref()
+                .and_then(|d| d.settlement.as_ref())
+                .map(|s| s.outcome.as_str());
+            let fence = outcome == Some("fence");
+            if fence {
+                let mut state = self.dispatch_control.write();
+                let now = Instant::now();
+                state.fence_waits.retain(|_, deadline| *deadline > now);
+                if state.fence_waits.contains_key(&intent.id) {
+                    continue;
+                }
+            }
             if !matches!(generation.has_changed(), Ok(false)) {
                 break;
             }
@@ -225,33 +251,56 @@ impl Studio {
                 reply=tokio::time::timeout(LEASE,callback(intent.clone()))=>reply,
             };
             let accepted = {
-                let state = self.dispatch_control.read();
+                let mut state = self.dispatch_control.write();
                 if !matches!(generation.has_changed(), Ok(false))
                     || !state.durable
                     || !matches!(&state.enrollment,Enrollment::Required(b) if b==binding)
                 {
                     break;
                 }
-                match result {
-                    Ok(Ok(())) => self.db.acknowledge_durable_settlement(&intent, binding)?,
-                    Ok(Err(DispatchError::NotStarted))
-                        if intent
-                            .durable
-                            .as_ref()
-                            .and_then(|d| d.settlement.as_ref())
-                            .is_some_and(|s| s.outcome == "unstarted") =>
-                    {
-                        self.db.acknowledge_durable_denial(&intent, binding)?
+                match (fence, result) {
+                    (true, Ok(Err(DispatchError::Fenced))) => {
+                        let accepted = self.db.acknowledge_durable_fence(intent, binding)?;
+                        if accepted {
+                            state
+                                .waits
+                                .remove(&(intent.idea.clone(), intent.task.clone()));
+                            state.fence_waits.remove(&intent.id);
+                        }
+                        accepted
+                    }
+                    (true, Ok(Err(DispatchError::Conflict | DispatchError::Denied))) => {
+                        // A real grant may already exist. Bound repeated
+                        // probes without clearing a single journal entry.
+                        state
+                            .fence_waits
+                            .insert(intent.id.clone(), Instant::now() + Duration::from_secs(600));
+                        false
+                    }
+                    (false, Ok(Ok(()))) => {
+                        self.db.acknowledge_durable_settlement(intent, binding)?
+                    }
+                    (false, Ok(Err(DispatchError::NotStarted))) if outcome == Some("unstarted") => {
+                        self.db.acknowledge_durable_denial(intent, binding)?
                     }
                     _ => false,
                 }
             };
             if accepted {
                 self.wake.notify_waiters();
+            } else if fence {
+                let note = "The previous start is unresolved. Check the original desktop and any provider receipts.";
+                self.log(
+                    Level::Warn,
+                    "scheduler",
+                    format!("{}/{} · {note}", intent.idea, intent.task),
+                );
             } else {
                 self.log(Level::Warn,"scheduler",format!("{}/{} · waiting for the service to confirm this attempt. Retrying the receipt only.",intent.idea,intent.task));
             }
         }
+        pending?;
+        orphaned?;
         Ok(())
     }
 }

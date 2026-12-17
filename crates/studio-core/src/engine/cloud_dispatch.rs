@@ -34,6 +34,16 @@ pub enum DispatchError {
     Denied,
     /// Only an exact signed-in settlement response with advanced=false.
     NotStarted,
+    /// Only a verified permanent refusal for an orphan. Never a launch grant.
+    Fenced,
+    /// Observations of a previously denied request. Even CheckReady must
+    /// pass a new start decision and the ordinary local conditional claim.
+    CheckReady,
+    NotEnrolled,
+    ActiveElsewhere,
+    AlreadyComplete,
+    AlreadyCancelled,
+    HistoryRequired,
 }
 
 /// The application binds this callback to one project, writer, feed and
@@ -61,6 +71,7 @@ pub(super) struct Control {
     waits: HashMap<(String, String), (Instant, &'static str)>,
     durable: bool,
     flushing: Arc<std::sync::atomic::AtomicBool>,
+    fence_waits: HashMap<String, Instant>,
 }
 
 fn binding(root: &Path) -> Result<Option<String>> {
@@ -124,12 +135,14 @@ impl Control {
             waits: HashMap::new(),
             durable,
             flushing: Arc::default(),
+            fence_waits: HashMap::new(),
         }
     }
 
     pub(super) fn invalidate(&mut self) {
         self.generation.send_replace(());
         self.waits.clear();
+        self.fence_waits.clear();
     }
 
     fn block(&mut self) {
@@ -405,6 +418,12 @@ impl Studio {
             DispatchError::Conflict => 4,
             DispatchError::Unavailable => 15,
             DispatchError::NotStarted | DispatchError::Denied => 12,
+            DispatchError::Fenced | DispatchError::CheckReady => 15,
+            DispatchError::ActiveElsewhere => 60,
+            DispatchError::NotEnrolled => 120,
+            DispatchError::AlreadyComplete
+            | DispatchError::AlreadyCancelled
+            | DispatchError::HistoryRequired => 600,
         };
         self.explain_hold(proof, idea, task, seconds, reason(why));
     }
@@ -493,7 +512,49 @@ impl Studio {
             }
         };
         if let Some(binding) = durable_binding {
-            if let Err(error) = self.db.prepare_durable_dispatch(&mut intent, &binding) {
+            // A confirmed denial survives restarts. Reuse its identity to
+            // inspect availability before recording any more preparations.
+            // Do not occupy an agent slot while waiting for either decision.
+            let prior = self
+                .db
+                .durable_denial_check(idea, task, &binding, intent.attempt);
+            if let Ok(Some(check)) = &prior {
+                let result = tokio::select! {
+                    biased;
+                    _ = proof.generation.changed() => return Ok(None),
+                    reply = tokio::time::timeout(LEASE, callback(check.clone())) => reply,
+                };
+                let reason = match result {
+                    Ok(Err(DispatchError::CheckReady)) => None,
+                    Ok(Err(
+                        why @ (DispatchError::NotEnrolled
+                        | DispatchError::ActiveElsewhere
+                        | DispatchError::AlreadyComplete
+                        | DispatchError::AlreadyCancelled
+                        | DispatchError::HistoryRequired),
+                    )) => Some(why),
+                    _ => Some(DispatchError::Unavailable),
+                };
+                if let Some(why) = reason {
+                    if why == DispatchError::Unavailable {
+                        self.explain_hold(&proof, idea, task, 60,
+                            "Checking the previous start with the service. No new attempt will run yet.");
+                    } else {
+                        self.wait_for_dispatch(&proof, idea, task, why);
+                    }
+                    return Ok(None);
+                }
+                if !matches!(proof.generation.has_changed(), Ok(false)) {
+                    return Ok(None);
+                }
+            }
+            if let Err(error) = prior.and_then(|check| {
+                self.db.prepare_durable_dispatch_checked(
+                    &mut intent,
+                    &binding,
+                    check.as_ref().map(|v| v.id.as_str()),
+                )
+            }) {
                 let note=error.downcast_ref::<crate::db::durable::Hold>().map(|h| h.0)
                     .unwrap_or("Could not verify the task journal. Check storage and reconnect before starting.");
                 self.explain_hold(&proof, idea, task, 15, note);
@@ -599,12 +660,33 @@ impl Studio {
 
 fn reason(error: DispatchError) -> &'static str {
     match error {
-        DispatchError::Conflict => "Waiting for the latest phone controls · automatic retry",
+        DispatchError::Conflict => {
+            "The service declined this start. Checking controls and the previous attempt."
+        }
         DispatchError::Unavailable => {
             "Workflow authorization unavailable · reconnecting automatically"
         }
         DispatchError::Denied => "Desktop dispatch not authorized · verify the project connection",
         DispatchError::NotStarted => "Start was not confirmed. Waiting for the desktop receipt.",
+        DispatchError::CheckReady => {
+            "The previous request was checked. A new start still needs approval."
+        }
+        DispatchError::NotEnrolled => {
+            "Waiting for task registration. Verify the approved workflow on the original desktop."
+        }
+        DispatchError::ActiveElsewhere => {
+            "A start was already accepted. Check the original desktop for progress."
+        }
+        DispatchError::AlreadyComplete => {
+            "The service recorded completion. Sync the original result before continuing."
+        }
+        DispatchError::AlreadyCancelled => {
+            "The service recorded cancellation. Sync the original workflow before continuing."
+        }
+        DispatchError::HistoryRequired => {
+            "Task history differs. Restore the original project journal and check its saved results."
+        }
+        DispatchError::Fenced => "The old request was blocked. A new start still needs approval.",
     }
 }
 
