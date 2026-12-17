@@ -218,7 +218,7 @@ namespace Studio.AgentBridge
                     (bool?)row["defaultOverride"] == true ? "default" :
                     (bool?)row["override"] == true ? "override" :
                     // A group can mix inherited and overridden children.
-                    (kind == "summary" && row["coordinateEdit"] == null) || kind == "array" ? "group" : "inherited";
+                    (kind == "summary" && EditKind(row) == null) || kind == "array" ? "group" : "inherited";
                 if ((string)row["prefabOrigin"] != "override" || EditKind(row) == null ||
                     (int?)row["depth"] != 0) continue;
                 try
@@ -245,7 +245,9 @@ namespace Studio.AgentBridge
                 case "bool": case "int": case "float": case "enum": case "string":
                 case "vector2": case "vector3": case "vector4": case "color":
                 case "Vector2Int": case "Vector3Int": case "Rect": case "RectInt":
-                case "Bounds": case "BoundsInt": break;
+                case "Bounds": case "BoundsInt":
+                case "Int8": case "UInt8": case "Int16": case "UInt16":
+                case "UInt32": case "Int64": case "UInt64": case "Double": break;
                 default: return null;
             }
             var source = PrefabUtility.GetCorrespondingObjectFromSource(c);
@@ -263,6 +265,8 @@ namespace Studio.AgentBridge
                 field.propertyPath != p.propertyPath || field.type != p.type) return null;
             var original = Property(field);
             if (!JToken.DeepEquals(current["kind"], original["kind"]) || EditValue(original) == null ||
+                (current["numberEdit"] != null && (field.numericType != p.numericType ||
+                    (field.propertyType == SerializedPropertyType.Float && !double.IsFinite(field.doubleValue)))) ||
                 (current["coordinateEdit"] != null && (!(original["displayValues"] is JArray) ||
                     !JToken.DeepEquals(current["value"], original["value"]))) ||
                 !JToken.DeepEquals(current["options"], original["options"])) return null;
@@ -396,7 +400,8 @@ namespace Studio.AgentBridge
         // source prefab and post-apply readbacks are intentionally read-only,
         // but still need to compare their actual numbers, not a type label.
         internal static string EditKind(JObject row) =>
-            (bool?)row["editable"] == true ? (string)row["kind"] : (string)row["coordinateEdit"];
+            (bool?)row["editable"] == true ? (string)row["kind"] :
+                (string)row["coordinateEdit"] ?? (string)row["numberEdit"];
         internal static JToken EditValue(JObject row) => row["displayValues"] ?? row["value"];
 
         // Keep protocol-1 summaries intact. Older peers can show the same
@@ -573,8 +578,10 @@ namespace Studio.AgentBridge
                     {
                         value = p.numericType == SerializedPropertyNumericType.UInt64
                             ? p.ulongValue.ToString(CultureInfo.InvariantCulture)
+                            : p.numericType == SerializedPropertyNumericType.UInt32
+                            ? p.uintValue.ToString(CultureInfo.InvariantCulture)
                             : p.longValue.ToString(CultureInfo.InvariantCulture);
-                        reason = "Edit " + p.numericType + " in Unity.";
+                        if (writable) reason = "Edit " + p.numericType + " in Unity.";
                     }
                     break;
                 case SerializedPropertyType.Float:
@@ -584,8 +591,9 @@ namespace Studio.AgentBridge
                     }
                     else
                     {
-                        value = p.doubleValue.ToString("R", CultureInfo.InvariantCulture);
-                        reason = "Edit double precision values in Unity.";
+                        value = BitConverter.DoubleToInt64Bits(p.doubleValue) == long.MinValue ?
+                            "-0" : p.doubleValue.ToString("R", CultureInfo.InvariantCulture);
+                        if (writable) reason = "Edit double precision values in Unity.";
                     }
                     break;
                 case SerializedPropertyType.Enum:
@@ -664,7 +672,16 @@ namespace Studio.AgentBridge
             };
             if (p.prefabOverride && p.isDefaultOverride) field["defaultOverride"] = true;
             if (options != null) field["options"] = options;
-            if (kind == "summary") DescribeCoordinates(p, field, writable);
+            if (kind == "summary")
+            {
+                DescribeCoordinates(p, field, writable);
+                if (writable && (p.propertyType == SerializedPropertyType.Integer ||
+                    p.propertyType == SerializedPropertyType.Float))
+                {
+                    string number = EditorInspectorEdit.ScriptNumberKind(p);
+                    if (number != null) field["numberEdit"] = number;
+                }
+            }
             if (reference != null)
             {
                 field["referenceStatus"] = reference["status"];
@@ -739,6 +756,7 @@ namespace Studio.AgentBridge
                     row["label"] = Shorten(label, 128);
                     row["editable"] = false;
                     row.Remove("coordinateEdit");
+                    row.Remove("numberEdit");
                     if (string.IsNullOrEmpty((string)row["reason"]))
                         row["reason"] = "Edit this nested field in Unity.";
                 }

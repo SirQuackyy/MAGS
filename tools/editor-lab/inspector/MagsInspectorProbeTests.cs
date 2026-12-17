@@ -1,0 +1,207 @@
+// Copy into Assets/Tests of a marked, throwaway North Pier clone only.
+// Exercise the actual Assembly-CSharp MonoBehaviour and AgentBridge by
+// reflection, without linking Pier.Tests to either assembly.
+using System;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using Newtonsoft.Json.Linq;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+public sealed class MagsInspectorProbeTests
+{
+    const BindingFlags Static = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+    Type read, edit, probe;
+    Scene scene;
+    GameObject go;
+    Component target;
+    string key;
+
+    static object Call(Type service, string method, params object[] args) =>
+        service.GetMethod(method, Static).Invoke(null, args);
+
+    static void Reject(Action action)
+    {
+        var error = Assert.Throws<TargetInvocationException>(() => action());
+        Assert.AreEqual("CliException", error.InnerException?.GetType().Name, error.ToString());
+    }
+
+    void Use(GameObject obj)
+    {
+        go = obj;
+        target = go.GetComponent(probe);
+        Assert.IsTrue(target);
+        key = (string)Call(read, "Key", target);
+    }
+
+    [SetUp]
+    public void Setup()
+    {
+        var root = new DirectoryInfo(Directory.GetCurrentDirectory());
+        if (root.Name != "Lab" || Directory.Exists(".git") || File.Exists(".git") ||
+            !File.Exists(".mags-disposable") || !File.Exists(".mags-inspector-probe") ||
+            !File.Exists("Assets/Editor/PierLab.cs") || !File.Exists("Assets/North Pier.unity") ||
+            !File.Exists("Assets/MagsInspectorProbeFields.cs") ||
+            !File.Exists("Assets/Tests/MagsInspectorProbeTests.cs"))
+            Assert.Ignore("Requires an opted-in disposable North Pier clone.");
+        Assert.IsFalse(EditorApplication.isPlayingOrWillChangePlaymode);
+        Type Find(string name) => AppDomain.CurrentDomain.GetAssemblies()
+            .Select(a => a.GetType(name)).Single(t => t != null);
+        read = Find("Studio.AgentBridge.EditorInspector");
+        edit = Find("Studio.AgentBridge.EditorInspectorEdit");
+        probe = Find("MagsInspectorProbeFields");
+        Assert.AreEqual("Assembly-CSharp", probe.Assembly.GetName().Name);
+        scene = EditorSceneManager.NewPreviewScene();
+        go = new GameObject("MAGS Inspector field probe");
+        SceneManager.MoveGameObjectToScene(go, scene);
+        go.AddComponent(probe);
+        Use(go);
+    }
+
+    [TearDown]
+    public void Teardown()
+    {
+        if (target) Undo.ClearUndo(target);
+        if (go) Undo.ClearUndo(go);
+        if (scene.IsValid()) EditorSceneManager.ClosePreviewScene(scene);
+    }
+
+    JObject Row(string path)
+    {
+        for (int page = 0; page < 8; ++page)
+        {
+            var panel = (JObject)Call(read, "Read", go, new JObject { ["key"]=key, ["propertyPage"]=page });
+            var detail = panel["detail"];
+            var row = detail["properties"].OfType<JObject>().SingleOrDefault(v => (string)v["path"] == path);
+            if (row != null) return row;
+            if (page + 1 >= (int)detail["pages"]) break;
+        }
+        Assert.Fail("No visible field " + path);
+        return null;
+    }
+
+    JObject Request(string path, string kind, JToken value) => new JObject {
+        ["op"]="set", ["key"]=key, ["path"]=path, ["kind"]=kind, ["value"]=value,
+        ["signature"]=(string)Call(read, "Signature", go, key)
+    };
+
+    void Apply(JObject request) => Call(edit, "Apply", go, request);
+    object Actual(string path) => probe.GetField(path).GetValue(target);
+
+    [TestCase("signedByte", "Int8", "-128", "-129")]
+    [TestCase("channel", "UInt8", "255", "256")]
+    [TestCase("altitude", "Int16", "-32768", "-32769")]
+    [TestCase("count", "UInt16", "65535", "65536")]
+    [TestCase("serial", "UInt32", "4294967295", "4294967296")]
+    [TestCase("score", "Int64", "-9223372036854775808", "-9223372036854775809")]
+    [TestCase("identifier", "UInt64", "18446744073709551615", "18446744073709551616")]
+    [TestCase("seconds", "Double", "1.125", "1e-500")]
+    public void ExactScriptNumberIsOneNativeUndo(string path, string kind, string text, string invalid)
+    {
+        var original = Actual(path);
+        var row = Row(path);
+        Assert.AreEqual(kind, (string)row["numberEdit"]);
+        Assert.AreEqual("summary", (string)row["kind"]);
+        Assert.IsFalse((bool)row["editable"]);
+        Assert.AreEqual(Convert.ToString(original, CultureInfo.InvariantCulture), (string)row["value"]);
+        var group = Undo.GetCurrentGroup();
+        Reject(() => Apply(Request(path, kind, invalid)));
+        Reject(() => Apply(Request(path, kind, 1)));
+        Reject(() => Apply(Request(path, "int", text)));
+        var exact = Request(path, kind, text);
+        if (kind == "Double")
+        {
+            Reject(() => Apply(exact));
+            exact["numberBits"] = "3ff2000000000001";
+            Reject(() => Apply(exact));
+            exact["numberBits"] = "3ff2000000000000";
+        }
+        Assert.AreEqual(group, Undo.GetCurrentGroup());
+        Assert.AreEqual(original, Actual(path));
+        Apply(exact);
+        Assert.AreEqual(text, Convert.ToString(Actual(path), CultureInfo.InvariantCulture));
+        Assert.AreEqual(text, (string)Row(path)["value"]);
+        Reject(() => Apply(exact));
+        Undo.PerformUndo();
+        Assert.AreEqual(original, Actual(path));
+        Assert.AreEqual(43, Actual("untouched"));
+    }
+
+    [Test]
+    public void DrawerHiddenAndArrayFieldsStayProtectedAndSiblingEditsExpireTheRequest()
+    {
+        Assert.IsNull(Row("limited")["numberEdit"]);
+        var group = Undo.GetCurrentGroup();
+        Reject(() => Apply(Request("limited", "Int64", "9")));
+        Reject(() => Apply(Request("identifiers.Array.data[0]", "UInt64", "9")));
+        Reject(() => Apply(Request("hidden", "UInt64", "9")));
+        var stale = Request("serial", "UInt32", "99");
+        probe.GetField("untouched").SetValue(target, 44);
+        Reject(() => Apply(stale));
+        Assert.AreEqual(group, Undo.GetCurrentGroup());
+        Assert.AreEqual(37u, Actual("serial"));
+        Assert.AreEqual(7UL, Actual("hidden"));
+        Assert.AreEqual(7UL, ((ulong[])Actual("identifiers"))[0]);
+        Assert.AreEqual(7L, Actual("limited"));
+    }
+
+    [TestCase("cells", "BoundsInt")]
+    [TestCase("identifier", "UInt64")]
+    public void ReviewedRevertUsesRealSourceValuesAndPreservesThePrefab(string path, string kind)
+    {
+        var name = "Assets/MagsInspectorProbe_" + Guid.NewGuid().ToString("N") + ".prefab";
+        Assert.IsFalse(File.Exists(name) || File.Exists(name + ".meta"));
+        Assert.IsEmpty(AssetDatabase.AssetPathToGUID(name));
+        string guid = null;
+        try
+        {
+            var prefab = PrefabUtility.SaveAsPrefabAsset(go, name, out bool created);
+            Assert.IsTrue(created && prefab);
+            guid = AssetDatabase.AssetPathToGUID(name);
+            Assert.IsNotEmpty(guid);
+            var bytes = File.ReadAllBytes(name);
+            Use((GameObject)PrefabUtility.InstantiatePrefab(prefab, scene));
+            var original = Actual(path);
+            var before = Row(path);
+            var prior = before["displayValues"] ?? before["value"];
+            JToken replacement = kind == "BoundsInt" ?
+                (JToken)new JArray(-3, 2, 1, 7, 8, 9) : new JValue("9007199254740995");
+            var patch = Request(path, kind, replacement);
+            Apply(patch);
+            var edited = Actual(path);
+            Assert.AreNotEqual(original, edited);
+            var row = Row(path);
+            Assert.AreEqual("override", (string)row["prefabOrigin"]);
+            Assert.IsTrue(JToken.DeepEquals(replacement, row["displayValues"] ?? row["value"]));
+            Assert.IsTrue(JToken.DeepEquals(prior, row["revert"]?["value"]));
+            var request = new JObject {
+                ["op"]="revert", ["path"]=path, ["key"]=key, ["proof"]=row["revert"]["proof"],
+                ["signature"]=(string)Call(read, "Signature", go, key)
+            };
+            Apply(request);
+            Assert.AreEqual(original, Actual(path));
+            Assert.AreEqual("inherited", (string)Row(path)["prefabOrigin"]);
+            Reject(() => Apply(request));
+            Undo.PerformUndo();
+            Assert.AreEqual(edited, Actual(path));
+            Undo.PerformUndo();
+            Assert.AreEqual(original, Actual(path));
+            Assert.AreEqual(original, probe.GetField(path).GetValue(prefab.GetComponent(probe)));
+            CollectionAssert.AreEqual(bytes, File.ReadAllBytes(name));
+        }
+        finally
+        {
+            if (target) Undo.ClearUndo(target);
+            if (go) Undo.ClearUndo(go);
+            if (scene.IsValid()) EditorSceneManager.ClosePreviewScene(scene);
+            scene = default;
+            if (!string.IsNullOrEmpty(guid) && AssetDatabase.GUIDToAssetPath(guid) == name)
+                Assert.IsTrue(AssetDatabase.DeleteAsset(name), "Could not remove owned fixture prefab.");
+        }
+    }
+}

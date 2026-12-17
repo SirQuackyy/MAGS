@@ -12,8 +12,12 @@ mod coordinates;
 mod prefab;
 mod properties;
 
-pub(super) fn coordinate_edit(p: &Value) -> Option<&str> {
-    coordinates::edit_kind(p)
+pub(super) fn summary_edit(p: &Value) -> Option<&str> {
+    if !p["numberEdit"].is_null() {
+        field::number_edit(p)
+    } else {
+        coordinates::edit_kind(p)
+    }
 }
 
 pub(super) fn revert_request(data: &Value, path: &str) -> Option<Value> {
