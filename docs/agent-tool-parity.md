@@ -38,6 +38,8 @@ Status: **covered** (a tool existed), **added** (new in this pass), **human-only
 | Lighting tab — lighting moods/probes/bake | app/lighting | `lighting_presets`, `lighting_apply`, `lighting_probes`, `lighting_bake`, `lighting_snapshot` | covered |  |
 | Project automation status | `project_auto_active`, `project_auto_enabled` | — | n/a | The scheduler checks both project policy and the current session before starting work. |
 | Bind one-use task start authorization | `requires_dispatch_authorizer`, `enroll_dispatch_authorizer`, `set_dispatch_authorizer`, `unlink_dispatch_authorizer` (cloud_dispatch.rs) | — | n/a | The desktop host enforces the verified project binding and service decision. Agents cannot enroll, unbind or issue a grant. |
+| Bind durable task admission | `requires_durable_dispatch_authorizer`, `enroll_durable_dispatch_authorizer` (durable_dispatch.rs) | — | n/a | The desktop host checks the verified project and account. Only an authorized handoff can enable this policy. |
+| Confirm saved task results | `set_settlement_authorizer` (cloud_dispatch.rs), `flush_dispatch_settlements` (durable_dispatch.rs) | — | n/a | The verified incumbent can send saved receipts during a hold. Agents cannot request a grant or change the recorded outcome. |
 | Desktop session state | `session_ready`, `set_session_ready`, `use_local_session` | — | n/a | The host controls the signed-in session and local operation. |
 | Integration recovery status | `rechecking_integration` | — | n/a | The desktop shows when it is rechecking a completed candidate. |
 | Workflow dependency inspector | `simulate_workflow` (engine/dispatch.rs) | — | n/a | Read-only schedule estimate based on the current graph and measured history |
