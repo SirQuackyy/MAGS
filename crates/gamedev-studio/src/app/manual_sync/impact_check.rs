@@ -4,6 +4,10 @@ use super::*;
 use gpui::{Bounds, Pixels};
 use std::{cell::RefCell, rc::Rc};
 
+fn pages_enabled() -> bool {
+    std::env::var("MAGS_SYNC_PAGES").as_deref() == Ok("1")
+}
+
 pub(super) fn enabled() -> bool {
     std::env::var("MAGS_SYNC_IMPACT").as_deref() == Ok("1")
 }
@@ -12,6 +16,8 @@ pub(super) fn enabled() -> bool {
 pub(super) struct ImpactLab {
     stamp: Arc<()>,
     reads: usize,
+    page: usize,
+    jumps: usize,
     checked: usize,
     pending: bool,
     plan: Option<Arc<SyncImpact>>,
@@ -67,9 +73,35 @@ impl StudioApp {
         if !Arc::ptr_eq(stamp, &lab.stamp) || lab.pending || lab.blocked.is_some() {
             return;
         }
+        if let Some(plan) = lab
+            .plan
+            .as_ref()
+            .filter(|_| pages_enabled() && op.starts_with("sync-page-"))
+        {
+            let Some(rows) = plan.review_rows() else {
+                return;
+            };
+            let pages = impact::pages::Pages::read(rows, lab.page);
+            let Some(target) = pages
+                .buttons(lab.page)
+                .into_iter()
+                .find(|(id, _, _)| *id == op)
+                .and_then(|(_, _, p)| p)
+            else {
+                return;
+            };
+            if !plan.expired() && pages.permits(lab.page, lab.page, target) {
+                lab.jumps += 1;
+                lab.page = target;
+                lab.stamp = Arc::new(());
+                cx.notify();
+            }
+            return;
+        }
         let plan = match op {
             "review" if lab.plan.is_none() && lab.reads < 2 => {
                 lab.reads += 1;
+                lab.page = 0;
                 None
             }
             "cancel" if lab.plan.is_some() => {
@@ -145,7 +177,20 @@ impl StudioApp {
                 "confirm",
                 cx,
             );
-            let controls = if sample.reads == 1 {
+            let target = match (pages_enabled(), sample.reads, sample.jumps) {
+                (true, 1, 0) | (true, 2, 3) => Some("sync-page-risk"),
+                (true, 1, 1) => Some("sync-page-last"),
+                (true, 1, 2) => Some("sync-page-first"),
+                _ => None,
+            };
+            let mut controls = if target.is_some() {
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(cancel)
+                    .child(confirm)
+            } else if sample.reads == 1 {
                 div()
                     .flex()
                     .gap_2()
@@ -162,15 +207,33 @@ impl StudioApp {
             facts["branch"] = serde_json::json!(plan.branch());
             facts["sha"] = serde_json::json!(plan.head());
             facts["paired"] = serde_json::json!(plan.has_binding());
-            if let Some((count, rows)) = plan.changes() {
+            if let Some(rows) = plan.review_rows() {
+                let count = rows.len();
+                let pages = impact::pages::Pages::read(rows, sample.page);
+                if pages_enabled() {
+                    for (id, title, to) in pages.buttons(sample.page) {
+                        if to.is_some() {
+                            let btn = bind(button(id, title, MUTED), id, cx);
+                            controls = controls.child(if Some(id) == target {
+                                sample.target(btn)
+                            } else {
+                                btn
+                            });
+                        }
+                    }
+                    facts["page"] = sample.page.into();
+                    facts["riskCount"] = pages.risky.into();
+                    facts["jumps"] = sample.jumps.into();
+                }
                 facts["count"] = serde_json::json!(count);
                 facts["rows"] = serde_json::json!(rows
                     .iter()
-                    .take(5)
+                    .skip(sample.page * impact::pages::SIZE)
+                    .take(impact::pages::SIZE)
                     .map(|r| (&r.path, r.staged, r.working))
                     .collect::<Vec<_>>());
             }
-            impact::panel::impact_card(&Scope::new(&lab.view), plan, 0, controls)
+            impact::panel::impact_card(&Scope::new(&lab.view), plan, sample.page, controls)
         } else if let Some(issue) = sample.blocked {
             let reason = impact::explanation(issue);
             facts["status"] = "blocked".into();

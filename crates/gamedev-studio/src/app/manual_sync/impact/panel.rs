@@ -1,7 +1,7 @@
 use super::*;
 use gpui::Div;
 
-const PAGE: usize = 5;
+use super::pages::{self, Pages, SIZE as PAGE};
 
 fn line(text: impl Into<SharedString>, color: u32) -> Div {
     div().text_xs().text_color(rgb(color)).child(text.into())
@@ -56,7 +56,9 @@ pub(in crate::app::settings::manual_sync) fn impact_card(
             MUTED,
         ))
         .child(line(checkout(plan), TEXT));
-    if let Some((total, rows)) = plan.changes() {
+    if let Some(rows) = plan.review_rows() {
+        let total = rows.len();
+        let pages = Pages::read(rows, page);
         let start = (page * PAGE).min(rows.len());
         let end = (start + PAGE).min(rows.len());
         let title = if total == 0 {
@@ -68,22 +70,29 @@ pub(in crate::app::settings::manual_sync) fn impact_card(
             )
         };
         panel = panel.child(line(title, if total == 0 { MUTED } else { WARN }));
+        if total > 0 {
+            panel = panel.child(line(
+                format!(
+                    "Page {} of {}  ·  {} staged  ·  {} working  ·  {} deleted, renamed or retyped",
+                    page + 1,
+                    pages.last + 1,
+                    pages.staged,
+                    pages.working,
+                    pages.risky
+                ),
+                if pages.risky > 0 { WARN } else { MUTED },
+            ));
+        }
         for row in &rows[start..end] {
             panel = panel.child(line(
                 format!("{}  ·  {} / {}", row.path, row.staged, row.working),
-                TEXT,
+                if pages::risk(row) { WARN } else { TEXT },
             ));
         }
         if total > 0 {
             panel = panel.child(line(
                 "Checks changed files, permissions and staged versions again before sync. Ignored files and submodules are excluded.",
                 MUTED,
-            ));
-        }
-        if total > rows.len() {
-            panel = panel.child(line(
-                "Only the first 100 rows are shown. Review all changes in Git.",
-                WARN,
             ));
         }
     }
@@ -104,6 +113,7 @@ impl StudioApp {
         id: &'static str,
         label: &'static str,
         ticket: &Arc<Ticket>,
+        painted: usize,
         page: Option<usize>,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
@@ -113,9 +123,20 @@ impl StudioApp {
                 .settings
                 .sync_review
                 .as_mut()
-                .filter(|r| Arc::ptr_eq(&r.ticket, &ticket))
+                .filter(|r| r.page == painted && Arc::ptr_eq(&r.ticket, &ticket))
             {
                 if let Some(page) = page {
+                    let Some(Ok(plan)) = &current.result else {
+                        return;
+                    };
+                    let Some(rows) = plan.review_rows() else {
+                        return;
+                    };
+                    if plan.expired()
+                        || !Pages::read(rows, current.page).permits(current.page, painted, page)
+                    {
+                        return;
+                    }
                     current.page = page;
                 } else {
                     app.settings.sync_review = None;
@@ -143,6 +164,7 @@ impl StudioApp {
                     "sync-cancel",
                     "Cancel",
                     ticket,
+                    page,
                     None,
                     cx,
                 ));
@@ -156,24 +178,19 @@ impl StudioApp {
                 if let Err(issue) = self.review_owner(ticket, plan) {
                     (explanation(issue), WARN)
                 } else {
-                    let count = plan.changes().map_or(0, |(_, rows)| rows.len());
-                    if page > 0 {
-                        controls = controls.child(Self::sync_review_control(
-                            "sync-page-back",
-                            "Previous",
-                            ticket,
-                            Some(page - 1),
-                            cx,
-                        ));
-                    }
-                    if (page + 1) * PAGE < count {
-                        controls = controls.child(Self::sync_review_control(
-                            "sync-page-next",
-                            "Next",
-                            ticket,
-                            Some(page + 1),
-                            cx,
-                        ));
+                    let rows = plan.review_rows().unwrap_or_default();
+                    let pages = Pages::read(rows, page);
+                    for (id, title, to) in pages.buttons(page) {
+                        if let Some(target) = to {
+                            controls = controls.child(Self::sync_review_control(
+                                id,
+                                title,
+                                ticket,
+                                page,
+                                Some(target),
+                                cx,
+                            ));
+                        }
                     }
                     if let Some((reason, true)) = self.manual_sync_scene(&owner.paths.root) {
                         controls = controls.child(line(reason, WARN));
@@ -183,7 +200,7 @@ impl StudioApp {
                         controls = controls.child(
                             primary("sync-confirm", "Confirm sync once", ACCENT).on_click(
                                 cx.listener(move |app, _, _, cx| {
-                                    app.confirm_sync(&stamp, &review, cx)
+                                    app.confirm_sync(&stamp, &review, page, cx)
                                 }),
                             ),
                         );

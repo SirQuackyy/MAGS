@@ -45,6 +45,8 @@ pub(super) async fn run(
     let details = std::env::var("MAGS_SYNC_DETAILS").as_deref() == Ok("1");
     let impact = std::env::var("MAGS_SYNC_IMPACT").as_deref() == Ok("1");
     let changed_bytes = std::env::var("MAGS_SYNC_IMPACT_BYTES").as_deref() == Ok("1");
+    let pages=std::env::var("MAGS_SYNC_PAGES").as_deref()==Ok("1");
+    ensure!(!pages || (impact && !changed_bytes),"Wrong sync page fixture");
     ensure!(!changed_bytes || impact, "Missing manual impact fixture");
     ensure!((peer as u8) + (details as u8) + (impact as u8) <= 1, "Ambiguous manual sync fixture");
     if (peer || details) && !returning {
@@ -61,6 +63,8 @@ pub(super) async fn run(
     })?;
     let steps: &[&str] = if returning {
         &["return"]
+    } else if pages {
+        &["review","risk","last","first","cancel","review","risk","move","confirm","blocked","restored"]
     } else if impact {
         &["review", "cancel", "review", "move", "confirm", "blocked", "restored"]
     } else if details {
@@ -180,7 +184,7 @@ pub(super) async fn run(
                     std::io::stdout().flush()?;
                 }
                 match step {
-                    "click" | "repeat" | "inspect" | "hide" | "inspect-again" | "review" | "cancel" | "confirm" => {
+                    "click" | "repeat" | "inspect" | "hide" | "inspect-again" | "review" | "cancel" | "confirm" | "risk" | "last" | "first" => {
                         let button = MouseButton::Left;
                         w.dispatch_event(
                             PlatformInput::MouseMove(MouseMoveEvent {

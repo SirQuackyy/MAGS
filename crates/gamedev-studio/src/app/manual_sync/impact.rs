@@ -8,6 +8,8 @@ use studio_core::{
     gitops::inspection::{SyncBlock, SyncImpact},
 };
 
+#[path = "impact/pages.rs"]
+pub(super) mod pages;
 #[path = "impact/panel.rs"]
 pub(super) mod panel;
 type Branch = (Option<String>, Option<String>, bool);
@@ -204,11 +206,13 @@ impl StudioApp {
         &mut self,
         ticket: &Arc<Ticket>,
         plan: &Arc<SyncImpact>,
+        painted: usize,
         cx: &mut Context<Self>,
     ) {
         if !self.editor_unobstructed()
             || !self.settings.sync_review.as_ref().is_some_and(|r| {
-                Arc::ptr_eq(&r.ticket, ticket)
+                r.page == painted
+                    && Arc::ptr_eq(&r.ticket, ticket)
                     && matches!(&r.result,Some(Ok(current)) if Arc::ptr_eq(current,plan))
             })
         {

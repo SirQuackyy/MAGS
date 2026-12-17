@@ -137,9 +137,12 @@ pub(super) fn changes(repo: &Repository) -> Option<(usize, Vec<Change>)> {
 }
 
 pub(super) fn change_labels(rows: &git2::Statuses<'_>) -> (usize, Vec<Change>) {
-    let shown = rows
-        .iter()
-        .take(ROW_LIMIT)
+    (rows.len(), display_changes(rows, ROW_LIMIT))
+}
+
+pub(super) fn display_changes(rows: &git2::Statuses<'_>, limit: usize) -> Vec<Change> {
+    rows.iter()
+        .take(limit)
         .map(|row| {
             let flags = row.status();
             Change {
@@ -148,8 +151,7 @@ pub(super) fn change_labels(rows: &git2::Statuses<'_>) -> (usize, Vec<Change>) {
                 working: describe(flags, false),
             }
         })
-        .collect();
-    (rows.len(), shown)
+        .collect()
 }
 
 fn stage(entry: IndexEntry) -> Stage {

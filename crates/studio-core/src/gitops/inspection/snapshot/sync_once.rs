@@ -112,7 +112,7 @@ impl Identity {
 
 pub struct SyncImpact {
     identity: Identity,
-    changes: Option<(usize, Vec<details::Change>)>,
+    changes: Option<Vec<details::Change>>,
     local_digest: Option<[u8; 32]>,
     checked: Instant,
 }
@@ -122,7 +122,10 @@ impl SyncImpact {
         let (identity, repo) = Identity::capture(root)?;
         let (changes, local_digest) = if let Some(repo) = repo.as_ref() {
             let (rows, digest) = changed_files::capture(repo, &identity.path)?;
-            (Some(details::change_labels(&rows)), Some(digest))
+            (
+                Some(details::display_changes(&rows, rows.len())),
+                Some(digest),
+            )
         } else {
             (None, None)
         };
@@ -156,7 +159,15 @@ impl SyncImpact {
 
     /// At most 100 local display rows. Never use labels to address files.
     pub fn changes(&self) -> Option<(usize, &[details::Change])> {
-        self.changes.as_ref().map(|(n, rows)| (*n, rows.as_slice()))
+        self.review_rows()
+            .map(|rows| (rows.len(), &rows[..rows.len().min(details::ROW_LIMIT)]))
+    }
+
+    /// All reviewed status entries in Git order. The capture already limits
+    /// this to 4096 files. Only the current page is rendered by the desktop.
+    /// The labels are for display only and must never be passed to file APIs.
+    pub fn review_rows(&self) -> Option<&[details::Change]> {
+        self.changes.as_deref()
     }
 
     pub fn age(&self) -> Duration {

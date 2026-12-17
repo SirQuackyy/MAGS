@@ -10,6 +10,7 @@ import zlib
 
 from review_inputs import need
 from sync_impact import ScopeMove
+from sync_pages import Pages
 
 PREVIEWS = {1: "repository", 2: "devices", 5: "jobs", 7: "projects"}
 KEYS = ("ctrl-0 right ctrl-alt-right right ctrl-alt-i ctrl-alt-right down ctrl-alt-right "
@@ -87,9 +88,9 @@ class CheckpointPeer:
                  "Local response changed")
 
 
-def run(binary, out, capture=None, sync=False, contradictions=False, details=False, impact=False, impact_bytes=False):
-    need(sum((details, contradictions, impact, impact_bytes)) <= 1, "Choose a single offline sync peer")
-    impact = impact or impact_bytes
+def run(binary, out, capture=None, sync=False, contradictions=False, details=False, impact=False, impact_bytes=False, pages=False):
+    need(sum((details, contradictions, impact, impact_bytes, pages)) <= 1, "Choose a single offline sync peer")
+    impact = impact or impact_bytes or pages
     sync = sync or contradictions or details or impact
     binary = binary.resolve(strict=True)
     out = out.resolve()
@@ -122,13 +123,26 @@ def run(binary, out, capture=None, sync=False, contradictions=False, details=Fal
         env["MAGS_SYNC_DETAILS"] = "1"
     (root / "Assets").mkdir()
     (root / "Assets/Lighting.txt").write_text("day\n")
+    if pages:
+        env["MAGS_SYNC_PAGES"] = "1"
+        for n in range(105):
+            (root / "Assets" / f"Z{n:03}.txt").write_text("before\n")
     git("add", "Assets")
     git("commit", "-qm", "Check the pier lighting")
     (root / "Assets/Lighting.txt").write_text("evening\n")
     (root / "Assets/Storyboard.txt").write_text("staged separately\n")
     git("add", "Assets/Storyboard.txt")
 
-    move = ScopeMove(root, git, env["MAGS_WORKSPACE_SYNC"], content=impact_bytes) if impact else None
+    if pages:
+        for n in range(105):
+            path = root / "Assets" / f"Z{n:03}.txt"
+            if n == 100:
+                path.unlink()
+            else:
+                path.write_text("after\n")
+        move = Pages(root, git, env["MAGS_WORKSPACE_SYNC"])
+    else:
+        move = ScopeMove(root, git, env["MAGS_WORKSPACE_SYNC"], content=impact_bytes) if impact else None
     if impact:
         env["MAGS_SYNC_IMPACT"] = "1"
         if impact_bytes:
@@ -338,5 +352,7 @@ if __name__ == "__main__":
                         help="Review local edits, cancel, and refuse a same-commit branch change before sync")
     parser.add_argument("--sync-impact-bytes", action="store_true",
                         help="Refuse a same-length edit after review while branch, HEAD, Git status and index stay fixed")
+    parser.add_argument("--sync-pages", action="store_true",
+                        help="Click through 107 changes, jump to a removal and refuse a moved checkout")
     args = parser.parse_args()
-    run(args.binary, args.out, args.capture_helper, args.sync, args.sync_contradictions, args.sync_details, args.sync_impact, args.sync_impact_bytes)
+    run(args.binary, args.out, args.capture_helper, args.sync, args.sync_contradictions, args.sync_details, args.sync_impact, args.sync_impact_bytes, args.sync_pages)

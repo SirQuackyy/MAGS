@@ -234,6 +234,10 @@ fn sync_once_checks_rows_after_the_visible_limit_and_never_stages() {
     let plan = SyncImpact::inspect(root).unwrap();
     let (count, rows) = plan.changes().unwrap();
     assert_eq!((count, rows.len()), (105, 100));
+    let all = plan.review_rows().unwrap();
+    assert_eq!(all.len(), 105);
+    assert_eq!(&all[..100], rows);
+    assert_eq!(all.last().unwrap().path, "light104");
     assert!(rows.iter().all(|r| r.working == "Untracked"));
     fs::write(root.join("light104"), "y").unwrap();
     assert_eq!(SyncImpact::inspect(root).unwrap().changes(), plan.changes());
@@ -243,6 +247,11 @@ fn sync_once_checks_rows_after_the_visible_limit_and_never_stages() {
     fs::rename(root.join("light104"), root.join("light105")).unwrap();
     let later = SyncImpact::inspect(root).unwrap();
     assert_eq!(later.changes(), plan.changes());
+    assert_ne!(later.review_rows(), plan.review_rows());
+    assert_eq!(
+        later.review_rows().unwrap().last().unwrap().path,
+        "light105"
+    );
     assert_eq!(plan.recheck(root), Err(Changed));
     assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
 }
