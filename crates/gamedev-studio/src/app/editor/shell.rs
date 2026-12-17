@@ -1881,15 +1881,7 @@ impl StudioApp {
             .h(px(25.))
             .px_2()
             .gap_3()
-            .child(
-                div()
-                    .text_color(rgb(if e.connected { OK } else { WARN }))
-                    .child(if e.connected {
-                        "●  Unity connected"
-                    } else {
-                        "○  Unity unavailable"
-                    }),
-            )
+            .child(e.diagnostics.status(e.connected,cx))
             .child(label(e.message.clone()))
             .child(div().flex_1())
             .when(playing, |d| d.child("Play Mode · temporary"))
@@ -1906,6 +1898,7 @@ impl StudioApp {
             .children(marker)
             .child(top)
             .child(body)
+            .when(e.diagnostics.open,|d|d.child(e.diagnostics.panel(e.busy,height,cx)))
             .child(status);
         Self::editor_pointer(root, width, height, cx)
     }

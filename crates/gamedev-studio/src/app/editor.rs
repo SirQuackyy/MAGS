@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use studio_core::editor_session::{EditorSession, Frame, PreviewGate, PreviewSize, HEIGHT, WIDTH};
 mod activity;
+mod connection_history;
+use studio_core::editor_session::diagnostics::History;
 mod align;
 mod build_profile;
 mod camera;
@@ -201,23 +203,22 @@ async fn work(
     activity: Arc<activity::Activity>,
     preview_size: PreviewSize,
     scene_focus: scene_dispatch::SceneFocus,
+    history: History,
     save_origin: impl Fn(&std::path::Path) -> bool + Send + Sync,
 ) -> Result<()> {
-    let editor = EditorSession::attach(&root).await?;
+    let editor = history.observe("Connect", Instant::now(), EditorSession::attach(&root)).await?;
     tx.send(Reply::Connected(editor.version.clone())).await?;
     let modern = editor.supports("editor_objects") && editor.epoch.is_some();
     if modern {
         tx.send(Reply::Snapshot(
-            editor
-                .request("editor_objects", json!({"action":"snapshot"}))
-                .await?,
+            history.observe("Hierarchy",Instant::now(),
+                editor.request("editor_objects",json!({"action":"snapshot"}))).await?,
         ))
         .await?;
     } else {
         tx.send(Reply::Legacy(
-            editor
-                .request("scene_graph", json!({"includeComponents":false}))
-                .await?,
+            history.observe("Legacy hierarchy",Instant::now(),
+                editor.request("scene_graph",json!({"includeComponents":false}))).await?,
             editor
                 .request("play_mode", json!({"action":"status"}))
                 .await
@@ -382,7 +383,7 @@ async fn work(
                         }
                         #[cfg(unix)]
                         preview_tx.send_replace(PreviewGate::saving());
-                        let result = editor.change_scene(args.clone()).await;
+                        let result = history.observe(op.title(),start,editor.change_scene(args.clone())).await;
                         if rx.is_closed() { break; }
                         ensure!(save_origin(&root), "Project changed. Check the scene in Unity.");
                         let (snapshot, message, changed) = result.map_err(|_| anyhow::anyhow!(
@@ -401,7 +402,7 @@ async fn work(
                         let action = if args["action"] == "save" { "save" } else { "saveAs" };
                         #[cfg(unix)]
                         preview_tx.send_replace(PreviewGate::saving());
-                        let receipt = editor.request("editor_objects", args.clone()).await;
+                        let receipt = history.observe(op.title(),start,editor.request("editor_objects", args.clone())).await;
                         let saved = receipt.is_ok();
                         let message = match &receipt {
                             Ok(_) => "Scene saved",
@@ -412,7 +413,7 @@ async fn work(
                         if rx.is_closed() { break; }
                         let minimum = receipt.as_ref().ok().and_then(|v| v["revision"].as_u64())
                             .or_else(|| args["revision"].as_u64()).unwrap_or_default();
-                        let status = editor.status_after_save(minimum).await;
+                        let status = history.observe("Check saved scene",Instant::now(),editor.status_after_save(minimum)).await;
                         match status {
                             Ok(state) if save_origin(&root) => {
                                 let preview = PreviewGate::resumed(now());
@@ -430,7 +431,7 @@ async fn work(
                         continue;
                     }
                 }
-                let result=match &op {
+                let result=history.observe(op.title(),start,async {match &op {
                     Operation::Objects(args) if matches!(args["action"].as_str(),Some("pick"|"frame"|"begin"|"handleMode"|"alignToView"|"snapQuery"))=>{
                         let (generation,camera)=camera_rx.borrow().clone();
                         let mut payload=args.clone();
@@ -454,7 +455,7 @@ async fn work(
                         ensure!(path.starts_with(root.canonicalize()?.join("Library/AgentBridge/shots")) && path.extension().is_some_and(|s|s=="png"),"Invalid camera still");
                         Ok(json!({"path":path}))
                     }.await,
-                };
+                }}).await;
                 if scene_dispatch::scoped(&op) {
                     ensure!(save_origin(&root), "Project changed. Reconnect to refresh the selection.");
                 }
@@ -464,16 +465,20 @@ async fn work(
             },
             _=interval.tick()=>{
                 if rx.is_closed(){break}
-                if modern {
-                    let state=editor.request("editor_objects",json!({"action":"status","componentOverview":true})).await?;
-                    tx.send(Reply::Poll(state)).await?;
-                } else {
+                let state=history.monitor(async {
+                    if modern {
+                        let state=editor.request("editor_objects",json!({"action":"status","componentOverview":true})).await?;
+                        ensure!(state["epoch"].as_str()==editor.epoch.as_deref(),"Editor session reloaded");
+                        return Ok(Some(state));
+                    }
                     let heartbeat=editor.validate()?;
                     if editor.supports("play_mode") {
                         let mode=editor.request("play_mode",json!({"action":"status"})).await?;
-                        tx.send(Reply::Poll(json!({"playing":heartbeat.is_playing,"paused":mode["isPaused"]}))).await?;
+                        return Ok(Some(json!({"playing":heartbeat.is_playing,"paused":mode["isPaused"]})));
                     }
-                }
+                    Ok(None)
+                }).await?;
+                if let Some(state)=state { tx.send(Reply::Poll(state)).await?; }
             }
         }
     }
@@ -570,6 +575,7 @@ pub(super) struct Editor {
     legacy: bool,
     lab: Option<PathBuf>,
     opening_unity: bool,
+    diagnostics: connection_history::Panel,
     components: components::Components,
     #[cfg(debug_assertions)]
     unity_focus_requests: usize,
@@ -911,6 +917,7 @@ impl Editor {
     }
 
     fn received(&mut self, update: Reply) {
+        self.diagnostics.received(&update);
         match update {
             Reply::Connected(version) => {
                 self.version = version;
@@ -1416,6 +1423,7 @@ impl StudioApp {
                 .is_some_and(|l| Some(&l.root) == root.as_ref())
             {
                 next.preview_size = e.preview_size;
+                next.diagnostics = e.diagnostics.reconnect();
                 next.last_tests = e.last_tests.take();
                 e.release();
                 next.journal = std::mem::take(&mut e.journal);
@@ -1531,6 +1539,7 @@ impl StudioApp {
             let owner = self.backend.studio().map(|s| Arc::downgrade(&s));
             let lab = e.lab.clone();
             let scene_focus = e.scene_focus.clone();
+            let history = e.diagnostics.history.clone();
             let save_origin = move |path: &std::path::Path| {
                 let Some(backend) = backend.upgrade() else {
                     return false;
@@ -1555,6 +1564,7 @@ impl StudioApp {
                     activity,
                     preview_size,
                     scene_focus,
+                    history,
                     save_origin,
                 )
                 .await

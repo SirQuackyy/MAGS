@@ -65,6 +65,10 @@ impl StudioApp {
                 }
             }));
         }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("connection-history") {
+            self.check_connection_history(cx);
+            return;
+        }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("scene-documents") {
             self.check_scene_documents(cx);
             return;

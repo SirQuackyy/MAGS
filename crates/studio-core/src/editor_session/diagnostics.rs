@@ -74,6 +74,7 @@ fn reason(error: &anyhow::Error) -> &'static str {
         "Unity busy" => "Editor busy",
         "Incompatible Editor heartbeat" => "Unsupported bridge",
         "Editor restarted" => "Editor restarted",
+        "Editor session reloaded" => "Editor reloaded",
         "Unsupported by attached AgentBridge" | "Editor upgrade required" => "Unsupported command",
         _ if text.contains("timed out") => "Timed out",
         _ if text.contains("receipt") => "Awaiting original receipt",
@@ -123,6 +124,21 @@ impl History {
         let result = CURRENT.scope((self.clone(), start), work).await;
         if let Err(ref error) = result {
             self.update(start, |r| r.issue = Some(reason(error)));
+        }
+        result
+    }
+    /// Normal status traffic must not evict an operator's request. Keep the
+    /// timeline only when a poll actually ends the interactive session.
+    pub async fn monitor<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
+        let sample = History::default();
+        let result = sample
+            .observe("Connection check", Instant::now(), work)
+            .await;
+        if result.is_err() {
+            if let (Ok(mut h), Some(r)) = (self.0.lock(), sample.rows().pop()) {
+                h.truncate(23);
+                h.push_front(r);
+            }
         }
         result
     }
