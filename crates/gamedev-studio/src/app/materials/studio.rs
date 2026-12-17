@@ -1,7 +1,8 @@
 //! Material editing in the opt-in desktop. The existing library, paid
 //! generator and Unity handoff are shared with the original panel.
 use super::*;
-use crate::app::perf::tip;
+use crate::app::{editor::{routes::measure_tool, OutputScope}, perf::tip};
+use std::sync::Arc;
 use gpui::{FontWeight, ObjectFit};
 
 const CHANNELS: [&str; 7] = [
@@ -57,10 +58,13 @@ impl StudioApp {
             .chain(set.built.files.iter().map(|(_, f)| f.clone()))
             .collect::<Vec<_>>();
         let selected = m.draft.channel.min(paths.len() - 1);
+        let displayed = Arc::downgrade(set);
+        let origin = OutputScope::capture(self);
         let mut strip = div().flex().gap_1().h(px(37.)).min_w_0();
         for (i, path) in paths.iter().enumerate() {
-            strip = strip.child(
-                div()
+            let painted = displayed.clone();
+            let scope = origin.clone();
+            let tile = div()
                     .id(("material-channel", i))
                     .flex_1()
                     .min_w_0()
@@ -74,10 +78,15 @@ impl StudioApp {
                     .hover(|d| d.border_color(rgb(ACCENT)))
                     .child(img(path.clone()).size_full().object_fit(ObjectFit::Contain))
                     .on_click(cx.listener(move |app, _, _, cx| {
-                        app.materials.draft.channel = i;
-                        cx.notify()
-                    })),
-            );
+                        if scope.as_ref().is_some_and(|scope| scope.current(app))
+                            && app.materials.draft.set.as_ref().is_some_and(|current|
+                                painted.ptr_eq(&Arc::downgrade(current)))
+                        {
+                            app.materials.draft.channel = i;
+                            cx.notify();
+                        }
+                    }));
+            strip = strip.child(measure_tool("material-normal", i == 2, tile, cx));
         }
         stage = stage
             .child(
@@ -101,11 +110,22 @@ impl StudioApp {
                     ))),
             )
             .child(
-                button("inspect-draft", "Inspect all 7 files  ↗", ACCENT).on_click(cx.listener(
-                    move |app, _, _, cx| {
-                        app.inspect_tool_files_at(paths.clone(), Some(selected), "Material maps", cx)
-                    },
-                )),
+                measure_tool("material-inspect", true,
+                    button("inspect-draft", "Inspect all 7 files  ↗", ACCENT).on_click(cx.listener(
+                        move |app, _, _, cx| {
+                            let draft = &app.materials.draft;
+                            if app.tab == crate::app::Tab::Materials
+                                && origin.as_ref().is_some_and(|scope| scope.current(app))
+                                && draft.channel == selected
+                                && draft.set.as_ref().is_some_and(|current|
+                                    displayed.ptr_eq(&Arc::downgrade(current)))
+                            {
+                                app.inspect_tool_files_at(paths.clone(), Some(selected), "Material maps", cx);
+                            }
+                        },
+                    )),
+                    cx,
+                ),
             );
         stage
     }
@@ -226,7 +246,7 @@ impl StudioApp {
                     .on_click(cx.listener(|app, _, _, cx| app.mat_pick(cx))),
             )
             .child(
-                button(
+                measure_tool("material-sample", true, button(
                     "material-sample",
                     "Local sample",
                     if m.draft.sample { ACCENT } else { MUTED },
@@ -238,7 +258,7 @@ impl StudioApp {
                     ui.draft.channel = 0;
                     ui.draft.recipe = None;
                     app.mat_render(cx);
-                })),
+                })), cx),
             )
             .child(caption(source_name).min_w_0().truncate().ml_1());
         let mut presets = div().flex().flex_wrap().items_center().gap_1();
@@ -391,6 +411,10 @@ impl StudioApp {
             return;
         }
         self.tab = crate::app::Tab::Materials;
+        if std::env::var_os("MAGS_CHECK_MATERIAL_OUTPUTS").is_some() {
+            self._tasks.push(cx.spawn(review_check::run));
+            return;
+        }
         self._tasks.push(cx.spawn(async move |this,cx|{
             for (step,x,y) in [("sample",396.,305.),("normal",353.,605.),("adjust",828.,449.),("inspect",356.,664.),("return",0.,0.),("finish",0.,0.)] {
                 cx.background_executor().timer(Duration::from_millis(1550)).await;
@@ -417,3 +441,6 @@ impl StudioApp {
         }));
     }
 }
+
+#[cfg(debug_assertions)]
+mod review_check;

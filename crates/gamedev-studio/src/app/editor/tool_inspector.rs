@@ -216,6 +216,7 @@ impl StudioApp {
             return None;
         }
         let origin = self.output_root();
+        let output_scope = OutputScope::capture(self);
         let active_tool = self.editor.tool_detail;
         let music = origin
             .as_deref()
@@ -336,7 +337,7 @@ impl StudioApp {
                 })
                 .on_click(cx.listener(move |app, _, _, cx| {
                     if app.tab != tab
-                        || app.output_root() != origin
+                        || !output_scope.as_ref().is_some_and(|scope| scope.current(app))
                         || app.editor.tool_detail != active_tool
                     {
                         return;

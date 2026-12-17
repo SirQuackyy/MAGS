@@ -531,6 +531,7 @@ pub(super) struct Browser {
     decision_notice: Option<String>,
     media_current: bool,
     scan: bool,
+    tool_set: bool,
     reference: Option<Photo>,
     repeat: repeat::Repeat,
     crisp: bool,
@@ -788,6 +789,31 @@ impl StudioApp {
         })
     }
 
+    pub(in crate::app) fn lab_tool_set(
+        &self,
+        paths: &[PathBuf],
+        selection: usize,
+        source: &str,
+    ) -> Option<(std::sync::Weak<()>, String)> {
+        let b = &self.editor.outputs;
+        let root = b.root.as_ref()?;
+        let loaded = b.loaded.as_ref()?;
+        if self.tab != Tab::Review
+            || !b.tool_set
+            || b.files.len() != paths.len()
+            || !b.files.iter().zip(paths).all(|(item, path)|
+                item.root == *root && root.join(&item.rel) == *path
+                    && item.source == source && item.review.is_none())
+            || !b.chosen.as_ref().is_some_and(|item| b.files.get(selection).is_some_and(|v| item.same(v)))
+            || loaded.photo.is_none()
+            || self.editor.cached.is_none()
+            || !self.editor.review_with_scene()
+        {
+            return None;
+        }
+        Some((Arc::downgrade(&b.decision_visit), loaded.sha.clone()))
+    }
+
     pub(in crate::app) fn lab_output_browser_empty(&self) -> bool {
         let b = &self.editor.outputs;
         b.root.is_none() && b.files.is_empty() && b.chosen.is_none() && b.loaded.is_none()
@@ -803,6 +829,11 @@ impl StudioApp {
             .or_else(|| self.backend.studio().map(|s| s.paths.root.clone()))
     }
     fn scan_outputs(&mut self, prefer: Option<PathBuf>, cx: &mut Context<Self>) {
+        if self.editor.outputs.tool_set {
+            let previous = self.editor.outputs.previous;
+            self.editor.outputs.close(cx);
+            self.editor.outputs.previous = previous;
+        }
         let Some(scope) = OutputScope::capture(self) else {
             return;
         };
@@ -935,6 +966,23 @@ impl StudioApp {
         })
         .detach();
     }
+    fn refresh_outputs(&mut self, cx: &mut Context<Self>) {
+        let browser = &self.editor.outputs;
+        if !browser.tool_set {
+            self.scan_outputs(None, cx);
+            return;
+        }
+
+        let chosen = browser.chosen.as_ref()
+            .and_then(|selected| browser.files.iter().find(|item| item.same(selected)))
+            .or_else(|| browser.files.iter().find(|item| browser.filtered(item)))
+            .cloned();
+        if let Some(item) = chosen {
+            self.select_output(item, cx);
+            cx.notify();
+        }
+    }
+
     fn select_output(&mut self, it: Item, cx: &mut Context<Self>) {
         self.open_output(it, false, cx);
     }
@@ -1764,14 +1812,24 @@ impl StudioApp {
             .child(
                 row()
                     .p_2()
+                    .flex_wrap()
                     .child(
                         tool("browse-outputs", "Open files…", false)
                             .on_click(OutputScope::click(&scope, cx, |s, _, cx| s.pick_outputs(cx))),
                     )
                     .child(
-                        tool("rescan", "Refresh", false)
+                        routes::measure_tool(
+                            "refresh-output",
+                            true,
+                            tool("rescan", "Refresh", false)
+                                .on_click(OutputScope::click(&scope, cx, |s, _, cx| s.refresh_outputs(cx))),
+                            cx,
+                        ),
+                    )
+                    .when(b.tool_set, |d| d.child(
+                        tool("project-outputs", "Project outputs", false)
                             .on_click(OutputScope::click(&scope, cx, |s, _, cx| s.scan_outputs(None, cx))),
-                    ),
+                    )),
             );
         let title = entry
             .map(Item::name)
@@ -1850,7 +1908,7 @@ impl StudioApp {
                         row()
                             .child(label("File size"))
                             .child(div().flex_1())
-                            .child(format!("{:.1} KiB", before.map_or(l.bytes, |v|v.bytes) as f64 / 1024.)),
+                            .child(comparison::impact::size(u128::from(before.map_or(l.bytes, |v| v.bytes)))),
                     )
                     .child(
                         row()
@@ -2368,7 +2426,7 @@ impl StudioApp {
                     .on_click(OutputScope::click(&scope, cx, move |s, _, cx| s.select_output(owner.clone(), cx))),
                 cx,
             ));
-        } else if let Some(i) = selected {
+        } else if let Some(i) = selected.filter(|_| count > 1) {
             for (id, txt, next) in [("prev-out", "‹", false), ("next-out", "›", true)] {
                 let it = filtered[(i + if next { 1 } else { count - 1 }) % count].clone();
                 if next {
@@ -3137,6 +3195,7 @@ impl StudioApp {
         b.close(cx);
         b.previous = Some(self.tab);
         b.root = Some(root);
+        b.tool_set = true;
         b.files = list;
         self.tab = Tab::Review;
         self.select_output(first, cx);
