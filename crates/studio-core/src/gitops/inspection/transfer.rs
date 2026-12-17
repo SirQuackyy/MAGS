@@ -1,10 +1,12 @@
 //! A preview of tracked commits only. No contact with a remote, credentials,
 //! smudge filters, project writes or assumptions about an archive branch.
+mod compare;
 use super::details::{label, ROW_LIMIT};
 use git2::{Delta, DiffOptions, Oid, Repository};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct BranchPreview {
+    pub tracked_ref: Option<String>,
     pub upstream: String,
     pub base: String,
     pub incoming: usize,
@@ -14,6 +16,7 @@ pub struct BranchPreview {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TransferFile {
+    exact: bool,
     pub path: String,
     pub incoming: bool,
     pub change: &'static str,
@@ -38,8 +41,10 @@ pub(super) fn preview(repo: &Repository, local: Oid, upstream: Oid) -> Option<Br
         for delta in diff.deltas().take(ROW_LIMIT) {
             let old = delta.old_file();
             let new = delta.new_file();
-            let path = label(new.path_bytes().or_else(|| old.path_bytes())?);
+            let raw = new.path_bytes().or_else(|| old.path_bytes())?;
+            let path = label(raw);
             files.push(TransferFile {
+                exact: path.as_bytes() == raw,
                 path,
                 incoming,
                 change: match delta.status() {
@@ -58,6 +63,7 @@ pub(super) fn preview(repo: &Repository, local: Oid, upstream: Oid) -> Option<Br
     let incoming = changes(upstream, true)?;
     let outgoing = changes(local, false)?;
     Some(BranchPreview {
+        tracked_ref: None,
         upstream: upstream.to_string(),
         base: base.to_string(),
         incoming,

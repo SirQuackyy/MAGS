@@ -92,7 +92,13 @@ fn inspect_root(root: &Path, browse: bool) -> Option<RepositoryStatus> {
                 let tracked = upstream.get().target()?;
                 let counts = repo.graph_ahead_behind(local, tracked).ok()?;
                 if browse && local != tracked {
-                    transfer = transfer::preview(&repo, local, tracked);
+                    transfer = transfer::preview(&repo, local, tracked).map(|mut plan| {
+                        plan.tracked_ref = std::str::from_utf8(upstream.get().name_bytes())
+                            .ok()
+                            .filter(|name| details::label(name.as_bytes()) == *name)
+                            .map(str::to_owned);
+                        plan
+                    });
                 }
                 Some(counts)
             })();
