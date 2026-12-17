@@ -32,6 +32,10 @@ import SwiftUI
     private(set) var ticket:String?
     private var readCount=0
     private var step=0
+    private var summaries=Set<String>()
+    func claimSummary()->Bool {
+        ["review","held"].contains(next) && summaries.insert(next).inserted
+    }
     private let sequence=["ready","changed","lfs","review","lost","away","held","rejected"]
     private let suite="MAGS.MergeSimulator."+UUID().uuidString
     var next:String {step<sequence.count ? sequence[step]:"done"}
@@ -78,7 +82,7 @@ import SwiftUI
                             clientId:"offlinefixture",commit:scope)
         let transport=Transport(profile:profile,token:"fixture"){[weak self] req in
             guard let self else{throw Issue.stale}
-            return try await self.reply(req)
+            return try await MainActor.run {try self.reply(req)}
         }
         let app=Studio(mergeSimulator:transport,defaults:UserDefaults(suiteName:suite)!)
         app.workspaceName=project

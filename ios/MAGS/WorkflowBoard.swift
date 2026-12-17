@@ -1786,6 +1786,13 @@ private struct MergeRecovery:View {
                 progress(verified?.validation?.last ?? o.inboxLabel)
             } else if let v=verified,let o=offer {
                 summary(v)
+                    #if DEBUG && targetEnvironment(simulator) && MAGS_MERGE_FIXTURE
+                    .onAppear {
+                        // A List reuses the progress row when loading completes.
+                        // Start once from the displayed summary, never its cancelled load task.
+                        if simulator.claimSummary() {Task {await exerciseRepair()}}
+                    }
+                    #endif
                 if let pendingApply {
                     PendingPhoneDecision(identity:pendingApply,device:host)
                     Text("Apply is locked for this proposal. Refresh to check the original request or review a new proposal.")
@@ -1811,12 +1818,7 @@ private struct MergeRecovery:View {
                 Text("Waiting for a repair option from this desktop. Keep MAGS open and check its connection.").font(.footnote)
             }
         }
-        .task(id:revision+String(reload)){
-            await load()
-            #if DEBUG && targetEnvironment(simulator) && MAGS_MERGE_FIXTURE
-            await exerciseRepair()
-            #endif
-        }
+        .task(id:revision+String(reload)){await load()}
         .task(id:peerKey+revision+target){await loadAdvice()}
         .onChange(of:revision){_,_ in
             approval=nil;showApproval=false;showAll=false;search="";showOptions=false
