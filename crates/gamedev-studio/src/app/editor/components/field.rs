@@ -48,6 +48,76 @@ fn text_for(value: &Value) -> String {
         _ => value.to_string(),
     }
 }
+fn nonzero_significand(s: &str) -> bool {
+    s.split(['e', 'E'])
+        .next()
+        .unwrap_or_default()
+        .bytes()
+        .any(|b| matches!(b, b'1'..=b'9'))
+}
+
+// Preserve integer precision even beyond the exact range of a JSON double.
+// Unity independently checks the serialized type and the full input range.
+fn script_number(kind: &str, text: &str) -> Result<String> {
+    let text = text.trim();
+    ensure!(
+        !text.is_empty() && text.len() <= 64,
+        "Enter a number of at most 64 characters."
+    );
+    let invalid = || anyhow::anyhow!("Enter a whole number in the {kind} range.");
+    Ok(match kind {
+        "Int8" => text.parse::<i8>().map_err(|_| invalid())?.to_string(),
+        "UInt8" => text.parse::<u8>().map_err(|_| invalid())?.to_string(),
+        "Int16" => text.parse::<i16>().map_err(|_| invalid())?.to_string(),
+        "UInt16" => text.parse::<u16>().map_err(|_| invalid())?.to_string(),
+        "UInt32" => text.parse::<u32>().map_err(|_| invalid())?.to_string(),
+        "Int64" => text.parse::<i64>().map_err(|_| invalid())?.to_string(),
+        "UInt64" => text.parse::<u64>().map_err(|_| invalid())?.to_string(),
+        "Double" => {
+            let n = text
+                .parse::<f64>()
+                .map_err(|_| anyhow::anyhow!("Enter a double precision number."))?;
+            ensure!(
+                n.is_finite() && (n != 0. || !nonzero_significand(text)),
+                "Enter a finite, representable double."
+            );
+            text.to_owned()
+        }
+        _ => anyhow::bail!("Use Unity for this property type."),
+    })
+}
+
+pub(super) fn number_edit(p: &Value) -> Option<&str> {
+    let kind = p["numberEdit"].as_str()?;
+    let path = p["path"].as_str()?;
+    let value = p["value"].as_str()?;
+    if p["kind"] != "summary"
+        || p["editable"] != false
+        || p["depth"] != 0
+        || p["browseChildren"] == true
+        || !p["displayValues"].is_null()
+        || !p["coordinateEdit"].is_null()
+        || path.is_empty()
+        || path.contains('.')
+        || script_number(kind, value).ok()? != value
+    {
+        return None;
+    }
+    Some(kind)
+}
+
+fn prepare_field_edit(request: &mut Value, text: &str) -> Result<()> {
+    let kind = request["kind"].as_str().unwrap_or_default();
+    let value = parse(kind, text)?;
+    if kind == "Double" {
+        let n = value.as_str().unwrap_or_default().parse::<f64>()?;
+        request["numberBits"] = json!(format!("{:016x}", n.to_bits()));
+    }
+    request["op"] = json!("set");
+    request["value"] = value;
+    Ok(())
+}
+
 fn parse(kind: &str, text: &str) -> Result<Value> {
     let real = |s: &str| -> Result<Value> {
         let n = s
@@ -56,13 +126,7 @@ fn parse(kind: &str, text: &str) -> Result<Value> {
             .map_err(|_| anyhow::anyhow!("Enter a number."))?;
         ensure!(n.is_finite(), "Enter a finite number.");
         ensure!(
-            n != 0.0
-                || !s
-                    .split(['e', 'E'])
-                    .next()
-                    .unwrap_or_default()
-                    .bytes()
-                    .any(|b| matches!(b, b'1'..=b'9')),
+            n != 0.0 || !nonzero_significand(s),
             "Number is too small for a Unity float."
         );
         Ok(json!(n))
@@ -74,6 +138,9 @@ fn parse(kind: &str, text: &str) -> Result<Value> {
     };
     Ok(match kind {
         "int" => whole(text)?,
+        "Int8" | "UInt8" | "Int16" | "UInt16" | "UInt32" | "Int64" | "UInt64" | "Double" => {
+            Value::String(script_number(kind, text)?)
+        }
         "Vector2Int" | "Vector3Int" | "Rect" | "RectInt" | "Bounds" | "BoundsInt" => {
             let count = match kind {
                 "Vector2Int" => 2,
@@ -243,8 +310,7 @@ impl StudioApp {
                     );
                     request = json!({"op":"catalog","page":0,"query":text.trim()});
                 } else {
-                    request["op"] = json!("set");
-                    request["value"] = parse(request["kind"].as_str().unwrap_or_default(), &text)?;
+                    prepare_field_edit(&mut request, &text)?;
                 }
                 Ok(())
             })();
@@ -317,6 +383,14 @@ impl StudioApp {
             "Search by name or category. Leave blank to browse all."
         } else {
             match draft.command["kind"].as_str() {
+                Some("Int8") => "Signed byte  ·  −128 to 127",
+                Some("UInt8") => "Byte  ·  0 to 255",
+                Some("Int16") => "Signed short  ·  −32,768 to 32,767",
+                Some("UInt16") => "Unsigned short  ·  0 to 65,535",
+                Some("UInt32") => "Unsigned integer  ·  0 to 4,294,967,295",
+                Some("Int64") => "Signed 64-bit integer  ·  Enter all digits",
+                Some("UInt64") => "Unsigned 64-bit integer  ·  Enter all digits",
+                Some("Double") => "Double precision  ·  Decimal or scientific notation",
                 Some("Vector2Int") => "Whole numbers  ·  X, Y",
                 Some("Vector3Int") => "Whole numbers  ·  X, Y, Z",
                 Some("Rect") => "Origin X, Y, Width, Height",
@@ -394,6 +468,44 @@ impl StudioApp {
                 .child(panel),
         )
     }
+}
+
+#[test]
+fn script_numbers_keep_full_integer_precision_and_reject_invalid_values_before_dispatch() {
+    for (kind, good, bad) in [
+        ("Int8", "-128", "-129"),
+        ("UInt8", "255", "256"),
+        ("Int16", "-32768", "-32769"),
+        ("UInt16", "65535", "65536"),
+        ("UInt32", "4294967295", "4294967296"),
+        ("Int64", "-9223372036854775808", "-9223372036854775809"),
+        ("UInt64", "18446744073709551615", "18446744073709551616"),
+        ("Double", "1.0000000000000002", "1e-500"),
+    ] {
+        let mut draft = json!({"op":"edit","kind":kind,"value":good});
+        for text in [bad, "", "NaN", "Inf", "1,234", "0x00", "1e400"] {
+            let original = draft.clone();
+            assert!(
+                prepare_field_edit(&mut draft, text).is_err(),
+                "{kind} {text}"
+            );
+            assert_eq!(draft, original);
+        }
+        prepare_field_edit(&mut draft, good).unwrap();
+        assert_eq!(draft["op"], "set");
+        assert_eq!(draft["value"], good);
+        if kind == "Double" {
+            assert_eq!(draft["numberBits"], "3ff0000000000001");
+        } else {
+            assert!(draft.get("numberBits").is_none());
+        }
+    }
+    let mut draft = json!({"op":"edit","kind":"Double"});
+    prepare_field_edit(&mut draft, "-0").unwrap();
+    assert_eq!(draft["numberBits"], "8000000000000000");
+    assert_eq!(parse("UInt32", " 00042 ").unwrap(), "42");
+    assert!(parse("UInt64", "-1").is_err());
+    assert!(parse("Int64", "5.0").is_err());
 }
 
 #[test]

@@ -22,7 +22,7 @@ fn can_edit(key: &str, p: &Value) -> bool {
         return false;
     }
     if p["kind"] == "summary" {
-        return coordinate_edit(p).is_some();
+        return summary_edit(p).is_some();
     }
     if p["editable"] != true {
         return false;
@@ -50,9 +50,14 @@ fn request(key: &str, p: &Value, forward: bool) -> Option<Value> {
         return None;
     }
     let path = text(p, "path");
-    if let Some(kind) = coordinate_edit(p) {
+    if let Some(kind) = summary_edit(p) {
+        let value = if p["coordinateEdit"].is_string() {
+            &p["displayValues"]
+        } else {
+            &p["value"]
+        };
         return Some(json!({"op":"edit","key":key,"path":path,"kind":kind,
-            "label":p["label"],"value":p["displayValues"]}));
+            "label":p["label"],"value":value}));
     }
     let kind = text(p, "kind");
     let value = match kind {
@@ -147,8 +152,8 @@ pub(super) fn revert_request(data: &Value, path: &str) -> Option<Value> {
         return None;
     }
     let mut saved = p.clone();
-    let coordinate = coordinate_edit(p);
-    saved[if coordinate.is_some() {
+    let special = summary_edit(p);
+    saved[if p["coordinateEdit"].is_string() {
         "displayValues"
     } else {
         "value"
@@ -168,7 +173,7 @@ pub(super) fn revert_request(data: &Value, path: &str) -> Option<Value> {
     };
     Some(
         json!({"op":"revert","key":key,"path":path,"label":item["name"],"field":p["label"],
-        "slot":slot,"type":item["type"],"kind":coordinate.unwrap_or_else(|| text(p,"kind")),"source":source,"proof":proof,
+        "slot":slot,"type":item["type"],"kind":special.unwrap_or_else(|| text(p,"kind")),"source":source,"proof":proof,
         "before":display(p),"after":display(&saved),"signature":data["signature"],
         "page":data["page"].as_u64()?,"propertyPage":detail["page"].as_u64()?}),
     )
@@ -284,7 +289,7 @@ impl Cards<'_> {
             let title = text(p, "label");
             let path = text(p, "path");
             let name = if title.is_empty() { path } else { title };
-            let kind = coordinate_edit(p).unwrap_or_else(|| text(p, "kind"));
+            let kind = summary_edit(p).unwrap_or_else(|| text(p, "kind"));
             let reason = text(p, "reason");
             let preview = coordinates::read(p);
             let value = preview
@@ -566,6 +571,32 @@ mod tests {
             item[blocked] = json!(true);
             assert!(!can_expand(&item) && !has_detail(&item, &detail));
             item[blocked] = json!(false);
+        }
+    }
+
+    #[test]
+    fn script_number_controls_require_typed_and_unambiguous_text_from_unity() {
+        let row = json!({"path":"id","label":"ID","value":"18446744073709551615","depth":0,
+            "kind":"summary","numberEdit":"UInt64","editable":false});
+        let edit = request("component", &row, true).unwrap();
+        assert_eq!(edit["op"], "edit");
+        assert_eq!(edit["kind"], "UInt64");
+        assert_eq!(edit["value"], "18446744073709551615");
+        for (key, changed) in [
+            ("depth", json!(1)),
+            ("numberEdit", Value::Null),
+            ("numberEdit", json!("Int64")),
+            ("path", json!("id.Array.data[0]")),
+            ("value", json!(u64::MAX)),
+            ("value", json!("18446744073709551616")),
+            ("value", json!("01")),
+            ("value", json!("-1")),
+            ("coordinateEdit", json!("Rect")),
+            ("displayValues", json!([1, 2])),
+        ] {
+            let mut bad = row.clone();
+            bad[key] = changed;
+            assert!(request("component", &bad, true).is_none(), "{key}");
         }
     }
 

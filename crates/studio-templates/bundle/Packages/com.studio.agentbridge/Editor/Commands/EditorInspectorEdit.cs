@@ -165,10 +165,10 @@ namespace Studio.AgentBridge
         // SerializedProperty bypasses the built-in Range and Min drawers.
         // Only resolve the value fields exposed by Visible (no arrays or
         // managed references). Never invoke a custom inspector to validate.
-        static void CheckLimits(SerializedProperty p,double value)
+        static FieldInfo ScriptField(SerializedProperty p)
         {
             var owner=p.serializedObject.targetObject;
-            if (!(owner is MonoBehaviour) && !(owner is ScriptableObject)) return;
+            if (!(owner is MonoBehaviour) && !(owner is ScriptableObject)) return null;
             var type=owner.GetType();
             FieldInfo field=null;
             foreach (var part in p.propertyPath.Split('.'))
@@ -177,9 +177,16 @@ namespace Studio.AgentBridge
                 for (var t=type;t!=null && field==null;t=t.BaseType)
                     field=t.GetField(part,BindingFlags.Instance|BindingFlags.DeclaredOnly|
                         BindingFlags.Public|BindingFlags.NonPublic);
-                if (field==null) return;
+                if (field==null) return null;
                 type=field.FieldType;
             }
+            return field;
+        }
+
+        static void CheckLimits(SerializedProperty p,double value)
+        {
+            var field=ScriptField(p);
+            if (field==null) return;
             bool integer=p.propertyType==SerializedPropertyType.Integer;
             double Bound(float n) => integer ? Math.Truncate(n) : n;
             var min=field?.GetCustomAttribute<MinAttribute>();
@@ -191,6 +198,69 @@ namespace Studio.AgentBridge
                 throw new CliException("Open this range field in Unity.");
             if (!(value>=Bound(range.min) && value<=Bound(range.max)))
                 throw new CliException($"Enter a value between {Bound(range.min)} and {Bound(range.max)}.");
+        }
+
+        // Extra numeric types use invariant text on the wire, including
+        // UInt64 values that cannot pass through a floating-point JSON number.
+        // Restrict new support to plain, directly declared or inherited script
+        // fields. Native integer IDs and fields with drawers stay in Unity.
+        internal static string ScriptNumberKind(SerializedProperty p)
+        {
+            if (p.depth!=0 || (p.propertyType!=SerializedPropertyType.Integer &&
+                p.propertyType!=SerializedPropertyType.Float)) return null;
+            var field=ScriptField(p);
+            if (field==null || field.IsInitOnly || field.IsDefined(typeof(PropertyAttribute),true)) return null;
+            var type=field.FieldType;
+            switch (p.numericType)
+            {
+                case SerializedPropertyNumericType.Int8 when type==typeof(sbyte):
+                case SerializedPropertyNumericType.UInt8 when type==typeof(byte):
+                case SerializedPropertyNumericType.Int16 when type==typeof(short):
+                case SerializedPropertyNumericType.UInt16 when type==typeof(ushort):
+                case SerializedPropertyNumericType.UInt32 when type==typeof(uint):
+                case SerializedPropertyNumericType.Int64 when type==typeof(long):
+                case SerializedPropertyNumericType.UInt64 when type==typeof(ulong):
+                case SerializedPropertyNumericType.Double when type==typeof(double) && double.IsFinite(p.doubleValue):
+                    return p.numericType.ToString();
+                default: return null;
+            }
+        }
+
+        static void AssignNumber(SerializedProperty p,string kind,JToken value)
+        {
+            if (ScriptNumberKind(p)!=kind || value?.Type!=JTokenType.String)
+                throw new CliException("Refresh and edit a supported numeric script field.");
+            var text=(string)value;
+            if (text.Length==0 || text.Length>64 || text.Contains('\0') || text.Trim()!=text)
+                throw new CliException("Enter a number of at most 64 characters.");
+            var inv=CultureInfo.InvariantCulture;
+            if (kind=="Double")
+            {
+                if (!double.TryParse(text,NumberStyles.Float,inv,out double n) || !double.IsFinite(n) ||
+                    (n==0 && text.Split('e','E')[0].Any(c=>c>='1' && c<='9')))
+                    throw new CliException("Enter a finite, representable double.");
+                if (n==0 && text[0]=='-') n=BitConverter.Int64BitsToDouble(long.MinValue);
+                p.doubleValue=n;
+                if (BitConverter.DoubleToInt64Bits(p.doubleValue)!=BitConverter.DoubleToInt64Bits(n))
+                    throw new CliException("Unity could not preserve this double.");
+                return;
+            }
+            const NumberStyles sign=NumberStyles.AllowLeadingSign;
+            switch (kind)
+            {
+                case "Int8" when sbyte.TryParse(text,sign,inv,out var i8): p.intValue=i8; break;
+                case "UInt8" when byte.TryParse(text,sign,inv,out var u8): p.intValue=u8; break;
+                case "Int16" when short.TryParse(text,sign,inv,out var i16): p.intValue=i16; break;
+                case "UInt16" when ushort.TryParse(text,sign,inv,out var u16): p.intValue=u16; break;
+                case "UInt32" when uint.TryParse(text,sign,inv,out var u32): p.uintValue=u32; break;
+                case "Int64" when long.TryParse(text,sign,inv,out var i64): p.longValue=i64; break;
+                case "UInt64" when ulong.TryParse(text,sign,inv,out var u64): p.ulongValue=u64; break;
+                default: throw new CliException($"Enter a whole number in the {kind} range.");
+            }
+            // The desktop submits canonical integer text. Check native storage
+            // before applying anything, including a clamped or truncated value.
+            if ((string)EditorInspector.Property(p)["value"]!=text)
+                throw new CliException("Unity could not preserve this integer.");
         }
 
         // Write one whole native value so Unity can record one Undo and
@@ -235,6 +305,10 @@ namespace Studio.AgentBridge
         {
             switch (kind)
             {
+                case "Int8": case "UInt8": case "Int16": case "UInt16":
+                case "UInt32": case "Int64": case "UInt64": case "Double":
+                    AssignNumber(p,kind,value);
+                    break;
                 case "Vector2Int": case "Vector3Int": case "Rect": case "RectInt":
                 case "Bounds": case "BoundsInt":
                     AssignCoordinates(p,kind,value);
@@ -350,9 +424,12 @@ namespace Studio.AgentBridge
             string kind=EditorInspector.EditKind(info);
             if (kind==null || (string)info["path"]!=path)
                 throw new CliException("Field is read-only. Refresh Inspector.");
-            if (info["coordinateEdit"]!=null && !JToken.DeepEquals(args["kind"],info["coordinateEdit"]))
-                throw new CliException("Coordinate type changed. Refresh Inspector.");
+            if ((string)info["kind"]=="summary" && (args["kind"]?.Type!=JTokenType.String || (string)args["kind"]!=kind))
+                throw new CliException("Field type changed. Refresh Inspector.");
             Assign(p,kind,args["value"]);
+            if (kind=="Double" && (args["numberBits"]?.Type!=JTokenType.String ||
+                (string)args["numberBits"]!=BitConverter.DoubleToInt64Bits(p.doubleValue).ToString("x16",CultureInfo.InvariantCulture)))
+                throw new CliException("The entered double could not be verified. Refresh Inspector.");
             var expected=EditorInspector.EditValue(EditorInspector.Property(p));
             if (info["coordinateEdit"]!=null)
             {

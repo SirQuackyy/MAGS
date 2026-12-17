@@ -216,7 +216,7 @@ impl Components {
                         && matches.next().is_none()
                         && row.is_some_and(|v| {
                             if v["kind"] == "summary" {
-                                ui::coordinate_edit(v).is_some_and(|kind| q["kind"] == kind)
+                                ui::summary_edit(v).is_some_and(|kind| q["kind"] == kind)
                             } else {
                                 v["editable"] == true
                             }
@@ -383,6 +383,23 @@ mod tests {
             data,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn script_number_prefab_comparisons_distinguish_adjacent_ids_above_f64_precision() {
+        let mut c = prefab_panel();
+        c.data["detail"]["properties"][0] = json!({"label":"ID","path":"identifier","kind":"summary",
+            "value":"9007199254740993","numberEdit":"UInt64","editable":false,
+            "override":true,"depth":0,"prefabOrigin":"override","revert":{"value":"9007199254740992",
+            "source":"Lantern.prefab","proof":"a".repeat(64)}});
+        let review = ui::revert_request(&c.data, "identifier").unwrap();
+        assert_eq!(review["before"], "9007199254740993");
+        assert_eq!(review["after"], "9007199254740992");
+        assert!(c.confirmed(review.clone()).is_ok());
+        c.data["detail"]["properties"][0]["value"] = json!("9007199254740992");
+        assert!(c.confirmed(review).is_err());
+        c.data["detail"]["properties"][0]["revert"]["value"] = json!(9007199254740992_u64);
+        assert!(ui::revert_request(&c.data, "identifier").is_none());
     }
 
     #[test]
