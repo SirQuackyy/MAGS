@@ -146,7 +146,7 @@ class Probe(unittest.TestCase):
         self.assertFalse((self.root / check.RECORD / "result.json").exists())
 
     def test_failure_details_are_not_copied_into_an_evidence_receipt(self):
-        self.result.update(passed=10, failed=1, failures=[{"stack": "sensitive stack"}])
+        self.result.update(passed=13, failed=1, failures=[{"stack": "sensitive stack"}])
         check.prepare(self.root)
         with self.assertRaises(RuntimeError):
             check.run(self.root, 37)

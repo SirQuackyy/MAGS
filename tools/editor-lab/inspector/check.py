@@ -1,4 +1,4 @@
-"""Install the optional custom Inspector probe or run its 11 attached EditMode tests.
+"""Install the optional custom Inspector probe or run its 14 attached EditMode tests.
 
 Use prepare on a closed, fresh North Pier clone. Install the matching bridge
 separately. The run command never opens Unity or retries an unknown outcome.

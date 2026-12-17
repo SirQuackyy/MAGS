@@ -7,6 +7,7 @@ pub(super) struct Draft {
     window: gpui::AnyWindowHandle,
     focus: bool,
     error: Option<String>,
+    option_scroll: Option<gpui::ScrollHandle>,
 }
 
 // A detached Inspector owns its own focus tree. Never accept the main
@@ -226,7 +227,10 @@ impl StudioApp {
         let jump = command["op"] == "jumpToChild";
         let search = command["op"] == "search";
         let attached = command["op"] == "findAttached";
-        let initial = if attached {
+        let choice = choices::current(&command);
+        let initial = if let Some(name) = choice {
+            name.to_owned()
+        } else if attached {
             c.data["browse"]["query"]
                 .as_str()
                 .unwrap_or_default()
@@ -239,7 +243,9 @@ impl StudioApp {
         let input = cx.new(|cx| {
             let mut f = TextInput::new(
                 cx,
-                if jump {
+                if choice.is_some() {
+                    "Exact option name"
+                } else if jump {
                     "Item index"
                 } else if attached {
                     "Name, type or #slot"
@@ -253,20 +259,66 @@ impl StudioApp {
             f.edit_selected_text(initial);
             f
         });
+        if choice.is_some() {
+            // Update the selection marker when the user types or pastes.
+            cx.observe(&input, |_, _, cx| cx.notify()).detach();
+        }
         cx.subscribe(&input, |s, field, ev: &InputEvent, cx| match ev {
             InputEvent::Cancel => s.finish_component_field(&field, false, cx),
             InputEvent::Submit(_) => s.finish_component_field(&field, true, cx),
+            InputEvent::Nav(n) => s.stage_component_choice(&field, choices::Pick::Move(*n), cx),
             _ => {}
         })
         .detach();
+        let option_scroll = choices::listed(&command).map(|(current, _)| {
+            let scroll = gpui::ScrollHandle::default();
+            scroll.scroll_to_item(current);
+            scroll
+        });
         c.field = Some(Draft {
             command,
+            option_scroll,
             ticket: c.token.clone(),
             input,
             window,
             focus: true,
             error: None,
         });
+        cx.notify();
+    }
+
+    fn stage_component_choice(
+        &mut self,
+        field: &Entity<TextInput>,
+        action: choices::Pick,
+        cx: &mut Context<Self>,
+    ) {
+        let c = &self.editor.components;
+        let Some(d) = &c.field else { return };
+        if &d.input != field || self.active_inspector_window(cx) != Some(d.window)
+            || !c.accepts(&d.ticket) || self.editor.state["playing"] != false
+            || field.read(cx).composition_pending()
+        {
+            return;
+        }
+        let Some(name) = choices::pick(&d.command, &field.read(cx).text, action) else {
+            return;
+        };
+        if let Some(scroll) = &d.option_scroll {
+            if let Some(index) = d.command["options"].as_array()
+                .and_then(|items| items.iter().position(|v| v == name))
+            {
+                scroll.scroll_to_item(index);
+            }
+        }
+        field.update(cx, |input, cx| {
+            input.edit_selected_text(name.to_owned());
+            cx.notify();
+        });
+        if let Some(draft) = &mut self.editor.components.field {
+            draft.focus = true;
+            draft.error = None;
+        }
         cx.notify();
     }
 
@@ -299,7 +351,9 @@ impl StudioApp {
                     !self.editor.busy && !c.pending && self.editor.connected,
                     "Wait for Unity to reconnect."
                 );
-                if request["op"] == "jumpToChild" {
+                if request["kind"] == "enum" {
+                    request = choices::finish(&c.data, &request, &text)?;
+                } else if request["op"] == "jumpToChild" {
                     request = c.jump_to_child(&text)?;
                 } else if request["op"] == "findAttached" {
                     request = c.browse_attached("all", text.trim(), 0)?;
@@ -401,6 +455,7 @@ impl StudioApp {
                 Some("vector3") => "X, Y, Z",
                 Some("vector4") => "X, Y, Z, W",
                 Some("color") => "Red, Green, Blue, Alpha",
+                Some("enum") => "Pick a value or use ↑ ↓  ·  Enter applies  ·  Esc cancels",
                 _ => "Enter applies the edit · Esc cancels",
             }
         };
@@ -421,6 +476,7 @@ impl StudioApp {
             .child(title.to_owned())
             .child(shell::label(hint))
             .child(draft.input.clone())
+            .when_some(choice_list(draft, cx), |d, list| d.child(list))
             .when_some(draft.error.clone(), |d, err| {
                 d.child(div().text_xs().text_color(rgb(WARN)).child(err))
             })
@@ -468,6 +524,40 @@ impl StudioApp {
                 .child(panel),
         )
     }
+}
+
+fn choice_list(draft: &Draft, cx: &mut Context<StudioApp>) -> Option<gpui::Stateful<gpui::Div>> {
+    let (current, options) = choices::listed(&draft.command)?;
+    let mut list = div()
+        .id("component-enum-options")
+        .flex()
+        .flex_col()
+        .max_h(px(168.))
+        .overflow_y_scroll()
+        .track_scroll(draft.option_scroll.as_ref()?);
+    for (index, name) in options.iter().enumerate() {
+        let name = name.as_str()?;
+        let field = draft.input.clone();
+        let selected = field.read(cx).text.trim() == name;
+        list = list.child(
+            shell::row()
+                .id(("component-enum-option", index))
+                .flex_none()
+                .h(px(27.))
+                .px_2()
+                .rounded_sm()
+                .cursor_pointer()
+                .hover(|d| d.bg(rgb(0x385789)))
+                .when(selected, |d| d.bg(rgb(0x304d79)))
+                .tooltip(crate::app::perf::tip(name.to_owned()))
+                .child(div().flex_1().min_w_0().truncate().child(name.to_owned()))
+                .when(index == current, |d| d.child(shell::label("Current")))
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.stage_component_choice(&field, choices::Pick::Row(index), cx)
+                })),
+        );
+    }
+    Some(list)
 }
 
 #[test]
