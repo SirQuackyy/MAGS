@@ -70,6 +70,7 @@ enum Act {
     Edit,
     Camera,
     ReadUnity(bool),
+    CameraChannel(Option<usize>),
     Key(camera::Action),
     Mode,
     Command(Command),
@@ -513,7 +514,7 @@ impl StudioApp {
         let result = match action {
             Act::Edit => t.arm(editor),
             Act::Camera => t.arm_camera(editor),
-            Act::ReadUnity(_) => return,
+            Act::ReadUnity(_) | Act::CameraChannel(_) => return,
             Act::Key(action) => t.adjust_camera(action),
             Act::Mode => {
                 if let Some(Draft {

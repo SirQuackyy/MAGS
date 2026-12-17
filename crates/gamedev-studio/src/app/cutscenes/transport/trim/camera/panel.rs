@@ -191,7 +191,22 @@ impl Transport {
             .imported
             .as_ref()
             .is_some_and(|source| source.position_curve.interpolation().is_none());
-        let curve_hint = guide(f.interpolation, effective, unknown_curve);
+        let partial = review.is_some_and(|r| r.partial());
+        let curve_hint = if f.imported.as_ref().is_some_and(|source| {
+            source
+                .position_curve
+                .interpolation()
+                .is_some_and(|mode| mode != f.interpolation || source.keys != f.keys)
+        }) {
+            match f.interpolation {
+                CameraInterpolation::Auto => "Script guide · Auto · Straight lines between keys",
+                CameraInterpolation::Linear => "Script guide · Linear",
+                CameraInterpolation::Hold => "Script guide · Hold until next key",
+            }
+            .to_owned()
+        } else {
+            guide(f.interpolation, effective, unknown_curve)
+        };
         let subtitle = format!(
             "{}    ·    {}    ·    {:.3} s",
             shot.camera.preset.name(),
@@ -405,7 +420,9 @@ impl Transport {
         if enabled && !c.cues.is_empty() {
             playhead = playhead.child(c.cue_strip(self, cx));
         } else {
-            playhead = playhead.child(if review.is_some() {
+            playhead = playhead.child(if partial {
+                "·  Previewing included changes"
+            } else if review.is_some() {
                 "·  Previewing saved Unity keys"
             } else if c.exact.is_some() {
                 if preview.is_some() {
@@ -439,7 +456,9 @@ impl Transport {
                                 .child(shot.id.clone()),
                         )
                         .child(chip(
-                            if review.is_some() {
+                            if partial {
+                                "Draft preview"
+                            } else if review.is_some() {
                                 "Unity preview"
                             } else if f.imported.is_some() {
                                 "Imported draft"
