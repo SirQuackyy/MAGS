@@ -15,6 +15,25 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
+def require_transfer_input(data, risk=False):
+    """Report lost input independently of data integrity, before checking any digests."""
+    steps = ('ctrl-0 left ctrl-alt-i down ctrl-alt-i down ctrl-alt-i down ctrl-alt-i ctrl-1 ctrl-alt-i'
+             if risk else 'ctrl-0 ctrl-alt-i down right down down down down down up right ctrl-alt-i '
+             'down ctrl-alt-i right ctrl-alt-l right ctrl-alt-i down ctrl-alt-i down ctrl-alt-i down '
+             'ctrl-alt-i left left ctrl-1 ctrl-alt-i').split()
+    guard = re.search(r'^MAGS_TRANSFER_GUARD step=(\d+) key=([a-z0-9-]+) reason=([a-z ]+) activations=(\d+)$',
+                      data, re.M)
+    if guard:
+        n, key, reason, activations = guard.groups()
+        raise RuntimeError(f'Workspace replay blocked before step {n} ({key}), {reason}, {activations} activation requests')
+    require('MAGS_TRANSFER_GUARD' not in data, 'Unrecognized Workspace input guard')
+    keys = re.findall(r'^MAGS_REPOSITORY key=(\S+) ', data, re.M)
+    for i, key in enumerate(steps):
+        require(i < len(keys) and keys[i] == key,
+                f'Workspace input stopped or diverged at step {i} ({key}), {len(keys)} of {len(steps)} keys observed')
+    require(len(keys) == len(steps), 'Extra Workspace key observation')
+
+
 def swatch(rgb):
     """Create a tiny deterministic PNG texture for the index conflict."""
     def chunk(kind, payload):
@@ -58,7 +77,7 @@ def run(desktop, destination, transfer=False, risk=False, dirty=False):
     (root/'.mags-disposable').touch()
     if transfer or risk:
         (root/'.git/mags-transfer-fixture').touch()
-        env.update(MAGS_TRANSFER_COMPARE='1', MAGS_DISABLE_STREAM='1')
+        env.update(MAGS_TRANSFER_COMPARE='1', MAGS_DISABLE_STREAM='1', MAGS_CHECK_DRAW='1')
     if risk:
         from workspace_transfer_risk import run_risk
         return run_risk(git, desktop, destination, root, env, swatch, dirty)
@@ -121,6 +140,7 @@ def run(desktop, destination, transfer=False, risk=False, dirty=False):
                 ('LFS', 0, 1), ('LFS', 0, 1), ('Transfer', 0, 4), ('Transfer', 1, 4),
                 ('LFS', 0, 1), ('Conflicts', 0, 2)]
     if transfer:
+        require_transfer_input(data)
         start = expected.index(('Transfer', 0, 4))
         expected[start:start+2] = [('Transfer', i, 4) for i in range(4) for _ in range(2)]
         shared = git('merge-base', 'HEAD', 'refs/remotes/origin/pier').decode().strip()

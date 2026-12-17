@@ -6,7 +6,7 @@ import time
 import uuid
 
 from hierarchy_groups import publish
-from workspace_browser import require
+from workspace_browser import require, require_transfer_input
 
 
 class TransferPeer:
@@ -89,6 +89,7 @@ class TransferPeer:
             finally:
                 if app.poll() is None:
                     app.kill()
+        require_transfer_input(log.read_text(), risk=True)
         require(app.returncode == 0 and self.phases == [0, 1, 2, 3] and self.calls[:2] == ['ping', 'snapshot']
                 and set(self.calls[2:]) == {'status'} and not any((self.mailbox/'inbox').glob('*.json')),
                 'Unexpected request, disconnected peer or missing phase')

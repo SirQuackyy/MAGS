@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from workspace_browser import require_transfer_input
 from workspace_conflicts import ARCHIVE_ACTIONS, verify_saved_previews
 from workspace_transfer_peer import TransferPeer
 from workspace_transfer_risk import verify_risk
@@ -76,6 +77,18 @@ def transfer_sample():
 
 
 class PreviewVerifierTests(unittest.TestCase):
+    def test_transfer_identifies_missing_delivery_before_an_integrity_error(self):
+        data, _ = transfer_sample()
+        require_transfer_input(data, risk=True)
+        truncated = '\n'.join(data.splitlines()[:3])
+        with self.assertRaisesRegex(RuntimeError, 'step 3 .*down.*3 of 11'):
+            require_transfer_input(truncated, risk=True)
+        guard = 'MAGS_TRANSFER_GUARD step=3 key=down reason=inactive window activations=2'
+        with self.assertRaisesRegex(RuntimeError, 'inactive window'):
+            require_transfer_input(data+'\n'+guard, risk=True)
+        with self.assertRaisesRegex(RuntimeError, 'Extra Workspace'):
+            require_transfer_input(data+'\n'+data.splitlines()[0], risk=True)
+
     def test_transfer_declines_misreported_coverage_and_dirty_state(self):
         data, proof = transfer_sample()
         with contextlib.redirect_stdout(io.StringIO()):
