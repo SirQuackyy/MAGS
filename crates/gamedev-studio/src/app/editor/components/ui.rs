@@ -435,7 +435,10 @@ impl Cards<'_> {
         let e = &self.app.editor;
         let shown = e.field_handoff(kind, index);
         let mut controls = row().flex_none().gap_1();
-        if e.lab.is_none() {
+        let copy_enabled = e.lab.is_none();
+        #[cfg(debug_assertions)]
+        let copy_enabled = copy_enabled || check::handoff_input::marked(e);
+        if copy_enabled {
             let copy = shown
                 .as_ref()
                 .filter(|_| e.tree_revision.is_u64() && e.tree_revision == e.state["treeRevision"])
@@ -527,7 +530,7 @@ impl Cards<'_> {
                         return;
                     };
                     let shown = &action["handoff"];
-                    if !w.is_window_active()
+                    let refused = !w.is_window_active()
                         || w.pending_input().is_some()
                         || s.active_inspector_window(cx) != Some(w.window_handle())
                         || !scene_dispatch::same_project(
@@ -538,12 +541,26 @@ impl Cards<'_> {
                                 .as_ref()
                                 .map(|studio| (studio.paths.root.as_path(), studio)),
                         )
-                        || !s.editor.accepts_handoff(session, &token, shown)
-                    {
+                        || !s.editor.accepts_handoff(session, &token, shown);
+                    let location = if !refused && action["op"] == "copyLocation" {
+                        s.editor.handoff_location(shown)
+                    } else {
+                        None
+                    };
+                    #[cfg(debug_assertions)]
+                    if check::handoff_input::observe(
+                        &s.editor,
+                        &action,
+                        refused,
+                        location.as_deref(),
+                    ) {
+                        return;
+                    }
+                    if refused {
                         return;
                     }
                     if action["op"] == "copyLocation" && s.editor.lab.is_none() {
-                        if let Some(text) = s.editor.handoff_location(shown) {
+                        if let Some(text) = location {
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                             s.editor.message = "Copied Inspector path and revision".into();
                         } else {
@@ -1048,6 +1065,9 @@ impl Cards<'_> {
                         Some("missing") => Some("attached-missing"),
                         _ => None,
                     }
+                }
+                ("component-read", "Movement") if _action["key"] == "enum-fixture.route" => {
+                    Some("component-read-handoff")
                 }
                 ("component-read", "Light") => Some("component-read-light"),
                 ("component-read", "Mesh Renderer" | "MeshRenderer") => {

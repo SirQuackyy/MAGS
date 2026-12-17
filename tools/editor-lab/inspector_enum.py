@@ -152,8 +152,8 @@ def run(out, binary, hold_ms=0):
     run_peer(out, binary, hold_ms, Peer, verify, attached=False)
 
 
-def run_peer(out, binary, hold_ms, peer_type, check, *, attached, gradient=False, layers=False, curve=False, rendering=False):
-    need(sum((attached, gradient, layers, curve, rendering)) <= 1, 'Select only one Inspector replay')
+def run_peer(out, binary, hold_ms, peer_type, check, *, attached, gradient=False, layers=False, curve=False, rendering=False, handoff=False):
+    need(sum((attached, gradient, layers, curve, rendering, handoff)) <= 1, 'Select only one Inspector replay')
     binary = binary.resolve(strict=True)
     need(binary.is_file() and 0 <= hold_ms <= 3500, "Expected debug binary and hold of 0–3500 ms")
     out = out.resolve()
@@ -171,6 +171,8 @@ def run_peer(out, binary, hold_ms, peer_type, check, *, attached, gradient=False
         env["MAGS_GRADIENT_VIEW"] = "1"
     if curve:
         env["MAGS_CURVE_VIEW"] = "1"
+    if handoff:
+        env["MAGS_HANDOFF_VIEW"] = "1"
     if rendering:
         env["MAGS_RENDERING_VIEW"] = "1"
     if attached:
@@ -214,6 +216,8 @@ def run_peer(out, binary, hold_ms, peer_type, check, *, attached, gradient=False
                        reads=peer.reads, writes=peer.sets), evidence, indent=2)
     if layers:
         print("PASS native GPUI synthetic Inspector · 17 observations · 10 clicks · one fresh mask edit")
+    elif handoff:
+        print("PASS native GPUI synthetic Inspector · exact duplicate slot · copy and handoff · six stale refusals · no external effects")
     elif rendering:
         print("PASS native GPUI synthetic Inspector · rendering layers · 3 hovers · one read · no edits")
     elif curve:

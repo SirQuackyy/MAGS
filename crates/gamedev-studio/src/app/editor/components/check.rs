@@ -3,6 +3,7 @@
 use super::ui::catalog::Spot;
 use super::*;
 mod enum_picker;
+pub(super) use enum_picker::handoff_input;
 mod find;
 mod nested;
 mod prefab;

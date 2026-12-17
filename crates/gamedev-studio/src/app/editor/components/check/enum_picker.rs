@@ -4,6 +4,7 @@ use super::*;
 use std::io::Write;
 mod attached;
 mod gradient;
+pub(in crate::app::editor::components) mod handoff_input;
 mod layer_mask;
 
 const SCENE_NAME: &str = "Assets/Enum Fixture.unity";
@@ -168,6 +169,9 @@ async fn replay(
             }
         }
     };
+    if std::env::var_os("MAGS_HANDOFF_VIEW").is_some() {
+        return handoff_input::run(this, cx, root, nonce, (window, pane, channel), hold).await;
+    }
     let mask = std::env::var_os("MAGS_LAYER_MASK").is_some();
     ensure!(
         !mask || layer_mask::marked(root, nonce),
