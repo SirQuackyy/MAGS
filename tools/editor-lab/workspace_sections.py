@@ -7,6 +7,11 @@ import subprocess
 
 from review_inputs import need
 
+PREVIEWS = {1: "repository", 2: "devices", 5: "jobs", 7: "projects"}
+KEYS = ("ctrl-0 right ctrl-alt-right right ctrl-alt-i ctrl-alt-right down ctrl-alt-right "
+        "ctrl-alt-right ctrl-alt-left ctrl-alt-left ctrl-alt-left ctrl-alt-left ctrl-1 "
+        "ctrl-alt-right").split()
+
 
 def run(binary, out, capture=None):
     binary = binary.resolve(strict=True)
@@ -21,7 +26,8 @@ def run(binary, out, capture=None):
                GIT_AUTHOR_NAME="Workspace Lab", GIT_AUTHOR_EMAIL="lab@example.invalid",
                GIT_COMMITTER_NAME="Workspace Lab", GIT_COMMITTER_EMAIL="lab@example.invalid",
                MAGS_EDITOR="1", MAGS_EDITOR_LAB=str(root), MAGS_DISABLE_STREAM="1",
-               MAGS_CHECK_INPUT="workspace-sections", MAGS_CHECK_DRAW="1")
+               MAGS_CHECK_INPUT="workspace-sections", MAGS_CHECK_DRAW="1",
+               MAGS_WORKSPACE_CAPTURE="1" if capture else "0")
 
     def git(*args):
         return subprocess.check_output(["git", *args], cwd=root, env=env, timeout=10)
@@ -42,7 +48,6 @@ def run(binary, out, capture=None):
 
     before = state()
     rows = []
-    previews = {1: "repository", 2: "devices", 5: "jobs", 7: "projects"}
     with (out / "stderr.log").open("x") as errors, (out / "input.jsonl").open("x") as log:
         with subprocess.Popen([binary], cwd=root, env=env, stdout=subprocess.PIPE, text=True,
                               stderr=errors) as app:
@@ -56,16 +61,40 @@ def run(binary, out, capture=None):
                     row = json.loads(line.split(" ", 1)[1])
                     rows.append(row)
                     print(json.dumps(row), file=log, flush=True)
-                    if capture and row["i"] in previews:
-                        path = out / (previews[row["i"]] + ".png")
+                    if capture and row["i"] in PREVIEWS:
+                        index = row["i"]
+                        need(index == len(rows)-1 and row["key"] == KEYS[index]
+                             and row.get("active") and row.get("mainFocus") and row.get("sameWindow"),
+                             "Unverified capture target")
+                        path = out / (PREVIEWS[index] + ".png")
                         subprocess.run([capture, str(app.pid), path], timeout=8, check=True)
-                        need(path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), "Missing preview")
+                        need(path.is_file() and not path.is_symlink() and path.stat().st_size > 24,
+                             "Missing preview")
+                        with path.open("rb") as stream:
+                            need(stream.read(8) == b"\x89PNG\r\n\x1a\n", "Invalid preview")
+                        # Acknowledge only after the PID-scoped helper returns.
+                        # The native side holds this section until the marker.
+                        (out / f".workspace-captured-{app.pid}-{index}").touch(exist_ok=False)
                 need(app.wait(timeout=10) == 0, "Native Workspace input failed")
             finally:
                 deadline.cancel()
                 if app.poll() is None:
                     app.kill()
     need(state() == before, "Workspace navigation changed staged or unstaged work")
+    verify(rows, bool(capture))
+    print(f"{len(rows)} focused native inputs, 4 sections, both directions, hidden Git and other tab protected")
+
+
+def verify(rows, capture):
+    need([r["key"] for r in rows] == KEYS, "Missed or repeated input")
+    need(all(r.get("active") is True and r.get("mainFocus") is True and r.get("sameWindow") is True
+             and r.get("sceneFocus") is False for r in rows), "Unverified window activation or focus")
+    need(all(type(r.get("activationRequested")) is bool for r in rows)
+         and sum(r["activationRequested"] for r in rows) <= 1, "Repeated activation attempt")
+    for index, row in enumerate(rows):
+        expected_ack = index - 1 if capture and index - 1 in PREVIEWS else None
+        need("captureAck" in row and row["captureAck"] == expected_ack,
+             "Stale or missing capture acknowledgment")
     git_section, sync, jobs, projects = "Git & LFS", "Sync & devices", "Cloud jobs", "Projects"
     expected = [git_section, git_section, sync, sync, sync, jobs, jobs, projects, git_section,
                 projects, jobs, sync, git_section, "", ""]
@@ -76,7 +105,6 @@ def run(binary, out, capture=None):
     need(rows[0]["view"] == "History" and all(r["view"] == "Changes" and
          r["index"] == rows[1]["index"] for r in rows[1:13]), "Input changed the hidden Git browser")
     need(rows[-1]["tab"] == rows[-2]["tab"] != "Workspace", "Wrong focus handler")
-    print(f"{len(rows)} native inputs, 4 sections, both directions, hidden Git and other tab protected")
 
 
 if __name__ == "__main__":

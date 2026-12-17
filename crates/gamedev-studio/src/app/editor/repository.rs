@@ -818,32 +818,205 @@ impl StudioApp {
 #[cfg(debug_assertions)]
 impl StudioApp {
     pub(in crate::app::editor) fn check_workspace_sections(&mut self, cx: &mut Context<Self>) {
-        use gpui::{AppContext, Keystroke};
-        self._tasks.push(cx.spawn(async move |this,cx| {
-            let window=cx.update(|cx|cx.windows()[0]);
-            for (index,key) in ["ctrl-0","right","ctrl-alt-right","right","ctrl-alt-i","ctrl-alt-right","down","ctrl-alt-right","ctrl-alt-right","ctrl-alt-left","ctrl-alt-left","ctrl-alt-left","ctrl-alt-left","ctrl-1","ctrl-alt-right"].into_iter().enumerate() {
-                cx.background_executor().timer(Duration::from_millis(280)).await;
-                cx.update_window(window,|_,w,cx| {
-                    w.dispatch_keystroke(Keystroke::parse(key).unwrap(),cx);
-                }).unwrap();
-                for _ in 0..55 {
-                    cx.background_executor().timer(Duration::from_millis(90)).await;
-                    if this.update(cx,|s,_|s.editor.repo.as_ref().is_some_and(|r|r.details.is_some())).unwrap_or(false) {break}
-                }
-                this.update(cx,|s,_|{
-                    let e=&s.editor;
-                    println!("MAGS_WORKSPACE {}",serde_json::json!({
-                        "i":index,"key":key,"tab":format!("{:?}",s.tab),
-                        "section":s.workspace_section_key(),"view":VIEWS[e.repo_browser.view],
-                        "index":e.repo_browser.index,"live":e.connected,
-                        "project":s.backend.studio().is_some(),"checked":e.repo_checked.is_some()
-                    }));
-                }).unwrap();
-                if [1,2,5,7].contains(&index) {
-                    cx.background_executor().timer(Duration::from_millis(1450)).await;
-                }
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            if let Err(error) = workspace_replay(&this, cx).await {
+                eprintln!("MAGS_WORKSPACE_GUARD {error}");
             }
-            cx.update(|cx|cx.quit());
+            cx.update(|cx| cx.quit());
         }));
     }
+}
+
+#[cfg(debug_assertions)]
+async fn workspace_replay(
+    this: &gpui::WeakEntity<StudioApp>,
+    cx: &mut gpui::AsyncApp,
+) -> Result<()> {
+    use gpui::{AppContext, Keystroke};
+    use std::io::Write;
+    let session = |s: &StudioApp| {
+        let e = &s.editor;
+        let lab = e.lab.as_ref()?;
+        if s.backend.studio().is_some()
+            || e.connected
+            || !s.editor_visible()
+            || !lab.join(".mags-disposable").is_file()
+            || lab.join("ProjectSettings").exists()
+            || std::env::var("MAGS_DISABLE_STREAM").as_deref() != Ok("1")
+        {
+            return None;
+        }
+        Some((
+            e.windows.main?,
+            lab.clone(),
+            e.keys.clone(),
+            s.focus.clone(),
+        ))
+    };
+    let started = Instant::now();
+    let (window, root, owner, pane) = loop {
+        cx.background_executor()
+            .timer(Duration::from_millis(100))
+            .await;
+        ensure!(
+            started.elapsed() < Duration::from_secs(5),
+            "No marked offline main window"
+        );
+        if let Some(ready) = this.update(cx, |s, _| session(s))? {
+            break ready;
+        }
+    };
+    let capture = std::env::var("MAGS_WORKSPACE_CAPTURE").as_deref() == Ok("1");
+    let mut activation_used = false;
+    let mut ack = None::<usize>;
+    for (index, key) in [
+        "ctrl-0",
+        "right",
+        "ctrl-alt-right",
+        "right",
+        "ctrl-alt-i",
+        "ctrl-alt-right",
+        "down",
+        "ctrl-alt-right",
+        "ctrl-alt-right",
+        "ctrl-alt-left",
+        "ctrl-alt-left",
+        "ctrl-alt-left",
+        "ctrl-alt-left",
+        "ctrl-1",
+        "ctrl-alt-right",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        cx.background_executor()
+            .timer(Duration::from_millis(280))
+            .await;
+        let started = Instant::now();
+        let mut requested = false;
+        // A screenshot helper or a separate test app can take the display. Wait
+        // before delivery only. Never retry a key based on its resulting state.
+        let (active, main_focus, same_window, scene_focus) = loop {
+            let sent = cx.update_window(window, |_, w, cx| -> Result<_> {
+                let (same_window, scene_focus, unobstructed) = this.update(cx, |s, _| {
+                    let same = session(s).is_some_and(|(handle, path, keys, _)| {
+                        handle == window
+                            && handle == w.window_handle()
+                            && path == root
+                            && Arc::ptr_eq(&keys, &owner)
+                    });
+                    (
+                        same,
+                        s.editor.dock.scene_focus,
+                        s.editor_unobstructed()
+                            && !s.editor.capture
+                            && s.editor.drag.is_none()
+                            && s.editor.camera_drag.is_none()
+                            && !s.editor.components.field_open()
+                            && s.editor.delete_review.is_none(),
+                    )
+                })?;
+                ensure!(
+                    same_window && unobstructed && !scene_focus,
+                    "Wrong Workspace owner at {index}"
+                );
+                let active = w.is_window_active();
+                let main_focus = pane.is_focused(w);
+                ensure!(
+                    started.elapsed() < Duration::from_secs(3),
+                    "No Workspace focus at {index} active={active} mainFocus={main_focus}"
+                );
+                if !active {
+                    if !activation_used && started.elapsed() >= Duration::from_millis(240) {
+                        activation_used = true;
+                        requested = true;
+                        cx.activate(true);
+                        w.activate_window();
+                    }
+                    return Ok(None);
+                }
+                if !main_focus {
+                    return Ok(None);
+                }
+                w.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+                Ok(Some((active, main_focus, same_window, scene_focus)))
+            })??;
+            if let Some(receipt) = sent {
+                break receipt;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(80))
+                .await;
+        };
+        for _ in 0..55 {
+            cx.background_executor()
+                .timer(Duration::from_millis(90))
+                .await;
+            if this.update(cx, |s, _| {
+                s.editor.repo.as_ref().is_some_and(|r| r.details.is_some())
+            })? {
+                break;
+            }
+        }
+        let picture = capture && [1, 2, 5, 7].contains(&index);
+        let marker = root
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("No capture folder"))?
+            .join(format!(
+                ".workspace-captured-{}-{index}",
+                std::process::id()
+            ));
+        ensure!(
+            !picture || !marker.try_exists()?,
+            "Pre-existing capture acknowledgment"
+        );
+        this.update(cx, |s, _| -> Result<()> {
+            ensure!(
+                session(s).is_some_and(|(handle, path, keys, _)| {
+                    handle == window && path == root && Arc::ptr_eq(&keys, &owner)
+                }),
+                "Workspace changed after input {index}"
+            );
+            let e = &s.editor;
+            ensure!(
+                e.repo.as_ref().is_some_and(|repo| repo.details.is_some()),
+                "No verified fixture index at {index}"
+            );
+            println!(
+                "MAGS_WORKSPACE {}",
+                serde_json::json!({
+                    "i":index,"key":key,"tab":format!("{:?}",s.tab),
+                    "section":s.workspace_section_key(),"view":VIEWS[e.repo_browser.view],
+                    "index":e.repo_browser.index,"live":e.connected,
+                    "project":s.backend.studio().is_some(),"checked":e.repo_checked.is_some(),
+                    "active":active, "mainFocus":main_focus, "sameWindow":same_window,
+                    "sceneFocus":scene_focus, "activationRequested":requested, "captureAck":ack
+                })
+            );
+            Ok(())
+        })??;
+        ack = None;
+        if picture {
+            std::io::stdout().flush()?;
+            let waiting = Instant::now();
+            loop {
+                if let Ok(m) = marker.symlink_metadata() {
+                    ensure!(
+                        m.is_file() && m.len() == 0,
+                        "Invalid capture acknowledgment"
+                    );
+                    ack = Some(index);
+                    break;
+                }
+                ensure!(
+                    waiting.elapsed() < Duration::from_secs(10),
+                    "No capture acknowledgment at {index}"
+                );
+                cx.background_executor()
+                    .timer(Duration::from_millis(80))
+                    .await;
+            }
+        }
+    }
+    Ok(())
 }
