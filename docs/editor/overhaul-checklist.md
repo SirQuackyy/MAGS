@@ -282,11 +282,13 @@ A separate package run compiled and passed 362 attached EditMode tests including
 
 The native Inspector toggled the exact Bell Box Collider once. One Ctrl+Z restored the enabled and trigger flags. Unity confirmed a clean scene, unchanged saved bytes and an empty queue. Structural changes still need a live check.
 
+On 266e0c6b a fresh attached Unity session reviewed an Add and Remove on Bell. Cancelling each review had no effect. Confirming Add opened the exact Rigidbody returned by Unity at slot 3. Remove targeted that slot, then two Ctrl+Z operations undid the two writes. Independent reads confirmed the original enabled trigger, clean scene, unchanged source and empty queue. Separate attached EditMode passed 357 checks. The first post-suite identity guard stopped before input and remained enforced.
+
 **Acceptance**  Show a continuous drag in Unity, exactly one Undo, and 100 edit cycles with duplicate names, multiple scenes, snap and cancel. Unsupported controls open in Unity.
 
 In a fresh, attached North Pier scene the Inspector checks covered broken references, managed property drawers and nested component pages. The test for the two same-named lights waits for the hierarchy notification before requesting review. An edit offer still expires on a later hierarchy change. Custom drawers remain in Unity.
 
-**Evidence**  pass100/north-toggle-aa/verified.json · pass100/layer362/separate-tests.json · pass100/gradient-z/observations.json · pass100/layer-native-z/observations.json · pass100/flags-y.log · pass100/hierarchy355/verified.json · pass100/enum-wb.log · pass100/attached-t.log · pass100/attached-wb.log · pass100/north117/EditMode.json · pass100/north117/probe.log · pass100/north117/console-EditMode.json · pass100/north115/EditMode.json · pass100/north115/probe.log · pass100/lights-l/result.json · pass100/north110/EditMode.json · pass100/group-h/result.json · pass100/group-i/result.json · pass97/revert98/result.json · pass97/flight98/EditMode.json · combined64/ref77/studio77a-find/result.json · combined64/ref77/studio77a-keys-exclusive/result.json · combined64/nav74/studio75a-edit/result.json · combined64/nav74/panel75first.log · combined64/rename-unity/guard-follow.log · combined64/rename-unity/readback.log · combined64/hierarchy/RESULTS.md · 100-cycles-c.log · properties3.log · panels-final.log · hierarchy1.log · scene30/handles2/report.json · scene30/movement3/response.json · scene30/camera15/response.json
+**Evidence**  pass100/north-structure-ad-clean/verified.json · pass100/north-structure-ad/EditMode.json · pass100/north-structure-ad/post-suite-readonly.json · pass100/north-toggle-aa/verified.json · pass100/layer362/separate-tests.json · pass100/gradient-z/observations.json · pass100/layer-native-z/observations.json · pass100/flags-y.log · pass100/hierarchy355/verified.json · pass100/enum-wb.log · pass100/attached-t.log · pass100/attached-wb.log · pass100/north117/EditMode.json · pass100/north117/probe.log · pass100/north117/console-EditMode.json · pass100/north115/EditMode.json · pass100/north115/probe.log · pass100/lights-l/result.json · pass100/north110/EditMode.json · pass100/group-h/result.json · pass100/group-i/result.json · pass97/revert98/result.json · pass97/flight98/EditMode.json · combined64/ref77/studio77a-find/result.json · combined64/ref77/studio77a-keys-exclusive/result.json · combined64/nav74/studio75a-edit/result.json · combined64/nav74/panel75first.log · combined64/rename-unity/guard-follow.log · combined64/rename-unity/readback.log · combined64/hierarchy/RESULTS.md · 100-cycles-c.log · properties3.log · panels-final.log · hierarchy1.log · scene30/handles2/report.json · scene30/movement3/response.json · scene30/camera15/response.json
 
 ### M08K · Scene commands and native Undo
 
@@ -322,11 +324,13 @@ The split views stay visible over a bounded, selectable event ruler. A pointer c
 
 The attached replay retained paired Scene and Game captures after Stop. A separate offline QA replay checked the event and test links in both directions and refused a changed Git revision. The QA replay used synthetic results. Live linkage through reload and capture loss remains open.
 
+A native desktop replay kept the original Game and Scene frames attached to the selected event across capture loss and Retry, including enlargement. It checked the QA failure against a local Git candidate and refused stale inspection. The images, QA result and reconnect were simulated in one window. A live reload with the same inspection remains open.
+
 **Acceptance**  Pass split target on reference machine. No repeated inputs. Distinguish runtime and persistent changes. No HUD claim for preview.
 
 The North Pier PlayMode run uses virtual input. Unity reported temporary allocation warnings during the 330-case run. Physical input and audio, as well as applying a selected runtime change after Stop, are still open.
 
-**Evidence**  pass100/split-event-z-lab/review-pixels.json · pass100/qa-z-lab/verified.json · pass100/north117/PlayMode.json · pass100/north117/console-PlayMode.json · pass100/north115/PlayMode.json · pass100/north114/console-PlayMode.json · pages62/mesh/unity/retest.log · pages62/mesh/unity/attached-PlayMode.json · split4.log · split4-check.json · split4-small.png · scene30/split-comparison.json · final16-split.log · final16-replay.log · ruler24.log · scene30/ruler24-rate.json
+**Evidence**  pass100/qa-reload-ad/verified.json · pass100/split-event-z-lab/review-pixels.json · pass100/qa-z-lab/verified.json · pass100/north117/PlayMode.json · pass100/north117/console-PlayMode.json · pass100/north115/PlayMode.json · pass100/north114/console-PlayMode.json · pages62/mesh/unity/retest.log · pages62/mesh/unity/attached-PlayMode.json · split4.log · split4-check.json · split4-small.png · scene30/split-comparison.json · final16-split.log · final16-replay.log · ruler24.log · scene30/ruler24-rate.json
 
 ### M10 · Home, project switching and Codex
 
@@ -341,9 +345,11 @@ The Projects dock and explicit Scene, Asset and diagnostic pins are implemented.
 
 Two local Studio instances preserved their own threads, ordered modules, notes and draft state through a synthetic stream switch. The next Home replay reached Console and refused a fixture with no version file. The project picker and live turn checks remain open.
 
+Native Home input exercised the project picker and three explicit pins, checked stale asset metadata and tested draft Undo and Redo. A second interaction switched local Studio bindings and restored Chat history with synthetic streams. Neither run submitted a task. Populated recent projects and delayed Knowledge results still need combined input coverage.
+
 **Acceptance**  Route all five task classes. Change projects during a turn. Reopen in-progress thread without double submit.
 
-**Evidence**  pass100/thread-switch-ac/verified.json · pass100/home-test-ac/input.log · pass100/home-test-z/input.log · matrix5.log · role-inventory.json
+**Evidence**  pass100/home-test-ad/observations.json · pass100/thread-switch-ad/verified.json · pass100/thread-switch-ac/verified.json · pass100/home-test-ac/input.log · pass100/home-test-z/input.log · matrix5.log · role-inventory.json
 
 ### M11 · Blueprint and workflow
 
@@ -359,9 +365,11 @@ A per-project scheduler lease now protects queued and running tasks across deskt
 - [ ] Run a multi-workflow Blueprint against a paired device. Check planning limits, independent reviews, approval settings, missing inputs and cancellation during a dependency change. Present versioned constraints, critiques, acceptance criteria, dirty source and exact agent HEAD. Test approve, revise and reject.
 - [ ] Link DAG, accessible task table, activity, files, cost and retries. Show actual dependency merges, QA last, pauses and recovery after restart.
 
+The native table and graph followed the same task through 19 states, a missing input, a two-parent local Git merge, stale selection refusal, QA ordering and thread navigation. The workflow itself was simulated. Dispatch, budget, device and restart acceptance remain separate.
+
 **Acceptance**  Change constraints, reject and approve. Show dependency and final QA order. Retry only eligible tasks after restart.
 
-**Evidence**  impact54/pages62-combined.log · pages62/swift.log · scene58/planning-parents.txt · impact54/planning-suite2.log · impact54/plan-workspace2.log · matrix5.log · set-workspace.log · review36/integrated6.log
+**Evidence**  pass100/workflow-ad/verified.json · impact54/pages62-combined.log · pages62/swift.log · scene58/planning-parents.txt · impact54/planning-suite2.log · impact54/plan-workspace2.log · matrix5.log · set-workspace.log · review36/integrated6.log
 
 ### M12 · Review before import
 
@@ -442,9 +450,11 @@ The direct mesh auditor now shows the selected file, digest and budget. It expla
 
 The installed role inventory now generates input schemas for each of the 191 tool IDs. Local validation and editable drafts retain the original permissions. The AC native replay reached Add to draft but lost text Undo while the composer was hidden.
 
+An offline Ability form opened the Codex draft after insertion and passed Undo and Redo. In a separate six-click replay the local balance preview recalculated Slash damage for level 1, level 20 and an armored target. The draft stayed intact. No task, project change or external request occurred.
+
 **Acceptance**  Inventory diff has no unexplained omissions. Manual mode runs without Codex. No role gains privileges through a bundle.
 
-**Evidence**  combined64/studio100ac-inventory.log · pass100/tool-form-ac/input.log · pass100/exact-b4272d9c-metadata.log · impact54/studio66-tile.log · pages62/mesh/inventory.log · catalog60/inventory.log · catalog60/handoff.log · impact54/planned-pins.log · impact54/inventory57.log · impact54/combined-image-pins.log · descriptions.json · describe.log · role-inventory.json · routes3.log · material4.log · routes4.log · scene30/input2/input.log · tools30.log · role-inventory.json
+**Evidence**  pass100/tool-form-ad/verified.json · pass100/combat-ad/verified.json · combined64/studio100ac-inventory.log · pass100/tool-form-ac/input.log · pass100/exact-b4272d9c-metadata.log · impact54/studio66-tile.log · pages62/mesh/inventory.log · catalog60/inventory.log · catalog60/handoff.log · impact54/planned-pins.log · impact54/inventory57.log · impact54/combined-image-pins.log · descriptions.json · describe.log · role-inventory.json · routes3.log · material4.log · routes4.log · scene30/input2/input.log · tools30.log · role-inventory.json
 
 ### M15 · Project browser and Asset Forge
 
@@ -534,11 +544,13 @@ Camera review can include selected axes while keeping script timing and interpol
 
 An offline native Cutscenes run exercised one-frame changes and previous or next camera-key timing on an Animator trigger. The in-memory script stayed local. A separate Music check stopped when Tab could not return to the mix after closing a field.
 
+A native in-memory Animator trigger moved a frame at a time and to adjacent camera keys. Music navigation passed 39 observations, including focus restoration on Cancel, mute, solo, intensity, simulated composition and stale response refusal. Physical playback and live Animator authoring still require their own evidence.
+
 **Acceptance**  Cancel restores lights. Audio cue round-trips and scrubs. Unsupported clips remain intact.
 
 North Pier produced two matched-camera preset frames. A repeated Apply made a second profile while preserving the first. The separate unsaved probe test rejected an old review, added four light probes and a reflection probe, then used one Unity Undo to restore all 47 original rows. All 95 source assets and metadata retained their hashes.
 
-**Evidence**  pass100/animator-timing-ac.log · pass100/music-navigation-ac/input.log · pass100/channels-wb.log · pass100/channels-wb/input.log · pass100/animation105/test100/EditMode.json · pass100/animation105/test100/console-final.json · pass100/animation105/closed.exit · pass100/north115/settings/verified.json · pass100/north115/probes/verified.json · pass100/linked-j/check/verified.json · pass100/animation103/test100/EditMode.json · pass100/sun-g/verified.json · pass100/north105/settings/verified.json · pass97/read97e/verified.json · pass97/unity97b/test97b/EditMode.json · combined64/animation96/test96b/EditMode.json · combined64/actor96/picker96a/verified.json · combined64/cinema95/guards-2/edit.json · combined64/cinema95/proved-final/blend.png · combined64/playback96/Lab/Library/MagsTimelinePlayback/result.json · combined64/studio95a-scrub/input.log · combined64/actor95/picker95a/verified.json · combined64/animation95/test95a/EditMode.json · combined64/animation95/compared.json · combined64/actor92/picker92a/verified.json · combined64/studio91a-curves/result.json · combined64/studio91a-precise/result.json · combined64/animation92/test92a/EditMode.json · combined64/playback92/Lab/Library/MagsTimelinePlayback/result.json · combined64/studio90a-retention/verified.json · combined64/dev69a/mix.log · combined64/studio67/story_trim.log · combined64/studio66/lighting_trial.log · combined64/studio66/lighting_saved.log · combined64/framing/pixel-comparison.txt · impact54/route.log · impact54/silent-mix.log · properties3.log · final9-timing.log · final9-movie.log · final9-mix.log · overnight/final9-checks.result · forge53/scrub3/input.log · forge53/shot3/step-3-small.png
+**Evidence**  pass100/animator-timing-ad.log · pass100/music-navigation-ad/verified.json · pass100/animator-timing-ac.log · pass100/music-navigation-ac/input.log · pass100/channels-wb.log · pass100/channels-wb/input.log · pass100/animation105/test100/EditMode.json · pass100/animation105/test100/console-final.json · pass100/animation105/closed.exit · pass100/north115/settings/verified.json · pass100/north115/probes/verified.json · pass100/linked-j/check/verified.json · pass100/animation103/test100/EditMode.json · pass100/sun-g/verified.json · pass100/north105/settings/verified.json · pass97/read97e/verified.json · pass97/unity97b/test97b/EditMode.json · combined64/animation96/test96b/EditMode.json · combined64/actor96/picker96a/verified.json · combined64/cinema95/guards-2/edit.json · combined64/cinema95/proved-final/blend.png · combined64/playback96/Lab/Library/MagsTimelinePlayback/result.json · combined64/studio95a-scrub/input.log · combined64/actor95/picker95a/verified.json · combined64/animation95/test95a/EditMode.json · combined64/animation95/compared.json · combined64/actor92/picker92a/verified.json · combined64/studio91a-curves/result.json · combined64/studio91a-precise/result.json · combined64/animation92/test92a/EditMode.json · combined64/playback92/Lab/Library/MagsTimelinePlayback/result.json · combined64/studio90a-retention/verified.json · combined64/dev69a/mix.log · combined64/studio67/story_trim.log · combined64/studio66/lighting_trial.log · combined64/studio66/lighting_saved.log · combined64/framing/pixel-comparison.txt · impact54/route.log · impact54/silent-mix.log · properties3.log · final9-timing.log · final9-movie.log · final9-mix.log · overnight/final9-checks.result · forge53/scrub3/input.log · forge53/shot3/step-3-small.png
 
 ### M17 · One Workspace
 
@@ -650,9 +662,11 @@ The disconnected Android replay distinguished saved settings from a simulated un
 
 A local native WebGL fixture checked the exact Git revision and manifest, then replaced the output and verified the stale result. This used synthetic build history. A real build, signing and device launch are separate checks.
 
+A native Build history replay matched a disposable Git revision and synthetic SQLite WebGL artifact record. Replacing the manifest invalidated the visible receipt. It did not publish or sign a build.
+
 **Acceptance**  All destination IDs and role lanes reachable. Build to temp, inspect diagnostics and verify publish requires separate intent.
 
-**Evidence**  pass100/build-receipt-ac/verified.json · pass100/android-profile-z/verified.json · impact54/studio69h-tests.log · combined64/keyboard/build69-keys/input.log · combined64/keyboard/build69-pointer/input.log · combined64/unity/preflight.log · matrix5.log · panels-final.log · describe.log · routes2.log · scene30/key-test28/input.log
+**Evidence**  pass100/build-receipt-ad/verified.json · pass100/build-receipt-ac/verified.json · pass100/android-profile-z/verified.json · impact54/studio69h-tests.log · combined64/keyboard/build69-keys/input.log · combined64/keyboard/build69-pointer/input.log · combined64/unity/preflight.log · matrix5.log · panels-final.log · describe.log · routes2.log · scene30/key-test28/input.log
 
 ### M09K · Keyboard acceptance
 
