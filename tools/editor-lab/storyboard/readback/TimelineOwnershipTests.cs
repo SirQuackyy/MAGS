@@ -281,16 +281,17 @@ public sealed class TimelineOwnershipTests
     static string Field(object value, string name) =>
         value.GetType().GetProperty("Item", new[] { typeof(string) }).GetValue(value, new object[] { name }).ToString();
 
-    object Build(bool save = false, string scenePath = "")
+    object Build(bool save = false, string scenePath = "", string extraSignals = "")
     {
         const string input = @"{'save':@SAVE@,'scenePath':'@SCENE@','planSha256':'@PLAN@','plan':{
           'version':1,'name':'Ownership','rootName':'Cutscene_Ownership','assetDir':'@DIR@',
           'timelinePath':'@DIR@/Ownership.playable','signalsDir':'@DIR@/Signals','duration':2,
           'shots':[{'id':'opening','start':0,'clipStart':0,'end':2,'camera':{'space':'world',
             'keys':[{'t':0,'offset':[0,1,-4]},{'t':2,'offset':[1,2,-3]}]}}],
-          'signals':[{'name':'Light','kind':'signal','time':0.5}]}}";
+          'signals':[{'name':'Light','kind':'signal','time':0.5}@EXTRA@]}}";
         return Command("BuildVerified", input.Replace("@DIR@", folder).Replace("@PLAN@", Plan)
-            .Replace("@SCENE@", scenePath).Replace("@SAVE@", save ? "true" : "false"));
+            .Replace("@SCENE@", scenePath).Replace("@SAVE@", save ? "true" : "false")
+            .Replace("@EXTRA@", string.IsNullOrEmpty(extraSignals) ? "" : "," + extraSignals));
     }
 
     static string Hash(string input)
@@ -393,10 +394,69 @@ public sealed class TimelineOwnershipTests
             Assert.AreEqual(1, retained.GetPersistentEventCount());
             Assert.AreSame(camera, retained.GetPersistentTarget(0));
             Assert.AreEqual("SetActive", retained.GetPersistentMethodName(0));
+            CheckRetainedTriggerRebuild(camera, signal);
             Assert.IsTrue(EditorUtility.IsDirty(other));
             Assert.AreEqual("Artist draft", other.name);
             Assert.AreEqual(otherHash, Hash(folder + "/Other.playable"));
         });
+    }
+
+    void CheckRetainedTriggerRebuild(GameObject camera, SignalAsset manual)
+    {
+        var controller = UnityEditor.Animations.AnimatorController.CreateAnimatorControllerAtPath(folder + "/Gate.controller");
+        controller.AddParameter("Open", AnimatorControllerParameterType.Trigger);
+        controller.AddParameter("Close", AnimatorControllerParameterType.Trigger);
+        AssetDatabase.SaveAssetIfDirty(controller);
+        Animator Actor(string side)
+        {
+            var actor = Node("Gate", Node(side, camera)).AddComponent<Animator>();
+            actor.runtimeAnimatorController = controller;
+            return actor;
+        }
+        var left = Actor("Left");
+        var right = Actor("Right");
+        string Cue(string side, string parameter = "Open", string key = "Gate.Open", string time = "0.75") =>
+            "{'name':'" + key + "','kind':'trigger','target':'" + camera.name + "/" + side +
+            "/Gate','trigger':'" + parameter + "','time':" + time + "}";
+        var cue = Cue("Left");
+        var linked = Build(extraSignals: cue);
+        Assert.AreEqual("1", Field(linked, "triggersWired"), Field(linked, "warnings"));
+        var root = scene.GetRootGameObjects().Single(n => n.name == RootName);
+        var signal = AssetDatabase.LoadAssetAtPath<SignalAsset>(folder + "/Signals/Gate.Open.signal");
+        var receiver = root.GetComponent<SignalReceiver>();
+        var first = receiver.GetReaction(signal);
+        Assert.AreSame(left, first.GetPersistentTarget(0));
+        Assert.AreEqual("SetTrigger", first.GetPersistentMethodName(0));
+
+        // A retarget to a same-named sibling, a new string argument, a
+        // differently cased path, or an ordinary cue claiming the prior key
+        // must not remove the working director and its playable first.
+        foreach (var conflict in new[] {
+            Cue("Right"), Cue("Left", "Close"), Cue("Missing"),
+            Cue("Left", key: "GATE.OPEN"), cue + "," + Cue("Left", key: ".Gate.Open."),
+            "{'name':'Gate.Open','kind':'signal','time':0.75}"
+        })
+        {
+            RefusedWithoutChanges(root, () => Build(extraSignals: conflict), "incompatible Animator link");
+            Assert.AreSame(first, receiver.GetReaction(signal));
+            Assert.AreSame(left, first.GetPersistentTarget(0));
+            Assert.AreNotSame(right, first.GetPersistentTarget(0));
+            Assert.AreSame(camera, receiver.GetReaction(manual).GetPersistentTarget(0));
+        }
+
+        var reused = Build(extraSignals: cue + "," + Cue("Left", time: "1.25"));
+        Assert.AreEqual("1", Field(reused, "triggersWired"), Field(reused, "warnings"));
+        Assert.AreEqual("2", Field(reused, "keptReactions"));
+        Assert.AreEqual("3", Field(reused, "signals"));
+        Assert.IsFalse(root);
+        var rebuilt = scene.GetRootGameObjects().Single(n => n.name == RootName);
+        Check(rebuilt);
+        var kept = rebuilt.GetComponent<SignalReceiver>();
+        Assert.AreEqual(2, kept.Count());
+        Assert.AreEqual(1, kept.GetReaction(signal).GetPersistentEventCount());
+        Assert.AreSame(left, kept.GetReaction(signal).GetPersistentTarget(0));
+        Assert.AreSame(camera, kept.GetReaction(manual).GetPersistentTarget(0));
+        Assert.AreEqual("SetActive", kept.GetReaction(manual).GetPersistentMethodName(0));
     }
 
     void RefusedWithoutChanges(GameObject original, Action action, string issue)

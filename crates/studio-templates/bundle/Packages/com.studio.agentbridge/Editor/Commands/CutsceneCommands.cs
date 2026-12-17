@@ -335,6 +335,8 @@ namespace Studio.AgentBridge
                 SignalReceiver oldReceiver = old.GetComponent<SignalReceiver>();
                 if (oldReceiver != null)
                 {
+                    if (planHash != null)
+                        RequireCompatibleAnimatorLinks(oldReceiver, container, plan["signals"] as JArray, signalsDir);
                     for (int i = 0; i < oldReceiver.Count(); i++)
                     {
                         SignalAsset a = oldReceiver.GetSignalAssetAtIndex(i);
@@ -831,6 +833,50 @@ namespace Studio.AgentBridge
             return true;
         }
 
+        // Two hierarchy paths such as Left/Gate and Right/Gate generate the
+        // same Gate.Open.signal. Never replace a working rig and only then
+        // discover that its preserved SetTrigger points at the other actor.
+        // RequireReusableReactions has already validated the listener objects.
+        static void RequireCompatibleAnimatorLinks(SignalReceiver receiver, SceneContainer scene, JArray cues, string signalsDir)
+        {
+            if (cues == null || cues.Count == 0) return;
+            var retained = new Dictionary<string, (SignalAsset asset, UnityEvent reaction)>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < receiver.Count(); i++)
+            {
+                var asset = receiver.GetSignalAssetAtIndex(i);
+                var reaction = receiver.GetReactionAtIndex(i);
+                var path = AssetDatabase.GetAssetPath(asset);
+                if (string.IsNullOrEmpty(path) || !path.StartsWith(signalsDir + "/", StringComparison.OrdinalIgnoreCase)) continue;
+                for (int j = 0; j < reaction.GetPersistentEventCount(); j++)
+                {
+                    if (reaction.GetPersistentMethodName(j) != nameof(Animator.SetTrigger) ||
+                        !(reaction.GetPersistentTarget(j) is Animator)) continue;
+                    if (retained.ContainsKey(path))
+                        throw new CliException("Multiple retained Animator reactions share a signal path. Review SignalReceiver before rebuilding.");
+                    retained.Add(path, (asset, reaction));
+                    break;
+                }
+            }
+            if (retained.Count == 0) return;
+            var aliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var cue in cues)
+            {
+                var name = SignalText(cue, "name");
+                if (string.IsNullOrWhiteSpace(name)) continue;
+                var path = signalsDir + "/" + SignalFileName(name) + ".signal";
+                if (!retained.TryGetValue(path, out var existing)) continue;
+                var parameter = SignalText(cue, "trigger");
+                if (SignalText(cue, "kind") != "trigger" || AssetDatabase.GetAssetPath(existing.asset) != path ||
+                    AssetDatabase.LoadAssetAtPath<SignalAsset>(path) != existing.asset ||
+                    (aliases.TryGetValue(path, out var previous) && previous != name) ||
+                    TriggerIssue(scene, SignalText(cue, "target"), parameter, out var actor) != null ||
+                    !CompatibleReaction(receiver, existing.asset, existing.reaction, actor, parameter, out _))
+                    throw new CliException("Timeline conflict: '" + name + "' would reuse an incompatible Animator link. " +
+                        "Review the retained SetTrigger in SignalReceiver or choose a different signal name before rebuilding.");
+                aliases[path] = name;
+            }
+        }
+
         static int AddSignals(TimelineAsset timeline, PlayableDirector director, SignalReceiver receiver, SceneContainer c, JArray list, string signalsDir, JArray assets, JArray warnings, out int wired)
         {
             wired = 0;
@@ -863,6 +909,9 @@ namespace Studio.AgentBridge
             }
 
             SignalTrack track = null;
+            // Count distinct working bindings, including those retained from
+            // the last build. Several marker times may use the same reaction.
+            var linked = new HashSet<SignalAsset>();
             var cache = new Dictionary<string, SignalAsset>(StringComparer.OrdinalIgnoreCase);
             int n = 0;
             foreach (var cue in list)
@@ -926,7 +975,8 @@ namespace Studio.AgentBridge
                             : "Skipped '" + name + "': SignalReceiver still has a SetTrigger link. Use a different signal name or review the existing reaction in Unity.");
                         continue;
                     }
-                    if (link && !matches)
+                    if (link && matches) linked.Add(asset);
+                    else if (link)
                         warnings.Add(label + "kept the existing SignalReceiver reaction. No automatic trigger was added.");
                 }
                 else if (link)
@@ -940,7 +990,7 @@ namespace Studio.AgentBridge
                         warnings.Add(label + "could not verify the persistent listener. Check SignalReceiver.");
                         continue;
                     }
-                    wired++;
+                    linked.Add(asset);
                 }
                 if (!track)
                 {
@@ -953,6 +1003,7 @@ namespace Studio.AgentBridge
                 emitter.emitOnce = false;
                 n++;
             }
+            wired = linked.Count;
             return n;
         }
 
