@@ -66,7 +66,7 @@ mod items;
 mod progression;
 mod settings;
 #[cfg(target_os = "macos")]
-pub(crate) use settings::trusted_adapter;
+
 pub(crate) use settings::SessionHost;
 mod soak;
 mod timeline;
@@ -425,7 +425,7 @@ impl StudioApp {
                             scene |= scene_merge::is_merge_event(&e);
                             app.model.apply(e);
                         }
-                        app.resume_paired_folder();
+
                         if merged {
                             app.playtests_after_merge(cx);
                         }
@@ -461,7 +461,7 @@ impl StudioApp {
             cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
             if this.update(cx, |app, cx| {
                 // A network transition or wake need not produce an engine event.
-                app.resume_paired_folder();
+                app.account_tick(cx);
                 if app.model.paused_until_ms.is_some() { cx.notify() }
             }).is_err() {
                 break;

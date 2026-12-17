@@ -32,7 +32,7 @@ impl StudioApp {
             .child(project)
             .when(open, |d| d.child(button("top-project-sync", self.sync_label(), ACCENT)
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.go_tab(Tab::Setup);
+                    this.go_tab(Tab::Workspace);
                     cx.notify();
                 }))))
             .child(button("search-tools", format!("Search   {}+K", palette::MOD_LABEL), MUTED)

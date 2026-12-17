@@ -94,46 +94,25 @@ async fn preflight(b: &Backend, root: &Path) -> Result<()> {
         ProjectPaths::new(root).db_path().symlink_metadata()?.is_file(),
         "Missing project database"
     );
-    if root.join(".mags-workspace.json").exists() {
-        let dir = studio_core::config::studio_config_dir().context("No adapter directory")?;
-        let mut installed = std::fs::read_dir(&dir)?
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| crate::app::trusted_adapter(p, &dir));
-        let adapter = b
-            .config()
-            .harness
-            .studio_mcp_exe
-            .filter(|p| crate::app::trusted_adapter(p, &dir))
-            .or_else(|| {
-                let a = installed.next()?;
-                installed.next().is_none().then_some(a)
-            })
-            .context("No verified adapter")?;
-        let out = tokio::time::timeout(
-            Duration::from_secs(40),
-            studio_proc::tokio_command(&adapter)
-                .args(["--mags-session", "standby"])
-                .arg(root)
-                .arg(std::process::id().to_string())
-                .stdin(Stdio::null())
-                .kill_on_drop(true)
-                .output(),
-        )
-        .await??;
-        ensure!(
-            out.status.success()
-                && String::from_utf8_lossy(&out.stdout).lines().any(|line| line
-                    .strip_prefix("MAGS_STANDBY ")
-                    .is_some_and(|n| n.parse::<u64>().is_ok_and(|v| v > 0))),
-            "Service standby did not verify"
-        );
-    }
+    let path=root.to_owned();
+    tokio::time::timeout(Duration::from_secs(45),tokio::task::spawn_blocking(move||SessionHost::preflight(&path))).await???;
     Ok(())
 }
 pub fn command() -> Result<bool> {
     let mut args = std::env::args_os().skip(1);
     let Some(action) = args.next() else { return Ok(false) };
+    #[cfg(target_os="macos")]
+    if action=="--mags-account-connect" {
+        let root=PathBuf::from(args.next().context("Project required")?).canonicalize()?;
+        let expected=args.next().context("Account required")?;
+        let project=args.next().context("Project ID required")?;
+        ensure!(args.next().is_none());
+        let cfg=studio_core::config::StudioConfig::load(&studio_core::config::StudioConfig::default_path().context("Config unavailable")?)?;
+        ensure!(cfg.projects.iter().any(|p|ProjectPaths::new(&p.path).root==root));
+        SessionHost::connect(&root,expected.to_str().context("Invalid account")?,project.to_str().context("Invalid project")?)
+            .map_err(|_|anyhow::anyhow!("Could not verify account, GitHub, session or project. No scheduler was started."))?;
+        return Ok(true);
+    }
     if action != "--mags-import-decision"
         && action != "--mags-worker"
         && action != "--mags-worker-drain"

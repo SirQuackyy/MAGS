@@ -22,19 +22,12 @@ import UniformTypeIdentifiers
     var body:some Scene {
         WindowGroup {
             Group {
-                if studio.paired {
-                    WorkspaceTabs().id((studio.profile?.namespace ?? "") + "/" + studio.workspaceName)
-                } else { Welcome() }
+                NavigationStack { Welcome() }
             }
             .environmentObject(studio).environmentObject(alerts)
-            .task(id:"\(phase == .active)-\(studio.space?.scope ?? "")-\(alerts.revision)"){
-                guard phase == .active,studio.paired else{return}
-                await alerts.refresh(studio)
-            }
             .preferredColorScheme(.dark).tint(.linkBlue)
             .background(Color.ink.ignoresSafeArea())
-            .onAppear { studio.monitor(phase == .active) }
-            .onChange(of:phase){ _,value in studio.monitor(value == .active) }
+
         }
     }
 }
@@ -150,53 +143,13 @@ struct Blueprint:View {
 struct Welcome:View {
     @EnvironmentObject var s:Studio
     @StateObject private var account=AccountCloud()
-    @State private var importing=false
-    @State private var creatingWorkspace=false
-    #if DEBUG && targetEnvironment(simulator)
-    @State private var local=ProcessInfo.processInfo.arguments.contains("--verify-offline")
-    #else
-    @State private var local=false
-    #endif
     var body:some View {
         ScrollView {
             VStack(alignment:.leading,spacing:22) {
                 HStack { StudioMark(size:34); Text("MAGS Companion").font(.headline.bold()) }
                 AccountLanding(account:account)
-                if account.owner == nil {
-                DisclosureGroup("Existing service profiles") {
-                if let p=s.profile {
-                    VStack(alignment:.leading,spacing:10){
-                        Label("Service profile",systemImage:"checkmark.seal").foregroundStyle(Color.signal)
-                        Text(p.api).font(.caption.monospaced()).textSelection(.enabled)
-                        Text(p.origin).font(.caption.monospaced()).foregroundStyle(.secondary)
-                        TextField("Workspace name",text:$s.workspaceName).textInputAutocapitalization(.never)
-                            .autocorrectionDisabled().textFieldStyle(.roundedBorder).disabled(s.busy)
-                    }.padding().background(Color.panel,in:RoundedRectangle(cornerRadius:18))
-                    Button { Task { await s.connect() } } label:{
-                        Text(s.busy ? "Checking access…" : "Sign in and verify workspace").frame(maxWidth:.infinity)
-                    }.buttonStyle(.borderedProminent).foregroundStyle(Color.ink).disabled(s.busy || s.workspaceName.isEmpty)
-                    Button("Create a new cloud workspace") { creatingWorkspace=true }
-                        .disabled(s.busy || s.workspaceName.isEmpty)
-                        .confirmationDialog("Start a new shared workspace named \(s.workspaceName)?",isPresented:$creatingWorkspace,titleVisibility:.visible){
-                            Button("Sign in and create") { Task { await s.connect(create:true) } }
-                        }
-                }
-                Button { importing=true } label:{
-                    Label(s.profile==nil ? "Import service profile" : "Choose a different profile",systemImage:"square.and.arrow.down")
-                        .frame(maxWidth:.infinity)
-                }.buttonStyle(.borderedProminent).foregroundStyle(Color.ink).controlSize(.large).disabled(s.busy)
-                Text("Choose the profile JSON from your trusted MAGS deployment. Check the service address before signing in.").font(.footnote).foregroundStyle(.secondary)
-                if let note=s.note { Text(note).foregroundStyle(.orange).font(.callout) }
-                }
-                }
-            }.padding(26)
+            }.padding(22)
         }.background(Color.ink.ignoresSafeArea())
-        .sheet(isPresented:$local){
-            NavigationStack { LevelLab().toolbar { Button("Close"){local=false} } }
-        }
-        .fileImporter(isPresented:$importing,allowedContentTypes:[.json]){ result in
-            do { try s.importProfile(result.get()) } catch let error as Issue { s.note=error.localizedDescription } catch { s.note="Couldn’t read this service profile." }
-        }
     }
 }
 struct WorkspaceSwitcherButton:View {
@@ -652,11 +605,31 @@ private struct AccountLanding:View {
                     Button("Refresh"){Task{await account.perform{try await account.refresh()}}}
                 }
                 Text("Projects").font(.headline)
-                ForEach(account.projects.indices,id:\.self){ i in
-                    let p=account.projects[i]
-                    VStack(alignment:.leading){
-                        Text(p["name"] ?? "Project").font(.headline)
-                        Text(p["status"]=="NEEDS_GITHUB" ? "Connect a private GitHub repository" : p["status"] ?? "").font(.caption).foregroundStyle(.secondary)
+                if account.projects.isEmpty { Text("Create a private project to get started.").foregroundStyle(.secondary) }
+                ForEach(account.projects, id: \.self){ p in
+                    if let id=p["projectId"],let owner=account.owner {
+                        if p["status"]=="READY" {
+                            NavigationLink {
+                                AccountWorkspace(account:account,owner:owner,project:id,name:p["name"] ?? "Project").id(owner+id)
+                            } label: {
+                                HStack {
+                                    Image(systemName:"folder.fill").foregroundStyle(Color.linkBlue)
+                                    VStack(alignment:.leading,spacing:4) {
+                                        Text(p["name"] ?? "Project").font(.headline)
+                                        Text("Private · "+String(id.prefix(8))).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName:"chevron.right").foregroundStyle(.secondary)
+                                }.padding().background(Color.panel,in:RoundedRectangle(cornerRadius:14))
+                            }.buttonStyle(.plain)
+                        } else {
+                            Button("Finish setup · "+(p["name"] ?? "Project")) {
+                                Task {await account.perform{
+                                    _ = try await account.projectRequest(id,owner,"repository",[:])
+                                    try await account.refresh()
+                                }}
+                            }
+                        }
                     }
                 }
                 if let login=account.github {
@@ -700,7 +673,7 @@ private struct AccountLanding:View {
                         }}}
                     }
                 }
-                Button("Sign out"){secret="";name="";Task{await account.logout()}}
+                Button("Sign out"){secret="";name="";baseRevision=nil;Task{await account.logout()}}
             }
             if account.busy {ProgressView()}
             if let text=account.notice {Text(text).foregroundStyle(.orange).font(.footnote)}
@@ -714,5 +687,141 @@ private struct AccountLanding:View {
                 }
             }
         }
+    }
+}
+
+private struct AccountWorkspace: View {
+    @ObservedObject var account:AccountCloud
+    let owner:String
+    let project:String
+    let name:String
+    @Environment(\.dismiss) private var dismiss
+    @State private var live=[String:Any]()
+    @State private var jobs=[[String:Any]]()
+    @State private var history=[[String:Any]]()
+    @State private var section=0
+    @State private var prompt=""
+    @State private var kind="codex"
+    @State private var confirm=false
+    @State private var pending:(String,String)?
+    @State private var output=""
+    @State private var lastUpdate:Date?
+    @State private var pendingControl:[String:Any]?
+    var body:some View {
+        ScrollView {
+            VStack(alignment:.leading,spacing:16){
+                Picker("View",selection:$section){
+                    Text("Workflows").tag(0)
+                    Text("Jobs").tag(1)
+                    Text("History").tag(2)
+                }.pickerStyle(.segmented)
+                if let text=account.notice{Label(text,systemImage:"exclamationmark.triangle").foregroundStyle(.orange)}
+                if let date=lastUpdate{Text("Last checked "+date.formatted(date:.omitted,time:.standard)).font(.caption).foregroundStyle(.secondary)}
+                if section==0 {workflows}
+                else if section==1 {jobList}
+                else {
+                    Text("Imported Studio runs").font(.headline)
+                    if history.isEmpty{Text("No previous runs.")}
+                    ForEach(history.indices,id:\.self){i in
+                        let row=history[i]
+                        VStack(alignment:.leading){Text(row["title"] as? String ?? "Run"); Text(row["state"] as? String ?? "").foregroundStyle(.secondary).font(.caption)}
+                        Divider()
+                    }
+                }
+            }.padding(18).frame(maxWidth:.infinity,alignment:.leading)
+        }.background(Color.ink.ignoresSafeArea())
+        .navigationTitle(name).navigationBarTitleDisplayMode(.inline)
+        .toolbar{Button{Task{await refresh()}} label:{Image(systemName:"arrow.clockwise")}.disabled(account.busy)}
+        .task {
+            while !Task.isCancelled {
+                if UIApplication.shared.applicationState == .active {await refresh()}
+                do{ try await Task.sleep(for:.seconds(15)) }catch{return}
+            }
+        }
+        .onChange(of:account.owner){_,id in if id != owner {dismiss()} }
+    }
+    private func refresh() async {
+        await account.perform{
+            do {
+                let current=try await account.projectRequest(project,owner,"studio")
+                guard current["projectId"] as? String==project else{throw Issue.account}
+                live=current
+                jobs=try await account.projectRequest(project,owner,"jobs")["jobs"] as? [[String:Any]] ?? []
+                if lastUpdate==nil {history=try await account.projectRequest(project,owner,"history")["runs"] as? [[String:Any]] ?? []}
+                lastUpdate=Date()
+            }
+        }
+    }
+    @ViewBuilder private var workflows:some View{
+        let online=live["online"] as? Bool == true
+        let runs=live["runs"] as? [[String:Any]] ?? []
+        let waiting=(live["request"] as? [String:Any])?["state"] as? String
+        Label(online ? "Desktop connected":"Desktop offline",systemImage:online ? "desktopcomputer":"icloud.slash").font(.headline)
+        if let state=waiting {Text("Latest request · "+state).foregroundStyle(.secondary).font(.caption)}
+        if runs.isEmpty {Text("Connect this project under Projects on your Mac to see its workflows.").foregroundStyle(.secondary)}
+        ForEach(runs.indices,id:\.self){i in
+            let row=runs[i]
+            let paused=row["paused"] as? Bool == true
+            VStack(alignment:.leading,spacing:9){
+                Text(row["title"] as? String ?? "Workflow").font(.headline)
+                Text("\(row["done"] as? Int ?? 0) of \(row["total"] as? Int ?? 0) complete · "+(paused ? "Paused":"\(row["running"] as? Int ?? 0) running")).font(.subheadline).foregroundStyle(.secondary)
+                if row["controllable"] as? Bool==true,let idea=row["idea"] as? String,let stamp=row["stamp"] as? String,let revision=live["revision"] as? Int {
+                    Button(paused ? "Resume workflow":"Pause workflow"){
+                        pendingControl=["op":paused ? "resume-workflow":"pause-workflow","revision":revision,"idea":idea,"stamp":stamp,"requestId":UUID().uuidString.lowercased()]
+                    }.buttonStyle(.bordered).disabled(!online || account.busy || waiting=="waiting" || account.notice != nil)
+                }
+            }.frame(maxWidth:.infinity,alignment:.leading).padding().background(Color.panel,in:RoundedRectangle(cornerRadius:14))
+        }
+        .confirmationDialog("Apply this workflow change on your Mac?",isPresented:Binding(get:{pendingControl != nil},set:{if !$0{pendingControl=nil}}),presenting:pendingControl){ command in
+            Button("Confirm"){Task{await account.perform{live=try await account.projectRequest(project,owner,"studio",command)}}}
+        }
+    }
+    @ViewBuilder private var jobList:some View{
+        Picker("Provider",selection:$kind){
+            Text("OpenAI API").tag("codex")
+            Text("ElevenLabs").tag("speech")
+            Text("Tripo").tag("mesh")
+        }
+        let provider=kind=="codex" ? "openai":kind=="speech" ? "elevenlabs":"tripo"
+        let enabled=account.connected.contains(provider)
+        if kind=="codex" {Text(account.models["api"]?.id ?? "").font(.caption)}
+        TextField("Request",text:$prompt,axis:.vertical).lineLimit(2...6).textFieldStyle(.roundedBorder)
+        if !enabled{Text("Add this provider key in your account first.").foregroundStyle(.secondary)}
+        Button("Start cloud job"){confirm=true}.buttonStyle(.borderedProminent)
+            .disabled(!enabled || account.busy || prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+            .confirmationDialog("Use your account’s provider key? Charges may apply.",isPresented:$confirm){
+                Button("Start job"){submit()}
+            }
+        if !output.isEmpty {Text(output).textSelection(.enabled).font(.callout)}
+        if jobs.isEmpty {Text("No jobs yet.").foregroundStyle(.secondary)}
+        ForEach(jobs.indices,id:\.self){i in
+            let job=jobs[i]
+            HStack {
+                VStack(alignment:.leading){Text(job["kind"] as? String ?? "Job");Text(job["status"] as? String ?? "").font(.caption).foregroundStyle(.secondary)}
+                Spacer()
+                if job["status"] as? String=="COMPLETE",let id=job["jobId"] as? String,UUID(uuidString:id) != nil{
+                    Button("View result"){Task{await account.perform{
+                        let r=try await account.projectRequest(project,owner,"jobs/"+id)
+                        guard let data=r["result"] as? [String:Any] else{throw Issue.invalid}
+                        output=data["text"] as? String ?? data["providerTask"] as? String ?? (data["mp3"] != nil ? "Audio generated.":String(describing:data["result"] ?? "Complete"))
+                    }}}
+                }
+            }
+            Divider()
+        }
+    }
+    private func submit(){
+        let text=prompt.trimmingCharacters(in:.whitespacesAndNewlines)
+        let identity=kind+"\n"+text
+        if pending?.0 != identity {pending=(identity,UUID().uuidString.lowercased())}
+        guard let ticket=pending else{return}
+        var body:[String:Any]=["kind":kind,"mode":kind=="codex" ? "api":"cloud","input":text,"requestId":ticket.1]
+        if kind=="codex" {body["modelRevision"]=account.models["api"]?.revision ?? -1}
+        Task{await account.perform{
+            _ = try await account.projectRequest(project,owner,"jobs",body)
+            pending=nil
+            if prompt.trimmingCharacters(in:.whitespacesAndNewlines)==text {prompt=""}
+            jobs=try await account.projectRequest(project,owner,"jobs")["jobs"] as? [[String:Any]] ?? []
+        }}
     }
 }

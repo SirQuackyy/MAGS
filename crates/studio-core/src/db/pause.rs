@@ -306,6 +306,47 @@ mod tests {
             .status
     }
     #[test]
+    fn account_pause_receipts_only_apply_at_the_displayed_revision() {
+        let (_dir,db,id)=fixture();
+        let before=db.account_activity().unwrap();
+        assert_eq!(before[0]["total"],3);
+        assert_eq!(before[0]["done"],1);
+        assert_eq!(before[0]["controllable"],true);
+        assert!(before[0].get("prompt").is_none());
+        let stamp=before[0]["stamp"].as_str().unwrap();
+        assert!(db.change_pause(&id,None,true,Some(("phone-1",stamp))).unwrap().is_some());
+        assert!(db.change_pause(&id,None,false,Some(("phone-2",stamp))).unwrap().is_none());
+        let paused=db.account_activity().unwrap();
+        assert_eq!(paused[0]["paused"],true);
+        assert_eq!(paused[0]["running"],0);
+        let now=paused[0]["stamp"].as_str().unwrap();
+        assert_ne!(stamp,now);
+        assert!(db.change_pause(&id,None,false,Some(("phone-1",now))).unwrap().is_none());
+        assert!(db.change_pause(&id,None,false,Some(("phone-2",now))).unwrap().is_some());
+        assert_eq!(db.account_activity().unwrap()[0]["done"],1);
+    }
+    #[test]
+    #[ignore="requires an isolated paused cutover snapshot"]
+    fn build_68_frozen_migration(){
+        let path=std::env::var_os("MAGS_68_OFFLINE_COPY").unwrap();
+        let path=std::path::Path::new(&path);
+        assert_eq!(path.file_name().unwrap(),"disposable-68.db");
+        let db=Db::open(path).unwrap();
+        let before=db.account_activity().unwrap();
+        let held:Vec<_>=before.iter().filter(|r|r["paused"]==true).collect();
+        assert_eq!(held.len(),2);
+        assert!(before.iter().all(|r|r["running"]==0));
+        let done=|db:&Db|db.with(|c|c.query_row("SELECT group_concat(idea_id||'/'||task_id||'/'||updated_ms,';') FROM (SELECT * FROM tasks WHERE status='done' ORDER BY idea_id,task_id)",[],|r|r.get::<_,String>(0))).unwrap();
+        let initial=done(&db);
+        for row in held {
+            let id=row["idea"].as_str().unwrap();
+            assert!(db.change_pause(id,None,false,Some((&format!("disposable-{id}"),row["stamp"].as_str().unwrap()))).unwrap().is_some());
+        }
+        assert_eq!(done(&db),initial);
+        assert_eq!(db.with(|c|c.query_row("SELECT count(*) FROM tasks WHERE status='pending'",[],|r|r.get::<_,i64>(0))).unwrap(),25);
+        assert_eq!(db.with(|c|c.query_row("SELECT count(*) FROM tasks WHERE status='running'",[],|r|r.get::<_,i64>(0))).unwrap(),0);
+    }
+    #[test]
     fn upgrade_reloads_graph_and_resumes_independent_tasks_only() {
         let (dir, db, id) = fixture();
         assert!(db.reserve_task(&id, "t1").unwrap());
@@ -393,5 +434,40 @@ mod tests {
         assert_eq!(db.retry_failed_tasks(&id).unwrap(), 0);
         assert!(!db.reserve_task(&id, "t1").unwrap());
         assert_eq!(status(&db, &id, "t1"), TaskStatus::Failed);
+    }
+}
+
+impl Db {
+    /// Produce counts and the exact digest used by change_pause under one read transaction.
+    /// No prompts, event text, local paths, credentials or worktree contents leave Studio.
+    pub fn account_activity(&self) -> Result<Vec<serde_json::Value>> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let mut runs = Vec::new();
+        {
+            let mut query = tx.prepare(
+                "SELECT i.id, i.title, i.gate, COUNT(t.task_id),
+                 COALESCE(SUM(t.status='done'),0), COALESCE(SUM(t.status='running'),0),
+                 COALESCE(SUM(t.status IN ('ready','pending','running')),0)
+                 FROM ideas i LEFT JOIN tasks t ON t.idea_id=i.id
+                 WHERE NOT EXISTS (SELECT 1 FROM meta WHERE key='mags-deleted:'||i.id)
+                 GROUP BY i.id ORDER BY i.updated_ms DESC, i.id LIMIT 200")?;
+            let mut rows = query.query([])?;
+            while let Some(row) = rows.next()? {
+                let idea:String = row.get(0)?;
+                let title:String = row.get(1)?;
+                let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+                let title:String = title.chars().filter(|c| !c.is_control() && !matches!(*c,'\u{200b}'..='\u{200f}'|'\u{feff}'|'\u{202a}'..='\u{202e}'|'\u{2060}'..='\u{206f}')).take(120).collect();
+                let paused = has(&tx,&key(&idea,None))?;
+                let available = row.get::<_,String>(2)?=="approved" && (paused || row.get::<_,i64>(6)?>0);
+                runs.push(serde_json::json!({
+                    "title": if title.trim().is_empty() { &idea } else { &title },
+                    "stamp":revision(&tx,&idea)?, "idea":idea, "paused":paused, "controllable":available,
+                    "total":row.get::<_,i64>(3)?, "done":row.get::<_,i64>(4)?, "running":row.get::<_,i64>(5)?
+                }));
+            }
+        }
+        tx.commit()?;
+        Ok(runs)
     }
 }

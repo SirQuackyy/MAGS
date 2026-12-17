@@ -196,6 +196,15 @@ import SwiftUI
         _ = try await Self.request("/models/"+mode,token:token(),method:"POST",body:["revision":revision,"model":model])
         try await refresh()
     }
+    func projectRequest(_ id:String,_ subject:String,_ endpoint:String,_ body:[String:Any]?=nil) async throws -> [String:Any] {
+        guard owner==subject, UUID(uuidString:id)?.uuidString.lowercased()==id,
+              projects.contains(where:{$0["projectId"]==id}) else {throw Issue.account}
+        let access=try await token()
+        guard owner==subject,KeyStore.load(slot)?.subject==subject else{throw Issue.account}
+        let data=try await Self.request("/projects/"+id+"/"+endpoint, token:access,method:body==nil ? "GET":"POST",body:body)
+        guard owner==subject,KeyStore.load(slot)?.subject==subject else{throw Issue.account}
+        return data
+    }
     func create(_ name:String) async throws {
         if pending?.0 != name {pending=(name,UUID().uuidString.lowercased())}
         guard let pending else{return}

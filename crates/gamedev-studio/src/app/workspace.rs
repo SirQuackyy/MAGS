@@ -267,10 +267,9 @@ impl StudioApp {
         let mut out = div()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(div().text_xs().text_color(rgb(MUTED)).child(
-                "All your game projects in one studio. Each open project keeps its own agents, review queue and budget; switching applies the background policy to the project you leave. Toasts and warnings from background projects show up with the project's name.",
-            ))
+            .gap_3()
+            .child(self.cloud_panel(cx))
+            .child(div().text_sm().text_color(rgb(MUTED)).child("Local folders on this computer"))
             .child(
                 div()
                     .flex()

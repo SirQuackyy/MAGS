@@ -391,16 +391,9 @@ import SwiftUI
         openNotes(journal)
     }
     #endif
-    init(){
-        if let raw=UserDefaults.standard.data(forKey:profileKey),
-           let saved=try? JSONDecoder().decode(Profile.self,from:raw).checked() {
-            profile=saved
-            workspaceName=UserDefaults.standard.string(forKey:saved.namespace) ?? ""
-            if let token=KeyStore.load(saved.namespace) {
-                do { try activate(saved,token) } catch { note=error.localizedDescription }
-            }
-        }
-    }
+    // Build 68 never starts networking from a saved, user-imported service profile.
+    // Leave the offline journal and Keychain entries intact for recovery.
+    init() {}
     var serviceJobs:[Job] { snapshot.recent.compactMap { snapshot.jobs[$0] } }
     var jobs:[Job] { serviceJobs.filter { $0.belongs(to:space?.scope) } }
     var unidentifiedJobs:[Job] { serviceJobs.filter { $0.plan==["project.run"] && $0.target==nil } }

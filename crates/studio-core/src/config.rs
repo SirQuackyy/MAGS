@@ -350,7 +350,11 @@ impl StudioConfig {
 
     pub fn studio_mcp_exe(&self) -> PathBuf {
         if let Some(p) = &self.harness.studio_mcp_exe {
-            return p.clone();
+            // Previous builds routed through a paired service. Always use the
+            // matching local helper for those installs, even on a cold restart.
+            if !p.file_name().and_then(|x|x.to_str()).is_some_and(|s|s.starts_with("mags-route-")) {
+                return p.clone();
+            }
         }
         let name = if cfg!(windows) { "gamedev-studio-mcp.exe" } else { "gamedev-studio-mcp" };
         std::env::current_exe()
