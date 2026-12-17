@@ -32,7 +32,7 @@ struct Connection {
     route: String,
     jobs: String,
     receipt: String,
-    submitted: Option<(usize,usize)>,
+    submitted: workspace_status::JournalSummary,
     repeat_job: Option<String>,
     checkpoint: checkpoint_report::Evidence,
     checkpoint_at: Option<std::time::Instant>,
@@ -154,7 +154,7 @@ fn cloud_payload(action: &str, input: &str) -> Option<String> {
     (json.len() <= 65536).then_some(json)
 }
 
-fn service_facts(view: &Connection, live: bool) -> gpui::Div {
+fn service_facts(view: &Connection, live: bool, local: workspace_status::JournalSummary) -> gpui::Div {
     fn fact(name: &str, value: &str, at: Option<std::time::Instant>) -> String {
         match at.filter(|_| !value.is_empty()) {
             Some(time) => format!("{name}   ·   {value}   ·   reported {}s ago", time.elapsed().as_secs()),
@@ -168,17 +168,14 @@ fn service_facts(view: &Connection, live: bool) -> gpui::Div {
     } else if view.phone.is_empty() { "iPhone test   ·   Not verified".to_owned() }
       else if view.phone.starts_with("Test incomplete") { "iPhone test   ·   Incomplete".to_owned() }
       else { "iPhone test   ·   Awaiting both verified replies".to_owned() };
-    let receipt = match view.submitted {
-        Some((known, unknown)) => format!("Local requests   ·   {known} with job IDs   ·   {unknown} awaiting confirmation"),
-        None => "Local receipt history unavailable".to_owned(),
-    };
+    let (receipt, receipt_tone) = local.label();
     div().flex().flex_col().gap_1().p_2().rounded_md().bg(rgb(0x181b20)).text_xs()
         .child(div().text_color(rgb(tone)).child(session))
         .child(fact("Adapter route", &view.route, view.route_at))
         .child(device)
         .child(div().text_color(rgb(checkpoint_color)).child(checkpoint))
         .child(fact("Adapter jobs", &view.jobs, view.jobs_at))
-        .child(div().text_color(rgb(if view.submitted.is_some_and(|(_,n)|n>0) {WARN} else {MUTED})).child(receipt))
+        .child(div().text_color(rgb(receipt_tone)).child(receipt))
         .child(div().text_color(rgb(MUTED)).child("Manifest digest and device acknowledgement unavailable from this adapter"))
 }
 
@@ -286,7 +283,7 @@ impl StudioApp {
             let connection = connections.entry(root.clone()).or_default();
             connection.bind_reports(&studio);
             if !connection.claim_resume(std::time::SystemTime::now()) { return; }
-            connection.submitted = cloud_submission::counts(&studio.db).ok();
+            connection.submitted.observe(workspace_status::ReadStamp::begin(),cloud_submission::counts(&studio.db).ok());
         }
         let marker = root.join(".mags-workspace.json");
         if std::fs::symlink_metadata(marker).is_ok_and(|m| m.is_file() && m.len() <= 4096)
@@ -370,10 +367,11 @@ impl StudioApp {
             let decision = argument.as_deref().and_then(|s|s.to_str())
                 .and_then(|body| cloud_submission::claim(&studio.db, body, repeat).ok());
             drop(guard);
+            let observed = workspace_status::ReadStamp::begin();
             let counts = cloud_submission::counts(&studio.db).ok();
             let mut map = state.lock().unwrap();
             let view = map.entry(root.to_owned()).or_default();
-            view.submitted = counts;
+            if view.reports_for(&studio) { view.submitted.observe(observed, counts); }
             view.repeat_job = None;
             view.receipt.clear();
             match decision {
@@ -780,10 +778,11 @@ impl StudioApp {
             }
             if let Some(ticket) = submission {
                 let safe_failure = !started && ticket.never_started(&studio.db).is_ok();
+                let observed = workspace_status::ReadStamp::begin();
                 let counts = cloud_submission::counts(&studio.db).ok();
                 let mut map = state.lock().unwrap();
                 let entry = map.entry(root.clone()).or_default();
-                if entry.reports_for(&studio) { entry.submitted = counts; }
+                if entry.reports_for(&studio) { entry.submitted.observe(observed, counts); }
                 // Keep the durable submission result without repainting a different binding.
                 if entry.reports_for(&studio) && entry.reports.current(&report) {
                     if safe_failure {
@@ -994,9 +993,10 @@ impl StudioApp {
         let repeat_root = root.clone();
         let manual = (self.editor_visible() && (!in_workspace || jobs_only))
             .then(|| self.manual_job_controls(&studio, &view, cx));
-        let panel = panel.when(self.editor_visible(), |d|d.child(service_facts(&view, live)));
+        let local = self.settings.workspace_status.summary(&studio, &view);
+        let panel = panel.when(self.editor_visible(), |d|d.child(service_facts(&view, live, local)));
         let panel = if jobs_only {
-            panel.child(self.receipt_history(&studio, cx))
+            panel.child(self.receipt_history(&studio, local, cx))
                 .when(!view.message.is_empty(), |d|d.child(div().text_xs().text_color(rgb(MUTED)).child(view.message.clone())))
         } else {
         panel

@@ -12,14 +12,121 @@ use studio_core::engine::Studio;
 #[derive(Default)]
 pub(super) struct SessionUi {
     drafts: std::collections::HashMap<PathBuf, [String; 4]>,
-    request: Option<Arc<()>>,
-    page: Option<(Weak<Studio>, Instant, Vec<cloud_submission::Receipt>)>,
-    unreadable: bool,
+    request: Option<(Weak<Studio>, Arc<()>)>,
+    page: Option<ReceiptPage<Studio>>,
     first: usize,
 }
 
 const PAGE: usize = 6;
 
+// Counts may be refreshed on a worker while the panel is reading rows.
+// Use read admission order, never callback arrival order or wall time.
+// Instant can repeat on hosts with a coarse timer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct ReadStamp {
+    serial: u64,
+    started: Instant,
+}
+
+impl ReadStamp {
+    pub(super) fn begin() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self {
+            serial: NEXT.fetch_add(1, Ordering::Relaxed),
+            started: Instant::now(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct JournalSummary {
+    read: Option<ReadStamp>,
+    totals: Option<(usize, usize)>,
+}
+
+impl JournalSummary {
+    pub(super) fn observe(&mut self, read: ReadStamp, totals: Option<(usize, usize)>) {
+        if self.read.is_none_or(|old| old.serial < read.serial) {
+            *self = Self {
+                read: Some(read),
+                totals,
+            };
+        }
+    }
+
+    fn latest<T>(mut self, owner: &Arc<T>, page: Option<&ReceiptPage<T>>) -> Self {
+        if let Some(page) = page.filter(|p| p.owned(owner)) {
+            self.observe(page.read, page.totals);
+        }
+        self
+    }
+
+    pub(super) fn label(self) -> (String, u32) {
+        let Some(read) = self.read else {
+            return ("Local journal   ·   Not checked".into(), MUTED);
+        };
+        let when = age(Some(read.started));
+        match self.totals {
+            Some((known,unknown)) => (format!("Local journal   ·   {known} with job IDs   ·   {unknown} awaiting confirmation   ·   checked {when}"), if unknown>0 {WARN}else{MUTED}),
+            None => (format!("Local journal unavailable   ·   checked {when}   ·   Do not resubmit"),WARN),
+        }
+    }
+}
+
+struct ReceiptPage<T> {
+    owner: Weak<T>,
+    read: ReadStamp,
+    totals: Option<(usize, usize)>,
+    rows: Vec<cloud_submission::Receipt>,
+}
+
+impl<T> ReceiptPage<T> {
+    fn new(
+        owner: Weak<T>,
+        read: ReadStamp,
+        result: Option<Vec<cloud_submission::Receipt>>,
+    ) -> Self {
+        let totals = result.as_ref().map(|rows| {
+            let known = rows.iter().filter(|r| r.id.is_some()).count();
+            (known, rows.len() - known)
+        });
+        Self {
+            owner,
+            read,
+            totals,
+            rows: result.unwrap_or_default(),
+        }
+    }
+
+    fn owned(&self, studio: &Arc<T>) -> bool {
+        self.owner.ptr_eq(&Arc::downgrade(studio))
+    }
+}
+
+impl SessionUi {
+    pub(super) fn summary(&self, studio: &Arc<Studio>, view: &Connection) -> JournalSummary {
+        let counts = if view.reports_for(studio) {
+            view.submitted
+        } else {
+            JournalSummary::default()
+        };
+        counts.latest(studio, self.page.as_ref())
+    }
+
+    fn loading(&self, owner: &Weak<Studio>) -> bool {
+        self.request
+            .as_ref()
+            .is_some_and(|(pending, _)| pending.ptr_eq(owner))
+    }
+}
+
+#[derive(Clone)]
+struct ReceiptAction {
+    owner: Weak<Studio>,
+    read: Option<ReadStamp>,
+    first: usize,
+}
 // Responses belong to the Studio instance and connection that requested
 // them. In particular Test connection can target an unrelated workspace.
 // No adapter protocol fields or secrets are part of these local tickets.
@@ -99,7 +206,7 @@ impl Connection {
             self.reset_reports();
             self.pending_pair = None;
             self.message.clear();
-            self.submitted = None;
+            self.submitted = JournalSummary::default();
             self.connected = false;
             self.queue.suspend();
             self.retry_at = None;
@@ -158,8 +265,11 @@ impl Connection {
         }
     }
 
-    fn job_status(&self, live: bool) -> String {
-        if let Some((_, n)) = self.submitted.filter(|(_, n)| *n > 0) {
+    fn job_status(&self, live: bool, local: JournalSummary) -> String {
+        if local.read.is_some() && local.totals.is_none() {
+            return "Journal unavailable".into();
+        }
+        if let Some((_, n)) = local.totals.filter(|(_, n)| *n > 0) {
             return format!("{n} unconfirmed");
         }
         if !live {
@@ -241,7 +351,8 @@ impl StudioApp {
                     view.repeat_job = None;
                     view.manual.leave_project();
                     if view.manual.pending() && view.message.starts_with("Checking connection") {
-                        view.message = "Project changed. Check the checkpoint before another sync.".into();
+                        view.message =
+                            "Project changed. Check the checkpoint before another sync.".into();
                     }
                 }
             }
@@ -253,7 +364,6 @@ impl StudioApp {
         f.workspace_status.page = None;
         f.workspace_status.request = None;
         f.workspace_status.first = 0;
-        f.workspace_status.unreadable = false;
     }
 
     pub(in crate::app) fn workspace_service_labels(&self) -> (String, String) {
@@ -267,14 +377,14 @@ impl StudioApp {
         let Ok(map) = self.settings.connections.lock() else {
             return unknown();
         };
-        let Some(view) = map
+        let offline = Connection::default();
+        let view = map
             .get(&studio.paths.root)
             .filter(|v| v.reports_for(&studio))
-        else {
-            return unknown();
-        };
+            .unwrap_or(&offline);
         let live = view.queue_live(&studio);
-        (view.status(live).0.to_owned(), view.job_status(live))
+        let local = self.settings.workspace_status.summary(&studio, view);
+        (view.status(live).0.to_owned(), view.job_status(live, local))
     }
 
     pub(in crate::app) fn refresh_receipt_history(&mut self, cx: &mut Context<Self>) {
@@ -285,36 +395,36 @@ impl StudioApp {
             return;
         }
         let state = &mut self.settings.workspace_status;
-        if state.request.is_some() {
+
+        let owner = Arc::downgrade(&studio);
+        if state.loading(&owner) {
             return;
         }
         let ticket = Arc::new(());
-        state.request = Some(ticket.clone());
-        let owner = Arc::downgrade(&studio);
+        state.request = Some((owner.clone(), ticket.clone()));
+        let read = ReadStamp::begin();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { cloud_submission::receipts(&studio.db) })
                 .await;
             let _ = this.update(cx, move |app, cx| {
+                let current = app.backend.studio().is_some_and(|s| {
+                    owner.ptr_eq(&Arc::downgrade(&s))
+                        && app.output_root().as_ref() == Some(&s.paths.root)
+                });
                 let state = &mut app.settings.workspace_status;
                 if !state
                     .request
                     .as_ref()
-                    .is_some_and(|v| Arc::ptr_eq(v, &ticket))
+                    .is_some_and(|(_, v)| Arc::ptr_eq(v, &ticket))
                 {
                     return;
                 }
                 state.request = None;
-                state.first = 0;
-                state.page = None;
-                if app
-                    .backend
-                    .studio()
-                    .is_some_and(|s| owner.ptr_eq(&Arc::downgrade(&s)))
-                {
-                    state.unreadable = result.is_err();
-                    state.page = result.ok().map(|rows| (owner, Instant::now(), rows));
+                if current {
+                    state.first = 0;
+                    state.page = Some(ReceiptPage::new(owner, read, result.ok()));
                 }
                 cx.notify();
             });
@@ -322,29 +432,83 @@ impl StudioApp {
         .detach();
     }
 
+    fn receipt_action(
+        &mut self,
+        action: &ReceiptAction,
+        next: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::app::workspace::sections::Section;
+        let Some(studio) = self.backend.studio() else {
+            return;
+        };
+        let state = &self.settings.workspace_status;
+        if !self.editor_visible()
+            || self.tab != crate::app::Tab::Workspace
+            || self.workspace_ui.section != Section::Jobs
+            || self.output_root().as_ref() != Some(&studio.paths.root)
+            || !action.owner.ptr_eq(&Arc::downgrade(&studio))
+            || state.loading(&action.owner)
+            || state.first != action.first
+        {
+            return;
+        }
+        {
+            let Ok(map) = self.settings.connections.lock() else {
+                return;
+            };
+            let offline = Connection::default();
+            let view = map.get(&studio.paths.root).unwrap_or(&offline);
+            if state.summary(&studio, view).read != action.read {
+                return;
+            }
+        }
+        if let Some(offset) = next {
+            self.settings.workspace_status.first = offset;
+            cx.notify();
+        } else {
+            self.refresh_receipt_history(cx);
+        }
+    }
+
     pub(super) fn receipt_history(
         &self,
         studio: &Arc<Studio>,
+        local: JournalSummary,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let state = &self.settings.workspace_status;
+        let owner = Arc::downgrade(studio);
+        let loading = state.loading(&owner);
+        let action = ReceiptAction {
+            owner,
+            first: state.first,
+            read: local.read,
+        };
+        let reload = action.clone();
         let mut panel=div().flex().flex_col().gap_1().p_2().rounded_md().bg(rgb(0x181e28)).text_xs()
             .child(div().flex().items_center().gap_2()
                 .child(div().flex_1().text_color(rgb(TEXT)).child("Local submission receipts"))
-                .child(button("receipt-reload",if state.request.is_some(){"Reading…"}else{"Refresh receipts"},ACCENT)
-                    .on_click(cx.listener(|app,_,_,cx|app.refresh_receipt_history(cx)))))
-            .child(div().text_color(rgb(MUTED)).child("A job ID confirms submission only. Check its outcome in the original job feed. Unconfirmed requests stay blocked."));
-        let Some((_, at, rows)) = state
-            .page
-            .as_ref()
-            .filter(|(owner, _, _)| owner.ptr_eq(&Arc::downgrade(studio)))
-        else {
-            return panel.child(if state.unreadable {
-                "Could not read the local journal"
+                .child(button("receipt-reload",if loading{"Reading…"}else{"Refresh receipts"},ACCENT)
+                    .on_click(cx.listener(move |app,_,_,cx|app.receipt_action(&reload,None,cx)))))
+            .child(div().text_color(rgb(MUTED)).child("Stored on this desktop. A job ID confirms submission only. Check its outcome in the original job feed. Unconfirmed requests stay blocked."));
+        let Some(page) = state.page.as_ref().filter(|page| page.owned(studio)) else {
+            return panel.child(if loading {
+                "Reading this project’s local journal…"
             } else {
-                "Waiting for local receipts"
+                "Refresh receipts to read this project’s local journal."
             });
         };
+        if Some(page.read) != local.read {
+            return panel
+                .child("Local requests may have changed. Refresh receipts to see current rows.");
+        }
+        if page.totals.is_none() {
+            return panel.child("Could not read the local journal. Do not resubmit.");
+        }
+        let rows = &page.rows;
+        let at = &page.read.started;
+        let prev = action.clone();
         if rows.is_empty() {
             return panel.child(format!("No local submissions · checked {}", age(Some(*at))));
         }
@@ -380,8 +544,7 @@ impl StudioApp {
                     d.child(
                         button("receipt-prev", "Previous", MUTED).on_click(cx.listener(
                             move |a, _, _, cx| {
-                                a.settings.workspace_status.first = first.saturating_sub(PAGE);
-                                cx.notify();
+                                a.receipt_action(&prev, Some(first.saturating_sub(PAGE)), cx);
                             },
                         )),
                     )
@@ -395,8 +558,7 @@ impl StudioApp {
                 .when(end < rows.len(), |d| {
                     d.child(button("receipt-next", "Next", MUTED).on_click(cx.listener(
                         move |a, _, _, cx| {
-                            a.settings.workspace_status.first = end;
-                            cx.notify();
+                            a.receipt_action(&action, Some(end), cx);
                         },
                     )))
                 }),
@@ -407,21 +569,114 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn journal_page(owner: &Arc<()>, acknowledged: bool) -> ReceiptPage<()> {
+        ReceiptPage::new(
+            Arc::downgrade(owner),
+            ReadStamp::begin(),
+            Some(vec![cloud_submission::Receipt {
+                prefix: "0123456789ab".into(),
+                id: acknowledged.then(|| "fixture-job".into()),
+            }]),
+        )
+    }
+
+    #[test]
+    fn local_journal_refreshed_acknowledgement_replaces_the_rail_warning_not_adapter_state() {
+        let owner = Arc::new(());
+        let mut c = Connection::default();
+        c.jobs = "2 active cloud jobs".into();
+        c.jobs_at = Some(Instant::now());
+        c.submitted.observe(ReadStamp::begin(), Some((0, 1)));
+        let current = journal_page(&owner, true);
+        let local = c.submitted.latest(&owner, Some(&current));
+        assert_eq!(local.totals, Some((1, 0)));
+        assert_eq!(local.read, Some(current.read));
+        assert!(local.label().0.contains("1 with job IDs"));
+        assert!(local.label().0.contains("checked"));
+        assert_eq!(c.job_status(false, local), "No live report");
+        assert_eq!(c.job_status(true, local), "2 active jobs");
+        assert_eq!(c.jobs, "2 active cloud jobs");
+    }
+
+    #[test]
+    fn local_only_journal_does_not_carry_into_a_new_instance_or_invent_an_empty_history() {
+        let owner = Arc::new(());
+        let reopened = Arc::new(());
+        let mut page = journal_page(&owner, false);
+        let c = Connection::default();
+        let pending = c.submitted.latest(&owner, Some(&page));
+        assert_eq!(c.job_status(false, pending), "1 unconfirmed");
+        assert_eq!(pending.label().1, WARN);
+        assert_eq!(
+            c.submitted.latest(&reopened, Some(&page)),
+            JournalSummary::default()
+        );
+        page = ReceiptPage::new(Arc::downgrade(&owner), ReadStamp::begin(), Some(vec![]));
+        assert_eq!(c.submitted.latest(&owner, Some(&page)).totals, Some((0, 0)));
+        assert!(c
+            .submitted
+            .latest(&reopened, Some(&page))
+            .label()
+            .0
+            .contains("Not checked"));
+    }
+
+    #[test]
+    fn local_journal_earlier_page_or_count_cannot_overwrite_a_new_claim_even_on_a_clock_tie() {
+        let owner = Arc::new(());
+        let old = journal_page(&owner, true);
+        let mut count = JournalSummary::default();
+        let latest = ReadStamp {
+            started: old.read.started,
+            ..ReadStamp::begin()
+        };
+        count.observe(latest, Some((0, 1)));
+        count.observe(old.read, Some((1, 0)));
+        let local = count.latest(&owner, Some(&old));
+        assert_ne!(local.read, Some(old.read));
+        assert_eq!(local.totals, Some((0, 1)));
+        assert_eq!(
+            Connection::default().job_status(false, local),
+            "1 unconfirmed"
+        );
+    }
+
+    #[test]
+    fn local_journal_reads_fail_closed_and_can_recover_without_a_cloud_report() {
+        let owner = Arc::new(());
+        let mut count = JournalSummary::default();
+        count.observe(ReadStamp::begin(), Some((1, 0)));
+        let failed = ReceiptPage::new(Arc::downgrade(&owner), ReadStamp::begin(), None);
+        let local = count.latest(&owner, Some(&failed));
+        assert_eq!(local.totals, None);
+        assert_eq!(local.label().1, WARN);
+        assert!(local.label().0.contains("Do not resubmit"));
+        assert_eq!(
+            Connection::default().job_status(false, local),
+            "Journal unavailable"
+        );
+        let current = journal_page(&owner, false);
+        count.observe(ReadStamp::begin(), None);
+        assert_eq!(count.latest(&owner, Some(&current)).totals, None);
+        let recovered = journal_page(&owner, true);
+        assert_eq!(count.latest(&owner, Some(&recovered)).totals, Some((1, 0)));
+    }
+
     #[test]
     fn connectivity_never_proves_device_or_job_delivery() {
         let mut c = Connection::default();
         assert_eq!(c.status(false).0, "No live session");
         c.jobs = "1 active cloud jobs · 0 cloud reviews".into();
         c.jobs_at = Some(Instant::now());
-        assert_eq!(c.job_status(false), "No live report");
-        assert!(c.job_status(true).starts_with("1 active"));
+        assert_eq!(c.job_status(false, c.submitted), "No live report");
+        assert!(c.job_status(true, c.submitted).starts_with("1 active"));
         c.activity_delayed = true;
-        assert_eq!(c.job_status(true), "Activity delayed");
+        assert_eq!(c.job_status(true, c.submitted), "Activity delayed");
         assert_eq!(c.status(true).0, "Session connected");
         c.sync_limited = true;
         assert_eq!(c.status(true).0, "Sync rate limited");
-        c.submitted = Some((3, 2));
-        assert_eq!(c.job_status(false), "2 unconfirmed");
+        c.submitted.observe(ReadStamp::begin(), Some((3, 2)));
+        assert_eq!(c.job_status(false, c.submitted), "2 unconfirmed");
         c.message = "Conflicting edits".into();
         assert_eq!(c.status(true).0, "Conflict · review copies");
     }
@@ -434,14 +689,17 @@ mod tests {
             phone: "phone code".into(),
             repeat_job: Some("previous".into()),
             checkpoint_at: Some(Instant::now()),
-            submitted: Some((3, 1)),
+            submitted: JournalSummary {
+                read: Some(ReadStamp::begin()),
+                totals: Some((3, 1)),
+            },
             tools: vec!["previous".into()],
             ..Default::default()
         };
         c.reset_reports();
         assert!(c.route.is_empty() && c.head.is_empty() && c.jobs.is_empty() && c.phone.is_empty());
         assert!(c.checkpoint_at.is_none() && c.tools.is_empty() && c.repeat_job.is_none());
-        assert_eq!(c.submitted, Some((3, 1)));
+        assert_eq!(c.submitted.totals, Some((3, 1)));
     }
     #[test]
     fn a_new_check_supersedes_only_the_same_kind_and_new_binding_retires_all_checks() {

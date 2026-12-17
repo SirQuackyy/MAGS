@@ -119,7 +119,13 @@ impl Claim {
 
 pub(super) fn counts(db: &Db) -> Result<(usize, usize)> {
     let rows = db.meta_prefixed(PREFIX)?;
-    let known = rows.iter().filter(|(_, job)| valid_job(job)).count();
+    let mut known = 0;
+    for (key, value) in &rows {
+        // A malformed key cannot contribute an apparently valid count
+        // while the detail view correctly refuses the same journal.
+        request_prefix(key)?;
+        known += usize::from(valid_job(value));
+    }
     Ok((known, rows.len() - known))
 }
 
@@ -220,19 +226,23 @@ pub(super) struct Receipt {
     pub id: Option<String>,
 }
 
+fn request_prefix(key: &str) -> Result<&str> {
+    let digest = key.strip_prefix(PREFIX).context("unexpected journal key")?;
+    ensure!(
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+        "invalid journal key"
+    );
+    Ok(&digest[..12])
+}
+
 pub(super) fn receipts(db: &Db) -> Result<Vec<Receipt>> {
     let mut result = Vec::new();
     for (key, value) in db.meta_prefixed(PREFIX)? {
-        let digest = key.strip_prefix(PREFIX).context("unexpected journal key")?;
-        ensure!(
-            digest.len() == 64
-                && digest
-                    .bytes()
-                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
-            "invalid journal key"
-        );
         result.push(Receipt {
-            prefix: digest[..12].into(),
+            prefix: request_prefix(&key)?.into(),
             id: valid_job(&value).then_some(value),
         });
     }
@@ -269,4 +279,5 @@ fn receipt_view_redacts_pending_tokens_and_refuses_bad_fingerprints() {
     assert_eq!(counts(&db).unwrap(), (1, 1));
     db.meta_set(&format!("{PREFIX}bad"), job).unwrap();
     assert!(receipts(&db).is_err());
+    assert!(counts(&db).is_err());
 }
