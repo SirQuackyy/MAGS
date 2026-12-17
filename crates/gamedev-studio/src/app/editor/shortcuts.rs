@@ -420,6 +420,19 @@ impl Editor {
     }
 }
 
+impl Editor {
+    // Captured Game transmits a held bit until key-up. Require a new press
+    // to start movement in a new capture, even if the OS is still repeating.
+    fn press_game_key(&mut self, key: &str, repeat: bool) -> bool {
+        let Some(bit) = movement(key) else { return false };
+        if !self.capture || repeat || self.keys.fetch_or(bit, Ordering::AcqRel) & bit != 0 {
+            return false;
+        }
+        self.journal.input(bit, true);
+        true
+    }
+}
+
 fn movement(key: &str) -> Option<u8> {
     match key {
         "w" => Some(1),
@@ -430,6 +443,13 @@ fn movement(key: &str) -> Option<u8> {
     }
 }
 impl StudioApp {
+    pub(super) fn movement_focused(&self, w: &Window) -> bool {
+        self.editor.windows.main == Some(w.window_handle())
+            && w.is_window_active()
+            && self.focus.is_focused(w)
+            && self.editor_unobstructed()
+    }
+
     pub(in crate::app) fn game_key_up(
         &mut self,
         ev: &gpui::KeyUpEvent,
@@ -441,7 +461,7 @@ impl StudioApp {
         }
         if self
             .editor
-            .fly_key(&ev.keystroke.key, false, ev.keystroke.modifiers.shift)
+            .fly_key(&ev.keystroke.key, false, ev.keystroke.modifiers.shift, false)
         {
             cx.stop_propagation();
             return;
@@ -633,6 +653,10 @@ impl StudioApp {
                 return;
             }
         }
+        if (self.editor.camera_drag.is_some() || self.editor.capture) && !self.movement_focused(w) {
+            self.editor.release_movement();
+            cx.notify();
+        }
         if !self.editor_focus(w)
             || ev.prefer_character_input
                 && (ev.keystroke.modifiers.alt || ev.keystroke.modifiers.control)
@@ -650,7 +674,7 @@ impl StudioApp {
             if !mods.control
                 && !mods.platform
                 && !mods.alt
-                && self.editor.fly_key(&ev.keystroke.key, true, mods.shift)
+                && self.editor.fly_key(&ev.keystroke.key, true, mods.shift, ev.is_held)
             {
                 cx.stop_propagation();
                 return;
@@ -664,11 +688,8 @@ impl StudioApp {
                 return;
             }
             if !game_transport(&ev.keystroke, resolve(&ev.keystroke)) {
-                if let Some(bit) = movement(&ev.keystroke.key) {
-                    if self.editor.keys.fetch_or(bit, Ordering::AcqRel) & bit == 0 {
-                        self.editor.journal.input(bit, true);
-                        cx.notify();
-                    }
+                if self.editor.press_game_key(&ev.keystroke.key, ev.is_held) {
+                    cx.notify();
                 }
                 cx.stop_propagation();
                 return;
@@ -1663,6 +1684,84 @@ mod tests {
         e.state["playing"] = json!(true);
         e.toggle_follow();
         assert!(!e.busy && ops.is_empty());
+    }
+
+    fn right_look(e: &mut Editor) {
+        let right = gpui::MouseDownEvent {
+            button: gpui::MouseButton::Right,
+            position: gpui::point(gpui::px(10.), gpui::px(10.)),
+            click_count: 1,
+            first_mouse: false,
+            modifiers: Default::default(),
+        };
+        assert!(e.start_camera(4, &right, (0.5, 0.5)));
+        assert_eq!(e.fly_axes(), Some(0));
+    }
+
+    #[test]
+    fn shift_alone_updates_held_flight_and_queued_axes_without_a_mouse_event() {
+        let (mut e, _) = follow_editor();
+        assert!(!e.fly_boost(true));
+        right_look(&mut e);
+        assert!(e.fly_key("w", true, false, false));
+        for (shift, axes) in [(true, 65), (false, 1)] {
+            assert!(e.fly_boost(shift));
+            assert!(!e.fly_boost(shift));
+            assert_eq!(e.fly_axes(), Some(axes));
+            assert_eq!(e.activity.motion.take(4, now()).unwrap().fly, axes);
+            e.fly_tick();
+        }
+        assert!(e.fly_key("w", false, false, false));
+        assert_eq!(e.fly_axes(), Some(0));
+        assert!(e.activity.motion.take(4, now()).is_none());
+        assert!(e.fly_boost(true));
+        e.fly_tick();
+        assert!(e.activity.motion.take(4, now()).is_none());
+    }
+
+    #[test]
+    fn focus_loss_clears_flight_and_reacquiring_rmb_needs_a_new_press() {
+        let (mut e, _) = follow_editor();
+        right_look(&mut e);
+        assert!(e.fly_key("w", true, false, false));
+        assert!(e.fly_key("d", true, true, false));
+        assert_eq!(e.fly_axes(), Some(73));
+        e.release_movement();
+        assert!(!e.fly_boost(true));
+        assert_eq!(e.fly_axes(), None);
+        e.fly_tick();
+        assert!(e.activity.motion.take(4, now()).is_none());
+        right_look(&mut e);
+        for key in ["w", "a", "s", "d", "q", "e"] {
+            assert!(e.fly_key(key, true, true, true));
+        }
+        assert_eq!(e.fly_axes(), Some(0));
+        e.fly_tick();
+        assert!(e.activity.motion.take(4, now()).is_none());
+        assert!(e.fly_key("w", false, false, false));
+        assert!(e.fly_key("w", true, false, false));
+        assert!(e.fly_key("w", true, true, true));
+        assert_eq!(e.fly_axes(), Some(1));
+        assert_eq!(e.activity.motion.take(4, now()).unwrap().fly, 1);
+    }
+
+    #[test]
+    fn captured_game_rejects_repeats_after_focus_loss_or_new_capture() {
+        let mut e = Editor { mode: Mode::Playtest, capture: true, ..Default::default() };
+        assert!(e.press_game_key("w", false));
+        assert!(!e.press_game_key("w", true));
+        assert!(e.press_game_key("d", false));
+        assert_eq!(e.keys.load(Ordering::Acquire) & 15, 9);
+        e.release_movement();
+        assert!(!e.press_game_key("w", false));
+        assert_eq!(e.keys.load(Ordering::Acquire), 64);
+        e.capture = true;
+        for key in ["w", "a", "s", "d"] {
+            assert!(!e.press_game_key(key, true));
+        }
+        assert_eq!(e.keys.load(Ordering::Acquire), 64);
+        assert!(e.press_game_key("w", false));
+        assert_eq!(e.keys.load(Ordering::Acquire), 65);
     }
 
     #[test]

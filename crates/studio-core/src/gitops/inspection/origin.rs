@@ -5,6 +5,9 @@ use super::details::label;
 use git2::{BranchType, ObjectType, Oid, Repository};
 use std::path::{Path, PathBuf};
 
+mod net;
+pub use net::OriginChange;
+
 // Stable on-disk directory identity is required for both repositories.
 #[cfg(unix)]
 fn directory(path: &Path) -> Option<(u64, u64)> {
@@ -36,6 +39,9 @@ pub struct OriginSnapshot {
     /// ancestry unknown, never a recommendation to force-update a ref.
     pub linear_ahead: Option<usize>,
     pub recent: Vec<(String, String)>,
+    /// The net tree delta only when HEAD == cached and the bare branch
+    /// is a verified linear advance. None never implies zero changes.
+    pub changes: Option<Vec<OriginChange>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -46,7 +52,7 @@ pub enum OriginIssue {
     Unsupported,
     #[error("This origin branch is missing or unreadable. No tracking ref was removed.")]
     Missing,
-    #[error("Could not verify this origin's commit data. Inspect it in Git.")]
+    #[error("Could not verify this origin's Git objects. Inspect them in Git.")]
     Unreadable,
 }
 
@@ -396,6 +402,7 @@ impl OriginReview {
             }
             id = c.parent_id(0).map_err(|_| Unreadable)?;
         }
+        let changes = net::preview(self, root, &path, &source, linear_ahead)?;
         between();
         let check = self.open(&self.recheck(root)?).map_err(|_| Changed)?;
         if source.identity != check.identity || source.tip != check.tip {
@@ -407,10 +414,25 @@ impl OriginReview {
                 return Err(Changed);
             }
         }
+        // Re-open the source, verify each contributing tree again, and
+        // compare the local risk categories before publishing any path.
+        if changes.is_some()
+            && net::preview(self, root, &path, &check, linear_ahead).map_err(|_| Changed)?
+                != changes
+        {
+            return Err(Changed);
+        }
+        if changes.is_some() {
+            let end = self.open(&self.recheck(root)?).map_err(|_| Changed)?;
+            if end.identity != source.identity || end.tip != source.tip {
+                return Err(Changed);
+            }
+        }
         Ok(OriginSnapshot {
             tip,
             linear_ahead,
             recent,
+            changes,
         })
     }
 }

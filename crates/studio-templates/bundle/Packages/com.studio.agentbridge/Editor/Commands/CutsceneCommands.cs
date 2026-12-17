@@ -319,6 +319,27 @@ namespace Studio.AgentBridge
             return root;
         }
 
+        static void RequireIndependentInputs(JObject plan, GameObject old)
+        {
+            void CheckTarget(string path)
+            {
+                string target = path?.Trim().Trim('/');
+                if (target == old.name || (target != null && target.StartsWith(old.name + "/", StringComparison.Ordinal)))
+                    throw new CliException("A cue or camera targets the rig being replaced. Choose a separate scene object.");
+            }
+            var main = FindMainCamera(old.scene);
+            if (main && (main.transform == old.transform || main.transform.IsChildOf(old.transform)))
+                throw new CliException("Move the Main Camera outside the generated rig before rebuilding.");
+            foreach (var shot in (JArray)plan["shots"])
+            {
+                CheckTarget((string)shot["camera"]?["subject"]);
+                CheckTarget((string)shot["camera"]?["lookAt"]);
+            }
+            foreach (var key in new[] { "animations", "signals" })
+                if (plan[key] is JArray cues)
+                    foreach (var cue in cues.OfType<JObject>()) CheckTarget((string)cue["target"]);
+        }
+
         static JObject BuildIn(Scene scene, JObject plan, List<(JObject shot, AnimationUtility.TangentMode mode)> shots,
             string name, string timelinePath, string assetDir, string signalsDir, string rootName, double duration, bool save,
             TimelineAsset prior, string planHash)
@@ -352,30 +373,30 @@ namespace Studio.AgentBridge
                         if (a != null && r != null) kept.Add(new KeyValuePair<SignalAsset, UnityEvent>(a, r));
                     }
                 }
+                RequireIndependentInputs(plan, old);
+                CutsceneProvenance.RequirePrivateRig(old, timelinePath);
                 CutsceneProvenance.RequirePrivatePlayable(timelinePath, scene.path);
-                Undo.DestroyObjectImmediate(old);
             }
 
             EnsureFolder(assetDir);
             EnsureFolder(signalsDir);
-            // Undo and asset callbacks can change a destination synchronously.
-            // Never delete a newly appeared or differently identified asset.
             if (!ReferenceEquals(CutsceneProvenance.Check(timelinePath, rootName), prior))
                 throw new CliException("Timeline changed during the build. Inspect the rig and asset in Unity.");
-            if (prior) CutsceneProvenance.RequirePrivatePlayable(timelinePath, scene.path);
-            if (prior && !AssetDatabase.DeleteAsset(timelinePath))
-                throw new CliException("Cannot replace the owned Timeline. Check write access and restore the scene before retrying.");
-            if (CutsceneProvenance.Check(timelinePath, rootName))
+            using var replacement = prior ? new CutsceneReplacement(old, prior, timelinePath) : null;
+            string output = replacement?.StagingPath ?? timelinePath;
+            if (CutsceneProvenance.Check(output, rootName))
                 throw new CliException("The Timeline destination is occupied. Review the asset in Unity.");
             var timeline = ScriptableObject.CreateInstance<TimelineAsset>();
-            AssetDatabase.CreateAsset(timeline, timelinePath);
+            AssetDatabase.CreateAsset(timeline, output);
+            if (!timeline || AssetDatabase.GetAssetPath(timeline) != output)
+                throw new CliException("Unity did not create the requested Timeline.");
             timeline.durationMode = TimelineAsset.DurationMode.FixedLength;
             timeline.fixedDuration = duration;
             assets.Add(timelinePath);
 
-            var root = new GameObject(rootName);
+            var root = new GameObject(replacement?.StagingName ?? rootName);
             SceneManager.MoveGameObjectToScene(root, scene);
-            Undo.RegisterCreatedObjectUndo(root, "Build cutscene");
+            Undo.RegisterCreatedObjectUndo(root, replacement?.GroupName ?? "Build cutscene");
             var director = root.AddComponent<PlayableDirector>();
             director.playableAsset = timeline;
             director.playOnAwake = false;
@@ -479,13 +500,21 @@ namespace Studio.AgentBridge
 
             EditorUtility.SetDirty(timeline);
             AssetDatabase.SaveAssetIfDirty(timeline);
+            replacement?.Publish(root, timeline);
             bool recorded = CutsceneProvenance.Record(timeline, timelinePath, root, planHash);
+            if (replacement != null)
+            {
+                replacement.Retire(recorded);
+                assets.Add(replacement.RecoveryPath);
+                warnings.Add("Previous Timeline retained for recovery at " + replacement.RecoveryPath + ".");
+            }
             if (!recorded)
                 warnings.Add("Timeline built without a verified ownership record. Inspect the asset in Unity. An automatic replacement is blocked.");
             EditorSceneManager.MarkSceneDirty(scene);
             bool saved = save && !string.IsNullOrEmpty(scene.path) && EditorSceneManager.SaveScene(scene);
             if (save && !string.IsNullOrEmpty(scene.path) && !CanReleaseBuiltScene(saved, scene.isDirty))
                 throw new CliException("The Timeline was generated but a clean scene save was not confirmed. Inspect the open scene in Unity before rebuilding.");
+            replacement?.Commit();
             Selection.activeGameObject = root;
             return new JObject
             {

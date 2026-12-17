@@ -32,13 +32,13 @@ pub enum Load<T> {
 /// Decoded media for one file (built on a worker thread, turned into GPU images on the UI thread).
 enum AssetData {
     Image { old: Option<image::RgbaImage>, new: Option<image::RgbaImage>, heat: Option<image::RgbaImage>, stats: String },
-    Model { old: Vec<image::RgbaImage>, new: Vec<image::RgbaImage>, old_stats: String, new_stats: String },
+    Model { old: [Option<image::RgbaImage>; YAW.len()], new: [Option<image::RgbaImage>; YAW.len()], old_stats: String, new_stats: String },
     Audio { old: Option<(Vec<(f32, f32)>, String)>, new: Option<(Vec<(f32, f32)>, String)> },
 }
 
 pub enum AssetView {
     Image { old: Option<Arc<RenderImage>>, new: Option<Arc<RenderImage>>, heat: Option<Arc<RenderImage>>, stats: String },
-    Model { old: Vec<Arc<RenderImage>>, new: Vec<Arc<RenderImage>>, old_stats: String, new_stats: String },
+    Model { old: [Option<Arc<RenderImage>>; YAW.len()], new: [Option<Arc<RenderImage>>; YAW.len()], old_stats: String, new_stats: String },
     Audio { old: Option<(Vec<(f32, f32)>, String)>, new: Option<(Vec<(f32, f32)>, String)> },
 }
 
@@ -71,6 +71,8 @@ pub struct ReviewUi {
     full: HashMap<usize, Load<Arc<Vec<String>>>>,
     assets: HashMap<usize, Load<AssetView>>,
     image_mode: image_compare::Mode,
+    model_view: model_compare::View,
+    rotation: rotation_compare::View,
     confirm_revert: Option<String>,
     busy: bool,
     rechecking: bool,
@@ -92,7 +94,12 @@ impl ReviewUi {
         });
         serde_json::json!({
             "scene":diff.and_then(|d| d.files.get(self.sel)).and_then(|f|f.yaml.as_ref()),
-            "raw":self.raw_yaml.contains(&self.sel),
+            "raw":self.raw_yaml.contains(&self.sel), "axes":self.rotation.lab_state(),
+            "model":self.assets.get(&self.sel).and_then(|a|match a {
+                Load::Ready(AssetView::Model{old,new,old_stats,new_stats}) => Some(serde_json::json!({
+                    "view":self.model_view.trace(old,new),"old":old_stats,"new":new_stats
+                })),_=>None,
+            }),
             "image":image,"mode":format!("{:?}",self.image_mode),
             "id":self.idea,"generation":self.generation,"wide":self.full_width,"busy":self.busy || self.rechecking || diff.is_none(),
             "quick":self.quick,"discard":self.confirm_discard,"discard_error":self.discard_error,"confirm":self.confirm_revert,"retry":self.retryable,
@@ -126,7 +133,7 @@ impl AssetData {
     fn into_view(self) -> AssetView {
         match self {
             AssetData::Image { old, new, heat, stats } => AssetView::Image { old: old.map(to_render_image), new: new.map(to_render_image), heat: heat.map(to_render_image), stats },
-            AssetData::Model { old, new, old_stats, new_stats } => AssetView::Model { old: old.into_iter().map(to_render_image).collect(), new: new.into_iter().map(to_render_image).collect(), old_stats, new_stats },
+            AssetData::Model { old, new, old_stats, new_stats } => AssetView::Model { old: old.map(|shot| shot.map(to_render_image)), new: new.map(|shot| shot.map(to_render_image)), old_stats, new_stats },
             AssetData::Audio { old, new } => AssetView::Audio { old, new },
         }
     }
@@ -157,16 +164,23 @@ fn load_asset(root: &Path, checkout: Option<PathBuf>, base: &str, head: &str, f:
         }
         FileKind::Model => {
             let mut previewer = studio_mesh::render::Previewer::new(true);
-            let mut side = |snapshot: &Option<snapshot::Snapshot>| -> (Vec<image::RgbaImage>, String) {
-                let Some(snapshot) = snapshot else { return (vec![], "—".into()) };
+            let mut side = |snapshot: &Option<snapshot::Snapshot>| -> ([Option<image::RgbaImage>; YAW.len()], String) {
+                let Some(snapshot) = snapshot else { return (YAW.map(|_| None), "—".into()) };
                 match studio_mesh::scene::load_scene(&snapshot.path) {
                     Ok(scene) => {
-                        let shots = YAW
-                            .iter()
-                            .filter_map(|&yaw_deg| previewer.render(&scene, &studio_mesh::render::RenderParams { width: 200, height: 170, yaw_deg, ..Default::default() }).ok())
-                            .collect();
+                        let Some((min,max)) = studio_mesh::anim::pose_bounds(&scene, &studio_mesh::anim::rest_pose(&scene)) else {
+                            return (YAW.map(|_| None), "No geometry".into());
+                        };
+                        let Some(dimensions) = model_compare::dimensions(scene.triangle_count(), min.to_array(), max.to_array()) else {
+                            return (YAW.map(|_| None), "No visible triangle geometry or invalid bounds".into());
+                        };
+                        // A failed camera keeps its slot. This comparison uses
+                        // the measured dimensions and no world-origin grid.
+                        let shots = YAW.map(|yaw_deg| previewer.render(&scene, &studio_mesh::render::RenderParams {
+                            width: 360, height: 286, yaw_deg, show_grid:false, ..Default::default()
+                        }).ok());
                         let stats = format!(
-                            "{} tris · {} meshes · {} materials · {} clips · {} joints",
+                            "{} tris · {} meshes · {} materials · {} clips · {} joints{dimensions}",
                             scene.triangle_count(),
                             scene.meshes.len(),
                             scene.materials.len(),
@@ -175,11 +189,16 @@ fn load_asset(root: &Path, checkout: Option<PathBuf>, base: &str, head: &str, f:
                         );
                         (shots, stats)
                     }
-                    Err(e) => (vec![], format!("cannot load: {e:#}")),
+                    Err(e) => (YAW.map(|_| None), format!("cannot load: {e:#}")),
                 }
             };
             let (o, os) = side(&old);
             let (n, ns) = side(&new);
+            #[cfg(debug_assertions)]
+            if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("merge-recheck")
+                && std::env::var("MAGS_REVIEW_SCENARIO").as_deref() == Ok("model") {
+                model_compare::record_pixels(&o,&n);
+            }
             Ok(AssetData::Model { old: o, new: n, old_stats: os, new_stats: ns })
         }
         FileKind::Audio => {
@@ -317,19 +336,22 @@ pub(super) fn split_row(kind: FileKind, a: Option<&DiffLine>, b: Option<&DiffLin
     div().flex().w_full().gap(px(2.)).child(half_cell(kind, a, true)).child(half_cell(kind, b, false))
 }
 
-fn yaml_panel(y: &YamlSummary) -> gpui::Div {
+mod rotation_compare;
+
+fn yaml_panel(app: &StudioApp, rv: &ReviewUi, y: &YamlSummary, cx: &mut Context<StudioApp>) -> gpui::Div {
     let mut d = div().flex().flex_col().gap_1().p_2().rounded_md().bg(rgb(BG)).text_xs().child(div().text_color(rgb(ACCENT)).child(y.headline()));
     if y.is_empty() {
         return d.child(div().text_color(rgb(MUTED)).child("No object or property changes (formatting / ordering only)."));
     }
-    for r in y.rotations.iter().take(100) {
+    for (i, r) in y.rotations.iter().take(100).enumerate() {
         d = d.child(div().flex().flex_col().gap_1().rounded_md().bg(rgb(PANEL)).p_2()
             .child(div().text_color(rgb(TEXT)).child(r.object.clone()))
             .child(div().flex().flex_wrap().items_center().gap_2()
                 .child(div().text_color(rgb(MUTED)).child(r.property.clone()))
                 .child(div().text_color(rgb(TEXT)).child(r.old.clone().unwrap_or_default()))
                 .child(div().text_color(rgb(MUTED)).child("→"))
-                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(OK)).child(r.new.clone().unwrap_or_default()))));
+                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(OK)).child(r.new.clone().unwrap_or_default())))
+            .when_some(y.rotation_pairs.get(i), |panel, pair| panel.child(rotation_compare::render(app,rv,i,*pair,cx))));
     }
     for a in y.added.iter().take(100) {
         d = d.child(div().text_color(rgb(OK)).child(format!("+ {a}")));
@@ -390,21 +412,12 @@ fn waveform(wf: Vec<(f32, f32)>, color: u32) -> impl IntoElement {
 }
 
 mod image_compare;
+mod model_compare;
 
 fn asset_panel(app: &StudioApp, rv: &ReviewUi, v: &AssetView, cx: &mut Context<StudioApp>) -> gpui::Div {
     match v {
         AssetView::Image {..} => image_compare::render(app,rv,v,cx),
-        AssetView::Model { old, new, old_stats, new_stats } => {
-            let strip = |label: &str, shots: &[Arc<RenderImage>], stats: &str| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{label} — {stats}")))
-                    .child(div().flex().flex_wrap().gap_1().children(shots.iter().map(|s| div().rounded_md().bg(rgb(BG)).child(img(s.clone()).w(px(200.)).h(px(170.))))))
-            };
-            div().flex().flex_col().gap_2().child(strip("Before", old, old_stats)).child(strip("After", new, new_stats))
-        }
+        AssetView::Model {..} => model_compare::render(app,rv,v,cx),
         AssetView::Audio { old, new } => {
             let side = |label: &str, s: &Option<(Vec<(f32, f32)>, String)>, color: u32| {
                 let d = div().flex().flex_col().gap_1().child(div().text_xs().text_color(rgb(MUTED)).child(label.to_owned()));
@@ -454,6 +467,8 @@ impl StudioApp {
             full: HashMap::new(),
             assets: HashMap::new(),
             image_mode: Default::default(),
+            model_view: Default::default(),
+            rotation: Default::default(),
             confirm_revert: None,
             busy: false,
             rechecking: false,
@@ -489,6 +504,8 @@ impl StudioApp {
             full: HashMap::new(),
             assets: HashMap::new(),
             image_mode: Default::default(),
+            model_view: Default::default(),
+            rotation: Default::default(),
             confirm_revert: None,
             busy: false,
             rechecking: false,
@@ -536,6 +553,8 @@ impl StudioApp {
         rv.target = None;
         rv.full.clear();
         rv.image_mode = Default::default();
+        rv.model_view = Default::default();
+        rv.rotation = Default::default();
         rv.assets.clear();
         rv.folded.clear();
         rv.expanded.clear();
@@ -620,6 +639,8 @@ impl StudioApp {
         if let Some(i) = i {
             rv.confirm_discard = false;
             rv.image_mode = Default::default();
+            rv.model_view = Default::default();
+            rv.rotation = Default::default();
             rv.sel = i;
             rv.confirm_revert = None;
         }
@@ -939,7 +960,7 @@ impl StudioApp {
         });
         let mut body = div().flex().flex_col().gap_2();
         if let Some(y) = &f.yaml {
-            body = body.child(section(if f.kind == FileKind::Meta { "IMPORT SETTINGS" } else { "WHAT CHANGED" })).child(yaml_panel(y));
+            body = body.child(section(if f.kind == FileKind::Meta { "IMPORT SETTINGS" } else { "WHAT CHANGED" })).child(yaml_panel(self,rv,y,cx));
         }
         if f.kind.is_media() {
             body = body.child(section("PREVIEW")).child(match rv.assets.get(&fi) {

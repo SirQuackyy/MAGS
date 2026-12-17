@@ -34,6 +34,11 @@ class Probe(unittest.TestCase):
             path.write_bytes(data)
         self.requests = []
         self.changed = {}
+        self.transient = []
+        self.before = {}
+        pause = patch.object(check.time, "sleep")
+        self.pause = pause.start()
+        self.addCleanup(pause.stop)
         self.result = dict(mode="EditMode", failures=[], **check.COUNTS)
         mock = patch.object(check, "call", self.peer)
         mock.start()
@@ -51,7 +56,9 @@ class Probe(unittest.TestCase):
                             componentInspector=1, limited=False, selection=None,
                             rows=[dict(id=i, name="Pier Lantern") for i in (1, 2)])
             if "run_tests" in self.requests:
-                snapshot.update(self.changed)
+                snapshot.update(self.transient.pop(0) if self.transient else self.changed)
+            else:
+                snapshot.update(self.before)
             return snapshot
         self.assertEqual(command, "run_tests")
         self.assertEqual(args, dict(mode="EditMode", assemblies=["Pier.Tests"], filter="MagsInspectorProbeTests"))
@@ -69,7 +76,7 @@ class Probe(unittest.TestCase):
         result = check.run(self.root, 37)
         self.assertEqual(self.requests, ["ping", "editor_objects", "run_tests", "ping", "editor_objects"])
         self.assertTrue(result["assetsUnchanged"] and result["hierarchyUnchanged"])
-        self.assertEqual(result["passed"], 11)
+        self.assertEqual(result["passed"], 14)
         self.assertNotIn(str(self.root), json.dumps(result))
         with self.assertRaises(RuntimeError):
             check.run(self.root, 37)
@@ -146,11 +153,19 @@ class Probe(unittest.TestCase):
         self.assertFalse((self.root / check.RECORD / "result.json").exists())
 
     def test_failure_details_are_not_copied_into_an_evidence_receipt(self):
-        self.result.update(passed=10, failed=1, failures=[{"stack": "sensitive stack"}])
+        self.result.update(passed=13, failed=1, failures=[{"stack": "sensitive stack"}])
         check.prepare(self.root)
         with self.assertRaises(RuntimeError):
             check.run(self.root, 37)
         self.assertNotIn("sensitive", (self.root / check.RECORD / "tests.json").read_text())
+        self.assertFalse((self.root / check.RECORD / "result.json").exists())
+
+    def test_pre_enum_fixture_count_cannot_pass(self):
+        self.result.update(passed=11)
+        check.prepare(self.root)
+        with self.assertRaises(RuntimeError):
+            check.run(self.root, 37)
+        self.assertEqual(self.requests.count("run_tests"), 1)
         self.assertFalse((self.root / check.RECORD / "result.json").exists())
 
     def test_skipped_or_incomplete_runs_cannot_pass(self):
@@ -166,6 +181,51 @@ class Probe(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             check.run(self.root, 37)
         self.assertFalse((self.root / check.RECORD / "result.json").exists())
+
+    def test_clean_preflight_and_acknowledged_dirty_then_clean_only_repeat_reads(self):
+        check.prepare(self.root)
+        self.transient = [{"dirty": True}, {"dirty": True}]
+        result = check.run(self.root, 37)
+        self.assertEqual(result["finalSnapshotAttempts"], 3)
+        self.assertEqual(self.requests, ["ping", "editor_objects", "run_tests"] + ["ping", "editor_objects"] * 3)
+        self.assertEqual(self.pause.call_count, 3)
+
+    def test_dirty_preflight_is_never_treated_as_teardown(self):
+        check.prepare(self.root)
+        self.before = {"dirty": True}
+        with self.assertRaises(RuntimeError):
+            check.run(self.root, 37)
+        self.assertEqual(self.requests, ["ping", "editor_objects"])
+        self.pause.assert_not_called()
+        self.assertFalse((self.root / check.RECORD).exists())
+
+    def test_persistently_dirty_scene_is_bounded_and_run_remains_spent(self):
+        check.prepare(self.root)
+        self.changed = {"dirty": True}
+        for _ in range(2):
+            with self.assertRaises(RuntimeError):
+                check.run(self.root, 37)
+        self.assertEqual(self.requests, ["ping", "editor_objects", "run_tests"] + ["ping", "editor_objects"] * 4)
+        self.assertFalse((self.root / check.RECORD / "result.json").exists())
+
+    def test_even_one_dirty_read_with_different_identity_aborts_immediately(self):
+        check.prepare(self.root)
+        self.transient = [{"dirty": True}, {"dirty": True, "selection": {"id": "other"}}]
+        with self.assertRaises(RuntimeError):
+            check.run(self.root, 37)
+        self.assertEqual(self.requests, ["ping", "editor_objects", "run_tests"] + ["ping", "editor_objects"] * 2)
+
+    def test_changed_scene_epoch_or_rows_are_never_polled_past(self):
+        check.prepare(self.root)
+        _, snapshot = check.session(self.root, 37)
+        before = snapshot()
+        self.requests.append("run_tests")
+        for change in [dict(rows=list(reversed(before["rows"]))), dict(epoch="replacement"),
+                       dict(activeScene="Assets/Other.unity"), dict(selectionGroup={"count": 2}),
+                       dict(dirty=1), dict(playing=True), dict(limited=True)]:
+            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                self.transient = [dict({"dirty": True}, **change)]
+                snapshot(before, time.monotonic() + 8)
 
     def test_changed_selection_prevents_success(self):
         self.changed = dict(selection={"id": "other"})

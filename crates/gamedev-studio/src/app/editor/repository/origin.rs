@@ -1,5 +1,6 @@
 //! Ordinary Git tracking refs are independent of checkpoints, LFS and save
 //! points. A preview only inspects an explicitly selected local bare origin.
+mod changes;
 use super::*;
 use std::sync::Weak;
 use studio_core::{
@@ -13,6 +14,7 @@ type Owner = Option<Weak<Studio>>;
 pub(super) struct Preview {
     generation: Arc<()>,
     pending: Option<Arc<()>>,
+    page: usize,
     last: Option<(
         Owner,
         OriginReview,
@@ -23,6 +25,8 @@ pub(super) struct Preview {
     painted: std::rc::Rc<std::cell::RefCell<Option<(gpui::Bounds<gpui::Pixels>, Value)>>>,
     #[cfg(debug_assertions)]
     refresh_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    #[cfg(debug_assertions)]
+    change_paint: std::rc::Rc<std::cell::RefCell<Option<(Arc<()>, Value)>>>,
 }
 
 // A matching branch and HEAD alone do not identify a displayed action.
@@ -55,6 +59,7 @@ impl Preview {
         self.generation = Arc::new(());
         self.pending = Some(ticket.rendered.clone());
         self.last = None;
+        self.page = 0;
         true
     }
 
@@ -159,7 +164,9 @@ impl StudioApp {
             panel = panel.child(label("Waiting for the active branch check…"));
         }
         let Some((_, _, at, receipt)) = result else {
-            return panel.child(label("Read branch tips only   ·   No fetch or sync"));
+            return panel.child(label(
+                "Inspect origin commits and file risk   ·   No fetch or sync",
+            ));
         };
         let snapshot = match receipt {
             Err(reason) => return panel.child(label(reason.to_string()).text_color(rgb(0xffbe75))),
@@ -191,6 +198,7 @@ impl StudioApp {
                         short(&snapshot.tip)
                     )),
             );
+        panel = panel.child(self.origin_changes(plan, snapshot, *at, cx));
         for (n, (id, title)) in snapshot.recent.iter().enumerate() {
             panel = panel.child(
                 div()
@@ -300,6 +308,7 @@ mod tests {
             tip: "a".repeat(40),
             linear_ahead,
             recent: vec![],
+            changes: None,
         };
         assert_eq!(summary(&snapshot(Some(0))), "Origin matched the cached ref");
         assert_eq!(summary(&snapshot(Some(1))), "1 new commit at origin");

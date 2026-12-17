@@ -6,6 +6,10 @@ use super::details::{label, ROW_LIMIT};
 use git2::{Delta, DiffOptions, Oid, Repository};
 pub use risk::{LocalRisk, TransferRisk};
 
+pub(super) fn path_risk(repo: &Repository, path: &str) -> TransferRisk {
+    risk::inspect(repo, path)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct BranchPreview {
     pub tracked_ref: Option<String>,

@@ -447,3 +447,124 @@ fn camera_hit_uses_the_visible_channel_when_distinct_keys_share_a_horizontal_pix
         assert!(panel::hit(&f, 120., 300., y, 600.).is_none());
     }
 }
+
+#[test]
+fn camera_cue_ticks_keep_overlapping_voice_dialogue_trigger_and_signal_distinct() {
+    let (_dir, path, mut t) = timeline(BODY, Lane::Camera);
+    t.arm_camera(None).unwrap();
+    let c = camera(&t);
+    assert_eq!(c.cues.len(), 6);
+    assert!(c.current_cue().is_none());
+    assert_eq!(c.adjacent_cue(true), None);
+    assert_eq!(c.adjacent_cue(false), Some(0));
+    // At 100 pixels per second the 117 ms and 120 ms ticks are 0.3 px apart.
+    // Upper ruler remains the 30 fps control, even over a marker.
+    assert!(matches!(c.ruler_action(17.7,8.,312.), Some(Action::Seek(n)) if n == 4./RATE));
+    assert!(c.ruler_action(17.7, 15., 7.).is_none());
+    for i in [0, 1, 2, 3, 0] {
+        let a = camera(&t).ruler_action(17.7, 15., 312.).unwrap();
+        assert!(matches!(a,Action::Cue(at) if at == i));
+        t.adjust_camera(a).unwrap();
+        let c = camera(&t);
+        assert_eq!(c.frame.cursor, 0.117);
+        assert_eq!(c.frame.selected, 0);
+        assert_eq!(c.current_cue(), Some(i));
+        assert!(c.undo.is_empty() && !c.modified(&c.frame));
+    }
+    let c = camera(&t);
+    assert_eq!(c.cues[0].marker.lane, Lane::Dialogue);
+    assert_eq!(c.cues[1].marker.lane, Lane::Voice);
+    assert_eq!(c.cues[2].marker.title(&c.original), "Flash");
+    assert_eq!(
+        c.cues[3].marker.title(&c.original),
+        "Trigger · Wave · Tower"
+    );
+    assert_eq!(c.cues[3].color, tracks::TRIGGER);
+    for i in 1..6 {
+        assert_eq!(camera(&t).adjacent_cue(false), Some(i));
+        t.adjust_camera(Action::Cue(i)).unwrap();
+        assert_eq!(camera(&t).adjacent_cue(true), Some(i - 1));
+    }
+    let c = camera(&t);
+    assert_eq!(c.frame.cursor, 0.9);
+    assert_eq!(c.cues[5].marker.lane, Lane::Animation);
+    assert_eq!(c.adjacent_cue(false), None);
+    assert_eq!(fs::read_to_string(path).unwrap(), BODY);
+}
+
+#[test]
+fn camera_cue_navigation_does_not_consume_undo_or_move_a_key_until_requested() {
+    let (_dir, path, mut t) = timeline(BODY, Lane::Voice);
+    t.arm_camera(None).unwrap();
+    let c = camera(&t);
+    assert_eq!(c.current_cue(), Some(1));
+    let baseline = c.frame.keys.clone();
+    let previous = c.revision.clone();
+    t.adjust_camera(Action::Cue(3)).unwrap();
+    assert!(!t.current_camera(&previous));
+    assert_eq!(camera(&t).frame.keys, baseline);
+    t.adjust_camera(Action::Insert).unwrap();
+    assert_eq!(camera(&t).frame.keys[1].t, 0.117);
+    assert_eq!(camera(&t).undo.len(), 1);
+    t.adjust(Command::Undo).unwrap();
+    t.adjust_camera(Action::Cue(4)).unwrap();
+    assert_eq!(camera(&t).redo.len(), 1);
+    assert_eq!(camera(&t).frame.cursor, 0.12);
+    assert!(t.adjust_camera(Action::Cue(usize::MAX)).is_err());
+    assert_eq!(camera(&t).frame.cursor, 0.12);
+    t.adjust(Command::Redo).unwrap();
+    assert_eq!(camera(&t).frame.keys[1].t, 0.117);
+    assert_eq!(camera(&t).current_cue(), None);
+    assert!(t.adjust_camera(Action::Insert).is_err());
+    assert_eq!(camera(&t).undo.len(), 1);
+    t.draft.as_mut().unwrap().stale = true;
+    assert!(t.adjust_camera(Action::Cue(5)).is_err());
+    assert_eq!(camera(&t).frame.cursor, 0.117);
+    assert_eq!(fs::read_to_string(path).unwrap(), BODY);
+}
+
+#[test]
+fn camera_cues_use_the_owning_shot_and_actual_clip_clock_across_fractional_cuts() {
+    let body = BODY
+        .replace("duration=3.0", "duration=3.0006")
+        .replace("at=0.120", "at=3.0006")
+        .replace("duration=2.0", "duration=2.0003")
+        .replace(
+            "subject=\"Plaza\"",
+            "subject=\"Plaza\"\nblend=0.4\nsignals=[{name=\"In\",at=0.0},{name=\"Out\",at=2.0003}]",
+        )
+        .replace(
+            "at=0.117,audio=\"Assets/Other.wav\"",
+            "at=0.1176,audio=\"Assets/Other.wav\"",
+        );
+    let (_dir, path, mut t) = timeline(&body, Lane::Camera);
+    t.arm_camera(None).unwrap();
+    let c = camera(&t);
+    let end = c.cues.last().unwrap();
+    assert_eq!(end.marker.title(&c.original), "Later");
+    assert_eq!(end.local, 3.0006);
+    assert_eq!(end.marker.time, 3.001);
+    t.cancel_draft();
+    let second = t
+        .tracks
+        .events
+        .iter()
+        .position(|m| m.lane == Lane::Camera && m.index == 1)
+        .unwrap();
+    t.select(second);
+    t.arm_camera(None).unwrap();
+    let c = camera(&t);
+    assert_eq!(c.index, 1);
+    assert_eq!(c.cues.len(), 4);
+    assert_eq!(c.cues[0].marker.title(&c.original), "In");
+    assert_eq!(c.cues[0].local, 0.);
+    assert_eq!(c.cues[1].local, 0.117);
+    assert_eq!(c.cues[3].local, 2.0003);
+    t.adjust_camera(Action::Cue(1)).unwrap();
+    t.adjust_camera(Action::Insert).unwrap();
+    let plan = &t.source.as_ref().unwrap().2;
+    assert_eq!(plan.audio[1].time, 3.118);
+    assert!(plan.shots[1].camera.keys.iter().any(|k| k.t == 0.517));
+    assert_eq!(camera(&t).frame.keys[1].t, 0.117);
+    assert_eq!(fs::read_to_string(path).unwrap(), body);
+}

@@ -2,6 +2,9 @@
 //! (including blend pre-roll), so they must never be copied into script edits.
 #[cfg(debug_assertions)]
 pub(super) mod check;
+#[cfg(debug_assertions)]
+pub(super) mod cue_replay;
+mod cues;
 mod exact;
 #[cfg(debug_assertions)]
 pub(super) mod exact_replay;
@@ -17,6 +20,7 @@ use cutscene::{CameraInterpolation, CameraKey, MAX_CAMERA_KEYS};
 pub(super) enum Action {
     Command(Command),
     Seek(f64),
+    Cue(usize),
     Select(usize),
     Insert,
     Move,
@@ -99,6 +103,8 @@ pub(super) struct Session {
     pub(super) original: Arc<CutscenePlan>,
     index: usize,
     duration: f64,
+    cues: Arc<[cues::Cue]>,
+    cue: Option<usize>,
     initial: Frame,
     frame: Frame,
     undo: Vec<Frame>,
@@ -115,7 +121,14 @@ pub(super) struct Session {
 const STEPS: [f64; 3] = [0.1, 1., 0.01];
 
 impl Session {
-    fn open(base: Arc<str>, plan: Arc<CutscenePlan>, index: usize, position: f64) -> Result<Self> {
+    fn open(
+        base: Arc<str>,
+        plan: Arc<CutscenePlan>,
+        index: usize,
+        position: f64,
+        tracks: &Tracks,
+        selected: Option<&tracks::Marker>,
+    ) -> Result<Self> {
         let script = cutscene::parse(&base)?;
         ensure!(cutscene::plan(&script, &plan.name)? == *plan, STALE);
         let shot = script.shots.get(index).context(STALE)?;
@@ -138,9 +151,20 @@ impl Session {
             imported: None,
             cursor: (position - planned.start).clamp(0., shot.duration),
         };
+        let cues = cues::for_shot(&plan, index, shot.duration, tracks);
+        let cue = selected.and_then(|m| {
+            cues.iter().position(|c| {
+                c.marker.index == m.index && c.marker.lane == m.lane && c.marker.time == m.time
+            })
+        });
+        if let Some(i) = cue {
+            frame.cursor = cues[i].local;
+        }
         frame.selected = frame.nearest(frame.cursor);
         Ok(Self {
             base,
+            cues,
+            cue,
             original: plan,
             index,
             duration: shot.duration,
@@ -205,10 +229,18 @@ impl Session {
             Action::Seek(time) => {
                 ensure!(time.is_finite(), "Invalid playhead position.");
                 self.frame.cursor = time.clamp(0., self.duration);
+                self.cue = None;
+                return Ok(None);
+            }
+            Action::Cue(i) => {
+                let cue = self.cues.get(i).context("Cue no longer available.")?;
+                self.frame.cursor = cue.local;
+                self.cue = Some(i);
                 return Ok(None);
             }
             Action::Select(i) => {
                 self.frame.select(i)?;
+                self.cue = self.current_cue();
                 return Ok(None);
             }
             Action::Command(Command::Row(previous)) => {
@@ -218,6 +250,7 @@ impl Session {
                     (next.selected + 1).min(next.keys.len() - 1)
                 };
                 self.frame.select(i)?;
+                self.cue = self.current_cue();
                 return Ok(None);
             }
             Action::Command(Command::Undo) => {
@@ -316,6 +349,7 @@ impl Session {
             self.original.clone()
         };
         let old = std::mem::replace(&mut self.frame, next);
+        self.cue = self.current_cue();
         match action {
             Some(Action::Command(Command::Undo)) => {
                 self.undo.pop();
@@ -341,7 +375,14 @@ impl Transport {
     pub(super) fn arm_camera(&mut self, editor: Option<&str>) -> Result<()> {
         let base = self.editable_source(editor)?;
         let (_, _, plan) = self.source.as_ref().context(STALE)?;
-        let session = Session::open(base, plan.clone(), self.shot(), self.position())?;
+        let session = Session::open(
+            base,
+            plan.clone(),
+            self.shot(),
+            self.position(),
+            &self.tracks,
+            self.selected_event(),
+        )?;
         self.start_draft(Edit::Camera(session));
         Ok(())
     }

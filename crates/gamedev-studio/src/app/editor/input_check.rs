@@ -5,6 +5,7 @@ mod save_as;
 mod documents;
 mod follow;
 mod handles;
+mod fly_guards;
 pub(super) mod snap_guards;
 #[cfg(target_os = "macos")]
 mod open_editor;
@@ -88,12 +89,20 @@ impl StudioApp {
             self.check_alignment(cx);
             return;
         }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("inspector-enum") {
+            self.check_enum_picker(cx);
+            return;
+        }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("components") {
             self.check_components(cx);
             return;
         }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("snap-guards") {
             self.check_snap_guards(cx);
+            return;
+        }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("fly-guards") {
+            self.check_fly_guards(cx);
             return;
         }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("handles") {

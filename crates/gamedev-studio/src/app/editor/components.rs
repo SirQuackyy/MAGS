@@ -9,6 +9,7 @@ use crate::widgets::{
 };
 #[cfg(debug_assertions)]
 mod check;
+mod choices;
 mod field;
 mod handoff;
 mod nested;
@@ -28,6 +29,8 @@ pub(super) struct Components {
     confirm: Option<Value>,
     token: Option<Arc<()>>,
     origin: Value,
+    // Revision of the *displayed* edit card, independent of the latest poll.
+    edit_revision: Option<u64>,
     protection: Value,
     stamp: Value,
     field: Option<field::Draft>,
@@ -47,7 +50,20 @@ fn identity(state: &Value) -> Value {
         state["playing"]
     ])
 }
+// Runtime reads are snapshots. Moving objects advance the Editor revision
+// continuously in Play Mode. Their read receipts check revision separately.
+fn edit_revision(state: &Value) -> Option<u64> {
+    if state["playing"] == false {
+        state["revision"].as_u64().filter(|revision| *revision != 0)
+    } else {
+        None
+    }
+}
+
 impl Components {
+    fn matches_edit_revision(&self, state: &Value) -> bool {
+        self.edit_revision.is_some() && self.edit_revision == edit_revision(state)
+    }
     fn renew(&mut self) {
         self.reveal_slot.set(None);
         self.token = Some(Arc::new(()));
@@ -67,6 +83,7 @@ impl Components {
         if next != self.origin {
             *self = Self {
                 origin: next,
+                edit_revision: edit_revision(state),
                 ..Default::default()
             };
             if !self.origin.is_null() {
@@ -77,15 +94,23 @@ impl Components {
             return;
         }
         let issue = &state["selection"]["hierarchyIssue"];
-        if self.protection != *issue {
-            // A status or gesture receipt can arrive without a component page.
-            // Invalidate immediately, including when the object unlocks. Keep
-            // typed draft text available to copy, but retire its write ticket.
+        let revision = edit_revision(state);
+        if self.protection != *issue || self.edit_revision != revision {
+            // Undo on a different object can advance the Editor revision
+            // without changing the selected component's dirty stamp. Retire
+            // even a same-value draft, keeping its text available to copy.
+            let reviewing =
+                self.confirm.is_some() || self.field.is_some() || !self.catalog.is_null();
+            self.edit_revision = revision;
             self.protection = issue.clone();
             self.confirm = None;
+            self.picker = Default::default();
             self.catalog = Value::Null;
             self.data = Value::Null;
             self.notice.clear();
+            if reviewing {
+                self.notice = "Unity changed. Reopen the component to review it again.".into();
+            }
             self.renew();
         }
         if self.pending {
@@ -141,7 +166,9 @@ impl Components {
             *self = Self::default();
             return;
         }
-        if args["op"] == "catalog" && state["inspectorStamp"] != self.stamp {
+        if args["op"] == "catalog"
+            && (state["inspectorStamp"] != self.stamp || edit_revision(state) != self.edit_revision)
+        {
             // The catalog snapshot is newer than the card that opened it.
             // Never relabel old property values with that fresh stamp.
             self.data = Value::Null;
@@ -151,6 +178,11 @@ impl Components {
         }
         if args["op"] == "catalog" && self.dismissed_catalog() {
             return;
+        }
+        // A successful mutation returns the new revision and its own fresh
+        // expanded page together. Preserve that page on the following poll.
+        if state["componentEdited"] == true {
+            self.edit_revision = edit_revision(state);
         }
         self.stamp = state["inspectorStamp"].clone();
         self.catalog = state["catalog"].clone();
@@ -248,6 +280,8 @@ impl Components {
                         && row.is_some_and(|v| {
                             if v["unityDrawer"] == true {
                                 false
+                            } else if v["kind"] == "enum" {
+                                v["editable"] == true && choices::valid_set(v, &q)
                             } else if v["kind"] == "summary" {
                                 ui::summary_edit(v).is_some_and(|kind| q["kind"] == kind)
                             } else {
@@ -347,6 +381,13 @@ impl StudioApp {
             || e.keyboard.is_some()
             || e.rename.is_some()
         {
+            return;
+        }
+        if e.state["playing"] == false
+            && !matches!(op.as_str(), "read" | "findAttached" | "jumpToChild")
+            && !c.matches_edit_revision(&e.state)
+        {
+            c.notice = "Refresh the Inspector to verify the Editor revision.".into();
             return;
         }
         if op == "confirm" {
@@ -712,6 +753,53 @@ mod tests {
         assert!(c.reveal_slot.get().is_none());
         assert!(c.confirmed(reviewed).is_err());
         assert!(c.notice.contains("not confirmed"));
+    }
+
+    #[test]
+    fn undo_with_identical_stamp_retires_all_review_tickets_and_refreshes_just_once() {
+        for op in ["remove", "revert", "add"] {
+            let mut state = json!({"componentInspector":1,"epoch":"one","playing":false,
+                "selection":{"id":"lamp","scene":"A"},"inspectorStamp":"same",
+                "revision":7,"inspector":prefab_panel().data});
+            let mut c = Components::default();
+            c.update(&state, true);
+            let draft = c.token.clone();
+            c.confirm = Some(json!({"op":op}));
+            c.catalog = json!({"items":[]});
+            c.renew();
+            let confirmation = c.token.clone();
+            state["revision"] = json!(8);
+            state["inspector"] = Value::Null;
+            c.update(&state, true);
+            assert!(c.confirm.is_none() && c.data.is_null() && c.catalog.is_null());
+            assert!(!c.accepts(&confirmation) && !c.accepts(&draft));
+            let retired = c.token.clone();
+            c.update(&state, true);
+            assert!(c.accepts(&retired));
+            state["inspector"] = prefab_panel().data;
+            c.update(&state, true);
+            assert!(!c.accepts(&retired) && c.matches_edit_revision(&state));
+            let fresh = c.token.clone();
+            c.update(&state, true);
+            assert!(c.accepts(&fresh) && !c.accepts(&confirmation));
+            assert!(c
+                .prepare(ui::revert_request(&c.data, "m_Intensity").unwrap())
+                .is_ok());
+        }
+    }
+
+    #[test]
+    fn unchanged_catalog_stamp_cannot_revive_a_review_from_before_undo() {
+        let mut state = json!({"componentInspector":1,"epoch":"one","playing":false,
+            "selection":{"id":"lamp","scene":"A"},"inspectorStamp":"same",
+            "revision":7,"inspector":prefab_panel().data});
+        let mut c = Components::default();
+        c.update(&state, true);
+        let old = c.token.clone();
+        state["revision"] = json!(8);
+        state["catalog"] = json!({"items":[],"signature":"new"});
+        c.receipt(&json!({"op":"catalog","id":"lamp"}), &Ok(state.clone()));
+        assert!(c.catalog.is_null() && c.data.is_null() && !c.accepts(&old));
     }
 
     #[test]

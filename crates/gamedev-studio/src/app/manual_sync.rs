@@ -3,6 +3,12 @@
 #[cfg(debug_assertions)]
 #[path = "manual_sync/check.rs"]
 pub(super) mod check;
+#[path = "manual_sync/checkpoint.rs"]
+mod checkpoint;
+#[path = "manual_sync/scenes.rs"]
+mod scenes;
+pub(super) use scenes::Gate;
+type SceneCheck = Result<scenes::Evidence, scenes::Block>;
 use super::*;
 use std::{sync::Arc, time::Instant};
 
@@ -11,6 +17,8 @@ pub(super) struct Ledger {
     running: Option<Arc<()>>,
     version: Arc<()>,
     last: Option<(Outcome, Instant)>,
+    reported_head: Option<u64>,
+    scenes: Option<SceneCheck>,
 }
 
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
@@ -20,6 +28,7 @@ enum Outcome {
     Conflict,
     Restricted,
     Unconfirmed,
+    SourceChanged,
 }
 
 impl Outcome {
@@ -29,6 +38,7 @@ impl Outcome {
             Self::Confirmed => "Adapter confirmed the checkpoint. Device delivery is separate.",
             Self::Conflict => "Conflicting edits. Review both copies before syncing again.",
             Self::Restricted => "Only workflow status synced. Review file privacy before syncing.",
+            Self::SourceChanged => "Sync unconfirmed. The workspace or checkpoint report changed. Verify the destination before syncing again.",
             Self::Unconfirmed => "File sync unconfirmed. Check the checkpoint before another sync.",
         }
     }
@@ -78,9 +88,20 @@ pub(super) struct Attempt {
     conflict: bool,
     restricted: bool,
     incomplete: bool,
+    checkpoint: Option<checkpoint::Checkpoint>,
+    scenes: Option<SceneCheck>,
 }
 
 impl Attempt {
+    pub(super) async fn check_scenes(&mut self, gate: Gate, root: &std::path::Path) -> bool {
+        self.scenes = Some(gate.verify(root).await);
+        self.scenes_fresh()
+    }
+
+    pub(super) fn scenes_fresh(&mut self) -> bool {
+        self.scenes.as_mut().is_none_or(scenes::fresh)
+    }
+
     pub(super) fn ready(&self, view: &Connection) -> bool {
         !self.retired && self.scope.matches(view) && self.owns(view)
     }
@@ -109,7 +130,15 @@ impl Attempt {
             .is_some_and(|t| Arc::ptr_eq(t, &self.ticket))
     }
 
-    pub(super) fn observe(&mut self, line: &str) {
+    // False means the general connection handler must not consume this line.
+    pub(super) fn observe(&mut self, line: &str) -> bool {
+        if self
+            .checkpoint
+            .as_mut()
+            .is_some_and(|report| !report.accept(&self.scope, line))
+        {
+            return false;
+        }
         match line {
             "MAGS_SYNCED" => self.acknowledged = true,
             "MAGS_CONFLICT" => self.conflict = true,
@@ -127,6 +156,7 @@ impl Attempt {
             | "MAGS_NO_REMOTE" => self.incomplete = true,
             _ => {}
         }
+        true
     }
 
     fn outcome(&self, started: bool, success: bool) -> Outcome {
@@ -159,18 +189,33 @@ impl Attempt {
         if self.retired || !current || !same_scope {
             return None;
         }
-        let result = self.outcome(started, success);
+        let result = if started
+            && self
+                .checkpoint
+                .as_ref()
+                .is_some_and(|report| !report.matches(&self.scope, view))
+        {
+            Outcome::SourceChanged
+        } else {
+            self.outcome(started, success)
+        };
         if result == Outcome::Confirmed {
+            if let Some(report) = self.checkpoint {
+                report.publish(view);
+            }
             view.note_sync("sync", "MAGS_SYNCED");
         }
         view.manual.last = Some((result, Instant::now()));
+        view.manual.scenes = self.scenes;
+        let description = view.manual.description(result);
         // Preserve any more specific typed reason from this adapter.
         if result == Outcome::Confirmed
             || result == Outcome::NotStarted
+            || result == Outcome::SourceChanged
             || view.message.starts_with("Checking connection")
             || (!view.watch_open && view.message.starts_with("Checkpoint incomplete"))
         {
-            view.message = result.description().into();
+            view.message = description.into();
         }
         Some((
             if result == Outcome::Confirmed {
@@ -178,7 +223,7 @@ impl Attempt {
             } else {
                 Level::Warn
             },
-            result.description(),
+            description,
         ))
     }
 }
@@ -193,6 +238,8 @@ impl Connection {
         // If the parent watch closes before this child exits, its ticket is
         // retired. Never let an earlier success reappear as this attempt.
         self.manual.last = None;
+        self.manual.reported_head = None;
+        self.manual.scenes = None;
         self.manual.running = Some(ticket.clone());
         Some(Attempt {
             ticket,
@@ -202,6 +249,8 @@ impl Connection {
             conflict: false,
             restricted: false,
             incomplete: false,
+            checkpoint: None,
+            scenes: None,
         })
     }
 }
@@ -240,31 +289,61 @@ impl Ledger {
         // adapter's slot until its own result arrives.
         self.version = Arc::new(());
         self.last = None;
+        self.reported_head = None;
+        self.scenes = None;
+    }
+
+    fn description(&self, result: Outcome) -> &'static str {
+        match self.scenes {
+            Some(Err(issue)) => issue.message(),
+            _ => result.description(),
+        }
     }
     pub(super) fn line(&self) -> Option<gpui::Div> {
-        if self.pending() {
-            return Some(
-                div()
-                    .text_xs()
-                    .text_color(rgb(MUTED))
-                    .child("Manual sync pending · waiting for the adapter"),
-            );
-        }
-        let (result, at) = self.last?;
-        Some(
-            div()
-                .text_xs()
-                .text_color(rgb(if result == Outcome::Confirmed {
+        self.presented_line().map(|(row, _, _)| row)
+    }
+
+    // The replay observes the text and color passed to the painted row.
+    fn presented_line(&self) -> Option<(gpui::Div, SharedString, u32)> {
+        let (label, color): (SharedString, u32) = if self.pending() {
+            (
+                "Manual sync pending · waiting for confirmation".into(),
+                MUTED,
+            )
+        } else {
+            let (result, at) = self.last?;
+            (
+                format!(
+                    "Manual sync · {}s ago · {}",
+                    at.elapsed().as_secs(),
+                    self.description(result)
+                )
+                .into(),
+                if result == Outcome::Confirmed {
                     OK
                 } else {
                     WARN
-                }))
-                .child(format!(
-                    "Manual sync · {}s ago · {}",
-                    at.elapsed().as_secs(),
-                    result.description()
-                )),
-        )
+                },
+            )
+        };
+        Some((
+            div()
+                .text_xs()
+                .text_color(rgb(color))
+                .child(label.clone())
+                .when_some(self.reported_head, |d, n| {
+                    d.child(
+                        div()
+                            .text_color(rgb(MUTED))
+                            .child(format!("Manual adapter report · Checkpoint {n}")),
+                    )
+                })
+                .when_some(self.scenes.and_then(Result::ok), |d, evidence| {
+                    d.child(div().text_color(rgb(MUTED)).child(evidence.label()))
+                }),
+            label,
+            color,
+        ))
     }
 }
 

@@ -17,6 +17,11 @@ use studio_core::{
 const LIMIT: &str = "Assets/_Project/Scripts/Limit.cs";
 const TALLY: &str = "Assets/_Project/Scripts/Tally.cs";
 
+const MODEL: &str = "Assets/Lantern.glb";
+fn model_review() -> bool {
+    std::env::var("MAGS_REVIEW_SCENARIO").as_deref() == Ok("model")
+}
+
 const SCENE: &str = "Assets/North Pier.unity";
 fn scene_review() -> bool {
     std::env::var("MAGS_REVIEW_SCENARIO").as_deref() == Ok("scene")
@@ -69,6 +74,19 @@ async fn fixture(parent: PathBuf) -> Result<(Arc<Studio>, String)> {
     if image_review() {
         save_icon(root, false)?;
     }
+    let models = parent.join("Library/ModelPair");
+    if model_review() {
+        for file in ["before.glb", "after.glb"] {
+            let path = models.join(file);
+            ensure!(
+                path.is_file()
+                    && !path.is_symlink()
+                    && path.canonicalize()? == path
+                    && path.metadata()?.len() < 1024 * 1024
+            );
+        }
+        fs::copy(models.join("before.glb"), root.join(MODEL))?;
+    }
     let pair = parent.join("Library/ScenePair");
     if scene_review() {
         for file in ["before.unity", "after.unity", "scene.meta"] {
@@ -91,7 +109,9 @@ async fn fixture(parent: PathBuf) -> Result<(Arc<Studio>, String)> {
         Ok("apply" | "discard")
     );
     let id = studio.db.create_idea(
-        if scene_review() {
+        if model_review() {
+            "Resize one pier lantern"
+        } else if scene_review() {
             "Rotate one pier lantern"
         } else if image_review() {
             "Light the beacon icon"
@@ -107,7 +127,7 @@ async fn fixture(parent: PathBuf) -> Result<(Arc<Studio>, String)> {
         None,
     )?;
     studio.db.set_gate(&id, GateState::Approved)?;
-    let code = !scene_review() && !image_review();
+    let code = !scene_review() && !image_review() && !model_review();
     if quick {
         let blueprint = studio_core::blueprint::quick_edit_blueprint("Adjust the orchard limit");
         let mut tasks: Vec<_> = blueprint.to_dag()?.nodes().cloned().collect();
@@ -151,7 +171,9 @@ async fn fixture(parent: PathBuf) -> Result<(Arc<Studio>, String)> {
     } else {
         integration
     };
-    if scene_review() {
+    if model_review() {
+        fs::copy(models.join("after.glb"), wt.join(MODEL))?;
+    } else if scene_review() {
         fs::copy(pair.join("after.unity"), wt.join(SCENE))?;
     } else if image_review() {
         save_icon(&wt, true)?;
@@ -283,7 +305,39 @@ async fn replay(
     let mut candidate = String::new();
     let mut concurrent_change = false;
     let mut rechecks = 0;
-    let steps: &[&str] = if scene_review() {
+    let axes = scene_review() && std::env::var("MAGS_REVIEW_AXES").as_deref() == Ok("1");
+    let steps: &[&str] = if model_review() {
+        &[
+            "rv-model-prev",
+            "rv-model-next",
+            "rv-model-next",
+            "rv-model-before",
+            "rv-model-after",
+            "rv-model-compare",
+            "rv-model-next",
+            "rv-model-all",
+            "rv-merge",
+            "finish",
+        ]
+    } else if axes {
+        &[
+            "rv-axes",
+            "rv-axis-before",
+            "rv-axis-after",
+            "rv-axis-overlay",
+            "rv-axis-right",
+            "rv-axis-left",
+            "rv-axis-left",
+            "rv-axis-reset",
+            "rv-axes",
+            "rv-raw",
+            "rv-raw",
+            "rv-size",
+            "rv-size",
+            "rv-merge",
+            "finish",
+        ]
+    } else if scene_review() {
         &[
             "rv-raw", "rv-raw", "rv-size", "rv-size", "rv-merge", "finish",
         ]
@@ -377,6 +431,12 @@ async fn replay(
             "MAGS_CHECK_REVIEW {}",
             json!({"index":i,"step":step,"review":trace})
         );
+        if (axes && step == "rv-axis-before") || (model_review() && step == "rv-model-before") {
+            // Allow a capture of the painted overlay in this disposable replay.
+            cx.background_executor()
+                .timer(Duration::from_millis(1400))
+                .await;
+        }
         if step == "reopen" {
             this.update(cx, |app, cx| app.open_diff_review(id.to_owned(), cx))?;
             continue;
@@ -459,6 +519,8 @@ async fn replay(
                     && trace["files"]
                         == json!([if quick {
                             LIMIT
+                        } else if model_review() {
+                            MODEL
                         } else if image_review() {
                             ICON
                         } else if scene_review() {

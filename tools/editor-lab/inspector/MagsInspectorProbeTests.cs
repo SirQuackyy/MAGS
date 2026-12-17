@@ -71,14 +71,17 @@ public sealed class MagsInspectorProbeTests
         if (scene.IsValid()) EditorSceneManager.ClosePreviewScene(scene);
     }
 
-    JObject Row(string path)
+    JObject Row(string path) => Row(path, out _);
+
+    JObject Row(string path, out int fieldPage)
     {
+        fieldPage = -1;
         for (int page = 0; page < 8; ++page)
         {
             var panel = (JObject)Call(read, "Read", go, new JObject { ["key"]=key, ["propertyPage"]=page });
             var detail = panel["detail"];
             var row = detail["properties"].OfType<JObject>().SingleOrDefault(v => (string)v["path"] == path);
-            if (row != null) return row;
+            if (row != null) { fieldPage = page; return row; }
             if (page + 1 >= (int)detail["pages"]) break;
         }
         Assert.Fail("No visible field " + path);
@@ -92,6 +95,55 @@ public sealed class MagsInspectorProbeTests
 
     void Apply(JObject request) => Call(edit, "Apply", go, request);
     object Actual(string path) => probe.GetField(path).GetValue(target);
+
+    [Test]
+    public void NonSequentialEnumChoiceSkipsIntermediateWritesAndUndoesOnce()
+    {
+        // The inline preview occupies two pages before the editable sibling.
+        // Counting canonical fields alone would place it on the wrong page.
+        probe.GetField("identifiers").SetValue(target, new ulong[24]);
+        var before = Row("route", out int fieldPage);
+        Assert.GreaterOrEqual(fieldPage, 2);
+        Assert.AreEqual("enum", (string)before["kind"]);
+        Assert.AreEqual(1, (int)before["enumChoice"]);
+        Assert.IsTrue((bool)before["editable"]);
+        CollectionAssert.AreEqual(new[] { "Start", "First", "Second", "Last" }, before["options"].Values<string>());
+        var initial = Actual("route");
+        var group = Undo.GetCurrentGroup();
+        Reject(() => Apply(Request("route", "enum", 144)));
+        Assert.AreEqual(group, Undo.GetCurrentGroup());
+        var request = Request("route", "enum", 3);
+        request["page"] = 0;
+        request["propertyPage"] = fieldPage - 1;
+        Reject(() => Apply(request));
+        Assert.AreEqual(group, Undo.GetCurrentGroup());
+        Assert.AreEqual(initial, Actual("route"));
+        request["propertyPage"] = fieldPage;
+        Apply(request);
+        Assert.AreEqual(144, Convert.ToInt32(Actual("route")));
+        Assert.AreEqual(3, (int)Row("route")["value"]);
+        Reject(() => Apply(request));
+        Undo.PerformUndo();
+        Assert.AreEqual(initial, Actual("route"));
+        Assert.AreEqual(0, (int)Row("route")["value"]);
+    }
+
+    [TestCase("audience", "0x00000001")]
+    [TestCase("audiencePair", "0x80000001")]
+    public void FlagSetsCannotUseASingleChoiceWriter(string path, string mask)
+    {
+        var initial = Actual(path);
+        var group = Undo.GetCurrentGroup();
+        var before = Row(path);
+        Assert.AreEqual("summary", (string)before["kind"]);
+        Assert.IsFalse((bool)before["editable"]);
+        StringAssert.Contains(mask, (string)before["value"]);
+        Assert.IsNull(before["options"]);
+        Assert.IsNull(before["enumChoice"]);
+        Reject(() => Apply(Request(path, "enum", 0)));
+        Assert.AreEqual(group, Undo.GetCurrentGroup());
+        Assert.AreEqual(initial, Actual(path));
+    }
 
     [TestCase("signedByte", "Int8", "-128", "-129")]
     [TestCase("channel", "UInt8", "255", "256")]

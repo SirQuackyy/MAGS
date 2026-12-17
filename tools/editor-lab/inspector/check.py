@@ -1,4 +1,4 @@
-"""Install the optional custom Inspector probe or run its 11 attached EditMode tests.
+"""Install the optional custom Inspector probe or run its 14 attached EditMode tests.
 
 Use prepare on a closed, fresh North Pier clone. Install the matching bridge
 separately. The run command never opens Unity or retries an unknown outcome.
@@ -26,7 +26,7 @@ BRIDGE = tuple(COMMANDS + name for name in (
 ))
 ASSEMBLY = "Pier.Tests"
 REQUEST = {"mode": "EditMode", "assemblies": [ASSEMBLY], "filter": "MagsInspectorProbeTests"}
-COUNTS = dict(passed=11, failed=0, skipped=0, inconclusive=0)
+COUNTS = dict(passed=14, failed=0, skipped=0, inconclusive=0)
 
 
 def need(ok, why):
@@ -100,10 +100,10 @@ def session(root, pid):
     for entry in ("inbox", "outbox", "jobs"):
         local(root, "Library/AgentBridge/" + entry)
 
-    def send(command, args):
+    def send(command, args, until=None):
         # The first heartbeat after an acknowledged run can still name that
         # job. Only observe the heartbeat while it clears. Never resend.
-        deadline = time.monotonic() + 8
+        deadline = until if until is not None else time.monotonic() + 8
         while True:
             heartbeat = json.loads(local(root, "Library/AgentBridge/heartbeat.json").read_text())
             need(heartbeat["pid"] == pid and heartbeat["protocol"] == 1
@@ -114,19 +114,28 @@ def session(root, pid):
                 break
             need(command == "ping" and time.monotonic() < deadline, "Unity is busy")
             time.sleep(.1)
-        return call(root, command, args, timeout=160)
+        timeout = 160 if until is None else int(until - time.monotonic())
+        need(timeout >= 1, "Inspector readback did not settle in time")
+        return call(root, command, args, timeout=timeout)
 
-    def snapshot():
-        ping = send("ping", {})
+    def snapshot(expected=None, until=None):
+        ping = send("ping", {}, until)
         need(ping["pid"] == pid and Path(ping["projectPath"]).resolve() == root
              and ping["unityVersion"] == "6000.5.10f1" and ping["epoch"] and not ping["isPlaying"]
              and {"editor_objects", "run_tests"} <= set(ping["commands"]), "Unexpected Unity session")
-        state = send("editor_objects", {"action": "snapshot", "editorEpoch": ping["epoch"]})
-        need(state["epoch"] == ping["epoch"] and state["dirty"] is False and state["playing"] is False
+        if expected is not None:
+            need(ping["epoch"] == expected["epoch"], "Editor changed after Inspector tests")
+        state = send("editor_objects", {"action": "snapshot", "editorEpoch": ping["epoch"]}, until)
+        need(state["epoch"] == ping["epoch"] and type(state["dirty"]) is bool and state["playing"] is False
              and state["activeScene"] == SCENE and state["componentInspector"] == 1
              and state["limited"] is False and "selection" in state
              and sum(r["name"] == "Pier Lantern" for r in state["rows"]) == 2,
              "Open a clean North Pier scene in the attached Editor")
+        if expected is None:
+            need(state["dirty"] is False, "Open a clean North Pier scene in the attached Editor")
+        else:
+            need(all(expected.get(k) == state.get(k) for k in ("epoch", "rows", "selection", "selectionGroup")),
+                 "Editor, selection or hierarchy changed")
         return state
 
     return send, snapshot
@@ -152,12 +161,20 @@ def run(root, pid):
                    **{k: tests[k] if type(tests.get(k)) is int else None for k in COUNTS})
     write(directory / "tests.json", receipt)
     need(tests.get("mode") == "EditMode" and all(type(tests.get(k)) is int and tests[k] == v
-         for k, v in COUNTS.items()) and tests.get("failures") == [], "Expected exactly 11 clean Inspector cases")
-    final = snapshot()
-    need(initial["epoch"] == final["epoch"] and initial["rows"] == final["rows"]
-         and initial.get("selection") == final.get("selection"), "Editor, selection or hierarchy changed")
+         for k, v in COUNTS.items()) and tests.get("failures") == [], "Expected exactly 14 clean Inspector cases")
+    # The runner acknowledges before Unity finishes restoring the scene.
+    # Only a dirty bit on the identical scene/selection can settle. Never
+    # retry a failed read, identity mismatch, missing receipt or test command.
+    deadline = time.monotonic() + 10
+    for attempt, pause in enumerate((.75, .25, .5, 1.), start=1):
+        time.sleep(pause)
+        final = snapshot(initial, deadline)
+        if final["dirty"] is False:
+            break
+    else:
+        raise RuntimeError("North Pier remained dirty after Inspector tests")
     need(verify_inputs(root) == before, "Scene, prefab, probe, bridge or other lab assets changed")
-    result = dict(receipt, assetsSha256=before, assetsUnchanged=True, selectionUnchanged=True,
+    result = dict(receipt, finalSnapshotAttempts=attempt, assetsSha256=before, assetsUnchanged=True, selectionUnchanged=True,
                   hierarchyUnchanged=True, scope="attached Unity EditMode")
     write(directory / "result.json", result)
     return result

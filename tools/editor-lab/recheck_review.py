@@ -53,6 +53,9 @@ def run(args):
     prefs.mkdir(parents=True)
     (lab / "Assets").mkdir()
     (lab / ".mags-disposable").touch()
+    if args.scenario == "model":
+        from review_model import prepare
+        model_hashes = prepare(args.model_sample, lab)
     if args.scenario == "scene":
         need(args.scene_pair is not None, "Supply the verified menu_review.py output with --scene-pair")
         evidence = args.scene_pair.resolve(strict=True)
@@ -84,6 +87,10 @@ def run(args):
                GIT_CONFIG_VALUE_0=os.devnull, GIT_ALLOW_PROTOCOL="", GIT_TERMINAL_PROMPT="0",
                GIT_AUTHOR_NAME="Review lab", GIT_AUTHOR_EMAIL="review@example.invalid",
                GIT_COMMITTER_NAME="Review lab", GIT_COMMITTER_EMAIL="review@example.invalid")
+    if args.axes:
+        need(args.scenario == "scene" and manifest.get("compound") is True,
+             "Axis comparison requires a verified compound scene pair")
+        env["MAGS_REVIEW_AXES"] = "1"
     log = out / "input.log"
     with log.open("x") as handle:
         subprocess.run([binary], cwd=out, env=env, check=True, stdout=handle, stderr=subprocess.STDOUT, timeout=75)
@@ -105,6 +112,26 @@ def run(args):
     if args.scenario != "discard":
         need(proofs[-1]["head"] == result["candidate"], "Applied an unchecked revision")
     if args.scenario == "scene":
+        if args.axes:
+            prefix = ["rv-axes", "rv-axis-before", "rv-axis-after", "rv-axis-overlay", "rv-axis-right",
+                      "rv-axis-left", "rv-axis-left", "rv-axis-reset", "rv-axes"]
+            need([s["step"] for s in steps[:len(prefix)]] == prefix, "Incomplete rotation controls")
+            states = [s["review"]["axes"] for s in steps[:len(prefix)+1]]
+            need([(v["index"], v["mode"], v["turns"]) for v in states] == [
+                 (None,"Overlay",0), (0,"Overlay",0), (0,"Before",0), (0,"After",0),
+                 (0,"Overlay",0), (0,"Overlay",1), (0,"Overlay",0), (0,"Overlay",11),
+                 (0,"Overlay",0), (None,"Overlay",0)], "Axis controls missed input")
+            original = steps[0]["review"]
+            before, after = compound_values()
+            pair, = original["scene"]["rotationPairs"]
+            need(len(pair) == 2 and all(len(q) == 4 and all(abs(a-b) < 1e-6 for a,b in zip(q,want))
+                 for q,want in zip(pair,(before,after))), "Diagram differs from the saved local rotations")
+            for s in steps[:-1]:
+                row = s["review"]
+                need(row["head"] == result["candidate"] and
+                     all(row[k] == original[k] for k in ("id","generation","scene","files")),
+                     "Comparing axes changed the review target")
+            steps = steps[len(prefix):]
         need([s["step"] for s in steps] == ["rv-raw", "rv-raw", "rv-size", "rv-size", "rv-merge", "finish"],
              "Incomplete scene review")
         rows = [s["review"] for s in steps[:-1]]
@@ -125,7 +152,7 @@ def run(args):
                  and not scene["truncated"] and all(c["object"] == angle["object"] for c in scene["changed"]),
                  "Unexpected additional scene changes")
         a,b,merged = [result[key] for key in ("base","candidate","merge")]
-        need(rows[-1]["head"] == b and git("show","-s","--format=%P",merged) == f"{a} {b}" and
+        need(git("rev-parse","HEAD") == merged and rows[-1]["head"] == b and git("show","-s","--format=%P",merged) == f"{a} {b}" and
              git("rev-parse", b+"^{tree}") == git("rev-parse", merged+"^{tree}") and
              git("diff","--name-only",a,merged) == "Assets/North Pier.unity", "Wrong scene merge")
         for rev, source in [(a, "before.unity"), (b, "after.unity"), (merged, "after.unity")]:
@@ -139,6 +166,11 @@ def run(args):
             need(hashlib.sha256((root / path).read_bytes()).hexdigest() == manifest["hashes"][source],
                  "Unity saved file changed")
         print("PASS isolated Unity scene revision and instance", instance, a, b, merged)
+        return
+    if args.scenario == "model":
+        from review_model import verify
+        frames, = [json.loads(l.split(" ",1)[1]) for l in lines if l.startswith("MAGS_MODEL_PIXELS ")]
+        verify(root, steps, result, git, model_hashes, frames)
         return
     if args.scenario == "image":
         need([s["step"] for s in steps] == ["rv-before", "rv-after", "rv-heat", "rv-pair",
@@ -222,7 +254,9 @@ def run(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--scenario", choices=("merge", "apply", "discard", "image", "scene"), default="merge")
+    parser.add_argument("--scenario", choices=("merge", "apply", "discard", "image", "scene", "model"), default="merge")
+    parser.add_argument("--model-sample", type=Path, help="Marked, disconnected North Pier preview sample")
+    parser.add_argument("--axes", action="store_true", help="Exercise local axes in compound scene review")
     parser.add_argument("--scene-pair", type=Path, help="Verified menu_review.py directory")
     parser.add_argument("--still", type=Path, help="Optional previously captured offline Scene PNG")
     parser.add_argument("--binary", type=Path, default=Path("target/release/gamedev-studio"))

@@ -11,6 +11,7 @@ using UnityEditor;
 using UnityEngine;
 using UnityEngine.Events;
 using UnityEngine.Playables;
+using UnityEngine.SceneManagement;
 using UnityEngine.Timeline;
 
 namespace Studio.AgentBridge
@@ -196,6 +197,65 @@ namespace Studio.AgentBridge
             catch (Exception) { throw Conflict(incomplete); }
         }
 
+        // The owner scene must be excluded from imported dependencies because
+        // its own director references the playable. Inspect actual component
+        // fields instead, including nested and hidden references in other
+        // loaded scenes whose current state may not have been imported yet.
+        internal static void RequirePrivateRig(GameObject root, string path)
+        {
+            const string incomplete = "Loaded scene references could not be fully checked.";
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            int remaining = 262144;
+            try
+            {
+                var pending = new Stack<Transform>();
+                void Push(Scene scene)
+                {
+                    if (!scene.isLoaded) throw Conflict(incomplete);
+                    foreach (var go in scene.GetRootGameObjects()) pending.Push(go.transform);
+                }
+                Push(root.scene);
+                for (int i = 0; i < SceneManager.sceneCount; i++)
+                {
+                    var scene = SceneManager.GetSceneAt(i);
+                    if (scene != root.scene && scene.isLoaded) Push(scene);
+                }
+                while (pending.Count != 0)
+                {
+                    var node = pending.Pop();
+                    if (node == root.transform) continue;
+                    if (--remaining < pending.Count + node.childCount || timer.ElapsedMilliseconds > 2000)
+                        throw Conflict(incomplete);
+                    for (int i = 0; i < node.childCount; i++) pending.Push(node.GetChild(i));
+                    foreach (var component in node.GetComponents<Component>())
+                    {
+                        if (!component) throw Conflict(incomplete);
+                        if (component is Transform) continue;
+                        using var so = new SerializedObject(component);
+                        using var field = so.GetIterator();
+                        var visited = new HashSet<long>();
+                        bool descend = true;
+                        while (field.Next(descend))
+                        {
+                            if (--remaining <= 0 || timer.ElapsedMilliseconds > 2000) throw Conflict(incomplete);
+                            var type = field.propertyType;
+                            descend = type == SerializedPropertyType.Generic || type == SerializedPropertyType.ExposedReference ||
+                                (type == SerializedPropertyType.ManagedReference && visited.Add(field.managedReferenceId));
+                            if (type != SerializedPropertyType.ObjectReference) continue;
+                            var value = field.objectReferenceValue;
+                            if (!value) continue;
+                            var target = value is GameObject go ? go.transform : (value as Component)?.transform;
+                            if ((target && (target == root.transform || target.IsChildOf(root.transform))) ||
+                                (EditorUtility.IsPersistent(value) && AssetDatabase.GetAssetPath(value) == path))
+                                throw Conflict("Another scene component references this Timeline or its generated rig.");
+                        }
+                    }
+                }
+            }
+            catch (CliException) { throw; }
+            catch (Exception) { throw Conflict(incomplete); }
+        }
+
         // A copy made with Save As can keep the same director and asset
         // reference. Never let that copy replace the original scene's asset.
         static string SceneKey(GameObject root)
@@ -333,6 +393,150 @@ namespace Studio.AgentBridge
             // A cached, unpersisted marker must not authorize a later rebuild.
             if (importer && stamp != null && importer.userData == stamp) importer.userData = "";
             return false;
+        }
+    }
+
+    // Never delete the current playable to make room. A replacement is
+    // authored separately, then two GUID-preserving moves switch the paths.
+    // The previous asset remains available even if Unity loses the session.
+    internal sealed class CutsceneReplacement : IDisposable
+    {
+        readonly GameObject original;
+        readonly TimelineAsset prior;
+        readonly Scene scene;
+        readonly string path, oldGuid, parent, directory, name;
+        readonly int group;
+        string newGuid;
+        GameObject next;
+        bool exchanging, committed;
+        internal readonly string StagingPath, StagingName, RecoveryPath, GroupName;
+
+        internal CutsceneReplacement(GameObject original, TimelineAsset prior, string path)
+        {
+            this.original = original;
+            this.prior = prior;
+            this.path = path;
+            scene = original.scene;
+            name = original.name;
+            oldGuid = AssetDatabase.AssetPathToGUID(path);
+            parent = path.Substring(0, path.LastIndexOf('/'));
+            string token = Guid.NewGuid().ToString("N");
+            directory = "MagsPrevious_" + token;
+            StagingName = "MagsPending_" + token;
+            RecoveryPath = parent + "/" + directory + path.Substring(parent.Length);
+            StagingPath = parent + "/" + StagingName + ".playable";
+            if (!At(path, oldGuid) || !Vacant(StagingPath) || !Vacant(RecoveryPath))
+                throw new CliException("An isolated Timeline workspace is unavailable. Build under a different name.");
+            GroupName = "Rebuild cutscene " + token.Substring(0, 8);
+            Undo.IncrementCurrentGroup();
+            group = Undo.GetCurrentGroup();
+            Undo.SetCurrentGroupName(GroupName);
+        }
+
+        static bool At(string where, string guid) => !string.IsNullOrEmpty(guid) &&
+            AssetDatabase.AssetPathToGUID(where) == guid && AssetDatabase.GUIDToAssetPath(guid) == where;
+
+        static bool Vacant(string where) => !CutsceneProvenance.Check(where, string.Empty);
+
+        static void Move(string from, string to, string guid)
+        {
+            if (!At(from, guid) || !Vacant(to) || !string.IsNullOrEmpty(AssetDatabase.MoveAsset(from, to)) ||
+                !At(to, guid))
+                throw new CliException("The Timeline path exchange could not be verified. Inspect the open scene before retrying.");
+        }
+
+        bool OwnsGroup() => Undo.GetCurrentGroup() == group && Undo.GetCurrentGroupName() == GroupName;
+
+        internal void Publish(GameObject candidate, TimelineAsset asset)
+        {
+            next = candidate;
+            newGuid = AssetDatabase.AssetPathToGUID(StagingPath);
+            if (!OwnsGroup() || !next || next.scene != scene || next.name != StagingName ||
+                !asset || asset == prior || newGuid == oldGuid || !At(StagingPath, newGuid) || AssetDatabase.GetAssetPath(asset) != StagingPath ||
+                !next.TryGetComponent<PlayableDirector>(out var director) || director.playableAsset != asset ||
+                !At(path, oldGuid) || !Vacant(RecoveryPath))
+                throw new CliException("The staged Timeline or Undo group changed. Review the scene before rebuilding.");
+            string folderGuid = AssetDatabase.CreateFolder(parent, directory);
+            if (!At(parent + "/" + directory, folderGuid))
+                throw new CliException("Cannot reserve a private Timeline recovery folder.");
+            // Re-run all checks after creation/import callbacks, while the
+            // original asset, its GUID and the original rig are still intact.
+            if (CutsceneBuilder.OwnedRoot(scene, name, path) != original ||
+                original.GetComponent<PlayableDirector>().playableAsset != prior)
+                throw new CliException("The original cutscene changed while staging its replacement.");
+            CutsceneProvenance.RequireReusableReactions(original);
+            CutsceneProvenance.RequirePrivateRig(original, path);
+            CutsceneProvenance.RequirePrivatePlayable(path, scene.path);
+            exchanging = true;
+            Move(path, RecoveryPath, oldGuid);
+            Move(StagingPath, path, newGuid);
+            if (AssetDatabase.GetAssetPath(asset) != path || director.playableAsset != asset)
+                throw new CliException("The staged director no longer matches the new Timeline.");
+            next.name = name;
+        }
+
+        internal void Retire(bool recorded)
+        {
+            if (!recorded || !OwnsGroup() || !next || !original || original.scene != scene ||
+                !At(RecoveryPath, oldGuid) || !At(path, newGuid) ||
+                !next.TryGetComponent<PlayableDirector>(out var staged) ||
+                staged.playableAsset != CutsceneProvenance.Check(path, name) ||
+                !original.TryGetComponent<PlayableDirector>(out var director) || director.playableAsset != prior ||
+                scene.GetRootGameObjects().Count(go => go.name == name) != 2)
+                throw new CliException("The replacement or previous Timeline could not be verified. Inspect the old rig.");
+            CutsceneProvenance.RequireRig(path, next);
+            CutsceneProvenance.RequireRig(RecoveryPath, original);
+            CutsceneProvenance.RequireReusableReactions(original);
+            CutsceneProvenance.RequirePrivateRig(original, RecoveryPath);
+            Undo.DestroyObjectImmediate(original);
+            Undo.FlushUndoRecordObjects();
+            if (!OwnsGroup()) throw new CliException("The Timeline Undo group changed. Inspect the open scene.");
+        }
+
+        internal void Commit()
+        {
+            committed = true;
+        }
+
+        public void Dispose()
+        {
+            try
+            {
+                if (committed) return;
+                // Never move unknown content, overwrite a destination, delete a
+                // draft, or rewind another action. Retain both GUIDs for repair.
+                bool reverted = false;
+                try
+                {
+                    if (OwnsGroup())
+                    {
+                        Undo.FlushUndoRecordObjects();
+                        if (OwnsGroup())
+                        {
+                            Undo.RevertAllDownToGroup(group);
+                            reverted = true;
+                        }
+                    }
+                }
+                finally
+                {
+                    // A foreign Undo operation must not block safe path repair.
+                    if (exchanging && At(path, newGuid)) Move(path, StagingPath, newGuid);
+                    if (exchanging && At(RecoveryPath, oldGuid)) Move(RecoveryPath, path, oldGuid);
+                }
+                if (!reverted || !At(path, oldGuid) || !scene.IsValid() || !scene.isLoaded ||
+                    CutsceneBuilder.OwnedRoot(scene, name, path)?.GetComponent<PlayableDirector>().playableAsset != prior)
+                    throw new CliException("Recovery requires an inspection.");
+            }
+            catch (Exception)
+            {
+                throw new CliException("Timeline replacement interrupted. Inspect the open scene and both Timeline versions " +
+                    "before retrying. Previous GUID " + oldGuid + ", recovery location " + RecoveryPath + ".");
+            }
+            finally
+            {
+                if (Undo.GetCurrentGroup() == group) Undo.IncrementCurrentGroup();
+            }
         }
     }
 }

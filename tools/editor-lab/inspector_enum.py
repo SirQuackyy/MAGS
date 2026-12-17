@@ -1,0 +1,209 @@
+"""Run a native GPUI Inspector replay against a fresh synthetic protocol peer.
+
+The output directory must be new. No Unity project, Editor or service is used.
+The single accepted set operation changes only this process's in-memory row.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import time
+
+from hierarchy_groups import publish
+from review_inputs import need
+
+EPOCH = "enum-offline"
+SCENE = "Assets/Enum Fixture.unity"
+KEY = "enum-fixture.route"
+SOURCE = "enum-source"
+FIRST = ["Start", "First", "Second", "Last"]
+SECOND = ["Start", "First", "Last", "Second"]
+STEPS = ("ctrl-3 open picker down up last cancel reopen-picker race-last race "
+         "stale-apply reject reopen-component fresh-picker fresh-last apply finish").split()
+
+
+def events(log):
+    return [json.loads(s.removeprefix("MAGS_ENUM ")) for s in log.splitlines() if s.startswith("MAGS_ENUM ")]
+
+
+def same(a, b):
+    # Python considers True equal to 1. A protocol choice is strictly an integer.
+    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+
+
+class Peer:
+    def __init__(self, out):
+        self.root = out.resolve(strict=True) / "Inspector Enum Fixture"
+        self.root.mkdir()
+        self.bridge = self.root / "Library/AgentBridge"
+        self.nonce = secrets.token_hex(16)
+        self.identity = dict(projectPath=str(self.root), pid=os.getpid(), unityVersion="Inspector enum fixture")
+        self.revision = 1
+        self.seen = set()
+        self.reads = []
+        self.sets = []
+        self.snapshots = 0
+        for folder in (self.root / "Assets", self.bridge / "inbox", self.bridge / "outbox"):
+            folder.mkdir(parents=True)
+        (self.root / ".mags-disposable").touch(exist_ok=False)
+        (self.root / ".mags-enum-fixture").write_text(self.nonce)
+
+    def isolated(self):
+        root = self.root
+        for path in (root, root / "Assets", self.bridge / "inbox", self.bridge / "outbox",
+                     root / ".mags-disposable", root / ".mags-enum-fixture"):
+            need(path.resolve(strict=True) == path, "Fixture contains an unexpected link")
+        need(not any((root / "Assets").iterdir()) and not (root / "ProjectSettings").exists()
+             and not (root / ".git").exists() and not (root / ".mags-disposable").read_bytes()
+             and (root / ".mags-enum-fixture").read_text() == self.nonce, "Changed fixture boundary")
+
+    def state(self, expanded=False, snapshot=False):
+        rev = self.revision
+        item = dict(key=KEY, name="Route Settings", type="Fixture.RouteSettings",
+                    hidden=False, missing=False, enabled=True, toggleable=False, removable=False)
+        panel = dict(page=0, pages=1, count=1, components=[item], signature=str(rev) * 64)
+        if expanded:
+            panel["detail"] = dict(page=0, pages=1, key=KEY, properties=[
+                dict(path="route", label="Route", depth=0, kind="enum", enumChoice=1, editable=True, reason="",
+                     value=2 if rev == 3 else 0, options=list(FIRST if rev == 1 else SECOND)),
+                dict(path="audience", label="Audience", depth=0, kind="summary", editable=False,
+                     value="Local, High · 0x80000001", reason="Change individual flags in Unity."),
+            ])
+        obj = dict(id=SOURCE, scene=SCENE, name="Signal", depth=0, prefab=False)
+        state = dict(epoch=EPOCH, fixtureNonce=self.nonce, activeScene=SCENE, dirty=rev == 3,
+                     playing=False, paused=False, revision=rev, treeRevision=1, componentInspector=1,
+                     selection=dict(**obj, parent="", position=[0, 0, 0], rotation=[0, 0, 0], scale=[1, 1, 1]),
+                     # An unrelated Undo can move the Editor revision without
+                     # changing this object's component/dirty-count stamp.
+                     inspectorStamp="fixture-edited" if rev == 3 else "fixture", inspector=panel)
+        if snapshot:
+            state.update(rows=[obj], limited=False)
+        return state
+
+    def request(self, req, trace):
+        self.isolated()
+        need(req["id"] not in self.seen and req["role"] == "studio" and same(req["protocol"], 1),
+             "Duplicate request, wrong role or protocol")
+        self.seen.add(req["id"])
+        args = req["args"]
+        if req["command"] == "ping":
+            need(args == {}, "Unexpected handshake arguments")
+            return dict(**self.identity, epoch=EPOCH, commands=["ping", "editor_objects"])
+        need(req["command"] == "editor_objects" and req["timeoutMs"] == 6000, "Unexpected bridge operation")
+        if same(args, dict(action="snapshot", editorEpoch=EPOCH)):
+            need(not self.snapshots, "Unexpected reconnect or second snapshot")
+            self.snapshots += 1
+            return self.state(snapshot=True)
+        rows = events(trace)
+        latest = rows[-1] if rows else {}
+        if same(args, dict(action="status", editorEpoch=EPOCH, componentOverview=True)):
+            if self.revision == 1 and latest.get("step") == "race":
+                need(self.reads == [1] and latest["text"] == "Last" and latest["focus"] == "field",
+                     "The draft must be open before the fixture reorders its options")
+                self.revision = 2
+            return self.state()
+        ref = dict(action="inspect", id=SOURCE, key=KEY, page=0, propertyPage=0,
+                   revision=self.revision, editorEpoch=EPOCH)
+        if same(args, dict(**ref, op="read")):
+            expected = {1: "open", 2: "reopen-component"}
+            need(self.revision in expected and latest.get("step") == expected[self.revision]
+                 and latest["focus"] == "pane" and latest["click"] is True
+                 and self.reads == list(range(1, self.revision)), "Wrong component or repeated read")
+            self.reads.append(self.revision)
+            return self.state(expanded=True)
+        need(self.reads == [1, 2] and self.revision == 2 and not self.sets
+             and latest.get("step") == "apply" and latest["text"] == "Last"
+             and latest["focus"] == "field" and latest["stale"] is False
+             and same(args, dict(**ref, op="set", signature="2" * 64, path="route", value=2)),
+             "Unreviewed write, stale menu, wrong index or flag mutation")
+        self.sets.append(2)
+        self.revision = 3
+        return dict(self.state(expanded=True), componentEdited=True)
+
+
+def verify(peer, log):
+    peer.isolated()
+    observed = events(log)
+    need(peer.snapshots == 1 and peer.reads == [1, 2] and peer.sets == [2] and peer.revision == 3,
+         "Expected exactly two reads and one new-index edit")
+    need([e["step"] for e in observed] == STEPS and log.splitlines().count("MAGS_ENUM_DONE") == 1
+         and "MAGS_ENUM_FAILED" not in log, "Missing, repeated or interrupted native replay")
+    receipts = [line for line in log.splitlines() if line.startswith("MAGS_RECEIPT ")]
+    need(len(receipts) == 3 and all(re.fullmatch(r'MAGS_RECEIPT "inspect" ok=true ms=\d+', line)
+                                    for line in receipts), "Unexpected or failed desktop operation")
+    names = [None, None, None, "Start", "First", "Start", "Last", None,
+             "Start", "Last", "Last", "Last", None, None, "Start", "Last", None]
+    for i, row in enumerate(observed):
+        expanded = 2 <= i <= 9 or 13 <= i <= 16
+        expected = dict(i=i, step=STEPS[i], revision=1 if i < 10 else 2 if i < 16 else 3,
+                        dirty=i == 16, text=names[i], stale=i in (10, 11), refused=i == 11,
+                        click=i in (1, 2, 5, 7, 8, 12, 13, 14), expanded=expanded,
+                        focus="field" if names[i] else "pane", confirmed=i == 16,
+                        value=(2 if i == 16 else 0) if expanded else None,
+                        options=(FIRST if i < 10 else SECOND) if expanded else None)
+        need(same(row, expected), f"Wrong focus, stale guard, ordered choices or result at {STEPS[i]}")
+    return observed
+
+
+def run(out, binary, hold_ms=0):
+    binary = binary.resolve(strict=True)
+    need(binary.is_file() and 0 <= hold_ms <= 3500, "Expected debug binary and hold of 0–3500 ms")
+    out = out.resolve()
+    out.mkdir(mode=0o700)
+    peer = Peer(out)
+    prefs = str(peer.root / "Library/Preferences")
+    env = dict(PATH=os.defpath, HOME=str(out), XDG_CONFIG_HOME=prefs, APPDATA=prefs, LANG="en_US.UTF-8",
+               LOCALAPPDATA=prefs, XDG_DATA_HOME=prefs, MAGS_EDITOR="1", MAGS_EDITOR_LAB=str(peer.root),
+               MAGS_CHECK_INPUT="inspector-enum", MAGS_CHECK_DRAW="1", MAGS_DISABLE_STREAM="1",
+               MAGS_ENUM_NONCE=peer.nonce, MAGS_ENUM_HOLD_MS=str(hold_ms),
+               GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    for key in ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "SYSTEMROOT"):
+        if key in os.environ:
+            env[key] = os.environ[key]
+
+    def pulse():
+        peer.isolated()
+        publish(peer.bridge / "heartbeat.json",
+                dict(**peer.identity, protocol=1, utcMs=time.time_ns() // 1_000_000))
+
+    pulse()
+    log = out / "input.log"
+    with log.open("x") as output, subprocess.Popen([binary], env=env, cwd=out,
+                                                   stdout=output, stderr=subprocess.STDOUT) as proc:
+        try:
+            start = last = time.monotonic()
+            while proc.poll() is None:
+                now = time.monotonic()
+                need(now - start < 65, "Native GPUI replay timeout")
+                if now - last > .25:
+                    pulse()
+                    last = now
+                for path in (peer.bridge / "inbox").glob("*.json"):
+                    need(path.resolve(strict=True) == path and path.is_file(), "Unexpected mailbox link")
+                    req = json.loads(path.read_text())
+                    need(path.stem == req["id"], "Request ID mismatch")
+                    result = peer.request(req, log.read_text())
+                    path.unlink()
+                    publish(peer.bridge / "outbox" / path.name, dict(protocol=1, id=req["id"], ok=True, result=result))
+                time.sleep(.01)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    need(proc.returncode == 0 and not any((peer.bridge / "inbox").glob("*.json")), "Desktop failed or left a request")
+    observed = verify(peer, log.read_text())
+    with (out / "observations.json").open("x") as evidence:
+        json.dump(dict(scope="native GPUI with synthetic peer", observations=observed,
+                       reads=peer.reads, writes=peer.sets), evidence, indent=2)
+    print("PASS native GPUI synthetic Inspector · 17 observations · 8 clicks · one fresh enum edit")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--hold-ms", type=int, default=0, help="Hold the open picker after the final row click")
+    args = parser.parse_args()
+    run(args.out, args.binary, args.hold_ms)

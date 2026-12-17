@@ -3,6 +3,13 @@ use super::*;
 use gpui::{AppContext, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
 
 impl StudioApp {
+    pub(in crate::app) fn manual_fixture_git(&self) -> Option<std::path::PathBuf> {
+        if !self.manual_fixture_only() {
+            return None;
+        }
+        Some(self.editor.lab.as_ref()?.join(".git"))
+    }
+
     pub(in crate::app) fn manual_fixture_only(&self) -> bool {
         let Some(lab) = self.editor.lab.as_ref() else {
             return false;
@@ -34,6 +41,13 @@ pub(super) async fn run(
     owner: &Arc<AtomicU8>,
     returning: bool,
 ) -> Result<()> {
+    let peer = std::env::var("MAGS_SYNC_PEER").as_deref() == Ok("1");
+    if peer && !returning {
+        ensure!(
+            this.update(cx, |app, _| app.lab_sync_seed_watch())?,
+            "Cannot initialize the disconnected watch fixture"
+        );
+    }
     // Require a new paint after navigating back from another section, even if
     // the same receipt is still current.
     this.update(cx, |app, cx| {
@@ -42,6 +56,16 @@ pub(super) async fn run(
     })?;
     let steps: &[&str] = if returning {
         &["return"]
+    } else if peer {
+        &[
+            "click",
+            "repeat",
+            "wrong-route",
+            "click",
+            "repeat",
+            "regression",
+            "show",
+        ]
     } else {
         &[
             "click",
@@ -85,6 +109,11 @@ pub(super) async fn run(
                             && app.editor.drag.is_none(),
                         "Wrong Workspace input context for {step}"
                     );
+                    if matches!(step, "wrong-route" | "regression")
+                        && app.lab_sync_peer_reply(step).is_none()
+                    {
+                        return Ok(None);
+                    }
                     Ok(app.lab_sync_observation())
                 })??;
                 let Some((bounds, state)) = sample else {
@@ -104,6 +133,10 @@ pub(super) async fn run(
                     json!({"step":step,"observed":state,
                     "mainFocus":true,"online":false,"source":"simulation"})
                 );
+                if peer {
+                    use std::io::Write;
+                    std::io::stdout().flush()?;
+                }
                 match step {
                     "click" | "repeat" => {
                         let button = MouseButton::Left;
@@ -140,6 +173,11 @@ pub(super) async fn run(
                         this.update(cx, |app, cx| app.lab_sync_reply(step, cx))?,
                         "Missing manual attempt at {step}"
                     ),
+                }
+                if peer {
+                    // A disabled control need not invalidate itself. Require
+                    // a newly visible paint before reading the peer reply.
+                    this.update(cx, |_, cx| cx.notify())?;
                 }
                 Ok(true)
             })??;

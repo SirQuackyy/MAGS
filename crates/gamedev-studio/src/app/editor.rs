@@ -250,7 +250,14 @@ async fn work(
                         preview_size,
                         preview_rx.clone(),
                         |supports_idle| activity.packet(&keys, supports_idle),
-                        Some(|| activity.motion.take(stream, now())),
+                        Some(|| {
+                            let delta = activity.motion.take(stream, now())?;
+                            #[cfg(debug_assertions)]
+                            if trace && delta.fly != 0 && (delta.x != 0. || delta.y != 0.) {
+                                println!("MAGS_FLY_PACKET {stream} {} {:?} {} {} {}",delta.sent_ms,delta.gesture,delta.fly,delta.x,delta.y);
+                            }
+                            Some(delta)
+                        }),
                         || {
                             let (origin, sample) = activity.proposal.lock().ok()?.take()?;
                             (origin == stream && now().checked_sub(sample.sent_ms)? <= 200)

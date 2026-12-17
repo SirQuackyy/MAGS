@@ -57,7 +57,12 @@ impl UnityRisk {
     fn blocks_manual_sync(self) -> bool {
         matches!(
             self,
-            Self::Dirty | Self::Playing | Self::Busy | Self::Untitled | Self::Unconfirmed
+            Self::Dirty
+                | Self::Playing
+                | Self::Busy
+                | Self::Untitled
+                | Self::Unconfirmed
+                | Self::Unverified
         )
     }
 
@@ -88,6 +93,10 @@ impl UnityRisk {
 }
 
 impl StudioApp {
+    pub(in crate::app) fn manual_sync_state(&self) -> Option<&Value> {
+        self.editor.connected.then_some(&self.editor.state)
+    }
+
     // This gate covers an explicit desktop request only. Background watch
     // and the adapter's own file/version checks are independent.
     pub(in crate::app) fn manual_sync_scene(
@@ -102,7 +111,14 @@ impl StudioApp {
             return Some(("Waiting for the selected project's Unity connection.", true));
         }
         let risk = UnityRisk::inspect(e);
-        Some((risk.message(), risk.blocks_manual_sync()))
+        let message = match risk {
+            UnityRisk::ActiveOnly => "Sync once will check all loaded scenes in Unity first.",
+            UnityRisk::Unverified => {
+                "Sync paused. Reconnect this project's Unity Editor or close it to sync offline."
+            }
+            _ => risk.message(),
+        };
+        Some((message, risk.blocks_manual_sync()))
     }
 }
 
@@ -155,6 +171,35 @@ fn detail(risk: LocalRisk) -> &'static str {
     }
 }
 
+impl Compare {
+    pub(in crate::app::editor::repository) fn origin_warnings(
+        repo: &RepositoryStatus,
+        e: &Editor,
+    ) -> Div {
+        warnings(repo, e)
+    }
+
+    pub(in crate::app::editor::repository) fn origin_file_evidence(
+        risk: TransferRisk,
+        path: &str,
+    ) -> (String, bool) {
+        let mut details = format!("File — {}", detail(risk.file));
+        if let Some(other) = risk.companion {
+            let pair = if path.ends_with(".meta") {
+                "Asset"
+            } else {
+                ".meta"
+            };
+            details.push_str(&format!("   ·   {pair} — {}", detail(other)));
+        }
+        let blocked = risk.file != LocalRisk::NoReportedChange
+            || risk
+                .companion
+                .is_some_and(|p| p != LocalRisk::NoReportedChange);
+        (details, blocked)
+    }
+}
+
 pub(super) fn local_warning(value: Option<(TransferRisk, Instant)>, path: &str) -> Div {
     let Some((risk, when)) = value else {
         return label("Local overwrite risks are unknown. Compare again.").text_color(rgb(AMBER));
@@ -166,19 +211,8 @@ pub(super) fn local_warning(value: Option<(TransferRisk, Instant)>, path: &str) 
                 .text_color(rgb(AMBER)),
         );
     }
-    let mut details = format!("At comparison   ·   File — {}", detail(risk.file));
-    if let Some(other) = risk.companion {
-        let pair = if path.ends_with(".meta") {
-            "Asset"
-        } else {
-            ".meta"
-        };
-        details.push_str(&format!("   ·   {pair} — {}", detail(other)));
-    }
-    let blocked = risk.file != LocalRisk::NoReportedChange
-        || risk
-            .companion
-            .is_some_and(|p| p != LocalRisk::NoReportedChange);
+    let (status, blocked) = Compare::origin_file_evidence(risk, path);
+    let details = format!("At comparison   ·   {status}");
     panel = panel.child(label(details).when(blocked, |d| d.text_color(rgb(AMBER))));
     if when.elapsed() > Duration::from_secs(15) {
         panel = panel
@@ -193,10 +227,10 @@ mod tests {
     #[test]
     fn manual_sync_is_paused_for_known_unsaved_or_unsettled_unity_edits() {
         use UnityRisk::*;
-        for risk in [Dirty, Untitled, Unconfirmed, Playing, Busy] {
+        for risk in [Dirty, Untitled, Unconfirmed, Playing, Busy, Unverified] {
             assert!(risk.blocks_manual_sync());
         }
-        for risk in [Disconnected, ActiveOnly, Unverified] {
+        for risk in [Disconnected, ActiveOnly] {
             assert!(!risk.blocks_manual_sync());
             assert!(!risk.message().contains("all scenes clean"));
         }

@@ -207,7 +207,7 @@ namespace Studio.AgentBridge
         // SerializedProperty bypasses the built-in Range and Min drawers.
         // Only resolve the value fields exposed by Visible (no arrays or
         // managed references). Never invoke a custom inspector to validate.
-        static FieldInfo ScriptField(SerializedProperty p)
+        internal static FieldInfo ScriptField(SerializedProperty p)
         {
             var owner=p.serializedObject.targetObject;
             if (!(owner is MonoBehaviour) && !(owner is ScriptableObject)) return null;
@@ -619,10 +619,19 @@ namespace Studio.AgentBridge
                 Require(ComponentIssue(c));
                 if (c.gameObject!=go || EditorInspector.Key(c)!=key)
                     throw new CliException("Selected component changed. Refresh Inspector.");
+                // Reject mismatched pages before allocating an Undo group.
+                // Recheck after Undo flush callbacks alongside the signature.
+                string path=op=="set" || op=="revert" ? Text(args,"path",512) : "";
+                if (op=="set" || op=="revert" || op=="toggle") EditorInspector.CheckEditPage(c,args,path);
+                void VerifyPage()
+                {
+                    Verify();
+                    EditorInspector.CheckEditPage(c,args,path);
+                }
                 switch (op)
                 {
-                    case "set": Set(c,args,Verify); return;
-                    case "revert": Revert(c,args,Verify); return;
+                    case "set": Set(c,args,VerifyPage); return;
+                    case "revert": Revert(c,args,VerifyPage); return;
                     case "toggle":
                         Require(ToggleIssue(c));
                         bool enabled=Flag(args["value"]);
@@ -641,7 +650,7 @@ namespace Studio.AgentBridge
                             Toggled();
                             if (PrefabUtility.IsPartOfPrefabInstance(c))
                                 PrefabUtility.RecordPrefabInstancePropertyModifications(c);
-                        },Toggled,Verify);
+                        },Toggled,VerifyPage);
                         return;
                     case "remove":
                         Require(RemoveIssue(c));

@@ -82,6 +82,60 @@ public class PreviewInspectorEditTests
     }
 
     [Test]
+    public void PropertyAndSlotPagesMustMatchBeforeUndoAndNativeReadback()
+    {
+        for (int i=0;i<6;i++) go.AddComponent<BoxCollider>();
+        var camera=go.AddComponent<Camera>();
+        camera.enabled=false;
+        string key=Key(camera);
+        int page=Array.IndexOf(go.GetComponents<Component>(),camera)/8;
+        Assert.Greater(page,0);
+        const string path="m_NormalizedViewPortRect";
+        JObject Detail(int n) => (JObject)((JObject)Call(read,"Read",go,new JObject {
+            ["page"]=page, ["key"]=key, ["propertyPage"]=n
+        }))["detail"];
+        int pages=(int)Detail(0)["pages"];
+        Assert.Greater(pages,1);
+        int fieldPage=Enumerable.Range(0,pages).Single(n=>
+            Detail(n)["properties"].Any(p=>(string)p["path"]==path));
+        var initial=camera.rect;
+        var valid=(JObject)Request(camera,"set");
+        valid["path"]=path; valid["kind"]="Rect";
+        valid["value"]=new JArray(.125,.25,.75,.5);
+        valid["page"]=page; valid["propertyPage"]=fieldPage;
+        int group=Undo.GetCurrentGroup();
+        bool dirty=scene.isDirty;
+        void Wrong(string field,JToken value)
+        {
+            var request=(JObject)valid.DeepClone();
+            request[field]=value;
+            Rejected(()=>Apply(request));
+            Assert.AreEqual(group,Undo.GetCurrentGroup());
+            Assert.AreEqual(dirty,scene.isDirty);
+            Assert.AreEqual(initial,camera.rect);
+        }
+        Wrong("page",0); // valid page, different slot
+        Wrong("propertyPage",(fieldPage+1)%pages);
+        Wrong("propertyPage",9999);
+        Wrong("propertyPage",-1);
+        Wrong("propertyPage",fieldPage.ToString(CultureInfo.InvariantCulture));
+        Wrong("page",JValue.CreateNull());
+        Wrong("nested",new JObject());
+        var toggle=(JObject)Request(camera,"toggle");
+        toggle["page"]=0; toggle["propertyPage"]=fieldPage; toggle["value"]=true;
+        Rejected(()=>Apply(toggle));
+        Assert.IsFalse(camera.enabled);
+        Assert.AreEqual(group,Undo.GetCurrentGroup());
+        Apply(valid);
+        Assert.AreEqual(new Rect(.125f,.25f,.75f,.5f),camera.rect);
+        var current=Detail(fieldPage)["properties"].Single(p=>(string)p["path"]==path);
+        CollectionAssert.AreEqual(new[]{.125f,.25f,.75f,.5f},current["displayValues"].Values<float>());
+        Undo.PerformUndo();
+        Assert.AreEqual(initial,camera.rect);
+        Assert.AreEqual(key,Key(camera));
+    }
+
+    [Test]
     public void ViewportEditRequiresTheAdvertisedTypeAndOneUndoRestoresTheWholeRect()
     {
         var camera=go.AddComponent<Camera>();
@@ -356,6 +410,7 @@ public class PreviewInspectorEditTests
         Apply(Set(light,"m_Intensity",value),instance);
         Assert.AreEqual(original+.75f,light.intensity);
         Assert.AreEqual(original,asset.GetComponent<Light>().intensity);
+        int intensityPage=-1;
         JObject Intensity()
         {
             // Inspect the real paged response. Revert must never depend on
@@ -368,7 +423,7 @@ public class PreviewInspectorEditTests
                 var detail=panel["detail"];
                 var found=detail["properties"].OfType<JObject>()
                     .SingleOrDefault(x=>(string)x["path"]=="m_Intensity");
-                if (found!=null) return found;
+                if (found!=null) { intensityPage=page; return found; }
                 Assert.Less(page+1,(int)detail["pages"],"Expected Light intensity on a visible page.");
             }
         }
@@ -388,7 +443,14 @@ public class PreviewInspectorEditTests
         Apply(Set(light,"m_Range",(range+1).ToString("R",CultureInfo.InvariantCulture)),instance);
         Rejected(()=>Apply(earlier,instance)); // sibling changed since review
         Rejected(()=>Apply(Revert("m_Range",proof),instance)); // correct signature, wrong field
-        var request=Revert("m_Intensity",(string)Intensity()["revert"]["proof"]);
+        var request=(JObject)Revert("m_Intensity",(string)Intensity()["revert"]["proof"]);
+        request["page"]=Array.IndexOf(instance.GetComponents<Component>(),light)/8;
+        request["propertyPage"]=intensityPage+1;
+        int group=Undo.GetCurrentGroup();
+        Rejected(()=>Apply(request,instance));
+        Assert.AreEqual(group,Undo.GetCurrentGroup());
+        Assert.AreEqual(original+.75f,light.intensity);
+        request["propertyPage"]=intensityPage;
         Apply(request,instance);
         Assert.AreEqual(original,light.intensity);
         Assert.AreEqual(range+1,light.range);

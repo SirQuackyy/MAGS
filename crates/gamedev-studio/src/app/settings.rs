@@ -299,6 +299,10 @@ impl StudioApp {
         self.start_checked_session(root, action, argument, automatic, repeat, review, None);
     }
 
+    fn manual_sync_gate(&self) -> Option<manual_sync::Gate> {
+        self.editor_visible().then(||manual_sync::Gate::capture(self.manual_sync_state()))
+    }
+
     fn start_checked_session(&self, root: &std::path::Path, action: &'static str, argument: Option<std::ffi::OsString>, automatic: bool, repeat: Option<&str>, review: Option<std::sync::Arc<job_review::Review>>, sync_scope: Option<&manual_sync::Scope>) {
         let Some(studio) = self.backend.studio().filter(|s| s.paths.root == root) else { return };
         if review.as_ref().is_some_and(|r| !r.owns(&studio)) { return; }
@@ -397,6 +401,7 @@ impl StudioApp {
         let b = self.backend.clone();
         let start = if action == "stop" { "Disconnecting…" } else { "Checking connection. Complete browser sign-in if requested." };
         let sync_scene = if action=="sync" { self.manual_sync_scene(&root) } else { None };
+        let scene_gate = if action=="sync" { self.manual_sync_gate() } else { None };
         let mut once = None;
         let mut report = {
             let mut map = state.lock().unwrap();
@@ -456,6 +461,15 @@ impl StudioApp {
                     // before exiting. Other one-shot children die with the UI.
                     .kill_on_drop(!reviews);
                 let mut child = if let Some(request) = &mut once {
+                    if let Some(gate) = scene_gate {
+                        request.guard_checkpoint();
+                        // A read-only, same-session scene check. No lock spans
+                        // Unity I/O and no adapter has been started at this point.
+                        let valid = state.lock().unwrap().get(&root).is_some_and(|v| v.reports_for(&studio)
+                            && request.current(v, &report, &studio, b.studio().as_ref()) && request.ready(v));
+                        anyhow::ensure!(valid, "Project or checkpoint changed before manual sync.");
+                        if !request.check_scenes(gate, &root).await { return Ok(()); }
+                    }
                     // Serialize the final check with both project activation and
                     // binding changes. No lock crosses an await or child wait.
                     let map = state.lock().unwrap();
@@ -463,6 +477,7 @@ impl StudioApp {
                     let valid = map.get(&root).is_some_and(|v| v.reports_for(&studio)
                         && request.current(v, &report, &studio, active.as_ref()) && request.ready(v));
                     anyhow::ensure!(valid, "Project or checkpoint changed before manual sync.");
+                    if !request.scenes_fresh() { return Ok(()); }
                     command.spawn()?
                 } else { command.spawn()? };
                 started = true;
@@ -484,7 +499,7 @@ impl StudioApp {
                         // progress, commands or receipts in another Studio.
                         if !state.lock().unwrap().get(&root).is_some_and(|v| v.reports_for(&studio)
                             && request.current(v, &report, &studio, b.studio().as_ref())) {continue;}
-                        request.observe(&line);
+                        if !request.observe(&line) { continue; }
                         // A later conflict or failed exit overrides the acknowledgement.
                         if line == "MAGS_SYNCED" { continue; }
                     }
@@ -647,7 +662,7 @@ impl StudioApp {
                         if !line.starts_with("MAGS_QUEUED ") && !state.lock().unwrap().get(&root).is_some_and(|v|
                             v.reports_for(&studio) && v.reports.current(&report)
                             && workspace_status::scoped_line(action,v.watch_open,&line)) {continue;}
-                        let reports = if line.starts_with("MAGS_HEAD ") {
+                        let mut reports = if line.starts_with("MAGS_HEAD ") {
                             let path=root.clone();
                             Some(tokio::task::spawn_blocking(move || super::cloud_records::read(&path)).await?)
                         } else {None};
@@ -664,6 +679,8 @@ impl StudioApp {
                         // The MAGS_HEAD read above may have outlived the owner.
                         if once.as_mut().is_some_and(|request|
                             !request.current(view, &report, &studio, b.studio().as_ref())) {continue;}
+                        if line.starts_with("MAGS_HEAD ") && once.as_mut().is_some_and(|request|
+                            request.hold_checkpoint_flows(&mut reports)) {continue;}
                         view.note_sync(action,&line);
                         if line=="MAGS_CONNECTED" {
                             if !view.connected { view.job_session=Some(std::sync::Arc::new(())); }
@@ -858,9 +875,12 @@ impl StudioApp {
             let path = root.clone();
             let action_owner=studio.clone();
             let sync_scope=(verb=="sync").then(||sync_scope_at_render.clone());
+            let shown_gate=if verb=="sync" { self.manual_sync_gate() } else { None };
             button(id, label, if verb == "watch" { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
                 if retry_session(&action_owner,this.backend.studio()).is_none() {return}
                 if let Some(scope)=&sync_scope {
+                    // A stale attached button must never take the offline route.
+                    if shown_gate != this.manual_sync_gate() { cx.notify(); return; }
                     this.start_checked_session(&path,"sync",None,false,None,None,Some(scope));
                     cx.notify();
                     return;

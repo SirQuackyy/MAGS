@@ -551,6 +551,36 @@ namespace Studio.AgentBridge
             if (!MatchesReference(panel, from, EditorObjects.Id(target))) throw new CliException(stale);
         }
 
+        // A flags enum can have a valid enumValueIndex for a single bit or
+        // a named combination. A single-choice picker would erase other bits.
+        // Resolve declared field metadata only, without running script getters.
+        static string ScriptFlags(SerializedProperty p, out bool classified)
+        {
+            var owner = p.serializedObject.targetObject;
+            classified = !(owner is MonoBehaviour) && !(owner is ScriptableObject);
+            if (classified || p.depth > MaxDepth || p.propertyPath.Length > 512 || CollectionChild(p.propertyPath))
+                return null;
+            var type = EditorInspectorEdit.ScriptField(p)?.FieldType;
+            if (type == null || !type.IsEnum) return null;
+            classified = true;
+            if (!type.IsDefined(typeof(FlagsAttribute), false)) return null;
+            var bits = Enum.ToObject(type, p.intValue);
+            return Shorten(Enum.Format(type, bits, "F"), 96) + " · 0x" + Enum.Format(type, bits, "X");
+        }
+
+        static bool ClearChoices(string[] names)
+        {
+            if (names.Length > MaxOptions) return false;
+            var seen = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+            foreach (string name in names)
+            {
+                if (string.IsNullOrWhiteSpace(name) || name.Length > 96 || name.Trim() != name || !seen.Add(name))
+                    return false;
+                foreach (char c in name) if (char.IsControl(c)) return false;
+            }
+            return true;
+        }
+
         internal static JObject Property(SerializedProperty p)
         {
             string reason = Restriction(p);
@@ -562,6 +592,7 @@ namespace Studio.AgentBridge
             string kind = "summary";
             JToken value = null;
             JArray options = null;
+            bool enumChecked = false;
             JObject reference = null;
             if (Collection(p))
             {
@@ -601,18 +632,27 @@ namespace Studio.AgentBridge
                     }
                     break;
                 case SerializedPropertyType.Enum:
+                    string flags = ScriptFlags(p, out enumChecked);
+                    if (!enumChecked && writable) reason = "Check this enum in Unity.";
+                    if (flags != null)
+                    {
+                        value = flags;
+                        if (writable) reason = "Change individual flags in Unity.";
+                        break;
+                    }
                     int index = p.enumValueIndex;
                     var names = p.enumDisplayNames;
-                    if (index < 0 || index >= names.Length || names.Length > MaxOptions)
+                    if (index < 0 || index >= names.Length || !ClearChoices(names))
                     {
-                        value = index >= 0 && index < names.Length ? Shorten(names[index], 96) : "Custom flags";
-                        reason = "Use Unity for this enum or flag set.";
+                        value = index >= 0 && index < names.Length ? Shorten(names[index], 96) :
+                            "Unlisted value · " + p.intValue.ToString(CultureInfo.InvariantCulture);
+                        if (writable) reason = "Use Unity for this enum or flag set.";
                     }
                     else
                     {
                         kind = "enum"; value = index;
                         options = new JArray();
-                        foreach (var name in names) options.Add(Shorten(name, 96));
+                        foreach (var name in names) options.Add(name);
                     }
                     break;
                 case SerializedPropertyType.String:
@@ -677,7 +717,13 @@ namespace Studio.AgentBridge
             };
             if (drawer) field["unityDrawer"] = true;
             if (p.prefabOverride && p.isDefaultOverride) field["defaultOverride"] = true;
-            if (options != null) field["options"] = options;
+            if (options != null)
+            {
+                field["options"] = options;
+                // Older protocol-1 rows looked identical for a named flags
+                // value. Advertise the script-flags-aware choice check per row.
+                if (enumChecked) field["enumChoice"] = 1;
+            }
             if (kind == "summary")
             {
                 DescribeCoordinates(p, field, writable);
@@ -742,12 +788,40 @@ namespace Studio.AgentBridge
 
         static int Pages(int count, int size) => count <= 0 ? 1 : 1 + (count - 1) / size;
 
-        static JObject Detail(SerializedObject so, string key, int page)
+        // Protocol-1 callers predating paging omit the page coordinates. A
+        // supplied coordinate must always describe this component or field.
+        // The removal action uses its page for post-delete navigation only.
+        internal static void CheckEditPage(Component component, JObject args, string path)
+        {
+            if (args["nested"] != null || args["browse"] != null ||
+                args["focusSlot"] != null || args["expectedSlots"] != null)
+                throw new CliException("Return to the component before editing.");
+            if (args["page"] != null)
+            {
+                int slot = Array.IndexOf(Components(component.gameObject), component);
+                if (args["page"].Type != JTokenType.Integer || slot < 0 ||
+                    slot / ComponentPage != Page(args, "page"))
+                    throw new CliException("Component page changed. Refresh the Inspector.");
+            }
+            if (args["propertyPage"] == null) return;
+            if (args["propertyPage"].Type != JTokenType.Integer)
+                throw new CliException("Expected a nonnegative Inspector page.");
+            using var selected = new SerializedObject(component);
+            PropertyRows(selected, Key(component), Page(args, "propertyPage"), path);
+        }
+
+        static JObject Detail(SerializedObject so, string key, int page) =>
+            PropertyRows(so, key, page, null);
+
+        // A non-null checkPath runs the identical bounded page walk without
+        // materializing unrelated fields or invoking prefab comparisons. An
+        // empty path checks only the readback page for an enabled toggle.
+        static JObject PropertyRows(SerializedObject so, string key, int page, string checkPath)
         {
             if (page < 0 || page >= Pages(MaxRows + PreviewRows, PropertyPage))
                 throw new CliException("Property page is out of range.");
             var fields = new JArray();
-            int start = page * PropertyPage, count = 0, extra = 0;
+            int start = page * PropertyPage, count = 0, extra = 0, matches = 0;
             bool omitted = false;
 
             // Only materialize values for this page, even in a large component.
@@ -755,6 +829,12 @@ namespace Studio.AgentBridge
             {
                 int index = count++;
                 if (index < start || index >= start + PropertyPage) return null;
+                if (checkPath != null)
+                {
+                    // Inline previews occupy rows but never grant write access.
+                    if (label == null && p.propertyPath == checkPath) ++matches;
+                    return null;
+                }
                 var row = Property(p);
                 if (CanBrowse(p)) row["browseChildren"] = true;
                 if (label != null)
@@ -832,6 +912,12 @@ namespace Studio.AgentBridge
             });
             int pages = Pages(count, PropertyPage);
             if (page >= pages) throw new CliException("Property page changed. Refresh the Inspector.");
+            if (checkPath != null)
+            {
+                if (checkPath.Length != 0 && matches != 1)
+                    throw new CliException("Field page changed. Refresh the Inspector.");
+                return null;
+            }
             DescribePrefabFields(so, fields);
             bool truncated = canonical > MaxRows || omitted;
             return new JObject {

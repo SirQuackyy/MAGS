@@ -11,12 +11,6 @@ fn vector(v: &Value, n: usize) -> bool {
         .is_some_and(|a| a.len() == n && a.iter().all(number))
 }
 
-fn enumeration(p: &Value) -> Option<(usize, &[Value])> {
-    let options = p["options"].as_array()?;
-    let i = usize::try_from(p["value"].as_u64()?).ok()?;
-    (i < options.len() && options.iter().all(Value::is_string)).then_some((i, options))
-}
-
 fn can_edit(key: &str, p: &Value) -> bool {
     if p["unityDrawer"] == true || key.is_empty() || text(p, "path").is_empty() {
         return false;
@@ -38,7 +32,7 @@ fn can_edit(key: &str, p: &Value) -> bool {
         "vector2" => vector(value, 2),
         "vector3" => vector(value, 3),
         "color" | "vector4" => vector(value, 4),
-        "enum" => enumeration(p).is_some_and(|(_, options)| options.len() > 1),
+        "enum" => choices::writable(p),
         _ => false,
     }
 }
@@ -63,7 +57,7 @@ fn request(key: &str, p: &Value, forward: bool) -> Option<Value> {
     let value = match kind {
         "bool" => json!(!p["value"].as_bool()?),
         "enum" => {
-            let (index, options) = enumeration(p)?;
+            let (index, options) = choices::listed(p)?;
             let next = if forward {
                 index.checked_add(1)?
             } else {
@@ -74,7 +68,7 @@ fn request(key: &str, p: &Value, forward: bool) -> Option<Value> {
         }
         _ => {
             return Some(json!({"op":"edit","key":key,"path":path,"kind":kind,
-            "label":p["label"],"value":p["value"]}))
+            "label":p["label"],"value":p["value"]}));
         }
     };
     Some(json!({"op":"set","key":key,"path":path,"value":value}))
@@ -84,7 +78,7 @@ fn formatted(p: &Value) -> String {
     let v = &p["value"];
     match text(p, "kind") {
         "enum" => {
-            if let Some((index, options)) = enumeration(p) {
+            if let Some((index, options)) = choices::listed(p) {
                 return options[index].as_str().unwrap_or_default().to_owned();
             }
         }
@@ -290,7 +284,12 @@ impl Cards<'_> {
             let path = text(p, "path");
             let name = if title.is_empty() { path } else { title };
             let kind = summary_edit(p).unwrap_or_else(|| text(p, "kind"));
-            let reason = text(p, "reason");
+            let reason =
+                if kind == "enum" && p["editable"] == true && p["enumChoice"].as_u64() != Some(1) {
+                    "Update AgentBridge to edit choices."
+                } else {
+                    text(p, "reason")
+                };
             let preview = coordinates::read(p);
             let value = preview
                 .as_ref()
@@ -455,13 +454,23 @@ impl Cards<'_> {
                         .flex_none()
                         .w(px(21.))
                 };
+                let mut choice = choices::draft(key, p).unwrap_or_default();
+                if let Some(slot) = slot.filter(|_| choice["op"] == "edit") {
+                    choice["label"] = json!(format!("#{slot}  ·  {}", compact_name(name)));
+                }
                 field = field
                     .child(step(false, cx))
                     .child(
-                        line(caption.clone())
-                            .id(("enum-name", index))
-                            .tooltip(tip(caption))
-                            .text_center(),
+                        self.control(
+                            "property-enum",
+                            index,
+                            format!("{caption}  ▾"),
+                            format!("Choose {name}  ·  {caption}"),
+                            choice,
+                            cx,
+                        )
+                        .flex_1()
+                        .min_w_0(),
                     )
                     .child(step(true, cx));
             } else {
@@ -711,8 +720,38 @@ mod tests {
     }
 
     #[test]
+    fn legacy_named_flag_rows_are_readable_but_cannot_open_step_or_revert() {
+        let mut data = json!({"page":0,"pages":1,"count":1,"signature":"stamp",
+            "components":[{"key":"lamp","type":"Script","name":"Script","missing":false,
+                "hidden":false,"prefabOrigin":"source","override":true}],
+            "detail":{"key":"lamp","page":0,"properties":[{"editable":true,"kind":"enum",
+                "path":"audience","depth":0,"value":1,"options":["None","Local","Remote"],
+                "prefabOrigin":"override","override":true,"label":"Audience",
+                "revert":{"proof":"a".repeat(64),"source":"Lamp.prefab","value":0}}]}});
+        let legacy = &data["detail"]["properties"][0];
+        assert_eq!(formatted(legacy), "Local");
+        assert!(request("lamp", legacy, false).is_none());
+        assert!(request("lamp", legacy, true).is_none());
+        assert!(choices::draft("lamp", legacy).is_none());
+        assert!(revert_request(&data, "audience").is_none());
+        let mut panel = Components {
+            data: data.clone(),
+            ..Default::default()
+        };
+        let set = json!({"op":"set","key":"lamp","path":"audience","value":2});
+        assert!(panel.prepare(set.clone()).is_err());
+        data["detail"]["properties"][0]["enumChoice"] = json!(1);
+        let draft = choices::draft("lamp", &data["detail"]["properties"][0]).unwrap();
+        assert!(choices::finish(&panel.data, &draft, "Remote").is_err());
+        let revert = revert_request(&data, "audience").unwrap();
+        assert!(panel.confirmed(revert.clone()).is_err());
+        panel.data = data;
+        assert!(panel.prepare(set).is_ok() && panel.confirmed(revert).is_ok());
+    }
+
+    #[test]
     fn component_cards_never_wrap_or_guess_an_enum_index() {
-        let mut p = json!({"editable":true,"kind":"enum","path":"m_Mode","value":0,"options":["Soft","Hard"]});
+        let mut p = json!({"editable":true,"kind":"enum","enumChoice":1,"path":"m_Mode","value":0,"options":["Soft","Hard"]});
         assert_eq!(formatted(&p), "Soft");
         assert!(request("k", &p, false).is_none());
         assert_eq!(request("k", &p, true).unwrap()["value"], 1);

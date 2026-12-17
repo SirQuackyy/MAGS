@@ -2,6 +2,7 @@
 //! No simulated operating-system input, retries of gestures, saves or fallback.
 use super::ui::catalog::Spot;
 use super::*;
+mod enum_picker;
 mod find;
 mod nested;
 mod prefab;
