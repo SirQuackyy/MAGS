@@ -645,6 +645,11 @@ impl StudioApp {
             .child(
                 row()
                     .id("object-path")
+                    .map(|d| hierarchy::measured(e, if selected.is_null() {
+                        "group-object-title"
+                    } else {
+                        "single-object-title"
+                    }, d))
                     .gap_2()
                     .when_some(path, |d, path| d.tooltip(crate::app::perf::tip(path)))
                     .child("◇")
