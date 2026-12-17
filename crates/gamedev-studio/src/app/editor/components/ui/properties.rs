@@ -291,9 +291,14 @@ impl Cards<'_> {
                     text(p, "reason")
                 };
             let preview = coordinates::read(p);
-            let value = preview
-                .as_ref()
-                .map_or_else(|| formatted(p), coordinates::Preview::copy_text);
+            let ramp = gradient::read(p);
+            let value = if let Some(ramp) = &ramp {
+                ramp.copy_text()
+            } else {
+                preview
+                    .as_ref()
+                    .map_or_else(|| formatted(p), coordinates::Preview::copy_text)
+            };
             let caption = if value.is_empty() {
                 "(empty)".into()
             } else {
@@ -353,9 +358,10 @@ impl Cards<'_> {
                     .overflow_scroll()
                     .py_1()
                     .text_color(rgb(if missing { WARN } else { MUTED }))
-                    .child(match &preview {
-                        Some(display) => display.paint(),
-                        None => div().whitespace_nowrap().child(caption),
+                    .child(match (&ramp, &preview) {
+                        (Some(gradient), _) => gradient.paint(index),
+                        (_, Some(display)) => display.paint(),
+                        _ => div().whitespace_nowrap().child(caption),
                     });
                 field = field.child(read);
                 if editable {
@@ -548,8 +554,7 @@ impl Cards<'_> {
                     }
                 }
                 if !editable
-                    && !nested
-                    && preview.is_some()
+                    && ((!nested && preview.is_some()) || ramp.is_some())
                     && p["override"] != true
                     && p["unityDrawer"] != true
                 {

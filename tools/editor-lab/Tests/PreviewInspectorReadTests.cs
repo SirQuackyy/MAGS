@@ -333,6 +333,72 @@ public sealed class PreviewInspectorReadTests
         finally { UnityEngine.Object.DestroyImmediate(sample); }
     }
 
+#if UNITY_6000_5_OR_NEWER
+    public class GradientFields : ScriptableObject
+    {
+        public Gradient sky = new Gradient();
+        public Gradient[] accents = { new Gradient() };
+    }
+
+    [TestCase(GradientMode.Blend)]
+    [TestCase(GradientMode.Fixed)]
+    [TestCase(GradientMode.PerceptualBlend)]
+    public void GradientStopsAndSamplesFollowSerializedUnityEvaluationWithoutEditing(GradientMode mode)
+    {
+        var sample = ScriptableObject.CreateInstance<GradientFields>();
+        try
+        {
+            sample.sky.SetKeys(new[] {
+                new GradientColorKey(new Color(.125f, .25f, .75f), 0f),
+                new GradientColorKey(new Color(1.5f, .6f, .1f), .375f),
+                new GradientColorKey(Color.red, 1f)
+            }, new[] { new GradientAlphaKey(.25f, 0f), new GradientAlphaKey(.75f, 1f) });
+            sample.sky.mode = mode;
+            using var so = new SerializedObject(sample);
+            using var p = so.FindProperty("sky");
+            var original = p.contentHash;
+            int undo = Undo.GetCurrentGroup();
+            var row = Pages(so, false)["sky"];
+            Assert.That((string)row["kind"], Is.EqualTo("summary"));
+            Assert.That((string)row["value"], Is.EqualTo("Gradient"));
+            Assert.That((bool)row["editable"], Is.False);
+            Assert.That(row["numberEdit"], Is.Null);
+            Assert.That(row["coordinateEdit"], Is.Null);
+            var info = row["gradientPreview"];
+            var real = p.gradientValue;
+            Assert.That((int)info["version"], Is.EqualTo(1));
+            Assert.That((string)info["mode"], Is.EqualTo(mode.ToString()));
+            Assert.That((string)info["space"], Is.EqualTo(real.colorSpace.ToString()));
+            var colors = real.colorKeys;
+            Assert.That(info["colorKeys"].Count(), Is.EqualTo(3));
+            Assert.That((float)info["colorKeys"][1][1], Is.GreaterThan(1f));
+            for (int i = 0; i < colors.Length; i++)
+                CollectionAssert.AreEqual(new[] { colors[i].time, colors[i].color.r, colors[i].color.g, colors[i].color.b },
+                    info["colorKeys"][i].Select(x => (float)x).ToArray());
+            var alphas = real.alphaKeys;
+            Assert.That(info["alphaKeys"].Count(), Is.EqualTo(2));
+            for (int i = 0; i < alphas.Length; i++)
+                CollectionAssert.AreEqual(new[] { alphas[i].time, alphas[i].alpha },
+                    info["alphaKeys"][i].Select(x => (float)x).ToArray());
+            Assert.That(info["samples"].Count(), Is.EqualTo(17));
+            for (int i = 0; i <= 16; i++)
+            {
+                var c = real.Evaluate(i / 16f);
+                CollectionAssert.AreEqual(new[] { c.r, c.g, c.b, c.a },
+                    info["samples"][i].Select(x => (float)x).ToArray());
+            }
+            var nested = Browse(so, BrowseRoute(so, "accents"))["properties"].Single();
+            Assert.That((bool)nested["editable"], Is.False);
+            Assert.That(nested["gradientPreview"]["samples"].Count(), Is.EqualTo(17));
+            Assert.That(nested["gradientPreview"]["colorKeys"].Count(), Is.EqualTo(2));
+            Assert.That(so.hasModifiedProperties, Is.False);
+            Assert.That(p.contentHash, Is.EqualTo(original));
+            Assert.That(Undo.GetCurrentGroup(), Is.EqualTo(undo));
+        }
+        finally { UnityEngine.Object.DestroyImmediate(sample); }
+    }
+#endif
+
     Dictionary<string, JToken> Pages(SerializedObject so, bool truncated)
     {
         JObject At(int page) => (JObject)Call("Detail", so, "test-key", page);

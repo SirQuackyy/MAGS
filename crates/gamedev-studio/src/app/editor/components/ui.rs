@@ -9,6 +9,7 @@ use gpui::{Div, FontWeight, Stateful};
 pub(super) mod attached;
 pub(super) mod catalog;
 mod coordinates;
+mod gradient;
 mod prefab;
 mod properties;
 

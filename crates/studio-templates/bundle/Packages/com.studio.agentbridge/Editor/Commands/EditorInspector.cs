@@ -727,6 +727,9 @@ namespace Studio.AgentBridge
             if (kind == "summary")
             {
                 DescribeCoordinates(p, field, writable);
+#if UNITY_6000_5_OR_NEWER
+                if (p.propertyType == SerializedPropertyType.Gradient) DescribeGradient(p, field);
+#endif
                 if (writable && (p.propertyType == SerializedPropertyType.Integer ||
                     p.propertyType == SerializedPropertyType.Float))
                 {
