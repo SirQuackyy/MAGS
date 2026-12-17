@@ -129,10 +129,11 @@ pub(super) async fn run(
     files: [String; 2],
 ) -> Result<()> {
     let flag = lab.root.join(".mags-snap-geometry");
+    let marker = b"static-north-pier-v1";
     ensure!(
         flag.canonicalize()? == flag
-            && flag.metadata()?.len() == 20
-            && std::fs::read(&flag)? == b"static-north-pier-v1"
+            && flag.metadata()?.len() == marker.len() as u64
+            && std::fs::read(&flag)? == marker
     );
     let h = Harness {
         lab,
@@ -149,12 +150,15 @@ pub(super) async fn run(
         .as_str()
         .filter(|t| t.len() == 32 && t.bytes().all(|b| b.is_ascii_hexdigit()))
         .context("Invalid gesture")?;
-    let outcome: Result<()>=async {
+    let outcome: Result<()> = async {
         ensure!(begin["snapProbe"]==1);
         let mut sequence=begin["snapAfterSequence"].as_u64().context("Missing probe floor")?;
         println!("MAGS_GEOMETRY_START {sequence}");
+        // Coordinates are projected from the original PierLab camera (16:9).
+        // Use an exposed upper corner so dense trim around the other edge
+        // cannot exhaust the vertex candidate budget.
         for (kind,x,y) in [
-            ("sourceVertex",0.619728,0.401278),
+            ("sourceVertex",0.552646,0.395582),
             ("targetVertex",0.196039,0.731181),
             ("surface",0.474428,0.623015),
             ("surface",0.15,0.04),
@@ -165,7 +169,8 @@ pub(super) async fn run(
             println!("MAGS_GEOMETRY_QUERY {}",json!({"kind":kind,"x":x,"y":y,"sequence":sequence,"hit":snap["hit"],"issue":snap["issue"],"point":snap["point"],"triangle":snap["triangle"],"vertex":snap["vertex"]}));
         }
         Ok(())
-    }.await;
+    }
+    .await;
     // A missing probe marker on an older bridge also comes through this
     // cleanup. Do not retry if the bridge is lost or the selection changed.
     this.update(cx, |s, _| -> Result<()> {
