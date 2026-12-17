@@ -1,0 +1,10 @@
+(version 1)
+(allow default)
+; Allow local UPM, local licensing, and Unix sockets. Refuse external IP.
+(deny network-outbound (remote ip))
+(allow network-outbound (remote ip "localhost:*"))
+(deny network-inbound (local ip))
+(allow network-inbound (local ip "localhost:*"))
+; The caller creates and reads this sentinel first. Directly running the
+; ignored test outside this profile must fail before the first Editor launch.
+(deny file-read-data (regex #"/[.]mags-quick-compile-network-fence$"))

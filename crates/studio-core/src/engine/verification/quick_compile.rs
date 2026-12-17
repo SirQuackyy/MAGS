@@ -1,6 +1,7 @@
 //! Opt-in, provider-free Quick Edit integration probe. Only the Codex replies
-//! and the Editor process are fixtures. Local Roslyn must compile both the
-//! worker source and the actual exported Git candidate independently.
+//! are scripted in the native case. The isolated Roslyn case also substitutes
+//! the Editor. Each compiler independently checks the exported Git candidate.
+mod native;
 use super::*;
 use crate::codex::client::fake::{pair, FakeServer};
 use tokio::time::timeout;
@@ -147,7 +148,7 @@ async fn finish(fake: &mut FakeServer, id: &str, text: &str) {
         .await;
 }
 
-async fn exercise(apply: bool) -> Result<()> {
+async fn exercise(apply: bool, seed: Option<&native::Seed>) -> Result<()> {
     let project = crate::worktree::tests::init_repo();
     let root = project.path().canonicalize()?;
     fs::write(
@@ -162,20 +163,24 @@ async fn exercise(apply: bool) -> Result<()> {
         fs::create_dir_all(root.join(path))?;
     }
     fs::write(root.join(".gamedev-agent/GLOBAL_RULES.md"), "fixture")?;
-    fs::write(
-        root.join("Packages/com.studio.agentbridge/package.json"),
-        "{}",
-    )?;
-    fs::write(
-        root.join("ProjectSettings/ProjectVersion.txt"),
-        "m_EditorVersion: 6000.5.10f1\n",
-    )?;
-    fs::write(root.join(MARKER), TAG)?;
-    crate::unity_meta::ensure_meta_files(&root)?;
+    let mut cfg = StudioConfig::default();
+    if let Some(seed) = seed {
+        seed.install(&root, &mut cfg)?;
+    } else {
+        cfg.unity.version = "fixture-runner".into();
+        fs::write(
+            root.join("Packages/com.studio.agentbridge/package.json"),
+            "{}",
+        )?;
+        fs::write(
+            root.join("ProjectSettings/ProjectVersion.txt"),
+            "m_EditorVersion: 6000.5.10f1\n",
+        )?;
+        fs::write(root.join(MARKER), TAG)?;
+        crate::unity_meta::ensure_meta_files(&root)?;
+    }
     let base = worktree::commit_all(&root, "Disposable compile fixture")?.unwrap();
 
-    let mut cfg = StudioConfig::default();
-    cfg.unity.version = "fixture-runner".into();
     cfg.unity.allow_batch = true;
     cfg.autopilot.enabled = false;
     cfg.harness.notifications = false;
@@ -191,6 +196,9 @@ async fn exercise(apply: bool) -> Result<()> {
         .clone()
         .quick_edit("Set the speed constant in A.cs to 7".into())
         .await?;
+    if let Some(seed) = seed {
+        seed.pin(&studio, &id)?;
+    }
     assert!(studio.is_quick_edit(&id));
     assert_eq!(studio.db.idea(&id)?.unwrap().gate, GateState::Approved);
     let tasks = studio.db.tasks(&id)?;
@@ -246,7 +254,8 @@ async fn exercise(apply: bool) -> Result<()> {
         .await
         .unwrap_err();
     ensure!(
-        err.to_string().contains("Compiler failure"),
+        err.to_string().contains("Compiler failure")
+            || (seed.is_some() && err.to_string().starts_with("Compile failed (")),
         "Unexpected gate error: {err}"
     );
     let archives = studio.paths.studio_dir().join("verification");
@@ -255,7 +264,11 @@ async fn exercise(apply: bool) -> Result<()> {
         .unwrap()?
         .path()
         .join("Compile.log");
-    assert_eq!(serde_json::from_slice::<Value>(&fs::read(&broken)?)?, bad);
+    if let Some(seed) = seed {
+        seed.confirm(&fs::read(&broken)?, true)?;
+    } else {
+        assert_eq!(serde_json::from_slice::<Value>(&fs::read(&broken)?)?, bad);
+    }
 
     let retry = tokio::spawn(studio.clone().retry_failed(id.clone()));
     begin(&mut fake, "fix", &role, "unity_compile").await?;
@@ -271,6 +284,13 @@ async fn exercise(apply: bool) -> Result<()> {
     )
     .await;
     retry.await??;
+    if seed.is_some() {
+        // Surface the refusal (including a rewritten input), never reuse a
+        // completed role turn as a substitute for a checked integration.
+        if let Some(why) = studio.db.meta_get(&format!("merge-blocked:{id}"))? {
+            bail!("Unity candidate was refused: {why}");
+        }
+    }
     let mut ready = vec![];
     while let Ok(event) = rx.try_recv() {
         if let StudioEvent::DiffReady { idea, quick, diff } = event {
@@ -323,7 +343,12 @@ async fn exercise(apply: bool) -> Result<()> {
         .join(&record.archive)
         .join("Compile.log");
     let original = fs::read(&log)?;
-    assert_eq!(serde_json::from_slice::<Value>(&original)?, good);
+    if let Some(seed) = seed {
+        assert_eq!(record.editor, native::EDITOR);
+        seed.confirm(&original, false)?;
+    } else {
+        assert_eq!(serde_json::from_slice::<Value>(&original)?, good);
+    }
     assert_eq!(review::sha256_file(&log)?, record.log);
     assert!(studio.verify_tool(&id, &proof.runs, &broken_head).is_err());
     fs::write(&log, fs::read(&broken)?)?;
@@ -363,7 +388,7 @@ async fn exercise(apply: bool) -> Result<()> {
 async fn quick_edit_compiler_recovery_and_both_decisions() -> Result<()> {
     sdk()?;
     for apply in [true, false] {
-        timeout(Duration::from_secs(120), exercise(apply)).await??;
+        timeout(Duration::from_secs(120), exercise(apply, None)).await??;
     }
     Ok(())
 }
