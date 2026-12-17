@@ -14,6 +14,8 @@ mod audio_levels;
 mod audio_keys;
 #[cfg(debug_assertions)]
 mod model_uv_input;
+#[cfg(debug_assertions)]
+mod clip_grid_input;
 mod comparison;
 mod file_report;
 mod index;
@@ -2311,6 +2313,10 @@ fn review_fixture(path: &Path) -> Result<ReviewItem> {
 #[cfg(debug_assertions)]
 impl StudioApp {
     pub(super) fn check_outputs(&mut self, cx: &mut Context<Self>) {
+        if std::env::var_os("MAGS_CHECK_CLIP_GRID").is_some() {
+            self.check_clip_grid(cx);
+            return;
+        }
         if std::env::var_os("MAGS_CHECK_MODEL_UV").is_some() {
             self.check_model_uv(cx);
             return;
