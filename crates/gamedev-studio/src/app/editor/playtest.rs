@@ -3,7 +3,7 @@
 use super::*;
 use shell::{col, label, row};
 use std::collections::VecDeque;
-mod evidence;
+pub(super) mod evidence;
 use evidence::Frames;
 
 const HISTORY: usize = 64;

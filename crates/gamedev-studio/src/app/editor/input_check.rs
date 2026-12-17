@@ -13,6 +13,7 @@ pub(super) mod snap_guards;
 mod open_editor;
 mod alignment;
 mod music_sources;
+use super::playtest::evidence::replay as frame_review;
 use gpui::{AppContext, Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
 
 impl StudioApp {
@@ -298,6 +299,7 @@ impl StudioApp {
                 cx.update(|app|app.quit());return;
             }
             let play=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("play");
+            let frames=play && frame_review::enabled();
             let text=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("text");
             let panels=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("panels");
             let legacy=std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("legacy");
@@ -386,6 +388,11 @@ impl StudioApp {
                 }).unwrap_or(false);
                 if !ready || start.elapsed()<Duration::from_millis(650){continue}
                 let step=steps[index];
+                if frames && !this.update(cx, |app,_| frame_review::owner(app)).unwrap_or(false) {
+                    println!("MAGS_INPUT_GUARD Playtest frame lab identity");
+                    cx.update(|app|app.quit());
+                    break;
+                }
                 if preflight && step!="target-macos" && this.update(cx,|app,_|app.editor.profile_pending()).unwrap_or(true) {continue;}
                 if matches!(step,"capture"|"letterbox") && !this.update(cx,|app,_|{
                     let e=&app.editor;
@@ -448,6 +455,9 @@ impl StudioApp {
                     println!("MAGS_INPUT before={step} tool={} panel={:?} y={} x={} dirty={} status={}",e.tool,e.panel,e.state["selection"]["rotation"][1],e.state["selection"]["position"][0],e.state["dirty"],e.message);
                     (e.rows.iter().position(|r|r["name"]=="Pier Lantern"),e.state["activeScene"]=="Assets/North Pier.unity")
                 }).unwrap();
+                if frames && step=="finish" {
+                    frame_review::run(&this, cx, true).await;
+                }
                 if step=="finish" || !info.1 || info.0!=Some(3) {cx.update(|app|app.quit());break}
                 if child && matches!(step, "ctrl-shift-n"|"cmd-shift-n") && !this.update(cx,|app,_|{
                     let e=&app.editor;
@@ -681,6 +691,9 @@ impl StudioApp {
                         }
                         let id=this.update(cx,|app,_|app.editor.journal.selected_id()).ok().flatten();
                         println!("MAGS_RULER {key} {}",id.unwrap_or(0));
+                    }
+                    if frames {
+                        frame_review::run(&this, cx, false).await;
                     }
                 }
                 start=Instant::now();

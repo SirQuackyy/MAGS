@@ -3,6 +3,8 @@
 //! canvases. No file writes, bridge requests or pixel work on key-up.
 use super::*;
 
+#[cfg(debug_assertions)]
+pub(in crate::app::editor) mod replay;
 #[cfg(test)]
 mod tests;
 
@@ -180,6 +182,10 @@ impl Editor {
         let room = self.journal.room();
         let frames = Frames::observe(self, now(), room);
         self.journal.push(event, frames);
+        #[cfg(debug_assertions)]
+        if self.lab.is_some() && self.journal.next == 4 && replay::enabled() {
+            replay::source(&self.journal);
+        }
     }
 }
 
@@ -308,6 +314,12 @@ impl Frames {
                 Image::Working | Image::Queued(_) => body.child(label("Preparing…")),
                 Image::Missing(why) => body.child(label(*why).truncate()),
                 Image::NoFrame => body.child(label("No frame")),
+            };
+            #[cfg(debug_assertions)]
+            let body = if matches!(slot.image, Image::Ready(_)) {
+                replay::measure(body, id, side, enlarged, cx)
+            } else {
+                body
             };
             tip.push_str(if enlarged.is_some() {
                 " · Click for both"
