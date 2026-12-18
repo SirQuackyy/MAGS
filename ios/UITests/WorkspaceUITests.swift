@@ -199,13 +199,9 @@ final class WorkspaceUITests:XCTestCase {
         XCTAssertTrue(app.staticTexts["CrewMotor"].firstMatch.waitForExistence(timeout:10))
         shot("Saved object")
         for _ in 0..<4 { app.navigationBars.buttons.firstMatch.tap() }
+        XCTAssertTrue(app.navigationBars["Project graph"].exists)
         app.swipeUp()
-        button("Unity comparisons").tap()
-        let row=app.buttons.containing(NSPredicate(format:"label CONTAINS %@", "C# compilation")).firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout:12))
-        row.tap()
-        XCTAssertTrue(app.staticTexts["Agreement"].firstMatch.waitForExistence(timeout:10))
-        shot("Comparison details")
+        XCTAssertFalse(app.buttons["Unity comparisons"].exists)
     }
 
     func testConnections(){
@@ -213,6 +209,7 @@ final class WorkspaceUITests:XCTestCase {
         button("Connections").tap()
         XCTAssertTrue(app.navigationBars["Connections"].waitForExistence(timeout:12))
         XCTAssertFalse(app.buttons["Approve Mac sign-in"].exists)
+        XCTAssertFalse(app.buttons["Unity comparisons"].exists)
         XCTAssertTrue(app.staticTexts["Mac connections"].exists)
         XCTAssertTrue(app.staticTexts["Cloud files can be up to date while Mac controls are unavailable."].exists)
         shot("Connections")

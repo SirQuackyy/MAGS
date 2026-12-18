@@ -168,17 +168,5 @@ extension SimulatorStudy {
                     "results":[["Assets/Prefabs/Crew.prefab",file,"serialized","source"]]]
         }
     }
-
-    static func comparison(_ project:String,_ interval:String) -> [String:Any] {
-        let group:[String:Any] = ["period":"all","tool":"unity_compile","unity":"6000.5.10f1",
-            "engine":"project-engine.1","metric":"observables.1","profile":"Test profile","reference":"cloud-unity",
-            "attempts":14,"inputs":12,"unstable":0,"scored":10,"matched":9,"different":1,
-            "unscoredAttempts":3,"reasons":["unresolved-reference":3],"falsePass":1,"falseFail":0,
-            "unityFailures":2,"missing":0,"extra":0,"agreement":0.9,"fieldAgreement":0.9,
-            "coverage":0.833,"missedFailureRate":0.5,"diagnosticPrecision":1.0,"diagnosticRecall":0.5]
-        let point = group.merging(["period":"2026-W50"]) { _,v in v }
-        return ["projectId":project,"interval":interval,"retentionDays":180,"overall":[group],
-                "series":[point],"recent":[]]
-    }
 }
 #endif

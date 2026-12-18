@@ -92,7 +92,6 @@ struct ProjectGraph: View {
                         }
                     }
                 }
-                NavigationLink("Unity comparisons") { EngineAccuracy(project: project) }
             }
         }
         .navigationTitle("Project graph").navigationBarTitleDisplayMode(.inline)

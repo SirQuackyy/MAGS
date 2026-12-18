@@ -28,7 +28,6 @@
 		923559F3983BB1BC26930D02 /* AssetInspection.swift in Sources */ = {isa = PBXBuildFile; fileRef = DFF3750A613C09F1D9F3A09A /* AssetInspection.swift */; };
 		949997FEFC2863E95BD30ED9 /* Review.swift in Sources */ = {isa = PBXBuildFile; fileRef = E72F84C66C53DA157364F54E /* Review.swift */; };
 		A198F4BDDEAFE92FC6F252D0 /* CodeChanges.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47EB5C8FD12F686F3A84BBCE /* CodeChanges.swift */; };
-		A4894D4ED21BC2097FFCD44E /* EngineAccuracy.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB05847CE480B496B4253ACA /* EngineAccuracy.swift */; };
 		A5E94225E3DA2CBDBCB252D9 /* LiveWorkflows.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0BBC90DDBAD1685DE390331B /* LiveWorkflows.swift */; };
 		ABD903E23840BE9D98D79AFD /* Transport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7080A54D93F8B757192AC6B0 /* Transport.swift */; };
 		B06709C09B063094FCC6A40D /* LevelLab.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4441B88015CC39D7DD238B8E /* LevelLab.swift */; };
@@ -91,7 +90,6 @@
 		8E5488946B6739018088BED0 /* AgentHome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentHome.swift; sourceTree = "<group>"; };
 		9A14324E858EF00B82E713B8 /* Repository.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; path = Repository.html; sourceTree = "<group>"; };
 		9B407F5842AE663F33B7EC00 /* Playtest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Playtest.swift; sourceTree = "<group>"; };
-		AB05847CE480B496B4253ACA /* EngineAccuracy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineAccuracy.swift; sourceTree = "<group>"; };
 		AC9F8CF4E977B6796FA3B2CE /* WorkspaceDesign.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceDesign.swift; sourceTree = "<group>"; };
 		B3006E35E5A956FD8F682764 /* ToolLibrary.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; path = ToolLibrary.html; sourceTree = "<group>"; };
 		B31046CF4F60FA3D0F12F478 /* tool-map.tsv */ = {isa = PBXFileReference; path = "tool-map.tsv"; sourceTree = "<group>"; };
@@ -122,7 +120,6 @@
 				57E8343174567066B3288498 /* Course.swift */,
 				0D032A4E5ACFB13301C9C7D2 /* DeliveryLedger.swift */,
 				7E683FFB0C547D9797AD9416 /* EditorChrome.swift */,
-				AB05847CE480B496B4253ACA /* EngineAccuracy.swift */,
 				2265C2F75C9B27D699A3B8B3 /* Info.plist */,
 				70730498A16AD0BD0D4B8B7B /* JobArtifacts.swift */,
 				BFF5E0E6DAF5E3F6AEF8E83F /* JobRecovery.swift */,
@@ -320,7 +317,6 @@
 				E8305663A219B54F3D1E5870 /* Course.swift in Sources */,
 				FE461E5A9A9FA9FC55496C5A /* DeliveryLedger.swift in Sources */,
 				BBA58014629AD95339195927 /* EditorChrome.swift in Sources */,
-				A4894D4ED21BC2097FFCD44E /* EngineAccuracy.swift in Sources */,
 				D4D7547AB1500148425CC016 /* JobArtifacts.swift in Sources */,
 				E009DD4CAFA7F7B0C657B8D2 /* JobRecovery.swift in Sources */,
 				112C9DD9AEA8DF0F280F8696 /* Level.swift in Sources */,
