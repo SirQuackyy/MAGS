@@ -16,6 +16,15 @@ pub(crate) fn migrate(c: &Connection) -> Result<()> {
     if !current {
         c.execute_batch(include_str!("store.sql"))?;
     }
+    // Existing projects already carry the reliability-v2 marker. Add these
+    // indexes after the artifact table exists on either migration path.
+    c.execute_batch(
+        "CREATE INDEX IF NOT EXISTS history_recent ON tasks(updated_ms DESC,idea_id,task_id)
+             WHERE status IN ('done','running');
+         CREATE INDEX IF NOT EXISTS history_task_id ON tasks(task_id COLLATE NOCASE,updated_ms DESC,idea_id)
+             WHERE status IN ('done','running');
+         CREATE INDEX IF NOT EXISTS history_revision ON artifacts(revision COLLATE NOCASE,stamp,idea,task);",
+    )?;
     Ok(())
 }
 pub(crate) fn history(c:&Connection) -> rusqlite::Result<BTreeMap<String,Vec<u64>>> {

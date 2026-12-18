@@ -2,6 +2,7 @@
 //! Results are hints, never dependency satisfaction, permissions or new instructions.
 use super::*;
 use crate::db::Db;
+mod direct;
 mod receipts;
 use anyhow::Result;
 use rusqlite::params;
@@ -78,7 +79,7 @@ use std::sync::{Arc, LazyLock};
 /// eligibility query. Never share documents between database handles.
 #[derive(Default)]
 pub(crate) struct Cache(Mutex<Option<Arc<Snapshot>>>);
-const VERSION: &str = "task-search-v5:fts5:ri96:32768";
+const VERSION: &str = "task-search-v6:fts5:ri96:32768";
 #[derive(Serialize, PartialEq, Eq)]
 struct Document {
     idea: String,
@@ -184,6 +185,9 @@ impl Cache {
                 tokens.push(terms(&text));
                 titles.push(terms(&d.title));
                 let mut anchors = identifiers(&text);
+                // A quoted single-word ID is meaningful even if the stored
+                // task name contains no punctuation or digits.
+                anchors.insert(d.task.to_ascii_lowercase());
                 if let Some(checkpoint) = &d.revision {
                     anchors.insert(checkpoint.to_ascii_lowercase());
                 }
@@ -282,6 +286,7 @@ impl Snapshot {
                         .as_ref()
                         .is_some_and(|r| ids.contains(&r.to_ascii_lowercase())),
                 ),
+                std::cmp::Reverse(ids.contains(&docs[*i].task.to_ascii_lowercase())),
                 std::cmp::Reverse(self.exact[*i].intersection(&ids).count()),
                 std::cmp::Reverse(*v),
                 *i,
@@ -296,7 +301,7 @@ impl Snapshot {
 const PROJECTION: &str = "SELECT t.idea_id,t.task_id,substr(t.title,1,300),substr(t.detail,1,3500),t.status,
           (SELECT revision FROM artifacts WHERE idea=t.idea_id AND task=t.task_id AND stamp<=?2
             AND length(revision)=40 AND revision NOT GLOB '*[^0-9a-fA-F]*'
-            ORDER BY step DESC,stamp DESC,revision LIMIT 1),
+            ORDER BY step DESC,stamp DESC,revision LIMIT 1) AS current_revision,
           CASE WHEN t.status='done' THEN coalesce(substr(t.summary,1,1000),'') ELSE '' END, t.updated_ms,
           coalesce((SELECT substr(report,1,800) FROM failure_history WHERE idea=t.idea_id AND task=t.task_id
             AND verified=1 AND t.status='done' AND at_ms<=?2 ORDER BY attempt DESC,at_ms DESC,fingerprint LIMIT 1),'')
@@ -316,10 +321,11 @@ fn document(r: &rusqlite::Row<'_>) -> rusqlite::Result<Document> {
         repair: r.get(8)?,
     })
 }
+const HISTORY_WINDOW: usize = 512;
 fn documents(db: &Db, idea: &str, cutoff: i64) -> Result<Vec<Document>> {
     db.with(|c| {
         let mut stmt = c.prepare(&format!(
-            "{PROJECTION} ORDER BY t.updated_ms DESC,t.idea_id,t.task_id LIMIT 512"
+            "{PROJECTION} ORDER BY t.updated_ms DESC,t.idea_id,t.task_id LIMIT {HISTORY_WINDOW}"
         ))?;
         let rows = stmt
             .query_map(params![idea, cutoff], document)?
@@ -468,6 +474,35 @@ pub(crate) fn related_at(
     related_before(db, idea, n, checkout, crate::db::now_ms())
 }
 
+fn ranked_history<'a>(
+    db: &Db,
+    idea: &str,
+    n: &TaskNode,
+    cutoff: i64,
+    docs: &'a [Document],
+    extra: &'a mut Vec<Document>,
+) -> Result<Vec<&'a Document>> {
+    let mut selected: Vec<_> = if docs.is_empty() {
+        db.retrieval.0.lock().take();
+        Vec::new()
+    } else {
+        db.retrieval
+            .get(docs)?
+            .rank(docs, n)?
+            .into_iter()
+            .map(|idx| &docs[idx])
+            .collect()
+    };
+    // Keep the reusable encoder independent of the query. Resolve older
+    // explicit references separately and recheck them in publish too.
+    if docs.len() == HISTORY_WINDOW {
+        let ids = identifiers(&format!("{} {} {}", n.title, n.detail, n.consumes_assets.join(" ")));
+        *extra = direct::references(db, idea, cutoff, &ids)?;
+        direct::merge(&mut selected, extra, &ids);
+    }
+    Ok(selected)
+}
+
 fn related_before(
     db: &Db,
     idea: &str,
@@ -479,17 +514,8 @@ fn related_before(
         return Ok(String::new());
     };
     let docs = documents(db, idea, cutoff)?;
-    let selected = if docs.is_empty() {
-        db.retrieval.0.lock().take();
-        Vec::new()
-    } else {
-        db.retrieval
-            .get(&docs)?
-            .rank(&docs, n)?
-            .into_iter()
-            .map(|idx| &docs[idx])
-            .collect()
-    };
+    let mut extra = Vec::new();
+    let selected = ranked_history(db, idea, n, cutoff, &docs, &mut extra)?;
     let ids = identifiers(&format!("{} {}", n.title, n.detail));
     let symbols = checkout
         .and_then(|path| crate::index::context::symbols(db.path(), &ids, path).ok())
@@ -562,6 +588,63 @@ mod tests {
         assert!(related(&second, &other, &q)?.is_empty());
         Ok(())
     }
+    #[test]
+    fn named_history_survives_window_eviction_without_reviving_stale_evidence() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("project.sqlite");
+        let old = Db::open(&path)?;
+        let source = old.create_idea("history", "history", "Full-Feature", None)?;
+        old.set_gate(&source, GateState::Approved)?;
+        let hash = "a5".repeat(20);
+        let obsolete = "b6".repeat(20);
+        let future = "c7".repeat(20);
+        old.upsert_tasks(&source, &[node("base-audio", "Foley"), node("watershed", "Stream")])?;
+        old.with(|c| {
+            c.execute("UPDATE tasks SET updated_ms=1", [])?;
+            for (step, sha, stamp) in [(1, &obsolete, 1), (2, &hash, 2), (3, &future, 9999)] {
+                c.execute("INSERT INTO artifacts VALUES(?1,'base-audio',?2,?3,?4)",
+                    params![source,step,sha,stamp])?;
+            }
+            // Simulate a populated pre-upgrade project with its original migration marker.
+            c.execute_batch("DROP INDEX history_task_id; DROP INDEX history_revision; DROP INDEX history_recent;")
+        })?;
+        drop(old);
+        let db = Db::open(&path)?;
+        let recent = db.create_idea("recent", "recent", "Full-Feature", None)?;
+        db.set_gate(&recent, GateState::Approved)?;
+        let (current, query) = active(&db, "check", &format!("Check {} and `watershed`", hash.to_uppercase()))?;
+        let cutoff = 2000;
+        // A newer summary quotes the checkpoint. It must not outrank the actual owner.
+        db.with(|c| {
+            c.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<1001)
+                INSERT INTO tasks(idea_id,task_id,role,title,detail,deps,consumes,status,updated_ms,summary)
+                SELECT ?1,'sample-'||x,'unity-systems','Sample','','[]','[]','done',x+10,
+                  CASE WHEN x>990 THEN ?2 ELSE '' END FROM n", params![recent,hash])?;
+            Ok(())
+        })?;
+        let docs = documents(&db, &current, cutoff)?;
+        assert_eq!(docs.len(), HISTORY_WINDOW);
+        assert!(docs.iter().all(|d| d.idea == recent));
+        let packet = related_before(&db, &current, &query, None, cutoff)?;
+        let rows = packet.lines().filter(|l| l.starts_with('{'))
+            .map(serde_json::from_str::<serde_json::Value>).collect::<Result<Vec<_>,_>>()?;
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[0]["task"], "base-audio");
+        assert_eq!(rows[0]["checkpoint"], hash);
+        assert_eq!(rows[1]["task"], "watershed");
+        assert_eq!(rows.iter().filter(|r| r["idea"] == source).count(), 2);
+        assert!(direct::references(&db, &current, cutoff, &BTreeSet::from([obsolete, future]))?.is_empty());
+        let ids = identifiers("base-audio");
+        let direct = direct::references(&db, &current, cutoff, &ids)?;
+        assert_eq!(direct.len(), 1);
+        let card = db.with(|c| approved_card(c, &current, &query))?.unwrap();
+        db.meta_set(&format!("mags-cancelled:{source}"), "yes")?;
+        assert!(publish(&db, &current, &query, &card, &[&direct[0]], &[], cutoff)?.is_empty());
+        assert!(direct::references(&db, &current, cutoff, &ids)?.is_empty());
+        assert!(!related_before(&db, &current, &query, None, cutoff)?.contains(&source));
+        Ok(())
+    }
+
     #[test]
     fn seeded_queries_prefer_exact_assets_symbols_and_identifiers() -> Result<()> {
         let db = Db::open_in_memory()?;
@@ -774,3 +857,6 @@ mod tests {
 
 #[cfg(test)]
 mod evaluation;
+
+#[cfg(test)]
+mod replay;
