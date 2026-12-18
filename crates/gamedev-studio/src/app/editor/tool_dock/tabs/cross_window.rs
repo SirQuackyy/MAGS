@@ -3,7 +3,7 @@
 use super::*;
 use gpui::{AnyWindowHandle, Bounds, Pixels, Point, Size};
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSScreen, NSView, NSWindow};
+use objc2_app_kit::{NSFloatingWindowLevel, NSScreen, NSView, NSWindow};
 use objc2_foundation::NSPoint;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
@@ -92,6 +92,56 @@ fn native_window(w: &Window) -> Option<objc2::rc::Retained<NSWindow>> {
     // GPUI returns its retained NSView, valid for the borrowed Window.
     // All callers run in GPUI's main-thread window callbacks.
     unsafe { handle.ns_view.cast::<NSView>().as_ref() }.window()
+}
+
+// Keep normal GPUI windows for focus and cold restore. Raise open destination
+// docks only while a tab drag is captured so the source cannot cover them.
+pub(super) fn lift_destinations(
+    app: &gpui::WeakEntity<StudioApp>,
+    source: &TabDrag,
+    cx: &mut gpui::App,
+) -> Vec<(AnyWindowHandle, isize)> {
+    let Some(app) = app.upgrade() else {
+        return Vec::new();
+    };
+    let e = &app.read(cx).editor;
+    let destinations = TabGroup::EXTRA
+        .into_iter()
+        .filter_map(|group| {
+            let pane = e.windows.panes[Group::tool(group)? as usize].as_ref()?;
+            (pane.mode == source.mode && pane.handle != source.window).then_some(pane.handle)
+        })
+        .collect::<Vec<_>>();
+    destinations
+        .into_iter()
+        .filter_map(|handle| {
+            handle
+                .update(cx, |_, w, _| {
+                    let window = native_window(w)?;
+                    if !window.isVisible() || window.isMiniaturized() || !window.isOnActiveSpace() {
+                        return None;
+                    }
+                    let previous = window.level();
+                    if previous >= NSFloatingWindowLevel {
+                        return None;
+                    }
+                    window.setLevel(NSFloatingWindowLevel);
+                    Some((handle, previous))
+                })
+                .ok()
+                .flatten()
+        })
+        .collect()
+}
+
+pub(super) fn restore_levels(lifted: Vec<(AnyWindowHandle, isize)>, cx: &mut gpui::App) {
+    for (handle, level) in lifted {
+        let _ = handle.update(cx, |_, w, _| {
+            if let Some(window) = native_window(w) {
+                window.setLevel(level);
+            }
+        });
+    }
 }
 
 fn native_point(w: &Window, point: Point<Pixels>) -> Option<(NSPoint, isize)> {

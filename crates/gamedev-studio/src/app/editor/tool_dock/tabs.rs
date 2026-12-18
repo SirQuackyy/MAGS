@@ -648,10 +648,10 @@ impl TabDrag {
         button.on_drag(self, move |source, _, w, cx| {
                 let app = app.clone();
                 let token = source.token.clone();
-                let _ = app.update(cx, |s, cx| {
+                let started = app.update(cx, |s, cx| {
                     if !source.current(s, w, cx) {
                         tracing::debug!(target: "mags_tab_drag", group = ?source.group, "Rejected stale drag start");
-                        return;
+                        return false;
                     }
                     tracing::debug!(target: "mags_tab_drag", group = ?source.group, "Started dock tab drag");
                     let focus = s.pane_focus(w);
@@ -668,10 +668,22 @@ impl TabDrag {
                             cross_target: None,
                         });
                         cx.notify();
+                        return true;
                     }
-                });
+                    false
+                }).unwrap_or(false);
+                #[cfg(target_os = "macos")]
+                let lifted = if started {
+                    cross_window::lift_destinations(&app, source, cx)
+                } else {
+                    Vec::new()
+                };
+                #[cfg(not(target_os = "macos"))]
+                let _ = started;
                 cx.new(move |cx| {
                     cx.on_release(move |_, cx| {
+                        #[cfg(target_os = "macos")]
+                        cross_window::restore_levels(lifted, cx);
                         let _ = app.update(cx, |s, cx| {
                             if s.editor.dock.moving_tab.as_ref().is_some_and(|moving| Arc::ptr_eq(&moving.token, &token)) {
                                 s.editor.dock.moving_tab = None;

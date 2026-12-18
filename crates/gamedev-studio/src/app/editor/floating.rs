@@ -364,14 +364,6 @@ impl Editor {
                         ..Default::default()
                     }),
                     window_min_size: Some(gpui::size(px(260.), px(180.))),
-                    // Keep a detached tool strip reachable while the workspace
-                    // owns the pointer during a cross-window tab drag.
-                    #[cfg(target_os = "macos")]
-                    kind: if group.tool_index().is_some() {
-                        gpui::WindowKind::Floating
-                    } else {
-                        gpui::WindowKind::Normal
-                    },
                     // The offline replay drives the main window across detach and
                     // restart. Show the real pane without taking the keyboard.
                     #[cfg(debug_assertions)]
