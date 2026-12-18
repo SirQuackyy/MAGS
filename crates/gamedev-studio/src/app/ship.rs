@@ -544,6 +544,7 @@ impl StudioApp {
                 }
                 _ => d.child(div().text_xs().text_color(rgb(WARN)).child("Needs the Unity CLI (Setup → Unity CLI) and an Editor installed by Unity Hub/CLI — or add the module in Unity Hub → Installs → ⚙ → Add modules.")),
             })
+            .when(selected == BuildTarget::Android, |d| d.child(desk.heading("Android settings", "Android settings")))
             .child(
                 div()
                     .flex()
@@ -561,8 +562,20 @@ impl StudioApp {
                     }),
             )
             .when(selected == BuildTarget::Android, |d| {
+                let return_scope = self.editor_visible().then(|| super::editor::OutputScope::capture(self)).flatten();
                 d.child(div().flex().gap_1().child(div().flex_1().child(self.ship.keystore.clone())).child(div().w_48().child(self.ship.key_alias.clone())))
                     .child(div().text_xs().text_color(rgb(MUTED)).child("Signed builds read ANDROID_KEYSTORE_PASS / ANDROID_KEYALIAS_PASS from the secret store and run headless (close the Editor); without a keystore Unity signs with its debug key."))
+                    .when_some(return_scope, |d, scope| {
+                        d.child(button("android-back-to-profile", "Back to Build Profiles", MUTED)
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                if app.tab == super::Tab::Ship && !app.build_picker_open()
+                                    && app.ship.target == Some(BuildTarget::Android) && scope.current(app)
+                                {
+                                    app.nav.sections.scroll.set_offset(Default::default());
+                                    cx.notify();
+                                }
+                            })))
+                    })
             })
             .child(desk.heading("Web preview", "Web preview"))
             .child(

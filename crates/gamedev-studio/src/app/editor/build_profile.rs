@@ -555,7 +555,21 @@ impl StudioApp {
                 }
             }
             Detail::Signing => if let (BuildTarget::Android, Some(facts)) = (selected, &facts) {
-                facts.signing()
+                let settings_link = (!picker && self.nav.sections.anchor("Android settings").is_some())
+                    .then(|| OutputScope::capture(self)).flatten();
+                facts.signing().when_some(settings_link, |panel, scope| {
+                    panel.child(crate::widgets::button("build-edit-android", "Edit Android settings", 0x3769d7)
+                        .on_click(cx.listener(move |app, _, window, cx| {
+                            if app.tab == Tab::Ship && !app.build_picker_open()
+                                && app.ship.target == Some(BuildTarget::Android) && scope.current(app)
+                            {
+                                if let Some(anchor) = app.nav.sections.anchor("Android settings") {
+                                    anchor.scroll_to(window, cx);
+                                    cx.notify();
+                                }
+                            }
+                        })))
+                })
             } else {
                 let note=match selected{
                     BuildTarget::Android=>"Open a project to check the saved Android format and signing settings.",
