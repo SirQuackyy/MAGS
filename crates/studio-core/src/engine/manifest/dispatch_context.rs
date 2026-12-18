@@ -47,22 +47,37 @@ impl Frozen {
         node: &TaskNode,
         input: Input,
         previous: Option<String>,
+        refreshed_review: bool,
         producers: Vec<(TaskNode, Delivery)>,
         repo: &Repository,
         branch: String,
     ) -> Result<Self> {
         let tip = repo.head()?.peel_to_commit()?.id();
         let key = format!("inputs-v1:{id}:{}", input.task);
-        let stored = previous
-            .as_deref()
-            .map_or_else(|| serde_json::to_string(&input), |v| Ok(v.to_owned()))?;
+        let stored = match (&previous, refreshed_review) {
+            (Some(old), false) => old.clone(),
+            _ => serde_json::to_string(&input)?,
+        };
+        let archive = previous.as_ref().filter(|_| refreshed_review)
+            .map(|old| planning::digest(old).map(|digest| format!("review-input-history-v1:{id}:{}:{digest}", input.task)))
+            .transpose()?;
         // A prior receipt belongs to interrupted work. Never overwrite it,
         // even if a second writer arrived after we composed the checkout.
         studio.db.with(|db| {
             let tx = db.unchecked_transaction()?;
             if let Err(e) = same_plan(&tx, id, &input.plan) { return Ok(Err(e)); }
             let matched = if let Some(old) = &previous {
-                meta(&tx, &key)?.as_ref() == Some(old)
+                if let Some(archive) = &archive {
+                    let changed = tx.execute("UPDATE meta SET value=?3 WHERE key=?1 AND value=?2",
+                        params![key, old, stored])? == 1;
+                    if changed {
+                        tx.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)",
+                            params![archive, old])?;
+                    }
+                    changed
+                } else {
+                    meta(&tx, &key)?.as_ref() == Some(old)
+                }
             } else {
                 tx.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)", params![key,stored])? == 1
             };

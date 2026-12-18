@@ -504,26 +504,68 @@ impl Studio {
             "Unexpected task checkout"
         );
         let start = r.head()?.peel_to_commit()?.id();
+        let mut refreshed_review = false;
         let snapshot = if let Some(prior) = old {
             let pin: Oid = prior.snapshot.parse()
                 .context("Invalid saved task snapshot. Restore the original input receipt before resuming.")?;
-            r.find_commit(pin)
+            let pinned = r.find_commit(pin)
                 .context("The saved task snapshot is unavailable. Restore the task checkout before resuming.")?;
             ensure!(
                 prior.task == n.id && prior.role == n.role
                     && prior.scope == spec.contract && prior.outputs == spec.produces_assets
                     && plan == prior.plan
-                    && predecessors == prior.predecessors
-                    && assets == prior.assets
-                    && (start == pin || r.graph_descendant_of(start, pin)?),
+                    && assets == prior.assets,
                 "Inputs changed. Preserve this checkout and replan the affected task."
             );
+            let pin = if predecessors != prior.predecessors {
+                let producer = super::recovery::review_producer(bp, &n.id)
+                    .filter(|_| prior.predecessors.len() == 1 && predecessors.len() == 1
+                        && assets.is_empty() && prior.outputs.is_empty())
+                    .context("Inputs changed. Preserve this checkout and replan the affected task.")?;
+                let old_tip = prior.predecessors.get(producer).context("Missing reviewed predecessor")?;
+                let new_tip = predecessors.get(producer).context("Missing repaired predecessor")?;
+                let repair = self.db.meta_get(&format!("review-repair-v1:{id}:{}:{old_tip}", n.id))?
+                    .context("No repair request for the previously reviewed revision")?;
+                let repair: serde_json::Value = serde_json::from_str(&repair)?;
+                let old_commit = r.find_commit(old_tip.parse()?)?;
+                let new_commit = r.find_commit(new_tip.parse()?)?;
+                ensure!(
+                    repair["review"] == n.id && repair["producer"] == producer
+                        && repair["commit"] == *old_tip && repair["plan"] == plan.revision
+                        && repair["tree"] == old_commit.tree_id().to_string()
+                        && pinned.tree_id() == old_commit.tree_id()
+                        && r.graph_descendant_of(new_commit.id(), old_commit.id())?,
+                    "Replacement output is not a descendant of the requested repair"
+                );
+                let signature = new_commit.committer();
+                // Deterministic so a crash after moving Git but before committing
+                // the receipt can retry the exact same compare-and-swap.
+                let revised = r.commit(None, &signature, &signature,
+                    &format!("Review repaired input {producer} for {}", n.id),
+                    &new_commit.tree()?, &[&pinned, &new_commit])?;
+                ensure!(
+                    (start == pin || start == revised)
+                        && git(&wt, &["status", "--porcelain", "--untracked-files=all"])?.is_empty(),
+                    "Reviewer checkout changed. Save its files before checking the repair."
+                );
+                if start != revised {
+                    super::evidence::advance(&wt, &info.branch, &pin.to_string(), &revised.to_string())?;
+                }
+                refreshed_review = true;
+                revised
+            } else {
+                ensure!(
+                    start == pin || r.graph_descendant_of(start, pin)?,
+                    "Inputs changed. Preserve this checkout and replan the affected task."
+                );
+                pin
+            };
             for source in std::iter::once(&plan.base).chain(predecessors.values()) {
                 let source = source.parse()?;
                 ensure!(source == pin || r.graph_descendant_of(pin, source)?,
                     "The saved task snapshot no longer contains every approved input. Restore the original snapshot before resuming.");
             }
-            prior.snapshot
+            pin.to_string()
         } else {
             ensure!(
                 start.to_string() == plan.base
@@ -593,7 +635,7 @@ impl Studio {
             scope: spec.contract.clone(),
             outputs: spec.produces_assets.clone(),
         };
-        let frozen = Frozen::capture(self, id, n, input, previous, handoffs, &r, info.branch)?;
+        let frozen = Frozen::capture(self, id, n, input, previous, refreshed_review, handoffs, &r, info.branch)?;
         Ok((wt, frozen))
     }
 
@@ -786,6 +828,7 @@ impl Studio {
             == Some(&input.plan.base);
         if input.scope.checks.iter().any(|c| c == "changed-files")
             || !prepared
+                && !input.scope.read_only
                 && (n.role.needs_worktree()
                     || crate::coordination::admission::needs_doc_checkout(n))
                 && n.role != Role::QaTelemetry
@@ -969,6 +1012,66 @@ mod tests {
         studio.db.meta_set(&proof_key, &saved)?;
         assert!(studio.has_current_proof(&id));
         studio.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn clean_read_only_review_adopts_only_a_requested_repair() -> Result<()> {
+        let dir = init_repo();
+        let (tx, _rx) = crate::events::channel();
+        let s = Studio::open(dir.path(), StudioConfig::default(), tx).await?;
+        let id = s.db.create_idea("Repair", "Snapshot", "Full-Feature", None)?;
+        let mut bp = crate::blueprint::tests::sample();
+        bp.assets.clear();
+        bp.test_plan.clear();
+        bp.tasks.truncate(1);
+        bp.tasks[0].contract = blueprint::TaskContract {
+            targets: vec![FILE.into()],
+            required_files: vec![FILE.into()],
+            checks: vec!["changed-files".into()],
+            ..Default::default()
+        };
+        let mut review = bp.tasks[0].clone();
+        review.id = "review-core".into();
+        review.deps = vec!["core".into()];
+        review.contract = blueprint::TaskContract { read_only: true, ..Default::default() };
+        bp.tasks.push(review);
+        s.db.set_blueprint(&id, &bp)?;
+        s.db.set_gate(&id, GateState::Approved)?;
+        let dag = bp.to_dag()?;
+        s.db.save_tasks(&id, &dag.nodes().cloned().collect::<Vec<_>>(), None)?;
+        s.worktrees.ensure_integration_branch(&id)?;
+        s.bind_plan(&id, &bp)?;
+        let plan = s.execution_plan(&id)?.unwrap();
+        let mut producer = dag.get("core").unwrap().clone();
+        let mut reviewer = dag.get("review-core").unwrap().clone();
+        producer.status = TaskStatus::Running;
+        reviewer.status = TaskStatus::Running;
+        assert!(s.db.reserve_task(&id, "core")?);
+        let implementation = s.snapshot(&id, &producer, &bp, plan.clone())?;
+        fs::write(implementation.join(FILE), "class Initial {}\n")?;
+        commit_all(&implementation, "initial delivery")?;
+        s.seal_delivery(&id, &producer, &implementation, "Initial delivery").await?;
+
+        assert!(s.db.reserve_task(&id, "review-core")?);
+        let checkout = s.snapshot(&id, &reviewer, &bp, plan.clone())?;
+        let before = s.db.meta_get(&format!("inputs-v1:{id}:review-core"))?.unwrap();
+        assert!(s.record_review_repair(&id, "review-core", "core", "Fix the demonstrated failure")?);
+        // Simulate an authorized producer repair. The reviewer must keep its
+        // original pin until the repaired producer has delivered again.
+        s.db.set_task_status(&id, "core", TaskStatus::Pending)?;
+        assert!(s.db.reserve_task(&id, "core")?);
+        fs::write(implementation.join(FILE), "class Repaired {}\n")?;
+        commit_all(&implementation, "repair delivery")?;
+        s.seal_delivery(&id, &producer, &implementation, "Repaired delivery").await?;
+        s.db.set_task_status(&id, "review-core", TaskStatus::Pending)?;
+        assert!(s.db.reserve_task(&id, "review-core")?);
+        assert_eq!(s.snapshot(&id, &reviewer, &bp, plan)?, checkout);
+        assert_eq!(fs::read_to_string(checkout.join(FILE))?, "class Repaired {}\n");
+        let history = format!("review-input-history-v1:{id}:review-core:{}", planning::digest(&before)?);
+        assert_eq!(s.db.meta_get(&history)?, Some(before));
+        s.seal_delivery(&id, &reviewer, &checkout, "Rechecked and passed").await?;
+        s.shutdown().await;
         Ok(())
     }
 
