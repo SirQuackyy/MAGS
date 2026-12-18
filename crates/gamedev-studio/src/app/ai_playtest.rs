@@ -3,16 +3,38 @@
 //! lands in Tests/Playtests/<date>-ai/report.md and every bug / soft-lock in the backlog.
 //! Entry points: the Playtests tab section, the feature card (after a merge) and the palette.
 
-use super::StudioApp;
+use super::{editor::OutputScope, StudioApp, Tab};
 use crate::widgets::{button, primary, theme::*};
 use gpui::{div, prelude::*, rgb, Context, Stateful};
+use sha2::{Digest, Sha256};
+use std::{path::{Component, Path, PathBuf}, sync::{Arc, Weak}};
 use studio_core::ai_playtest::{self, AiPlaytestOutcome, AiPlaytestSettings};
+use studio_core::engine::Studio;
 use studio_core::events::Level;
+use studio_core::tool_preview::Asset;
 
 #[derive(Default)]
 pub struct AiPlaytestUi {
-    last: Option<AiPlaytestOutcome>,
+    last: Option<(Weak<Studio>, Arc<AiPlaytestOutcome>)>,
     settings: Option<AiPlaytestSettings>,
+}
+
+fn report_path(outcome: &AiPlaytestOutcome) -> Option<PathBuf> {
+    let path = Path::new(&outcome.report_path);
+    let mut tail = path.strip_prefix(ai_playtest::REPORTS_DIR).ok()?.components();
+    match (tail.next(), tail.next(), tail.next()) {
+        (Some(Component::Normal(_)), Some(Component::Normal(name)), None) if name == "report.md" => {
+            Some(path.to_owned())
+        }
+        _ => None,
+    }
+}
+
+fn report_asset(outcome: &AiPlaytestOutcome) -> Option<Asset> {
+    Some(Asset {
+        relative: report_path(outcome)?,
+        sha256: format!("{:x}", Sha256::digest(ai_playtest::report_markdown(&outcome.report, &outcome.meta))),
+    })
 }
 
 /// Goal for a playtest of one feature: its blueprint title + summary.
@@ -46,9 +68,12 @@ impl StudioApp {
             return;
         }
         self.tab = super::Tab::Playtests;
-        self.run_bg("ai-playtest", s.ai_playtest(goal), cx, |app, out: AiPlaytestOutcome| {
-            app.ai_playtest_ui.last = Some(out);
-            app.refresh_backlog();
+        let owner = Arc::downgrade(&s);
+        self.run_bg("ai-playtest", s.ai_playtest(goal), cx, move |app, out: AiPlaytestOutcome| {
+            if app.backend.studio().is_some_and(|current| Weak::ptr_eq(&owner, &Arc::downgrade(&current))) {
+                app.ai_playtest_ui.last = Some((owner, Arc::new(out)));
+                app.refresh_backlog();
+            }
         });
         // repaint when it ends (also on failure) so the Stop button goes away
         cx.spawn(async move |this, cx| {
@@ -73,14 +98,17 @@ impl StudioApp {
 
     /// Section of the Playtests tab.
     pub(super) fn ai_playtest_section(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = self.backend.studio().map(|s| s.paths.root.clone());
+        let studio = self.backend.studio();
+        let root = studio.as_ref().map(|s| s.paths.root.clone());
         if self.ai_playtest_ui.settings.is_none() {
             self.ai_playtest_ui.settings = root.as_ref().map(|r| AiPlaytestSettings::load(r));
         }
         let st = self.ai_playtest_ui.settings.clone().unwrap_or_default();
         // this project's session only (another workspace project may be running one)
         let running = root.as_deref().is_some_and(ai_playtest::running_in);
-        let last = self.ai_playtest_ui.last.clone();
+        let last = self.ai_playtest_ui.last.clone().filter(|(owner, _)| {
+            studio.as_ref().is_some_and(|current| Weak::ptr_eq(owner, &Arc::downgrade(current)))
+        });
 
         let mut steps = vec![];
         for (i, n) in [60u32, 120, 250].into_iter().enumerate() {
@@ -97,9 +125,11 @@ impl StudioApp {
             })));
         }
 
-        let last_el = last.map(|o| {
+        let last_el = last.map(|(owner, o)| {
             let r = &o.report;
-            let path = root.as_ref().map(|root| root.join(&o.report_path));
+            let path = report_path(&o);
+            let scope = self.editor_visible().then(|| OutputScope::capture(self)).flatten();
+            let caption = if scope.is_some() { "Inspect playtest report" } else { "Open playtest report" };
             let line = format!(
                 "last run {}: {} bug(s), {} soft-lock(s), {} confusing, {} fun note(s){}",
                 o.meta.name,
@@ -118,8 +148,21 @@ impl StudioApp {
                 .when(!r.summary.is_empty(), |d| d.child(div().text_xs().text_color(rgb(TEXT)).child(r.summary.clone())))
                 .when_some(o.meta.note.clone(), |d, n| d.child(div().text_xs().text_color(rgb(WARN)).child(n)))
                 .when_some(path, |d, p| {
-                    d.child(button("ai-open-report", format!("Open {}", o.report_path), ACCENT).on_click(cx.listener(move |_, _, _, cx| {
-                        cx.open_with_system(&p);
+                    d.child(button("ai-open-report", caption, ACCENT).on_click(cx.listener(move |app, _, _, cx| {
+                        let Some(current) = app.backend.studio().filter(|current| {
+                            app.tab == Tab::Playtests
+                                && Weak::ptr_eq(&owner, &Arc::downgrade(current))
+                                && app.ai_playtest_ui.last.as_ref().is_some_and(|(_, outcome)| Arc::ptr_eq(outcome, &o))
+                        }) else { return; };
+                        if let Some(scope) = &scope {
+                            if scope.current(app) && app.output_root().as_ref() == Some(&current.paths.root) {
+                                if let Some(asset) = report_asset(&o) {
+                                    app.inspect_saved_capture(vec![asset], "AI playtest report", cx);
+                                }
+                            }
+                        } else if !app.editor_visible() {
+                            cx.open_with_system(&current.paths.root.join(&p));
+                        }
                     })))
                 })
         });
@@ -168,5 +211,22 @@ mod tests {
         let g = feature_goal(" Double jump ", "Press space twice to jump again mid-air.");
         assert!(g.starts_with("Test the feature \"Double jump\"") && g.contains("Press space twice"));
         assert!(!feature_goal("Dash", "").contains("\n"));
+    }
+
+    #[test]
+    fn report_preview_uses_only_the_recorded_markdown_in_the_playtest_directory() {
+        let mut outcome = AiPlaytestOutcome {
+            report_path: "Tests/Playtests/local-ai/report.md".into(),
+            ..Default::default()
+        };
+        let original = report_asset(&outcome).unwrap();
+        assert_eq!(original.relative, Path::new("Tests/Playtests/local-ai/report.md"));
+        outcome.report.summary = "The pause menu held player input.".into();
+        assert_ne!(report_asset(&outcome).unwrap().sha256, original.sha256);
+        for path in ["Tests/Playtests/../report.md", "/Tests/Playtests/local-ai/report.md",
+            "Tests/Playtests/local-ai/report.json", "Tests/Playtests/report.md"] {
+            outcome.report_path = path.into();
+            assert!(report_asset(&outcome).is_none());
+        }
     }
 }
