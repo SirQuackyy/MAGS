@@ -30,7 +30,7 @@ fn verification_window(server: &str, tool: &str, args: &Value) -> Option<Duratio
         "unity_console" => (30, 2),
         "unity_run_tests" => (1800, 1),
         "unity_input_replay" | "unity_profiler_gate" => (600, 1),
-        "unity_scene_graph" => (60, 1),
+        "unity_scene_graph" | "unity_screenshot" => (60, 1),
         "unity_blockout" | "unity_prefab_wire" => (120, 1),
         "unity_starter_scene" => (180, 1),
         _ => return None,
@@ -1448,6 +1448,7 @@ fn only_managed_verification_gets_bounded_quiet_time() {
     assert_eq!(window("unity_compile", json!({})), Some(Duration::from_secs(4380)));
     assert_eq!(window("unity_compile", json!({"timeoutSec":99999})), Some(Duration::from_secs(5400)));
     assert_eq!(window("unity_run_tests", json!({})).unwrap().as_secs(), 5160);
+    assert_eq!(window("unity_screenshot", json!({})).unwrap().as_secs(), 3420);
     assert_eq!(window("unity_blockout", json!({})).unwrap().as_secs(), 3480);
     assert_eq!(window("unity_input_replay", json!({})).unwrap().as_secs(), 3960);
     assert!(window("unity_build_player", json!({})).is_none());

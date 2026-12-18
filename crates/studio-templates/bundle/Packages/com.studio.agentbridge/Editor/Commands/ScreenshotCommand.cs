@@ -1,5 +1,8 @@
 using System;
 using System.IO;
+using System.Linq;
+using UnityEditor.SceneManagement;
+using UnityEngine.SceneManagement;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
@@ -18,11 +21,27 @@ namespace Studio.AgentBridge
             int width = Math.Max(16, Math.Min(8192, CliArgs.Int(args, "width", 1280)));
             int height = Math.Max(16, Math.Min(8192, CliArgs.Int(args, "height", 720)));
 
+            string scenePath = CliArgs.Str(args, "scenePath");
+            if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null)
+                throw new CliException("screenshot needs a graphics device. Use a graphics-enabled Editor.");
+
             string id = Bridge.CurrentRequestId;
             if (!BridgeRequest.IsSafeId(id)) id = Guid.NewGuid().ToString("N");
             Directory.CreateDirectory(BridgePaths.Shots);
             string path = Path.Combine(BridgePaths.Shots, id + ".png");
             AtomicFile.TryDelete(path);
+
+            if (!string.IsNullOrEmpty(scenePath))
+            {
+                if (view == "scene" || EditorApplication.isPlayingOrWillChangePlaymode)
+                    throw new CliException("scenePath captures an Edit Mode camera. Omit it for a live Scene or Game view.");
+                Camera selected = SceneCamera(scenePath, CliArgs.Str(args, "cameraPath"));
+                RenderToPng(selected, width, height, path);
+                var result = Result(path, width, height, view);
+                result["scenePath"] = selected.gameObject.scene.path;
+                result["cameraPath"] = Hierarchy(selected.transform);
+                return result;
+            }
 
             if (view == "game" && EditorApplication.isPlaying)
             {
@@ -55,6 +74,45 @@ namespace Studio.AgentBridge
                 ["height"] = height,
                 ["view"] = view,
             };
+        }
+
+        static string Hierarchy(Transform t)
+        {
+            string name = t.name;
+            while ((t = t.parent) != null) name = t.name + "/" + name;
+            return name;
+        }
+
+        static Camera SceneCamera(string scenePath, string cameraPath)
+        {
+            if (!scenePath.StartsWith("Assets/", StringComparison.Ordinal) ||
+                !scenePath.EndsWith(".unity", StringComparison.OrdinalIgnoreCase) ||
+                scenePath.Contains("\\") || scenePath.Contains(":") ||
+                scenePath.Split('/').Any(part => part == "." || part == ".." || part.Length == 0))
+                throw new CliException("scenePath must be a project-relative Assets/...unity path");
+
+            // Only the one-shot batch process may replace its startup scene. Never
+            // switch the scene in a user's Editor or a persistent worker.
+            Scene scene = SceneManager.GetActiveScene();
+            if (Application.isBatchMode && BatchEntry.HasArg("-agentbridgeRequest"))
+            {
+                if (AssetDatabase.LoadAssetAtPath<SceneAsset>(scenePath) == null)
+                    throw new CliException("scene not found: " + scenePath);
+                scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
+            }
+            if (!scene.IsValid() || !scene.isLoaded || scene.path != scenePath ||
+                scene.isDirty || SceneManager.sceneCount != 1)
+                throw new CliException("scenePath requires this single saved, unchanged scene in Edit Mode: " + scenePath);
+
+            var cameras = scene.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<Camera>());
+            bool named = !string.IsNullOrEmpty(cameraPath);
+            var matches = cameras.Where(c => c.gameObject.activeInHierarchy &&
+                (named ? Hierarchy(c.transform) == cameraPath.TrimStart('/') :
+                    c.isActiveAndEnabled && c.CompareTag("MainCamera"))).Take(2).ToArray();
+            if (matches.Length != 1)
+                throw new CliException("expected one active " + (named ? cameraPath : "MainCamera") +
+                    " in " + scenePath + ". Supply an unambiguous cameraPath from the scene root.");
+            return matches[0];
         }
 
         static Camera ResolveCamera(string cameraPath)

@@ -60,7 +60,7 @@ General > Interaction Mode = No Throttling** for millisecond round trips.
 | `build_player` | async | player build for `windows64`, `macos`, `linux64`, `android` (.apk/.aab, optional keystore), `ios` (Xcode project, Mac only) or `webgl` (static-server friendly compression); Development by default |
 | `compile` | async | refresh + recompile; structured compiler errors/warnings |
 | `console` | sync | recent console entries (ring of 2000, survives reloads) |
-| `screenshot` | sync/async | Game view (play mode), a camera, or the Scene view to PNG |
+| `screenshot` | sync/async | Game view (play mode), a camera, or the Scene view to PNG. For a batch capture pass `scenePath` under `Assets/` and optionally `cameraPath` from the root. A live Editor must already have that one saved scene open in Edit Mode. |
 | `play_mode` | sync/async | enter / exit / pause / resume / step / status |
 | `tweak_list` | sync | every `[Tweakable]` field (runtime attribute in `Studio.AgentBridge.Runtime`) with value, range and target key — live objects in Play Mode |
 | `tweak_set` | sync | set tweakable fields (clamped/snapped); live in Play Mode, Undo in Edit Mode |

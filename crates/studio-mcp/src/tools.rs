@@ -46,7 +46,7 @@ const TOOLS: &[ToolDef] = &[
     ToolDef { name: "submit_for_review", description: "Submit a finished asset in _Staging/<idea-id>/<kind>/ to the human Tier-2 review queue. `assetId` must be the blueprint manifest id the file fulfils (wiring tasks wait for it). Runs the automated gate first (mesh audit, contact sheets, style check, UI matrix, loudness); failing assets are not queued.", schema: || obj(json!({"path": {"type":"string"}, "assetId": {"type":"string","description":"Blueprint asset manifest id (required when the idea has a blueprint)"}, "kind": {"type":"string","enum":["model","animation","sprite","ui","audio","vfx"]}, "tier": {"type":"string"}, "audioKind": {"type":"string","enum":["sfx","music","ui","ambience"]}, "notes": {"type":"string"}}), &["path", "assetId"]) },
     ToolDef { name: "unity_compile", description: "Refresh assets and compile scripts in Unity; returns every C# compiler error/warning with file:line. Run after every C# change and fix all errors before finishing.", schema: || obj(json!({"timeoutSec": {"type":"integer"}}), &[]) },
     ToolDef { name: "unity_console", description: "Recent Unity Console entries (logs, warnings, errors, exceptions with stack traces).", schema: || obj(json!({"sinceUtcMs": {"type":"integer"}, "limit": {"type":"integer"}, "minLevel": {"type":"string","enum":["log","warning","error"]}}), &[]) },
-    ToolDef { name: "unity_screenshot", description: "Capture the Game view (play mode), a camera, or the Scene view as a PNG and return it as an image you can look at.", schema: || obj(json!({"view": {"type":"string","enum":["game","scene","camera"]}, "cameraPath": {"type":"string"}, "width": {"type":"integer"}, "height": {"type":"integer"}}), &[]) },
+    ToolDef { name: "unity_screenshot", description: "Capture a PNG. For a saved scene pass scenePath (Assets/...unity) and view=camera. Required without a live Editor. Uses one active MainCamera or a root-relative cameraPath. Live Scene and Play Mode views omit scenePath.", schema: || obj(json!({"view": {"type":"string","enum":["game","scene","camera"]}, "scenePath": {"type":"string"}, "cameraPath": {"type":"string"}, "width": {"type":"integer"}, "height": {"type":"integer"}}), &[]) },
     ToolDef { name: "unity_play_mode", description: "Enter/exit/pause/resume/step Play Mode or read its status.", schema: || obj(json!({"action": {"type":"string","enum":["enter","exit","pause","resume","step","status"]}}), &["action"]) },
     ToolDef { name: "unity_create_asset", description: "Create a ScriptableObject asset (e.g. SoundBank, item data, event channel) of an existing C# type and set its serialized fields — never hand-write .asset YAML.", schema: || obj(json!({"type": {"type":"string"}, "path": {"type":"string","description":"Assets/_Project/.../Name.asset"}, "fields": {"type":"object"}, "overwrite": {"type":"boolean"}}), &["type", "path"]) },
     ToolDef { name: "unity_create_material", description: "Create a material for the active render pipeline (URP Lit / HDRP Lit / Standard) with colour, metallic/smoothness and texture maps.", schema: || obj(json!({"path": {"type":"string"}, "shader": {"type":"string"}, "color": {}, "metallic": {"type":"number"}, "smoothness": {"type":"number"}, "textures": {"type":"object"}, "emission": {}}), &["path"]) },
@@ -193,6 +193,31 @@ fn project_asset(ctx: &Ctx, a: &Value, key: &str, exts: &[&str]) -> Result<Strin
         bail!("`{rel}` must end with one of {exts:?}");
     }
     Ok(rel)
+}
+
+fn screenshot_scene(root: &std::path::Path, args: &mut Value) -> Result<Option<String>> {
+    let Some(scene) = args.get("scenePath") else { return Ok(None) };
+    let (abs, rel) = resolve_in_root(root, scene.as_str().context("scenePath must be a string")?)?;
+    if !rel.starts_with("Assets/") || !rel.to_ascii_lowercase().ends_with(".unity") || !abs.is_file() {
+        bail!("scenePath must name an existing scene under Assets/ with extension .unity");
+    }
+    if args["view"] == "scene" {
+        bail!("Omit scenePath for a live Scene view, or use view=camera for the saved scene.");
+    }
+    if args.get("view").is_none() {
+        args["view"] = json!("camera");
+    }
+    args["scenePath"] = json!(rel);
+    Ok(Some(rel))
+}
+
+fn verify_screenshot_scene(requested: Option<&str>, response: &Value) -> Result<()> {
+    if let Some(path) = requested {
+        if response["scenePath"].as_str() != Some(path) || !response["cameraPath"].as_str().is_some_and(|p| !p.is_empty()) {
+            bail!("Unity did not confirm a camera in {path}. Check the scene and update AgentBridge to 0.10.4 or newer.");
+        }
+    }
+    Ok(())
 }
 
 /// Compiler messages rendered like csc output so the stall watchdog can spot repeats.
@@ -503,7 +528,9 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
                 args["width"] = json!(960);
                 args["height"] = json!(540);
             }
+            let requested = screenshot_scene(&ctx.worktree, &mut args)?;
             let mut r = ctx.bridge().call("screenshot", args, &ctx.bridge_opts(60)).await?.into_result()?;
+            verify_screenshot_scene(requested.as_deref(), &r)?;
             if let Some(p) = r.get("path").and_then(Value::as_str).map(str::to_owned) {
                 r["__image"] = json!(p);
             }
@@ -642,6 +669,17 @@ pub fn profiler_gate(r: &Value, a: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screenshot_requires_the_requested_scene_and_a_confirmed_camera() {
+        let requested = Some("Assets/A.unity");
+        assert!(verify_screenshot_scene(None, &json!({})).is_ok());
+        for r in [json!({}), json!({"scenePath":"Assets/A.unity"}),
+                  json!({"scenePath":"Assets/B.unity","cameraPath":"Main Camera"})] {
+            assert!(verify_screenshot_scene(requested, &r).is_err());
+        }
+        assert!(verify_screenshot_scene(requested, &json!({"scenePath":"Assets/A.unity","cameraPath":"Main Camera"})).is_ok());
+    }
 
     /// Every tool the MCP server can serve (plugin tools are per-project and excluded).
     fn registry() -> Vec<&'static str> {

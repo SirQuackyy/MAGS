@@ -305,6 +305,16 @@ impl UnityBridge {
             bail!("The licensed Unity worker is starting for this checkout. Wait for AgentBridge to connect.");
         }
         if opts.allow_batch {
+            if command == "screenshot" {
+                if args["view"] == "scene" {
+                    bail!("The Scene view needs an open Unity Editor. Use view=camera with scenePath to capture a saved scene.");
+                }
+                if !args["scenePath"].as_str().is_some_and(|p| !p.trim().is_empty()) {
+                    bail!("No live Unity Editor. Supply scenePath (Assets/...unity) and optionally cameraPath for a batch screenshot.");
+                }
+                // The launch budget already includes an extra ten minutes for import.
+                return self.call_batch_graphics(command, args, opts).await;
+            }
             return self.call_batch(command, args, opts).await;
         }
         bail!(
@@ -419,7 +429,8 @@ impl UnityBridge {
         let plain_batch = nographics && env.is_empty() && extra_args.is_empty();
         let read_check = matches!(command, "compile" | "console") && plain_batch;
         let play_check = batch_queue::play_check(command, plain_batch);
-        let wait = if read_check || play_check || batch_queue::scene_check(command, plain_batch)
+        let screenshot = command == "screenshot" && !nographics && env.is_empty() && extra_args.is_empty();
+        let wait = if read_check || play_check || screenshot || batch_queue::scene_check(command, plain_batch)
             || (command == "run_tests" && env.is_empty() && extra_args.is_empty()) {
             batch_queue::wait_budget(opts.timeout)
         } else {
@@ -432,6 +443,10 @@ impl UnityBridge {
         loop {
             // The Editor may have started while waiting. Only redirect safe
             // checks, and only to this exact worktree's own live mailbox.
+            if screenshot && (self.is_online() || self.is_busy() || prewarm::starting(&self.project)
+                || self.project.join("Temp/UnityLockfile").exists()) {
+                bail!("Unity became active while the screenshot was queued. No second Editor was started.");
+            }
             if batch_queue::scene_check(command, plain_batch) && (self.is_online() || self.is_busy()) {
                 bail!("Unity became active while the scene request was queued. No second Editor was started. Check the worktree before requesting another edit.");
             }
@@ -609,6 +624,17 @@ fn which_exists(prog: &str) -> bool {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn offline_screenshot_requires_a_saved_scene_before_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = UnityBridge::new(dir.path(), None);
+        for args in [json!({}), json!({"scenePath":" "}), json!({"view":"scene","scenePath":"Assets/A.unity"})] {
+            let err = bridge.call("screenshot", args, &CallOptions::default()).await.unwrap_err();
+            assert!(err.to_string().contains("scenePath"), "{err}");
+        }
+        assert!(!dir.path().join(".gamedev-studio/batch").exists());
+    }
 
     #[test]
     fn concurrent_signature_reads_never_cache_a_finished_verdict() {
