@@ -501,7 +501,7 @@ A native review in two isolated Studios with the same checkpoint number refused 
 
 **Partial** · Depends on M11 · Reference pages 05
 
-Review compares a submission to the exact role checkout. Use the image divider or switch between Current and Proposed for self-contained GLB models and audio. The Inspector lists bytes, hashes, replacements and GLB rest dimensions. Reopen Last import to see the branch, parent and commit, copy the SHA or inspect an included file. A rejected commit restores unchanged destinations. Restore receipt verifies an existing commit without making another one. The queue, preview and confirmation identify the submission. Refresh follows the corrected revision in its original worktree. Separate audio MCP processes submitted the same filename from two task branches. Only the corrected submission was imported.
+Review compares a submission to the exact role checkout. Use the image divider or switch between Current and Proposed for reviewed GLB models and audio. The Inspector lists bytes, hashes, replacements, linked files and source geometry. When the submission audit agrees with the verified Proposed model, the Inspector shows both models' headroom against the recorded triangle limit. Reopen Last import to see the branch, parent and commit, copy the SHA or inspect an included file. A rejected commit restores unchanged destinations. Restore receipt verifies an existing commit without making another one. The queue, preview and confirmation identify the submission. Refresh follows the corrected revision in its original worktree. Separate audio MCP processes submitted the same filename from two task branches. Only the corrected submission was imported.
 
 - [x] Read coordinates, RGB and alpha on each side of the wipe in a native offline review. Check all four samples against independent PNG decodes and verify the files are unchanged.
 - [x] Pin matched samples, pan, replace B with a third file and refuse stale click, copy and clear callbacks. Compare three private copy receipts to the original PNGs.
@@ -513,6 +513,8 @@ Review compares a submission to the exact role checkout. Use the image divider o
 The native dependency-order and sync impact views passed on AZ. Both show what changes before a decision. These local cases do not establish remote acceptance.
 
 Native material review compared five exact channel buffers across seven captures and restored the model orbit. A separate variant replay stayed on Home instead of opening Review. That failed run remains open.
+
+Signed native linked-model Review verified both buffers, side labels, source counts and triangle headroom, preserved orbit and zoom, and returned to Scene with exact original bytes. See `pass100/linked-review-p46-window/verified.json`, `pass100/linked-review-p47/verified.json` and `pass100/linked-review-p48/verified.json`. Imported Unity properties across both versions and review entry from every tool and task remain open.
 
 Asset Forge changed the model import order by impact, restored the manifest order and opened the exact sound. A subsequent Review test could not return to Scene, so the full sequence remains open. The new variant driver now checks the active foreground owner and exact content digests.
 
