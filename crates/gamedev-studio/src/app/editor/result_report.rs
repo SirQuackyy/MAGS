@@ -43,7 +43,9 @@ pub(in crate::app) fn recorded_result<'a>(
     if truncated || body.len() > studio_core::timeline::BODY_CAP {
         return Err("Only a partial record was saved. No complete result is available.");
     }
-    let body = if studio_core::tool_preview::Reference::in_event(body).is_some() {
+    let body = if studio_core::tool_preview::Reference::in_event(body).is_some()
+        || studio_core::review::submission::SubmissionLink::in_event(body).is_some()
+    {
         body.split_once('\n').map_or(body, |(_, rest)| rest)
     } else {
         body

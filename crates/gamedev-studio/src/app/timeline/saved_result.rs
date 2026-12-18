@@ -11,7 +11,9 @@ use crate::app::{
     Tab,
 };
 use std::{path::PathBuf, sync::Weak};
-use studio_core::{engine::Studio, tool_preview::Reference, Role};
+use studio_core::{
+    engine::Studio, review::submission::SubmissionLink, tool_preview::Reference, Role,
+};
 
 pub(super) struct Recorded {
     project: Weak<Studio>,
@@ -24,6 +26,9 @@ pub(super) struct Recorded {
     preview: Option<Reference>,
     preview_loading: bool,
     preview_error: bool,
+    submission: Option<SubmissionLink>,
+    submission_loading: bool,
+    submission_error: bool,
     opened_tool: Option<(Tab, &'static str)>,
 }
 
@@ -143,6 +148,15 @@ impl StudioApp {
                     }),
                 preview_loading: false,
                 preview_error: false,
+                submission: (e.status.as_deref() == Some("completed")
+                    && matches!(
+                        recorded_tool(&e.title, thread.role),
+                        Some("submit_for_review" | "model_from_image" | "extmodels_import")
+                    ))
+                .then(|| SubmissionLink::in_event(&e.body))
+                .flatten(),
+                submission_loading: false,
+                submission_error: false,
                 opened_tool: None,
             });
         }
@@ -154,10 +168,7 @@ impl StudioApp {
         if !self.editor_visible() {
             return result;
         }
-        let Some((tab, tool)) = recorded_tool(&e.title, thread.role).and_then(routes::lookup)
-        else {
-            return result;
-        };
+        let route = recorded_tool(&e.title, thread.role).and_then(routes::lookup);
         let id = recorded.id;
         let ticket = recorded.controls.clone();
         let capture = recorded.preview.clone().map(|receipt| {
@@ -227,33 +238,114 @@ impl StudioApp {
             }))
         });
         let preview_error = recorded.preview_error;
-        let open_tool = crate::widgets::button("recorded-open-tool", "Open tool", MUTED);
-        #[cfg(debug_assertions)]
+        let submission = recorded.submission.clone().map(|link| {
+            let ticket = recorded.controls.clone();
+            let idea = thread.idea.clone().unwrap_or_default();
+            let worktree = thread.cwd.clone();
+            let role = recorded.role;
+            let db = project.db.clone();
+            let title = if recorded.submission_loading {
+                "Verifying submission…"
+            } else {
+                "Open submitted asset"
+            };
+            let button = crate::widgets::button("recorded-open-submission", title, ACCENT);
+            #[cfg(debug_assertions)]
+            let button = crate::app::studio::tasks::mark_replay_target(
+                "recorded-open-submission",
+                button,
+                cx,
+            );
+            button.on_click(cx.listener(move |app, _, w, cx| {
+                if w.pending_input().is_some()
+                    || !w.is_window_active()
+                    || cx.active_window() != Some(w.window_handle())
+                    || !app.editor_unobstructed()
+                {
+                    return;
+                }
+                let Some(scope) = OutputScope::capture(app) else {
+                    return;
+                };
+                if !app.timeline_ui.saved_result.as_ref().is_some_and(|r| {
+                    r.id == id
+                        && ticket.ptr_eq(&r.controls)
+                        && r.current(app)
+                        && !r.submission_loading
+                }) {
+                    return;
+                }
+                if let Some(recorded) = app.timeline_ui.saved_result.as_mut() {
+                    recorded.submission_loading = true;
+                    recorded.submission_error = false;
+                }
+                let (link, idea, worktree, db, ticket) = (
+                    link.clone(),
+                    idea.clone(),
+                    worktree.clone(),
+                    db.clone(),
+                    ticket.clone(),
+                );
+                cx.spawn(async move |app, cx| {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move { link.resolve(&db, &idea, role, &worktree) })
+                        .await;
+                    let _ = app.update(cx, |app, cx| {
+                        if !app.timeline_ui.saved_result.as_ref().is_some_and(|r| {
+                            r.id == id && ticket.ptr_eq(&r.controls) && r.current(app)
+                        }) {
+                            return;
+                        }
+                        if let Some(recorded) = app.timeline_ui.saved_result.as_mut() {
+                            recorded.submission_loading = false;
+                            recorded.submission_error = result.is_err();
+                        }
+                        if scope.current(app) && app.editor_unobstructed() {
+                            if let Ok(item) = result {
+                                app.inspect_submission(item, cx);
+                            }
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+                cx.notify();
+            }))
+        });
         let open_tool =
-            crate::app::studio::tasks::mark_replay_target("recorded-open-tool", open_tool, cx);
+            route.map(|(tab, tool)| {
+                let button = crate::widgets::button("recorded-open-tool", "Open tool", MUTED);
+                #[cfg(debug_assertions)]
+                let button =
+                    crate::app::studio::tasks::mark_replay_target("recorded-open-tool", button, cx);
+                button.on_click(cx.listener(move |app, _, w, cx| {
+                    if w.pending_input().is_some()
+                        || !app.editor_unobstructed()
+                        || !app.timeline_ui.saved_result.as_ref().is_some_and(|r| {
+                            r.id == id && ticket.ptr_eq(&r.controls) && r.current(app)
+                        })
+                    {
+                        return;
+                    }
+                    app.editor_command(Command::Locate(tab, tool), cx);
+                    if app.tool_is_open(tab, tool) {
+                        if let Some(recorded) = &mut app.timeline_ui.saved_result {
+                            recorded.opened_tool = Some((tab, tool));
+                        }
+                    }
+                    cx.notify();
+                }))
+            });
         div()
             .flex()
             .flex_col()
             .gap_1()
-            .child(open_tool.on_click(cx.listener(move |app, _, w, cx| {
-                if w.pending_input().is_some()
-                    || !app.editor_unobstructed()
-                    || !app
-                        .timeline_ui
-                        .saved_result
-                        .as_ref()
-                        .is_some_and(|r| r.id == id && ticket.ptr_eq(&r.controls) && r.current(app))
-                {
-                    return;
-                }
-                app.editor_command(Command::Locate(tab, tool), cx);
-                if app.tool_is_open(tab, tool) {
-                    if let Some(recorded) = &mut app.timeline_ui.saved_result {
-                        recorded.opened_tool = Some((tab, tool));
-                    }
-                }
-                cx.notify();
-            })))
+            .children(open_tool)
+            .children(submission)
+            .when(recorded.submission_error, |row| {
+                row.child(note("This submission is unavailable or no longer pending. Open the current submission from its task."))
+            })
             .children(capture)
             .when(preview_error, |row| {
                 row.child(note(

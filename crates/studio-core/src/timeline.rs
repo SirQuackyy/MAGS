@@ -291,17 +291,26 @@ pub fn describe_item(item: &Value) -> (EventKind, String, String, Option<String>
                 let result = mcp_result_text(r);
                 body.push_str(&format!("\nresult:\n{result}\n"));
                 if s(item, "server") == crate::codex::agent::STUDIO_MCP_SERVER
-                    && matches!(s(item, "tool"), "vfx_preview" | "cutscene_preview")
                     && st.as_deref() == Some("completed")
                     && item.get("error").is_none_or(Value::is_null)
                     && r.get("isError").and_then(Value::as_bool) != Some(true)
                 {
-                    let payload = r.get("structuredContent").cloned()
-                        .or_else(|| serde_json::from_str(&result).ok());
-                    if let Some(receipt) = payload.and_then(|p| {
-                        crate::tool_preview::Reference::parse(p.get("previewReceipt")?.clone())
-                    }).filter(|r| r.kind().tool() == s(item, "tool")).and_then(|r| r.event_line()) {
-                        body.insert_str(0, &receipt);
+                    let tool = s(item, "tool");
+                    if matches!(tool, "vfx_preview" | "cutscene_preview" | "submit_for_review" | "model_from_image" | "extmodels_import") {
+                        if let Some(payload) = r.get("structuredContent").cloned().or_else(|| serde_json::from_str(&result).ok()) {
+                            let line = if matches!(tool, "vfx_preview" | "cutscene_preview") {
+                                payload.get("previewReceipt").cloned()
+                                    .and_then(crate::tool_preview::Reference::parse)
+                                    .filter(|r| r.kind().tool() == tool)
+                                    .and_then(|r| r.event_line())
+                            } else {
+                                crate::review::submission::SubmissionLink::from_result(tool, &payload)
+                                    .and_then(|link| link.event_line())
+                            };
+                            if let Some(receipt) = line {
+                                body.insert_str(0, &receipt);
+                            }
+                        }
                     }
                 }
             }
@@ -829,6 +838,38 @@ impl crate::engine::Studio {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn submission_receipt_is_bound_to_successful_managed_tools_and_survives_truncation() {
+        use crate::review::submission::SubmissionLink;
+        let report = serde_json::json!({
+            "queued": true, "reviewItemId": 29,
+            "submissionReceipt": {"id": 29, "revision": 2, "sha256": "a".repeat(64)},
+            "report": "fixture ".repeat(4000)
+        });
+        let tool = |name: &str, payload: serde_json::Value| serde_json::json!({
+            "type":"mcpToolCall", "status":"completed",
+            "server":crate::codex::agent::STUDIO_MCP_SERVER, "tool":name,
+            "arguments":{"private":"example"}, "result":{"structuredContent":payload}
+        });
+        for mut item in [
+            tool("submit_for_review", report.clone()),
+            tool("model_from_image", serde_json::json!({"review":report})),
+            tool("extmodels_import", serde_json::json!({"review":report})),
+        ] {
+            let (body, truncated) = cap_body(&describe_item(&item).2, BODY_CAP);
+            assert!(truncated && SubmissionLink::in_event(&body).is_some());
+            item["result"]["isError"] = serde_json::json!(true);
+            assert!(SubmissionLink::in_event(&describe_item(&item).2).is_none());
+        }
+        for item in [
+            tool("unity_console", report.clone()),
+            tool("model_from_image", report.clone()),
+            tool("submit_for_review", serde_json::json!({"queued":true,"reviewItemId":29})),
+        ] {
+            assert!(SubmissionLink::in_event(&describe_item(&item).2).is_none());
+        }
+    }
+
     use super::*;
     use serde_json::json;
 

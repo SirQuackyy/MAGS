@@ -291,5 +291,10 @@ pub async fn submit(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
     let sha = studio_core::review::sha256_file(&abs)?;
     let notes = a.get("notes").and_then(Value::as_str).unwrap_or_default();
     let id = ctx.db.insert_review_item(&idea, asset_id.as_deref(), kind, ctx.role, &ctx.worktree, &rel, &report, true, notes, &previews, &sha)?;
-    Ok(json!({ "queued": true, "reviewItemId": id, "path": rel, "previews": previews, "report": report }))
+    let mut result = json!({ "queued": true, "reviewItemId": id, "path": rel, "previews": previews, "report": report });
+    // A readback failure must not make an already committed queue write look retryable.
+    if let Ok(Some(item)) = ctx.db.review_item(id) {
+        result["submissionReceipt"] = json!(studio_core::review::submission::SubmissionLink::from_item(&item));
+    }
+    Ok(result)
 }
