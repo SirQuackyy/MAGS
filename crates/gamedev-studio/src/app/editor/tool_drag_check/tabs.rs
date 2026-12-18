@@ -354,6 +354,9 @@ pub(super) async fn run(
     } else {
         Lighting
     };
+    if phase == "tabs-lower-resize" {
+        return s.resize_lower(cx, hold).await;
+    }
     if matches!(phase, "tabs-pointer" | "tabs-pointer-cold" | "tabs-cross" | "tabs-cross-cold" | "tabs-lower" | "tabs-lower-cold") {
         return s.pointer_tabs(cx, hold).await;
     }

@@ -414,6 +414,7 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> R
             | "tabs-lower"
             | "tabs-lower-cold"
             | "tabs-lower-restored"
+            | "tabs-lower-resize"
             | "tabs-keys"
             | "tabs-keys-cold"
             | "tabs-cycle"

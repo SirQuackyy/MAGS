@@ -2,6 +2,58 @@
 use super::*;
 
 impl Session<'_> {
+    pub(super) async fn resize_lower(&self, cx: &mut AsyncApp, hold: u64) -> Result<()> {
+        let mut baseline = None;
+        for (step, width) in [("lower", 1310.), ("folded", 760.), ("reopened", 1310.)] {
+            cx.update_window(self.owner.window, |_, w, cx| -> Result<()> {
+                self.app.update(cx, |s, cx| self.current(s, w, cx, Tab::Lighting))??;
+                w.resize(gpui::size(px(width), px(860.)));
+                w.refresh();
+                Ok(())
+            })??;
+            cx.background_executor().timer(Duration::from_millis(630)).await;
+            cx.update_window(self.owner.window, |_, w, cx| -> Result<()> {
+                let row = self.app.update(cx, |s, cx| -> Result<_> {
+                    self.current(s, w, cx, Tab::Lighting)?;
+                    let mut gesture = Gesture { tool: Tab::Lighting, edge: "tabs", start: None, hover: None };
+                    let (mut row, _) = self.owner.sample(s, w, &mut gesture, "placed")?;
+                    let e = &s.editor;
+                    ensure!(e.layouts.tools[0].lower_tabs.iter().eq([Tab::Lighting]), "stored group changed");
+                    ensure!(e.tool_row_visible(s.tab) == (step != "folded"), "wrong lower visibility at {step}");
+                    let mut targets = e.lab_targets.borrow_mut();
+                    let body = targets.remove("dock-routed-tool-body")
+                        .ok_or_else(|| anyhow::anyhow!("missing routed tool body"))?;
+                    let scene = row["scene"].as_array().ok_or_else(|| anyhow::anyhow!("missing scene"))?;
+                    let scene_bottom = scene[3].as_f64().ok_or_else(|| anyhow::anyhow!("invalid scene"))?;
+                    ensure!(f64::from(f32::from(body.center().y)) > scene_bottom, "tool covers the Scene");
+                    if step == "folded" {
+                        let tool: [f32; 4] = serde_json::from_value(row["panel"].clone())?;
+                        let x = f32::from(body.center().x);
+                        let y = f32::from(body.center().y);
+                        ensure!(x >= tool[0] && x <= tool[2] && y >= tool[1] && y <= tool[3],
+                            "folded tool did not move to the main tool dock");
+                    } else {
+                        let lower = targets.remove("dock-lower-panel")
+                            .ok_or_else(|| anyhow::anyhow!("missing lower panel"))?;
+                        ensure!(lower.contains(&body.center()), "tool did not return to the lower dock");
+                    }
+                    ensure!(row["saved"] == row["layout"], "resize changed saved placement");
+                    let current = (row["saved"].clone(), row["modified"].clone());
+                    ensure!(baseline.get_or_insert(current.clone()) == &current, "resize rewrote layout preferences");
+                    row["step"] = json!(step);
+                    row["page"] = json!("lighting");
+                    Ok(row)
+                })??;
+                println!("MAGS_TOOL_DRAG {row}");
+                Ok(())
+            })??;
+            if step == "folded" {
+                cx.background_executor().timer(Duration::from_secs(hold)).await;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) async fn pointer_tabs(&self, cx: &mut AsyncApp, hold: u64) -> Result<()> {
         let lower = self.phase.starts_with("tabs-lower");
         let cross = lower || self.phase.starts_with("tabs-cross");
