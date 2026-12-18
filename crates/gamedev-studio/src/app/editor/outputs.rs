@@ -296,7 +296,13 @@ fn inspect(item: &Item) -> Result<Loaded> {
 fn inspect_active(item: &Item, active: impl Fn() -> bool) -> Result<Loaded> {
     let mut data = decode_output(item, &active)?;
     data.comparison = comparison::Comparison::load(item, &data, &active)?;
-    data.recorded_media = versions::Media::closed_review(item, &data, &active)?;
+    match versions::Media::closed_review(item, &data, &active) {
+        Ok(media) => data.recorded_media = media,
+        Err(_) => {
+            ensure!(active(), "Selection changed");
+            data.caption = Some("Recorded media preview unavailable · check the media and included files".into());
+        }
+    }
     Ok(data)
 }
 fn decode_output(item: &Item, active: impl Fn() -> bool) -> Result<Loaded> {
@@ -3483,7 +3489,10 @@ fn included_files_have_read_only_inspection_and_exact_return() {
     std::fs::copy(parent.file().unwrap(), &dest).unwrap();
     let installed = imported.attachment(&data.included[0]);
     std::fs::write(installed.root.join(&installed.rel),b"original").unwrap();
-    assert_eq!(inspect(&imported).unwrap().included, data.included);
+    let imported_report = inspect(&imported).unwrap();
+    assert_eq!(imported_report.included, data.included);
+    assert!(imported_report.recorded_media.is_none());
+    assert!(imported_report.caption.as_deref().unwrap().starts_with("Recorded media preview unavailable"));
     assert_eq!(inspect(&installed).unwrap().text.as_deref(), Some("original"));
     assert!(installed.parent_submission().unwrap().same(&imported));
     assert!(installed.decision_target().is_none() && imported.decision_target().is_none());
