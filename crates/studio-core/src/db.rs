@@ -457,6 +457,17 @@ impl Db {
         Ok(f(&self.conn.lock())?)
     }
 
+    pub(crate) fn with_durable_transaction<R>(
+        &self, run: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<R>,
+    ) -> Result<R> {
+        let mut conn = self.conn.lock();
+        durable::sync_writes(&conn)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let result = run(&tx)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
     pub fn journal_mode(&self) -> Result<String> {
         self.with(|c| c.query_row("PRAGMA journal_mode", [], |r| r.get(0)))
     }

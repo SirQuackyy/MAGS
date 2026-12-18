@@ -665,8 +665,7 @@ impl Studio {
             "tree": delivery.tree, "plan": input.plan.revision, "finding": finding,
         });
         let summary = format!("Producer repair requested for {producer} at {}.\n\n{finding}", delivery.commit);
-        let recorded = self.db.with(|db| {
-            let tx = db.unchecked_transaction()?;
+        let recorded = self.db.with_durable_transaction(|tx| {
             let changed = tx.execute(
                 "UPDATE tasks SET status='failed',summary=?3,updated_ms=?4
                  WHERE idea_id=?1 AND task_id=?2 AND status='running'
@@ -715,9 +714,10 @@ impl Studio {
                 "SELECT seq FROM workflow_events WHERE idea=?1 AND task=?2 AND kind='task' AND state='failed' ORDER BY seq DESC LIMIT 1",
                 rusqlite::params![id, review], |r| r.get(0))?;
             row["reviewFailureSequence"] = serde_json::json!(review_sequence);
+            let repair = row.to_string();
             tx.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?1,?2)",
-                rusqlite::params![key, row.to_string()])?;
-            tx.commit()?;
+                rusqlite::params![key, repair])?;
+            crate::db::durable::terminal(tx, id, review, "repair-needed", &summary, Some(&repair))?;
             Ok(Some(children))
         })?;
         let Some(children) = recorded else { return Ok(false) };

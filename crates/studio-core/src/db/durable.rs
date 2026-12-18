@@ -145,7 +145,7 @@ impl Entry {
                 if hex(&s.result)
                     && matches!(
                         s.outcome.as_str(),
-                        "unstarted" | "retryable" | "done" | "cancelled"
+                        "unstarted" | "retryable" | "done" | "cancelled" | "repair-needed"
                     )
                     && (self.phase != "denied"
                         || s.outcome == "unstarted"
@@ -548,7 +548,7 @@ pub(super) fn consume(
 
 /// Commit terminal evidence and its outbox entry together. A pending asset
 /// review is deliberately not terminal; approval may finish it after restart.
-pub(super) fn terminal(
+pub(crate) fn terminal(
     c: &Connection,
     idea: &str,
     task: &str,
@@ -570,9 +570,17 @@ pub(super) fn terminal(
         return Ok(());
     }
     check(e.phase == "claimed" && e.binding == binding, INVALID)?;
+    // A verified reviewer finding closes this dispatch without opening a retry.
+    // The task remains visibly failed until the distinct repair is verified.
+    let status = if outcome == "repair-needed" {
+        check(receipt.is_some(), INVALID)?;
+        "failed"
+    } else {
+        outcome
+    };
     check(c.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND task_id=?2 AND status=?3
         AND attempts IN (?4,?4+1) AND EXISTS(SELECT 1 FROM meta WHERE key='dispatch-used-v1:'||?5))",
-        params![idea,task,outcome,e.intent.attempt,e.intent.id], |r|r.get::<_,bool>(0))?,INVALID)?;
+        params![idea,task,status,e.intent.attempt,e.intent.id], |r|r.get::<_,bool>(0))?,INVALID)?;
     e.queue(c, outcome, summary, receipt)
 }
 
@@ -1056,6 +1064,36 @@ mod tests {
             assert!(reopened.acknowledge_durable_settlement(&cancelled[0], ACCOUNT)?);
             assert!(!reopened.has_pending_durable_dispatch()?);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn producer_repair_closes_only_the_review_attempt_and_survives_reopen() -> Result<()> {
+        let (_dir, db, idea) = fixture()?;
+        let original = prepare(&db, &idea, "a")?;
+        assert!(reserve(&db, &original, true)?);
+        let finding = r#"{"commit":"original","reviewFailureSequence":1}"#;
+        let record = |proof| db.with_durable_transaction(|tx| {
+            tx.execute("UPDATE tasks SET status='failed' WHERE idea_id=?1 AND task_id='a'", [&idea])?;
+            terminal(tx, &idea, "a", "repair-needed", "Check failed", proof)
+        });
+        assert!(record(None).is_err());
+        assert_eq!(db.tasks(&idea)?[0].0.status, TaskStatus::Running);
+        assert!(db.pending_durable_settlements(ACCOUNT, 1)?.is_empty());
+        record(Some(finding))?;
+
+        let reopened = Db::open(db.path())?;
+        let pending = reopened.pending_durable_settlements(ACCOUNT, 2)?;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].id, original.id);
+        assert_eq!(settlement(&pending[0]).outcome, "repair-needed");
+        assert_eq!(settlement(&pending[0]).result,
+            digest(("dispatch-result-v2", &original.id, "repair-needed", "Check failed", Some(finding)))?);
+        assert!(reopened.acknowledge_durable_settlement(&pending[0], ACCOUNT)?);
+        reopened.set_task_status(&idea, "a", TaskStatus::Pending)?;
+        assert_eq!(prepare(&reopened, &idea, "a").unwrap_err().downcast_ref::<Hold>().map(|hold| hold.0),
+            Some(CLOSED.0));
+        assert!(reopened.pending_durable_settlements(ACCOUNT, 2)?.is_empty());
         Ok(())
     }
 

@@ -128,7 +128,7 @@ fn allowed(durable: bool, starts: bool, required: bool, intent: &DispatchIntent)
                 .is_some_and(|done| {
                     matches!(
                         done.outcome.as_str(),
-                        "done" | "retryable" | "unstarted" | "cancelled" | "fence"
+                        "done" | "retryable" | "unstarted" | "cancelled" | "repair-needed" | "fence"
                     )
                 }))
 }
@@ -169,7 +169,7 @@ fn admit(
         if let Some(done) = &durable.settlement {
             if !matches!(
                 done.outcome.as_str(),
-                "done" | "retryable" | "unstarted" | "cancelled" | "fence" | "check"
+                "done" | "retryable" | "unstarted" | "cancelled" | "repair-needed" | "fence" | "check"
             ) || !hex(&done.result, 64)
             {
                 return Err(DispatchError::Denied);
@@ -229,6 +229,7 @@ fn admit(
             Some("running") => DispatchError::ActiveElsewhere,
             Some("done") => DispatchError::AlreadyComplete,
             Some("cancelled") => DispatchError::AlreadyCancelled,
+            Some("repair-needed") => DispatchError::RepairNeeded,
             Some("quarantined") => DispatchError::Quarantined,
             Some("history") => DispatchError::HistoryRequired,
             _ => return Err(DispatchError::Denied),
@@ -855,6 +856,7 @@ mod tests {
             None,
             Some("done"),
             Some("cancelled"),
+            Some("repair-needed"),
             Some("retryable"),
             Some("unstarted"),
             Some("fence"),
@@ -957,6 +959,7 @@ mod tests {
             ("running", DispatchError::ActiveElsewhere),
             ("done", DispatchError::AlreadyComplete),
             ("cancelled", DispatchError::AlreadyCancelled),
+            ("repair-needed", DispatchError::RepairNeeded),
             ("quarantined", DispatchError::Quarantined),
             ("history", DispatchError::HistoryRequired),
         ] {

@@ -48,6 +48,7 @@ pub enum DispatchError {
     ActiveElsewhere,
     AlreadyComplete,
     AlreadyCancelled,
+    RepairNeeded,
     Quarantined,
     HistoryRequired,
 }
@@ -536,6 +537,7 @@ impl Studio {
             DispatchError::NotEnrolled => 120,
             DispatchError::AlreadyComplete
             | DispatchError::AlreadyCancelled
+            | DispatchError::RepairNeeded
             | DispatchError::Quarantined
             | DispatchError::HistoryRequired => 600,
         };
@@ -651,6 +653,7 @@ impl Studio {
                         | DispatchError::ActiveElsewhere
                         | DispatchError::AlreadyComplete
                         | DispatchError::AlreadyCancelled
+                        | DispatchError::RepairNeeded
                         | DispatchError::Quarantined
                         | DispatchError::HistoryRequired),
                     )) => Some(why),
@@ -804,6 +807,9 @@ fn reason(error: DispatchError) -> &'static str {
         }
         DispatchError::AlreadyCancelled => {
             "The service recorded cancellation. Sync the original workflow before continuing."
+        }
+        DispatchError::RepairNeeded => {
+            "The review reported a failed check. Waiting for its verified repair."
         }
         DispatchError::Quarantined => {
             "An operator closed the stopped attempt after reconciliation. It cannot be retried."
