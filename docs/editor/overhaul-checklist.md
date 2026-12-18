@@ -2,7 +2,7 @@
 
 **14–17 December 2026 · engine-redesign · local development**
 
-The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 122 locally verified and 53 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
+The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 123 locally verified and 52 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
 
 The reference is the graphite and cobalt design. Keep Studio as the default layout inside the flagged editor and preserve the current shell until parity. Place the user’s current work in the center. Put navigation and inputs on the left, properties and decisions on the right, and related files, diagnostics or timing underneath. Use the same project, selection and revision when moving between them.
 
@@ -14,11 +14,11 @@ The table counts each action group once. A group can need several platform or de
 | --- | --- | ---: | ---: | ---: |
 | Asset review, tools, Project and Timeline | M12, M14, M15, M16 | 48 of 57 | 9 | 84% |
 | Home, workflows, Merge and Quick Edit | M10, M11, M13 | 14 of 17 | 3 | 82% |
-| Workspace, conflicts, cloud and Companion | M17, M18, M19, M20, M21 | 17 of 26 | 9 | 65% |
+| Workspace, conflicts, cloud and Companion | M17, M18, M19, M20, M21 | 18 of 26 | 8 | 69% |
 | Baseline, Unity connection, Scene transport and Play | M00, M01, M02, M03, M04 | 9 of 15 | 6 | 60% |
 | Editor state, layouts, authoring, keyboard and QA | M05, M05K, M06, M07, M08, M08K, M09, M09K | 26 of 46 | 20 | 57% |
 | Build Profiles, acceptance and rollout | M22, M23, M24 | 8 of 14 | 6 | 57% |
-| **Total** | **28 milestones** | **122 of 175** | **53** | **69.7%** |
+| **Total** | **28 milestones** | **123 of 175** | **52** | **70.3%** |
 
 ## Phone and desktop
 
@@ -800,7 +800,7 @@ A 24-step desktop replay downloaded one LFS object, observed an independent fail
 - [x] Open Git save point from Workspace or the palette. Inspect text and binary changes, cancel, refuse a changed file and confirm the new candidate. Check the actual parent, tree and committed LFS pointer with a private preview cache.
 - [x] Preview each Fetch, Pull, Push, Sync and Restore operation with project, branch, changed files and data loss risk. Verified through native GPUI with disposable local Git origins and fixture checkpoint data. See pass100/workspace-operations-p20/verified.json.
 - [ ] Guard dirty Unity state, branch head, binding and accepted digest. Keep ordinary Git and LFS history separate from the snapshot archive.
-- [ ] Prove independent outcomes and safe retry after a partial result.
+- [x] Prove independent outcomes and safe retry after a partial result. Native local LFS replay preserved the first verified object and required an explicit retry of only the second. Separate fixture Sync receipts stayed independent of the watch and ignored pending repeats. See pass100/workspace-operations-p20/partial-verified.json.
 
 The offline sync impact panel displayed its proposed checkpoint and refused a changed branch even at the same commit. The review, cancellation and stale cases started no adapter.
 
