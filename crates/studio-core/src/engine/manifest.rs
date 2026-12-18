@@ -1,6 +1,7 @@
 //! Approved plans and exact delivery receipts. Metadata is local to the
 //! harness. Workers cannot add dependencies through their final response.
 mod rehearsal;
+mod retained;
 mod repair_draft;
 #[cfg(test)]
 pub(super) use repair_draft::draft as review_repair_fixture;
@@ -39,6 +40,10 @@ pub(super) struct Plan {
     // Read only from the committed project before execution, never model output.
     fallbacks: BTreeMap<String, Fallback>,
 }
+pub(crate) fn output_reference(id: &str, task: &str, commit: &str) -> Result<String> {
+    Ok(format!("refs/mags/outputs/{}", planning::digest(&(id, task, commit))?))
+}
+
 impl Plan {
     pub(super) fn matches_start(&self, base: &str, revision: &str) -> bool {
         self.base == base && self.revision == revision
@@ -52,6 +57,8 @@ struct Input {
     predecessors: BTreeMap<String, String>,
     assets: BTreeMap<String, Value>,
     snapshot: String,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    retained: Option<crate::db::retained::RetainedSource>,
     scope: blueprint::TaskContract,
     outputs: Vec<String>,
 }
@@ -66,6 +73,9 @@ pub(super) struct Delivery {
     runs: Vec<verification::Run>,
 }
 impl Delivery {
+    pub(super) fn isolated_audit_base(&self) -> Option<&str> {
+        self.input.retained.as_ref().map(|_| self.input.snapshot.as_str())
+    }
     pub(super) fn predecessors(&self) -> &BTreeMap<String, String> {
         &self.input.predecessors
     }
@@ -284,6 +294,7 @@ impl Studio {
         };
         let d: Delivery = serde_json::from_str(&raw)?;
         let repo = Repository::open(&self.paths.root)?;
+        ensure!(self.retained_source(id,task)? == d.input.retained, "Delivery source receipt changed");
         ensure!(
             d.input.task == task
                 && self.execution_plan(id)?.as_ref() == Some(&d.input.plan)
@@ -291,10 +302,7 @@ impl Studio {
             "Invalid output receipt for {task}"
         );
         ensure!(
-            repo.refname_to_id(&format!(
-                "refs/mags/outputs/{}",
-                planning::digest(&(id, task, &d.commit))?
-            ))?
+            repo.refname_to_id(&output_reference(id, task, &d.commit)?)?
             .to_string()
                 == d.commit,
             "Output pin changed for {task}"
@@ -577,10 +585,32 @@ impl Studio {
         let previous = self.db.meta_get(&key)?;
         let old: Option<Input> = previous.as_deref().map(serde_json::from_str)
             .transpose().context("The saved task input is unreadable. Preserve this checkout and restore its input receipt.")?;
+        let retained = self.retained_source(id, &n.id)?;
+        let mut checkout = n.id.clone();
+        let mut initial = plan.base.clone();
+        let mut refreshed_review = false;
+        if let Some(op) = &retained {
+            ensure!(isolated && assets.is_empty() && external.is_empty(), "Unexpected isolated repair inputs");
+            initial = self.retained_snapshot(op, &repo, n, &plan, &handoffs, &predecessors)?;
+            checkout = op.checkout(&n.id);
+            if let Some(prior) = &old {
+                ensure!(prior.plan == plan && prior.scope == spec.contract && prior.task == n.id
+                    && prior.role == n.role && prior.predecessors == predecessors && prior.assets == assets
+                    && prior.outputs == spec.produces_assets, "Retained input contract changed");
+                if prior.retained.is_none() {
+                    self.check_displaced_input(op, n, prior)?;
+                    refreshed_review = true;
+                } else {
+                    ensure!(prior.retained == retained && prior.snapshot == initial, "Retained snapshot changed");
+                }
+            }
+        } else {
+            ensure!(old.as_ref().is_none_or(|p| p.retained.is_none()), "Restore the retained source receipt before dispatch");
+        }
         let info = if isolated {
             let info = self
                 .worktrees
-                .ensure_task_at(n.role, id, &n.id, &plan.base)?;
+                .ensure_task_at(n.role, id, &checkout, &initial)?;
             self.db
                 .meta_set(&format!("task-tree:{id}:{}", n.id), &info.name)?;
             info
@@ -596,8 +626,17 @@ impl Studio {
             "Unexpected task checkout"
         );
         let start = r.head()?.peel_to_commit()?.id();
-        let mut refreshed_review = false;
-        let snapshot = if let Some(prior) = old {
+        let snapshot = if retained.is_some() {
+            let pin = initial.parse()?;
+            if old.is_none() || refreshed_review {
+                ensure!(start == pin && r.state() == git2::RepositoryState::Clean
+                    && git(&wt,&["status","--porcelain","--untracked-files=all"])?.is_empty(),
+                    "Unexpected existing work in the new isolated checkout");
+            } else {
+                ensure!(start == pin || r.graph_descendant_of(start,pin)?, "Isolated checkout moved");
+            }
+            initial
+        } else if let Some(prior) = old {
             let pin: Oid = prior.snapshot.parse()
                 .context("Invalid saved task snapshot. Restore the original input receipt before resuming.")?;
             let pinned = r.find_commit(pin)
@@ -723,6 +762,7 @@ impl Studio {
             predecessors,
             assets,
             snapshot,
+            retained,
             scope: spec.contract.clone(),
             outputs: spec.produces_assets.clone(),
         };

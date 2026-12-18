@@ -108,6 +108,36 @@ impl Db {
         revision: &str,
         evidence: Option<&str>,
     ) -> Result<usize> {
+        self.retry_branch_impl(idea, task, ticket, revision, evidence, None)
+    }
+
+    /// Local operator command only. Advisory evidence never chooses a checkout.
+    pub fn retry_retained(
+        &self,
+        repo: &git2::Repository,
+        spec: &retained::RetainedSource,
+        ticket: &str,
+        revision: &str,
+    ) -> Result<usize> {
+        self.retry_branch_impl(
+            &spec.idea,
+            &spec.root,
+            ticket,
+            revision,
+            None,
+            Some((repo, spec)),
+        )
+    }
+
+    fn retry_branch_impl(
+        &self,
+        idea: &str,
+        task: &str,
+        ticket: &str,
+        revision: &str,
+        evidence: Option<&str>,
+        source: Option<(&git2::Repository, &retained::RetainedSource)>,
+    ) -> Result<usize> {
         anyhow::ensure!(
             !ticket.is_empty() && evidence.is_none_or(digest_id),
             "Invalid retry ticket or evidence digest"
@@ -125,6 +155,50 @@ impl Db {
             )?
         {
             return Ok(0);
+        }
+        if let Some((repo, spec)) = source {
+            anyhow::ensure!(
+                p.tasks.iter().cloned().collect::<BTreeSet<_>>() == spec.tasks,
+                "Retained source no longer matches the retry"
+            );
+            spec.verify(&tx, repo)?;
+            for t in &spec.tasks {
+                let raw: Option<String> = tx
+                    .query_row(
+                        "SELECT value FROM meta WHERE key=?",
+                        [format!("inputs-v1:{idea}:{t}")],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let input = raw
+                    .map(|s| serde_json::from_str::<serde_json::Value>(&s))
+                    .transpose()?;
+                anyhow::ensure!(
+                    if t == task {
+                        input.is_some_and(|v| {
+                            v["snapshot"] == spec.prior && v.get("retained").is_none()
+                        })
+                    } else {
+                        input.is_none()
+                    },
+                    "Previous task checkout changed"
+                );
+                anyhow::ensure!(
+                    !tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM meta WHERE key=?)",
+                        [format!("output-v1:{idea}:{t}")],
+                        |row| row.get::<_, bool>(0)
+                    )?,
+                    "Task already sealed"
+                );
+            }
+            tx.execute(
+                "INSERT INTO meta(key,value) VALUES(?,?)",
+                params![
+                    retained::RetainedSource::key(idea),
+                    serde_json::to_string(spec)?
+                ],
+            )?;
         }
         let changes=tx.execute("UPDATE tasks SET status='pending',retries=0,updated_ms=?2
           WHERE idea_id=?1 AND status IN ('failed','cancelled') AND task_id IN (SELECT value FROM json_each(?3))",

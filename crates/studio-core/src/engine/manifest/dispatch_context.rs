@@ -58,8 +58,9 @@ impl Frozen {
             (Some(old), false) => old.clone(),
             _ => serde_json::to_string(&input)?,
         };
+        let history = if input.retained.is_some() { "retained" } else { "review" };
         let archive = previous.as_ref().filter(|_| refreshed_review)
-            .map(|old| planning::digest(old).map(|digest| format!("review-input-history-v1:{id}:{}:{digest}", input.task)))
+            .map(|old| planning::digest(old).map(|digest| format!("{history}-input-history-v1:{id}:{}:{digest}", input.task)))
             .transpose()?;
         // A prior receipt belongs to interrupted work. Never overwrite it,
         // even if a second writer arrived after we composed the checkout.
@@ -73,6 +74,9 @@ impl Frozen {
                     if changed {
                         tx.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)",
                             params![archive, old])?;
+                        if meta(&tx, archive)?.as_ref() != Some(old) {
+                            return Ok(Err(anyhow::anyhow!("Conflicting saved input history. Preserve both checkouts.")));
+                        }
                     }
                     changed
                 } else {
@@ -103,6 +107,9 @@ impl Frozen {
                 "tree":d.tree,"changedObjects":paths,"totalPaths":d.changes.len(),
                 "assets":d.assets,"actualRuns":d.runs}),
             )?);
+        }
+        if let Some(op)=&self.input.retained {
+            notes.push(format!("The scheduler isolated this repair on approved source {} tree {}. Sealed predecessors from the destination are projected with their exact before and after blobs. Verify the saved source and work only in this checkout. The original task checkout and destination stay separate. Ordinary integration and QA are still required.",op.source,op.tree));
         }
         let mut accepted = Vec::new();
         let mut waived = Vec::new();
@@ -156,6 +163,8 @@ impl Frozen {
 
     fn verify_rows(&self, tx: &Connection, id: &str) -> Result<()> {
         same_plan(tx, id, &self.input.plan)?;
+        ensure!(crate::db::retained::RetainedSource::read(tx,id,&self.input.task)?==self.input.retained,
+            "Isolated repair source changed before worker admission");
         ensure!(meta(tx,&format!("inputs-v1:{id}:{}",self.input.task))?.as_ref()==Some(&self.stored),
                 "The input snapshot changed during agent setup. Restore or revalidate this checkout before resuming.");
         for (node, d) in &self.producers {

@@ -14,6 +14,7 @@ pub use phone_intake::{
 };
 pub(crate) mod scheduler;
 mod resource_wait;
+pub mod retained;
 mod retry_branch;
 pub use retry_branch::BranchRetry;
 mod reconcile;
