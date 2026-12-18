@@ -1027,6 +1027,29 @@ mod tests {
         s.shutdown().await;
     }
 
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn mac_rechecks_blocked_v5_compile_only_once() {
+        let (_dir,s,id)=fixture().await;
+        s.cfg.write().autopilot.enabled=true;
+        let blocked=format!("merge-blocked:{id}");
+        let version=format!("unity-verifier:{id}");
+        s.db.meta_delete(&format!("merge-done:{id}")).unwrap();
+        let failure="merge-gate violations: Required executable checks: Compile failed (exit status: 1). See Compile.runner.log";
+        s.db.meta_set(&blocked, failure).unwrap();
+        s.db.meta_set(&version,"unity-verified-v5").unwrap();
+        s.recheck_legacy_verification().await.unwrap();
+        assert!(s.db.meta_get(&blocked).unwrap().is_none());
+        assert!(s.db.meta_get(&format!("merge-done:{id}")).unwrap().is_some());
+        assert!(s.main_merge_commit(&id).is_none());
+        s.db.meta_delete(&format!("merge-done:{id}")).unwrap();
+        s.db.meta_set(&blocked, failure).unwrap();
+        s.db.meta_set(&version,super::super::verification::POLICY).unwrap();
+        s.recheck_legacy_verification().await.unwrap();
+        assert_eq!(s.db.meta_get(&blocked).unwrap().as_deref(),Some(failure));
+        s.shutdown().await;
+    }
+
     #[tokio::test]
     async fn updated_verifier_rechecks_only_empty_inspection_and_keeps_user_choices() {
         let (_dir,s,id)=fixture().await;

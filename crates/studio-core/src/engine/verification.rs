@@ -17,8 +17,11 @@ mod handoff;
 pub(super) use handoff::{workflow_job, HostedProof};
 pub use hosted::{candidate_environment, fetch_hosted_candidate, run_hosted_candidate, CandidateEvidence, CandidateLease, HostedCandidate};
 pub use hosted::{run_hosted_unity_guardian, HostedSession, VerifierKey, VerifierScope, HOSTED_UNITY_GUARDIAN_ARG};
-// v5 seals Unity's console evidence at exit. Legacy failures can be
-// checked once on this verifier without re-running the producing tasks.
+// On macOS, recheck legacy executable failures once with the short Bee
+// IPC path. The regular revalidation gate preserves tasks and user decisions.
+#[cfg(target_os = "macos")]
+pub(super) const POLICY: &str = "unity-verified-v6";
+#[cfg(not(target_os = "macos"))]
 pub(super) const POLICY: &str = "unity-verified-v5";
 use anyhow::ensure;
 use git2::Repository;
