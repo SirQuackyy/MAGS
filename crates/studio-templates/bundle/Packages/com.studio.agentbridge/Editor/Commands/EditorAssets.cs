@@ -139,6 +139,8 @@ namespace Studio.AgentBridge
             CheckLocal(path + ".meta");
             if (Hash(path) != sha || guid.Length != 32 || !guid.All(Uri.IsHexDigit))
                 throw new CliException("The variant changed. Refresh Project.");
+            if (args["metadata"]?.Type == JTokenType.String && Hash(path+".meta") != (string)args["metadata"])
+                throw new CliException("The import settings changed. Refresh Project.");
             // An unfocused Editor may not have seen this new file. A GUID
             // lookup alone cannot distinguish that from an external move.
             var known = !string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(path, AssetPathToGUIDOptions.OnlyExistingAssets));
@@ -176,6 +178,7 @@ namespace Studio.AgentBridge
             var asset = AssetDatabase.LoadMainAssetAtPath(path);
             var result = new JObject {
                 ["path"]=path, ["guid"]=guid, ["sha256"]=sha, ["epoch"]=Bridge.Epoch,
+                ["metadata"]=Hash(path+".meta"),
                 ["type"]=asset ? asset.GetType().Name : "Unknown", ["usable"]=false
             };
             if (ext == ".png" && asset is Cubemap)
@@ -184,6 +187,8 @@ namespace Studio.AgentBridge
             {
                 result["width"]=tex.width;
                 result["height"]=tex.height;
+                result["mipLevels"]=tex.mipmapCount;
+                result["graphicsFormat"]=tex.graphicsFormat.ToString();
                 result["usable"]=tex.width>0 && tex.height>0;
             }
             else if (ext == ".wav" && asset is AudioClip clip)
@@ -195,10 +200,24 @@ namespace Studio.AgentBridge
             }
             else if (ext == ".glb" && asset is GameObject model)
             {
-                int meshes = model.GetComponentsInChildren<MeshFilter>(true).Count(m=>m.sharedMesh && m.sharedMesh.vertexCount>0)
-                    + model.GetComponentsInChildren<SkinnedMeshRenderer>(true).Count(m=>m.sharedMesh && m.sharedMesh.vertexCount>0);
-                result["meshes"]=meshes;
-                result["usable"]=meshes>0;
+                var meshes = model.GetComponentsInChildren<MeshFilter>(true).Select(m=>m.sharedMesh)
+                    .Concat(model.GetComponentsInChildren<SkinnedMeshRenderer>(true).Select(m=>m.sharedMesh))
+                    .Where(m=>m && m.vertexCount>0).ToArray();
+                var unique = meshes.Distinct().ToArray();
+                long triangles = 0;
+                foreach (var mesh in unique)
+                {
+                    for (int submesh = 0; submesh < mesh.subMeshCount; submesh++)
+                    {
+                        if (mesh.GetTopology(submesh) == MeshTopology.Triangles)
+                            triangles += mesh.GetIndexCount(submesh) / 3;
+                    }
+                }
+                result["meshes"]=meshes.Length;
+                result["uniqueMeshes"]=unique.Length;
+                result["importedVertices"]=unique.Sum(mesh=>(long)mesh.vertexCount);
+                result["importedTriangles"]=triangles;
+                result["usable"]=meshes.Length>0;
             }
             return result;
         }

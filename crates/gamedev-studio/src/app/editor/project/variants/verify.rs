@@ -25,10 +25,19 @@ fn describe(path: &Path, reply: &Value) -> Result<String> {
     let info = match (ext, kind) {
         (Some("glb"), "GameObject") => {
             let meshes = positive("meshes")?;
-            format!(
-                "{meshes} mesh renderer{}",
-                if meshes == 1 { "" } else { "s" }
-            )
+            let mut description = format!("{meshes} mesh use{}", if meshes == 1 { "" } else { "s" });
+            if let (Ok(unique), Ok(vertices), Some(triangles)) = (
+                positive("uniqueMeshes"),
+                positive("importedVertices"),
+                reply["importedTriangles"].as_u64(),
+            ) {
+                if unique <= meshes {
+                    description.push_str(&format!(
+                        " · {unique} distinct · {vertices} vertices · {triangles} triangles in triangle submeshes",
+                    ));
+                }
+            }
+            description
         }
         (Some("wav"), "AudioClip") => format!(
             "{} Hz · {} ch · {:.2} s",
@@ -37,7 +46,17 @@ fn describe(path: &Path, reply: &Value) -> Result<String> {
             positive("samples")? as f64 / positive("rate")? as f64
         ),
         (Some("png"), "Texture2D") => {
-            format!("{} × {} px", positive("width")?, positive("height")?)
+            let mut description = format!("{} × {} px", positive("width")?, positive("height")?);
+            if let Ok(levels) = positive("mipLevels") {
+                description.push_str(&format!(" · {levels} mip level{}", if levels == 1 { "" } else { "s" }));
+            }
+            if let Some(format) = reply["graphicsFormat"].as_str().filter(|format| {
+                !format.is_empty() && format.len() <= 64
+                    && format.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            }) {
+                description.push_str(&format!(" · {format}"));
+            }
+            description
         }
         _ => anyhow::bail!("Unrecognized Unity import"),
     };
@@ -84,6 +103,11 @@ async fn inspect(
             && result["sha256"] == receipt.sha256
             && result["guid"] == guid
             && settings::identity(&root, path).as_ref() == Some(&guid)
+            && result.get("metadata").is_none_or(|hash| {
+                hash.as_str().is_some_and(|expected| {
+                    forge::read_source(&root, &meta).is_ok_and(|bytes| forge::digest(&bytes) == expected)
+                })
+            })
             && same(),
         "Import changed"
     );
@@ -267,5 +291,21 @@ mod tests {
             .unwrap()
             .contains("2.00 s")
         );
+    }
+
+    #[test]
+    fn exposes_unity_imported_geometry_and_texture_settings_when_available() {
+        let mut model = json!({
+            "type":"GameObject", "usable":true, "meshes":3, "uniqueMeshes":2,
+            "importedVertices":50, "importedTriangles":16,
+        });
+        assert_eq!(describe(Path::new("lamp.glb"), &model).unwrap(),
+            "Unity loaded GameObject · 3 mesh uses · 2 distinct · 50 vertices · 16 triangles in triangle submeshes");
+        model["uniqueMeshes"] = json!(4);
+        assert_eq!(describe(Path::new("lamp.glb"), &model).unwrap(), "Unity loaded GameObject · 3 mesh uses");
+        let texture = json!({"type":"Texture2D","usable":true,"width":32,"height":16,
+            "mipLevels":1,"graphicsFormat":"R8G8B8A8_SRGB"});
+        assert_eq!(describe(Path::new("lamp.png"), &texture).unwrap(),
+            "Unity loaded Texture2D · 32 × 16 px · 1 mip level · R8G8B8A8_SRGB");
     }
 }
