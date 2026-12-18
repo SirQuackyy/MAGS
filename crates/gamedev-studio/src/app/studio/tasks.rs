@@ -235,6 +235,7 @@ impl View {
                     studio.db.latest_asset_review(&self.idea, asset).ok().flatten()
                 }).filter(|current| exact_review(shown, current)) {
                     s.inspect_submission(current, cx);
+                    w.focus(&s.focus, cx);
                 }
             }
         }
