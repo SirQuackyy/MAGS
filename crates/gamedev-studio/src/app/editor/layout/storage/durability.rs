@@ -12,7 +12,7 @@ use std::{
 const CHILD: &str = "MAGS_LAYOUT_DURABILITY_CHILD";
 const READY: &str = "crash-ready";
 const PREFIX: &str = "mags-layout-durability-";
-const STAGES: [&str; 4] = ["written", "synced", "installed", "durable"];
+pub(in crate::app::editor::layout) const STAGES: [&str; 4] = ["written", "synced", "installed", "durable"];
 const PRIMARY: &str = "layouts.json";
 const BACKUP: &str = "layouts.json.bak";
 const DAMAGED: &str = "layouts.json.damaged";
@@ -54,7 +54,7 @@ pub(super) fn point(path: &Path, stage: &str) {
     });
 }
 
-fn groups(mode: Mode) -> tool_dock::Placement {
+pub(in crate::app::editor::layout) fn groups(mode: Mode) -> tool_dock::Placement {
     let mut tool = tool_dock::Placement::default();
     tool.tabs.set(Tab::Materials, true);
     match mode {
@@ -64,6 +64,13 @@ fn groups(mode: Mode) -> tool_dock::Placement {
             tool.tabs.set(Tab::Lighting, true);
             tool.context_tabs.set(Tab::Vfx, true);
         }
+    }
+    let tab = if mode == Mode::Review { Tab::Vfx } else { Tab::Lighting };
+    let edge = if mode == Mode::Playtest { tool_dock::splits::Edge::Below } else { tool_dock::splits::Edge::Left };
+    let mut tool = tool.split_tab(tab, tool_dock::splits::Pane::Scene, edge, 0.3, false).unwrap();
+    if mode != Mode::Studio {
+        tool.floating_tools[0] = Some(serde_json::from_value(serde_json::json!([84, 60, 520, 390])).unwrap());
+        assert!(tool.remember_floating_tab(tab));
     }
     tool
 }
@@ -87,12 +94,7 @@ fn children(scenario: &str) -> [&'static str; 2] {
     }
 }
 
-fn stop_during(spec: &str) {
-    let parts: Vec<_> = spec.split('/').collect();
-    let [scenario, file, stage] = parts.as_slice() else {
-        panic!("Missing phase")
-    };
-    assert!(children(scenario).contains(file) && STAGES.contains(stage));
+pub(in crate::app::editor::layout) fn child_path(name: &str) -> PathBuf {
     let dir = env::current_dir().unwrap().canonicalize().unwrap();
     assert_eq!(
         dir.parent().unwrap(),
@@ -107,7 +109,20 @@ fn stop_during(spec: &str) {
     assert_eq!(dir.read_dir().unwrap().count(), 0);
     let folder = dir.join("preferences");
     fs::create_dir(&folder).unwrap();
-    let path = folder.join(PRIMARY);
+    folder.join(name)
+}
+
+pub(in crate::app::editor::layout) fn arm_termination(file: &str, stage: &str) {
+    arm(file, stage, Fault::PauseForTermination);
+}
+
+fn stop_during(spec: &str) {
+    let parts: Vec<_> = spec.split('/').collect();
+    let [scenario, file, stage] = parts.as_slice() else {
+        panic!("Missing phase")
+    };
+    assert!(children(scenario).contains(file) && STAGES.contains(stage));
+    let path = child_path(PRIMARY);
     let mut value = if *scenario == "first" {
         Layouts::default()
     } else {
@@ -121,9 +136,43 @@ fn stop_during(spec: &str) {
         value.active = Mode::Review;
         value.tools[0] = groups(Mode::Review);
     }
-    arm(file, stage, Fault::PauseForTermination);
+    arm_termination(file, stage);
     value.write(&path, *scenario == "repair").unwrap();
     panic!("Missed expected process exit")
+}
+
+pub(in crate::app::editor::layout) fn terminate_writer(
+    test: &str, variable: &str, spec: &str, stage: &str,
+) -> tempfile::TempDir {
+    let dir = tempfile::Builder::new().prefix(PREFIX).tempdir().unwrap();
+    let mut child = Command::new(env::current_exe().unwrap())
+        .current_dir(dir.path())
+        .args(["--exact", test, "--test-threads=1"])
+        .env(variable, spec)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let marker = dir.path().join(READY);
+    let reached = loop {
+        if fs::read_to_string(&marker).is_ok_and(|s| s == stage) {
+            break true;
+        }
+        if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+            break false;
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let killed = child.kill();
+    let status = child.wait().unwrap();
+    assert!(reached && killed.is_ok() && !status.success(), "Did not terminate at {spec}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(status.signal(), Some(9), "{spec}");
+    }
+    dir
 }
 
 #[test]
@@ -136,35 +185,8 @@ fn layout_publication_process_exit_and_restart() {
     for scenario in ["first", "update", "repair"] {
         for file in children(scenario) {
             for stage in STAGES {
-                let dir = tempfile::Builder::new().prefix(PREFIX).tempdir().unwrap();
                 let spec = format!("{scenario}/{file}/{stage}");
-                let mut child = Command::new(env::current_exe().unwrap())
-                    .current_dir(dir.path())
-                    .args(["--exact", test.as_str(), "--test-threads=1"])
-                    .env(CHILD, &spec)
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-                    .unwrap();
-                let deadline = Instant::now() + Duration::from_secs(5);
-                let marker = dir.path().join(READY);
-                let reached = loop {
-                    if fs::read_to_string(&marker).is_ok_and(|s| s == stage) {
-                        break true;
-                    }
-                    if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
-                        break false;
-                    }
-                    thread::sleep(Duration::from_millis(10));
-                };
-                let killed = child.kill();
-                let status = child.wait().unwrap();
-                assert!(reached && killed.is_ok() && !status.success(), "Did not terminate at {spec}");
-                #[cfg(unix)]
-                {
-                    use std::os::unix::process::ExitStatusExt;
-                    assert_eq!(status.signal(), Some(9), "{spec}");
-                }
+                let dir = terminate_writer(&test, CHILD, &spec, stage);
                 let path = dir.path().join("preferences").join(PRIMARY);
                 let installed = matches!(stage, "installed" | "durable");
                 let mut value = Layouts::load(&path);

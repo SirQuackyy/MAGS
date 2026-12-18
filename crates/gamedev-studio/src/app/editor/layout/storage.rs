@@ -11,7 +11,7 @@ use std::{
 };
 
 #[cfg(test)]
-mod durability;
+pub(super) mod durability;
 
 type Hash = [u8; 32];
 
@@ -173,6 +173,11 @@ fn backup<T: Preference>(path: &Path) -> Result<Option<(T, Hash)>> {
     let value =
         decode::<T>(copy.json.as_bytes())?.ok_or_else(|| anyhow!("Invalid layout backup"))?;
     Ok(Some((value, hash(&data))))
+}
+
+#[cfg(test)]
+pub(super) fn read_verified_backup<T: Preference>(path: &Path) -> Result<Option<T>> {
+    Ok(backup::<T>(path)?.map(|(value, _)| value))
 }
 
 fn inspect<T: Preference>(path: &Path, raw: Option<&[u8]>) -> Result<(T, Source)> {

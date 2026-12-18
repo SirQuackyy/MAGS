@@ -2,6 +2,8 @@
 //! read the presets and cannot overwrite the user's named copies.
 use super::*;
 #[cfg(test)]
+mod durability;
+#[cfg(test)]
 mod migration;
 mod moves;
 #[cfg(debug_assertions)]
