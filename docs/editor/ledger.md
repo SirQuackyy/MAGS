@@ -2062,3 +2062,9 @@ Locked desktop passed 1,066 and both shells repainted 396 page observations. See
 ## Current Companion contract rerun
 
 The iOS tree recorded in `pass100/companion-contract-p45/verified.json` produced 55 Swift PASS reports across contracts, sync, artifacts and repair. The Agent request contract suite also passed. Node passed six repository and tool-routing checks, and Python passed four merge-simulator fixture checks. The first standalone artifact and repair invocations included an unrelated source file without its sign-in dependencies. Both passed after using the suites’ own data and transport sources. These checks used injected transports. They do not establish signed physical-device, live relay or delivery parity.
+
+## Integrated locked suites and installed tool inventory
+
+The current macOS workspace recheck passed 2,878 Rust test cases with zero failures and 28 ignored across 24 test targets. The standalone editor-lab suite ran 803 cases with one skip and zero failures. The first full runs exposed two missing human-only tool-parity rows and an Inspector fixture still expecting the old case count. The documentation now reflects the reviewed tweak and sprite-sheet actions. The Inspector verifier expects 31 base cases or 33 with the two script cases, and it still rejects stale counts. These were documentation and test-fixture changes.
+
+A fresh role-scoped MCP executable listed 191 tools across eight roles and matched all 66 approved destinations. The regenerated inventory, input table and form schemas matched the checked-in files byte for byte. Native macOS keyboard runs passed 60 composer observations, 65 guard observations and 26 focus and menu observations in isolated fixtures. IME input was simulated. See `pass100/compiled-inventory-p45/verification.json`, `pass100/keyboard-regression-p45` and `impact54/studio100p45-workspace-recheck.log`. No shortcuts were dispatched to a physical Windows or Linux desktop.
