@@ -1,7 +1,6 @@
 //! Failure reports travel through the existing redacted task summary channel.
 //! Model advice is data, not permission to perform actions or change gates.
 use super::*;
-use sha2::{Digest, Sha256};
 
 #[derive(serde::Deserialize)]
 struct Advice {
@@ -21,7 +20,7 @@ fn incident_fingerprint(reason: &str) -> String {
         ).unwrap()
     });
     let normalized = RUN.replace(reason, "${1}run/${2}");
-    format!("{:x}", Sha256::digest(normalized.as_bytes()))
+    crate::phone_assets::digest(&normalized)
 }
 
 #[test]
@@ -40,7 +39,7 @@ fn repeated_runner_errors_ignore_only_the_random_log_directory() {
         assert_ne!(original, incident_fingerprint(&other));
     }
     let other = "harness error: unrelated failure";
-    assert_eq!(incident_fingerprint(other), format!("{:x}", Sha256::digest(other.as_bytes())));
+    assert_eq!(incident_fingerprint(other), "e88d953d00e0435778c12df844ab91325ed0cc756562c595cc78233d00245a2a");
 }
 
 fn protected(text: &str) -> bool {
