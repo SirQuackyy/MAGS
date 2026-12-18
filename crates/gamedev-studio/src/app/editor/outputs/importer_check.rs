@@ -76,7 +76,7 @@ fn side(name: &str, photo: Option<&Photo>, report: Option<&evidence::Measurement
         .gap_1()
         .child(label(name).text_xs())
         .when_some(
-            photo.map(|p| format!("Source {} × {} px", p.width, p.height)),
+            photo.map(|p| format!("Source {}×{}", p.width, p.height)),
             |d, text| d.child(label(text).text_xs()),
         )
         .when_some(report, |d, measure| {
@@ -115,6 +115,7 @@ impl StudioApp {
             card = card
                 .child(
                     row()
+                        .items_start()
                         .gap_2()
                         .child(match &report.current {
                             Some(current) => {
