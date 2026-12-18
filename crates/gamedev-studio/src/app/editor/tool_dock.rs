@@ -18,6 +18,9 @@ pub(super) struct Placement {
     pub extra_tabs: [tabs::Tabs; tabs::TabGroup::EXTRA.len()],
     #[serde(default, rename = "floatingTools", skip_serializing_if = "no_floating_tools")]
     pub(super) floating_tools: [Option<floating::Placement>; tabs::TabGroup::EXTRA.len()],
+    #[serde(default, rename = "activeFloatingTool", skip_serializing_if = "Option::is_none",
+        serialize_with = "tabs::serialize_optional_tab", deserialize_with = "tabs::deserialize_optional_tab")]
+    active_floating_tool: Option<Tab>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topology: Option<splits::Topology>,
     pub below: bool,
@@ -42,6 +45,7 @@ impl Default for Placement {
             lower_tabs: Default::default(),
             extra_tabs: Default::default(),
             floating_tools: Default::default(),
+            active_floating_tool: None,
             topology: None,
             below: false,
             leading: false,
@@ -59,6 +63,7 @@ impl Placement {
             && Self::LOWER.contains(&self.lower_fraction)
             && self.valid_tab_groups()
             && self.floating_tools.iter().zip(self.extra_tabs).all(|(place, tabs)| place.is_none() || !tabs.is_empty())
+            && self.active_floating_tool.is_none_or(|tab| self.floating_tab(tab))
             && self.topology.map_or(self.extra_groups() == 0, |tree| tree.valid(self.extra_groups()))
     }
     // Old presets allowed splitter sizes outside today's range. A bad

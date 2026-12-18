@@ -177,6 +177,7 @@ impl Opening {
 #[derive(Default)]
 pub(super) struct Windows {
     pub main: Option<AnyWindowHandle>,
+    pub restored_tool_route: bool,
     pub panes: [Option<Pane>; Group::ALL.len()],
     opening: [Option<Arc<Opening>>; Group::ALL.len()],
     changed: Option<Instant>,
@@ -292,6 +293,11 @@ impl Editor {
             .is_none()
             .then(Placement::centered);
         self.layouts.place(self.mode, g, next);
+        if next.is_some() && g.tool_index().is_some() {
+            if let Some(&tab) = self.dock.history.first() {
+                self.layouts.tools[self.mode as usize].remember_floating_tab(tab);
+            }
+        }
         self.maximized = false;
         self.save_layout();
     }

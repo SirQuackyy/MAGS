@@ -82,6 +82,7 @@ impl Layouts {
         if let Some(n) = group.tool_index() {
             if value.is_none() || !self.tools[i].extra_tabs[n].is_empty() {
                 self.tools[i].floating_tools[n] = value;
+                self.tools[i].forget_closed_floating_tab();
             }
             return;
         }

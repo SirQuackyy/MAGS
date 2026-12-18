@@ -1683,6 +1683,14 @@ impl StudioApp {
                 return;
             }
         }
+        if visible && !std::mem::replace(&mut e.windows.restored_tool_route, true)
+            && self.tab == Tab::Home && !self.palette_open
+        {
+            if let Some(tab) = e.layouts.tools[e.mode as usize].restored_floating_tab() {
+                self.tab = tab;
+                cx.notify();
+            }
+        }
         e.journal.frame_tick(cx);
         if e.lower!=Panel::Project || (e.mode==Mode::Playtest && !e.journal.browsing && !e.maximized) || (!e.detached(Group::Assets) && (self.tab!=Tab::Home || e.maximized && e.panel!=Panel::Project)) {
             e.project.suspend(cx);

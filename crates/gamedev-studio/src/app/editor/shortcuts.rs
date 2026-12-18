@@ -1268,6 +1268,10 @@ impl StudioApp {
                 }
                 e.maximized = false;
                 self.go_tab(t);
+                let e = &mut self.editor;
+                if e.layouts.tools[e.mode as usize].remember_floating_tab(t) {
+                    e.persist_layout(false);
+                }
             }
             Command::Legacy => {
                 e.legacy = !e.legacy;

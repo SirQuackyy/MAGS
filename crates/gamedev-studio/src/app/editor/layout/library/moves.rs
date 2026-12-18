@@ -296,6 +296,7 @@ impl Move {
                 next.windows[i] = Default::default();
                 next.previews[i] = Default::default();
                 next.tools[i].floating_tools = Default::default();
+                next.tools[i].forget_closed_floating_tab();
             }
             Self::Undo => {
                 if let Some(previous) = prior {
@@ -1104,13 +1105,15 @@ mod tests {
         let base = prefs;
         let option = Move::Window(Group::Tool1, true);
         assert!(Move::choices(prefs, Tab::Lighting, false).contains(&option));
-        let detached = option.preview(prefs, None);
+        let mut detached = option.preview(prefs, None);
+        assert!(detached.tools[0].remember_floating_tab(Tab::Lighting));
         let saved = Snapshot::new("Lighting desk".to_owned(), detached).with_active_tool(Tab::Lighting);
         let serialized = serde_json::to_vec(&saved).unwrap();
         let restored: Snapshot = serde_json::from_slice(&serialized).unwrap();
         restored.apply(&mut prefs);
         assert_eq!(prefs, detached);
         assert_eq!(restored.active_tool(), Some(Tab::Lighting));
+        assert_eq!(prefs.tools[0].restored_floating_tab(), Some(Tab::Lighting));
         assert_eq!(Move::DockAll.preview(detached, None), base);
         prefs.tools[0].forget_tab(Tab::Lighting);
         assert_eq!(prefs.placement(Mode::Studio, Group::Tool1), None);

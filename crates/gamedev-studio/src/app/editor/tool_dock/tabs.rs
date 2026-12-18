@@ -161,7 +161,41 @@ pub(super) fn extra_empty(groups: &[Tabs; TabGroup::EXTRA.len()]) -> bool {
     groups.iter().all(Tabs::is_empty)
 }
 
+pub(super) fn serialize_optional_tab<S: Serializer>(tab: &Option<Tab>, serializer: S) -> Result<S::Ok, S::Error> {
+    tab.map(|tab| nav::meta(tab).id).serialize(serializer)
+}
+
+pub(super) fn deserialize_optional_tab<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Tab>, D::Error> {
+    Option::<String>::deserialize(deserializer)?.map(|id| {
+        nav::parse(&id).ok_or_else(|| serde::de::Error::custom("Unknown floating tool tab"))
+    }).transpose()
+}
+
 impl Placement {
+    pub(super) fn floating_tab(&self, tab: Tab) -> bool {
+        let group = self.tab_group(tab);
+        group.extra() && self.floating_tools[group.extra_index()].is_some()
+    }
+
+    pub(in crate::app::editor) fn remember_floating_tab(&mut self, tab: Tab) -> bool {
+        if self.active_floating_tool == Some(tab) || !self.floating_tab(tab) {
+            return false;
+        }
+        self.active_floating_tool = Some(tab);
+        true
+    }
+
+    pub(in crate::app::editor) fn forget_closed_floating_tab(&mut self) {
+        self.active_floating_tool = self.active_floating_tool.filter(|&tab| self.floating_tab(tab));
+    }
+
+    pub(in crate::app::editor) fn restored_floating_tab(&self) -> Option<Tab> {
+        self.active_floating_tool.or_else(|| {
+            self.floating_tools.iter().zip(self.extra_tabs.iter())
+                .find_map(|(place, tabs)| place.as_ref().and_then(|_| tabs.iter().next()))
+        })
+    }
+
     pub(in crate::app::editor) fn extra_groups(&self) -> u8 {
         TabGroup::EXTRA.iter().copied().filter(|&group| !group.list(self).is_empty())
             .fold(0, |bits, group| bits | Pane::from(group).bit())
@@ -222,6 +256,7 @@ impl Placement {
             return false;
         }
         self.prune_group(group);
+        self.forget_closed_floating_tab();
         true
     }
 
@@ -264,6 +299,7 @@ impl DropTarget {
             target.move_to(tab, to);
         }
         placement.prune_group(from);
+        placement.forget_closed_floating_tab();
         Some((placement, to))
     }
 }
