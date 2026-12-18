@@ -35,11 +35,11 @@ On Mac or iPhone, [sign in and choose a project](docs/aws-accounts.md) to connec
 **MAGS stands for _Multi Agent Game Studio_.** It's a native desktop app for Windows, macOS
 and Linux that turns your Codex subscription into a small game-dev crew for **Unity**.
 
-The [iPhone and iPad companion](ios/README.md) can generate and playtest levels offline. With a configured service, it can also review jobs, edit project notes and exchange verified checkpoints. GitHub provides Xcode source and a Simulator app. Installing on a physical device requires Apple signing.
+The [iPhone and iPad companion](ios/README.md) can generate and playtest levels offline. With a connected account and project, you can follow desktop and hosted runs, inspect task and merge checks, and send supported review and recovery actions. Merge approval requires a current, shareable review. GitHub provides Xcode source and a Simulator app. Installing on a physical device requires Apple signing.
 
 You describe what you want — *"add a double jump with dust puffs and a sound"* — and a team of
 specialist AI agents plans it, writes the C#, makes the art and audio, tests it in your open
-Unity Editor and hands it back for review. **Nothing lands in your project until you say so.**
+Unity Editor and hands it back for review. **Project changes go through verification and your configured approval gates.**
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/stats-dark.svg">
@@ -120,10 +120,12 @@ generated catalog of every studio capability, so plans use the right specialist 
 | | step | what happens |
 |:-:|---|---|
 | 🧠 | **Plan** | A router decides what kind of request it is; the Orchestrator drafts a *Feature Blueprint* — tasks, roles, assets, tests — and the systems and QA agents critique it. |
-| 🛂 | **Approve** | You approve the blueprint, tighten its constraints, or reject it with feedback. |
-| 🛠️ | **Build** | Agents run in parallel in isolated git worktrees, each limited to its own files and tools. Assets go to a staging area and through automated checks. |
+| 🛂 | **Approve** | You can approve, revise or reject the blueprint. If automatic approval is enabled, MAGS still checks required dependencies and project policy before starting. |
+| 🛠️ | **Build** | Independent tasks can run in parallel in isolated Git worktrees. Tasks with declared inputs wait for the required producer or approved artifact revision. Assets go to staging for automated checks and review. |
 | 👀 | **Review** | You accept, reject or send back each asset with a note. |
-| ✅ | **Merge** | Compile, tests, code health, golden images, licenses and save migrations are checked, then the feature is merged into your project — locally, with one-click undo. |
+| ✅ | **Merge** | MAGS checks the integration candidate against the project’s required gates. If a repair changes the candidate or the destination advances, verification runs again before publication. |
+
+When a run is waiting, open its task or merge checks to see which dependency, resource or review it needs. If disk space interrupts verification after a task has saved a pinned output, MAGS can resume the check when storage is ready and keep the completed work. See the [storage and recovery guide](docs/storage-management.md).
 
 For small tweaks, **⚡ Quick Edit** skips the blueprint: one agent, a compile-checked diff, *Apply* or *Discard*.
 
@@ -345,6 +347,8 @@ The full guide — with every file location, and the few internal names that sti
 | | |
 |---|---|
 | [Cloud and iPhone](docs/cloud-sync.md) | setup, routing diagrams, tool coverage and two-way verification |
+| [Blueprint scheduling](docs/blueprint-scheduling.md) | dependencies, approval and task readiness |
+| [Storage and recovery](docs/storage-management.md) | Unity scratch space, wait states and safe recovery |
 | [Setup](docs/SETUP.md) | install, first run, where everything lives |
 | [Features](docs/FEATURES.md) | the full feature catalog |
 | [Project layout](docs/project-layout.md) | folders, roles, write allowlists, tools |
