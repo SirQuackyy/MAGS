@@ -184,7 +184,7 @@ pub(super) fn prepare(
         single: Some((dir, new.path)),
         note,
         warning,
-        pair: None,
+        ..Default::default()
     })
 }
 

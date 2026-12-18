@@ -170,6 +170,11 @@ impl Comparison {
         if let Some(note) = &self.media.note {
             panel = panel.child(div().text_color(rgb(0x94c9ff)).child(note.clone()));
         }
+        if let Some(rows) = self.media.geometry_label() {
+            panel = panel
+                .child(label("Source geometry · Current → Proposed"))
+                .children(rows.map(|value| div().child(value)));
+        }
         if let Some(why) = self.media.warning {
             panel = panel.child(div().text_color(rgb(WARN)).child(why));
         }

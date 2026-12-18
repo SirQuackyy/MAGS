@@ -41,6 +41,23 @@ def inputs():
             for ext, content in (("glb", model), ("bin", data))}
 
 
+def expected_impact(files):
+    data = files[STAGE+"Lantern.glb"]
+    length = struct.unpack_from("<I", data, 12)[0]
+    manifest = json.loads(data[20:20+length])
+    primitives = [p for mesh in manifest["meshes"] for p in mesh["primitives"]]
+    accessors = manifest["accessors"]
+    triangles = sum(accessors[p.get("indices", p["attributes"]["POSITION"])]["count"] // 3
+                    for p in primitives)
+    vertices = sum(accessors[p["attributes"]["POSITION"]]["count"] for p in primitives)
+    impact = json.dumps([f"Triangles · {triangles} → {triangles}",
+                         f"Source vertices · {vertices} → {vertices}",
+                         f"Meshes · {len(primitives)} → {len(primitives)}"], ensure_ascii=False)
+    link = 'Some("Linked by both versions")'
+    return [f"MAGS_MODEL_IMPACT {step} {link} {('None' if i < 3 else 'Some('+impact+')')}"
+            for i, step in enumerate(STEPS[1:-1])]
+
+
 def verify(log, files):
     need(not any(t in log for t in ("MAGS_AUDIO_BLUR", "MAGS_VARIANT_GUARD", "panicked at", "MAGS_RECEIPT",
                                      "MAGS_CHECK_FAILED", "can_decide=true")), "Interrupted or unsafe review")
@@ -59,6 +76,8 @@ def verify(log, files):
     owners = ["MAGS_VARIANT_OWNER open home"] + [f"MAGS_VARIANT_OWNER {s} mesh {doc} {doc}" for s in held]
     need([s for s in log.splitlines() if s.startswith("MAGS_VARIANT_OWNER ")]
          == owners + ["MAGS_VARIANT_OWNER finish home"], "Owner or document changed")
+    need([s for s in log.splitlines() if s.startswith("MAGS_MODEL_IMPACT ")]
+         == expected_impact(files), "Wrong dependency relationship or source geometry")
     for i, (view, page) in enumerate(zip(views, pages)):
         need(view["offline"] == "true", "Unexpected connection")
         if i in (0, 6):

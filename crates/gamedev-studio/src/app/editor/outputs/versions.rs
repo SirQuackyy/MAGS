@@ -2,6 +2,7 @@
 //! bounded, private copy of the two reviewed versions. Removing the selection
 //! releases both. Approval still checks the actual worktree and staging files.
 use super::*;
+use crate::preview::ModelGeometry;
 use std::io::Write;
 use studio_core::review::{ImportChange, IncludedFile};
 
@@ -12,6 +13,7 @@ pub(super) struct Media {
     pub(super) pair: Option<Pair>,
     single: Option<(tempfile::TempDir, PathBuf)>,
     linked: std::collections::BTreeMap<String, &'static str>,
+    geometry: [Option<ModelGeometry>; 2],
     pub(super) note: Option<String>,
     pub(super) warning: Option<&'static str>,
 }
@@ -52,6 +54,27 @@ impl Media {
 
     pub(super) fn link_label(&self, name: &str) -> Option<&'static str> {
         self.linked.get(name).copied()
+    }
+
+    pub(super) fn observe_geometry(&mut self, viewer: &AssetPreview) {
+        if let Some((current, proposed)) = self.pair.as_ref()
+            .filter(|pair| pair.kind == AssetKind::Model)
+            .map(|pair| (pair.path(true), pair.path(false)))
+        {
+            let side = [current, proposed].iter().position(|path| viewer.path.as_deref() == Some(*path));
+            if let Some(side) = side {
+                self.geometry[side] = viewer.model_geometry();
+            }
+        }
+    }
+
+    pub(super) fn geometry_label(&self) -> Option<[String; 3]> {
+        let [Some(current), Some(proposed)] = self.geometry else { return None };
+        Some([
+            format!("Triangles · {} → {}", current.triangles, proposed.triangles),
+            format!("Source vertices · {} → {}", current.vertices, proposed.vertices),
+            format!("Meshes · {} → {}", current.meshes, proposed.meshes),
+        ])
     }
 }
 

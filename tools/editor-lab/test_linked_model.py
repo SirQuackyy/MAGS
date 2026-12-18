@@ -3,13 +3,13 @@ import json
 import struct
 import unittest
 
-from linked_model import CURRENT, STAGE, STEPS, inputs, sha, verify
+from linked_model import CURRENT, STAGE, STEPS, expected_impact, inputs, sha, verify
 
 
 def trace(files):
     doc = sha(files[STAGE + "Lantern.glb"])
     a, b = [sha(files[folder + "Lantern.bin"]) for folder in (CURRENT, STAGE)]
-    lines = []
+    lines = expected_impact(files)
     for i, step in enumerate(STEPS):
         page, kind = ("Home", "none") if i in (0,6) else ("Review", "mesh")
         for _ in range(2 if i in (4,5) else 1):
@@ -46,7 +46,8 @@ class LinkedModel(unittest.TestCase):
         for source, bad in [("x=1 ", "x=2 "), ("x=1 ", "x=nan "), ("current=true", "current=false"),
                             ("MAGS_LINKED orbit", "MAGS_LINKED zoom"), ("setting=1", "setting=0"),
                             ("before=finish tab=Home", "before=finish tab=Review"),
-                            ("offline=true", "offline=false"),
+                            ("offline=true", "offline=false"), ("Linked by both", "Linked by one"),
+                            ("Triangles ·", "Vertices ·"),
                             (sha(files[CURRENT+"Lantern.bin"]), "e"*64)]:
             with self.subTest(source=source), self.assertRaises(ValueError):
                 verify(log.replace(source, bad), files)

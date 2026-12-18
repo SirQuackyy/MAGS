@@ -23,6 +23,13 @@ mod clip_probe;
 mod levels;
 pub(crate) use uv_review::ModelViewChanged;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ModelGeometry {
+    pub meshes: usize,
+    pub triangles: usize,
+    pub vertices: usize,
+}
+
 pub struct MeshState {
     #[cfg(debug_assertions)]
     probe: clip_probe::Probe,
@@ -88,6 +95,15 @@ fn to_render_image(img: image::RgbaImage) -> Arc<RenderImage> {
 }
 
 impl AssetPreview {
+    pub(crate) fn model_geometry(&self) -> Option<ModelGeometry> {
+        let Content::Mesh(mesh) = &self.content else { return None };
+        Some(ModelGeometry {
+            meshes: mesh.scene.meshes.len(),
+            triangles: mesh.scene.triangle_count(),
+            vertices: mesh.scene.meshes.iter().map(|mesh| mesh.source_vertex_count).sum(),
+        })
+    }
+
     pub fn new() -> Self {
         Self { path: None, kind: None, previews: vec![], report: Value::Null, content: Content::Empty, generation: 0, review_view: None, compact: false, review_panel: false, audio_session: None }
     }
@@ -413,6 +429,9 @@ impl AssetPreview {
                             }
                             Err(e) => Content::Error(format!("{e:#}")),
                         };
+                        if this.review_panel {
+                            cx.emit(ModelViewChanged);
+                        }
                         cx.notify();
                     });
                 })

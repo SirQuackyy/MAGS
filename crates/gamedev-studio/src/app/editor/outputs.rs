@@ -1117,6 +1117,11 @@ impl StudioApp {
                             if kind == AssetKind::Model {
                                 cx.subscribe(&viewer, |app, source, _: &crate::preview::ModelViewChanged, cx| {
                                     if app.editor.outputs.viewer.as_ref() == Some(&source) {
+                                        if let Some(change) = app.editor.outputs.loaded.as_mut()
+                                            .and_then(|loaded| loaded.comparison.as_mut())
+                                        {
+                                            change.media.observe_geometry(source.read(cx));
+                                        }
                                         cx.notify();
                                     }
                                 }).detach();
@@ -2714,6 +2719,11 @@ impl StudioApp {
                         let size = b.viewer.as_ref().and_then(|v|v.read(app).review_size()).unwrap_or_default();
                         println!("MAGS_SIZE before={step} x={:.4} y={:.4} z={:.4}", size[0],size[1],size[2]);
                         println!("MAGS_VARIANT before={step} pair={} current={} kind={kind} value={value:.2} setting={setting:.2} offline={}", b.loaded.as_ref().and_then(|l|l.comparison.as_ref()).is_some_and(|c|c.media.pair.is_some()), b.media_current,s.editor.lab.is_some());
+                        if linked {
+                            if let Some(change) = b.loaded.as_ref().and_then(|l| l.comparison.as_ref()) {
+                                println!("MAGS_MODEL_IMPACT {step} {:?} {:?}", change.media.link_label("Lantern.bin"), change.media.geometry_label());
+                            }
+                        }
                     }
                     if video {
                         let times=b.loaded.as_ref().map(|l|l.times.as_slice()).unwrap_or_default();
