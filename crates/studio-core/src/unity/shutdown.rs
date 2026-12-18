@@ -30,13 +30,26 @@ fn in_shutdown(log: &Path) -> bool {
     }
     let text = String::from_utf8_lossy(&tail);
     let mut lines = text.lines().map(str::trim);
-    lines.any(|line| line == "Cleanup mono")
-        && lines.next() == Some("CodeReloadManager destroyed")
-        && lines.all(|line| {
-            line.is_empty()
-                || line.starts_with("info: Unity.ILPP.")
-                || (line.starts_with("ALC ILPP context ") && line.ends_with(" is unloading"))
-        })
+    if !lines.any(|line| line == "Cleanup mono")
+        || lines.next() != Some("CodeReloadManager destroyed")
+    {
+        return false;
+    }
+    // The IL postprocessor can also emit a paired .NET host shutdown
+    // notice. An incomplete notice or any new work resets the watchdog.
+    while let Some(line) = lines.next() {
+        if line == "info: Microsoft.Hosting.Lifetime[0]" {
+            if lines.next() != Some("Application is shutting down...") {
+                return false;
+            }
+        } else if !(line.is_empty()
+            || line.starts_with("info: Unity.ILPP.")
+            || (line.starts_with("ALC ILPP context ") && line.ends_with(" is unloading")))
+        {
+            return false;
+        }
+    }
+    true
 }
 
 #[derive(Default)]
@@ -106,6 +119,43 @@ mod tests {
         assert!(!watch.stalled(&log, &response, "r", at(792)));
         Ok(())
     }
+    #[test]
+    fn recognizes_brassback_host_shutdown_only_after_a_complete_idle_notice() -> anyhow::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let log = dir.path().join("run.log");
+        let response = dir.path().join("run.response.json");
+        let mut watch = Shutdown::default();
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let prefix =
+            "Cleanup mono\nCodeReloadManager destroyed\ninfo: Microsoft.Hosting.Lifetime[0]\n";
+        let terminal = format!("{prefix}      Application is shutting down...\ninfo: Unity.ILPP.Runner.PostProcessingAssemblyLoadContext[0]\n      ALC ILPP context 1 is unloading\n");
+        std::fs::write(
+            &response,
+            format!(r#"{{"id":"run","protocol":{PROTOCOL},"ok":true}}"#),
+        )?;
+        for (i, extra) in [
+            "",
+            "Application started\n",
+            "Application is shutting down...\nImporting assets\n",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            std::fs::write(&log, format!("{prefix}{extra}"))?;
+            let t = i as u64 * 200;
+            assert!(!watch.stalled(&log, &response, "run", at(t)));
+            assert!(!watch.stalled(&log, &response, "run", at(t + 120)));
+        }
+        std::fs::write(&log, terminal)?;
+        assert!(!watch.stalled(&log, &response, "run", at(600)));
+        assert!(!watch.stalled(&log, &response, "run", at(689)));
+        assert!(!watch.stalled(&log, &response, "wrong", at(690)));
+        assert!(watch.stalled(&log, &response, "run", at(690)));
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     #[ignore = "real shutdown grace interval; run with a private XDG_DATA_HOME"]
@@ -132,7 +182,7 @@ echo "$$" >> "$root/attempts"
 id=$(basename "$response" .response.json)
 printf '{"id":"%s","protocol":1,"ok":true,"result":{}}' "$id" > "$response"
 if [ -e "$root/recovered" ]; then exit 0; fi
-printf 'Cleanup mono\nCodeReloadManager destroyed\n' > "$log"
+printf 'Cleanup mono\nCodeReloadManager destroyed\ninfo: Microsoft.Hosting.Lifetime[0]\n      Application is shutting down...\ninfo: Unity.ILPP.Runner.PostProcessingAssemblyLoadContext[0]\n      ALC ILPP context 1 is unloading\n' > "$log"
 exec sleep 150
 "#,
         )?;
