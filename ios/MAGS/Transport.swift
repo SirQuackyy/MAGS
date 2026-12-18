@@ -299,6 +299,9 @@ struct Transport {
         guard let receipt=try JSONSerialization.jsonObject(with:reply) as? [String:String],
               let state=receipt["state"],receipt["environment"]==environment ||
               (environment=="sandbox" && receipt["environment"]==nil) else {throw Issue.invalid}
+        if op=="disable-enrollment-v1" {
+            guard let routeNonce,receipt["cancelledNonce"]==routeNonce,receipt["environment"]==environment else{throw Issue.invalid}
+        }
         if receipt["routeNonce"] != nil || receipt["alertRoute"] != nil {
             guard let routeNonce,receipt["routeNonce"]==routeNonce,receipt["environment"]==environment,
                   let route=receipt["alertRoute"],route.isDigest else{throw Issue.invalid}

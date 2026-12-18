@@ -86,18 +86,45 @@ import Foundation
         let scoped=AlertEnrollment.select(initial,previous:epoch,inbox:firstInbox)
         precondition(scoped.removalNonce(for:firstInbox,token:nil)==epoch.nonce)
         precondition(scoped.removalNonce(for:otherInbox,token:token)==nil)
+        var cancelled=[[String:String]]()
+        if let file=ProcessInfo.processInfo.environment["MAGS_TEST_CANCELLATION_WIRE"] {
+            let rows=try JSONSerialization.jsonObject(with:Data(contentsOf:URL(fileURLWithPath:file))) as! [[String:Any]]
+            precondition(rows.count==4)
+            cancelled=rows.map { row in
+                var reply=row
+                precondition(reply.removeValue(forKey:"code") as? Int==200)
+                return reply as! [String:String]
+            }
+        }
         for (signedEnvironment,environment) in [("development","sandbox"),("production","production")] {
             for state in ["off","replaced"] {
+                let reply=cancelled.first { $0["state"]==state && $0["environment"]==environment } ??
+                    ["state":state,"environment":environment,"cancelledNonce":nonce]
+                let cancelledNonce=reply["cancelledNonce"]!
                 var api=Transport(profile:profile,token:"offline-fixture"){req in
                     let json=try JSONSerialization.jsonObject(with:req.httpBody!) as! [String:String]
                     precondition(json==["op":"disable-enrollment-v1"+(environment=="production" ? "-production":""),
-                                        "environment":environment,"device":device,"routeNonce":nonce])
-                    return (try JSONSerialization.data(withJSONObject:["state":state,"environment":environment]),
+                                        "environment":environment,"device":device,"routeNonce":cancelledNonce])
+                    return (try JSONSerialization.data(withJSONObject:reply),
                             HTTPURLResponse(url:req.url!,statusCode:200,httpVersion:nil,headerFields:nil)!)
                 }
                 api.signedPushEnvironment=signedEnvironment
-                try await api.disableNotificationEnrollment(scope:scope,device:device,routeNonce:nonce)
+                try await api.disableNotificationEnrollment(scope:scope,device:device,routeNonce:cancelledNonce)
             }
+        }
+        for invalid:[String:String] in [
+            ["state":"off","environment":"sandbox"],
+            ["state":"off","environment":"sandbox","cancelledNonce":UUID().uuidString.lowercased()]
+        ] {
+            var api=Transport(profile:profile,token:"offline-fixture"){req in
+                (try JSONSerialization.data(withJSONObject:invalid),
+                 HTTPURLResponse(url:req.url!,statusCode:200,httpVersion:nil,headerFields:nil)!)
+            }
+            api.signedPushEnvironment="development"
+            do {
+                try await api.disableNotificationEnrollment(scope:scope,device:device,routeNonce:nonce)
+                preconditionFailure("An unsealed or mismatched removal cannot clear the pending entry.")
+            } catch Issue.invalid {}
         }
         let saved=try JSONEncoder().encode(epoch)
         precondition(!String(decoding:saved,as:UTF8.self).contains(token))

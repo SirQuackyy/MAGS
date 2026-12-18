@@ -203,9 +203,9 @@ import UIKit
         let pending=AlertRemovalQueue()
         guard let scope=studio.space?.scope,let inbox=studio.deviceInbox(scope),
               let nonce=pending.nonce(for:inbox) else{return}
-        let version=revision,foreground=studio.foregroundEpoch
+        let version=revision,foreground=studio.foregroundEpoch,wasEnabled=enabled
         func current()->Bool {
-            !Task.isCancelled && !enabled && studio.paired && enrollment===studio &&
+            !Task.isCancelled && enabled==wasEnabled && studio.paired && enrollment===studio &&
             revision==version && foreground==studio.foregroundEpoch &&
             studio.space?.scope==scope && studio.deviceInbox(scope)?.url==inbox.url
         }
@@ -214,11 +214,18 @@ import UIKit
             guard current(),pending.nonce(for:inbox)==nonce else{return}
             try await api.disableNotificationEnrollment(scope:scope,device:device,routeNonce:nonce)
             guard current() else{return}
+            let defaults=UserDefaults.standard
+            if let data=defaults.data(forKey:epochKey),
+               let epoch=try? JSONDecoder().decode(AlertEnrollment.self,from:data),
+               epoch.removalNonce(for:inbox,token:token)==nonce {
+                defaults.removeObject(forKey:epochKey)
+            }
             pending.remove(for:inbox,matching:nonce)
             progress=nil
         } catch {
             guard current() else{return}
-            progress="Off on this iPhone. Server removal will retry when connected."
+            progress=wasEnabled ? "Finishing the previous alert removal. Reconnect to retry." :
+                                  "Off on this iPhone. Server removal will retry when connected."
         }
     }
     func refresh(_ studio:Studio) async {
@@ -238,6 +245,13 @@ import UIKit
         if permission == .denied {await turnOff(studio);return}
         guard let scope=studio.space?.scope,let inbox=studio.deviceInbox(scope) else{return}
         if registered != scope {invalidate();testResult=nil}
+        let pending=AlertRemovalQueue()
+        if pending.nonce(for:inbox) != nil {
+            await remove(studio)
+            guard !Task.isCancelled,enabled,studio.paired,enrollment===studio,version==revision,
+                  foreground==studio.foregroundEpoch,studio.deviceInbox(scope)?.url==inbox.url,
+                  pending.nonce(for:inbox)==nil else{return}
+        }
         UIApplication.shared.registerForRemoteNotifications()
         guard let token else {progress="Waiting for Apple registration…";return}
         do{
@@ -254,7 +268,6 @@ import UIKit
             guard !Task.isCancelled,enabled,scope==studio.space?.scope,studio.paired,
                   enrollment===studio,version==revision,foreground==studio.foregroundEpoch,self.token==token,studio.deviceInbox(scope)?.url==inbox.url else{return}
             binding=route.map{AlertBinding(fingerprint:epoch.fingerprint,scope:scope,route:$0)}
-            AlertRemovalQueue().remove(for:inbox)
             registered=scope
             progress=route==nil ? "Alerts are on. Update the service to open a task from an alert.":nil
         }catch{
