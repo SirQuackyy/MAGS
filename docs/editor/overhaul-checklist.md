@@ -898,9 +898,11 @@ Show in list followed the active scene at physical slot six to build index two a
 
 The signed desktop built a development player through the attached Unity 6000.5.10f1 arm64 Editor. Build Profiles kept the Scene pane visible, showed progress and offered Run last build after the validated receipt arrived. Build left the player stopped. Clicking Run started the standalone process and captured its first rendered fixture scene. Unity reported zero build errors and warnings. The normalized disposable checkout stayed clean through shutdown. The first attempt had already launched successfully, but Unity generated four URP and Player settings edits and the clean-source check refused it. The repeat used a separate commit containing only those generated updates.
 
-The live player bundle exceeded the in-product 128 MiB receipt hash limit. The app recorded its footprint. A separate local verification hashed all 300 output files and verified the local bundle signature. The console still showed the pre-existing Input Manager warning. Release configuration, distribution signing, runner builds and cross-platform launch remain open.
+The original live player bundle exceeded the earlier 128 MiB receipt limit. The later signed desktop rebuilt the player and recorded a digest for all 300 files. An independent streamed read matched its 293,367,045-byte manifest, and strict local bundle signing verification passed. Historical size-only receipts stay unverified. The earlier attached Console check showed the pre-existing Input Manager warning.
 
-**Live evidence**  pass100/local-player-p01/p01b-verified.json · p01b-bundle-check.json · p01b-output-manifest.json · p01b-built.png-small.png · p01b-player.png · p01-dirty-receipt.json · editor-closed.exit
+Publish confirmation now belongs to the current project and the exact review. The regression rejected a stale preview, a different project, a repeated confirmation and changes to version, notes or the upload recipe. These checks used local fixtures. Distribution signing, runner builds, release upload and other-platform launch remain open.
+
+**Live evidence**  pass100/local-player-p01/p01b-verified.json · p01b-bundle-check.json · p01b-output-manifest.json · p01b-built.png-small.png · p01b-player.png · p01-dirty-receipt.json · editor-closed.exit · pass100/local-player-p01/p02-verified.json · pass100/release-scope-p03b/native.log
 
 **Acceptance**  All destination IDs and role lanes reachable. Build to temp, inspect diagnostics and verify publish requires separate intent.
 
