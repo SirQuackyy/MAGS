@@ -22,6 +22,11 @@ impl Snapshot {
     }
 
     fn tiles(&self) -> Vec<Tile> {
+        if let Some(root) = self.tool.topology.and_then(|tree| tree.view(self.tool_assets)) {
+            return [SCENE, TOOLS, INSPECTOR, LOWER].into_iter().zip(root.rectangles(WIDTH, HEIGHT))
+                .filter_map(|(color, rect)| rect.map(|[x, y, w, h]| Tile(color, x, y, w, h)))
+                .collect();
+        }
         let mut boxes = Vec::with_capacity(7);
         let ratio = self.ratios;
         let hierarchy = self.docked(Group::Hierarchy);
@@ -160,8 +165,8 @@ impl Snapshot {
                     .absolute()
                     .left(px(x + 1.))
                     .top(px(y + 1.))
-                    .w(px(w - 1.))
-                    .h(px(h - 1.))
+                    .w(px((w - 1.).max(0.)))
+                    .h(px((h - 1.).max(0.)))
                     .bg(rgb(color))
             }))
     }

@@ -5,6 +5,7 @@ mod assets;
 mod tool_assets;
 use gpui::FocusHandle;
 use tool_dock::tabs::TabGroup;
+use tool_dock::splits::{Edge, Pane, Topology};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Move {
@@ -15,6 +16,8 @@ pub(super) enum Move {
     KeepTab(Tab, bool),
     TabPosition(Tab, usize),
     TransferTab(Tab, TabGroup),
+    SplitPane(Pane, Pane, Edge),
+    AutomaticSplits,
     Stack(bool),
     WideAssets(bool),
     ToolAssets(bool),
@@ -82,6 +85,17 @@ impl Move {
                 layouts.placement(layouts.active, group).is_none(),
             ));
         }
+        if !matches!(tab, Tab::Home | Tab::Review) {
+            let lower = layouts.tool_assets && layouts.can_offer_tool_row(tab);
+            let source: Pane = current.tab_group(tab).into();
+            let source = if source == Pane::Lower && !lower { Pane::Tool } else { source };
+            for anchor in Pane::ALL.into_iter().filter(|&pane| pane != source && (pane != Pane::Lower || lower)) {
+                moves.extend(Edge::ALL.into_iter().map(|edge| Self::SplitPane(source, anchor, edge)));
+            }
+            if current.topology.is_some() {
+                moves.push(Self::AutomaticSplits);
+            }
+        }
         if undo {
             moves.push(Self::Undo);
         }
@@ -108,6 +122,8 @@ impl Move {
                     TabGroup::Lower => "Move tab to Lower dock",
                 },
             ),
+            Self::SplitPane(source, _, edge) => (source.title(), edge.title()),
+            Self::AutomaticSplits => ("Automatic pane layout", "Restore the standard splits"),
             Self::KeepTab(tab, keep) => (
                 routes::title(tab),
                 if keep {
@@ -202,7 +218,16 @@ impl Move {
                 }
             }
             Self::Rails(swapped) => next.swapped[i] = swapped,
+            Self::SplitPane(source, anchor, edge) => {
+                let placement = &mut next.tools[i];
+                let tree = placement.topology.unwrap_or_else(|| {
+                    Topology::automatic(*placement, prefs.current().bottom, prefs.project_under_tool)
+                });
+                placement.topology = tree.move_pane(source, anchor, edge);
+            }
+            Self::AutomaticSplits => next.tools[i].topology = None,
             Self::Tool(below) | Self::LeadingTool(below) => {
+                next.tools[i].topology = None;
                 next.tools[i].below = below;
                 next.tools[i].leading = matches!(self, Self::LeadingTool(_));
             }
@@ -314,6 +339,11 @@ impl Menu {
             .p_1()
             .bg(rgb(0x151920))
             .rounded_md();
+        if matches!(target, Move::SplitPane(..)) {
+            if let Some(root) = after.tools[slot].topology.and_then(|tree| tree.view(after.tool_assets)) {
+                return root.diagram();
+            }
+        }
         if let Move::TransferTab(active, _) = target {
             let placement = &after.tools[slot];
             let show_lower = after.tool_assets || !placement.lower_tabs.is_empty()
@@ -513,6 +543,21 @@ impl StudioApp {
     }
 
     #[cfg(debug_assertions)]
+    pub(in crate::app::editor) fn split_lab_preview(&self, w: &Window) -> Option<(bool, Value)> {
+        let e = &self.editor;
+        let menu = e.library.form.as_ref()?.moves.as_ref()?;
+        if self.tab != Tab::Lighting || !menu.replay_focused(e, self.tab, w) {
+            return None;
+        }
+        let choice = Move::SplitPane(Pane::Tool, Pane::Context, Edge::Above);
+        if !menu.entries.contains(&choice) {
+            return None;
+        }
+        let preview = choice.preview(e.layouts, menu.prior.as_ref());
+        Some((menu.entries[menu.selected] == choice, json!(preview.tools[0].topology)))
+    }
+
+    #[cfg(debug_assertions)]
     pub(in crate::app::editor) fn tab_lab_cross_preview(&self, w: &Window) -> Option<(bool, Value)> {
         let e = &self.editor;
         let menu = e.library.form.as_ref()?.moves.as_ref()?;
@@ -667,6 +712,10 @@ impl StudioApp {
             .track_scroll(&menu.scroll);
         for (i, &entry) in menu.entries.iter().enumerate() {
             let (title, destination) = entry.title();
+            let destination = match entry {
+                Move::SplitPane(_, anchor, _) => format!("{destination} {}", anchor.title()),
+                _ => destination.to_owned(),
+            };
             let token = menu.token.clone();
             list = list.child(
                 shell::row()

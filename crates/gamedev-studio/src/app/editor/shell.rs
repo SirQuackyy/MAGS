@@ -1,5 +1,5 @@
 pub(super) mod snap;
-use super::tool_dock::{ContextTab, tabs::TabGroup};
+use super::tool_dock::{ContextTab, splits::{Branch, Pane}, tabs::TabGroup};
 use super::*;
 use crate::app::nav;
 use gpui::{Div, FontWeight, MouseDownEvent, MouseMoveEvent};
@@ -328,7 +328,25 @@ impl StudioApp {
         } else {
             None
         };
-        let column = tool_row.is_some()
+        let custom = placement.topology
+            .filter(|_| docked && !reviewing && width >= 800. && height >= 600.)
+            .and_then(|topology| {
+                let root = topology.view(tool_row.is_some())?;
+                let sizes = root.sizes(width - rail, height - 64.);
+                if !Branch::fits(&sizes) {
+                    return None;
+                }
+                let draft = self.editor.dock.split_resize.as_ref()
+                    .filter(|_| self.editor.resizing == Some(5))
+                    .and_then(|drag| drag.draft(&self.editor, w))
+                    .and_then(|tree| tree.view(tool_row.is_some()))
+                    .and_then(|draft| {
+                        let sizes = draft.sizes(width - rail, height - 64.);
+                        Branch::fits(&sizes).then_some((draft, sizes))
+                    });
+                Some(draft.unwrap_or((root, sizes)))
+            });
+        let column = custom.is_none() && tool_row.is_some()
             && self.editor.layouts.column_for(self.tab, &placement.measure(width, height, rail));
         let active_group = placement.tab_group(self.tab);
         let active_in_lower = tool_row.is_some() && active_group == TabGroup::Lower;
@@ -354,7 +372,11 @@ impl StudioApp {
         };
         let active_in_context = docked && !changes
             && placement.tab_group(self.tab) == TabGroup::Context;
-        let page_width = if active_in_lower && !column {
+        let route_pane = if active_in_lower { Pane::Lower }
+            else if active_in_context { Pane::Context } else { Pane::Tool };
+        let page_width = if let Some((page_width, _)) = custom.as_ref().and_then(|(_, sizes)| sizes[route_pane as usize]) {
+            page_width
+        } else if active_in_lower && !column {
             width
         } else if active_in_context {
             if geometry.below {
@@ -450,6 +472,7 @@ impl StudioApp {
             if !w.is_window_active() {
                 e.main_focus_lost(e.detached(Group::Inspector));
                 e.resizing = None;
+                e.dock.split_resize = None;
             }
         }
         let name = e
@@ -1791,7 +1814,7 @@ impl StudioApp {
                 .child(div().flex_1())
                 .when(reviewing && !changes, |d| d.child(e.review_size_control(true, cx)))
                 .when(!reviewing, |d| d.children(e.tool_row_toggle(self.tab, width, height, cx)))
-                .when(width - rail >= 730., |d| {
+                .when(custom.is_none() && width - rail >= 730., |d| {
                     d.child(dock_button(
                         cx,
                         "tool-alignment",
@@ -1806,6 +1829,7 @@ impl StudioApp {
                             let e = &mut s.editor;
                             let p = &mut e.layouts.tools[e.mode as usize];
                             p.below = !p.below;
+                            p.topology = None;
                             e.save_layout();
                         },
                     ))
@@ -1913,14 +1937,17 @@ impl StudioApp {
             let tool = tool.relative().children(e.asset_row_mark("tool-row-page"));
             #[cfg(debug_assertions)]
             let camera = camera.relative().children(e.asset_row_mark("tool-row-camera"));
-            let tool = tool.relative().children(tool_dock::edges::mark(e, "tool-drag-panel"));
+            let tool = tool.relative().children(tool_dock::edges::mark(e, "tool-drag-panel"))
+                .children(tool_dock::edges::pane_overlay(e, self.tab, Pane::Tool, cx));
+            let details = details.children(tool_dock::edges::pane_overlay(e, self.tab, Pane::Context, cx));
             let camera = camera.relative().children(tool_dock::edges::overlay(e, self.tab, width - rail >= 730., cx));
             let mut lower = tool_row.map(|height| {
                 let lower = col().children(tabs(TabGroup::Lower)).child(lower_body.flex_1())
-                    .relative().children(tool_dock::edges::mark(e, "dock-lower-panel"));
+                    .relative().children(tool_dock::edges::mark(e, "dock-lower-panel"))
+                    .children(tool_dock::edges::pane_overlay(e, self.tab, Pane::Lower, cx));
                 #[cfg(debug_assertions)]
                 let lower = lower.relative().children(e.asset_row_mark("tool-row-lower"));
-                lower.h(px(height)).flex_none().overflow_hidden()
+                lower.when(custom.is_none(), |d| d.h(px(height)).flex_none()).overflow_hidden()
                     .when(!active_in_lower, |lower| lower.on_mouse_down(MouseButton::Left, cx.listener(|s, _, _, _| {
                         s.editor.focus_tool_row(s.tab);
                     })))
@@ -1940,69 +1967,75 @@ impl StudioApp {
                 .gap_0()
                 .items_stretch()
                 .when(rail > 0., |d| d.child(left).child(divider(cx, 0)));
-            if geometry.below && geometry.context == 0. {
-                let context_width = geometry.inline_context_width();
-                let upper = row()
-                    .flex_1()
-                    .min_h_0()
-                    .gap_0()
-                    .items_stretch()
-                    .child(camera.flex_1())
-                    .child(div().w(px(5.)).flex_none().bg(rgb(SEAM)))
-                    .child(col().w(px(context_width)).flex_none().child(details));
-                panes = panes.child(
-                    col()
+            if let Some((root, _)) = custom {
+                let mut contents = [Some(camera), Some(tool), Some(details), lower.take()];
+                panes.child(div().min_w_0().min_h_0().flex_1()
+                    .child(root.render(&mut contents, placement.topology.expect("custom layout has a topology"), e, cx)))
+            } else {
+                if geometry.below && geometry.context == 0. {
+                    let context_width = geometry.inline_context_width();
+                    let upper = row()
                         .flex_1()
-                        .when(placement.leading, |d| d.flex_col_reverse())
-                        .child(upper)
-                        .child(divider(cx, 4))
-                        .child(tool.h(px(geometry.tool_height)).flex_none()),
-                );
-            } else if geometry.below {
-                panes = panes.child(
-                    col()
-                        .flex_1()
-                        .when(placement.leading, |d| d.flex_col_reverse())
+                        .min_h_0()
+                        .gap_0()
+                        .items_stretch()
                         .child(camera.flex_1())
-                        .child(divider(cx, 4))
-                        .child(tool.h(px(geometry.tool_height)).flex_none()),
-                );
-                if geometry.context > 0. {
-                    panes = panes
-                        .child(div().w(px(5.)).bg(rgb(SEAM)))
-                        .child(col().flex_none().w(px(geometry.context)).child(details));
+                        .child(div().w(px(5.)).flex_none().bg(rgb(SEAM)))
+                        .child(col().w(px(context_width)).flex_none().child(details));
+                    panes = panes.child(
+                        col()
+                            .flex_1()
+                            .when(placement.leading, |d| d.flex_col_reverse())
+                            .child(upper)
+                            .child(divider(cx, 4))
+                            .child(tool.h(px(geometry.tool_height)).flex_none()),
+                    );
+                } else if geometry.below {
+                    panes = panes.child(
+                        col()
+                            .flex_1()
+                            .when(placement.leading, |d| d.flex_col_reverse())
+                            .child(camera.flex_1())
+                            .child(divider(cx, 4))
+                            .child(tool.h(px(geometry.tool_height)).flex_none()),
+                    );
+                    if geometry.context > 0. {
+                        panes = panes
+                            .child(div().w(px(5.)).bg(rgb(SEAM)))
+                            .child(col().flex_none().w(px(geometry.context)).child(details));
+                    }
+                } else {
+                    let scene = col()
+                        .flex_1()
+                        .child(
+                            camera
+                                .h(px((geometry.scene_width * 0.5625 + if two_rows { 116. } else { 85. })
+                                    .min((tool_window_height - 255.).max(190.))))
+                                .flex_none(),
+                        )
+                        .child(details);
+                    #[cfg(debug_assertions)]
+                    let scene = scene.relative().children(e.asset_row_mark("tool-row-context"));
+                    let tool = if column {
+                        col().child(tool.flex_1()).child(divider(cx, 1)).children(lower.take())
+                    } else {
+                        tool
+                    };
+                    let tool = tool.flex_none().w(px(geometry.tool_width));
+                    panes = if placement.leading {
+                        panes.child(tool).child(divider(cx, 3)).child(scene)
+                    } else {
+                        panes.child(scene).child(divider(cx, 3)).child(tool)
+                    };
                 }
-            } else {
-                let scene = col()
-                    .flex_1()
-                    .child(
-                        camera
-                            .h(px((geometry.scene_width * 0.5625 + if two_rows { 116. } else { 85. })
-                                .min((tool_window_height - 255.).max(190.))))
-                            .flex_none(),
-                    )
-                    .child(details);
-                #[cfg(debug_assertions)]
-                let scene = scene.relative().children(e.asset_row_mark("tool-row-context"));
-                let tool = if column {
-                    col().child(tool.flex_1()).child(divider(cx, 1)).children(lower.take())
+                if let Some(lower) = lower {
+                    col().flex_1().min_h_0().gap_0()
+                        .child(panes)
+                        .child(divider(cx, 1))
+                        .child(lower)
                 } else {
-                    tool
-                };
-                let tool = tool.flex_none().w(px(geometry.tool_width));
-                panes = if placement.leading {
-                    panes.child(tool).child(divider(cx, 3)).child(scene)
-                } else {
-                    panes.child(scene).child(divider(cx, 3)).child(tool)
-                };
-            }
-            if let Some(lower) = lower {
-                col().flex_1().min_h_0().gap_0()
-                    .child(panes)
-                    .child(divider(cx, 1))
-                    .child(lower)
-            } else {
-                panes
+                    panes
+                }
             }
         } else if split {
             let dock_tree = !e.detached(Group::Hierarchy);
@@ -2134,6 +2167,11 @@ impl StudioApp {
                 return;
             }
             match e.resizing {
+                Some(5) => {
+                    if let Some(drag) = &mut e.dock.split_resize {
+                        drag.update(ev.position);
+                    }
+                }
                 Some(3) => e.layouts.tools[e.mode as usize].resize(false, ev.position.x.into(), width, rail),
                 Some(4) => {
                     let tool_height = height - e.tool_row_height(s.tab,width,height)
@@ -2192,15 +2230,29 @@ impl StudioApp {
         }))
         .on_mouse_up(
             MouseButton::Left,
-            cx.listener(|s, ev: &gpui::MouseUpEvent, _, cx| {
+            cx.listener(move |s, ev: &gpui::MouseUpEvent, w, cx| {
                 if s.editor.moving_handle()
                     && s.editor.reject_unsupported_snap(ev.modifiers)
                 {
                     cx.notify();
                     return;
                 }
-                if s.editor.resizing.take().is_some() {
-                    s.editor.save_layout();
+                let e = &mut s.editor;
+                match e.resizing.take() {
+                    Some(5) => {
+                        let draft = e.dock.split_resize.take()
+                            .filter(|_| w.is_window_active() && e.windows.main == Some(w.window_handle()))
+                            .and_then(|drag| drag.draft(e, w))
+                            .filter(|draft| draft.view(e.tool_row_visible(s.tab)).is_some_and(|root| {
+                                Branch::fits(&root.sizes(width - rail, height - 64.))
+                            }));
+                        if let Some(draft) = draft {
+                            e.layouts.tools[e.mode as usize].topology = Some(draft);
+                            e.save_layout();
+                        }
+                    }
+                    Some(_) => e.save_layout(),
+                    None => (),
                 }
                 s.editor.finish(true);
                 cx.notify();
@@ -2210,6 +2262,7 @@ impl StudioApp {
             MouseButton::Left,
             cx.listener(|s, _, _, cx| {
                 s.editor.resizing = None;
+                s.editor.dock.split_resize = None;
                 s.editor.finish(false);
                 cx.notify();
             }),

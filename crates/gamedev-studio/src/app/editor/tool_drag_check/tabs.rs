@@ -4,6 +4,7 @@ use super::*;
 mod cycle;
 mod keys;
 mod pointer;
+mod splits;
 use crate::app::{nav, palette::Cmd};
 use gpui::{AsyncApp, EntityInputHandler, Keystroke, WeakEntity};
 
@@ -191,6 +192,7 @@ impl Session<'_> {
     async fn library(&mut self, cx: &mut AsyncApp, tool: Tab, action: &str) -> Result<()> {
         let steps: &[&'static str] = match action {
             "restore" => &["ctrl-k", "query", "open", "restore"],
+            "split" => &["ctrl-k", "query", "open", "tab", "find-split", "apply-split"],
             "cancel-transfer" => &["ctrl-k", "query", "open", "tab", "find-transfer", "cancel-transfer", "dismiss"],
             "apply-transfer" => &["ctrl-k", "query", "open", "tab", "find-transfer", "apply-transfer"],
             "save" => &["ctrl-k", "query", "open", "name", "save"],
@@ -212,13 +214,14 @@ impl Session<'_> {
             cx.background_executor()
                 .timer(Duration::from_millis(370))
                 .await;
-            if step == "find-transfer" {
+            if matches!(step, "find-transfer" | "find-split") {
                 let mut found = false;
                 for _ in 0..32 {
                     found = cx.update_window(self.owner.window, |_, w, cx| -> Result<bool> {
                         let (selected, _) = self.app.update(cx, |s, cx| -> Result<_> {
                             self.current(s, w, cx, tool)?;
-                            s.tab_lab_cross_preview(w).ok_or_else(|| anyhow::anyhow!("missing transfer choice"))
+                            let choice = if step == "find-split" { s.split_lab_preview(w) } else { s.tab_lab_cross_preview(w) };
+                            choice.ok_or_else(|| anyhow::anyhow!("missing panel choice"))
                         })??;
                         if !selected {
                             w.dispatch_keystroke(Keystroke::parse("down").unwrap(), cx);
@@ -231,7 +234,9 @@ impl Session<'_> {
                     cx.background_executor().timer(Duration::from_millis(35)).await;
                 }
                 ensure!(found, "transfer choice not selected");
-                println!("MAGS_TOOL_TRANSFER_SELECTED");
+                if step == "find-transfer" {
+                    println!("MAGS_TOOL_TRANSFER_SELECTED");
+                }
                 cx.background_executor().timer(Duration::from_secs(2)).await;
                 continue;
             }
@@ -265,6 +270,12 @@ impl Session<'_> {
                                     ),
                                 "wrong palette command"
                             );
+                        }
+                        "apply-split" => {
+                            let (selected, preview) = s.split_lab_preview(w)
+                                .ok_or_else(|| anyhow::anyhow!("missing split preview"))?;
+                            ensure!(selected && s.editor.layouts.tools[0].topology.is_none(), "split preview wrote before apply");
+                            println!("MAGS_SPLIT_PREVIEW {preview}");
                         }
                         "cancel-transfer" | "apply-transfer" => {
                             let (selected, preview) = s.tab_lab_cross_preview(w)
@@ -354,6 +365,9 @@ pub(super) async fn run(
     } else {
         Lighting
     };
+    if matches!(phase, "tabs-split-edit" | "tabs-split-cold") {
+        return s.split_layout(cx, hold).await;
+    }
     if phase == "tabs-lower-resize" {
         return s.resize_lower(cx, hold).await;
     }

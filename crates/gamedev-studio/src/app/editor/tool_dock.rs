@@ -2,6 +2,7 @@
 //! orientation are saved. Reopening a project never restores a tool operation.
 use super::*;
 pub(super) mod edges;
+pub(super) mod splits;
 pub(super) mod tabs;
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +14,8 @@ pub(super) struct Placement {
     pub context_tabs: tabs::Tabs,
     #[serde(default, rename = "lowerTabs", skip_serializing_if = "tabs::Tabs::is_empty")]
     pub lower_tabs: tabs::Tabs,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topology: Option<splits::Topology>,
     pub below: bool,
     /// Left for a side-by-side panel or above for a vertical stack. Omitting
     /// the default preserves the serialized bytes of older named layouts.
@@ -30,6 +33,7 @@ impl Default for Placement {
             tabs: Default::default(),
             context_tabs: Default::default(),
             lower_tabs: Default::default(),
+            topology: None,
             below: false,
             leading: false,
             side_fraction: 0.50,
@@ -45,6 +49,7 @@ impl Placement {
         Self::SIDE.contains(&self.side_fraction)
             && Self::LOWER.contains(&self.lower_fraction)
             && self.context_tabs.iter().all(|tab| !self.tabs.has(tab))
+            && self.topology.is_none_or(splits::Topology::valid)
             && self.lower_tabs.iter().all(|tab| !self.tabs.has(tab) && !self.context_tabs.has(tab))
     }
     // Old presets allowed splitter sizes outside today's range. A bad
@@ -141,6 +146,7 @@ pub(super) struct Dock {
     pub tree: bool,
     pub scene_focus: bool,
     pub expanded: bool,
+    pub split_resize: Option<splits::Resize>,
     // Owned only by the primary window. A tool page must never send lower
     // panel keys to hidden or detached Project/Console content.
     pub asset_row: Option<Tab>,

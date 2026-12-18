@@ -2,6 +2,7 @@
 //! The current Studio, tab visit, window and saved geometry must still match.
 use super::*;
 use gpui::{AppContext, Div, Stateful};
+use super::splits::{Edge, Pane};
 use std::sync::{Arc, Weak};
 use studio_core::engine::Studio;
 
@@ -153,6 +154,55 @@ pub(in crate::app::editor) fn grip(
         })
 }
 
+/// Other pane edges build a nested split instead of changing the global
+/// side/stack preference.
+pub(in crate::app::editor) fn pane_overlay(
+    e: &Editor,
+    tab: Tab,
+    anchor: Pane,
+    cx: &Context<StudioApp>,
+) -> Option<Div> {
+    let token = e.dock.moving.clone()?;
+    let placement = e.layouts.tools[e.mode as usize];
+    let mut pane: Pane = placement.tab_group(tab).into();
+    if pane == Pane::Lower && !e.tool_row_visible(tab) {
+        pane = Pane::Tool;
+    }
+    if pane == anchor {
+        return None;
+    }
+    Some(div().absolute().inset_1().flex().flex_wrap().children(
+        Edge::ALL.into_iter().enumerate().map(|(i, edge)| {
+            let token = token.clone();
+            div().id(("dock-split-target", anchor as usize * 4 + i))
+                .w(gpui::relative(0.5)).h(gpui::relative(0.5)).p_1()
+                .child(div().size_full().rounded_md().border_1().border_color(rgb(0x597dbb))
+                    .bg(gpui::rgba(0x193150cc)).flex().items_center().justify_center()
+                    .child(shell::label(format!("{} {}", edge.title(), anchor.title()))))
+                .drag_over::<Drag>(|style, _, _, _| style.bg(gpui::rgba(0x2858c979)))
+                .on_drop(cx.listener(move |app, drag: &Drag, w, cx| {
+                    if !app.pane_focus(w).is_focused(w) || !drag.current(app, w)
+                        || !app.editor.dock.moving.as_ref().is_some_and(|active| Arc::ptr_eq(active, &token))
+                    {
+                        return;
+                    }
+                    let editor = &mut app.editor;
+                    editor.dock.moving = None;
+                    let slot = &mut editor.layouts.tools[editor.mode as usize];
+                    let tree = slot.topology.unwrap_or_else(|| splits::Topology::automatic(
+                        *slot, editor.bottom, editor.dock.asset_column,
+                    ));
+                    if let Some(updated) = tree.move_pane(pane, anchor, edge) {
+                        slot.topology = Some(updated);
+                        editor.save_layout();
+                    }
+                    w.focus(&app.pane_focus(w), cx);
+                    cx.notify();
+                }))
+        }),
+    ))
+}
+
 pub(in crate::app::editor) fn overlay(
     e: &Editor,
     tab: Tab,
@@ -197,7 +247,19 @@ pub(in crate::app::editor) fn overlay(
                 let editor = &mut app.editor;
                 editor.dock.moving = None;
                 let slot = &mut editor.layouts.tools[editor.mode as usize];
-                if (slot.below, slot.leading) != (below, leading) {
+                if let Some(tree) = slot.topology {
+                    let pane: Pane = slot.tab_group(tab).into();
+                    let edge = match (below, leading) {
+                        (true, true) => Edge::Above,
+                        (true, false) => Edge::Below,
+                        (false, true) => Edge::Left,
+                        (false, false) => Edge::Right,
+                    };
+                    if let Some(updated) = tree.move_pane(pane, Pane::Scene, edge) {
+                        slot.topology = Some(updated);
+                        editor.save_layout();
+                    }
+                } else if (slot.below, slot.leading) != (below, leading) {
                     slot.below = below;
                     slot.leading = leading;
                     editor.save_layout();
