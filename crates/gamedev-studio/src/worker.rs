@@ -293,6 +293,39 @@ pub(crate) async fn probe_companion(root:&Path)->Result<()>{
     Ok(())
 }
 
+/// Read-only comparison through the same signed adapter and account binding
+/// used for normal publication. Never acquire the scheduler or start a watcher.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+async fn verify_activity(root: &Path, identity: &(String, String)) -> Result<serde_json::Value> {
+    let (node, adapter) = companion_paths(&std::env::current_exe()?)?;
+    verify_companion(&node, &adapter)?;
+    let path = root.to_owned();
+    let owner = identity.clone();
+    let grant = tokio::task::spawn_blocking(move || SessionHost::activity_grant(&path, &owner)).await??;
+    let mut child = studio_proc::tokio_command(node)
+        .arg(&adapter).arg("--verify-activity").arg(companion_project(root)?)
+        .current_dir(adapter.parent().context("Adapter directory")?)
+        .env_clear().envs(companion_env()?)
+        .env("MAGS_CONFIG_DIR", studio_core::config::studio_config_dir().context("Configuration unavailable")?)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true)
+        .spawn()?;
+    let mut input = child.stdin.take().context("Activity adapter unavailable")?;
+    input.write_all(&serde_json::to_vec(&grant)?).await?;
+    drop(input);
+    let reply = child.wait_with_output().await?;
+    ensure!(reply.status.success() && reply.stdout.len() <= 1024
+        && SessionHost::identity(root).as_ref() == Some(identity),
+        "Could not verify a stable Companion inventory for this desktop");
+    let report: serde_json::Value = serde_json::from_slice(&reply.stdout)?;
+    let counts = ["local", "remote", "matched", "changed", "extra", "missing", "running", "pages"];
+    ensure!(report.as_object().is_some_and(|map| map.len() == counts.len() + 3)
+        && counts.iter().all(|key| report[*key].is_u64())
+        && report["verified"].is_boolean() && report["fresh"].is_boolean() && report["legacy"].is_boolean()
+        && (report["legacy"] == false || (report["verified"] == false && report["fresh"] == false)),
+        "Unexpected activity report");
+    Ok(report)
+}
+
 pub(crate) fn verify_store(root: &Path) -> Result<()> {
     let path = ProjectPaths::new(root).db_path();
     ensure!(
@@ -342,7 +375,7 @@ pub fn command() -> Result<bool> {
     };
     #[cfg(target_os = "macos")]
     if matches!(action.to_str(), Some("--mags-runner" | "--mags-host" |
-        "--mags-worker" | "--mags-preflight" | "--mags-account-connect")) {
+        "--mags-worker" | "--mags-preflight" | "--mags-account-connect" | "--mags-verify-activity")) {
         crate::keychain::unattended()?;
     }
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -380,6 +413,7 @@ pub fn command() -> Result<bool> {
         && action != "--mags-worker"
         && action != "--mags-worker-drain"
         && action != "--mags-preflight"
+        && action != "--mags-verify-activity"
     {
         return Ok(false);
     }
@@ -427,6 +461,19 @@ pub fn command() -> Result<bool> {
     let pinned = SessionHost::identity(&root);
     b.rt.block_on(preflight(&b, &root))?;
     b.rt.block_on(probe_companion(&root))?;
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    if action == "--mags-verify-activity" {
+        ensure!(args.next().is_none(), "Unexpected activity argument");
+        let identity = pinned.context("Connect this project before checking activity")?;
+        let report = b.rt.block_on(async { tokio::time::timeout(
+            Duration::from_secs(90), verify_activity(&root, &identity),
+        ).await })??;
+        println!("{report}");
+        ensure!(report["legacy"] == false,
+            "The service returned a legacy preview. Visible rows were compared, but freshness and totals cannot be verified.");
+        ensure!(report["verified"] == true, "Companion activity is stale or differs from this project");
+        return Ok(true);
+    }
     if action == "--mags-preflight" {
         ensure!(args.next().is_none() && SessionHost::identity(&root) == pinned);
         let companion = pinned.is_some();

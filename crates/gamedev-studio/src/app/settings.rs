@@ -1053,6 +1053,10 @@ impl SessionHost {
     pub(crate) fn inventory(paths:&[std::path::PathBuf])->anyhow::Result<Vec<std::path::PathBuf>>{
         account::inventory(paths)
     }
+    #[cfg(any(target_os="macos",target_os="linux",windows))]
+    pub(crate) fn activity_grant(root: &std::path::Path, identity: &(String, String)) -> anyhow::Result<serde_json::Value> {
+        account::companion_grant(root, identity)
+    }
     pub(crate) fn identity(root:&std::path::Path)->Option<(String,String)>{account::binding(root)}
     pub(crate) fn bound(root:&std::path::Path)->bool{account::has_binding(root)}
     #[cfg(any(target_os="macos",target_os="linux",windows))]
