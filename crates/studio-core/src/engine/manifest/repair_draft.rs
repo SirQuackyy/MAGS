@@ -302,11 +302,16 @@ impl Studio {
                     let rows = query.query_map(params![link.parent,candidates], |row| row.get::<_,String>(0))?;
                     rows.collect::<rusqlite::Result<BTreeSet<_>>>()?
                 };
-                for task in releasable.keys().filter(|task| !blocked.contains(*task)) {
+                for task in releasable.keys().filter(|task| !blocked.contains(task.as_str())) {
                     tx.execute("UPDATE tasks SET status='pending',updated_ms=?3
                         WHERE idea_id=?1 AND task_id=?2 AND status='cancelled' AND attempts=0",
                         params![link.parent,task,crate::db::now_ms()])?;
                 }
+                tx.execute("UPDATE backlog SET status='running',finished_ms=NULL,note='Verified repair accepted'
+                    WHERE idea_id=?1 AND status='failed'
+                    AND (EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status='pending')
+                         OR NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status!='done'))",
+                    [&link.parent])?;
                 tx.execute("INSERT INTO meta(key,value) VALUES(?1,?2)", params![adoption,key])?;
             }
             tx.commit()?;
