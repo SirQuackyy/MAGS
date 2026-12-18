@@ -1,5 +1,5 @@
 use super::*;
-use crate::coordination::{admission, estimate, Estimate};
+use crate::coordination::{estimate, Estimate};
 use crate::dag::TaskNode;
 use std::collections::BTreeMap;
 
@@ -180,7 +180,7 @@ impl Studio {
                 ));
             }
         }
-        if admission::needs_doc_checkout(node) {
+        if self.task_doc_checkout(idea, node) {
             upstream.push("An isolated documentation checkout is provided. Save the requested document there. Preserve previous work and respect the existing Docs write restrictions. Never create a replacement branch or alter the project checkout.".into());
         }
         if let Ok(Some(raw))=self.db.meta_get(&format!("preflight-v1:{idea}")){
@@ -194,7 +194,7 @@ impl Studio {
         let checkout = self.task_checkout(idea, node).ok().map(|(path, _)| path);
         let source = match checkout.as_deref() {
             Some(path) if path.is_dir() => Some(path),
-            _ if !node.role.needs_worktree() && !admission::needs_doc_checkout(node)
+            _ if !node.role.needs_worktree() && !self.task_doc_checkout(idea, node)
                 && matches!(self.execution_plan(idea), Ok(None)) => Some(self.paths.root.as_path()),
             _ => None,
         };

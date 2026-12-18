@@ -138,7 +138,9 @@ fn check_fixtures(repo: &Repository, tree: &git2::Tree<'_>, bp: &FeatureBlueprin
             let Some((root, _)) = path.split_once('/') else {
                 continue;
             };
-            if !input_roots().any(|r| r == root) || !path.split('/').any(|part| part == "Tests") {
+            if !input_roots().any(|r| r == root)
+                || (root != "Design" && !path.split('/').any(|part| part == "Tests"))
+            {
                 continue;
             }
             let entry = tree.get_path(Path::new(path)).with_context(|| {

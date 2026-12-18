@@ -41,6 +41,7 @@
 		E7419EF0E6E0B2B3DBE681A0 /* AgentHome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E5488946B6739018088BED0 /* AgentHome.swift */; };
 		E8305663A219B54F3D1E5870 /* Course.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57E8343174567066B3288498 /* Course.swift */; };
 		EB5FFB391C23E6EBD3B5F4CE /* SyncedSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4721D7A146AC24D24F23E30 /* SyncedSettings.swift */; };
+		F2078E0CC5E42B851259CCCD /* ProjectGraph.swift in Sources */ = {isa = PBXBuildFile; fileRef = 059170C2A37AA9701886BDA8 /* ProjectGraph.swift */; };
 		F27ED63A6845AF8A51BBBCF5 /* Studio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DCDAB1595326E111697C491 /* Studio.swift */; };
 		F73A4225F04744BAE1F33131 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F38B328F24984718FB7BCFC9 /* Assets.xcassets */; };
 		F74842074E59685AE2331069 /* RepositoryBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCF4C9038EBF0163A5E914F4 /* RepositoryBridge.swift */; };
@@ -58,6 +59,7 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		059170C2A37AA9701886BDA8 /* ProjectGraph.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectGraph.swift; sourceTree = "<group>"; };
 		0A3D133FCD674071C8E24ADC /* CodeDiff.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; path = CodeDiff.html; sourceTree = "<group>"; };
 		0BBC90DDBAD1685DE390331B /* LiveWorkflows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveWorkflows.swift; sourceTree = "<group>"; };
 		0D032A4E5ACFB13301C9C7D2 /* DeliveryLedger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeliveryLedger.swift; sourceTree = "<group>"; };
@@ -127,6 +129,7 @@
 				87AB219C52713AEA7DD61E41 /* Notifications.swift */,
 				9B407F5842AE663F33B7EC00 /* Playtest.swift */,
 				40310AD0AFF98F62ADF05192 /* Project.swift */,
+				059170C2A37AA9701886BDA8 /* ProjectGraph.swift */,
 				9A14324E858EF00B82E713B8 /* Repository.html */,
 				DCF4C9038EBF0163A5E914F4 /* RepositoryBridge.swift */,
 				E72F84C66C53DA157364F54E /* Review.swift */,
@@ -322,6 +325,7 @@
 				1C48A0F1E3D7A759F25CFEE6 /* Notifications.swift in Sources */,
 				4A4F961903B82279E00C08B0 /* Playtest.swift in Sources */,
 				33F4A48F1FCDE88F5C9336B0 /* Project.swift in Sources */,
+				F2078E0CC5E42B851259CCCD /* ProjectGraph.swift in Sources */,
 				F74842074E59685AE2331069 /* RepositoryBridge.swift in Sources */,
 				949997FEFC2863E95BD30ED9 /* Review.swift in Sources */,
 				E006E23D03F40E9E571C0E42 /* SignIn.swift in Sources */,

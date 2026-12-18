@@ -373,11 +373,12 @@ impl Graph {
                 state = "done".into()
             }
             if !matches!(state.as_str(), "merged" | "done") {
-                if matches!(
-                    n.status,
-                    Some(BacklogStatus::Failed | BacklogStatus::Skipped)
-                ) {
-                    state = "failed or skipped".into()
+                if state == "waiting" {
+                    state = match n.status {
+                        Some(BacklogStatus::Failed) => "upstream failed".into(),
+                        Some(BacklogStatus::Skipped) => "upstream skipped".into(),
+                        _ => state,
+                    };
                 }
                 d.waits.push(format!("{tag} ({state})"));
             }

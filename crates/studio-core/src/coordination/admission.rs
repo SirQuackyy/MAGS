@@ -84,6 +84,14 @@ pub fn claims(n: &TaskNode) -> BTreeSet<String> {
     }
     set
 }
+pub(crate) fn approved_doc_checkout(n: &TaskNode, contract: &crate::blueprint::TaskContract) -> bool {
+    n.role == Role::Orchestrator && !contract.read_only
+        && contract.targets.iter().any(|path| {
+            path.starts_with("Docs/") && crate::guard::WriteGuard::new(n.role, None)
+                .check_rel(path.trim_end_matches('/')).is_allowed()
+        })
+}
+
 pub fn needs_doc_checkout(n: &TaskNode) -> bool {
     n.role == Role::Orchestrator
         && claims(n).iter().any(|v| v.starts_with("docs/"))

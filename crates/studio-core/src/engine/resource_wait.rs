@@ -27,7 +27,37 @@ pub(super) fn planning_disconnect(note: &str) -> bool {
     note.trim().eq_ignore_ascii_case("thread event channel closed")
         || resource(note) == Some("agent connection")
 }
+// Only errors from local checkpoint operations qualify. An agent's prose or a
+// provider error mentioning the disk cannot authorize replaying task effects.
+fn checkpoint_disk_full(why: &str) -> bool {
+    let lower = why.to_ascii_lowercase();
+    let cause = lower.strip_prefix("harness error: ").unwrap_or(&lower);
+    cause.starts_with("local checkpoint storage exhausted: ")
+}
+
+pub(super) fn local_disk_full(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        if cause.downcast_ref::<std::io::Error>().is_some_and(|err| {
+            err.kind() == std::io::ErrorKind::StorageFull
+        }) || cause.downcast_ref::<rusqlite::Error>().is_some_and(|err| {
+            err.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull)
+        }) {
+            return true;
+        }
+        // Git subprocesses and libgit2 may only return their diagnostic text.
+        let diagnostic = cause.to_string().to_ascii_lowercase();
+        let git_write = ["git merge ", "git add -a ", "failed to create locked file "]
+            .iter().any(|prefix| diagnostic.starts_with(prefix));
+        git_write && (diagnostic.contains("no space left on device") || diagnostic.contains("enospc"))
+            && !["conflict", "permission denied", "authentication failed"]
+                .iter().any(|denial| diagnostic.contains(denial))
+    })
+}
+
 pub(super) fn resource(why: &str) -> Option<&'static str> {
+    if checkpoint_disk_full(why) {
+        return Some("desktop checkpoint storage");
+    }
     let s = why.to_ascii_lowercase();
     if [
         "permission denied",
@@ -132,12 +162,21 @@ impl Studio {
             self.fail_task(idea, id, &why);
             return Ok(false);
         }
+        self.worker_resource_available(&resource, ready)
+    }
+
+    // A retry's delay expiring only makes it eligible to probe the resource.
+    // It still owns no execution slot while that probe says to keep waiting.
+    pub(super) fn worker_resource_available(&self, resource: &str, ready: i64) -> Result<bool> {
         if crate::db::now_ms() < ready
             || matches!(
                 self.gate.status(),
                 crate::resilience::GateStatus::Paused { .. }
             )
         {
+            return Ok(false);
+        }
+        if resource == "desktop checkpoint storage" && self.storage.blocked() {
             return Ok(false);
         }
         if resource.starts_with("Unity") && !crate::unity::batch_available()? {
@@ -342,6 +381,14 @@ impl Studio {
 }
 #[test]
 fn distinguish_file_capacity_from_game_failures_and_permission_holds() {
+    assert_eq!(resource("harness error: local checkpoint storage exhausted: ENOSPC"), Some("desktop checkpoint storage"));
+    assert!(local_disk_full(&std::io::Error::from(std::io::ErrorKind::StorageFull).into()));
+    assert!(!local_disk_full(&std::io::Error::from(std::io::ErrorKind::PermissionDenied).into()));
+    assert!(local_disk_full(&anyhow::anyhow!("git merge abc failed: No space left on device")));
+    assert!(!local_disk_full(&anyhow::anyhow!("git merge abc failed: merge conflict; ENOSPC")));
+    assert!(!local_disk_full(&anyhow::anyhow!("remote operation ENOSPC; outcome unknown")));
+    assert_eq!(resource("Agent blocked: payment outcome unknown, no space left on device"), None);
+    assert_eq!(resource("harness error: merge conflict pulling input into QA. No space left on device"), None);
     assert!(planning_disconnect("thread event channel closed"));
     assert!(!planning_disconnect("permission denied: thread event channel closed"));
     assert_eq!(resource("thread event channel closed"),None);

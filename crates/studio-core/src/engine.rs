@@ -840,6 +840,7 @@ impl Studio {
                         method: format!("⇠ {method}"),
                         raw: params.to_string().into(),
                     },
+                    ServerEvent::TextProgressDropped { .. } => continue,
                     ServerEvent::Stderr(line) => StudioEvent::log(Level::Debug, "codex", line),
                     ServerEvent::Exited(code) => StudioEvent::log(Level::Error, "codex", format!("app-server exited ({code:?})")),
                 };
@@ -2212,7 +2213,8 @@ impl Studio {
                     let stopped_before_agent = !entered_turn && match &joined {
                         Ok(Ok(())) => true,
                         Ok(Err(e)) => e.downcast_ref::<manifest::DispatchHold>().is_some()
-                            || e.downcast_ref::<task_inputs::InputChanged>().is_some(),
+                            || e.downcast_ref::<task_inputs::InputChanged>().is_some()
+                            || resource_wait::local_disk_full(e),
                         Err(_) => false,
                     };
                     let result=match joined {
@@ -2222,6 +2224,9 @@ impl Studio {
                         Ok(Err(e)) if e.downcast_ref::<task_inputs::InputChanged>().is_some()
                             || e.downcast_ref::<manifest::DispatchHold>().is_some()=>{
                             worker.park_changed_input(&current,&t,&e.to_string())
+                        }
+                        Ok(Err(e)) if !entered_turn && resource_wait::local_disk_full(&e) => {
+                            worker.handle_failure(&current,&t,&format!("harness error: local checkpoint storage exhausted: {e:#}"),"").await
                         }
                         Ok(Err(e))=>worker.handle_failure(&current,&t,&format!("harness error: {e:#}"),"").await,
                         Err(_)=>return, // the lease parks only unfinished work
@@ -2338,7 +2343,7 @@ impl Studio {
 
         // Planning sessions remain read-only. An approved Docs deliverable has
         // a scoped checkout, and goes through the same role audit as any code.
-        let checked_out=role.needs_worktree() || crate::coordination::admission::needs_doc_checkout(&node);
+        let checked_out=role.needs_worktree() || self.task_doc_checkout(idea, &node);
         // Lazy worktree only for the activated role.
         let bound=self.execution_plan(idea)?;
         let mut frozen = None;
@@ -2870,7 +2875,7 @@ impl Studio {
                 let mut seen = vec![];
                 for id in d.topo_order() {
                     let r = d.get(&id).unwrap().role;
-                    if (r.needs_worktree() || crate::coordination::admission::needs_doc_checkout(d.get(&id).unwrap())) && !seen.contains(&r) {
+                    if (r.needs_worktree() || self.task_doc_checkout(idea, d.get(&id).unwrap())) && !seen.contains(&r) {
                         seen.push(r);
                     }
                 }
