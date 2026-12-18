@@ -160,6 +160,35 @@ fn valid_cloud_receipt(value: &str) -> bool {
 }
 
 impl Studio {
+    /// Read the accepted child report for display without rewriting the original
+    /// attempt, which is part of the review and repair history.
+    pub fn adopted_task_summary(&self, parent: &str, task: &str) -> Result<Option<String>> {
+        let row = self.db.with(|c| c.query_row(
+            "SELECT a.value, r.value, p.value, d.value, t.summary
+             FROM meta a
+             LEFT JOIN meta r ON r.key='repair-adopted-v1:'||a.value
+             LEFT JOIN meta p ON p.key=r.value
+             LEFT JOIN meta d ON d.key='output-v1:'||?1||':'||?2
+             LEFT JOIN tasks t ON t.idea_id=a.value AND t.task_id=?2 AND t.status='done'
+             WHERE a.key='adopted-repair-checkout-v1:'||?1||':'||?2",
+            params![parent, task], |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?,
+                r.get::<_,String>(2)?, r.get::<_,String>(3)?, r.get::<_,String>(4)?))
+        ).optional())?;
+        let Some((child, key, raw, delivery, summary)) = row else { return Ok(None) };
+        let proof: Value = serde_json::from_str(&raw)?;
+        let delivery: Value = serde_json::from_str(&delivery)?;
+        let kind = ["producer", "review"].into_iter().find(|k| proof[*k] == task)
+            .context("Task missing from adopted repair")?;
+        anyhow::ensure!(
+            key == format!("repair-return-v1:{child}:{}", crate::phone_assets::digest(&raw))
+                && proof["parent"] == parent && proof["workflow"] == child
+                && proof["parentDeliveries"][kind] == delivery
+                && !summary.trim().is_empty() && delivery["result"] == planning::digest(&summary)?,
+            "Repair report does not match the adopted delivery"
+        );
+        Ok(Some(summary))
+    }
+
     /// Before repair drafts separated task and feature checks, an automatic
     /// two-task handoff contained a verbatim copy of the entire parent's plan.
     /// Recognize that generator by reconstruction, never by scenario wording.

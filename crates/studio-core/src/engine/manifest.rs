@@ -1448,9 +1448,14 @@ mod tests {
             assert!(s.clone().check_finished_merge(&repair_id).await.is_err());
             assert!(s.db.meta_get(&format!("merge-done:{repair_id}"))?.is_some());
             assert!(s.db.meta_get(&format!("main-merge:{repair_id}"))?.is_none());
+            for task in ["core", "review-core"] {
+                assert_eq!(s.adopted_task_summary(&id, task)?.as_deref(), Some("Reviewed linked work"));
+            }
+            assert!(s.adopted_task_summary(&id, "after-review")?.is_none());
             let key = format!("repair-adopted-v1:{repair_id}");
             let target = s.db.meta_get(&key)?.unwrap();
             s.db.meta_set(&key, "repair-return-v1:other:invalid")?;
+            assert!(s.adopted_task_summary(&id, "core").is_err());
             assert_eq!(phase()?, "return-pending");
             s.db.meta_set(&key, &target)?;
             s.db.with(|c| c.execute_batch("DROP VIEW workflow_state_v2;
@@ -1465,6 +1470,7 @@ mod tests {
             assert_eq!(s.db.with(|c| c.query_row(
                 "SELECT phase FROM workflow_state_v2 WHERE idea=?1", [&repair_id],
                 |r| r.get::<_,String>(0)))?, "adopted");
+            assert_eq!(s.adopted_task_summary(&id, "review-core")?.as_deref(), Some("Reviewed linked work"));
             assert_eq!(s.resume_incomplete()?, 1);
             tokio::time::timeout(Duration::from_secs(10), async {
                 loop {

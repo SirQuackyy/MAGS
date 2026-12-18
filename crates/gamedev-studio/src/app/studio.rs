@@ -814,7 +814,27 @@ impl StudioApp {
                             TaskStatus::Done|TaskStatus::Failed=>"No summary was saved for this task.",_=>"No result recorded yet."
                         }.into());
                         block=block.child(hint(format!("{} · {} · Recorded failures {} · Depends on {}",n.id,n.role.display_name(),n.attempts,if n.deps.is_empty(){"none".into()}else{n.deps.join(", ")})))
-                            .child(n.detail).child(title(match n.status {TaskStatus::Done=>"Completion summary",TaskStatus::Failed=>"Failure details",_ if previous=>"Previous attempt",_=>"Latest result"})).child(result);
+                            .child(n.detail);
+                        let adopted = if n.status == TaskStatus::Done {
+                            studio.adopted_task_summary(id, &n.id)
+                        } else { Ok(None) };
+                        let heading = match adopted {
+                            Ok(Some(report)) => {
+                                block = block.child(title("Accepted repair")).child(report);
+                                "Before repair"
+                            }
+                            Err(_) => {
+                                block = block.child(hint("The accepted repair report could not be verified."));
+                                "Original attempt"
+                            }
+                            Ok(None) => match n.status {
+                                TaskStatus::Done => "Completion summary",
+                                TaskStatus::Failed => "Failure details",
+                                _ if previous => "Previous attempt",
+                                _ => "Latest result",
+                            },
+                        };
+                        block=block.child(title(heading)).child(result);
                         for cp in self.checkpoints.iter().filter(|c|c.idea_id==*id && c.task_id==n.id).take(8) {
                             block=block.child(hint(format!("{} · {}",cp.label,cp.commit_oid.chars().take(10).collect::<String>())));
                         }
