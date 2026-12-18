@@ -26,12 +26,17 @@ pub enum ServerEvent {
     /// Server → client request; answer with [`CodexAppServer::respond`].
     Request { id: RequestId, method: String, params: Value },
     Stderr(String),
+    TextProgressDropped { turn_id: String, item_id: String },
     Exited(Option<i32>),
 }
 
 impl ServerEvent {
-    fn disposable(&self)->bool {
-        matches!(self,Self::Stderr(_)) || matches!(self,Self::Notification{method,..} if matches!(method.as_str(),"item/commandExecution/outputDelta"|"item/fileChange/outputDelta"|"item/reasoning/textDelta"|"item/reasoning/summaryTextDelta"))
+    fn disposable(&self) -> bool {
+        matches!(self, Self::Stderr(_)) || matches!(self, Self::Notification { method, .. } if matches!(
+            method.as_str(), method::COMMAND_OUTPUT_DELTA | method::REASONING_SUMMARY_DELTA
+                | method::MCP_TOOL_CALL_PROGRESS | method::TURN_PLAN_UPDATED | method::TURN_DIFF_UPDATED
+                | "item/fileChange/outputDelta" | "item/reasoning/textDelta"
+        ))
     }
     pub fn thread_id(&self) -> Option<&str> {
         match self {
@@ -94,7 +99,42 @@ fn worker_file_limit(cmd: &mut tokio::process::Command) {
 }
 
 type Pending = Arc<Mutex<HashMap<RequestId, oneshot::Sender<Result<Value, JsonRpcError>>>>>;
-type ThreadSubs = Arc<Mutex<HashMap<String, mpsc::Sender<ServerEvent>>>>;
+struct ThreadSubscription {
+    tx: mpsc::Sender<ServerEvent>,
+    last_gap: Option<(String, String)>,
+}
+
+impl ThreadSubscription {
+    fn deliver(&mut self, event: &ServerEvent) -> bool {
+        if self.tx.capacity() < 32 {
+            if event.disposable() {
+                return true;
+            }
+            if let ServerEvent::Notification { method, params } = event {
+                if method == method::AGENT_MESSAGE_DELTA {
+                    if let (Some(turn), Some(item)) = (params["turnId"].as_str(), params["itemId"].as_str()) {
+                        let already_reported = self.last_gap.as_ref()
+                            .is_some_and(|(previous_turn, previous_item)| previous_turn == turn && previous_item == item);
+                        if already_reported {
+                            return true;
+                        }
+                        let gap = ServerEvent::TextProgressDropped {
+                            turn_id: turn.to_owned(),
+                            item_id: item.to_owned(),
+                        };
+                        self.last_gap = Some((turn.to_owned(), item.to_owned()));
+                        return self.tx.try_send(gap).is_ok();
+                    }
+                }
+            }
+        }
+        // Final messages, approvals, actions, and terminal events retain
+        // ordering. If those overwhelm the queue we still fail closed.
+        self.tx.try_send(event.clone()).is_ok()
+    }
+}
+
+type ThreadSubs = Arc<Mutex<HashMap<String, ThreadSubscription>>>;
 
 pub struct CodexAppServer {
     out: mpsc::Sender<(String,tokio::sync::OwnedSemaphorePermit)>,
@@ -229,7 +269,7 @@ impl CodexAppServer {
             }
             let ev = ServerEvent::Exited(code);
             for sub in s.thread_subs.lock().drain().map(|(_,v)|v) {
-                let _ = sub.try_send(ev.clone());
+                let _ = sub.tx.try_send(ev.clone());
             }
             s.broadcast_global(ev);
         });
@@ -299,12 +339,9 @@ impl CodexAppServer {
         let mut delivered = false;
         if let Some(tid) = ev.thread_id() {
             let mut subs = self.thread_subs.lock();
-            if let Some(tx) = subs.get(tid) {
-                // Only ephemeral display progress may be dropped. Closing an
-                // overloaded route forces reconciliation, never a false success.
-                if tx.capacity()<32 && ev.disposable() || tx.try_send(ev.clone()).is_ok() {
-                    delivered = true;
-                } else {
+            if let Some(sub) = subs.get_mut(tid) {
+                delivered = sub.deliver(&ev);
+                if !delivered {
                     subs.remove(tid);
                 }
             }
@@ -353,7 +390,7 @@ impl CodexAppServer {
     /// Events for one thread (notifications + server requests).
     pub fn subscribe_thread(&self, thread_id: &str) -> mpsc::Receiver<ServerEvent> {
         let (tx, rx) = mpsc::channel(256);
-        self.thread_subs.lock().insert(thread_id.to_owned(), tx);
+        self.thread_subs.lock().insert(thread_id.to_owned(), ThreadSubscription { tx, last_gap: None });
         rx
     }
 
@@ -661,6 +698,35 @@ mod tests {
         let mut count=0;
         while let Ok(ev)=slow.try_recv(){if matches!(ev,ServerEvent::Notification{method,..} if method=="turn/completed"){count+=1;}}
         assert_eq!(count,1);
+    }
+
+    #[tokio::test]
+    async fn text_flood_preserves_full_message_and_completion() {
+        let (client, _server) = pair();
+        let mut slow = client.subscribe_thread("T");
+        let event = |method: &str| ServerEvent::Notification {
+            method: method.to_owned(),
+            params: serde_json::json!({"threadId":"T","turnId":"turn","itemId":"message"}),
+        };
+        for _ in 0..10_000 {
+            client.route(event(method::AGENT_MESSAGE_DELTA));
+        }
+        client.route(event(method::ITEM_COMPLETED));
+        client.route(event(method::TURN_COMPLETED));
+        let mut tail = vec![];
+        while let Ok(event) = slow.try_recv() {
+            match event {
+                ServerEvent::TextProgressDropped { turn_id, item_id } => {
+                    assert_eq!(turn_id, "turn");
+                    assert_eq!(item_id, "message");
+                    tail.push("gap".to_owned());
+                }
+                ServerEvent::Notification { method, .. } if method != method::AGENT_MESSAGE_DELTA => tail.push(method),
+                _ => {}
+            }
+        }
+        assert_eq!(tail, ["gap", method::ITEM_COMPLETED, method::TURN_COMPLETED]);
+        assert!(!slow.is_closed());
     }
 
     #[tokio::test]

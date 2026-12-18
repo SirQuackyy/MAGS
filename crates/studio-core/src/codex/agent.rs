@@ -582,6 +582,7 @@ impl AgentSession {
         let mut wd = Watchdog::new(ctl.lease);
         let mut verifying = HashMap::<String, tokio::time::Instant>::new();
         let mut delta_buf = String::new();
+        let mut missing_text = std::collections::HashSet::new();
         let mut pending_paths: HashMap<String, Vec<String>> = HashMap::new();
         let mut tick = tokio::time::interval(Duration::from_secs(5));
         let mut cancel = ctl.cancel.clone();
@@ -597,6 +598,11 @@ impl AgentSession {
                     match ev {
                         ServerEvent::Exited(code) => bail!("codex app-server exited ({code:?}) during turn"),
                         ServerEvent::Stderr(_) => {}
+                        ServerEvent::TextProgressDropped { turn_id: turn, item_id } => {
+                            if turn == turn_id {
+                                missing_text.insert(item_id);
+                            }
+                        }
                         ServerEvent::Request { id, method, params } => {
                             wd.progress();
                             let approval = if method == method::MCP_ELICITATION {
@@ -665,7 +671,12 @@ impl AgentSession {
                                     let Some(item) = params.get("item") else { continue };
                                     let view = ItemView::from_value(item);
                                     match &view {
-                                        ItemView::AgentMessage { text, .. } => out.final_message = text.clone(),
+                                        ItemView::AgentMessage { text, .. } => {
+                                            if let Some(id) = item["id"].as_str() {
+                                                missing_text.remove(id);
+                                            }
+                                            out.final_message = text.clone();
+                                        }
                                         ItemView::CommandExecution { command, aggregated_output, exit_code, .. } => {
                                             let tail: String = aggregated_output.chars().rev().take(4000).collect::<Vec<_>>().into_iter().rev().collect();
                                             out.commands.push(CommandRecord { command: command.clone(), exit_code: *exit_code, output_tail: tail });
@@ -719,6 +730,9 @@ impl AgentSession {
                                     out.status = n.turn.status;
                                     if n.turn.error.is_some() {
                                         out.error = n.turn.error;
+                                    }
+                                    if out.status == TurnStatus::Completed && !missing_text.is_empty() {
+                                        bail!("agent completed but its final report could not be recovered");
                                     }
                                     if out.final_message.is_empty() {
                                         out.final_message = delta_buf.clone();
