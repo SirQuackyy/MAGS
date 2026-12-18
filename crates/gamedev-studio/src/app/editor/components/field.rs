@@ -116,16 +116,15 @@ pub(super) fn number_edit(p: &Value) -> Option<&str> {
 fn prepare_field_edit(request: &mut Value, text: &str) -> Result<()> {
     let kind = request["kind"].as_str().unwrap_or_default();
     let value = parse(kind, text)?;
-    if kind == "Double" {
-        let n = value.as_str().unwrap_or_default().parse::<f64>()?;
-        request["numberBits"] = json!(format!("{:016x}", n.to_bits()));
-    }
     if kind == "hash128" {
         ensure!(
             request["value"].as_str().is_some_and(valid_hash),
             "The current hash is unavailable. Refresh Inspector."
         );
         request["previousHash"] = request["value"].clone();
+    } else if kind == "Double" {
+        let n = value.as_str().unwrap_or_default().parse::<f64>()?;
+        request["numberBits"] = json!(format!("{:016x}", n.to_bits()));
     }
     if request.get("elementEdit").is_some() {
         request["op"] = json!(element::OP);
