@@ -787,47 +787,87 @@ fn swap_files(payload: &Path, install_dir: &Path, stamp: &str) -> Result<(Vec<Pa
     Ok((backups, added))
 }
 
-fn copy_tree(src: &Path, dest: &Path) -> Result<()> {
-    std::fs::create_dir_all(dest)?;
-    for e in std::fs::read_dir(src)? {
-        let e = e?;
-        let ft = e.file_type()?;
-        let (s, d) = (e.path(), dest.join(e.file_name()));
-        if ft.is_dir() {
-            copy_tree(&s, &d)?;
-        } else if ft.is_symlink() {
-            bail!("refusing link {}", s.display());
-        } else {
-            std::fs::copy(&s, &d)?;
-        }
+#[cfg(target_os = "macos")]
+fn rename_bundle(from: &Path, to: &Path, flags: libc::c_uint) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let from = CString::new(from.as_os_str().as_bytes()).map_err(std::io::Error::other)?;
+    let to = CString::new(to.as_os_str().as_bytes()).map_err(std::io::Error::other)?;
+    // Both strings remain valid until the synchronous filesystem operation returns.
+    if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), flags) } != 0 {
+        return Err(std::io::Error::last_os_error());
     }
     Ok(())
 }
 
-/// macOS: move the old bundle aside, put the new one in its place (rename; copy across volumes).
-pub fn apply_bundle(new_app: &Path, app: &Path, stamp: &str) -> Result<PathBuf> {
-    if !new_app.is_dir() {
-        bail!("staged bundle {} is missing", new_app.display());
+/// Keep the registered application path available throughout the update.
+#[cfg(target_os = "macos")]
+fn apply_bundle(new_app: &Path, app: &Path, stamp: &str) -> Result<PathBuf> {
+    for bundle in [new_app, app] {
+        anyhow::ensure!(bundle.symlink_metadata()?.is_dir(),
+            "Expected an application bundle at {}", bundle.display());
     }
     let aside = aside_path(app, stamp);
-    if aside.exists() {
-        std::fs::remove_dir_all(&aside)?;
-    }
-    std::fs::rename(app, &aside).with_context(|| {
-        format!("moving {} aside (no write access to its folder? move the app to ~/Applications or reinstall)", app.display())
-    })?;
-    if std::fs::rename(new_app, app).is_err() {
-        if let Err(e) = copy_tree(new_app, app) {
-            let _ = std::fs::remove_dir_all(app);
-            let _ = std::fs::rename(&aside, app);
-            return Err(e.context("update rolled back; the installed version is unchanged"));
+    let moved = match rename_bundle(new_app, &aside, libc::RENAME_EXCL) {
+        Ok(()) => true,
+        Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
+            // Prepare on the destination volume while the incumbent path still
+            // points to the old application. ditto preserves the signed bundle.
+            std::fs::create_dir(&aside)?;
+            let result = (|| -> Result<()> {
+                let copied = studio_proc::std_command("/usr/bin/ditto")
+                    .args([new_app, aside.as_path()]).status()?;
+                anyhow::ensure!(copied.success(), "Could not stage the application on the install volume");
+                let verified = studio_proc::std_command("/usr/bin/codesign")
+                    .args(["--verify", "--deep", "--strict"]).arg(&aside).status()?;
+                anyhow::ensure!(verified.success(), "Copied application failed signature verification");
+                Ok(())
+            })();
+            if let Err(error) = result {
+                std::fs::remove_dir_all(&aside).with_context(|| format!("{error:#}; removing incomplete bundle"))?;
+                return Err(error);
+            }
+            false
         }
+        Err(error) => return Err(error).context("Preparing the candidate beside the installed app"),
+    };
+    if let Err(error) = rename_bundle(app, &aside, libc::RENAME_SWAP) {
+        let cleanup = if moved {
+            rename_bundle(&aside, new_app, libc::RENAME_EXCL)
+        } else {
+            std::fs::remove_dir_all(&aside)
+        };
+        cleanup.with_context(|| format!("Atomic swap failed ({error}); candidate retained at {}", aside.display()))?;
+        return Err(error).context("Atomic swap failed; the installed application is still in place");
     }
     Ok(aside)
 }
 
+#[cfg(target_os = "macos")]
+fn restore_bundle(applied: &Applied, app: &Path, stamp: &str) -> Result<()> {
+    let backup = aside_path(app, stamp);
+    anyhow::ensure!(applied.relaunch == app && applied.moved_aside == [backup.clone()]
+        && applied.added.is_empty() && app.symlink_metadata()?.is_dir()
+        && backup.symlink_metadata()?.is_dir(), "Invalid macOS rollback bundle");
+    let rejected = aside_path(app, &format!("rejected-{stamp}"));
+    anyhow::ensure!(
+        std::fs::symlink_metadata(&rejected).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
+        "A rejected update already exists at {}", rejected.display());
+    rename_bundle(app, &backup, libc::RENAME_SWAP).context("Restoring the previous macOS application")?;
+    rename_bundle(&backup, &rejected, libc::RENAME_EXCL)
+        .with_context(|| format!("Previous application restored; rejected update remains at {}", backup.display()))?;
+    Ok(())
+}
+
 /// Restore the original installation and quarantine files from the failed update.
 pub fn restore_update(applied: &Applied, layout: &InstallLayout, stamp: &str) -> Result<()> {
+    if let InstallLayout::MacBundle(_app) = layout {
+        #[cfg(target_os = "macos")]
+        return restore_bundle(applied, _app, stamp);
+        #[cfg(not(target_os = "macos"))]
+        bail!("macOS bundles must be restored on macOS");
+    }
     let suffix = format!(".old-{stamp}");
     let rejected_stamp = format!("rejected-{stamp}");
     let mut plan = Vec::new();
@@ -835,11 +875,7 @@ pub fn restore_update(applied: &Applied, layout: &InstallLayout, stamp: &str) ->
         let name = backup.file_name().and_then(|s| s.to_str())
             .and_then(|s| s.strip_suffix(&suffix)).context("Unexpected backup")?;
         let original = backup.with_file_name(name);
-        let live = match layout {
-            InstallLayout::MacBundle(_) => applied.relaunch.clone(),
-            InstallLayout::Dir(_) => original.clone(),
-        };
-        plan.push((live, Some((backup.clone(), original))));
+        plan.push((original.clone(), Some((backup.clone(), original))));
     }
     plan.extend(applied.added.iter().cloned().map(|path| (path, None)));
     for (live, backup) in &plan {
@@ -883,15 +919,15 @@ pub fn apply_update(payload: &Path, layout: &InstallLayout, target: UpdateTarget
             let (moved_aside, added) = swap_files(payload, dir, stamp)?;
             Ok(Applied { relaunch: dir.join(target.main_entry()), moved_aside, added })
         }
+        #[cfg(target_os = "macos")]
         InstallLayout::MacBundle(app) => {
             let aside = apply_bundle(&payload.join(MAC_APP_NAME), app, stamp)?;
-            // an install from before the MAGS rename: give the updated bundle its new name
-            // (only when nothing already uses that name — then the old path keeps working)
-            let renamed = app.with_file_name(MAC_APP_NAME);
-            let legacy = app.file_name().is_some_and(|n| n == LEGACY_MAC_APP_NAME);
-            let relaunch = if legacy && !renamed.exists() && std::fs::rename(app, &renamed).is_ok() { renamed } else { app.clone() };
-            Ok(Applied { relaunch, moved_aside: vec![aside], added: vec![] })
+            // Supervisors and shortcuts keep using the registered path, including
+            // installations that still have the original application name.
+            Ok(Applied { relaunch: app.clone(), moved_aside: vec![aside], added: vec![] })
         }
+        #[cfg(not(target_os = "macos"))]
+        InstallLayout::MacBundle(_) => bail!("macOS bundles must be updated on macOS"),
     }
 }
 
@@ -1494,6 +1530,7 @@ mod tests {
         assert!(!previous.exists());
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn apply_bundle_swaps_the_app() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1514,8 +1551,51 @@ mod tests {
         assert!(!aside.exists() && app.exists());
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
-    fn legacy_bundle_name_is_updated_then_renamed() {
+    fn application_path_remains_readable_during_concurrent_swaps() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tmp.path().join(MAC_APP_NAME);
+        let payload = tmp.path().join("payload");
+        let executable = Path::new("Contents/MacOS/gamedev-studio");
+        std::fs::create_dir_all(app.join(executable).parent().unwrap()).unwrap();
+        std::fs::write(app.join(executable), b"original").unwrap();
+        let (started, reading) = std::sync::mpsc::sync_channel(0);
+        let (stop, stopping) = std::sync::mpsc::channel();
+        let watched = app.join(executable);
+        let observer = std::thread::spawn(move || {
+            let mut reads = 0;
+            loop {
+                let bytes = std::fs::read(&watched).unwrap();
+                assert!(bytes == b"original" || bytes == b"candidate");
+                if reads == 0 {
+                    started.send(()).unwrap();
+                }
+                reads += 1;
+                if !matches!(stopping.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
+                    return reads;
+                }
+            }
+        });
+        reading.recv().unwrap();
+        let layout = InstallLayout::MacBundle(app.clone());
+        for generation in 0..24 {
+            let stamp = generation.to_string();
+            let staged = payload.join(MAC_APP_NAME).join(executable);
+            std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+            std::fs::write(staged, b"candidate").unwrap();
+            let applied = apply_update(&payload, &layout, UpdateTarget::MacosArm64, &stamp).unwrap();
+            assert_eq!(std::fs::read(app.join(executable)).unwrap(), b"candidate");
+            restore_update(&applied, &layout, &stamp).unwrap();
+            assert_eq!(std::fs::read(app.join(executable)).unwrap(), b"original");
+        }
+        stop.send(()).unwrap();
+        assert!(observer.join().unwrap() > 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn legacy_bundle_name_survives_update_and_rollback() {
         let tmp = tempfile::tempdir().unwrap();
         let apps = tmp.path().join("Applications");
         let old = apps.join(LEGACY_MAC_APP_NAME);
@@ -1525,14 +1605,13 @@ mod tests {
         std::fs::create_dir_all(payload.join(MAC_APP_NAME).join("Contents/MacOS")).unwrap();
         std::fs::write(payload.join(MAC_APP_NAME).join("Contents/MacOS/gamedev-studio"), b"new").unwrap();
         let applied = apply_update(&payload, &InstallLayout::MacBundle(old.clone()), UpdateTarget::MacosArm64, "7").unwrap();
-        let new = apps.join(MAC_APP_NAME);
-        assert_eq!(applied.relaunch, new);
-        assert_eq!(std::fs::read(new.join("Contents/MacOS/gamedev-studio")).unwrap(), b"new");
-        assert!(!old.exists(), "the old name is gone");
+        assert_eq!(applied.relaunch, old);
+        assert_eq!(std::fs::read(old.join("Contents/MacOS/gamedev-studio")).unwrap(), b"new");
         assert_eq!(applied.moved_aside, vec![apps.join(format!("{LEGACY_MAC_APP_NAME}.old-7"))]);
         restore_update(&applied,&InstallLayout::MacBundle(old.clone()),"7").unwrap();
         assert_eq!(std::fs::read(old.join("Contents/MacOS/gamedev-studio")).unwrap(),b"old");
-        assert!(!new.exists());
+        let rejected = aside_path(&old, "rejected-7");
+        assert_eq!(std::fs::read(rejected.join("Contents/MacOS/gamedev-studio")).unwrap(), b"new");
     }
 
     #[test]

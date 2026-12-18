@@ -7138,6 +7138,7 @@ dependencies = [
  "anyhow",
  "flate2",
  "keyring",
+ "libc",
  "serde",
  "serde_json",
  "sha2",
