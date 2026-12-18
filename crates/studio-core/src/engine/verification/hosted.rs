@@ -18,21 +18,51 @@ struct Check {
     environment: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct CandidateEvidence {
     pub candidate: String,
     pub commit: String,
     pub generation: u64,
     pub archive: PathBuf,
+    attempt: String,
     checks: BTreeMap<String, Evidence>,
 }
 
 #[derive(Debug, Serialize)]
 struct Evidence {
+    #[serde(skip)]
+    stage: &'static str,
     kind: String,
     environment: String,
     log: String,
     xml: Option<String>,
+}
+
+impl CandidateEvidence {
+    /// Build the desktop report from unchanged local evidence, without paths or log text.
+    pub fn report(&self, lease: &CandidateLease) -> Result<serde_json::Value> {
+        ensure!(
+            self.generation == lease.generation && self.candidate == lease.candidate
+                && self.commit == lease.commit && self.attempt == planning::digest(&lease.fence)?,
+            "Evidence belongs to another verification attempt"
+        );
+        for evidence in self.checks.values() {
+            ensure!(
+                review::sha256_file(&self.archive.join(format!("{}.log", evidence.stage)))? == evidence.log,
+                "Hosted verification log changed before reporting"
+            );
+            if let Some(xml) = &evidence.xml {
+                ensure!(
+                    &review::sha256_file(&self.archive.join(format!("{}.xml", evidence.stage)))? == xml,
+                    "Hosted verification test results changed before reporting"
+                );
+            }
+        }
+        Ok(serde_json::json!({
+            "generation": self.generation, "fence": lease.fence,
+            "candidate": self.candidate, "commit": self.commit, "checks": self.checks,
+        }))
+    }
 }
 
 fn hex(value: &str, length: usize) -> bool {
@@ -132,7 +162,7 @@ pub async fn run_hosted_candidate(
         ).await.with_context(|| format!("Hosted {stage} evidence is in {}", archive.display()))?;
         ensure!(deferred.is_empty(), "Hosted check contains deferred results");
         checks.insert(check.id.clone(), Evidence {
-            kind: check.kind.clone(), environment: check.environment.clone(), log, xml,
+            stage, kind: check.kind.clone(), environment: check.environment.clone(), log, xml,
         });
     }
     ensure!(active(), "Hosted verification lease ended");
@@ -142,6 +172,7 @@ pub async fn run_hosted_candidate(
         commit: lease.commit.clone(),
         generation: lease.generation,
         archive,
+        attempt: planning::digest(&lease.fence)?,
         checks,
     })
 }
@@ -185,6 +216,14 @@ mod tests {
         assert_eq!(result.checks["compile-before-merge"].log, review::sha256_file(&result.archive.join("Compile.log"))?);
         assert_eq!(result.checks["tests"].xml.as_deref(), Some(review::sha256_file(&result.archive.join("EditMode.xml"))?.as_str()));
         assert_eq!(fs::read_to_string(root.path().join("ProjectSettings/ProjectVersion.txt"))?, "primary checkout edit");
+        let report = result.report(&lease)?;
+        assert!(report.get("archive").is_none() && report["checks"]["tests"].get("stage").is_none());
+        assert_eq!(report["checks"]["tests"]["xml"].as_str(), result.checks["tests"].xml.as_deref());
+        lease.fence = "c".repeat(64);
+        assert!(result.report(&lease).is_err());
+        lease.fence = "b".repeat(64);
+        fs::write(result.archive.join("EditMode.xml"), "<changed/>")?;
+        assert!(result.report(&lease).is_err());
         crate::worktree::git(&store, &["update-ref", "-d", &reference])?;
         assert!(run_hosted_candidate(&store, &editor, &evidence, &lease, true, || true).await.is_err());
         Ok(())
