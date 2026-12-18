@@ -15,9 +15,17 @@ namespace Studio.AgentBridge
     {
         const int BrowseDepth = 12;
 
-        static bool CanBrowse(SerializedProperty p) => p != null && p.depth < BrowseDepth &&
-            p.propertyType == SerializedPropertyType.Generic && !p.isFixedBuffer &&
-            p.propertyPath.Length <= 512 && (Collection(p) ? p.arraySize > 0 : Group(p));
+        static bool CanBrowse(SerializedProperty p, HashSet<long> ancestors = null)
+        {
+            if (p == null || p.depth >= BrowseDepth || p.isFixedBuffer || p.propertyPath.Length > 512)
+                return false;
+            if (p.propertyType == SerializedPropertyType.ManagedReference)
+                return !p.serializedObject.isEditingMultipleObjects && !p.hasMultipleDifferentValues &&
+                    p.hasVisibleChildren && !string.IsNullOrEmpty(p.managedReferenceFullTypename) &&
+                    p.managedReferenceId >= 0 && !(ancestors?.Contains(p.managedReferenceId) ?? false);
+            return p.propertyType == SerializedPropertyType.Generic &&
+                (Collection(p) ? p.arraySize > 0 : Group(p));
+        }
 
         static int Ordinal(JToken token)
         {
@@ -202,14 +210,24 @@ namespace Studio.AgentBridge
             var parent = so.FindProperty(path);
             try
             {
-                if (!CanBrowse(parent) || parent.propertyPath != path) throw new CliException(Changed);
+                // IDs are local to the inspected component. Reject repeated
+                // references only on the active trail so sibling aliases are readable.
+                var ancestors = new HashSet<long>();
+                void Enter(SerializedProperty field)
+                {
+                    if (!CanBrowse(field, ancestors)) throw new CliException(Changed);
+                    if (field.propertyType == SerializedPropertyType.ManagedReference)
+                        ancestors.Add(field.managedReferenceId);
+                }
+                if (parent == null || parent.propertyPath != path) throw new CliException(Changed);
+                Enter(parent);
                 foreach (var step in trail)
                 {
                     SerializedProperty next = null;
                     Window(parent, Ordinal(step), 1, (child, _) => next = child.Copy(), out _);
                     parent.Dispose();
                     parent = next;
-                    if (!CanBrowse(parent)) throw new CliException(Changed);
+                    Enter(parent);
                 }
 
                 bool array = Collection(parent);
@@ -231,11 +249,15 @@ namespace Studio.AgentBridge
                         // A legacy desktop still sees editable=false.
                         row["elementIndex"]=i;
                     }
-                    if (CanBrowse(child))
+                    if (CanBrowse(child, ancestors))
                     {
                         row["browseChildren"] = true;
-                        row["reason"] = "Browse nested fields.";
+                        row["reason"] = child.propertyType == SerializedPropertyType.ManagedReference
+                            ? "Browse the saved reference fields." : "Browse nested fields.";
                     }
+                    else if (child.propertyType == SerializedPropertyType.ManagedReference &&
+                        ancestors.Contains(child.managedReferenceId))
+                        row["reason"] = "References an object already in this preview.";
                     else if (string.IsNullOrEmpty((string)row["reason"]))
                         row["reason"] = "Read only in this preview.";
                     // Find follows a reference from a verified root page. A

@@ -138,6 +138,60 @@ public sealed class MagsInspectorProbeTests
     }
 
     [Test]
+    public void ManagedReferencePagesAreReadOnlyAndStopAtAnAncestorAlias()
+    {
+        var type = probe.GetNestedType("ManagedLink");
+        var first = Activator.CreateInstance(type);
+        var second = Activator.CreateInstance(type);
+        type.GetField("count").SetValue(first, 37);
+        type.GetField("count").SetValue(second, 41);
+        type.GetField("next").SetValue(first, second);
+        type.GetField("alias").SetValue(first, second);
+        type.GetField("next").SetValue(second, first);
+        probe.GetField("managedRoot").SetValue(target, first);
+
+        Assert.IsNull(Row("emptyReference")["browseChildren"]);
+        var root = Row("managedRoot", out int sourcePage);
+        Assert.IsTrue((bool)root["browseChildren"]);
+        Assert.IsFalse((bool)root["editable"]);
+        var panel = (JObject)Call(read, "Read", go, new JObject { ["key"]=key, ["propertyPage"]=sourcePage });
+        var origin = (JArray)panel["detail"]["properties"];
+        int index = origin.ToList().FindIndex(row => (string)row["path"] == "managedRoot");
+        Assert.GreaterOrEqual(index, 0);
+        string signature = (string)panel["signature"];
+
+        JObject Browse(params int[] trail)
+        {
+            var args = new JObject {
+                ["key"]=key, ["propertyPage"]=0, ["nested"]=new JObject {
+                    ["signature"]=signature, ["sourcePage"]=sourcePage, ["index"]=index, ["trail"]=new JArray(trail),
+                }
+            };
+            return (JObject)((JObject)Call(read, "Read", go, args))["detail"];
+        }
+
+        var detail = Browse();
+        var rows = ((JArray)detail["properties"]).OfType<JObject>().ToList();
+        Assert.IsTrue(rows.All(row => (bool)row["editable"] == false));
+        Assert.IsFalse(rows.Any(row => ((string)row["path"]).EndsWith("privateCount")));
+        Assert.IsNull(detail["elementEdit"]);
+        Assert.AreEqual(37, (int)rows.Single(row => (string)row["path"] == "managedRoot.count")["value"]);
+        int next = rows.FindIndex(row => (string)row["path"] == "managedRoot.next");
+        int alias = rows.FindIndex(row => (string)row["path"] == "managedRoot.alias");
+        Assert.IsTrue((bool)rows[next]["browseChildren"] && (bool)rows[alias]["browseChildren"]);
+
+        var branch = ((JArray)Browse(next)["properties"]).OfType<JObject>().ToList();
+        Assert.AreEqual(41, (int)branch.Single(row => (string)row["path"] == "managedRoot.next.count")["value"]);
+        int loop = branch.FindIndex(row => (string)row["path"] == "managedRoot.next.next");
+        Assert.IsNull(branch[loop]["browseChildren"]);
+        StringAssert.Contains("already in this preview", (string)branch[loop]["reason"]);
+        Reject(() => Browse(next, loop));
+        Reject(() => Apply(Request("managedRoot.count", "int", 90)));
+        Assert.AreEqual(37, type.GetField("count").GetValue(first));
+        Assert.AreSame(first, type.GetField("next").GetValue(second));
+    }
+
+    [Test]
     public void NonSequentialEnumChoiceSkipsIntermediateWritesAndUndoesOnce()
     {
         // The inline preview occupies two pages before the editable sibling.

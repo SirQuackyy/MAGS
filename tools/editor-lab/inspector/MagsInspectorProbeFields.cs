@@ -65,4 +65,16 @@ public sealed class MagsInspectorProbeFields : MonoBehaviour
     [Tooltip("Use Unity for attributed collections.")] public int[] specialItems = { 4, 5 };
     [HideInInspector] public int[] secretItems = { 6, 7 };
     public Hash128 contentDigest = new Hash128(1u, 2u, 3u, 4u);
+
+    [System.Serializable]
+    public sealed class ManagedLink
+    {
+        public int count;
+        [SerializeReference] public ManagedLink next;
+        [SerializeReference] public ManagedLink alias;
+        [HideInInspector] public int privateCount = 9123;
+    }
+
+    [SerializeReference] public ManagedLink managedRoot;
+    [SerializeReference] public ManagedLink emptyReference;
 }

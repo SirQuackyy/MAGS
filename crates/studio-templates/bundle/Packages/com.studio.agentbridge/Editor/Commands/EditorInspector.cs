@@ -751,7 +751,7 @@ namespace Studio.AgentBridge
                     // user object or following a cyclic reference graph.
                     string managedType = p.managedReferenceFullTypename;
                     value = string.IsNullOrEmpty(managedType) ? "No resolved type" : Shorten(managedType, 128);
-                    reason = "Inspect managed references in Unity.";
+                    reason = CanBrowse(p) ? "Browse the saved reference fields." : "Inspect managed references in Unity.";
                     break;
                 case SerializedPropertyType.Generic:
                     value = Shorten(p.type, 96);
