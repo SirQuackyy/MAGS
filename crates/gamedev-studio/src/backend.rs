@@ -458,7 +458,10 @@ impl Backend {
                 Err(e) => self.log(Level::Warn, "git", format!("Git LFS not enabled: {e:#}")),
             }
         }
-        match studio_core::bootstrap::commit_bundle(root) {
+        if r.kept_existing_bridge {
+            self.log(Level::Warn, "init", "Kept the existing Unity AgentBridge package. Its bundled files differ from this MAGS version.");
+        }
+        match studio_core::bootstrap::commit_initialized_bundle(root, &r) {
             Ok(Some(c)) => self.log(Level::Info, "git", format!("committed the studio bundle ({}) so agent worktrees include it", &c[..8.min(c.len())])),
             Ok(None) => {}
             Err(e) => self.log(Level::Warn, "git", format!("could not commit the bundle: {e:#}")),
