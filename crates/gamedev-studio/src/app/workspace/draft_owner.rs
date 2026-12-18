@@ -2,7 +2,7 @@
 //! A reopen at the same path must still retire the previous UI.
 use std::sync::{Arc, Weak};
 
-pub(super) struct Owner<T>(Option<Weak<T>>);
+pub(in crate::app) struct Owner<T>(Option<Weak<T>>);
 
 impl<T> Default for Owner<T> {
     fn default() -> Self {
@@ -11,7 +11,7 @@ impl<T> Default for Owner<T> {
 }
 
 impl<T> Owner<T> {
-    pub(super) fn owns(&self, active: Option<&Arc<T>>) -> bool {
+    pub(in crate::app) fn owns(&self, active: Option<&Arc<T>>) -> bool {
         match (&self.0, active) {
             (None, None) => true,
             (Some(known), Some(now)) => known.ptr_eq(&Arc::downgrade(now)),
@@ -19,7 +19,7 @@ impl<T> Owner<T> {
         }
     }
 
-    pub(super) fn bind(&mut self, active: Option<&Arc<T>>) {
+    pub(in crate::app) fn bind(&mut self, active: Option<&Arc<T>>) {
         self.0 = active.map(Arc::downgrade);
     }
 }

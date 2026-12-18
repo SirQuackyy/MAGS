@@ -4,14 +4,15 @@
 //! Specs live in `Design/terrain/<name>.toml`.
 
 use super::lighting::{cell_value, fraction, hex_u32, to_render_image};
-use super::StudioApp;
+use super::{editor::PreviewScope, workspace::draft_owner::Owner, StudioApp};
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
 use anyhow::{bail, Context as _, Result};
-use gpui::{div, img, prelude::*, px, rgb, Context, Entity, RenderImage, SharedString};
+use gpui::{div, img, prelude::*, px, rgb, Context, Div, Entity, ObjectFit, RenderImage, SharedString};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use studio_core::engine::Studio;
 use studio_core::events::{Level, StudioEvent};
 use studio_core::terrain::{self, noise::NoiseKind, preview, IslandSpec, NoteLevel, PerfNote, PlateauSpec, ScatterKind, TerrainSpec, TerrainStats};
 use studio_core::unity::{CallOptions, UnityBridge};
@@ -23,7 +24,7 @@ const PREVIEW_RES: usize = 257;
 const SIZES: [(&str, f32, usize); 4] = [("Small 250 m", 250.0, 257), ("Medium 500 m", 500.0, 513), ("Large 1 km", 1000.0, 513), ("Huge 2 km", 2000.0, 1025)];
 
 pub struct TerrainView {
-    pub image: Option<Arc<RenderImage>>,
+    images: Option<[Arc<RenderImage>; 2]>,
     pub stats: TerrainStats,
     pub notes: Vec<PerfNote>,
     pub counts: Vec<(String, ScatterKind, u64, bool)>,
@@ -33,6 +34,8 @@ pub struct TerrainView {
 pub struct TerrainUi {
     pub spec: TerrainSpec,
     pub view: Option<Result<TerrainView, String>>,
+    view_owner: Owner<Studio>,
+    preview_with_overlays: bool,
     pub busy: bool,
     pub gen: u64,
     pub scatter_sel: usize,
@@ -49,6 +52,8 @@ impl TerrainUi {
         Self {
             spec: TerrainSpec::default(),
             view: None,
+            view_owner: Owner::default(),
+            preview_with_overlays: true,
             busy: false,
             gen: 0,
             scatter_sel: 0,
@@ -89,14 +94,20 @@ pub fn preview_spec(spec: &TerrainSpec) -> TerrainSpec {
     s
 }
 
-fn render_view(spec: TerrainSpec) -> Result<(TerrainView, image::RgbaImage), String> {
+fn render_view(spec: TerrainSpec) -> Result<(TerrainView, [image::RgbaImage; 2]), String> {
     let s = preview_spec(&spec);
     let out = terrain::generate(&s).map_err(|e| format!("{e:#}"))?;
-    let p = preview::render(&out, &preview::PreviewOptions { max_px: 460, ..Default::default() });
-    let rgba = image::RgbaImage::from_raw(p.width as u32, p.height as u32, p.rgba).ok_or("preview buffer size mismatch")?;
+    let render = |overlays| {
+        let p = preview::render(&out, &preview::PreviewOptions {
+            max_px: 460, show_scatter: overlays, show_roads: overlays, ..Default::default()
+        });
+        image::RgbaImage::from_raw(p.width as u32, p.height as u32, p.rgba)
+            .ok_or("preview buffer size mismatch")
+    };
+    let images = [render(false)?, render(true)?];
     let counts = out.scatter.iter().map(|x| (x.name.clone(), x.kind, x.count, x.capped)).collect();
     // the caller turns the RGBA into a RenderImage on the UI thread
-    Ok((TerrainView { image: None, stats: out.stats, notes: out.notes, counts, preview_res: s.resolution }, rgba))
+    Ok((TerrainView { images: None, stats: out.stats, notes: out.notes, counts, preview_res: s.resolution }, images))
 }
 
 fn search_cache() -> Option<PathBuf> {
@@ -210,17 +221,18 @@ impl StudioApp {
         self.terrain.gen += 1;
         let gen = self.terrain.gen;
         let spec = self.terrain.spec.clone();
+        self.terrain.view_owner.bind(self.backend.studio().as_ref());
         self.terrain.busy = true;
         let task = cx.background_executor().spawn(async move { render_view(spec) });
         cx.spawn(async move |this, cx| {
             let r = task.await;
             let _ = this.update(cx, |app, cx| {
-                if app.terrain.gen != gen {
-                    return; // a newer edit is already generating
+                if app.terrain.gen != gen || !app.terrain.view_owner.owns(app.backend.studio().as_ref()) {
+                    return;
                 }
                 app.terrain.busy = false;
-                app.terrain.view = Some(r.map(|(mut v, rgba)| {
-                    v.image = Some(to_render_image(rgba));
+                app.terrain.view = Some(r.map(|(mut v, images)| {
+                    v.images = Some(images.map(to_render_image));
                     v
                 }));
                 cx.notify();
@@ -252,7 +264,14 @@ impl StudioApp {
         });
     }
 
-    fn terrain_build(&mut self, cx: &mut Context<Self>) {
+    fn terrain_build(&mut self, reviewed: u64, cx: &mut Context<Self>) {
+        if self.tab != super::Tab::Terrain || (self.editor_visible() && !self.editor_unobstructed())
+            || self.terrain.gen != reviewed || self.terrain.busy || self.terrain.building
+            || !self.terrain.view_owner.owns(self.backend.studio().as_ref())
+            || !matches!(self.terrain.view, Some(Ok(_)))
+        {
+            return;
+        }
         let Some(root) = self.terrain_root() else { return };
         if let Err(e) = self.terrain.spec.validate() {
             self.terrain.status = Some((false, format!("{e:#}")));
@@ -330,10 +349,71 @@ impl StudioApp {
         self.terrain_regenerate(cx);
     }
 
+    fn terrain_preview_controls(&self, scope: Option<&PreviewScope>, cx: &Context<Self>) -> Div {
+        let generation = self.terrain.gen;
+        let scope = scope.cloned();
+        let selected = self.terrain.preview_with_overlays;
+        div().flex().flex_wrap().items_center().gap_1().children([
+            (true, "Roads and scatter"),
+            (false, "Ground only"),
+        ].map(|(overlays, label)| {
+            let scope = scope.clone();
+            button(("terrain-preview-layer", overlays as usize), label, if selected == overlays { ACCENT } else { MUTED })
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    let current = scope.as_ref().map_or(
+                        app.tab == super::Tab::Terrain && (!app.editor_visible() || app.editor_unobstructed()),
+                        |scope| scope.current(app, window, cx),
+                    );
+                    if current && app.terrain.gen == generation && !app.terrain.busy
+                        && app.terrain.view_owner.owns(app.backend.studio().as_ref())
+                    {
+                        app.terrain.preview_with_overlays = overlays;
+                        cx.notify();
+                    }
+                }))
+        }))
+    }
+
+    fn terrain_preview_image(&self, view: &TerrainView, height: f32) -> Div {
+        let image = view.images.as_ref().map(|images| {
+            images[usize::from(self.terrain.preview_with_overlays)].clone()
+        });
+        div().rounded_md().bg(rgb(BG)).p_0p5().w_full().min_w_0()
+            .when_some(image, |d, image| {
+                d.child(img(image).w_full().h(px(height)).object_fit(ObjectFit::Contain))
+            })
+    }
+
+    pub(in crate::app) fn terrain_dock_preview(&self, scope: &PreviewScope, cx: &Context<Self>) -> Div {
+        let ui = &self.terrain;
+        let body = div().flex().flex_col().gap_1().min_w_0().text_xs();
+        let hint = "Open Terrain controls to generate a landscape preview.";
+        if !ui.view_owner.owns(self.backend.studio().as_ref()) {
+            return body.text_color(rgb(MUTED)).child(hint);
+        }
+        if ui.busy {
+            return body.text_color(rgb(MUTED)).child("Generating preview…");
+        }
+        match &ui.view {
+            Some(Ok(view)) => body
+                .child(div().text_color(rgb(TEXT)).truncate().child(format!("{} · seed {}", ui.spec.name, ui.spec.seed)))
+                .child(self.terrain_preview_controls(Some(scope), cx))
+                .child(self.terrain_preview_image(view, 176.))
+                .child(div().text_color(rgb(MUTED)).child(format!(
+                    "{:.0} × {:.0} m · {:.0}% below water · preview at {}²",
+                    ui.spec.size[0], ui.spec.size[2], view.stats.under_water_pct, view.preview_res
+                ))),
+            Some(Err(error)) => body.text_color(rgb(ERR)).child(error.clone()),
+            None => body.text_color(rgb(MUTED)).child(hint),
+        }
+    }
+
     pub(super) fn terrain_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = self.nav.sections.clone();
         let wide = self.nav.window_width >= 1200.;
-        if self.terrain.view.is_none() && !self.terrain.busy {
+        if !self.terrain.view_owner.owns(self.backend.studio().as_ref())
+            || (self.terrain.view.is_none() && !self.terrain.busy)
+        {
             self.terrain_regenerate(cx);
         }
         let root = self.terrain_root();
@@ -433,7 +513,8 @@ impl StudioApp {
 
         // ---- preview
         let body = match &ui.view {
-            None => div().text_xs().text_color(rgb(MUTED)).child("Generating…").into_any_element(),
+            _ if ui.busy => div().text_xs().text_color(rgb(MUTED)).child("Generating preview…").into_any_element(),
+            None => div().text_xs().text_color(rgb(MUTED)).child("No generated preview").into_any_element(),
             Some(Err(e)) => div().text_xs().text_color(rgb(ERR)).child(e.clone()).into_any_element(),
             Some(Ok(v)) => {
                 let st = &v.stats;
@@ -441,7 +522,9 @@ impl StudioApp {
                 for (l, (_, pct)) in s.layers.iter().zip(&st.layer_coverage) {
                     legend = legend.child(chip(format!("{} {pct:.0}%", l.name), hex_u32(&l.color)));
                 }
-                legend = legend.child(chip("trees", 0x1E4D22)).child(chip("props", 0xC9C2B8)).child(chip("road", 0xE8D8A8));
+                if ui.preview_with_overlays {
+                    legend = legend.child(chip("trees", 0x1E4D22)).child(chip("props", 0xC9C2B8)).child(chip("road", 0xE8D8A8));
+                }
                 let mut notes = div().flex().flex_col().gap_0p5();
                 for n in &v.notes {
                     let (c, icon) = match n.level {
@@ -455,7 +538,9 @@ impl StudioApp {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().flex().gap_2().child(div().rounded_md().bg(rgb(BG)).p_0p5().when_some(v.image.clone(), |d, im| d.child(img(im).w(px(460.)).h(px((460. * s.size[2] / s.size[0].max(1.0)).min(460.)))))).child(
+                    .child(self.terrain_preview_controls(None, cx))
+                    .child(self.terrain_preview_image(v, 300.))
+                    .child(
                         div()
                             .flex()
                             .flex_col()
@@ -467,7 +552,7 @@ impl StudioApp {
                             .child(format!("under water {:.0}%", st.under_water_pct))
                             .children(v.counts.iter().map(|(n, k, c, capped)| div().child(format!("{n} ({k:?}): {c}{}", if *capped { " (capped)" } else { "" }))))
                             .child(div().text_color(rgb(MUTED)).child(format!("preview at {}² — the build uses {}²", v.preview_res, s.resolution))),
-                    ))
+                    )
                     .child(legend)
                     .child(notes)
                     .into_any_element()
@@ -562,7 +647,8 @@ impl StudioApp {
                 .child(div().flex().gap_1().items_center().child(div().w(px(380.)).child(ui.asset_input.clone())).child(button("tr-set", "Set", ACCENT).on_click(cx.listener(|this, _, _, cx| this.terrain_set_asset(cx)))));
         }
 
-        let can_build = root.is_some() && !ui.building && matches!(&ui.view, Some(Ok(_)));
+        let can_build = root.is_some() && !ui.busy && !ui.building && matches!(&ui.view, Some(Ok(_)));
+        let reviewed = ui.gen;
         let build_row = div()
             .flex()
             .flex_wrap()
@@ -576,7 +662,7 @@ impl StudioApp {
                 this.terrain_save();
                 cx.notify();
             })))
-            .when(can_build, |d| d.child(primary("tr-build", "⛰ Build in Unity", OK).on_click(cx.listener(|this, _, _, cx| this.terrain_build(cx)))))
+            .when(can_build, |d| d.child(primary("tr-build", "⛰ Build in Unity", OK).on_click(cx.listener(move |this, _, _, cx| this.terrain_build(reviewed, cx)))))
             .when(ui.building, |d| d.child(div().text_xs().text_color(rgb(ACCENT)).child("building…")));
 
         div()
@@ -631,8 +717,9 @@ mod tests {
     fn preview_renders_off_thread_data() {
         let mut s = terrain::preset("island").unwrap();
         s.resolution = 129;
-        let (v, rgba) = render_view(s).unwrap();
-        assert!(rgba.width() > 0 && rgba.height() > 0);
+        let (v, [ground, overlays]) = render_view(s).unwrap();
+        assert!(ground.width() > 0 && ground.height() > 0);
+        assert_eq!(ground.dimensions(), overlays.dimensions());
         assert_eq!(v.preview_res, 129);
         assert_eq!(v.counts.len(), 3);
     }

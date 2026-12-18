@@ -5,7 +5,7 @@
 
 use super::{StudioApp, Tab};
 pub(super) mod sections;
-mod draft_owner;
+pub(in crate::app) mod draft_owner;
 mod drafts;
 mod project_home;
 pub(super) mod request;
