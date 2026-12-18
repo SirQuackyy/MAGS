@@ -2,7 +2,7 @@
 
 **14–17 December 2026 · engine-redesign · local development**
 
-The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 127 locally verified and 48 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
+The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 128 locally verified and 47 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
 
 The reference is the graphite and cobalt design. Keep Studio as the default layout inside the flagged editor and preserve the current shell until parity. Place the user’s current work in the center. Put navigation and inputs on the left, properties and decisions on the right, and related files, diagnostics or timing underneath. Use the same project, selection and revision when moving between them.
 
@@ -16,9 +16,9 @@ The table counts each action group once. A group can need several platform or de
 | Home, workflows, Merge and Quick Edit | M10, M11, M13 | 14 of 17 | 3 | 82% |
 | Workspace, conflicts, cloud and Companion | M17, M18, M19, M20, M21 | 19 of 26 | 7 | 73% |
 | Baseline, Unity connection, Scene transport and Play | M00, M01, M02, M03, M04 | 9 of 15 | 6 | 60% |
-| Editor state, layouts, authoring, keyboard and QA | M05, M05K, M06, M07, M08, M08K, M09, M09K | 28 of 46 | 18 | 61% |
+| Editor state, layouts, authoring, keyboard and QA | M05, M05K, M06, M07, M08, M08K, M09, M09K | 29 of 46 | 17 | 63% |
 | Build Profiles, acceptance and rollout | M22, M23, M24 | 9 of 14 | 5 | 64% |
-| **Total** | **28 milestones** | **127 of 175** | **48** | **72.6%** |
+| **Total** | **28 milestones** | **128 of 175** | **47** | **73.1%** |
 
 ## Phone and desktop
 
@@ -432,7 +432,7 @@ The split views stay visible over a bounded, selectable event ruler. A pointer c
 
 - [x] Attach recorded frames and QA failures to their exact event and candidate. Verify inspection during capture loss and after a reload.
 - [ ] Pair virtual devices, release on every exit path and distinguish camera fallback from final HUD.
-- [ ] Diff eligible temporary tweaks after Stop and apply chosen values through a fresh Undo group. Bind QA to the exact candidate.
+- [x] Diff eligible temporary tweaks after Stop and apply chosen values through a fresh Undo group. Bind QA to the exact candidate.
 
 The attached replay retained paired Scene and Game captures after Stop. A separate offline QA replay checked the event and test links in both directions and refused a changed Git revision. The QA replay used synthetic results.
 
@@ -440,13 +440,15 @@ A native desktop replay kept the original Game and Scene frames attached to the 
 
 The live macOS North Pier fixture crossed its trigger once using native W input. EditMode reported one pass and the intended fixture failure under the clean Git candidate. The QA report opened the W release, and that event reopened the same QA report. The two recorded frame previews retained identical RGB pixels across an actual capture timeout, script reload and native Retry. Live view reconnected to the same Unity PID. This verifies in-session inspection across a Unity reload.
 
-A live Tweak change now carries the Editor epoch from the rendered control. With Unity domain reload enabled and disabled, the attached Editor refused old writes in both directions and restored the runtime value on Stop. Native macOS input changed a field from 3 to 4 beside the live Scene, reviewed the exact delta after Stop and discarded it. The disposable candidate stayed clean. The capture-bound Keep and QA checks remain open. See pass100/tweak-scope-p31/verified.json.
+A live Tweak change now carries the Editor epoch from the rendered control. With Unity domain reload enabled and disabled, the attached Editor refused old writes in both directions and restored the runtime value on Stop. Native macOS input changed a field from 3 to 4 beside the live Scene, reviewed the exact delta after Stop and discarded it. The disposable candidate stayed clean. See pass100/tweak-scope-p31/verified.json.
+
+The signed Tweak panel showed two proposed changes under the exact clean Play source Git revision. Native Apply changed only the selected lantern and kept the sibling pending. Cmd+Z restored the lantern through Unity with no scene-file write. The same disposable Git candidate passed its targeted attached EditMode test. A changed working tree blocked Apply before dispatch, and the expired review could still be discarded. A separate live bridge run refused a runtime clone and a changed original, recovered a dropped receipt by reading Unity, and restored two fields with one Undo.
 
 **Acceptance**  Pass split target on reference machine. No repeated inputs. Distinguish runtime and persistent changes. No HUD claim for preview.
 
-The North Pier PlayMode run uses virtual input. Unity reported temporary allocation warnings during the 330-case run. Physical input and audio, as well as applying a selected runtime change after Stop, are still open.
+The North Pier PlayMode run uses virtual input. Unity reported temporary allocation warnings during the 330-case run. Physical controller and audio checks remain open.
 
-**Evidence**  pass100/qa-capture-p29/verified.json · pass100/qa-capture-p29/linked-after-reload.png · pass100/qa-capture-p29/reopened-qa.png · pass100/qa-capture-p29/reopened-event.png · pass100/qa-capture-p29/closing.json · pass100/qa-reload-ad/verified.json · pass100/split-event-z-lab/review-pixels.json · pass100/qa-z-lab/verified.json · pass100/north117/PlayMode.json · pass100/north117/console-PlayMode.json · pass100/north115/PlayMode.json · pass100/north114/console-PlayMode.json · pages62/mesh/unity/retest.log · pages62/mesh/unity/attached-PlayMode.json · split4.log · split4-check.json · split4-small.png · scene30/split-comparison.json · final16-split.log · final16-replay.log · ruler24.log · scene30/ruler24-rate.json
+**Evidence**  pass100/tweak-identity-p32/native-verified.json · pass100/tweak-identity-p32/review-verified.json · pass100/tweak-identity-p32/observations.json · pass100/qa-capture-p29/verified.json · pass100/qa-capture-p29/linked-after-reload.png · pass100/qa-capture-p29/reopened-qa.png · pass100/qa-capture-p29/reopened-event.png · pass100/qa-capture-p29/closing.json · pass100/qa-reload-ad/verified.json · pass100/split-event-z-lab/review-pixels.json · pass100/qa-z-lab/verified.json · pass100/north117/PlayMode.json · pass100/north117/console-PlayMode.json · pass100/north115/PlayMode.json · pass100/north114/console-PlayMode.json · pages62/mesh/unity/retest.log · pages62/mesh/unity/attached-PlayMode.json · split4.log · split4-check.json · split4-small.png · scene30/split-comparison.json · final16-split.log · final16-replay.log · ruler24.log · scene30/ruler24-rate.json
 
 ### M10 · Home, project switching and Codex
 

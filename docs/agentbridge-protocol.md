@@ -625,6 +625,14 @@ The bridge uses the existing Editor epoch and rejects a stale value before apply
 During a Play Mode transition, the scope is unavailable. The desktop displays values read-only
 when the attached bridge supplies no current scope.
 
+A settled `tweak_pending` response can expose `reviewScope`, `reviewToken` and
+per-row `reviewable`, `reviewOriginal` and `reviewReason`. The reviewed
+`tweak_persist` request sends those scope and token values plus explicit `keep`
+IDs. The bridge checks each saved component and its original field value before
+applying. Selected scene fields share one Unity Undo group and Save remains a
+separate action. Guarded `discard` accepts the same scope and token. Older
+requests retain the original keep and discard contract.
+
 ## Game feel (`feel_apply`, 0.7.0)
 
 The `feel` starter kit (`Assets/_Project/Scripts/Starter/Feel/`, namespace
