@@ -204,6 +204,8 @@ impl StudioApp {
                 crate::app::studio::tasks::mark_replay_target("recorded-open-capture", button, cx);
             button.on_click(cx.listener(move |app, _, w, cx| {
                 if w.pending_input().is_some()
+                    || !w.is_window_active()
+                    || cx.active_window() != Some(w.window_handle())
                     || !app.editor_unobstructed()
                     || app.output_root().as_ref() != Some(&root)
                 {
@@ -225,12 +227,12 @@ impl StudioApp {
                     recorded.preview_loading = true;
                     recorded.preview_error = false;
                 }
-                cx.spawn(async move |app, cx| {
+                cx.spawn_in(w, async move |app, cx| {
                     let result = cx
                         .background_executor()
                         .spawn(async move { receipt.resolve(&root, &worktree, &idea, role) })
                         .await;
-                    let _ = app.update(cx, |app, cx| {
+                    let _ = cx.update(|window, cx| app.update(cx, |app, cx| {
                         if !app.timeline_ui.saved_result.as_ref().is_some_and(|r| {
                             r.id == id && ticket.ptr_eq(&r.controls) && r.current(app)
                         }) {
@@ -240,13 +242,18 @@ impl StudioApp {
                             recorded.preview_loading = false;
                             recorded.preview_error = result.is_err();
                         }
-                        if scope.current(app) && app.editor_unobstructed() {
+                        if scope.current(app)
+                            && app.editor_unobstructed()
+                            && window.is_window_active()
+                            && cx.active_window() == Some(window.window_handle())
+                        {
                             if let Ok(assets) = result {
+                                window.focus(&app.focus, cx);
                                 app.inspect_saved_capture(assets, source, cx);
                             }
                         }
                         cx.notify();
-                    });
+                    }));
                 })
                 .detach();
                 cx.notify();
@@ -301,12 +308,12 @@ impl StudioApp {
                     db.clone(),
                     ticket.clone(),
                 );
-                cx.spawn(async move |app, cx| {
+                cx.spawn_in(w, async move |app, cx| {
                     let result = cx
                         .background_executor()
                         .spawn(async move { link.resolve(&db, &idea, role, &worktree) })
                         .await;
-                    let _ = app.update(cx, |app, cx| {
+                    let _ = cx.update(|window, cx| app.update(cx, |app, cx| {
                         if !app.timeline_ui.saved_result.as_ref().is_some_and(|r| {
                             r.id == id && ticket.ptr_eq(&r.controls) && r.current(app)
                         }) {
@@ -316,13 +323,18 @@ impl StudioApp {
                             recorded.submission_loading = false;
                             recorded.submission_error = result.is_err();
                         }
-                        if scope.current(app) && app.editor_unobstructed() {
+                        if scope.current(app)
+                            && app.editor_unobstructed()
+                            && window.is_window_active()
+                            && cx.active_window() == Some(window.window_handle())
+                        {
                             if let Ok(item) = result {
+                                window.focus(&app.focus, cx);
                                 app.inspect_submission(item, cx);
                             }
                         }
                         cx.notify();
-                    });
+                    }));
                 })
                 .detach();
                 cx.notify();
@@ -344,6 +356,7 @@ impl StudioApp {
                     {
                         return;
                     }
+                    w.focus(&app.focus, cx);
                     app.editor_command(Command::Locate(tab, tool), cx);
                     if app.tool_is_open(tab, tool) {
                         if let Some(recorded) = &mut app.timeline_ui.saved_result {
