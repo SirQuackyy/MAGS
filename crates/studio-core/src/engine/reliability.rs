@@ -372,7 +372,6 @@ impl Studio {
         if self.resume_recorded_hosted_verification().await? {
             return Ok(());
         }
-        let Ok(policy)=self.can_automate() else { return Ok(()) };
         if crate::config::account_migration_held(&self.paths.root) { return Ok(()); }
         match self.service_repair_returns() {
             Ok(true) => return Ok(()),
@@ -384,6 +383,7 @@ impl Studio {
             Ok(false) => {}
             Err(error) => self.log(Level::Warn, "review", format!("Cloud repair adoption: {error:#}")),
         }
+        let Ok(policy)=self.can_automate() else { return Ok(()) };
         if self.finish_ready()? { return Ok(()); }
         // Only resume a fully checked, still-pinned candidate held solely for
         // external signatures. The usual merge policy still controls Apply.

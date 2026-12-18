@@ -165,13 +165,26 @@ impl Studio {
             Ok(false) => {}
             Err(error) => self.log(Level::Warn, "review", format!("Could not return repair {idea}: {error:#}")),
         }
-        if adopt && self.can_automate().is_ok()
+        if adopt && self.integrations_ready()
             && !crate::config::account_migration_held(&self.paths.root)
         {
             if let Err(error) = self.service_repair_returns() {
                 self.log(Level::Warn, "review", format!("Repair adoption: {error:#}"));
             }
         }
+    }
+
+    fn repair_return_approval(&self, idea: &str) -> Result<Option<String>> {
+        if !self.integrations_ready()
+            || crate::config::account_migration_held(&self.paths.root)
+            || self.db.meta_get("account-auto-hold")?.as_deref() == Some("yes")
+        {
+            return Ok(None);
+        }
+        let approval = self.db.meta_get(&format!("repair-return-approval-v1:{idea}"))?;
+        Ok(approval.filter(|value| value.split_once(':').is_some_and(|(mode, revision)|
+            valid_cloud_receipt(revision) && (mode == "manual" ||
+                (mode == "automatic" && self.can_automate().is_ok())))))
     }
 
     /// Use the same durable queue for immediate return and periodic replay.
@@ -251,7 +264,7 @@ impl Studio {
             let Ok(Ok(receipt)) = tokio::time::timeout(Duration::from_secs(8), send(outbox.request)).await
                 else { continue };
             if !valid_cloud_receipt(&receipt) || generation.has_changed().unwrap_or(true)
-                || self.can_automate().is_err() || !self.integrations_ready()
+                || self.repair_return_approval(&idea)?.is_none()
             { return Ok(false); }
             self.db.with_durable_transaction(|tx| {
                 ensure!(crate::db::durable::bound(tx, &binding)?
@@ -295,6 +308,15 @@ impl Studio {
         let link_key = format!("repair-draft-link:{idea}");
         let Some(raw_link) = self.db.meta_get(&link_key)? else { return Ok(false) };
         let link: Link = serde_json::from_str(&raw_link)?;
+        let approval = if adopt {
+            let Some(value) = self.repair_return_approval(idea)? else { return Ok(false) };
+            if value.split_once(':').map(|(_, revision)| revision) != Some(link.blueprint.as_str()) {
+                return Ok(false);
+            }
+            Some(value)
+        } else {
+            None
+        };
         let adoption = format!("repair-adopted-v1:{idea}");
         let queued = format!("repair-return-pending-v1:{idea}");
         if self.db.meta_get(&adoption)?.is_some() { return Ok(false); }
@@ -426,7 +448,12 @@ impl Studio {
             if review_sequence.is_some() {
                 tx.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?1,?2)", params![queued,link.parent])?;
             }
-            if adopt {
+            if let Some(approval) = &approval {
+                let same_approval: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM meta WHERE key=?1 AND value=?2)",
+                    params![format!("repair-return-approval-v1:{idea}"), approval], |row| row.get(0),
+                )?;
+                if !same_approval { return Ok(false); }
                 let eligible: bool = tx.query_row(
                     "SELECT NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status='running')
                         AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN

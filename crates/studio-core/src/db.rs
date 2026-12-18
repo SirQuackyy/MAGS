@@ -709,13 +709,13 @@ impl Db {
                 "Approval needs one complete workflow with unique tasks");
             registration::pristine(&tx, idea)?;
         }
-        if approval.is_some() {
+        if let Some((ticket, revision)) = approval {
             let linked = tx.query_row(
                 "SELECT source='producer-repair' OR EXISTS(SELECT 1 FROM meta WHERE key='repair-draft-link:'||id)
                  FROM ideas WHERE id=?1", [idea], |row| row.get::<_,Option<bool>>(0),
             ).optional()?.flatten().unwrap_or(false);
             if linked {
-                let automatic = approval.is_some_and(|(ticket, _)| ticket.starts_with("autopilot-approved:"));
+                let automatic = ticket.starts_with("autopilot-approved:");
                 let current = tx.query_row(
                     "WITH link(parent,producer,review,request,commit_id) AS (
                        SELECT json_extract(value,'$.parent'),json_extract(value,'$.producer'),
@@ -741,6 +741,9 @@ impl Db {
                     params![idea,automatic], |row| row.get::<_,bool>(0),
                 )?;
                 anyhow::ensure!(current, "The original review changed or is held. Refresh before approving the repair.");
+                let mode = if automatic { "automatic" } else { "manual" };
+                tx.execute("INSERT INTO meta(key,value) VALUES(?1,?2)",
+                    params![format!("repair-return-approval-v1:{idea}"),format!("{mode}:{revision}")])?;
             }
         }
         // Upsert installs a DAG. It must never substitute for publication
