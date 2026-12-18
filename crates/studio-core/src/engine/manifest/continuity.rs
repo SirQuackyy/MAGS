@@ -425,7 +425,10 @@ pub(crate) fn check_completion(
     };
     let delivery: Delivery = serde_json::from_str(receipt.context(HOLD)?).context(HOLD)?;
     ensure!(delivery.input.plan == plan, HOLD);
-    check_input(c, id, task, &delivery.input)
+    check_input(c, id, task, &delivery.input)?;
+    super::super::task_inputs::check_source_commit(
+        c, id, task, &delivery.input.scope, &delivery.input.predecessors,
+    )
 }
 
 #[cfg(test)]

@@ -6,6 +6,16 @@ use git2::{Oid, Repository};
 
 impl Studio {
     pub(in crate::engine) fn task_input(&self, idea: &str, task: &str) -> Result<String> {
+        let commit = self.direct_task_input(idea, task)?;
+        if self.execution_plan(idea)?.is_some() {
+            let delivery = self.delivery(idea, task)?.context("Missing sealed source task")?;
+            ensure!(delivery.commit == commit, "Source changed while resolving its inputs");
+            self.check_source_lineage(idea, task, delivery.predecessors())?;
+        }
+        Ok(commit)
+    }
+
+    pub(in crate::engine) fn direct_task_input(&self, idea: &str, task: &str) -> Result<String> {
         ensure!(
             self.db
                 .idea(idea)?

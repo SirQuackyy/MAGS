@@ -22,7 +22,7 @@ use super::StudioApp;
 use crate::backend::reconnect::Backoff;
 use crate::widgets::{button, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, rgb, Context, Entity, SharedString};
-use studio_core::config::StudioConfig;
+use studio_core::config::{SourceScheduling, StudioConfig};
 use studio_core::events::Level;
 
 #[derive(Default, Clone)]
@@ -722,6 +722,17 @@ impl StudioApp {
             toggle("s-presets", "Auto-apply import presets on Accept", d.harness.auto_import_presets, |c| c.harness.auto_import_presets = !c.harness.auto_import_presets),
             toggle("s-pr", "Open PR automatically when QA passes", d.harness.auto_open_pr, |c| c.harness.auto_open_pr = !c.harness.auto_open_pr),
         ];
+        let source_mode = d.harness.source_scheduling;
+        let source_options = vec![
+            toggle("source-strict", "Strict", source_mode == SourceScheduling::Strict, |c| c.harness.source_scheduling = SourceScheduling::Strict),
+            toggle("source-balanced", "Balanced", source_mode == SourceScheduling::Balanced, |c| c.harness.source_scheduling = SourceScheduling::Balanced),
+            toggle("source-accelerated", "Accelerated", source_mode == SourceScheduling::Accelerated, |c| c.harness.source_scheduling = SourceScheduling::Accelerated),
+        ];
+        let source_help = match source_mode {
+            SourceScheduling::Strict => "Wait for all producer checks before starting dependent work.",
+            SourceScheduling::Balanced => "Start eligible coding tasks after the producer compiles, while its tests run.",
+            SourceScheduling::Accelerated => "Start eligible coding tasks as soon as source files are checked and pinned. A failed check may require rework.",
+        };
         let ap_toggles = vec![
             if self.backend.studio().is_some_and(|s|account::has_binding(&s.paths.root)) {
                 button("s-ap-project", "Manage project Autopilot in Backlog", ACCENT).on_click(cx.listener(|this,_,_,cx| {this.tab=super::Tab::Backlog;cx.notify();}))
@@ -849,6 +860,10 @@ impl StudioApp {
             .child(sections.panel("Unity")
                 .child(crate::app::desk::field("Unity editor path", self.settings.unity_path.clone()))
                 .child(crate::app::desk::field("Build output folder", self.settings.build_dir.clone())))
+            .child(sections.panel("Source dependencies")
+                .child(div().flex().flex_wrap().gap_2().children(source_options))
+                .child(div().text_sm().text_color(rgb(TEXT)).child(source_help))
+                .child(div().text_xs().text_color(rgb(MUTED)).child("Applies to declared source inputs on this desktop. Delivery and merge still require all checks and approvals.")))
             .child(sections.panel("Execution limits")
                 .child(div().flex().flex_wrap().gap_2().child(crate::app::desk::field("Concurrent agents", self.settings.parallel.clone())).child(crate::app::desk::field("Stall timeout (seconds)", self.settings.lease.clone())).child(crate::app::desk::field("Retries per task", self.settings.retries.clone())))
                 .child(crate::app::desk::field("Worktree cache limit (GB)", self.settings.seed_gb.clone()))

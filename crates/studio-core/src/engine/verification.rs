@@ -722,6 +722,7 @@ impl Studio {
         }
         Ok(required)
     }
+    #[cfg(test)]
     pub(super) async fn verify_runs(
         &self,
         id: &str,
@@ -737,6 +738,14 @@ impl Studio {
     pub(super) async fn verify_runs_reporting(
         &self, id:&str, task:Option<&str>, base:&str, head:&str,
         report:&mut Vec<super::merge_checks::Stage>,
+    ) -> Result<Vec<Run>> {
+        self.verify_with_source(id, task, base, head, None, report).await
+    }
+
+    pub(super) async fn verify_with_source(
+        &self, id: &str, task: Option<&str>, base: &str, head: &str,
+        lease: Option<&manifest::SourceLease<'_>>,
+        report: &mut Vec<super::merge_checks::Stage>,
     ) -> Result<Vec<Run>> {
         report.clear();
         let required = self.required_runs(id, task, base, head)?;
@@ -982,6 +991,11 @@ impl Studio {
                             .collect::<String>()
                     ),
                 );
+            }
+            if key == "compile" && deferred.is_empty() {
+                if let Some(lease) = lease {
+                    lease.compiled(head)?;
+                }
             }
             runs.push(Run {
                 head: head.into(),
