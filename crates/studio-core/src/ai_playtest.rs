@@ -30,7 +30,6 @@ use crate::Role;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -853,7 +852,7 @@ impl Studio {
         std::fs::create_dir_all(&dir)?;
         let markdown = report_markdown(&report, &meta);
         std::fs::write(dir.join("report.md"), &markdown)?;
-        let report_sha256 = Some(format!("{:x}", Sha256::digest(markdown)));
+        let report_sha256 = Some(crate::golden::sha256_hex(markdown.as_bytes()));
         std::fs::write(dir.join("report.json"), serde_json::to_string_pretty(&json!({ "meta": meta, "report": report }))?)?;
         let rel = dir.strip_prefix(&root).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| dir.display().to_string());
 
