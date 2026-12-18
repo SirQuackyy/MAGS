@@ -534,3 +534,59 @@ async fn a_stale_followup_cannot_release_a_qa_hold() -> Result<()> {
     assert!(s.db.meta_get(&format!("merge-done:{id}"))?.is_none());
     Ok(())
 }
+
+#[tokio::test]
+async fn exact_checkout_uses_reviewed_commit_and_never_publishes_an_unmerged_base() -> Result<()> {
+    let (dir, s) = fixture().await;
+    let repo = git2::Repository::open(dir.path())?;
+    let original = repo.head()?.peel_to_commit()?;
+    let mut bp = sample();
+    let before = digest(&bp)?;
+    let mut raw = serde_json::to_value(&bp)?;
+    if raw["tasks"][0].get("contract").is_none() {
+        raw["tasks"][0]["contract"] = serde_json::json!({});
+    }
+    raw["tasks"][0]["contract"]["executionBase"] = serde_json::json!("");
+    assert_eq!(before, digest(&serde_json::from_value::<FeatureBlueprint>(raw)?)?);
+    let sig = git2::Signature::now("MAGS", "studio@localhost")?;
+    let mut tree = repo.treebuilder(Some(&original.tree()?))?;
+    tree.insert("fixture.txt", repo.blob(b"requested version")?, 0o100644)?;
+    let input = repo.commit(Some("refs/heads/studio/source/qa-telemetry"), &sig, &sig,
+        "exact reproduction", &repo.find_tree(tree.write()?)?, &[&original])?;
+    let short = input.to_string()[..12].to_owned();
+    let request = format!("Reproduce the failure on {short}.");
+    bp.tasks[0].contract.execution_base = short;
+    assert!(bp.to_dag().is_err());
+    assert!(s.resolve_draft_base("Use the current project", &mut bp).is_err());
+    s.resolve_draft_base(&request, &mut bp)?;
+    assert_eq!(bp.execution_base(), Some(input.to_string().as_str()));
+    bp.to_dag()?;
+    let (_, id) = card(&s, &request, bp);
+    let bp = s.db.idea(&id)?.unwrap().blueprint.unwrap();
+    s.checked_inputs(&id, false, &bp)?;
+    s.bind_plan(&id, &bp)?;
+    let plan = s.execution_plan(&id)?.unwrap();
+    assert!(plan.matches_start(&input.to_string(), &digest(&bp)?));
+    assert!(bp.to_markdown().contains(&input.to_string()));
+    let nodes = bp.to_dag()?;
+    let (checkout, _) = s.prepare_dispatch(&id, nodes.get("core").unwrap(), &bp, plan)?;
+    assert_eq!(std::fs::read(checkout.join("fixture.txt"))?, b"requested version");
+    assert!(!dir.path().join("fixture.txt").exists());
+    assert_eq!(repo.head()?.peel_to_commit()?.id(), original.id());
+    assert!(s.require_upstream_merges(&id).is_err());
+    assert!(s.seed_exact_base(&id, &original.id().to_string(), &original.id().to_string()).is_err());
+    repo.reference(&repo.head()?.name().unwrap().to_owned(), input, true, "merged reviewed base")?;
+    s.require_upstream_merges(&id)?;
+    let mut invalid = bp.clone();
+    invalid.tasks[1].contract.wait_for.push("source:#1/qa".into());
+    assert!(invalid.to_dag().is_err());
+    invalid.tasks[1].contract.wait_for[0] = "read:#1/qa".into();
+    invalid.to_dag()?;
+    invalid.tasks[1].contract.execution_base = input.to_string();
+    assert!(invalid.to_dag().is_err());
+    for bad in ["HEAD", "master~1", "d417ced", "ffffffffffffffffffffffffffffffffffffffff"] {
+        invalid.tasks[0].contract.execution_base = bad.into();
+        assert!(s.resolve_draft_base(bad, &mut invalid).is_err());
+    }
+    Ok(())
+}

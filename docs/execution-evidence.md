@@ -16,7 +16,13 @@ An owner pause or budget hold still applies. Other pools, missing windows and st
 
 New approvals store a SHA-256 digest of the plan and the exact Git base. The task reads its approved predecessor commits in a private checkout when isolation is required. A sibling's current role branch cannot substitute for the declared predecessor. The handoff contains the task identity, selected artifacts, checks and output revision. A changed predecessor, unplanned history or a changed accepted asset stops the affected handoff for revalidation. MAGS keeps existing work for inspection.
 
-The optional blueprint field `contract` accepts these fields.
+### Reproducing a specific revision
+
+When an investigation must start on an exact commit, include its Git ID in the request. Review the full starting commit shown under **Task contracts**. The first root task carries it as `contract.executionBase`. An empty value keeps the usual project checkout. A reference to a historical failure alone does not select a checkout.
+
+MAGS resolves an unambiguous 12 to 40 digit hexadecimal ID from the request before review. Approval requires the full ID in the local project history or a local Studio branch. Every task starts from that revision plus its approved predecessor outputs. Read-only workflow references are allowed. An imported change, prepared overlay or existing branch at a different revision stops approval. A workflow cannot publish until the starting commit is part of the destination history. Existing approvals keep their original inputs.
+
+The optional blueprint field `contract` also accepts these fields.
 
 ```json
 {

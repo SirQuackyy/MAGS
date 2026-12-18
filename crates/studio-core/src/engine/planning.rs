@@ -152,6 +152,13 @@ impl Studio {
             ensure!(self.seed_review_repair(id, auto, bp)?, "The saved repair link disappeared");
             return Ok(());
         }
+        if let Some(pin) = bp.execution_base() {
+            ensure!(d.partial.is_empty(), "An exact starting revision cannot import partial inputs");
+            ensure!(self.db.meta_get(&format!("prepared-input:{id}"))?.is_none(),
+                "An exact starting revision conflicts with a prepared input");
+            let row = self.db.idea(id)?.context("Missing workflow")?;
+            return self.seed_exact_base(id, &row.prompt, pin);
+        }
         self.seed_inputs(id, &d)
     }
 

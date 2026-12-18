@@ -126,6 +126,10 @@ impl TestSpec {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 pub struct TaskContract {
+    /// Whole-workflow start revision. Only the first root may declare it.
+    /// Empty is the historical current-project behavior and serializes identically.
+    #[serde(default, skip_serializing_if="String::is_empty")]
+    pub execution_base: String,
     #[serde(default,skip_serializing_if="Vec::is_empty")] pub methods:Vec<String>,
     #[serde(default,skip_serializing_if="Vec::is_empty")] pub steps:Vec<uuid::Uuid>,
     #[serde(default,skip_serializing_if="Vec::is_empty")] pub outputs:Vec<contracts::Output>,
@@ -271,9 +275,27 @@ impl FeatureBlueprint {
         Ok(())
     }
 
+    /// The initial checkout for the entire workflow, fixed at approval.
+    pub(crate) fn execution_base(&self) -> Option<&str> {
+        self.tasks.first().map(|t| t.contract.execution_base.as_str()).filter(|s| !s.is_empty())
+    }
+
     /// Validate and convert the task list into a schedulable DAG.
     /// Also enforces that the QA role runs last and that asset ids exist.
     pub fn to_dag(&self) -> Result<Dag, DagError> {
+        if self.execution_base().is_some() && self.tasks.iter()
+            .flat_map(|t| &t.contract.wait_for).any(|edge| !edge.starts_with("read:"))
+        {
+            return Err(DagError::Asset("Exact checkouts allow only read-only workflow references".into()));
+        }
+        for (index, task) in self.tasks.iter().enumerate() {
+            let pin = &task.contract.execution_base;
+            if !pin.is_empty() && (index != 0 || !task.deps.is_empty() || pin.len() != 40
+                || !pin.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+            {
+                return Err(DagError::Asset("executionBase must be a full Git commit on the first root task only".into()));
+            }
+        }
         let asset_ids: std::collections::BTreeSet<&str> = self.assets.iter().map(|a| a.id.as_str()).collect();
         for t in &self.tasks {
             if !t.contract.validate() || t.consumes_assets.iter().any(|a|!asset_ids.contains(a.as_str())){
@@ -336,6 +358,9 @@ impl FeatureBlueprint {
             s += "\n";
         }
         s += "\n## Task contracts\n";
+        if let Some(pin) = self.execution_base() {
+            s += &format!("Workflow starting commit · `{pin}`\n\n");
+        }
         for t in &self.tasks {
             s += &format!("- **{}** · {} · {}\n",t.id,t.role.display_name(),t.title);
             if t.contract.read_only{s+="  - Read-only handoff review\n";}
@@ -459,7 +484,7 @@ pub fn blueprint_schema() -> Value {
     let task = strict_object(json!({
         "id": {"type":"string"}, "role": role_enum(), "title": {"type":"string"}, "detail": {"type":"string"},
         "deps": str_array(), "consumesAssets": str_array(), "producesAssets": str_array(),
-        "contract":strict_object(json!({"waitFor":str_array(),"handoffReview":{"type":"boolean"},
+        "contract":strict_object(json!({"executionBase":{"type":"string"},"waitFor":str_array(),"handoffReview":{"type":"boolean"},
             "rules":{"type":"array","items":strict_object(json!({"task":{"type":"string"},"kind":{"type":"string","enum":["conditional","optional","advisory"]},"all":str_array(),"none":str_array()}))},
             "steps":str_array(),"methods":str_array(),"targets":str_array(),"requiredFiles":str_array(),
             "outputs":{"type":"array","items":strict_object(json!({"id":{"type":"string"},"path":{"type":"string"},"media":{"type":"string","enum":contracts::TYPES},"version":{"type":"integer","minimum":1}}))},
@@ -565,6 +590,10 @@ pub fn drafting_prompt(request: &str, kind: TaskKind, suggested: &[Role], constr
          concepts, sprites, icons, UI layouts, localization and Effekseer to 2d-ui-design, music and SFX to audio-sound. \
          Give unity-systems the gameplay code, editor blockout and accepted runtime wiring. Use the orchestrator for design decisions. \
          Separate reusable contracts, early specialist preproduction, production, integration and final independent QA. \
+         When the request explicitly requires working on an exact Git revision, copy the requested commit ID (12-40 hex digits) \
+         into contract.executionBase on the first root task only. It fixes the starting checkout for the entire workflow. \
+         Use the empty string everywhere else, including comparisons to a historical reference on the current project. \
+         Never guess the ID or import another workflow's files into an exact baseline. \
          For each edit-mode or play-mode testPlan entry use an exact NUnit method name, preferably fully qualified. \
          Put the scenario and expected behavior in asserts. Identify the existing test or assign its implementation. \
          For a full suite use exactly EditMode tests or PlayMode tests. Preserve every required named case. \

@@ -39,6 +39,11 @@ pub(super) struct Plan {
     // Read only from the committed project before execution, never model output.
     fallbacks: BTreeMap<String, Fallback>,
 }
+impl Plan {
+    pub(super) fn matches_start(&self, base: &str, revision: &str) -> bool {
+        self.base == base && self.revision == revision
+    }
+}
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
 struct Input {
     plan: Plan,
@@ -221,6 +226,11 @@ impl Studio {
         } else {
             original
         };
+        if let Some(pin) = bp.execution_base() {
+            // A linked repair starts from its separately verified producer commit.
+            ensure!(pin == base.to_string() || self.db.meta_get(&format!("repair-draft-link:{id}"))?.is_some(),
+                "The execution checkout differs from the approved starting revision");
+        }
         let revision = planning::digest(bp)?;
         let tree = repo.find_commit(base)?.tree()?;
         let fallbacks = match tree.get_path(Path::new(".gamedev-agent/asset-fallbacks.json")) {
