@@ -1947,6 +1947,7 @@ impl StudioApp {
                 .child(label(entry.map(Item::display_kind).unwrap_or("Output"))),
         );
         let mut info = div().flex_none().p_3().flex().flex_col().gap_3();
+        let mut decision_controls = None;
         if let Some(item) = entry {
             if let Some(parent) = item.parent_submission() {
                 let saved = parent.review.as_ref().is_some_and(|r| r.status == ReviewStatus::Imported);
@@ -2250,11 +2251,18 @@ impl StudioApp {
                     info = info.child(label("Checking import files…"));
                 } else if let Some(feedback) = b.feedback.as_ref().filter(|_| r.status == ReviewStatus::Pending) {
                     let has_note = !feedback.read(cx).text.trim().is_empty();
-                    info = info.child(section("REVIEW NOTE")).child(feedback.clone());
+                    let mut footer = col()
+                        .flex_none()
+                        .border_t_1()
+                        .border_color(rgb(LINE))
+                        .p_2()
+                        .gap_1()
+                        .child(section("REVIEW NOTE"))
+                        .child(feedback.clone());
                     if b.pending.is_some() {
-                        info = info.child(label("Waiting for decision receipt…"))
+                        footer = footer.child(label("Waiting for decision receipt…"))
                     } else {
-                        info = info
+                        footer = footer
                             .child(
                                 row()
                                     .flex_wrap()
@@ -2271,7 +2279,7 @@ impl StudioApp {
                         if b.loaded.as_ref().is_some_and(|l| l.comparison.is_some())
                             && b.error.is_none()
                         {
-                            info = info
+                            footer = footer
                                 .child(div().text_color(rgb(OK)).child("✓  Import files verified"))
                                 .child(
                                     tool(
@@ -2301,6 +2309,7 @@ impl StudioApp {
                                 });
                         }
                     }
+                    decision_controls = Some(footer);
                 }
             } else {
                 info = info
@@ -2323,7 +2332,7 @@ impl StudioApp {
                 .min_h_0()
                 .overflow_y_scroll()
                 .child(info),
-        );
+        ).children(decision_controls);
         let thumbnail = photo.is_none()
             && b.loaded.is_some()
             && !b.loading
