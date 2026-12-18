@@ -266,6 +266,8 @@ impl Backend {
         let adapter_installed=crate::worker::companion_paths(&exe).is_ok();
         let projects = self.update_projects(adapter_installed);
         verify_update_projects(&candidate, &projects).await?;
+        ui().installing = Some("Checking the updated desktop window…".into());
+        up::probe_update_window(&candidate).await?;
         let hash_path = candidate.clone();
         let executable_sha256 = tokio::task::spawn_blocking(move || toolchain_manager::sha256_file(&hash_path)).await??;
         let _=force;

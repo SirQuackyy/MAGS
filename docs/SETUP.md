@@ -121,10 +121,13 @@ filters environment variables. Do not put credentials in the project.
 **stable** release (`SirQuackyy/MAGS` by default — change the repository there) at startup,
 at most once a day, or when you click **Check now**. **Install update** (always a click; it
 asks first while agents are running) downloads the archive for your platform into
-`<data dir>/updates/`, verifies it against the release's `SHA256SUMS`, swaps the new files
-in (the old ones are moved aside as `*.old-<time>` and deleted on the next start) and
-restarts the studio. Development builds (run from a cargo `target` folder) are never
-replaced — update those with `git pull` + `cargo build`.
+`<data dir>/updates/` and verifies it against the release's `SHA256SUMS`. The staged
+build verifies the expected projects and paints a hidden native window without
+starting Studio or opening any project. If those checks pass, the current desktop
+waits for active work to reach a checkpoint before installing the update and
+restarting. The previous files stay available as `*.old-<time>` until the new
+desktop opens its main window and verifies the expected projects. For development
+builds run from a Cargo `target` folder, update with `git pull` and `cargo build`.
 
 ## 1. In-app Setup checklist (opens automatically on first run)
 

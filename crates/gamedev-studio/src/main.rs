@@ -7,6 +7,7 @@
 mod app;
 mod backend;
 mod worker;
+mod window_probe;
 #[cfg(target_os = "macos")]
 mod keychain;
 #[cfg(target_os = "macos")]
@@ -20,6 +21,11 @@ mod icons;
 use gpui::{prelude::*, px, size, App, Bounds, SharedString, TitlebarOptions, WindowBounds, WindowOptions};
 
 fn main() -> anyhow::Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|arg| arg == toolchain_manager::update::WINDOW_PROBE_ARG) {
+        anyhow::ensure!(args.next().is_none(), "Unexpected window probe argument");
+        return window_probe::run();
+    }
     #[cfg(target_os = "macos")]
     studio_proc::extend_macos_path();
     // Log to the studio data dir's logs/studio.log (release builds have no console).

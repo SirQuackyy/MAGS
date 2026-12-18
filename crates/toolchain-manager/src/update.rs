@@ -37,6 +37,8 @@ pub const CHECKSUMS_ASSET: &str = "SHA256SUMS";
 pub const DOWNLOAD_HOSTS: &[&str] = &["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"];
 /// The automatic check runs at most once per this interval.
 pub const CHECK_INTERVAL_MS: u64 = 24 * 60 * 60 * 1000;
+pub const WINDOW_PROBE_ARG: &str = "--mags-update-window-probe";
+pub const WINDOW_PROBE_READY: &str = "MAGS_UPDATE_WINDOW_READY_V1";
 const API_HOST: &str = "api.github.com";
 const USER_AGENT: &str = "gamedev-studio-updater";
 const MAX_RELEASE_JSON_BYTES: u64 = 4 << 20;
@@ -956,6 +958,42 @@ pub fn relaunch(applied: &Applied) -> Result<()> {
     Ok(())
 }
 
+/// Run only the staged binary's isolated native-window check before asking the
+/// incumbent to drain. A successful result requires both the proof and a clean exit.
+pub async fn probe_update_window(executable: &Path) -> Result<()> {
+    probe_update_window_with_timeout(executable, std::time::Duration::from_secs(60)).await
+}
+
+async fn probe_update_window_with_timeout(executable: &Path, timeout: std::time::Duration) -> Result<()> {
+    use tokio::io::AsyncReadExt;
+
+    let mut command = studio_proc::tokio_command(executable);
+    command.arg(WINDOW_PROBE_ARG)
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .env_clear().kill_on_drop(true);
+    for key in [
+        "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
+        "SYSTEMROOT", "WINDIR", "LANG", "LC_ALL",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    let mut child = command.spawn().context("Could not start the updated desktop window check")?;
+    let stdout = child.stdout.take().context("Updated desktop window check closed its output")?;
+    let (status, proof) = tokio::time::timeout(timeout, async {
+        let mut proof = Vec::new();
+        stdout.take(1024).read_to_end(&mut proof).await?;
+        Ok::<_, std::io::Error>((child.wait().await?, proof))
+    }).await.context("Updated desktop window check timed out. The current desktop remains in control")??;
+    anyhow::ensure!(
+        status.success()
+            && std::str::from_utf8(&proof).is_ok_and(|value| value.trim() == WINDOW_PROBE_READY),
+        "Updated desktop could not open and draw a native window. The current desktop remains in control."
+    );
+    Ok(())
+}
+
 // ------------------------------------------------------------------ bookkeeping
 
 /// `<updates_dir>/state.json`: last automatic check and the moved-aside files still to delete.
@@ -1564,6 +1602,31 @@ mod tests {
         assert!(old_still_running);
         assert_eq!(status.code(), Some(1));
         assert!(!marker.exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn staged_window_requires_a_proof_clean_exit_and_a_bounded_wait() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let binary = tmp.path().join("staged executable");
+        let fixture = |script: &str| {
+            std::fs::write(&binary, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        fixture(&format!("[ \"$1\" = '{WINDOW_PROBE_ARG}' ] || exit 2\nprintf '%s\\n' '{WINDOW_PROBE_READY}'"));
+        assert!(probe_update_window(&binary).await.is_ok());
+        for invalid in [
+            "printf 'opened a window\n'",
+            "printf 'MAGS_UPDATE_WINDOW_READY_V1\n'; exit 1",
+        ] {
+            fixture(invalid);
+            assert!(probe_update_window(&binary).await.is_err());
+        }
+        fixture("exec /bin/sleep 30");
+        let result = probe_update_window_with_timeout(&binary, std::time::Duration::from_millis(40)).await;
+        assert!(result.unwrap_err().to_string().contains("timed out"));
     }
 
     #[test]
