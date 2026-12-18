@@ -572,7 +572,7 @@ impl StudioApp {
             let page = if self.tab == Tab::Review {
                 self.output_page(width, height - 64., cx).into_any_element()
             } else {
-                self.workspace_content(cx).into_any_element()
+                self.workspace_content(cx, Some(height)).into_any_element()
             };
             (self.nav.window_width, self.nav.window_height) = saved;
             page

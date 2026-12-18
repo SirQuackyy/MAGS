@@ -123,9 +123,9 @@ pub fn build_prompt(kind: ForgeKind, name: &str, desc: &str, clips: &BTreeSet<&s
 }
 
 impl StudioApp {
-    pub(super) fn forge_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn forge_tab(&mut self, cx: &mut Context<Self>, short_pane: Option<f32>) -> impl IntoElement {
         if self.editor_visible() {
-            if let Some(panel) = self.variant_panel(cx) { return panel; }
+            if let Some(panel) = self.variant_panel(cx, short_pane) { return panel; }
         }
         let sections = self.nav.sections.clone();
         let wide = self.nav.window_width >= 1200.;

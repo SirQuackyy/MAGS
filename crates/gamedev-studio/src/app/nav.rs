@@ -569,7 +569,7 @@ impl StudioApp {
     }
 
     /// Persistent title, return path, pins and contextual help.
-    pub(super) fn tab_header(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn tab_header(&mut self, cx: &mut Context<Self>, compact: bool) -> impl IntoElement {
         let t = self.tab;
         let m = meta(t);
         let label = match t {
@@ -584,7 +584,8 @@ impl StudioApp {
             .flex()
             .items_center()
             .gap_2()
-            .p_4().flex_none().flex_wrap()
+            .px(px(if compact { 8. } else { 16. })).py(px(if compact { 4. } else { 16. }))
+            .flex_none().flex_wrap()
             .border_b_1()
             .border_color(rgb(BORDER))
             .when(!is_primary(t), |d| d.child(crate::widgets::button("back", match t {
@@ -593,8 +594,8 @@ impl StudioApp {
                 this.go_tab(match t { Tab::Blueprint => Tab::Workflows, Tab::Lane(_) => Tab::Activity, _ => Tab::Tools });
                 cx.notify();
             }))))
-            .child(symbol(t).0.draw(symbol(t).1, 19.))
-            .child(div().text_xl().font_weight(gpui::FontWeight::BOLD).text_color(rgb(TEXT)).child(label))
+            .when(!compact, |d| d.child(symbol(t).0.draw(symbol(t).1, 19.))
+                .child(div().text_xl().font_weight(gpui::FontWeight::BOLD).text_color(rgb(TEXT)).child(label)))
             .child(div().flex_1())
             .when(super::path::available(t), |d| d.child(self.module_toggle(t, cx)))
             .when(t != Tab::Home && !self.nav.modules.steps().is_empty(), |d|

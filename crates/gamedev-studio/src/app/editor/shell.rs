@@ -391,6 +391,10 @@ impl StudioApp {
         } else {
             geometry.tool_width
         };
+        let page_height = custom.as_ref().and_then(|(_, sizes)| sizes[route_pane as usize])
+            .map(|(_, height)| height)
+            .or_else(|| tool_row.filter(|_| active_in_lower))
+            .unwrap_or(if geometry.below && !active_in_context { geometry.tool_height } else { tool_window_height });
         let page = docked.then(|| {
             let outer = self.nav.window_width;
             self.nav.window_width = page_width;
@@ -412,7 +416,7 @@ impl StudioApp {
                 )
                 .into_any_element()
             } else {
-                self.workspace_content(cx).into_any_element()
+                self.workspace_content(cx, Some(page_height)).into_any_element()
             };
             self.nav.window_width = outer;
             page

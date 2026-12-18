@@ -1050,8 +1050,10 @@ impl StudioApp {
             )
     }
 
-    fn workspace_content(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let header = self.tab_header(cx);
+    fn workspace_content(&mut self, cx: &mut Context<Self>, pane_height: Option<f32>) -> impl IntoElement {
+        let short_forge = pane_height.filter(|&height| height < 460. && self.forge_has_preview());
+        let compact = short_forge.is_some();
+        let header = self.tab_header(cx, compact);
         let connections = self.connections(cx);
         let key = if self.tab == Tab::Blueprint { self.model.selected_idea.as_deref().unwrap_or_default() } else { "" };
         let key = if self.tab == Tab::Workspace { self.workspace_section_key() } else { key };
@@ -1075,7 +1077,7 @@ impl StudioApp {
             Tab::Workspace => self.workspace_tab(cx).into_any_element(),
             Tab::Settings => self.settings_tab(cx).into_any_element(),
             Tab::Balance => self.balance_tab(cx).into_any_element(),
-            Tab::Forge => self.forge_tab(cx).into_any_element(),
+            Tab::Forge => self.forge_tab(cx, short_forge).into_any_element(),
             Tab::Levels => self.levels_tab(cx).into_any_element(),
             Tab::Lighting => self.lighting_tab(cx).into_any_element(),
             Tab::Terrain => self.terrain_tab(cx).into_any_element(),
@@ -1130,14 +1132,18 @@ impl StudioApp {
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),
         };
         let page = div().relative().flex_1().min_w_0().h_full().flex().flex_col()
-            .children(self.paint_marker()).child(header).children(connections).children(guide);
+            .children(self.paint_marker()).child(header);
+        let (connections_above, connections_below) = if compact { (None, connections) } else { (connections, None) };
+        let page = page.children(connections_above).children(guide);
         if self.tab == Tab::Activity {
             return page.child(body);
         }
         page.children(self.workspace_rail(cx)).children(self.nav.sections.links(cx))
-            .children(self.forge_decision_bar(cx))
+            .children(self.forge_decision_bar(cx, compact))
             .child(div().id(id).flex_1().min_h_0().overflow_scroll().track_scroll(&self.nav.sections.scroll)
-                .child(div().w_full().min_w(px(320.)).p_3().child(body)))
+                .child(div().w_full().min_w(px(320.))
+                    .p(px(if compact { 8. } else { 12. }))
+                    .child(body).children(connections_below)))
     }
 
     fn blueprint_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1750,7 +1756,7 @@ impl Render for StudioApp {
         let workspace = if show {
             self.editor_shell(window, cx).into_any_element()
         } else {
-            div().flex_1().min_h_0().flex().child(self.sidebar(cx)).child(self.workspace_content(cx)).into_any_element()
+            div().flex_1().min_h_0().flex().child(self.sidebar(cx)).child(self.workspace_content(cx, None)).into_any_element()
         };
         let palette = self.palette_open.then(|| self.palette_overlay(cx));
         let keyboard = self.keyboard_overlay(window, cx);

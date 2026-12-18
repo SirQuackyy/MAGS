@@ -500,8 +500,12 @@ impl StudioApp {
             .child(bar)
     }
 
+    pub(in crate::app) fn forge_has_preview(&self) -> bool {
+        self.tab == Tab::Forge && self.editor_visible() && self.editor.variants.set.is_some()
+    }
+
     /// Keep the exact staged decision above the tool's scrolling preview.
-    pub(in crate::app) fn forge_decision_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(in crate::app) fn forge_decision_bar(&self, cx: &mut Context<Self>, compact: bool) -> Option<Div> {
         let v = &self.editor.variants;
         if self.tab != Tab::Forge
             || !self.editor_visible()
@@ -662,10 +666,11 @@ impl StudioApp {
                     "Confirm import",
                 ),
             };
-            panel = panel.child(label(note).text_xs()).child(
+            panel = panel.when(!compact, |d| d.child(label(note).text_xs())).child(
                 row()
                     .flex_wrap()
                     .justify_end()
+                    .when(compact, |d| d.child(label(note).text_xs().min_w(px(180.)).flex_1()))
                     .child(
                         measure(self, "cancel", button("variant-cancel", "Cancel", MUTED))
                             .on_click(cx.listener(move |s, _, _, cx| {
@@ -715,7 +720,7 @@ impl StudioApp {
         Some(panel)
     }
 
-    pub(in crate::app) fn variant_panel(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    pub(in crate::app) fn variant_panel(&self, cx: &mut Context<Self>, short_pane: Option<f32>) -> Option<gpui::Div> {
         let v = &self.editor.variants;
         let path = v.source.clone()?;
         let shown = v.decision.controls.clone();
@@ -863,7 +868,9 @@ impl StudioApp {
         // Show the complete image and keep both decisions in reach on a laptop.
         // Cancel returns to the same channel, crop and variant.
         let deciding_image = v.decision.pending.is_some() && set.kind == AssetKind::Sprite;
-        let height = if deciding_image {
+        let height = if let Some(pane_height) = short_pane.filter(|_| !v.enlarged) {
+            (pane_height - 182.).clamp(88., 174.)
+        } else if deciding_image {
             (self.nav.window_height - 530.).clamp(110., 250.)
         } else if v.enlarged {
             // Keep the variant rail and staging action in the window on a laptop.
@@ -1166,7 +1173,13 @@ impl StudioApp {
                 .size_full(),
             );
         }
-        panel = panel.child(picture).child(caption);
+        panel = if short_pane.is_some() {
+            div().flex().flex_col().gap_2().min_w_0().text_sm()
+                .child(picture).child(panel)
+        } else {
+            panel.child(picture)
+        };
+        panel = panel.child(caption);
         let mut choices = row().gap_2();
         for (i, take) in set.takes.iter().take(4).enumerate() {
             let active = i == v.selected;
