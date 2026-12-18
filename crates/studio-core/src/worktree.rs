@@ -14,6 +14,8 @@ pub(crate) fn generated_input(path: &str) -> bool {
     automatic::note(path) || (path.starts_with("Assets/") && path.ends_with(".cs.meta"))
 }
 mod semantic;
+#[cfg(target_os = "macos")]
+mod package_clones;
 
 use crate::roles::Role;
 use anyhow::{bail, Context, Result};
@@ -160,6 +162,8 @@ impl WorktreeManager {
                 tracing::warn!(%error, worktree = %path.display(), "Could not restore cached Unity LFS files");
             }
         }
+        #[cfg(target_os = "macos")]
+        package_clones::reuse_archives(&self.repo_root, &path);
         let linked = self.link_package_cache(&path).unwrap_or(false);
         Ok(WorktreeInfo { name: name.into(), path, branch: branch.into(), created: true, package_cache_linked: linked })
     }
