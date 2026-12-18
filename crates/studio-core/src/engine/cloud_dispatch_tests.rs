@@ -1,6 +1,6 @@
 use super::*;
 use crate::worktree::tests::init_repo;
-use tokio::sync::OwnedSemaphorePermit;
+use crate::agent_capacity::AgentPermit;
 
 const OWNER: &str = "11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
 
@@ -55,7 +55,7 @@ fn offer(studio: &Studio, idea: &str) -> Result<String> {
     Ok(view.version.shape)
 }
 
-async fn request(studio: &Studio, idea: &str) -> Result<(OwnedSemaphorePermit, Version, Proof)> {
+async fn request(studio: &Studio, idea: &str) -> Result<(AgentPermit, Version, Proof)> {
     let shape = offer(studio, idea)?;
     studio
         .authorized_worker(idea, "candidate", &shape)

@@ -146,7 +146,7 @@ pub struct Studio {
     pub(crate) sessions: tokio::sync::Mutex<HashMap<SessionKey, SharedSession>>,
     ideation: tokio::sync::Mutex<Option<AgentSession>>,
     cancel_tx: watch::Sender<bool>,
-    parallel: Arc<Semaphore>,
+    parallel: Arc<crate::agent_capacity::AgentCapacity>,
     admission: Arc<Mutex<crate::coordination::admission::Queue>>,
     checkout_lock: Mutex<()>,
     wake: Arc<Notify>,
@@ -281,7 +281,7 @@ impl Studio {
             sessions: Default::default(),
             ideation: Default::default(),
             cancel_tx,
-            parallel: Arc::new(Semaphore::new(parallel)),
+            parallel: Arc::new(crate::agent_capacity::AgentCapacity::new(parallel)),
             admission: Default::default(),
             checkout_lock: Mutex::new(()),
             wake: Arc::new(Notify::new()),
@@ -354,7 +354,11 @@ impl Studio {
     }
 
     pub fn set_config(&self, cfg: StudioConfig) {
-        *self.cfg.write() = cfg;
+        let mut current = self.cfg.write();
+        self.parallel.resize(cfg.harness.max_parallel_agents);
+        *current = cfg;
+        drop(current);
+        self.wake.notify_waiters();
     }
 
     /// Secrets (from the Windows Credential Manager vault) injected into the

@@ -37,6 +37,7 @@ pub mod abilities;
 pub mod agent_review;
 pub mod ai_playtest;
 pub mod animator;
+mod agent_capacity;
 pub mod ai_tree;
 pub mod autopilot;
 pub mod balance;

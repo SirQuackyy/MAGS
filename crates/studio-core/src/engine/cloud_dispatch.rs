@@ -613,7 +613,7 @@ impl Studio {
         idea: &str,
         task: &str,
         shape: &str,
-    ) -> Result<Option<(tokio::sync::OwnedSemaphorePermit, Version, Proof)>> {
+    ) -> Result<Option<(crate::agent_capacity::AgentPermit, Version, Proof)>> {
         // A stale nomination must not even allocate a start nonce for an
         // unregistered workflow. The durable transaction checks again.
         if self.db.registration_required(idea)? { return Ok(None); }

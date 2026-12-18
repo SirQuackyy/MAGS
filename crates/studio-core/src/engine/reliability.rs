@@ -125,7 +125,7 @@ impl Studio {
         if self.running_count() != 0
             || !self.executing.lock().is_empty()
             || !self.runners.active().is_empty()
-            || self.parallel.available_permits() < self.cfg.read().harness.max_parallel_agents.max(1) as usize
+            || !self.parallel.idle()
         {
             return false;
         }

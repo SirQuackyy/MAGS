@@ -354,18 +354,18 @@ pub struct TurnControl {
 // Each independent future (including a critic inside join_all) lends back
 // only its own slot. A sleeping turn keeps its thread and checkout exclusive.
 tokio::task_local! {
-    static CAPACITY: std::cell::RefCell<Option<tokio::sync::OwnedSemaphorePermit>>;
+    static CAPACITY: std::cell::RefCell<Option<crate::agent_capacity::AgentPermit>>;
 }
-pub(crate) async fn with_capacity<T>(permit:tokio::sync::OwnedSemaphorePermit,f:impl std::future::Future<Output=T>)->T{
+pub(crate) async fn with_capacity<T>(permit:crate::agent_capacity::AgentPermit,f:impl std::future::Future<Output=T>)->T{
     CAPACITY.scope(std::cell::RefCell::new(Some(permit)),f).await
 }
 async fn wait_with_capacity(gate:&RateLimitGate)->Result<()> {
     if matches!(gate.status(),resilience::GateStatus::Open){return Ok(())}
-    let pool=CAPACITY.try_with(|cell|cell.borrow_mut().take().map(|p|p.semaphore().clone())).ok().flatten();
+    let pool=CAPACITY.try_with(|cell|cell.borrow_mut().take().map(|p|p.pool())).ok().flatten();
     loop {
         gate.wait_open().await;
         let Some(pool)=&pool else{return Ok(())};
-        let permit=pool.clone().acquire_owned().await?;
+        let permit=pool.clone().acquire_owned().await;
         if matches!(gate.status(),resilience::GateStatus::Open){
             CAPACITY.with(|cell|*cell.borrow_mut()=Some(permit));
             return Ok(());
@@ -375,13 +375,13 @@ async fn wait_with_capacity(gate:&RateLimitGate)->Result<()> {
 #[cfg(test)]
 #[tokio::test]
 async fn subscription_wait_returns_the_only_slot_then_reacquires_it()->Result<()>{
-    let pool=Arc::new(tokio::sync::Semaphore::new(1));
+    let pool=Arc::new(crate::agent_capacity::AgentCapacity::new(1));
     let g=RateLimitGate::new();
     g.pause_manual("pause");
-    let permit=pool.clone().acquire_owned().await?;
+    let permit=pool.clone().acquire_owned().await;
     let gate=g.clone();
     let wait=tokio::spawn(async move{with_capacity(permit,wait_with_capacity(&gate)).await});
-    let other=tokio::time::timeout(Duration::from_secs(2),pool.clone().acquire_owned()).await??;
+    let other=tokio::time::timeout(Duration::from_secs(2),pool.clone().acquire_owned()).await?;
     g.resume_now();
     tokio::task::yield_now().await;
     assert!(!wait.is_finished());

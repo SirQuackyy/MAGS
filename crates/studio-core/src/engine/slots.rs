@@ -17,14 +17,14 @@ pub(super) struct Worker {
     idea: String,
     task: String,
     complete: bool,
-    permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    permit: Option<crate::agent_capacity::AgentPermit>,
 }
 impl Worker {
     pub(super) fn new(
         owner: Arc<Studio>,
         idea: String,
         task: String,
-        permit: tokio::sync::OwnedSemaphorePermit,
+        permit: crate::agent_capacity::AgentPermit,
     ) -> Self {
         Self {
             owner,
@@ -34,7 +34,7 @@ impl Worker {
             permit: Some(permit),
         }
     }
-    pub(super) fn take_permit(&mut self) -> tokio::sync::OwnedSemaphorePermit {
+    pub(super) fn take_permit(&mut self) -> crate::agent_capacity::AgentPermit {
         self.permit
             .take()
             .expect("Worker permit was already transferred")
@@ -115,12 +115,12 @@ impl Studio {
         id: &str,
         task: &str,
         shape: &str,
-    ) -> Result<Option<(tokio::sync::OwnedSemaphorePermit,crate::db::scheduler::Version)>> {
+    ) -> Result<Option<(crate::agent_capacity::AgentPermit,crate::db::scheduler::Version)>> {
         let permit = self.parallel.clone().acquire_owned();
         tokio::pin!(permit);
         loop {
             let ready = tokio::select! {
-                result=&mut permit=>Some(result?),
+                result=&mut permit=>Some(result),
                 _=self.wake.notified()=>None,
                 _=tokio::time::sleep(Duration::from_secs(2))=>None,
             };
@@ -341,6 +341,34 @@ mod tests {
         Ok(())
     }
     #[tokio::test]
+    async fn live_settings_resize_capacity_and_keep_checkpoint_accounting_exact() -> Result<()> {
+        let dir = init_repo();
+        let (tx, _) = crate::events::channel();
+        let mut cfg = StudioConfig::default();
+        cfg.harness.max_parallel_agents = 1;
+        let s = Studio::open(dir.path(), cfg.clone(), tx).await?;
+        let active = s.parallel.clone().acquire_owned().await;
+        cfg.harness.max_parallel_agents = 3;
+        s.set_config(cfg.clone());
+        assert_eq!(s.parallel.available_permits(), 2);
+        assert!(!s.checkpoint_ready());
+        let second = s.parallel.clone().acquire_owned().await;
+        cfg.harness.max_parallel_agents = 1;
+        s.set_config(cfg.clone());
+        drop(active);
+        assert_eq!(s.parallel.available_permits(), 0);
+        assert!(!s.checkpoint_ready());
+        drop(second);
+        cfg.harness.max_parallel_agents = 16;
+        s.set_config(cfg);
+        assert_eq!(s.parallel.available_permits(), 16);
+        assert!(s.try_start_checkpoint_drain()?);
+        assert!(s.drained());
+        s.abort_drain();
+        s.shutdown().await;
+        Ok(())
+    }
+    #[tokio::test]
     async fn cancellation_releases_slots_and_preserves_completed_work() -> Result<()> {
         let dir = init_repo();
         let (tx, _) = crate::events::channel();
@@ -352,7 +380,7 @@ mod tests {
         n.status = TaskStatus::Running;
         s.db.save_tasks(&id, &[n.clone()], None)?;
         assert_eq!(s.active_features()?, 1);
-        let pool = Arc::new(Semaphore::new(1));
+        let pool = Arc::new(crate::agent_capacity::AgentCapacity::new(1));
         for done in [false, true] {
             if done {
                 s.db.change_pause(&id, Some(&n.id), false, None)?;
@@ -365,7 +393,7 @@ mod tests {
                 s.clone(),
                 id.clone(),
                 n.id.clone(),
-                pool.clone().try_acquire_owned()?,
+                pool.clone().acquire_owned().await,
             );
             let handle = tokio::spawn(async move {
                 let _lease = lease;
