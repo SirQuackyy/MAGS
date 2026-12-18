@@ -239,7 +239,7 @@ mod tests {
             args.insert("__invalid".into(), true.into());
             assert!(encode(s, args).is_err(), "{id}");
         }
-        assert_eq!(n, 939);
+        assert_eq!(n, 940);
     }
     #[test]
     fn input_roundtrip_rejects_duplicates_trailing_data_wrong_types_and_out_of_range_values() {
