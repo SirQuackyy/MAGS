@@ -152,6 +152,20 @@ mod tests {
     use super::*;
     use tokio::time::timeout;
 
+    // On macOS a concurrent subprocess launch can briefly retain a file
+    // description after close. Keep live-owner checks immediate, but allow
+    // the next poll to reap a ticket after its last owner has gone away.
+    async fn assert_released(path: &Path) -> Result<()> {
+        timeout(Duration::from_secs(1), async {
+            while !available(path)? {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await
+        .context("Unity batch lock or abandoned ticket still blocking the queue")?
+    }
+
     #[tokio::test]
     async fn oldest_registered_waiter_wins_even_when_polled_last() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -173,7 +187,7 @@ mod tests {
         assert!(!available(&path)?);
         drop(acquired);
         drop(timeout(Duration::from_secs(2), &mut second).await??);
-        assert!(available(&path)?);
+        assert_released(&path).await?;
         Ok(())
     }
 
@@ -196,9 +210,9 @@ mod tests {
         let ticket = Registration::try_open(&path)?.unwrap().join()?.1;
         let (file, abandoned) = ticket.keep()?;
         drop(file);
-        assert!(available(&path)?);
+        assert_released(&path).await?;
         assert!(!abandoned.exists());
-        drop(slot(&path, Duration::ZERO).await?);
+        drop(slot(&path, Duration::from_secs(1)).await?);
         Ok(())
     }
 
