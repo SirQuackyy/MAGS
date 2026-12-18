@@ -38,6 +38,28 @@ struct Input {
     scope: blueprint::TaskContract,
     outputs: Vec<String>,
 }
+
+fn approved_task<'a>(
+    bp: &'a FeatureBlueprint,
+    plan: &Plan,
+    task: &TaskNode,
+) -> Result<&'a blueprint::BlueprintTask> {
+    ensure!(
+        planning::digest(bp)? == plan.revision,
+        "Blueprint changed since approval. Revalidate the plan."
+    );
+    let spec = bp.tasks.iter().find(|t| t.id == task.id)
+        .context("Task missing from approved plan")?;
+    let approved = bp.to_dag()?;
+    let original = approved.get(&task.id).context("Missing approved task")?;
+    ensure!(
+        original.deps == task.deps
+            && original.role == task.role
+            && original.consumes_assets == task.consumes_assets,
+        "Task edges or capabilities changed since approval"
+    );
+    Ok(spec)
+}
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Delivery {
     input: Input,
@@ -188,6 +210,19 @@ impl Studio {
             .meta_get(&format!("plan-v1:{id}"))?
             .map(|v| serde_json::from_str(&v))
             .transpose()?)
+    }
+
+    /// Declared assets for the current task in the approved Blueprint revision.
+    /// A legacy workflow without an approved plan has no verified output links.
+    pub fn declared_task_outputs(&self, idea: &str, task: &TaskNode) -> Result<Vec<String>> {
+        let Some(plan) = self.execution_plan(idea)? else {
+            return Ok(Vec::new());
+        };
+        let bp = self.db.idea(idea)?
+            .filter(|row| row.gate == GateState::Approved)
+            .and_then(|row| row.blueprint)
+            .context("No approved Blueprint for the saved plan")?;
+        Ok(approved_task(&bp, &plan, task)?.produces_assets.clone())
     }
     pub(super) fn latest_assets(&self, id: &str) -> Result<BTreeMap<String, ReviewItem>> {
         Ok(self
@@ -397,24 +432,8 @@ impl Studio {
         bp: &FeatureBlueprint,
         plan: Plan,
     ) -> Result<PathBuf> {
-        ensure!(
-            planning::digest(bp)? == plan.revision,
-            "Blueprint changed since approval. Revalidate the plan."
-        );
+        let spec = approved_task(bp, &plan, n)?;
         let repo = Repository::open(&self.paths.root)?;
-        let spec = bp
-            .tasks
-            .iter()
-            .find(|t| t.id == n.id)
-            .context("Task missing from approved plan")?;
-        let approved = bp.to_dag()?;
-        let original = approved.get(&n.id).context("Missing approved task")?;
-        ensure!(
-            original.deps == n.deps
-                && original.role == n.role
-                && original.consumes_assets == n.consumes_assets,
-            "Task edges or capabilities changed since approval"
-        );
         let mut predecessors = BTreeMap::new();
         let mut assets = BTreeMap::new();
         for dep in &n.deps {
@@ -737,6 +756,36 @@ mod tests {
     use std::fs;
     const FILE: &str = "Assets/_Project/Scripts/A.cs";
     const EXTRA: &str = "Assets/_Project/Scripts/Extra.cs";
+
+    #[tokio::test]
+    async fn declared_output_links_require_the_approved_plan_and_matching_task() -> Result<()> {
+        let dir = init_repo();
+        let (tx, _rx) = crate::events::channel();
+        let studio = Studio::open(dir.path(), StudioConfig::default(), tx).await?;
+        let idea = studio.db.create_idea("Hook", "Fixture", "Full-Feature", None)?;
+        let mut bp = crate::blueprint::tests::sample();
+        bp.tasks[1].produces_assets = vec!["hook-model".into()];
+        let graph = bp.to_dag()?;
+        let producer = graph.get("hook").unwrap();
+        let consumer = graph.get("wire").unwrap();
+        studio.db.set_blueprint(&idea, &bp)?;
+        assert!(studio.declared_task_outputs(&idea, producer)?.is_empty());
+        studio.worktrees.ensure_integration_branch(&idea)?;
+        studio.bind_plan(&idea, &bp)?;
+        assert!(studio.declared_task_outputs(&idea, producer).is_err());
+        studio.db.set_gate(&idea, GateState::Approved)?;
+        assert_eq!(studio.declared_task_outputs(&idea, producer)?, ["hook-model"]);
+        assert!(studio.declared_task_outputs(&idea, consumer)?.is_empty());
+        let mut changed_task = producer.clone();
+        changed_task.deps.push("core".into());
+        assert!(studio.declared_task_outputs(&idea, &changed_task).is_err());
+        bp.summary.push_str(" Revised");
+        studio.db.set_blueprint(&idea, &bp)?;
+        studio.db.set_gate(&idea, GateState::Approved)?;
+        assert!(studio.declared_task_outputs(&idea, producer).is_err());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn task_receipts_exclude_unrelated_role_work_and_reject_missing_deliverables(
     ) -> Result<()> {

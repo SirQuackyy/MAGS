@@ -49,8 +49,30 @@ enum Action {
     Toggle(String),
     Check(String),
     History(String, String),
-    AssetReview(String, Arc<ReviewItem>),
+    AssetReview(String, AssetLane, Arc<ReviewItem>),
     Graph,
+}
+
+#[derive(Clone, Copy)]
+enum AssetLane {
+    Required,
+    Declared,
+}
+
+impl AssetLane {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Required => "Required asset approvals",
+            Self::Declared => "Declared asset outputs",
+        }
+    }
+
+    fn ids(self, studio: &Studio, idea: &str, task: &TaskNode) -> anyhow::Result<Vec<String>> {
+        match self {
+            Self::Required => Ok(task.consumes_assets.clone()),
+            Self::Declared => studio.declared_task_outputs(idea, task),
+        }
+    }
 }
 
 fn exact_review(shown: &ReviewItem, current: &ReviewItem) -> bool {
@@ -225,10 +247,11 @@ impl View {
                 s.open_workflow_thread(&studio, &self.idea, task, thread, w, cx);
             }
             Action::History(_, _) => return,
-            Action::AssetReview(task, shown) => {
+            Action::AssetReview(task, lane, shown) => {
                 let asset = shown.asset_id.as_deref().filter(|asset| {
                     self.active(s, task) && self.rows.dag.get(task).is_some_and(|node| {
-                        node.consumes_assets.iter().any(|required| required.as_str() == *asset)
+                        lane.ids(&studio, &self.idea, node)
+                            .is_ok_and(|ids| ids.iter().any(|id| id.as_str() == *asset))
                     })
                 });
                 if let Some(current) = asset.and_then(|asset| {
@@ -471,11 +494,20 @@ impl View {
             }
             panel = panel.child(line);
         }
-        if !task.consumes_assets.is_empty() {
-            panel = panel.child(hint("Required asset approvals"));
-            if let Some(studio) = self.owner(s) {
-                for id in &task.consumes_assets {
-                    let child = match studio.db.latest_asset_review(&self.idea, id) {
+        if let Some(studio) = self.owner(s) {
+            for lane in [AssetLane::Required, AssetLane::Declared] {
+                let ids = match lane.ids(&studio, &self.idea, task) {
+                    Ok(ids) if !ids.is_empty() => ids,
+                    Ok(_) => continue,
+                    Err(_) => {
+                        panel = panel.child(hint("Declared asset outputs unavailable · check the approved plan"));
+                        continue;
+                    }
+                };
+                panel = panel.child(hint(lane.label()));
+                let mut entries = div().flex().flex_wrap().items_center().gap_2();
+                for id in ids {
+                    let child = match studio.db.latest_asset_review(&self.idea, &id) {
                         Ok(Some(review)) => {
                             let state = match review.status {
                                 ReviewStatus::Pending => "Pending",
@@ -487,19 +519,20 @@ impl View {
                             };
                             self.bind(
                                 button(
-                                    SharedString::from(format!("task-asset-{id}")),
+                                    SharedString::from(format!("task-asset-{}-{id}", lane.label())),
                                     format!("{id} · {state} · r{}", review.revision),
                                     ACCENT,
                                 ),
-                                Action::AssetReview(task.id.clone(), Arc::new(review)),
+                                Action::AssetReview(task.id.clone(), lane, Arc::new(review)),
                                 cx,
                             ).into_any_element()
                         }
                         Ok(None) => hint(format!("{id} · No submission")).into_any_element(),
                         Err(_) => hint(format!("{id} · Review unavailable")).into_any_element(),
                     };
-                    panel = panel.child(child);
+                    entries = entries.child(child);
                 }
+                panel = panel.child(entries);
             }
         }
         if let Some((when, result)) = item.checked.as_ref().and_then(|c| c.result.as_ref()) {
