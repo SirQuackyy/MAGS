@@ -691,6 +691,11 @@ impl SessionHost {
         account::inventory(paths)
     }
     pub(crate) fn identity(root:&std::path::Path)->Option<(String,String)>{account::binding(root)}
+    #[cfg(target_os="macos")]
+    pub(crate) fn install_verifier_key(root:&std::path::Path,account:uuid::Uuid,project:uuid::Uuid,
+                                       feed:uuid::Uuid,record:&[u8])->anyhow::Result<()> {
+        account::install_verifier_key(root,account,project,feed,record)
+    }
     pub(crate) fn bound(root:&std::path::Path)->bool{account::has_binding(root)}
     #[cfg(target_os="macos")]
     pub(crate) fn connect(root:&std::path::Path,expected:&str,project:&str)->anyhow::Result<()> {
@@ -796,6 +801,7 @@ impl SessionHost {
                         let repository=grant.as_object_mut().and_then(|row|row.remove("repository"))
                             .context("Missing authorized project repository")?;
                         verifier.authorize_repository(repository.as_str().context("Invalid authorized project repository")?)?;
+                        verifier.authorize_signer(expected.0.parse()?,expected.1.parse()?,account::read_verifier_key);
                         grant["request"]=serde_json::Value::String(nonce.into());
                         let mut bytes=serde_json::to_vec(&grant)?;
                         bytes.push(b'\n');

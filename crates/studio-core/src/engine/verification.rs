@@ -4,7 +4,7 @@ use super::*;
 mod suite;
 mod hosted;
 pub use hosted::{candidate_environment, fetch_hosted_candidate, run_hosted_candidate, CandidateEvidence, CandidateLease, HostedCandidate};
-pub use hosted::{HostedSession, VerifierScope};
+pub use hosted::{HostedSession, VerifierKey, VerifierScope};
 // v5 seals Unity's console evidence at exit. Legacy failures can be
 // checked once on this verifier without re-running the producing tasks.
 pub(super) const POLICY: &str = "unity-verified-v5";

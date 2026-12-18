@@ -2,8 +2,26 @@
 use super::*;
 use ring::hmac;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 const PROFILE: &str = "unity-native-attestation-v1";
+
+/// An enrollment serialized as an 8-byte revision and a 32-byte key.
+pub struct VerifierKey {
+    pub revision: u64,
+    pub(super) secret: Zeroizing<[u8; 32]>,
+}
+
+impl VerifierKey {
+    pub fn from_record(record: &[u8]) -> Result<Self> {
+        ensure!(record.len()==40,"Invalid verifier credential length");
+        let revision=u64::from_be_bytes(record[..8].try_into()?);
+        ensure!(revision>0 && revision<=(1<<53)-1,"Invalid verifier credential revision");
+        let mut secret=Zeroizing::new([0;32]);
+        secret.copy_from_slice(&record[8..]);
+        Ok(Self {revision,secret})
+    }
+}
 
 pub struct VerifierScope<'a> {
     pub account: Uuid,

@@ -18,9 +18,23 @@ struct Ready {
 struct Attempt {
     id: Uuid,
     deadline: Arc<Mutex<Option<Deadline>>>,
-    task: Option<JoinHandle<Result<Value>>>,
+    task: Option<JoinHandle<Result<Completed>>>,
     result: Option<Value>,
     retired: bool,
+}
+
+struct Completed {
+    report: Value,
+    attestation: Option<Value>,
+}
+
+type ReadKey = Arc<dyn Fn(Uuid, Uuid, Uuid) -> Option<VerifierKey> + Send + Sync>;
+
+#[derive(Clone)]
+struct Authority {
+    account: Uuid,
+    project: Uuid,
+    read_key: ReadKey,
 }
 
 #[derive(Clone, Copy)]
@@ -46,6 +60,7 @@ impl Attempt {
 pub struct HostedSession {
     project: PathBuf,
     repository: Option<String>,
+    authority: Option<Authority>,
     enabled: bool,
     editor_config: Option<PathBuf>,
     ready: Option<Ready>,
@@ -57,7 +72,7 @@ pub struct HostedSession {
 impl HostedSession {
     pub fn new(project: PathBuf) -> Self {
         Self {
-            project, repository: None, enabled: false, editor_config: None, ready: None,
+            project, repository: None, authority: None, enabled: false, editor_config: None, ready: None,
             probe: None, next_probe: Instant::now(), attempt: None,
         }
     }
@@ -70,6 +85,16 @@ impl HostedSession {
             self.repository = Some(repository.to_owned());
         }
         Ok(())
+    }
+
+    pub fn authorize_signer(
+        &mut self, account: Uuid, project: Uuid,
+        read_key: impl Fn(Uuid, Uuid, Uuid) -> Option<VerifierKey> + Send + Sync + 'static,
+    ) {
+        if self.authority.as_ref().is_some_and(|prior| prior.account!=account || prior.project!=project) {
+            self.reset_readiness();
+        }
+        self.authority=Some(Authority {account,project,read_key:Arc::new(read_key)});
     }
 
     pub fn configure(&mut self, config: &crate::config::UnityConfig) {
@@ -118,7 +143,8 @@ impl HostedSession {
         if attempt.task.as_ref().is_some_and(|task| task.is_finished()) {
             let task = attempt.task.take().expect("finished task present");
             attempt.result = Some(match task.await {
-                Ok(Ok(report)) => json!({"request":attempt.id,"state":"report","report":report}),
+                Ok(Ok(completed)) => json!({"request":attempt.id,"state":"report","report":completed.report,
+                                            "attestation":completed.attestation}),
                 _ => json!({"request":attempt.id,"state":"stopped"}),
             });
         }
@@ -142,7 +168,9 @@ impl HostedSession {
             let deadline = lease_deadline(raw)?;
             let lease: CandidateLease = serde_json::from_value(raw.clone())?;
             validate_lease_shape(&lease)?;
-            if let Err(error) = self.start(id, lease, deadline) {
+            let binding=command["feed"].as_str().and_then(|text| text.parse::<Uuid>().ok())
+                .zip(command["job"].as_str().map(str::to_owned));
+            if let Err(error) = self.start(id, lease, deadline, binding) {
                 self.attempt = Some(Attempt {
                     id, deadline: Arc::new(Mutex::new(None)), task: None,
                     result: Some(json!({"request":id,"state":"stopped"})), retired: false,
@@ -164,7 +192,8 @@ impl HostedSession {
         Ok(true)
     }
 
-    fn start(&mut self, id: Uuid, lease: CandidateLease, accepted: Deadline) -> Result<()> {
+    fn start(&mut self, id: Uuid, lease: CandidateLease, accepted: Deadline,
+             binding: Option<(Uuid,String)>) -> Result<()> {
         if self.attempt.is_some() { return Ok(()); }
         ensure!(self.enabled, "Unity batch verification is disabled");
         let ready = self.ready.as_ref().context("Unity verifier is unavailable")?;
@@ -172,6 +201,7 @@ impl HostedSession {
         let repository = self.repository.clone().context("Project repository is unavailable")?;
         let editor = ready.editor.clone();
         let project = self.project.clone();
+        let signer = self.authority.clone().zip(binding);
         let deadline = Arc::new(Mutex::new(Some(accepted)));
         let lease_deadline = deadline.clone();
         let task = tokio::spawn(async move {
@@ -182,7 +212,17 @@ impl HostedSession {
             fs::create_dir_all(&evidence)?;
             let store = fetch_hosted_candidate(&repository, &temp, &lease, active).await?;
             let result = run_hosted_candidate(store.path(), &editor, &evidence, &lease, true, Some(&project), active).await?;
-            result.report(&lease)
+            let report=result.report(&lease)?;
+            let attestation=if let Some((authority,(worker,job)))=signer {
+                tokio::task::spawn_blocking(move || {
+                    if !lease_deadline.lock().unwrap().is_some_and(Deadline::live) { return None; }
+                    let key=(authority.read_key)(authority.account,authority.project,worker)?;
+                    let scope=VerifierScope {account:authority.account,project:authority.project,worker,
+                                             job:&job,key_revision:key.revision};
+                    result.attest(&lease,&scope,&key.secret).ok()
+                }).await.ok().flatten()
+            } else { None };
+            Ok(Completed {report,attestation})
         });
         self.attempt = Some(Attempt { id, deadline, task: Some(task), result: None, retired: false });
         tracing::debug!(attempt=%id, deadline=accepted.epoch, "Accepted hosted verification lease");
@@ -217,7 +257,7 @@ mod tests {
         session.attempt = Some(Attempt {
             id, deadline: deadline.clone(), retired: false, result: None,
             task: Some(tokio::spawn(async {
-                std::future::pending::<Result<Value>>().await
+                std::future::pending::<Result<Completed>>().await
             })),
         });
         let renew = |request, until| format!("MAGS_VERIFICATION_RENEW {}", json!({
