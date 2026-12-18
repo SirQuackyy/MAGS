@@ -1,0 +1,264 @@
+//! Explicit, read-only Unity measurements beside the verified review preview.
+use super::*;
+use studio_core::db::{Db, ReviewItem};
+use studio_core::engine::Studio;
+use studio_core::review::{forge::SCRATCH_EDITOR, unity_comparison as evidence, ImportPlan};
+
+#[derive(Default)]
+pub(super) struct State {
+    checking: bool,
+    error: Option<String>,
+}
+
+pub(super) fn saved(db: &Db, review: &ReviewItem, plan: &ImportPlan) -> Option<evidence::Report> {
+    match evidence::read(db, review, plan) {
+        Ok(report) => report,
+        Err(error) => {
+            tracing::warn!(%error, "Could not read the saved Unity import comparison");
+            None
+        }
+    }
+}
+
+async fn check(
+    studio: Arc<Studio>,
+    review: ReviewItem,
+    plan: ImportPlan,
+) -> Result<evidence::Report> {
+    let cfg = studio.config().unity;
+    ensure!(cfg.allow_batch, "Local Unity batch checks are disabled.");
+    let snapshot = evidence::prepare(&studio.db, &review, &plan)?;
+    let current = match &snapshot.current {
+        Some(input) => Some(measure(input, snapshot.extension(), cfg.editor_path.clone()).await?),
+        None => None,
+    };
+    let proposed = measure(&snapshot.proposed, snapshot.extension(), cfg.editor_path).await?;
+    evidence::record(
+        &studio.db,
+        &review,
+        &plan,
+        &snapshot,
+        current.as_ref(),
+        &proposed,
+    )
+}
+
+async fn measure(input: &evidence::Input, ext: &str, editor: Option<PathBuf>) -> Result<Value> {
+    crate::app::editor::scratch_import::measure(
+        &input.bytes,
+        input.metadata.as_deref(),
+        ext,
+        &input.sha256,
+        editor,
+    )
+    .await
+}
+
+fn summary(measurement: &evidence::Measurement) -> String {
+    let data = &measurement.properties;
+    match data["type"].as_str() {
+        Some("Texture2D") => format!("{} × {} px", data["width"], data["height"]),
+        Some("AudioClip") => format!("{} Hz · {} ch", data["rate"], data["channels"]),
+        Some("GameObject") if data["importedTriangles"].is_u64() => {
+            format!(
+                "{} vertices · {} triangles",
+                data["importedVertices"], data["importedTriangles"]
+            )
+        }
+        _ => format!("{} mesh uses", data["meshes"]),
+    }
+}
+
+fn side(name: &str, photo: Option<&Photo>, report: Option<&evidence::Measurement>) -> Div {
+    col()
+        .flex_1()
+        .min_w_0()
+        .gap_1()
+        .child(label(name).text_xs())
+        .when_some(
+            photo.map(|p| format!("Source {} × {} px", p.width, p.height)),
+            |d, text| d.child(label(text).text_xs()),
+        )
+        .when_some(report, |d, measure| {
+            d.child(div().text_xs().child(summary(measure))).child(
+                label(if measure.copied_metadata {
+                    "Copied importer settings"
+                } else {
+                    "Default importer settings"
+                })
+                .text_xs(),
+            )
+        })
+}
+
+impl StudioApp {
+    pub(super) fn review_import_check(&self, item: &Item, cx: &mut Context<Self>) -> Option<Div> {
+        let review = item.decision_target()?;
+        let b = &self.editor.outputs;
+        let data = b.loaded.as_ref()?;
+        let comparison = data.comparison.as_ref()?;
+        if !evidence::supported(&comparison.plan) {
+            return None;
+        }
+        let waiting = self.revising_checkouts.contains(&review.worktree);
+        let can_check = self
+            .backend
+            .studio()
+            .is_some_and(|studio| studio.config().unity.allow_batch);
+        let mut card = col()
+            .gap_1()
+            .p_2()
+            .rounded_md()
+            .bg(rgb(0x202838))
+            .child(label("Unity import comparison").text_xs());
+        if let Some(report) = &comparison.unity {
+            card = card
+                .child(
+                    row()
+                        .gap_2()
+                        .child(match &report.current {
+                            Some(current) => {
+                                side("Current", comparison.current.as_ref(), Some(current))
+                            }
+                            None => col()
+                                .flex_1()
+                                .child(label("Current").text_xs())
+                                .child(label("No file at destination").text_xs()),
+                        })
+                        .child(side(
+                            "Proposed",
+                            data.photo.as_ref(),
+                            Some(&report.proposed),
+                        )),
+                )
+                .child(
+                    label(format!(
+                        "Isolated Unity {SCRATCH_EDITOR} · project settings can differ"
+                    ))
+                    .text_xs(),
+                );
+        }
+        if b.importer_check.checking {
+            return Some(
+                card.child(label("Measuring the reviewed copies in isolated Unity…").text_xs()),
+            );
+        }
+        if let Some(error) = &b.importer_check.error {
+            card = card.child(div().text_xs().text_color(rgb(WARN)).child(error.clone()));
+        }
+        if !can_check {
+            return Some(card.child(label("Local Unity batch checks are disabled.").text_xs()));
+        }
+        if waiting || b.confirm || b.pending.is_some() || self.editor.lab.is_some() {
+            return Some(card);
+        }
+        let scope = OutputScope::capture(self);
+        let selection = b.request.as_ref().map(Arc::downgrade)?;
+        let plan = comparison.plan.clone();
+        let review = review.clone();
+        Some(
+            card.child(
+                tool(
+                    "review-unity-import-check",
+                    if comparison.unity.is_some() {
+                        "Check again in Unity"
+                    } else {
+                        "Measure in Unity"
+                    },
+                    false,
+                )
+                .on_click(OutputScope::click(&scope, cx, move |s, window, cx| {
+                    if window.is_window_active()
+                        && cx.active_window() == Some(window.window_handle())
+                    {
+                        s.start_review_import_check(&selection, &review, &plan, cx);
+                    }
+                })),
+            ),
+        )
+    }
+
+    fn start_review_import_check(
+        &mut self,
+        selection: &std::sync::Weak<()>,
+        review: &ReviewItem,
+        plan: &ImportPlan,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(scope) = OutputScope::capture(self) else {
+            return;
+        };
+        let Some(studio) = self.backend.studio() else {
+            return;
+        };
+        if !self.editor_unobstructed()
+            || !studio.config().unity.allow_batch
+            || self.revising_checkouts.contains(&review.worktree)
+            || self.editor.lab.is_some()
+        {
+            return;
+        }
+        let b = &mut self.editor.outputs;
+        if b.importer_check.checking
+            || b.loading
+            || b.confirm
+            || b.pending.is_some()
+            || !b
+                .request
+                .as_ref()
+                .is_some_and(|key| selection.ptr_eq(&Arc::downgrade(key)))
+            || !b
+                .chosen
+                .as_ref()
+                .and_then(Item::decision_target)
+                .is_some_and(|shown| crate::app::decisions::same_row(shown, review))
+        {
+            return;
+        }
+        b.importer_check.checking = true;
+        b.importer_check.error = None;
+        let selection = selection.clone();
+        let plan = plan.clone();
+        let task = self
+            .backend
+            .rt
+            .spawn(check(studio, review.clone(), plan.clone()));
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |s, cx| {
+                if !scope.reviewing(s) {
+                    return;
+                }
+                let b = &mut s.editor.outputs;
+                if !b.request.as_ref().is_some_and(|k| selection.ptr_eq(&Arc::downgrade(k))) {
+                    return;
+                }
+                b.importer_check.checking = false;
+                if let Some(comparison) = b.loaded.as_mut().and_then(|d| d.comparison.as_mut())
+                    .filter(|c| c.plan == plan)
+                {
+                    match result {
+                        Ok(Ok(report)) => comparison.unity = Some(report),
+                        Ok(Err(error)) => {
+                            comparison.unity = None;
+                            b.importer_check.error = Some(
+                                if error.is::<evidence::ReviewChanged>() {
+                                    "The review or its importer changed. Refresh Review."
+                                } else {
+                                    tracing::warn!(%error, "Unity review import measurement failed");
+                                    "Unity could not measure this submission. Check the Studio log."
+                                }.into()
+                            );
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "Unity review import measurement stopped");
+                            b.importer_check.error = Some("The Unity measurement stopped. Refresh Review.".into());
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+}

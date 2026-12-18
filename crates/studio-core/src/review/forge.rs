@@ -10,6 +10,8 @@ mod sheet;
 mod unity_import;
 pub use sheet::{reviewed_sheet_inputs, stage_sprite_sheet};
 pub use unity_import::{record_unity_import, UnityImportMeasurement};
+pub(super) use unity_import::measured_properties;
+pub(super) use unity_import::scratch::inspect_scratch_result;
 pub use unity_import::scratch::{
     record_scratch_import, ScratchImportMeasurement, ScratchReviewChanged, SCRATCH_EDITOR,
     SCRATCH_GLTFAST,
@@ -25,7 +27,7 @@ pub fn digest(data: &[u8]) -> String {
         .collect()
 }
 
-fn plain(root: &Path, rel: &Path) -> Result<PathBuf> {
+pub(super) fn plain(root: &Path, rel: &Path) -> Result<PathBuf> {
     let mut p = root.to_path_buf();
     for component in rel.components() {
         ensure!(

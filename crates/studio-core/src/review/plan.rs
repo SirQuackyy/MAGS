@@ -16,7 +16,7 @@ pub struct ImportPlan {
     pub(super) retained_metadata: std::collections::BTreeMap<String, String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ImportChange {
     pub destination: String,
     pub current: Option<IncludedFile>,

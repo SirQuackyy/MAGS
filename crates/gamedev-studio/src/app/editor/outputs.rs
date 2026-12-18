@@ -20,6 +20,7 @@ mod comparison;
 #[cfg(debug_assertions)]
 mod order_input;
 mod file_report;
+mod importer_check;
 mod index;
 mod probe;
 mod presentation;
@@ -545,6 +546,7 @@ pub(super) struct Browser {
     limited: bool,
     loaded: Option<Loaded>,
     report: file_report::State,
+    importer_check: importer_check::State,
     error: Option<String>,
     pending: Option<Arc<()>>,
     receipts: std::collections::HashMap<i64, ImportReceipt>,
@@ -657,6 +659,7 @@ impl Browser {
     }
     fn release(&mut self, cx: &mut Context<StudioApp>) {
         self.report = Default::default();
+        self.importer_check = Default::default();
         self.picked = None;
         self.probe = None;
         if let Some(viewer) = self.viewer.take() {
@@ -1079,13 +1082,25 @@ impl StudioApp {
         let token = Arc::new(());
         let current = Arc::downgrade(&token);
         b.request = Some(token);
+        let review_db = scope.studio.as_ref().and_then(std::sync::Weak::upgrade)
+            .map(|studio| studio.db.clone());
         cx.spawn(async move |this, cx| {
             let input = it.clone();
             let worker = current.clone();
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    receipts::inspect_selection(&input, receipt.as_ref(), follow_archive, || worker.strong_count() > 0)
+                    let mut selection = receipts::inspect_selection(
+                        &input, receipt.as_ref(), follow_archive, || worker.strong_count() > 0,
+                    )?;
+                    if let (Some(db), Some(review), file_report::Selection::Loaded(data)) =
+                        (review_db.as_ref(), input.decision_target(), &mut selection)
+                    {
+                        if let Some(comparison) = data.comparison.as_mut() {
+                            comparison.unity = importer_check::saved(db, review, &comparison.plan);
+                        }
+                    }
+                    Ok::<_, anyhow::Error>(selection)
                 })
                 .await;
             let _ = this.update(cx, |s, cx| {
@@ -1727,6 +1742,8 @@ impl StudioApp {
         }
         let decision = OutputDecision::capture(self);
         let scope = OutputScope::capture(self);
+        let importer = self.editor.outputs.chosen.as_ref()
+            .and_then(|item| self.review_import_check(item, cx));
         let b = &mut self.editor.outputs;
         let left = if width < 970. { 166. } else { 216. };
         let right = if width < 970. { 210. } else { 267. };
@@ -2000,6 +2017,7 @@ impl StudioApp {
             {
                 info = info.child(section("REVIEW FEEDBACK")).child(feedback.to_owned());
             }
+            info = info.children(importer);
             if let Some(l) = &b.loaded {
                 info = info
                     .child(

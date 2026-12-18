@@ -8,6 +8,7 @@ pub(super) mod impact;
 pub(super) struct Comparison {
     pub(super) impact_first: bool,
     pub(super) plan: ImportPlan,
+    pub(super) unity: Option<studio_core::review::unity_comparison::Report>,
     selected: usize,
     triangle_budget: Option<(u64, u64)>,
     pub(super) current: Option<Photo>,
@@ -75,6 +76,7 @@ impl Comparison {
         ensure!(active(), "Selection changed");
         Ok(Some(Self {
             impact_first: false,
+            unity: None,
             texture,
             plan,
             selected,

@@ -74,28 +74,12 @@ fn importer_label(ext: &str) -> Option<String> {
 #[error("The staged review was superseded while Unity was checking it")]
 pub struct ScratchReviewChanged;
 
-/// Store only data already matched to the private Unity process by the
-/// desktop. Recheck and retain it under the same lock used for decisions.
-pub fn record_scratch_import(
-    root: &Path,
-    shown: &Pending,
+pub(in crate::review) fn inspect_scratch_result(
+    ext: &str,
+    source_sha: &str,
+    path: &str,
     reply: &Value,
-    summary: &str,
-) -> Result<ScratchImportMeasurement> {
-    let q = open(root)?;
-    let row = q.db.review_item(shown.item.id)?;
-    ensure!(
-        row.is_some_and(|row| row.status == ReviewStatus::Pending
-            && row.revision == shown.item.revision
-            && row.sha256 == shown.item.sha256),
-        ScratchReviewChanged
-    );
-    let now = recheck(&q, shown, false)?;
-    let scope =
-        Scope::from_pending(&now).context("Scratch import is unavailable for this revision")?;
-    let ext = now
-        .scratch_extension()
-        .context("Unsupported scratch asset")?;
+) -> Result<(Value, String)> {
     let metadata = reply["metadata"]
         .as_str()
         .filter(|s| hash_shape(s))
@@ -118,17 +102,44 @@ pub fn record_scratch_import(
             && reply["unityVersion"] == SCRATCH_EDITOR
             && reply["importer"] == expected_importer
             && reply["path"] == format!("Assets/_Project/forge/Candidate.{ext}")
-            && reply["sha256"] == scope.proposed.sha256
-            && valid_summary(summary),
+            && reply["sha256"] == source_sha,
         "Unity scratch measurement did not match the staged asset"
     );
-    let properties = measured_properties(Path::new(&scope.destination), reply)
+    let properties = measured_properties(Path::new(path), reply)
         .context("Unrecognized Unity scratch import")?;
+    Ok((properties, metadata.to_owned()))
+}
+
+/// Store only data already matched to the private Unity process by the
+/// desktop. Recheck and retain it under the same lock used for decisions.
+pub fn record_scratch_import(
+    root: &Path,
+    shown: &Pending,
+    reply: &Value,
+    summary: &str,
+) -> Result<ScratchImportMeasurement> {
+    let q = open(root)?;
+    let row = q.db.review_item(shown.item.id)?;
+    ensure!(
+        row.is_some_and(|row| row.status == ReviewStatus::Pending
+            && row.revision == shown.item.revision
+            && row.sha256 == shown.item.sha256),
+        ScratchReviewChanged
+    );
+    let now = recheck(&q, shown, false)?;
+    let scope =
+        Scope::from_pending(&now).context("Scratch import is unavailable for this revision")?;
+    let ext = now
+        .scratch_extension()
+        .context("Unsupported scratch asset")?;
+    let (properties, metadata) =
+        inspect_scratch_result(ext, &scope.proposed.sha256, &scope.destination, reply)?;
+    ensure!(valid_summary(summary), "Invalid Unity measurement summary");
     let report = ScratchImportMeasurement {
         scope,
         summary: summary.to_owned(),
         properties,
-        metadata_sha256: metadata.to_owned(),
+        metadata_sha256: metadata,
         unity_version: SCRATCH_EDITOR.to_owned(),
         importer: importer_label(ext).context("Unsupported scratch importer")?,
         recorded_ms: crate::db::now_ms(),

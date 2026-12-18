@@ -7,7 +7,7 @@ mod input;
 mod organize;
 mod peek;
 mod selection;
-mod settings;
+pub(super) mod settings;
 mod thumbnail;
 pub(super) mod variants;
 use peek::Peek;

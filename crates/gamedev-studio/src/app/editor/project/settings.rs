@@ -48,7 +48,7 @@ pub(super) fn valid_guid(id: &str) -> bool {
 
 // Only read the identity header. Never interpret or write Unity serialization.
 // Every read passes the same containment and symlink checks as the preview.
-pub(super) fn identity(root: &Path, path: &Path) -> Option<String> {
+pub(in crate::app::editor) fn identity(root: &Path, path: &Path) -> Option<String> {
     if !allowed(path) {
         return None;
     }

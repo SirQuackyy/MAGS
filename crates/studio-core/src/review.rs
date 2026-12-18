@@ -1,6 +1,7 @@
 //! Tier-2 per-asset review gate: accept & import, reject, send back.
 
 pub mod forge;
+pub mod unity_comparison;
 pub mod submission;
 pub(crate) mod blobs;
 mod import;

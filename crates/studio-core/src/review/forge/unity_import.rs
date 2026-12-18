@@ -27,7 +27,7 @@ fn metadata_digest(root: &Path, r: &ImportReceipt) -> Result<String> {
     Ok(digest(&read_source(root, &path)?))
 }
 
-fn measured_properties(path: &Path, reply: &Value) -> Option<Value> {
+pub(in crate::review) fn measured_properties(path: &Path, reply: &Value) -> Option<Value> {
     let positive = |field: &str| reply[field].as_u64().filter(|v| *v > 0);
     Some(match (path.extension()?.to_str()?, reply["type"].as_str()?) {
         ("glb", "GameObject") => {
