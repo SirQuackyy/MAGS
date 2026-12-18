@@ -2120,3 +2120,9 @@ The final signed build painted 396 GPUI observations across both shells. The sta
 ### Local test storage
 
 Six redundant raw desktop executables were retired after the raw and signed fixture hashes matched their existing payload receipts and each signed bundle passed strict verification. The signed apps, previews and logs remain available. The volume reported about 1.52 GB more free space at the end of the cleanup. See `pass100/retired-verified-raw-p46-p51.json`.
+
+### Workflow producer asset links
+
+Source `b19cecfc21f3b94cc20808c1416cc4dccf79b3b5` adds the declared output row to the producer task. It reads the asset IDs from the Blueprint that matches the approved plan. The check shares the task role and dependency validation used when preparing the execution snapshot. Required assets and declared outputs use the same compact review controls. The action rereads the plan and selected review identity before opening a version.
+
+The native replay showed a pending lantern at revision 2 beside a missing cap, opened review #2 from the correct workflow, and returned to the same producer with Escape. A deliberately changed revision in the disposable plan then refused the previously rendered link and displayed that the approved plan needed checking. The fixture restored its exact plan and retained the staged file, all decision rows and zero token records. Locked desktop passed 1,070 cases. See `pass100/task-assets-p53/verified.json`, `producer.png`, `output-review.png` and `stale-plan.png`.
