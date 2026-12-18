@@ -117,7 +117,7 @@ impl FeatureBlueprint {
             }
             let pos = self.tasks.iter().position(|s| s.id == t.id).unwrap() + 1;
             self.tasks.insert(pos, BlueprintTask{
-                id,title:format!("Review {}",t.title),detail:format!("Read-only handoff review. Verify the sealed output of {} against its acceptance criteria and report evidence. Do not edit, submit, regenerate or purchase anything. Report STATUS: BLOCKED for missing evidence or an unsafe change.",t.id),
+                id,title:format!("Review {}",t.title),detail:format!("Read-only handoff review. Verify the sealed output of {} against its acceptance criteria and report evidence. Do not edit, submit, regenerate or purchase anything. Report STATUS: NEEDS_REPAIR with a concrete finding if the producer must fix a failed check. Report STATUS: BLOCKED for missing access, tooling or owner decisions.",t.id),
                 role:t.role,deps:vec![t.id],consumes_assets:vec![],produces_assets:vec![],persona:None,
                 contract:TaskContract{read_only:true,..Default::default()}
             });

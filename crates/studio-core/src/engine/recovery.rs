@@ -27,13 +27,52 @@ pub(super) fn blocked_reason(message: &str) -> Option<String> {
 }
 
 pub(super) fn requests_producer_repair(message: &str) -> bool {
-    message.lines().rev().find_map(|line| {
+    // Older workers were required to use BLOCKED even for a producer defect.
+    // Require an explicit marker and finding in the final block. Ordinary
+    // tool, permission and owner holds must never issue a repair request.
+    let mut finding = false;
+    let mut seen_notes = false;
+    for line in message.lines().rev() {
         let line = line.trim().trim_start_matches(['-', '*', '#', ' ', '`']).replace("**", "");
-        let (key, value) = line.split_once(':')?;
-        key.trim().eq_ignore_ascii_case("status").then(|| {
-            value.trim().trim_matches('`').eq_ignore_ascii_case("needs_repair")
-        })
-    }).unwrap_or(false)
+        let Some((key, value)) = line.split_once(':') else { continue };
+        let value = value.trim().trim_matches('`');
+        if key.trim().eq_ignore_ascii_case("notes") {
+            if seen_notes { return false; }
+            seen_notes = true;
+            finding = value.strip_prefix("NEEDS_REPAIR").is_some_and(|rest| {
+                rest.trim_start().strip_prefix(['—', '–', '-', ':'])
+                    .is_some_and(|reason| !reason.trim().is_empty())
+            });
+        }
+        if key.trim().eq_ignore_ascii_case("status") {
+            return value.eq_ignore_ascii_case("needs_repair")
+                || (value.eq_ignore_ascii_case("blocked") && finding);
+        }
+    }
+    false
+}
+
+/// Carry the reviewer's reproduction details across the handoff. Only the
+/// short final NOTES field belongs in a repair, never the whole transcript.
+pub(super) fn repair_finding(message: &str, reason: &str) -> String {
+    let mut lines = message.lines().rev();
+    let mut continuation = Vec::new();
+    for line in &mut lines {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") || trimmed.is_empty() { continue; }
+        let field = trimmed.trim_start_matches(['-', '*', '#', ' ', '`']).replace("**", "");
+        if let Some((key, value)) = field.split_once(':') {
+            if key.trim().eq_ignore_ascii_case("status") { break; }
+            if key.trim().eq_ignore_ascii_case("notes") {
+                if value.trim() != reason { break; }
+                return std::iter::once(reason).chain(continuation.into_iter().rev())
+                    .collect::<Vec<_>>().join("\n");
+            }
+        }
+        if continuation.len() == 2 { break; }
+        continuation.push(trimmed);
+    }
+    reason.to_owned()
 }
 
 pub(super) fn review_producer<'a>(bp: &'a FeatureBlueprint, review: &str) -> Option<&'a str> {
@@ -142,6 +181,27 @@ mod tests {
         assert!(requests_producer_repair("STATUS: BLOCKED\nSTATUS: NEEDS_REPAIR\nNOTES: hatch overlaps charge"));
         assert!(!requests_producer_repair("STATUS: NEEDS_REPAIR\nSTATUS: BLOCKED"));
         assert_eq!(blocked_reason("STATUS: NEEDS_REPAIR\nNOTES: hatch overlaps charge"), Some("hatch overlaps charge".into()));
+    }
+
+    #[test]
+    fn blocked_handoff_needs_an_explicit_finding_in_the_final_block() {
+        let report = "STATUS: BLOCKED\nCHANGED: none\nSUBMITTED: none\nNOTES: NEEDS_REPAIR — unsafe at both braces.\nContacts at steps 17 and 18.";
+        assert!(requests_producer_repair(report));
+        let why = blocked_reason(report).unwrap();
+        assert_eq!(repair_finding(report, &why), format!("{why}\nContacts at steps 17 and 18."));
+        assert_eq!(repair_finding("STATUS: NEEDS_REPAIR", "reason"), "reason");
+        assert!(requests_producer_repair("**Status:** blocked\n**Notes:** NEEDS_REPAIR: contacts"));
+        for message in [
+            "NOTES: NEEDS_REPAIR — old\nSTATUS: BLOCKED",
+            "STATUS: BLOCKED\nNOTES: NEEDS_REPAIR",
+            "STATUS: BLOCKED\nNOTES: NEEDS_REPAIR is not appropriate",
+            "STATUS: BLOCKED\nNOTES: NEEDS_REPAIR — ",
+            "STATUS: BLOCKED\nNOTES: tool missing\nNOTES: NEEDS_REPAIR — old",
+            "STATUS: BLOCKED — waiting on owner\nNOTES: NEEDS_REPAIR — old",
+            "STATUS: NEEDS_REVIEW\nNOTES: NEEDS_REPAIR — old",
+        ] { assert!(!requests_producer_repair(message), "{message}"); }
+        assert!(!requests_producer_repair(&format!("{report}\nSTATUS: DONE")));
+        assert!(!requests_producer_repair(&format!("{report}\nSTATUS: BLOCKED\nNOTES: owner approval")));
     }
 
     #[test]
