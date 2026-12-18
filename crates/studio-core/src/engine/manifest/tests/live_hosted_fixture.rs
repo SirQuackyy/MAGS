@@ -233,6 +233,7 @@ pub(in crate::engine) async fn verify_hosted_fixture(
     Ok(receipt)
 }
 
+#[cfg(target_os = "macos")]
 #[tokio::test]
 #[ignore = "Uses an expressly configured real Mac Editor and MAGS verification fixture broker"]
 async fn real_hosted_compile_resumes_the_original_native_workflow() -> Result<()> {
@@ -271,6 +272,7 @@ async fn real_hosted_compile_resumes_the_original_native_workflow() -> Result<()
 /// Runs the normal native Unity and signing code for an externally orchestrated
 /// verification fixture. An opt-in local store allows tests of the hosted queue
 /// using a disposable Git remote. The signing key stays on stdin.
+#[cfg(target_os = "macos")]
 #[tokio::test]
 #[ignore = "Uses an assigned GitHub verification ref and a real Mac Editor"]
 async fn live_github_candidate_worker() -> Result<()> {

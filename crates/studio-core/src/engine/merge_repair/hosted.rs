@@ -355,6 +355,7 @@ mod tests {
         exercise_repair(Some(provider_executable()?), false).await
     }
 
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     #[ignore = "Uses a live provider, assigned Mac Editor and deployed verification broker"]
     async fn real_hosted_receipt_releases_the_live_provider_repair() -> Result<()> {
