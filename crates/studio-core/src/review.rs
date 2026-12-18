@@ -66,7 +66,7 @@ fn import(item: &ReviewItem, id:i64) -> Result<String> {
         }
     }
     // Deterministic GUIDs: every worktree that later imports this asset agrees on its ID.
-    crate::unity_meta::ensure_meta_files(&item.worktree)?;
+    crate::unity_meta::ensure_added_metas(&item.worktree, "HEAD")?;
     crate::worktree::commit_all(&item.worktree, &format!("Accept {} for {} (review #{id})", dest_rel, item.idea_id))?;
     Ok(dest_rel)
 }

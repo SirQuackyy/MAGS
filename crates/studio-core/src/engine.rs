@@ -2561,7 +2561,9 @@ impl Studio {
             for r in &reverted {
                 self.emit(StudioEvent::Violation { role, idea: Some(idea.into()), path: r.clone(), reason: "written outside the role allowlist (shell write) — reverted".into() });
             }
-            crate::unity_meta::ensure_meta_files(&wt)?;
+            if let Some(start) = cp.as_ref() {
+                crate::unity_meta::ensure_added_metas(&wt, &start.commit_oid)?;
+            }
             if bound.is_some() && outcome.status == TurnStatus::Completed {
                 let spec = bp.tasks.iter().find(|t| t.id == node.id).context("Missing approved task")?;
                 staging_evidence::stage(&wt, idea, role, &spec.contract)?;
