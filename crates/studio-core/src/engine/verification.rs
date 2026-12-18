@@ -55,14 +55,27 @@ pub(super) struct Run {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub(super) deferred: usize,
 }
-/// Unity's compiler and ILPP children may keep an inherited log descriptor
-/// after the editor exits. Preserve the complete live stream for diagnosis,
-/// but bind proof to exactly the bytes the verifier read at successful exit.
 mod editor_temp;
+
+// Only a verifier-owned error can preserve a completed producer on retry.
+// Compiler and test failures must still allow a worker to repair the output.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum Interrupted {
+    #[error("Waiting for Unity verification. Enable batch validation to resume this revision.")]
+    BatchDisabled,
+    #[error("Waiting for a compatible Unity Editor to verify this revision")]
+    NoEditor,
+    #[error("Editor changed during verification")]
+    EditorChanged,
+    #[error("Verification paused or cancelled")]
+    Paused,
+    #[error("Unity IPC path exceeded the local socket limit. Use a shorter verification scratch path and recheck. See {0}")]
+    SocketLimit(String),
+}
 
 fn check_socket_path(text: &str, stream: &Path) -> Result<()> {
     ensure!(!text.contains("invalid length for use with domain sockets"),
-        "Unity IPC path exceeded the local socket limit. Use a shorter verification scratch path and recheck. See {}", stream.display());
+        Interrupted::SocketLimit(stream.display().to_string()));
     Ok(())
 }
 
@@ -75,6 +88,9 @@ fn check_failed_runner(stream: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Unity's compiler and ILPP children may keep an inherited log descriptor
+/// after the editor exits. Preserve the complete live stream for diagnosis,
+/// but bind proof to exactly the bytes the verifier read at successful exit.
 fn seal_log(stream:&Path, archived:&Path) -> Result<String> {
     let text=fs::read_to_string(stream)?;
     check_socket_path(&text, stream)?;
@@ -811,7 +827,7 @@ impl Studio {
         let cfg = self.config().unity;
         if !cfg.allow_batch {
             if task.is_none() { self.park_executable(id, base, head)?; }
-            bail!("Waiting for Unity verification. Enable batch validation to resume this revision.");
+            bail!(Interrupted::BatchDisabled);
         }
         let executable = self.verification_editor(id).and_then(|exe| {
             let hash = review::sha256_file(&exe)?;
@@ -821,7 +837,7 @@ impl Studio {
             Ok(value) => value,
             Err(error) => {
                 if task.is_none() { self.park_executable(id, base, head)?; }
-                return Err(error.context("Waiting for a compatible Unity Editor to verify this revision"));
+                return Err(error.context(Interrupted::NoEditor));
             }
         };
         if task.is_none() { self.db.meta_delete(&wait_key)?; }
@@ -892,18 +908,8 @@ impl Studio {
                 continue;
             }
             report.push(super::merge_checks::Stage::waiting(stage));
-            ensure!(
-                !self
-                    .shutting_down
-                    .load(std::sync::atomic::Ordering::Acquire)
-                    && !self.db.manually_paused(id, task)?
-                    && self.db.meta_get(&format!("mags-cancelled:{id}"))?.is_none(),
-                "Verification paused or cancelled"
-            );
-            ensure!(
-                review::sha256_file(&exe)? == editor,
-                "Editor changed during verification"
-            );
+            self.check_verification_request(id, task)?;
+            ensure!(review::sha256_file(&exe)? == editor, Interrupted::EditorChanged);
             self.log(
                 Level::Info,
                 "verification",
@@ -1133,7 +1139,8 @@ mod tests {
         let mut child=fs::OpenOptions::new().append(true).open(&source)?;
         let ipc=dir.path().join("bee.runner.log");
         fs::write(&ipc, "invalid length for use with domain sockets on this platform. Scripts have compiler errors.")?;
-        assert!(check_failed_runner(&ipc).unwrap_err().to_string().contains("IPC path"));
+        let failure = check_failed_runner(&ipc).unwrap_err().context("Compile failed");
+        assert!(matches!(failure.downcast_ref::<Interrupted>(), Some(Interrupted::SocketLimit(_))));
         assert!(seal_log(&ipc, &archive).unwrap_err().to_string().contains("IPC path"));
         let digest=seal_log(&source,&archive)?;
         writeln!(child,"VB/C# compiler server shut down successfully.")?;
@@ -1143,7 +1150,8 @@ mod tests {
         fs::write(&archive,"changed")?;
         assert_ne!(review::sha256_file(&archive)?,digest);
         fs::write(&source,"error CS1234: build failed")?;
-        assert!(seal_log(&source,&dir.path().join("failed.log")).is_err());
+        let failure = seal_log(&source,&dir.path().join("failed.log")).unwrap_err();
+        assert!(failure.downcast_ref::<Interrupted>().is_none());
         Ok(())
     }
     #[test]
@@ -1613,7 +1621,9 @@ impl Studio {
             Ok(()) => Ok(TaskStatus::Done),
             Err(error) => {
                 let Some(hold) = error.downcast_ref::<storage::Hold>() else {
-                    self.db.meta_delete(&Self::saved_verification_key(idea, &node.id))?;
+                    if error.downcast_ref::<Interrupted>().is_none() {
+                        self.db.meta_delete(&Self::saved_verification_key(idea, &node.id))?;
+                    }
                     return Err(error);
                 };
                 self.db.defer_active_worker(idea, &node.id, &hold.to_string(), crate::db::now_ms(), node.status)?;
