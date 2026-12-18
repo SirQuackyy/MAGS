@@ -54,3 +54,29 @@ Budget object storage, request volume, archive retrieval and transfer, plus work
 | Alert transport unavailable | Persist the incident for the next Mac/phone refresh. Rate-limit retries and send a push when delivery recovers. |
 
 No storage allocator can guarantee uninterrupted execution during arbitrary hardware, network and cloud failures. The release gates are work preservation, bounded resource use, exact-input recovery and an explicit blocked state when no placement can run safely.
+
+## One project workflow across Mac and cloud
+
+Keep one run ID from request through merge, including a move to an eligible cloud worker. Record the exact project revision, inputs, toolchain and approvals. Keep device connection, data availability, execution, verification and merge approval distinct.
+
+| Screen | What the user sees |
+|---|---|
+| **Inbox** | Decisions requiring a person, such as a held file, a storage shortfall, a paid cloud run, or a merge review. Each item opens the exact run and shows what the decision does. |
+| **Runs** | A continuous timeline from request to result. Show which revision is pinned, where the current step runs, where it is waiting, and which evidence is available. Uploads, queuing, retries and rechecks stay on the same run. |
+| **Files** | One project browser with the same logical paths. Use Local, In cloud, Available offline and Held on Mac only where they help the user act. Pin a working set for offline use. Restore old versions to a separate copy and show download estimates for large restores. |
+| **Project Settings** | Defaults for local or cloud placement, offline pins, retention, budgets and approval roles. Show protected and reclaimable bytes separately. |
+
+### Example
+
+A user requests **Run JoltArena tests**. MAGS pins the candidate Git commit, expanded LFS inputs, Unity version and package lock. The run starts on the Mac if the required Editor and scratch budget are available. Otherwise MAGS tries safe reclamation and configured scratch. An eligible cloud move shows the estimated transfer, wait and any cost decision.
+
+The run moves through **Uploading inputs**, **Waiting for the assigned Editor**, **Running PlayMode**, and **Checks passed**. Successful upload parts and completed steps can be reused on restart. A merge review appears when the Mac or authorized service publishes a review bound to the current project and candidate revisions. Test reports and outputs stay attached to the same run. A person can open them on the phone, download larger evidence, pin it for offline use, or start a new run using selected outputs by reference.
+
+### Expansion order
+
+1. **Storage-aware runs.** Ship preflight and explicit waits. Improve placement estimates using measured disk use and time in transfer, queue and compute. Track repeated checks and workflows that stop without actionable explanations.
+2. **Reusable artifacts and offline access.** Publish evidence, previews and approved assets from runs into the same Files browser. Support verified on-demand restore and selective offline pins.
+3. **Policy-based cloud fallback.** Start with pinned, read-only verification through the existing worker queue. Expand to editing once inputs, licenses, privacy decisions, approval and publish evidence can survive the round trip. Keep explicit cost and bandwidth limits.
+4. **Team review and reproducibility.** Share revision-bound run reviews and evidence bundles. Persist who approved a release or paid run. Let later work consume verified outputs with the named producer and original revision visible.
+
+Keep routine storage out of separate navigation. When intervention is needed, give the user a single path from the blocked run to the relevant decision.

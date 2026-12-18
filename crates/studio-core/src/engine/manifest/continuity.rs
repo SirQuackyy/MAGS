@@ -102,7 +102,9 @@ pub(super) fn bind(studio: &Studio, id: &str, plan: Plan) -> Result<()> {
 // upgraded from before the orchestration log, their task links and checkpoints
 // are backfilled, but there are no original task-insert or gate events. Never
 // infer age from a missing plan, an approval label, a clock or the idea name.
-pub(crate) fn capture_legacy_cards(c: &Connection) -> Result<()> {
+mod archive;
+
+fn pre_plan_schema(c: &Connection) -> Result<bool> {
     let old: bool = c.query_row(
         "SELECT (SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN
            ('ideas','tasks','meta','workflow_events','artifacts','checkpoints','task_links'))=7
@@ -114,7 +116,7 @@ pub(crate) fn capture_legacy_cards(c: &Connection) -> Result<()> {
         |r| r.get(0),
     )?;
     if !old {
-        return Ok(());
+        return Ok(false);
     }
     let eligible: bool = c.query_row(
         "SELECT EXISTS(SELECT 1 FROM meta WHERE key='orchestration-v1' AND value='1')
@@ -125,7 +127,11 @@ pub(crate) fn capture_legacy_cards(c: &Connection) -> Result<()> {
         [],
         |r| r.get(0),
     )?;
-    if !eligible {
+    Ok(eligible)
+}
+
+pub(crate) fn capture_legacy_cards(c: &Connection) -> Result<()> {
+    if !pre_plan_schema(c)? {
         return Ok(());
     }
     let mut q = c.prepare(

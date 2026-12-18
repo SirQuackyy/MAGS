@@ -40,6 +40,7 @@ use tokio::sync::{watch, Notify, Semaphore};
 pub mod ship;
 mod budget_enforce;
 mod recovery;
+mod staging_evidence;
 mod resource_wait;
 mod task_inputs;
 mod diagnosis;
@@ -2513,6 +2514,9 @@ impl Studio {
         let mut prompt = instructions::task_prompt(&bp.title, &bp.to_markdown(), &node.title, &node.detail, &upstream);
         if bound.is_some(){
             let spec=bp.tasks.iter().find(|t|t.id==node.id).context("Task missing from approved plan")?;
+            if spec.contract.required_files.iter().any(|p| staging_evidence::declared(idea, p)) {
+                prompt.push_str("\nMAGS captures required JSON evidence in this task's staging evidence directory automatically after your turn. Validate the requested files and leave them in place. Do not stage, commit or change ignore rules. Continue to submit media through the separate review gate.");
+            }
             prompt.push_str(&format!("\nApproved task contract for this checkout\n{}\nStay inside the declared effects. Report missing inputs without merging a branch or changing the plan.",serde_json::to_string(spec)?));
         }
         if node.detail.contains('#') {
@@ -2558,6 +2562,10 @@ impl Studio {
                 self.emit(StudioEvent::Violation { role, idea: Some(idea.into()), path: r.clone(), reason: "written outside the role allowlist (shell write) — reverted".into() });
             }
             crate::unity_meta::ensure_meta_files(&wt)?;
+            if bound.is_some() && outcome.status == TurnStatus::Completed {
+                let spec = bp.tasks.iter().find(|t| t.id == node.id).context("Missing approved task")?;
+                staging_evidence::stage(&wt, idea, role, &spec.contract)?;
+            }
             worktree::commit_all(&wt, &format!("{role}: {} ({idea})", node.title))?;
             let cp2 = checkpoint::create(&self.db, &wt, idea, task_id, &format!("after {}", node.title), None, &json!({"status": format!("{:?}", outcome.status)}))?;
             if let Some(start)=cp.as_ref() {
@@ -2575,7 +2583,8 @@ impl Studio {
         if outcome.status==TurnStatus::Completed && !self.budget.blocks_idea(idea) {
             if let Some(reason)=blocked.as_deref() {
                 if let Some(producer) = repair_producer.filter(|_| recovery::requests_producer_repair(&outcome.final_message)) {
-                    if self.record_review_repair(idea, task_id, producer, reason)? {
+                    let finding = recovery::repair_finding(&outcome.final_message, reason);
+                    if self.record_review_repair(idea, task_id, producer, &finding)? {
                         return Ok(());
                     }
                 }

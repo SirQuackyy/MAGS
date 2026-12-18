@@ -468,3 +468,98 @@ fn upgrade_cannot_reclassify_modern_or_unproven_autopilot_approvals() -> Result<
     }
     Ok(())
 }
+
+#[test]
+fn selected_pre_plan_backup_restores_only_its_exact_card_after_upgrade() -> Result<()> {
+    use crate::db::Db;
+    let dir = tempfile::tempdir()?;
+    let old = dir.path().join("original.db");
+    let live = dir.path().join("current.db");
+    let (id, _, _) = pre_event_fixture(&old, true)?;
+    Connection::open(&old)?.execute("VACUUM INTO ?1", [live.to_str().unwrap()])?;
+    let db = Db::open(&live)?;
+    let pin = format!("legacy-card-v1:{id}");
+    let restore = |apply| Db::restore_card_origins(&live, &old, std::slice::from_ref(&id), apply);
+    assert!(db.meta_get(&pin)?.is_none());
+    assert_eq!(restore(false)?, 1);
+    assert!(db.meta_get(&pin)?.is_none());
+    assert!(Db::restore_card_origins(&live, &old, &[id.clone(), "missing".into()], true).is_err());
+    assert!(db.meta_get(&pin)?.is_none());
+    assert_eq!(restore(true)?, 1);
+    assert_eq!(restore(true)?, 0);
+    assert!(db.with(|c| Ok(is_bound(c, &id)))?.is_err()); // owner review still required
+    let review = db.propose_reconciliation(&id)?.context("owner review")?;
+    db.accept_reconciliation(&id, &review.revision)?;
+    db.meta_delete(&pin)?;
+    assert_eq!(restore(true)?, 1);
+    assert!(!db.with(|c| Ok(is_bound(c, &id)))??);
+    let done = db
+        .tasks(&id)?
+        .into_iter()
+        .find(|t| t.0.id == "core")
+        .unwrap();
+    assert_eq!(
+        (done.0.status, done.0.attempts, done.2.as_deref()),
+        (TaskStatus::Done, 2, Some("preserve"))
+    );
+    Ok(())
+}
+
+#[test]
+fn archive_rejects_changed_inputs_and_modern_workflows_atomically() -> Result<()> {
+    use crate::db::Db;
+    let dir = tempfile::tempdir()?;
+    let old = dir.path().join("archive.db");
+    let (id, _, _) = pre_event_fixture(&old, true)?;
+    for (case, sql) in [
+        (
+            "metadata",
+            "UPDATE ideas SET created_ms=created_ms+1 WHERE id=?1",
+        ),
+        (
+            "membership",
+            "DELETE FROM tasks WHERE idea_id=?1 AND task_id='hook'",
+        ),
+        ("scope", "UPDATE tasks SET detail='unsafe' WHERE idea_id=?1"),
+        ("edges", "DELETE FROM task_links WHERE idea=?1"),
+        (
+            "approval",
+            "DELETE FROM meta WHERE key GLOB 'autopilot-approved:'||?1||':*'",
+        ),
+        (
+            "history",
+            "UPDATE workflow_events SET at_ms=1 WHERE idea=?1",
+        ),
+        (
+            "checkpoint",
+            "UPDATE artifacts SET stamp=stamp+1 WHERE idea=?1",
+        ),
+        (
+            "active",
+            "UPDATE tasks SET status='running' WHERE idea_id=?1",
+        ),
+        ("new", "INSERT INTO meta VALUES('plan-v1:'||?1,'{}')"),
+        (
+            "typed",
+            "INSERT INTO meta VALUES('inputs-v1:'||?1||':hook','{}')",
+        ),
+        (
+            "witness",
+            "INSERT INTO decision_v2 VALUES(?1,'plan','execution-v1','bound-plan','x',1)",
+        ),
+    ] {
+        let live = dir.path().join(case);
+        Connection::open(&old)?.execute("VACUUM INTO ?1", [live.to_str().unwrap()])?;
+        let db = Db::open(&live)?;
+        assert!(db.with(|c| c.execute(sql, [&id]))? > 0, "{case}");
+        assert!(
+            Db::restore_card_origins(&live, &old, std::slice::from_ref(&id), true).is_err(),
+            "{case}"
+        );
+        assert!(
+            db.meta_get(&format!("legacy-card-v1:{id}"))?.is_none(),
+            "{case}"
+        );
+    }
+    Ok(())
+}

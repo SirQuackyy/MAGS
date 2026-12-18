@@ -40,8 +40,9 @@ fn harness_contract(role: Role, idea: Option<&str>, worktree: &Path) -> String {
          Call `report_progress` at meaningful milestones. Before finishing, record reusable conventions, pitfalls or \
          decisions with `memory_append` (Memory Hygiene Rule).\n\
          \n\
+         For an assigned read-only handoff review, use STATUS: NEEDS_REPAIR when a concrete failed check requires the producer to change its output. Use BLOCKED for missing tools, access or owner decisions.\n\
          **End every turn** with a short summary block:\n\
-         ```\nSTATUS: DONE | BLOCKED | NEEDS_REVIEW\nCHANGED: <files>\nSUBMITTED: <review items or none>\nNOTES: <1-3 lines>\n```\n",
+         ```\nSTATUS: DONE | BLOCKED | NEEDS_REVIEW | NEEDS_REPAIR\nCHANGED: <files>\nSUBMITTED: <review items or none>\nNOTES: <1-3 lines>\n```\n",
         name = role.display_name(),
         dir = role.dir(),
         idea_line = idea.map(|i| format!(" working on idea `{i}`")).unwrap_or_default(),
