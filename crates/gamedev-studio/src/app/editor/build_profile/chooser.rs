@@ -258,7 +258,7 @@ impl StudioApp {
                     self.ship.target = Some(chooser.target);
                     studio.set_last_build_target(chooser.target);
                     self.ship.confirm_tool = None;
-                    self.ship.confirm_publish = false;
+                    self.ship.retire_publish_review();
                 } else if self.editor.lab.as_ref() == Some(&chooser.root) {
                     self.editor.lab_target = Some(chooser.target);
                 } else {

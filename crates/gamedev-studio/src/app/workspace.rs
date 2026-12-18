@@ -124,6 +124,7 @@ impl StudioApp {
             self.reset_service_draft(cx);
             self.retire_workflow_controls();
             self.retire_save_review();
+            self.retire_project_publish(cx);
             self.retire_output_browser(cx);
             self.vfx_ui = Default::default();
             self.workspace_ui.loaded_ms = 0;
