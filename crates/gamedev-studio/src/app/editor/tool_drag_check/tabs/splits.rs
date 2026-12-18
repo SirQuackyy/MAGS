@@ -84,7 +84,8 @@ impl Session<'_> {
                 let (row, anchor) = self.app.update(cx, |s, cx| -> Result<_> {
                     self.current(s, w, cx, Tab::Lighting)?;
                     let mut gesture = Gesture { tool: Tab::Lighting, edge: "tabs", start: None, hover: None };
-                    let (mut row, _) = self.owner.sample(s, w, &mut gesture, "placed")?;
+                    let measured = if matches!(stage, "hover" | "drop") { "split-hover" } else { "placed" };
+                    let (mut row, _) = self.owner.sample(s, w, &mut gesture, measured)?;
                     let e = &s.editor;
                     let mut marks = e.lab_targets.borrow_mut();
                     let context = marks.remove("dock-context-panel").ok_or_else(|| anyhow::anyhow!("Context is missing"))?;

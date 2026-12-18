@@ -244,6 +244,11 @@ impl Owner {
                 );
                 None
             }
+            "split-hover" => {
+                ensure!(shown == expected_edges && title.is_some() && e.dock.moving.is_some(),
+                    "split drag has no active edge overlay");
+                None
+            }
             "down" => {
                 ensure!(
                     shown == 0 && gesture.start.is_none(),
