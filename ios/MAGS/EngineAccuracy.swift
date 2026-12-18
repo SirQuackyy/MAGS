@@ -40,6 +40,12 @@ struct ComparisonReport: Decodable {
 
 extension AccountCloud {
     func accuracy(project: String, interval: String) async throws -> ComparisonReport {
+        #if DEBUG && targetEnvironment(simulator)
+        if SimulatorStudy.enabled {
+            let response = SimulatorStudy.comparison(project,interval)
+            return try JSONDecoder().decode(ComparisonReport.self,from:JSONSerialization.data(withJSONObject:response))
+        }
+        #endif
         guard let subject = owner, UUID(uuidString: project) != nil,
               workspace?.profile?.projectID == project else { throw Issue.account }
         let access = try await token()
@@ -103,7 +109,7 @@ struct EngineAccuracy: View {
                                     Text("Unity \(group.unity) · \(group.engine)").font(.caption).foregroundStyle(.secondary)
                                     Text("\(group.matched) of \(group.scored) agreed · \(group.inputs) unique inputs").font(.subheadline)
                                     if group.falsePass > 0 {
-                                        Label("\(group.falsePass) failures missed", systemImage: "exclamationmark.triangle").foregroundStyle(Color.caution)
+                                        Label("\(group.falsePass) \(group.falsePass == 1 ? "failure" : "failures") missed", systemImage: "exclamationmark.triangle").foregroundStyle(Color.caution)
                                     } else if group.scored == 0 {
                                         Text("No comparable results").foregroundStyle(.secondary)
                                     }

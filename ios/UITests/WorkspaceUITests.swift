@@ -176,6 +176,29 @@ final class WorkspaceUITests:XCTestCase {
         button("Activity").tap()
         XCTAssertTrue(app.staticTexts["Latest update"].waitForExistence(timeout:10))
     }
+    func testProjectEngine(){
+        button("editor.tab.Files").tap()
+        button("Project graph").tap()
+        XCTAssertTrue(app.staticTexts["Checkpoint 17"].firstMatch.waitForExistence(timeout:12))
+        shot("Project graph")
+        let field=app.textFields.firstMatch
+        field.tap()
+        field.typeText("CrewMotor\n")
+        let hit=app.buttons.containing(NSPredicate(format:"label CONTAINS %@", "CrewMotor.cs")).firstMatch
+        XCTAssertTrue(hit.waitForExistence(timeout:10))
+        hit.tap()
+        XCTAssertTrue(app.navigationBars["Dependencies"].waitForExistence(timeout:10))
+        shot("File relationships")
+        app.navigationBars.buttons.firstMatch.tap()
+        app.swipeUp()
+        button("Unity comparisons").tap()
+        let row=app.buttons.containing(NSPredicate(format:"label CONTAINS %@", "C# compilation")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout:12))
+        row.tap()
+        XCTAssertTrue(app.staticTexts["Agreement"].firstMatch.waitForExistence(timeout:10))
+        shot("Comparison details")
+    }
+
     func testConnections(){
         button("Project options").tap()
         button("Connections").tap()

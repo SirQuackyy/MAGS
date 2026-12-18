@@ -146,3 +146,34 @@ import SwiftUI
     var body:some View {WorkspaceTabs().environmentObject(studio)}
 }
 #endif
+
+#if DEBUG && targetEnvironment(simulator)
+extension SimulatorStudy {
+    static func graph(_ params:[String:Any]) -> [String:Any] {
+        let revision = String(repeating:"b",count:64)
+        let file = "Assets/Gameplay/CrewMotor.cs"
+        switch params["op"] as? String {
+        case "status","refresh":
+            return ["state":"indexed","revision":revision,"manifest":String(repeating:"a",count:64),
+                    "number":17,"counts":["files":52,"edges":89,"symbols":24,"issues":1,"unknown":3]]
+        case "search":
+            return ["revision":revision,"total":1,"truncated":false,"results":[["symbol","CrewMotor",file]]]
+        default:
+            return ["revision":revision,"total":1,"truncated":false,
+                    "results":[["Assets/Prefabs/Crew.prefab",file,"serialized","source"]]]
+        }
+    }
+
+    static func comparison(_ project:String,_ interval:String) -> [String:Any] {
+        let group:[String:Any] = ["period":"all","tool":"unity_compile","unity":"6000.5.10f1",
+            "engine":"project-engine.1","metric":"observables.1","profile":"Test profile","reference":"cloud-unity",
+            "attempts":14,"inputs":12,"unstable":0,"scored":10,"matched":9,"different":1,
+            "unscoredAttempts":3,"reasons":["unresolved-reference":3],"falsePass":1,"falseFail":0,
+            "unityFailures":2,"missing":0,"extra":0,"agreement":0.9,"fieldAgreement":0.9,
+            "coverage":0.833,"missedFailureRate":0.5,"diagnosticPrecision":1.0,"diagnosticRecall":0.5]
+        let point = group.merging(["period":"2026-W50"]) { _,v in v }
+        return ["projectId":project,"interval":interval,"retentionDays":180,"overall":[group],
+                "series":[point],"recent":[]]
+    }
+}
+#endif

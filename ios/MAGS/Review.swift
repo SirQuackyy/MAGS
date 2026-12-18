@@ -258,6 +258,11 @@ struct Files:View {
                 EditorHeader()
                 if let base=s.space {
                     WorkspaceTitle(title:"Files"){
+                        if let project = s.profile?.project {
+                            NavigationLink { ProjectGraph(project:project) } label: {
+                                Image(systemName:"point.3.connected.trianglepath.dotted").font(.title2).frame(width:44,height:44)
+                            }.accessibilityLabel("Project graph")
+                        }
                         Button { grid.toggle();selected=nil } label:{
                             Image(systemName:grid ? "list.bullet":"square.grid.2x2").font(.title2).frame(width:44,height:44)
                         }.accessibilityLabel(grid ? "List view":"Grid view")
