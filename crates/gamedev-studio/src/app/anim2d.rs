@@ -6,19 +6,24 @@
 //! get a checklist). Agents have the same actions: sprite_frames_generate / spritesheet_pack /
 //! spritesheet_import / rig2d_setup.
 
-use super::StudioApp;
+use super::{nav::Tab, StudioApp};
 use crate::widgets::{button, chip, primary, theme::*, TextInput};
-use gpui::{div, img, prelude::*, px, rgb, Context, Entity, SharedString};
+use gpui::{div, img, prelude::*, px, rgb, Context, Entity, ObjectFit, SharedString};
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Weak},
+};
 use studio_core::anim2d::{self, Action, Anim2dSpec, SpecEntry};
-use studio_core::events::Level;
+use studio_core::{engine::Studio, events::Level};
 
 /// Paid images one confirmed run may make from the app.
 pub const MAX_IMAGES_PER_RUN: usize = 48;
 
 #[derive(Default)]
 pub struct Anim2dUi {
+    owner: Option<Weak<Studio>>,
+    frame: Option<PathBuf>,
     list: Vec<SpecEntry>,
     selected: Option<String>,
     action: Option<String>,
@@ -84,18 +89,59 @@ pub fn render_onion(frames: &[PathBuf], out: &Path) -> anyhow::Result<()> {
 
 impl StudioApp {
     fn refresh_anim2d(&mut self, force: bool) {
+        let studio = self.backend.studio();
+        let owner = studio.as_ref().map(Arc::downgrade);
+        let same = match (&self.anim2d_ui.owner, &owner) {
+            (Some(old), Some(new)) => old.ptr_eq(new),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.anim2d_ui = Anim2dUi {
+                owner,
+                ..Default::default()
+            };
+        }
         let now = studio_core::db::now_ms();
-        if !force && now - self.anim2d_ui.loaded_ms < 3000 {
+        if same && !force && now - self.anim2d_ui.loaded_ms < 3000 {
             return;
         }
         self.anim2d_ui.loaded_ms = now;
-        if let Some(s) = self.backend.studio() {
+        if let Some(s) = studio {
             self.anim2d_ui.list = s.anim2d_specs();
-            if self.anim2d_ui.selected.as_ref().is_none_or(|n| !self.anim2d_ui.list.iter().any(|e| &e.name == n)) {
+            if self
+                .anim2d_ui
+                .selected
+                .as_ref()
+                .is_none_or(|n| !self.anim2d_ui.list.iter().any(|e| &e.name == n))
+            {
                 self.anim2d_ui.selected = self.anim2d_ui.list.first().map(|e| e.name.clone());
                 self.anim2d_ui.action = None;
+                self.anim2d_ui.frame = None;
             }
         }
+    }
+
+    fn anim2d_frame_current(&self, studio: &Weak<Studio>, set: &str, action: &str) -> bool {
+        self.tab == Tab::Anim2d
+            && self
+                .backend
+                .studio()
+                .is_some_and(|s| studio.ptr_eq(&Arc::downgrade(&s)))
+            && self.anim2d_ui.selected.as_deref() == Some(set)
+            && self
+                .anim2d_ui
+                .list
+                .iter()
+                .find(|entry| entry.name == set)
+                .and_then(|entry| entry.spec.as_ref())
+                .is_some_and(|spec| {
+                    self.anim2d_ui
+                        .action
+                        .as_deref()
+                        .or_else(|| spec.actions.first().map(|first| first.name.as_str()))
+                        == Some(action)
+                })
     }
 
     fn anim2d_inputs(&mut self, cx: &mut Context<Self>) -> (Entity<TextInput>, Entity<TextInput>) {
@@ -299,11 +345,218 @@ impl StudioApp {
         }
     }
 
+    fn anim2d_frames(
+        &self,
+        studio: &Arc<Studio>,
+        entry: &SpecEntry,
+        spec: &Anim2dSpec,
+        action: &Action,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let paths = anim2d::frames_on_disk(&studio.paths.root, &spec.name, &action.name);
+        let Some(first) = paths.first() else {
+            return div().p_2().text_xs().text_color(rgb(MUTED)).child(
+                "No frames in this action. Re-process local source images or generate frames.",
+            );
+        };
+        let frame = self
+            .anim2d_ui
+            .frame
+            .as_ref()
+            .filter(|path| paths.contains(path))
+            .unwrap_or(first);
+        let index = paths
+            .iter()
+            .position(|path| path == frame)
+            .unwrap_or_default();
+        let owner = Arc::downgrade(studio);
+        let set = entry.name.clone();
+        let action_name = action.name.clone();
+        let mut filmstrip = div().flex().flex_wrap().gap_1();
+        for (i, path) in paths.iter().enumerate() {
+            let path = path.clone();
+            let (owner, set, action_name) = (owner.clone(), set.clone(), action_name.clone());
+            filmstrip = filmstrip.child(
+                div()
+                    .id(("a2-frame", i))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .p_1()
+                    .rounded_sm()
+                    .bg(rgb(if index == i { 0x284e9c } else { BG }))
+                    .hover(|d| d.bg(rgb(PANEL2)))
+                    .cursor_pointer()
+                    .tooltip(crate::app::perf::tip(format!("Select frame {}", i + 1)))
+                    .child(
+                        img(path.clone())
+                            .size(px(58.))
+                            .object_fit(ObjectFit::Contain),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .child(format!("{}  ×{}", i + 1, action.hold(i))),
+                    )
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if app.anim2d_frame_current(&owner, &set, &action_name) && path.is_file() {
+                            app.anim2d_ui.frame = Some(path.clone());
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        let mut controls = div().flex().flex_wrap().gap_1();
+        for (id, label, index) in [
+            ("a2-prev-frame", "Previous frame", index.checked_sub(1)),
+            (
+                "a2-next-frame",
+                "Next frame",
+                (index + 1 < paths.len()).then_some(index + 1),
+            ),
+        ] {
+            if let Some(target) = index.and_then(|index| paths.get(index)).cloned() {
+                let (owner, set, action_name) = (owner.clone(), set.clone(), action_name.clone());
+                controls = controls.child(button(id, label, PANEL2).on_click(cx.listener(
+                    move |app, _, _, cx| {
+                        if app.anim2d_frame_current(&owner, &set, &action_name) && target.is_file()
+                        {
+                            app.anim2d_ui.frame = Some(target.clone());
+                            cx.notify();
+                        }
+                    },
+                )));
+            }
+        }
+
+        if self.editor_visible() {
+            let (owner, set, action_name) = (owner.clone(), set.clone(), action_name.clone());
+            let (paths, name, root) = (paths.clone(), spec.name.clone(), studio.paths.root.clone());
+            controls = controls.child(
+                button("inspect-sprites", "Inspect selected frame", ACCENT).on_click(cx.listener(
+                    move |app, _, _, cx| {
+                        if app.anim2d_frame_current(&owner, &set, &action_name)
+                            && app.output_root().as_ref() == Some(&root)
+                            && paths == anim2d::frames_on_disk(&root, &name, &action_name)
+                        {
+                            app.inspect_tool_files_at(
+                                paths.clone(),
+                                Some(index),
+                                "2D animation",
+                                cx,
+                            );
+                        }
+                    },
+                )),
+            );
+        }
+
+        if index < action.frames as usize
+            && entry.name == spec.name
+            && entry.problems.is_empty()
+            && self.anim2d_ui.busy.is_none()
+        {
+            let (owner, set, action_name) = (owner.clone(), set.clone(), action_name.clone());
+            let original = spec.clone();
+            let displayed_frames = paths.clone();
+            let root = studio.paths.root.clone();
+            let path = root.join(&entry.path);
+            controls = controls.child(
+                button("a2-frame-hold", "Cycle frame hold", PANEL2).on_click(cx.listener(
+                    move |app, _, _, cx| {
+                        if !app.anim2d_frame_current(&owner, &set, &action_name)
+                            || app.anim2d_ui.busy.is_some()
+                        {
+                            return;
+                        }
+                        let latest_frames =
+                            anim2d::frames_on_disk(&root, &original.name, &action_name);
+                        let active = app
+                            .anim2d_ui
+                            .frame
+                            .as_ref()
+                            .filter(|path| latest_frames.contains(path))
+                            .or_else(|| latest_frames.first());
+                        let current = std::fs::read_to_string(&path)
+                            .ok()
+                            .and_then(|text| anim2d::parse(&text).ok());
+                        if displayed_frames != latest_frames
+                            || active != displayed_frames.get(index)
+                            || current.as_ref() != Some(&original)
+                        {
+                            app.refresh_anim2d(true);
+                            app.anim2d_ui.status = Some(
+                                "The animation changed. Review the current frame and timing."
+                                    .into(),
+                            );
+                        } else {
+                            let mut edited = original.clone();
+                            if let Some(action) = edited
+                                .actions
+                                .iter_mut()
+                                .find(|action| action.name == action_name)
+                            {
+                                action.holds = cycle_hold(action, index);
+                                app.anim2d_save_spec(&edited);
+                            }
+                        }
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        let name = spec.name.clone();
+        controls = controls.child(
+            button("a2-onion", "Onion skin", PANEL2).on_click(cx.listener(move |app, _, _, cx| {
+                if app.anim2d_frame_current(&owner, &set, &action_name) {
+                    app.anim2d_onion(&name, &action_name);
+                    cx.notify();
+                }
+            })),
+        );
+
+        let start = (0..index).map(|i| action.hold(i)).sum::<u32>() as f32 / action.fps.max(0.1);
+        let duration = action.hold(index) as f32 / action.fps.max(0.1);
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_2()
+            .bg(rgb(PANEL))
+            .rounded_md()
+            .child(div().text_sm().child(format!(
+                "{}  ·  Frame {} of {}  ·  {:.3}s  ·  Hold {:.3}s",
+                action.name,
+                index + 1,
+                paths.len(),
+                start,
+                duration,
+            )))
+            .child(
+                img(frame.clone())
+                    .w_full()
+                    .h(px(154.))
+                    .object_fit(ObjectFit::Contain),
+            )
+            .child(controls)
+            .child(filmstrip)
+            .when_some(self.anim2d_ui.onion.as_ref(), |d, path| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child("Onion skin of the middle frame · red previous · green next"),
+                )
+                .child(img(path.clone()).w(px(256.)))
+            })
+    }
+
     pub(super) fn anim2d_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let desk = self.nav.sections.clone();
         self.refresh_anim2d(false);
         let (ni, bi) = self.anim2d_inputs(cx);
-        let root = self.backend.studio().map(|s| s.paths.root.clone());
+        let studio = self.backend.studio();
+        let root = studio.as_ref().map(|s| s.paths.root.clone());
         let entry = self.anim2d_ui.selected.as_ref().and_then(|n| self.anim2d_ui.list.iter().find(|e| &e.name == n)).cloned();
         let editor = if self.anim2d_ui.editor_open { entry.as_ref().map(|e| self.anim2d_editor(e, cx)) } else { None };
         let busy = self.anim2d_ui.busy;
@@ -328,6 +581,7 @@ impl StudioApp {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.anim2d_ui.selected = Some(n.clone());
                         this.anim2d_ui.action = None;
+                        this.anim2d_ui.frame = None;
                         this.anim2d_ui.onion = None;
                         cx.notify();
                     })),
@@ -373,6 +627,7 @@ impl StudioApp {
                             .bg(rgb(if sel { PANEL2 } else { PANEL }))
                             .child(div().id(("a2-act", ai as u64)).w(px(80.)).text_sm().text_color(rgb(TEXT)).cursor_pointer().child(a.name.clone()).on_click(cx.listener(move |this, _, _, cx| {
                                 this.anim2d_ui.action = Some(n1.clone());
+                                this.anim2d_ui.frame = None;
                                 this.anim2d_ui.onion = None;
                                 cx.notify();
                             })))
@@ -419,51 +674,11 @@ impl StudioApp {
                     );
                 }
 
-                // filmstrip + hold editor + onion skin for the current action
-                if let Some(act) = cur.as_ref().and_then(|c| spec.actions.iter().find(|a| &a.name == c)).cloned() {
-                    let files = anim2d::frames_on_disk(&root, &spec.name, &act.name);
-                    if self.editor_visible() && !files.is_empty(){
-                        let sequence=files.clone();
-                        detail=detail.child(button("inspect-sprites","Compare animation frames",ACCENT)
-                            .on_click(cx.listener(self.tool_result_click(sequence, "2D animation"))));
-                    }
-                    let mut strip = div().flex().flex_wrap().gap_1();
-                    for (i, f) in files.iter().enumerate() {
-                        let sp = spec.clone();
-                        let an = act.name.clone();
-                        strip = strip.child(
-                            div()
-                                .id(("a2-frame", i as u64))
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .p_0p5()
-                                .rounded_sm()
-                                .bg(rgb(BG))
-                                .cursor_pointer()
-                                .child(img(f.clone()).w(px(64.)).h(px(64.)))
-                                .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} ×{}", i + 1, act.hold(i))))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let mut s2 = sp.clone();
-                                    if let Some(x) = s2.actions.iter_mut().find(|x| x.name == an) {
-                                        x.holds = cycle_hold(x, i);
-                                    }
-                                    this.anim2d_save_spec(&s2);
-                                    cx.notify();
-                                })),
-                        );
-                    }
-                    let (sn, an) = (spec.name.clone(), act.name.clone());
-                    detail = detail
-                        .child(desk.heading("Frames", SharedString::from(format!("{} — FRAMES (click a frame to cycle its hold ×1…×4)", act.name.to_uppercase()))))
-                        .child(if files.is_empty() { div().text_xs().text_color(rgb(MUTED)).child("No frames yet — Generate… (paid) or drop raw images into the set's _raw/ folder and Re-process.") } else { strip })
-                        .child(button("a2-onion", "Onion skin", ACCENT).on_click(cx.listener(move |this, _, _, cx| {
-                            this.anim2d_onion(&sn, &an);
-                            cx.notify();
-                        })));
-                    if let Some(o) = &self.anim2d_ui.onion {
-                        detail = detail.child(div().text_xs().text_color(rgb(MUTED)).child("middle frame · red = previous · green = next")).child(img(o.clone()).w(px(256.)));
-                    }
+                if let (Some(act), Some(studio)) = (
+                    cur.as_ref().and_then(|name| spec.actions.iter().find(|a| &a.name == name)),
+                    studio.as_ref(),
+                ) {
+                    detail = detail.child(self.anim2d_frames(studio, &e, &spec, act, cx));
                 }
 
                 let (p1, p2, p3, p4) = (spec.clone(), spec.clone(), spec.clone(), spec.clone());
