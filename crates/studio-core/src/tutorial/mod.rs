@@ -338,7 +338,7 @@ impl Studio {
         let rel = report_dir.strip_prefix(&root).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
 
         let recording = crate::playtest::list(&root).into_iter().find(|p| p.rel_dir == rel_dir);
-        let shot_near = |t: f64| recording.as_ref().and_then(|p| p.nearest_shot(t).map(|s| root.join(p.shot_rel(s)))).filter(|p| p.is_file());
+        let shot_near = |t: f64| recording.as_ref().and_then(|p| p.nearest_shot(t).and_then(|s| p.shot_path(&root, s)));
         let open = self.backlog().unwrap_or_default();
         let mut items = vec![];
         for d in funnel::backlog_drafts(&f, &plan, &open, &shot_near) {

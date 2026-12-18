@@ -2,7 +2,7 @@
 //! turn one into a QA regression test, and replay all of them (on demand or after each merge
 //! into your project). Failing replays become backlog bugs.
 
-use super::StudioApp;
+use super::{editor::OutputScope, StudioApp, Tab};
 use std::sync::Arc;
 use studio_core::engine::Studio;
 use crate::widgets::{button, chip, primary, section, theme::*};
@@ -21,6 +21,7 @@ pub struct PlaytestUi {
     /// Last `input_record` answer (start/stop/status).
     status: Option<Value>,
     busy: Option<&'static str>,
+    preview_request: Option<Arc<()>>,
 }
 
 /// A feature was merged into the user's project (not an undo).
@@ -63,6 +64,36 @@ impl StudioApp {
             self.playtest_ui.report = ReplayReport::load(&s.paths.root);
             self.playtest_ui.settings = PlaytestSettings::load(&s.paths.root);
         }
+    }
+
+    fn inspect_playtest(&mut self, recording: Playtest, scope: OutputScope, cx: &mut Context<Self>) {
+        let Some(root) = self.output_root().filter(|_| {
+            self.editor_visible() && self.tab == Tab::Playtests
+                && scope.current(self) && self.playtest_ui.list.contains(&recording)
+        }) else { return; };
+        let request = Arc::new(());
+        self.playtest_ui.preview_request = Some(request.clone());
+        cx.spawn(async move |this, cx| {
+            let assets = cx.background_executor().spawn(async move {
+                recording.preview_files(&root)
+            }).await;
+            let _ = this.update(cx, |app, cx| {
+                let ui = &mut app.playtest_ui;
+                if !ui.preview_request.as_ref().is_some_and(|active| Arc::ptr_eq(active, &request)) {
+                    return;
+                }
+                ui.preview_request = None;
+                if app.tab != Tab::Playtests || !scope.current(app) {
+                    return;
+                }
+                if assets.is_empty() {
+                    app.backend.log(Level::Warn, "playtest", "No readable captures or recording files.");
+                    cx.notify();
+                } else {
+                    app.inspect_saved_capture(assets, "Playtest recording", cx);
+                }
+            });
+        }).detach();
     }
 
     /// Called from the event pump after a merge into the project.
@@ -173,6 +204,7 @@ impl StudioApp {
 
         let report = ui.report.clone();
         let result_of = |name: &str| report.as_ref().and_then(|r| r.outcomes.iter().find(|o| o.name == name)).cloned();
+        let preview_scope = self.editor_visible().then(|| OutputScope::capture(self)).flatten();
         let mut cards = vec![];
         for (ix, p) in ui.list.iter().enumerate() {
             let errors = p.errors();
@@ -228,6 +260,13 @@ impl StudioApp {
                             .flex()
                             .flex_col()
                             .gap_1()
+                            .when_some(preview_scope.clone(), |d, scope| {
+                                let recording = p.clone();
+                                d.child(button(("pt-inspect-recording", ix as u64), "Inspect recording", ACCENT)
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        app.inspect_playtest(recording.clone(), scope.clone(), cx);
+                                    })))
+                            })
                             .child(button(("pt-reg", ix as u64), "Make regression test", ACCENT).on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(s) = this.backend.studio() {
                                     // runs on the tokio runtime: the quick task spawns its executor there

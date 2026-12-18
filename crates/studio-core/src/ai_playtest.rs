@@ -631,7 +631,7 @@ pub fn bug_drafts(r: &AiReport, m: &RunMeta, root: &Path, playtest: Option<&Play
     let shot_near = |t: f64| -> Vec<PathBuf> {
         let Some(p) = playtest else { return vec![] };
         let shot = if t >= 0.0 { p.nearest_shot(t) } else { p.shots().last() };
-        shot.map(|s| root.join(p.shot_rel(s))).filter(|x| x.is_file()).into_iter().collect()
+        shot.and_then(|s| p.shot_path(root, s)).into_iter().collect()
     };
     let already = |marker: &str| open.iter().any(|i| matches!(i.status, BacklogStatus::Queued | BacklogStatus::Running) && i.prompt.contains(marker));
     let repro_tail = |t: f64| match &replay {
