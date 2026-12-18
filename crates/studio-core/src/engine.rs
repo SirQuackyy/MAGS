@@ -52,7 +52,7 @@ mod slots;
 mod project_graph;
 mod verification;
 pub use verification::{candidate_environment, fetch_hosted_candidate, run_hosted_candidate, CandidateEvidence, CandidateLease, HostedCandidate};
-pub use verification::HostedSession;
+pub use verification::{HostedSession, VerifierScope};
 mod manifest;
 mod planning;
 mod pause;

@@ -2,6 +2,8 @@
 use super::*;
 mod transfer;
 mod session;
+mod attestation;
+pub use attestation::VerifierScope;
 pub use session::HostedSession;
 pub use transfer::{fetch_hosted_candidate, HostedCandidate};
 
