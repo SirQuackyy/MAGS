@@ -239,7 +239,7 @@ impl StudioApp {
             staged.origin.source.clone(),
             None,
             None,
-            Some((staged.origin, staged.item.revision)),
+            Some((staged.origin, forge::StagedRevision::from(&staged.item))),
             cx,
         );
     }
@@ -249,7 +249,7 @@ impl StudioApp {
         path: PathBuf,
         mode: Option<bool>,
         expected: Option<String>,
-        resume: Option<(forge::Origin, i64)>,
+        resume: Option<(forge::Origin, forge::StagedRevision)>,
         cx: &mut Context<Self>,
     ) {
         let Some(root) = self.output_root() else {
@@ -284,7 +284,7 @@ impl StudioApp {
                     if let Some((shown, revision)) = resume {
                         ensure!(
                             history.pending.as_ref().is_some_and(|p| {
-                                p.origin == shown && p.item.revision == revision
+                                p.origin == shown && forge::StagedRevision::from(&p.item) == revision
                             }),
                             "This staged revision changed. Reload to review the current version."
                         );
@@ -347,11 +347,12 @@ impl StudioApp {
         {
             return;
         }
-        if action != Act::Discard && (set.detached || !v.ready(cx)) {
-            return;
-        }
         let index = v.selected;
         let draft = v.history.pending.clone();
+        let recovering = draft.as_ref().is_some_and(|draft| matches!(draft.plan.recovery, Some(Recovery::Confirm(_))));
+        if action != Act::Discard && ((set.detached && !recovering) || !v.ready(cx)) {
+            return;
+        }
         match action {
             Act::Stage
                 if set.packed_sheet
@@ -364,7 +365,9 @@ impl StudioApp {
             }
             Act::Approve
                 if !draft.as_ref().is_some_and(|d| {
-                    d.item.sha256 == set.takes[index].sha && d.origin.sha256 == set.takes[0].sha
+                    d.item.sha256 == set.takes[index].sha
+                        && (!set.packed_sheet || index == 1)
+                        && (recovering || d.origin.sha256 == set.takes[0].sha)
                 }) =>
             {
                 return;
@@ -747,7 +750,7 @@ impl StudioApp {
         if deciding_image {
             caption = caption.child(chip(selected.title, ACCENT));
         } else if set.kind == AssetKind::Sprite {
-            if !v.archived() && !set.detached && v.history.pending.is_none() && v.busy.is_none() {
+            if !set.packed_sheet && !v.archived() && !set.detached && v.history.pending.is_none() && v.busy.is_none() {
                 if set.tile_ready {
                     let shown = Arc::downgrade(set);
                     caption = caption.child(
@@ -1021,7 +1024,10 @@ impl StudioApp {
         if let Some(p) = &v.history.pending {
             let (branch, head) = p.plan.base().unwrap();
             let change = &p.plan.files[0];
-            let matches = p.item.sha256 == selected.sha && set.takes[0].sha == p.origin.sha256;
+            let restore = matches!(p.plan.recovery, Some(Recovery::Confirm(_)));
+            let matches = p.item.sha256 == selected.sha
+                && (!set.packed_sheet || v.selected == 1)
+                && (restore || set.takes[0].sha == p.origin.sha256);
             let changed = set.detached
                 || (change.current.is_some() && imported.is_none())
                 || p.origin.sha256 != set.takes[0].sha
@@ -1029,7 +1035,6 @@ impl StudioApp {
                 || p.item.auto_report["stagedHead"] != head
                 || p.item.auto_report["previous"]
                     != json!(change.current.as_ref().map(|f| &f.sha256));
-            let restore = matches!(p.plan.recovery, Some(Recovery::Confirm(_)));
             panel = panel
                 .child(
                     row()
@@ -1112,7 +1117,7 @@ impl StudioApp {
                 if !restore {
                     bar = bar.child(action("variant-discard", "Discard…", Act::Discard, cx));
                 }
-                if set.detached {
+                if set.detached && !restore {
                     bar = bar.child(
                         label("Source unavailable or changed. Only the staged copy is shown.")
                             .text_xs()

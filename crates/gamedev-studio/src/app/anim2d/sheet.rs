@@ -183,70 +183,59 @@ impl StudioApp {
         self.anim2d_ui.sheet_error = None;
         let visit = visit.clone();
         cx.notify();
-        self.run_bg(
-            "anim2d-sheet-stage",
-            async move {
-                let work = tokio::task::spawn_blocking(move || {
-                    let read = |relative: &Path| -> anyhow::Result<Vec<u8>> {
-                        let file = root.join(relative);
-                        anyhow::ensure!(
-                            file.starts_with(cache.path()),
-                            "Prepared sheet cache changed"
-                        );
-                        local_file(&root, &file)?;
-                        let mut bytes = Vec::new();
-                        fs::File::open(file)?
-                            .take(forge::LIMIT + 1)
-                            .read_to_end(&mut bytes)?;
-                        anyhow::ensure!(
-                            bytes.len() as u64 <= forge::LIMIT,
-                            "Sheet file exceeds 32 MiB"
-                        );
-                        Ok(bytes)
-                    };
-                    let atlas = read(&files[0].0)?;
-                    let manifest = read(&files[1].0)?;
-                    forge::stage_sprite_sheet(
-                        &root,
-                        &origin,
-                        &atlas,
-                        &files[0].1,
-                        &manifest,
-                        &files[1].1,
-                    )
-                })
-                .await;
-                Ok(work.unwrap_or_else(|err| Err(err.into())))
-            },
-            cx,
-            move |app, result| {
-                if !app
-                    .backend
-                    .studio()
-                    .is_some_and(|s| owner.ptr_eq(&Arc::downgrade(&s)))
-                {
-                    return;
-                }
-                app.anim2d_ui.sheet_staging = None;
-                match result {
-                    Ok(staged) => {
-                        app.anim2d_ui.status =
-                            Some("Sheet and manifest staged in Asset Forge.".into());
-                        if app.anim2d_ui.selected.as_deref() == Some(&name)
-                            && app
-                                .anim2d_ui
-                                .packed_sheet
-                                .as_ref()
-                                .is_some_and(|sheet| visit.ptr_eq(&Arc::downgrade(&sheet.visit)))
-                            && app.tab == Tab::Anim2d
-                        {
-                            app.open_staged_sprite_sheet(staged, cx);
-                        }
+        let work = self.backend.rt.spawn_blocking(move || {
+            let read = |relative: &Path| -> anyhow::Result<Vec<u8>> {
+                let file = root.join(relative);
+                anyhow::ensure!(
+                    file.starts_with(cache.path()),
+                    "Prepared sheet cache changed"
+                );
+                local_file(&root, &file)?;
+                let mut bytes = Vec::new();
+                fs::File::open(file)?
+                    .take(forge::LIMIT + 1)
+                    .read_to_end(&mut bytes)?;
+                anyhow::ensure!(
+                    bytes.len() as u64 <= forge::LIMIT,
+                    "Sheet file exceeds 32 MiB"
+                );
+                Ok(bytes)
+            };
+            let atlas = read(&files[0].0)?;
+            let manifest = read(&files[1].0)?;
+            forge::stage_sprite_sheet(&root, &origin, &atlas, &files[0].1, &manifest, &files[1].1)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await.unwrap_or_else(|err| Err(err.into()));
+            let _ =
+                this.update(cx, |app, cx| {
+                    if !app
+                        .backend
+                        .studio()
+                        .is_some_and(|s| owner.ptr_eq(&Arc::downgrade(&s)))
+                    {
+                        return;
                     }
-                    Err(error) => app.anim2d_ui.sheet_error = Some((name, error.to_string())),
-                }
-            },
-        );
+                    app.anim2d_ui.sheet_staging = None;
+                    match result {
+                        Ok(staged) => {
+                            app.anim2d_ui.status =
+                                Some("Sheet and manifest staged in Asset Forge.".into());
+                            if app.anim2d_ui.selected.as_deref() == Some(&name)
+                                && app.anim2d_ui.packed_sheet.as_ref().is_some_and(|sheet| {
+                                    visit.ptr_eq(&Arc::downgrade(&sheet.visit))
+                                })
+                                && app.tab == Tab::Anim2d
+                            {
+                                app.open_staged_sprite_sheet(staged, cx);
+                            }
+                        }
+                        Err(error) => app.anim2d_ui.sheet_error = Some((name, error.to_string())),
+                    }
+                    cx.notify();
+                });
+        })
+        .detach();
     }
 
     pub(super) fn animation_sheet_preview(

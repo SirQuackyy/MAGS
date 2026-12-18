@@ -2,7 +2,7 @@
 use super::*;
 use studio_core::review::ImportReceipt;
 type Approvals = Vec<(forge::Origin, ImportReceipt)>;
-type Staged = (forge::Origin, i64);
+type Staged = (forge::Origin, forge::StagedRevision);
 
 const PER_PAGE: usize = 3;
 
@@ -538,7 +538,7 @@ impl StudioApp {
                     label(format!(
                         "{} · r{} is no longer staged.",
                         previous.source.display(),
-                        revision
+                        revision.revision
                     ))
                     .text_xs()
                     .text_color(rgb(MUTED))
@@ -603,7 +603,7 @@ impl StudioApp {
                             .min_w_0()
                             .max_w(px(150.))
                             .child(
-                                label(format!("{} · r{}", origin.recipe, revision))
+                                label(format!("{} · r{}", origin.recipe, revision.revision))
                                     .text_xs()
                                     .truncate(),
                             )
@@ -662,7 +662,7 @@ mod tests {
                 sha256: "same bytes".into(),
                 recipe: "Copper".into(),
             },
-            1,
+            forge::StagedRevision { id: index as i64 + 1, revision: 1 },
         )
     }
 
@@ -689,7 +689,7 @@ mod tests {
         );
         assert_eq!(shelf.staged_caption(&rows[26]), None);
         rows.swap(27, 1);
-        rows[1].1 += 1;
+        rows[1].1.id += 200;
         shelf.position(&rows);
         assert_eq!(shelf.page, 0);
         assert_eq!(shelf.staged_caption(&rows[1]), Some(("New revision", WARN)));
@@ -740,7 +740,7 @@ mod tests {
             approved_page: 0,
             anchor: None,
             staged_anchor: None,
-            entries: Some(Ok(vec![(source, 1); PER_PAGE + 1])),
+            entries: Some(Ok(vec![(source, forge::StagedRevision { id: 1, revision: 1 }); PER_PAGE + 1])),
             page: 0,
             #[cfg(debug_assertions)]
             restore_focus: None,

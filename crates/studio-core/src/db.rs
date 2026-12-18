@@ -827,13 +827,13 @@ impl Db {
         })
     }
 
-    /// A catalog entry is scoped to a checkout and the original staging path.
+    /// A Forge catalog entry is scoped to a checkout and original source.
     /// Rejected or pending replacements do not supersede an approval.
-    pub(crate) fn latest_import_id(&self, idea: &str, worktree: &Path, path: &str) -> Result<Option<i64>> {
+    pub(crate) fn latest_forge_import_id(&self, idea: &str, worktree: &Path, source: &str) -> Result<Option<i64>> {
         self.with(|c| {
             c.query_row(
-                "SELECT MAX(id) FROM review_items WHERE idea_id=?1 AND worktree=?2 AND path=?3 AND status=?4",
-                params![idea, worktree.to_string_lossy(), path, enum_str(&ReviewStatus::Imported)],
+                "SELECT MAX(id) FROM review_items WHERE idea_id=?1 AND worktree=?2 AND json_extract(auto_report, '$.manualVariant.source') = ?3 AND status=?4",
+                params![idea, worktree.to_string_lossy(), source, enum_str(&ReviewStatus::Imported)],
                 |row| row.get(0),
             )
         })

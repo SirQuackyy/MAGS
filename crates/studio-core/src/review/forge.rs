@@ -209,8 +209,21 @@ fn pending(q: &Queue, item: ReviewItem) -> Result<Pending> {
     })
 }
 
+/// A content folder can start again at revision one. Its row ID still differs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StagedRevision {
+    pub id: i64,
+    pub revision: i64,
+}
+
+impl From<&ReviewItem> for StagedRevision {
+    fn from(row: &ReviewItem) -> Self {
+        Self { id: row.id, revision: row.revision }
+    }
+}
+
 /// Index only. Opening a row must still verify the full import plan.
-pub fn pending_sources(root: &Path) -> Result<Vec<(Origin, i64)>> {
+pub fn pending_sources(root: &Path) -> Result<Vec<(Origin, StagedRevision)>> {
     if import::target(root)?.is_none()
         || !git_dir(root)?.join("mags-forge-v1.sqlite").try_exists()?
     {
@@ -227,7 +240,7 @@ pub fn pending_sources(root: &Path) -> Result<Vec<(Origin, i64)>> {
                 src.source.starts_with("Assets") && row.path == expected_stage_path(&row, &src)?,
                 "Invalid Forge entry"
             );
-            Ok((src, row.revision.into()))
+            Ok((src, StagedRevision::from(&row)))
         })
         .collect()
 }
@@ -315,6 +328,7 @@ fn checked_approval(
     );
     let q = open(root)?;
     let item = q.db.review_item(shown.id)?.ok_or(ApprovalChanged)?;
+    let source = recipe.source.to_str().ok_or(ApprovalChanged)?;
     ensure!(
         item.worktree == q.root
             && item.idea_id == SERIES
@@ -322,7 +336,7 @@ fn checked_approval(
             && origin(&item)? == *recipe
             && ImportReceipt::read(&q.db, &item)?.as_ref() == Some(shown)
             && (scope == ApprovalScope::History
-                || q.db.latest_import_id(SERIES, &q.root, &item.path)? == Some(shown.id)),
+                || q.db.latest_forge_import_id(SERIES, &q.root, source)? == Some(shown.id)),
         ApprovalChanged
     );
     Ok(q)
@@ -835,7 +849,7 @@ mod tests {
         assert!(send_sheet(root, &origin, &atlas, &manifest).is_err());
         assert_eq!(
             pending_sources(root).unwrap(),
-            [(origin.clone(), draft.item.revision)]
+            [(origin.clone(), StagedRevision::from(&draft.item))]
         );
         fs::write(root.join("notes.txt"), "keep").unwrap();
         git(root, &["add", "notes.txt"]).unwrap();
@@ -879,6 +893,30 @@ mod tests {
         assert!(send_sheet(root, &origin, &atlas, &manifest).is_err());
         assert_eq!(git(root, &["rev-parse", "HEAD"]).unwrap(), head);
         assert_eq!(approved_sources(root).unwrap(), [(origin, receipt)]);
+    }
+
+    #[test]
+    fn newer_sheet_supersedes_the_source_catalog_but_preserves_both_commits() {
+        let (tmp, origin, atlas, manifest) = sheet_fixture();
+        let root = tmp.path();
+        let first = send_sheet(root, &origin, &atlas, &manifest).unwrap();
+        let old = approve(root, &first).unwrap();
+        let mut timing: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+        timing["animations"][0]["fps"] = 12.into();
+        let second = send_sheet(root, &origin, &atlas, &serde_json::to_vec(&timing).unwrap()).unwrap();
+        let first_revision = StagedRevision::from(&first.item);
+        let second_revision = StagedRevision::from(&second.item);
+        assert_eq!(first_revision.revision, second_revision.revision);
+        assert_ne!(first_revision.id, second_revision.id);
+        let latest = approve(root, &second).unwrap();
+        assert_eq!(latest.parent, old.commit);
+        assert_ne!(latest.destination, old.destination);
+        assert_eq!(old.sha256, latest.sha256);
+        assert_eq!(approved_sources(root).unwrap(), [(origin.clone(), latest.clone())]);
+        assert!(recheck_approval(root, &origin, &old, ApprovalScope::Catalog)
+            .unwrap_err().is::<ApprovalChanged>());
+        assert_eq!(approved_preview(root, &origin, &old).unwrap().bytes, atlas);
+        recheck_approval(root, &origin, &latest, ApprovalScope::Catalog).unwrap();
     }
 
     #[test]
@@ -1259,7 +1297,10 @@ fixtureSetting: 1
         assert!(!git_dir(r).unwrap().join("mags-forge-v1.sqlite").exists());
         let v = send(r, &o).unwrap();
         fs::remove_file(r.join(&o.source)).unwrap();
-        assert_eq!(pending_sources(r).unwrap(), vec![(o, 1)]);
+        let indexed = pending_sources(r).unwrap();
+        assert_eq!(indexed.len(), 1);
+        assert_eq!(indexed[0].0, o);
+        assert_eq!(indexed[0].1.revision, 1);
         assert_eq!(staged_preview(r, &v).unwrap(), b"copper");
         assert!(approve(r, &v).is_err());
         discard(r, &v).unwrap();
