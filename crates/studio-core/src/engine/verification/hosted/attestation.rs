@@ -58,6 +58,31 @@ fn sign(scope: &VerifierScope<'_>, generation: u64, attempt: &str, evidence: &st
     Ok(tag.as_ref().iter().map(|b| format!("{b:02x}")).collect())
 }
 
+fn validate_archive_log(log: &str, stage: &str) -> Result<()> {
+    const BATCH_EXIT: &str = "Exiting batchmode successfully now!";
+    const TEST_EXIT: &str = "Test run completed. Exiting with code 0 (Ok). Run completed.";
+    let batch_exit = log.lines().any(|line| line == BATCH_EXIT);
+    let mut test_exits = log.lines().filter(|line| line.starts_with("Test run completed. Exiting with code ")).peekable();
+    let completed = if stage == "Compile" {
+        batch_exit && test_exits.peek().is_none()
+    } else {
+        (batch_exit || test_exits.peek().is_some()) && test_exits.all(|line| line == TEST_EXIT)
+    };
+    ensure!(
+        completed && !log.contains("error CS") && !log.contains("Scripts have compiler errors"),
+        "Archive does not record a clean Unity exit"
+    );
+    if stage != "Compile" {
+        let args: Vec<_> = log.lines().collect();
+        let mut platforms = args.windows(2).filter_map(|lines| (lines[0] == "-testPlatform").then_some(lines[1])).peekable();
+        ensure!(
+            args.contains(&"-runTests") && platforms.peek().is_some() && platforms.all(|name| name == stage),
+            "Archive does not record the required Unity test platform"
+        );
+    }
+    Ok(())
+}
+
 impl CandidateEvidence {
     /// Sign only an unchanged, locally revalidated archive that this runner produced.
     pub fn attest(&self, lease: &CandidateLease, scope: &VerifierScope<'_>, key: &[u8;32]) -> Result<serde_json::Value> {
@@ -70,16 +95,9 @@ impl CandidateEvidence {
         let mut checks = BTreeMap::new();
         for (name, evidence) in &self.checks {
             let log = fs::read_to_string(self.archive.join(format!("{}.log",evidence.stage)))?;
-            ensure!(
-                crate::phone_assets::digest(&log) == evidence.log
-                    && log.lines().any(|line| line == "Exiting batchmode successfully now!")
-                    && !log.contains("error CS") && !log.contains("Scripts have compiler errors"),
-                "Archive does not record a clean Unity exit"
-            );
+            ensure!(crate::phone_assets::digest(&log) == evidence.log, "Archived Unity log changed");
+            validate_archive_log(&log, evidence.stage)?;
             if let Some(expected) = &evidence.xml {
-                let mut args = log.lines();
-                ensure!(args.any(|line| line=="-testPlatform") && args.next()==Some(evidence.stage),
-                        "Archive does not record the required Unity test platform");
                 let xml = fs::read_to_string(self.archive.join(format!("{}.xml",evidence.stage)))?;
                 let required = &lease.checks.get(name).context("Missing leased check")?.cases;
                 ensure!(&crate::phone_assets::digest(&xml)==expected && suite(&xml,Some(required))?.deferred.is_empty(),
@@ -106,6 +124,21 @@ impl CandidateEvidence {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hosted_test_archive_requires_a_successful_matching_unity_test_exit() {
+        let command = "-runTests\r\n-testPlatform\r\nEditMode\r\n";
+        let passed = "Test run completed. Exiting with code 0 (Ok). Run completed.\r\n";
+        let failed = "Test run completed. Exiting with code 2 (Failed). Run completed.\r\n";
+        let batch = "Exiting batchmode successfully now!\n";
+        assert!(validate_archive_log(&format!("{command}{passed}"), "EditMode").is_ok());
+        assert!(validate_archive_log(&format!("{command}{batch}"), "EditMode").is_ok());
+        assert!(validate_archive_log(batch, "Compile").is_ok());
+        assert!(validate_archive_log(&format!("{command}{batch}{failed}"), "EditMode").is_err());
+        assert!(validate_archive_log(&format!("{command}{passed}error CS0001"), "EditMode").is_err());
+        assert!(validate_archive_log(&format!("{command}{passed}"), "PlayMode").is_err());
+        assert!(validate_archive_log(&format!("{command}{passed}"), "Compile").is_err());
+    }
 
     #[test]
     fn digest_signature_matches_coordinator_vector() -> Result<()> {
