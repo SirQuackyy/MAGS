@@ -3,6 +3,8 @@ use super::*;
 mod transfer;
 mod session;
 mod recovery;
+pub(super) mod guardian;
+pub use guardian::{run_hosted_unity_guardian, HOSTED_UNITY_GUARDIAN_ARG};
 
 #[derive(Debug)]
 pub(super) struct EditorStopped;
@@ -198,6 +200,19 @@ pub async fn run_hosted_candidate(
     lfs_project: Option<&Path>,
     active: impl Fn() -> bool + Send + Sync,
 ) -> Result<CandidateEvidence> {
+    run_hosted_candidate_with_guardian(store, editor, evidence_root, lease, allow_batch, lfs_project, active, None).await
+}
+
+async fn run_hosted_candidate_with_guardian(
+    store: &Path,
+    editor: &Path,
+    evidence_root: &Path,
+    lease: &CandidateLease,
+    allow_batch: bool,
+    lfs_project: Option<&Path>,
+    active: impl Fn() -> bool + Send + Sync,
+    mut guardian: Option<&mut guardian::Guardian>,
+) -> Result<CandidateEvidence> {
     ensure!(allow_batch, "Enable Unity batch validation to run hosted checks");
     validate_pin(store, lease)?;
     let editor_digest = review::sha256_file(editor)?;
@@ -230,7 +245,7 @@ pub async fn run_hosted_candidate(
         ensure!(review::sha256_file(editor)? == editor_digest, "Editor changed during hosted verification");
         let run = run_stage(
             editor, &exported, &hashes, &archive, stage,
-            "Passed".into(), vec![], Some(&check.cases), fixture, Some(&active),
+            "Passed".into(), vec![], Some(&check.cases), fixture, Some(&active), guardian.as_deref_mut(),
         ).await;
         let (log, xml, diagnostic) = match run {
             Ok((log, _, xml, deferred)) => {

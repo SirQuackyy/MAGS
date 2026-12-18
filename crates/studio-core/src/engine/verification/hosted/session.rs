@@ -236,19 +236,22 @@ impl HostedSession {
                 let Some(key) = (authority.read_key)(authority.account, authority.project, *worker) else { return Ok(None) };
                 let dir = recovery::directory(authority.account, authority.project)?;
                 let record = recovery::Record::begin(id, *worker, job.clone(), &lease)?;
+                let witness = record.witness(authority.account, authority.project, &key.secret)?;
                 record.write(&dir, &key.secret, false)?;
-                Ok(Some((dir, record, key)))
-            })().unwrap_or_else(|error| {
-                tracing::warn!(%error, request=%id, "Could not persist verification restart recovery");
-                None
-            });
-            let store = fetch_hosted_candidate(&repository, &temp, &lease, active).await?;
-            let result = run_hosted_candidate(store.path(), &editor, &evidence, &lease, true, Some(&project), active).await;
-            let reaped = result.is_ok() || result.as_ref().err().is_some_and(|error| error.is::<EditorStopped>());
-            if let Some((dir, mut record, key)) = journal.filter(|_| reaped) {
-                if let Err(error) = record.mark_reaped(&dir, &key.secret) {
-                    tracing::warn!(%error, request=%id, "Could not record hosted Editor termination");
-                }
+                Ok(Some(witness))
+            })().context("Could not persist verification restart recovery")?;
+            let mut guardian = match journal {
+                Some(witness) => Some(guardian::Guardian::spawn(witness).await?),
+                None => None,
+            };
+            let result = async {
+                let store = fetch_hosted_candidate(&repository, &temp, &lease, active).await?;
+                run_hosted_candidate_with_guardian(
+                    store.path(), &editor, &evidence, &lease, true, Some(&project), active, guardian.as_mut(),
+                ).await
+            }.await;
+            if let Some(guardian) = &mut guardian {
+                guardian.close().await?;
             }
             let result = result?;
             let report=result.report(&lease)?;
