@@ -3,8 +3,25 @@ use super::*;
 
 impl Session<'_> {
     pub(super) async fn pointer_tabs(&self, cx: &mut AsyncApp, hold: u64) -> Result<()> {
-        let cross = self.phase.starts_with("tabs-cross");
+        let lower = self.phase.starts_with("tabs-lower");
+        let cross = lower || self.phase.starts_with("tabs-cross");
         let cold = self.phase.ends_with("-cold");
+        if lower && !cold {
+            cx.background_executor().timer(Duration::from_millis(1250)).await;
+            cx.update_window(self.owner.window, |_, w, cx| -> Result<()> {
+                let target = self.app.update(cx, |s, cx| -> Result<_> {
+                    self.current(s, w, cx, Tab::Lighting)?;
+                    ensure!(!s.editor.layouts.tool_assets, "fixture row already enabled");
+                    s.editor.lab_targets.borrow_mut().remove("tool-assets-toggle")
+                        .map(|bounds| bounds.center())
+                        .ok_or_else(|| anyhow::anyhow!("missing lower dock control"))
+                })??;
+                ensure!(valid(target, w), "lower dock control outside viewport");
+                deliver("down", target, w, cx);
+                deliver("release", target, w, cx);
+                Ok(())
+            })??;
+        }
         let mut destination = None;
         let mut baseline = None;
         let steps: &[&str] = if cold {
@@ -39,16 +56,21 @@ impl Session<'_> {
                     };
                     ensure!(placement.tabs.iter().eq(expected.iter().copied()), "unexpected order at {step}");
                     ensure!(
-                        placement.context_tabs.iter().eq(if cross && changed { Some(Tab::Lighting) } else { None }),
+                        placement.context_tabs.iter().eq(if cross && !lower && changed { Some(Tab::Lighting) } else { None }),
                         "unexpected context group at {step}"
                     );
+                    ensure!(placement.lower_tabs.iter().eq(if lower && changed { Some(Tab::Lighting) } else { None }),
+                        "unexpected lower group at {step}");
+                    ensure!(!lower || e.layouts.tool_assets, "lower dock closed at {step}");
                     let mut marks = e.lab_targets.borrow_mut();
-                    let pane = marks.remove("dock-context-panel").ok_or_else(|| anyhow::anyhow!("missing context dock"))?;
+                    let pane = marks.remove(if lower { "dock-lower-panel" } else { "dock-context-panel" })
+                        .ok_or_else(|| anyhow::anyhow!("missing destination dock"))?;
                     let body = marks.remove("dock-routed-tool-body").ok_or_else(|| anyhow::anyhow!("missing routed tool body"))?;
                     if cross {
                         ensure!(pane.contains(&body.center()) == changed, "tool body in wrong pane at {step}");
                     }
-                    let cross_hit = marks.remove("dock-tabs-context-drop").map(|b| b.center());
+                    let cross_hit = marks.remove(if lower { "dock-tabs-lower-drop" } else { "dock-tabs-context-drop" })
+                        .map(|b| b.center());
                     ensure!(row["saved"] == row["layout"], "persisted layout differs");
                     let same_revision = baseline.get_or_insert_with(|| row["modified"].clone())
                         == &row["modified"];

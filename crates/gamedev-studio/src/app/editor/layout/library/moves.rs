@@ -67,10 +67,11 @@ impl Move {
             let group = current.tab_group(tab);
             moves.extend(current.tab_list(group).iter().enumerate()
                 .filter_map(|(i, other)| (other != tab).then_some(Self::TabPosition(tab, i))));
-            let destination = group.opposite();
-            if current.place_tab(tab, destination, None).is_some() {
-                moves.push(Self::TransferTab(tab, destination));
-            }
+            moves.extend(TabGroup::ALL.into_iter()
+                .filter(|&destination| destination != group
+                    && (destination != TabGroup::Lower || layouts.tool_assets && layouts.can_offer_tool_row(tab))
+                    && current.place_tab(tab, destination, None).is_some())
+                .map(|destination| Self::TransferTab(tab, destination)));
         }
         if layouts.can_span_assets(tab) {
             moves.push(Self::WideAssets(!layouts.wide_assets));
@@ -104,6 +105,7 @@ impl Move {
                 match group {
                     TabGroup::Tool => "Move tab to Tool dock",
                     TabGroup::Context => "Move tab to Context dock",
+                    TabGroup::Lower => "Move tab to Lower dock",
                 },
             ),
             Self::KeepTab(tab, keep) => (
@@ -185,8 +187,7 @@ impl Move {
                 if keep && placement.can_keep_tab(tab) {
                     placement.tabs.set(tab, true);
                 } else if !keep {
-                    placement.tabs.set(tab, false);
-                    placement.context_tabs.set(tab, false);
+                    placement.forget_tab(tab);
                 }
             }
             Self::TabPosition(tab, index) => {
@@ -315,10 +316,12 @@ impl Menu {
             .rounded_md();
         if let Move::TransferTab(active, _) = target {
             let placement = &after.tools[slot];
-            return diagram.flex_col().h(px(86.)).gap_1().children(
-                [(TabGroup::Tool, "Tool dock"), (TabGroup::Context, "Context dock")].map(|(group, name)| {
+            let show_lower = after.tool_assets || !placement.lower_tabs.is_empty()
+                || !e.layouts.tools[slot].lower_tabs.is_empty();
+            return diagram.flex_col().h(px(if show_lower { 118. } else { 86. })).gap_1().children(
+                TabGroup::ALL.into_iter().filter(|group| show_lower || *group != TabGroup::Lower).map(|group| {
                     let tabs = placement.tab_list(group);
-                    shell::row().flex_1().items_stretch().gap_1().child(tile(name, false))
+                    shell::row().flex_1().items_stretch().gap_1().child(tile(group.label(), false))
                         .when(tabs.is_empty(), |row| row.child(tile("Empty", false)))
                         .children(tabs.iter().map(|tab| tile(routes::title(tab), tab == active)))
                 }),

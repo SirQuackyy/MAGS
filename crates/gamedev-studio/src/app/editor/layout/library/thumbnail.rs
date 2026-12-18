@@ -218,7 +218,7 @@ impl Snapshot {
         if self.wide_assets && !self.docked(Group::Assets) {
             lines.push("Project and Console return below all panels when docked.".into());
         }
-        for (name, tabs) in [("Tool dock", self.tool.tabs), ("Context dock", self.tool.context_tabs)] {
+        for (name, tabs) in [("Tool dock", self.tool.tabs), ("Context dock", self.tool.context_tabs), ("Lower dock", self.tool.lower_tabs)] {
             if !tabs.is_empty() {
                 lines.push(format!(
                     "{name} · {}",

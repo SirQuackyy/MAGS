@@ -173,6 +173,8 @@ def run(args, binary, out, root, previous, exe, before):
         result["pointer"] = pointer_reorder(args, binary, out, root, previous, exe, before)
     if getattr(args, "tab_cross", False):
         result["cross"] = pointer_reorder(args, binary, out, root, previous, exe, before, cross=True)
+    if getattr(args, "tab_lower", False):
+        result["lower"] = pointer_reorder(args, binary, out, root, previous, exe, before, cross=True, lower=True)
     if getattr(args, "tab_cross_keys", False):
         result["crossKeys"] = keyboard_transfer(args, binary, out, root, previous, exe, before)
     return result
@@ -213,12 +215,13 @@ def keyboard_transfer(args, binary, out, root, previous, exe, before):
     return dict(canceled=True, applied=True, coldReopen=True, namedRestore=True)
 
 
-def pointer_reorder(args, binary, out, root, previous, exe, before, cross=False):
-    name = "tabs-cross" if cross else "tabs-pointer"
+def pointer_reorder(args, binary, out, root, previous, exe, before, cross=False, lower=False):
+    name = "tabs-lower" if lower else "tabs-cross" if cross else "tabs-pointer"
     phases = {name: "down grip hover blur refocus late-release unchanged down grip hover commit reordered",
               f"{name}-cold": "cold"}
     old = previous["saved"]
     start = previous["modified"]
+    destination = "lowerTabs" if lower else "contextTabs"
     for phase, expected in phases.items():
         rows = base.launch(args, binary, out, root, phase)
         prefix = "MAGS_TOOL_POINTER "
@@ -226,13 +229,19 @@ def pointer_reorder(args, binary, out, root, previous, exe, before, cross=False)
                   for line in (out/f"{phase}.log").read_text().splitlines() if line.startswith(prefix)]
         need([row["step"] for row in events] == expected.split() and len(rows) == len(events),
              "Missing pointer drag observations")
+        if lower and phase == name:
+            active = events[0]["modified"]
+            need(active != start, "Enabling the lower row did not persist")
+            start = active
         for row, event in zip(rows, events):
             reordered = event["step"] in ("reordered", "cold")
             layout = deepcopy(old)
+            if lower:
+                layout["toolAssets"] = True
             if reordered:
                 layout["tools"][0]["tabs"] = ["materials"] if cross else list(reversed(IDS))
                 if cross:
-                    layout["tools"][0]["contextTabs"] = ["lighting"]
+                    layout["tools"][0][destination] = ["lighting"]
             need(row["layout"] == row["saved"] == event["layout"] == layout, "Unexpected layout write")
             need(event["tabs"] == layout["tools"][0]["tabs"], "Changed tab order")
             need((event["modified"] != start) == reordered, "Unexpected save during drag")
@@ -244,7 +253,7 @@ def pointer_reorder(args, binary, out, root, previous, exe, before, cross=False)
             need(final["modified"] == committed, "Restart rewrote tab order")
         need(base.files(root) == before and base.digest(binary) == exe, "Project or executable changed")
     if cross:
-        restored = base.launch(args, binary, out, root, "tabs-cross-restored")
+        restored = base.launch(args, binary, out, root, f"{name}-restored")
         need([row["step"] for row in restored] == ["initial", "restored"], "Incomplete named restore")
         need(restored[0]["saved"] == final["layout"] and restored[-1]["saved"] == old,
              "Named restore lost or rewrote a dock group")
@@ -252,7 +261,8 @@ def pointer_reorder(args, binary, out, root, previous, exe, before, cross=False)
              and restored[-1]["page"] == previous["named"]["rows"][0]["activeTool"],
              "Named restore changed its source or the project")
         print("Passed cross-panel drag, stale release, cold reopen and named restore")
-        return dict(tool=final["tabs"], context=final["layout"]["tools"][0]["contextTabs"],
-                    rejectedLateRelease=True, coldReopen=True, namedRestore=True)
+        group = "lower" if lower else "context"
+        return dict(tool=final["tabs"], rejectedLateRelease=True, coldReopen=True, namedRestore=True,
+                    **{group: final["layout"]["tools"][0][destination]})
     print("Passed tab drag, stale release after blur, and restart")
     return dict(order=final["tabs"], rejectedLateRelease=True, coldReopen=True)

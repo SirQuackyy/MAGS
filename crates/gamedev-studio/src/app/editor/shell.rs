@@ -330,6 +330,8 @@ impl StudioApp {
         };
         let column = tool_row.is_some()
             && self.editor.layouts.column_for(self.tab, &placement.measure(width, height, rail));
+        let active_group = placement.tab_group(self.tab);
+        let active_in_lower = tool_row.is_some() && active_group == TabGroup::Lower;
         if main {
             self.editor.dock.show_asset_placement(tool_row.map(|_| self.tab), column);
         }
@@ -352,7 +354,9 @@ impl StudioApp {
         };
         let active_in_context = docked && !changes
             && placement.tab_group(self.tab) == TabGroup::Context;
-        let page_width = if active_in_context {
+        let page_width = if active_in_lower && !column {
+            width
+        } else if active_in_context {
             if geometry.below {
                 if geometry.context > 0. { geometry.context } else { geometry.inline_context_width() }
             } else {
@@ -1879,19 +1883,30 @@ impl StudioApp {
                 if changes {
                     None
                 } else {
-                    tool_dock::tabs::strip(e, self.tab, group, w, self.backend.studio(), cx)
+                    tool_dock::tabs::strip(
+                        e, self.tab, group, group != TabGroup::Lower || tool_row.is_some(),
+                        w, self.backend.studio(), cx,
+                    )
                 }
             };
             // Render the active route exactly once, in its saved pane. The
             // other pane shows the Inspector, Inputs or Codex context.
             #[cfg(debug_assertions)]
             let routed = routed.relative().children(tool_dock::edges::mark(e, "dock-routed-tool-body"));
-            let (tool_body, context_body) = if active_in_context {
-                (details, routed)
+            let (tool_body, context_body, lower_body) = if active_in_lower {
+                let project = lower.overflow_hidden()
+                    .on_mouse_down(MouseButton::Left, cx.listener(|s, _, _, _| {
+                        s.editor.focus_tool_row(s.tab);
+                    }));
+                (project, details, routed)
+            } else if active_in_context {
+                (details, routed, lower)
             } else {
-                (routed, details)
+                (routed, details, lower)
             };
-            let tool = col().children(tabs(TabGroup::Tool)).child(tool_body.flex_1());
+            let tool = col().children(tabs(TabGroup::Tool))
+                .children(tool_row.is_none().then(|| tabs(TabGroup::Lower)).flatten())
+                .child(tool_body.flex_1());
             let details = col().children(tabs(TabGroup::Context)).child(context_body.flex_1())
                 .relative().children(tool_dock::edges::mark(e, "dock-context-panel"));
             #[cfg(debug_assertions)]
@@ -1901,12 +1916,14 @@ impl StudioApp {
             let tool = tool.relative().children(tool_dock::edges::mark(e, "tool-drag-panel"));
             let camera = camera.relative().children(tool_dock::edges::overlay(e, self.tab, width - rail >= 730., cx));
             let mut lower = tool_row.map(|height| {
+                let lower = col().children(tabs(TabGroup::Lower)).child(lower_body.flex_1())
+                    .relative().children(tool_dock::edges::mark(e, "dock-lower-panel"));
                 #[cfg(debug_assertions)]
                 let lower = lower.relative().children(e.asset_row_mark("tool-row-lower"));
                 lower.h(px(height)).flex_none().overflow_hidden()
-                    .on_mouse_down(MouseButton::Left, cx.listener(|s, _, _, _| {
+                    .when(!active_in_lower, |lower| lower.on_mouse_down(MouseButton::Left, cx.listener(|s, _, _, _| {
                         s.editor.focus_tool_row(s.tab);
-                    }))
+                    })))
             });
             // Bind only the upper surfaces. In column mode the Project row
             // now lives inside panes and must keep its own keyboard focus.
@@ -1915,7 +1932,8 @@ impl StudioApp {
                     s.editor.dock.leave_asset_row();
                 }))
             });
-            let (left, camera, details, tool) = (upper(left), upper(camera), upper(details), upper(tool));
+            let tool = if active_in_lower { tool } else { upper(tool) };
+            let (left, camera, details) = (upper(left), upper(camera), upper(details));
             let mut panes = row()
                 .flex_1()
                 .min_h_0()

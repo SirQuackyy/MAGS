@@ -11,6 +11,8 @@ pub(super) struct Placement {
     pub tabs: tabs::Tabs,
     #[serde(default, rename = "contextTabs", skip_serializing_if = "tabs::Tabs::is_empty")]
     pub context_tabs: tabs::Tabs,
+    #[serde(default, rename = "lowerTabs", skip_serializing_if = "tabs::Tabs::is_empty")]
+    pub lower_tabs: tabs::Tabs,
     pub below: bool,
     /// Left for a side-by-side panel or above for a vertical stack. Omitting
     /// the default preserves the serialized bytes of older named layouts.
@@ -27,6 +29,7 @@ impl Default for Placement {
         Self {
             tabs: Default::default(),
             context_tabs: Default::default(),
+            lower_tabs: Default::default(),
             below: false,
             leading: false,
             side_fraction: 0.50,
@@ -42,6 +45,7 @@ impl Placement {
         Self::SIDE.contains(&self.side_fraction)
             && Self::LOWER.contains(&self.lower_fraction)
             && self.context_tabs.iter().all(|tab| !self.tabs.has(tab))
+            && self.lower_tabs.iter().all(|tab| !self.tabs.has(tab) && !self.context_tabs.has(tab))
     }
     // Old presets allowed splitter sizes outside today's range. A bad
     // fraction does not invalidate tab order, direction or the other axis.
@@ -130,6 +134,7 @@ pub(super) struct Dock {
     pub visit_token: std::sync::Arc<()>,
     pub tab_scroll: gpui::ScrollHandle,
     pub context_tab_scroll: gpui::ScrollHandle,
+    pub lower_tab_scroll: gpui::ScrollHandle,
     pub moving: Option<std::sync::Arc<()>>,
     pub moving_tab: Option<(std::sync::Arc<()>, tabs::TabGroup)>,
     pub context: ContextTab,

@@ -354,7 +354,7 @@ pub(super) async fn run(
     } else {
         Lighting
     };
-    if matches!(phase, "tabs-pointer" | "tabs-pointer-cold" | "tabs-cross" | "tabs-cross-cold") {
+    if matches!(phase, "tabs-pointer" | "tabs-pointer-cold" | "tabs-cross" | "tabs-cross-cold" | "tabs-lower" | "tabs-lower-cold") {
         return s.pointer_tabs(cx, hold).await;
     }
     s.gesture(cx, tool, "tabs", "initial", hold).await?;
@@ -363,7 +363,7 @@ pub(super) async fn run(
         s.gesture(cx, Lighting, "tabs", "transfer-canceled", hold).await?;
         s.library(cx, Lighting, "apply-transfer").await?;
         s.gesture(cx, Lighting, "tabs", "transferred", hold).await?;
-    } else if phase == "tabs-cross-restored" {
+    } else if matches!(phase, "tabs-cross-restored" | "tabs-lower-restored") {
         s.library(cx, Lighting, "restore").await?;
         s.gesture(cx, Materials, "tabs", "restored", hold).await?;
     } else if cycle::enabled(phase) {

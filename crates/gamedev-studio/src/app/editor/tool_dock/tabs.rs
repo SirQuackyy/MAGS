@@ -81,13 +81,17 @@ impl Tabs {
 pub(in crate::app::editor) enum TabGroup {
     Tool,
     Context,
+    Lower,
 }
 
 impl TabGroup {
-    pub(in crate::app::editor) fn opposite(self) -> Self {
+    pub(in crate::app::editor) const ALL: [Self; 3] = [Self::Tool, Self::Context, Self::Lower];
+
+    pub(in crate::app::editor) fn label(self) -> &'static str {
         match self {
-            Self::Tool => Self::Context,
-            Self::Context => Self::Tool,
+            Self::Tool => "Tool dock",
+            Self::Context => "Context dock",
+            Self::Lower => "Lower dock",
         }
     }
 
@@ -95,6 +99,7 @@ impl TabGroup {
         match self {
             Self::Tool => &placement.tabs,
             Self::Context => &placement.context_tabs,
+            Self::Lower => &placement.lower_tabs,
         }
     }
 
@@ -102,6 +107,7 @@ impl TabGroup {
         match self {
             Self::Tool => &mut placement.tabs,
             Self::Context => &mut placement.context_tabs,
+            Self::Lower => &mut placement.lower_tabs,
         }
     }
 
@@ -109,6 +115,7 @@ impl TabGroup {
         match self {
             Self::Tool => &dock.tab_scroll,
             Self::Context => &dock.context_tab_scroll,
+            Self::Lower => &dock.lower_tab_scroll,
         }
     }
 
@@ -116,13 +123,14 @@ impl TabGroup {
         match self {
             Self::Tool => "dock-tabs-tool-drop",
             Self::Context => "dock-tabs-context-drop",
+            Self::Lower => "dock-tabs-lower-drop",
         }
     }
 }
 
 impl Placement {
     pub(in crate::app::editor) fn tab_group(&self, tab: Tab) -> TabGroup {
-        if self.context_tabs.has(tab) { TabGroup::Context } else { TabGroup::Tool }
+        TabGroup::ALL.into_iter().find(|group| group.list(self).has(tab)).unwrap_or(TabGroup::Tool)
     }
 
     pub(in crate::app::editor) fn tab_list(&self, group: TabGroup) -> Tabs {
@@ -134,11 +142,15 @@ impl Placement {
     }
 
     pub(in crate::app::editor) fn has_tab(&self, tab: Tab) -> bool {
-        self.tabs.has(tab) || self.context_tabs.has(tab)
+        TabGroup::ALL.into_iter().any(|group| group.list(self).has(tab))
+    }
+
+    pub(in crate::app::editor) fn forget_tab(&mut self, tab: Tab) {
+        self.tab_group(tab).list_mut(self).set(tab, false);
     }
 
     pub(in crate::app::editor) fn can_keep_tab(&self, tab: Tab) -> bool {
-        !self.context_tabs.has(tab) && self.tabs.can_add(tab)
+        !self.has_tab(tab) && self.tabs.can_add(tab)
     }
 }
 
@@ -301,6 +313,7 @@ pub(in crate::app::editor) fn strip(
     e: &Editor,
     current: Tab,
     group: TabGroup,
+    accepts_tabs: bool,
     w: &Window,
     owner: Option<Arc<Studio>>,
     cx: &Context<StudioApp>,
@@ -309,7 +322,7 @@ pub(in crate::app::editor) fn strip(
     let placement = e.layouts.tools[mode as usize];
     let tabs = *group.list(&placement);
     let offer_move = e.dock.moving_tab.as_ref().is_some_and(|(_, from)| {
-        *from == group.opposite() && tabs.iter().count() < 6
+        accepts_tabs && *from != group && tabs.0.contains(&None)
     });
     if tabs.is_empty() && !offer_move {
         return None;
@@ -376,6 +389,7 @@ pub(in crate::app::editor) fn strip(
                                 group,
                                 mode,
                                 placement,
+                                layouts: e.layouts,
                                 window: w.window_handle(),
                                 size: w.viewport_size(),
                                 visit: Arc::downgrade(&e.dock.visit_token),
@@ -384,7 +398,11 @@ pub(in crate::app::editor) fn strip(
                             }
                             .bind(button, cx)
                         })
-                        .map(|button| drop_on(button, DropTarget { group, index: Some(index) }, cx))
+                        .map(|button| if accepts_tabs {
+                            drop_on(button, DropTarget { group, index: Some(index) }, cx)
+                        } else {
+                            button
+                        })
                         .hover(|d| d.bg(rgb(0x37527a)))
                         .on_click(cx.listener(move |app, _, w, cx| {
                             if app.editor.dock.moving_tab.is_some() || !valid(app, w, cx, mode, placement, &visit) {
@@ -423,10 +441,7 @@ pub(in crate::app::editor) fn strip(
         );
     }
     if offer_move {
-        let label = match group {
-            TabGroup::Tool => "Drop in Tool dock",
-            TabGroup::Context => "Drop in Context dock",
-        };
+        let label = format!("Drop in {}", group.label());
         let target = div()
             .id(group.drop_id())
             .relative()
@@ -448,6 +463,7 @@ struct TabDrag {
     group: TabGroup,
     mode: Mode,
     placement: Placement,
+    layouts: layout::Layouts,
     window: gpui::AnyWindowHandle,
     size: gpui::Size<gpui::Pixels>,
     visit: Weak<()>,
@@ -459,6 +475,7 @@ impl TabDrag {
     fn current(&self, app: &StudioApp, w: &Window, cx: &gpui::App) -> bool {
         self.window == w.window_handle()
             && self.size == w.viewport_size()
+            && self.layouts == app.editor.layouts
             && valid(app, w, cx, self.mode, self.placement, &self.visit)
             && match (&self.owner, app.backend.studio()) {
                 (None, None) => true,
@@ -553,6 +570,33 @@ fn valid(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn lower_dock_moves_are_exclusive_and_survive_layout_serialization() {
+        let mut start = Placement::default();
+        assert!(start.tabs.set(Tab::Lighting, true));
+        assert!(start.context_tabs.set(Tab::Materials, true));
+        let lower = start.place_tab(Tab::Lighting, TabGroup::Lower, None).unwrap();
+        assert!(lower.valid());
+        assert_eq!(lower.tab_group(Tab::Lighting), TabGroup::Lower);
+        assert!(!lower.can_keep_tab(Tab::Lighting));
+        assert!(lower.tabs.is_empty());
+        let encoded = serde_json::to_value(lower).unwrap();
+        assert_eq!(encoded["lowerTabs"], serde_json::json!(["lighting"]));
+        let restored: Placement = serde_json::from_value(encoded).unwrap();
+        assert_eq!(restored, lower);
+
+        let context = restored.place_tab(Tab::Lighting, TabGroup::Context, Some(0)).unwrap();
+        assert!(context.lower_tabs.is_empty());
+        assert!(context.context_tabs.iter().eq([Tab::Lighting, Tab::Materials]));
+        assert_eq!(context.place_tab(Tab::Lighting, TabGroup::Tool, None), Some(start));
+
+        let mut invalid = lower;
+        assert!(invalid.context_tabs.set(Tab::Lighting, true));
+        assert!(!invalid.valid());
+        let old: Placement = serde_json::from_value(serde_json::to_value(start).unwrap()).unwrap();
+        assert!(old.lower_tabs.is_empty());
+    }
+
     #[test]
     fn cross_dock_move_inserts_atomically_and_respects_capacity() {
         let mut original = Placement::default();
