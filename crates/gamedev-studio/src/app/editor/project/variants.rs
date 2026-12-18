@@ -636,6 +636,9 @@ impl StudioApp {
         let Some(set) = v.set.as_ref() else {
             return Some(panel);
         };
+        if v.archived() {
+            panel = panel.children(self.approved_sheet_controls(cx));
+        }
         let selected = &set.takes[v.selected];
         let paired_review = v.history.pending.as_ref().is_some_and(forge::Pending::is_sprite_sheet);
         // Show the complete image and keep both decisions in reach on a laptop.
@@ -1019,7 +1022,7 @@ impl StudioApp {
             return Some(panel);
         }
         if v.archived() {
-            return Some(panel.children(self.approved_sheet_controls(cx)).child(self.history_controls(cx)));
+            return Some(panel.child(self.history_controls(cx)));
         }
         let action = |tag: &'static str, text: &'static str, act: Act, cx: &mut Context<Self>| {
             let btn = if act == Act::Discard {

@@ -118,7 +118,8 @@ namespace Studio.AgentBridge
             string manifestHash = CliArgs.RequireStr(args, "manifestSha256");
             string sheetFile = CheckedProjectFile(sheet);
             string manifestFile = CheckedProjectFile(manifest);
-            if (Hash(CheckedRead(sheetFile)) != sheetHash)
+            byte[] atlas = CheckedRead(sheetFile);
+            if (Hash(atlas) != sheetHash)
                 throw new CliException("The approved atlas changed");
             byte[] manifestBytes = CheckedRead(manifestFile);
             if (Hash(manifestBytes) != manifestHash)
@@ -129,11 +130,14 @@ namespace Studio.AgentBridge
             if ((int?)doc["version"] != 1 || (string)doc["image"] != name + "_sheet.png"
                 || Path.GetFileName(sheet) != name + "_sheet.png")
                 throw new CliException("The manifest does not describe this atlas");
-            var importer = AssetImporter.GetAtPath(sheet) as TextureImporter;
-            if (importer == null) throw new CliException("Wait until Unity finishes importing the approved atlas");
-            importer.GetSourceTextureWidthAndHeight(out int width, out int height);
+            // Review the exact PNG even before an unfocused Editor has detected
+            // the accepted asset. Only Apply may import it into Unity.
+            if (atlas.Length < 24 || atlas[0] != 137 || atlas[1] != 80 || atlas[2] != 78 || atlas[3] != 71
+                || atlas[12] != 73 || atlas[13] != 72 || atlas[14] != 68 || atlas[15] != 82)
+                throw new CliException("The approved atlas must be a PNG");
+            int width = PngInt(atlas, 16), height = PngInt(atlas, 20);
             if (width <= 0 || height <= 0 || (int?)doc["width"] != width || (int?)doc["height"] != height)
-                throw new CliException("The imported atlas dimensions differ from the manifest");
+                throw new CliException("The approved atlas dimensions differ from the manifest");
 
             string filter = (string)doc["filterMode"];
             float ppu = (float?)doc["pixelsPerUnit"] ?? 0;
@@ -177,7 +181,7 @@ namespace Studio.AgentBridge
             // Bind every write to the displayed bytes, branch-owned asset path,
             // existing importer settings and the exact attached Editor epoch.
             var signature = new JArray(Bridge.Epoch, sheet, sheetHash, manifestHash,
-                AssetDatabase.AssetPathToGUID(sheet), Hash(CheckedRead(CheckedProjectFile(sheet + ".meta"))),
+                Hash(CheckedRead(CheckedProjectFile(sheet + ".meta"))),
                 controller ?? "");
             string token = Hash(Encoding.UTF8.GetBytes(signature.ToString(Formatting.None)));
             if (op == "review")
@@ -192,6 +196,9 @@ namespace Studio.AgentBridge
             }, appendClosingKey: false);
 #endif
         }
+
+        static int PngInt(byte[] bytes, int offset) =>
+            bytes[offset] << 24 | bytes[offset + 1] << 16 | bytes[offset + 2] << 8 | bytes[offset + 3];
 
         static string CheckedName(JObject row, string key)
         {
