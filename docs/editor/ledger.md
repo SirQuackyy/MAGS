@@ -2104,3 +2104,9 @@ Native GPUI opened two saved job cards without contacting a provider. The first 
 Locked desktop passed 1,070. The preceding P49 workspace recheck passed 2,888 with 28 ignored and zero failures across 31 summaries, including its own 1,069 desktop cases. See `impact54/studio100p49-workspace.log` and `impact54/studio100p50-tests.log`.
 
 Both P50 shells also passed 396 GPUI paints. The native route required completing the disposable first-run tour before opening Forge. The product did not run a generation or approval.
+
+## Open required asset reviews from Workflow
+
+Source `7116d661` adds a review action for the asset IDs explicitly required by the selected task. The lookup is limited to that workflow and asset and skips superseded entries. Each item shows its recorded decision and revision, or that no submission exists. Activation rechecks the focused Studio, current task and exact review identity before opening it.
+
+The signed native run selected Connect the light with the task browser and opened review `#2, r2`, even though the fixture contained both a superseded revision and a higher review ID for a different workflow. The role worktree and its interactive preview were shown. Close returned to the same selected task. The first Escape replay stayed in Review because Workflow still owned the focus. Source `b533c920` explicitly gives Review focus at the handoff. See `pass100/task-assets-p51/workflow-details.png`, `consumer.png`, `asset-review.png` and `closed-review.png`.
