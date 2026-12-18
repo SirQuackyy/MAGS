@@ -135,18 +135,21 @@ impl StudioApp {
     ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
         let owner = self.surface_ui.owner.clone();
         let visit = Arc::downgrade(&self.surface_ui.visit);
-        cx.listener(move |app, event, window, cx| {
-            if app.tab == super::Tab::SurfaceAudio
-                && !app.palette_open
-                && visit.ptr_eq(&Arc::downgrade(&app.surface_ui.visit))
-                && (!app.editor_visible() || app.editor_unobstructed())
-                && owner.as_ref().is_some_and(|owner| {
-                    same_project(Some(owner), app.surface_session().as_ref())
-                })
-            {
-                action(app, event, window, cx);
-            }
-        })
+        let view = cx.weak_entity();
+        move |event, window, cx| {
+            let _ = view.update(cx, |app, cx| {
+                if app.tab == super::Tab::SurfaceAudio
+                    && !app.palette_open
+                    && visit.ptr_eq(&Arc::downgrade(&app.surface_ui.visit))
+                    && (!app.editor_visible() || app.editor_unobstructed())
+                    && owner.as_ref().is_some_and(|owner| {
+                        same_project(Some(owner), app.surface_session().as_ref())
+                    })
+                {
+                    action(app, event, window, cx);
+                }
+            });
+        }
     }
 
     fn surface_job<T: Send + 'static>(
