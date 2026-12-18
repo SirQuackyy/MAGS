@@ -132,6 +132,12 @@ pub(super) async fn slot(path: &Path, wait: Duration) -> Result<File> {
     }
 }
 
+// QA captures use the same exclusive Editor as full suites. Allow the queue
+// to outlast a cold import without granting these commands a retry or live route.
+pub(super) fn play_check(command: &str, plain_batch: bool) -> bool {
+    plain_batch && matches!(command, "input_replay" | "profiler_capture")
+}
+
 // The agent allows 90 minutes per tool call. Leave at least half for the
 // Editor and retain the previous five-minute minimum for very long checks.
 pub(super) fn wait_budget(timeout: Duration) -> Duration {
@@ -228,6 +234,18 @@ mod tests {
         }
         assert!(available(&path)?);
         Ok(())
+    }
+
+    #[test]
+    fn qa_captures_can_wait_behind_a_cold_import_without_extending_builds() {
+        for command in ["profiler_capture", "input_replay"] {
+            assert!(play_check(command, true));
+            assert!(!play_check(command, false));
+        }
+        for command in ["build_player", "capture", "run_tests", "play_mode"] {
+            assert!(!play_check(command, true));
+        }
+        assert_eq!(wait_budget(Duration::from_secs(600)), Duration::from_secs(2700));
     }
 
     #[test]

@@ -414,8 +414,10 @@ impl UnityBridge {
         std::fs::create_dir_all(&dir)?;
         let lock_dir = crate::config::studio_data_dir().unwrap_or_else(std::env::temp_dir);
         std::fs::create_dir_all(&lock_dir)?;
-        let read_check = matches!(command, "compile" | "console") && nographics && env.is_empty() && extra_args.is_empty();
-        let wait = if read_check || (command == "run_tests" && env.is_empty() && extra_args.is_empty()) {
+        let plain_batch = nographics && env.is_empty() && extra_args.is_empty();
+        let read_check = matches!(command, "compile" | "console") && plain_batch;
+        let play_check = batch_queue::play_check(command, plain_batch);
+        let wait = if read_check || play_check || (command == "run_tests" && env.is_empty() && extra_args.is_empty()) {
             batch_queue::wait_budget(opts.timeout)
         } else {
             Duration::from_secs(300)
@@ -466,11 +468,11 @@ impl UnityBridge {
                     None => bail!("MAGS stalled Unity reload. Verification incomplete. See {}",log_path.display()),
                 }
             } else {
-                let replay = command == "input_replay" && nographics && env.is_empty() && extra_args.is_empty();
+                // These checks run at most once, even on a failed shutdown.
                 let wait = async {
-                    if replay {
+                    if play_check {
                         verification::wait(&mut child, &log_path, &resp_path, &id, false)
-                            .await?.context("Unity input replay interrupted")
+                            .await?.with_context(|| format!("Unity {command} interrupted"))
                     } else {
                         Ok(child.wait().await?)
                     }

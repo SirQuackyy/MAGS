@@ -1,4 +1,4 @@
-//! Managed headless checks and input replay. A long import, compilation or test run
+//! Managed headless checks and QA captures. A long import, compilation or test run
 //! does not by itself indicate failure. Recover a known assembly reload
 //! hang only when its exact last message and file timestamps stay fixed.
 use super::*;
