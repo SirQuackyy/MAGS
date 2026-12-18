@@ -50,7 +50,7 @@ pub(super) fn load(
     fs::write(&snapshot, &bytes)?;
     if matches!(suffix.as_str(), "glb" | "gltf") {
         let mut remaining = REVIEW_MEDIA_LIMIT - bytes.len() as u64;
-        for relative in studio_mesh::gltf_review_resources(&snapshot)? {
+        for relative in studio_core::review::resources::gltf_review_resources(&snapshot)? {
             let source = file
                 .parent()
                 .unwrap_or_else(|| Path::new(""))

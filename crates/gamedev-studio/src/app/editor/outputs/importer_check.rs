@@ -11,12 +11,7 @@ pub(super) struct State {
 }
 
 pub(super) fn saved(db: &Db, review: &ReviewItem, plan: &ImportPlan) -> Option<evidence::Report> {
-    match evidence::read(
-        db,
-        review,
-        plan,
-        studio_mesh::gltf_review_resources_from_slice,
-    ) {
+    match evidence::read(db, review, plan) {
         Ok(report) => report,
         Err(error) => {
             tracing::warn!(%error, "Could not read the saved Unity import comparison");
@@ -32,12 +27,7 @@ async fn check(
 ) -> Result<evidence::Report> {
     let cfg = studio.config().unity;
     ensure!(cfg.allow_batch, "Local Unity batch checks are disabled.");
-    let snapshot = evidence::prepare(
-        &studio.db,
-        &review,
-        &plan,
-        studio_mesh::gltf_review_resources_from_slice,
-    )?;
+    let snapshot = evidence::prepare(&studio.db, &review, &plan)?;
     let current = match &snapshot.current {
         Some(input) => Some(measure(input, snapshot.extension(), cfg.editor_path.clone()).await?),
         None => None,
@@ -50,7 +40,6 @@ async fn check(
         &snapshot,
         current.as_ref(),
         &proposed,
-        studio_mesh::gltf_review_resources_from_slice,
     )
 }
 

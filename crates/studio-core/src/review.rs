@@ -3,6 +3,7 @@
 pub mod forge;
 pub mod unity_comparison;
 pub mod submission;
+pub mod resources;
 pub(crate) mod blobs;
 mod import;
 pub use import::{ImportFailure, ImportReceipt};
@@ -18,6 +19,7 @@ use crate::guard::resolve_in_root;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,31 +59,46 @@ fn mesh_file(path: &str) -> bool {
     matches!(AssetKind::from_path(path), Some(AssetKind::Model | AssetKind::Animation))
 }
 
-fn adjacent(src: &Path, exclude_alternate_models: bool) -> Result<Vec<IncludedFile>> {
+fn adjacent(src: &Path, exclude_alternate_models: bool, declared: &[String]) -> Result<Vec<IncludedFile>> {
     let stem = src.file_stem().and_then(|s| s.to_str()).context("invalid submission name")?;
+    let primary = src.file_name().and_then(|name| name.to_str()).context("invalid submission name")?;
     let dir = src.parent().context("missing staging directory")?;
+    let linked_importers: BTreeSet<_> = declared.iter().map(|name| format!("{name}.meta")).collect();
+    let mut required: BTreeSet<_> = declared.iter().map(String::as_str).collect();
+    let mut names = BTreeSet::from([primary.to_lowercase()]);
     let mut files = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
-        if path == src || entry.file_type()?.is_dir() {
+        if path == src {
             continue;
         }
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        if !(name.starts_with(&format!("{stem}.")) || name.starts_with(&format!("{stem}_"))) {
-            continue;
+        let required_link = required.remove(name);
+        let linked_importer = linked_importers.contains(name);
+        if !required_link && !linked_importer {
+            if entry.file_type()?.is_dir()
+                || !(name.starts_with(&format!("{stem}.")) || name.starts_with(&format!("{stem}_")))
+            {
+                continue;
+            }
+            if exclude_alternate_models && path.file_stem() == src.file_stem() && mesh_file(name) {
+                continue;
+            }
+            if matches!(path.extension().and_then(|e| e.to_str()), Some("json" | "png"))
+                && name.contains(".preview")
+            {
+                continue;
+            }
         }
-        if exclude_alternate_models && path.file_stem() == src.file_stem() && mesh_file(name) {
-            continue;
-        }
-        if matches!(path.extension().and_then(|e| e.to_str()), Some("json" | "png")) && name.contains(".preview") {
-            continue;
-        }
-        if !entry.file_type()?.is_file() || name.contains('\\') {
-            bail!("invalid included asset file");
+        if !entry.file_type()?.is_file() || name.contains(['/', '\\']) || !names.insert(name.to_lowercase()) {
+            bail!("invalid or ambiguous included asset: {name}");
         }
         files.push(IncludedFile { name: name.into(), bytes: entry.metadata()?.len(), sha256: sha256_file(&path)? });
+    }
+    if let Some(name) = required.first() {
+        bail!("missing glTF resource: {name}");
     }
     files.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(files)
@@ -101,7 +118,7 @@ pub(crate) fn submission_report(root: &Path, rel: &str, report: &serde_json::Val
             bail!("invalid staged asset");
         }
         let exclude_alternate_models = mesh_file(rel);
-        let files = adjacent(&src, exclude_alternate_models)?;
+        let files = adjacent(&src, exclude_alternate_models, &resources::submission_siblings(&src)?)?;
         if exclude_alternate_models || !files.is_empty() {
             let report = report.as_object_mut().context("missing review report")?;
             if exclude_alternate_models {
@@ -133,7 +150,7 @@ pub fn verify_included_files(item: &ReviewItem) -> Result<Vec<IncludedFile>> {
     let expected = included_files(item)?;
     let exclude_alternate_models =
         item.auto_report.get(EXCLUDE_ALTERNATE_MODELS) == Some(&serde_json::Value::Bool(true));
-    if adjacent(&src, exclude_alternate_models)? != expected {
+    if adjacent(&src, exclude_alternate_models, &resources::submission_siblings(&src)?)? != expected {
         bail!("included files changed or lack review hashes, request a new submission");
     }
     Ok(expected)
@@ -372,7 +389,7 @@ mod tests {
         assert_eq!(names(&pending), ["lamp.license.json", "lamp_lod1.fbx"]);
 
         let mut legacy = pending.clone();
-        legacy.auto_report = serde_json::json!({(IMPORT_FILES): adjacent(&primary, false).unwrap()});
+        legacy.auto_report = serde_json::json!({(IMPORT_FILES): adjacent(&primary, false, &[]).unwrap()});
         assert_eq!(names(&legacy), ["lamp.glb", "lamp.license.json", "lamp_lod1.fbx"]);
 
         std::fs::write(parent.join("lamp.glb"), b"changed alternate export").unwrap();
@@ -384,6 +401,74 @@ mod tests {
         assert_eq!(std::fs::read(parent.join("lamp.glb")).unwrap(), b"changed alternate export");
         assert!(destination.join("lamp.license.json").is_file());
         assert!(destination.join("lamp_lod1.fbx").is_file());
+    }
+
+    #[test]
+    fn gltf_review_commits_declared_siblings_with_unrelated_names() -> Result<()> {
+        let repo = crate::worktree::tests::init_repo();
+        let root = repo.path();
+        let relative = "_Staging/pier/models/Crate.gltf";
+        let model = root.join(relative);
+        let buffer = model.with_file_name("Geometry Data.bin");
+        let image = model.with_file_name("Paint.png");
+        let meta = model.with_file_name("Paint.png.meta");
+        let unrelated = model.with_file_name("Unused.png");
+        std::fs::create_dir_all(model.parent().unwrap())?;
+        std::fs::write(&model, br#"{"asset":{"version":"2.0"},"buffers":[{"uri":"Geometry%20Data.bin","byteLength":4}],"images":[{"uri":"Paint.png"}]}"#)?;
+        std::fs::write(&buffer, b"mesh")?;
+        std::fs::write(&image, b"skin")?;
+        std::fs::write(&meta, b"importer")?;
+        std::fs::write(&unrelated, b"unused")?;
+        let db = Db::open_in_memory()?;
+        let id = db.insert_review_item(
+            "pier", None, AssetKind::Model, Role::Modeling3d, root, relative,
+            &serde_json::json!({(IMPORT_FILES): []}), true, "", &[],
+            &sha256_file(&model)?,
+        )?;
+        let row = db.review_item(id)?.unwrap();
+        let names: Vec<_> = verify_included_files(&row)?.into_iter().map(|f| f.name).collect();
+        assert_eq!(names, ["Geometry Data.bin", "Paint.png", "Paint.png.meta"]);
+        let mut prior_manifest = row.clone();
+        prior_manifest.auto_report.as_object_mut().unwrap().remove(IMPORT_FILES);
+        assert!(verify_included_files(&prior_manifest).is_err());
+
+        std::fs::write(&buffer, b"swap")?;
+        assert!(accept(&db, id).is_err());
+        std::fs::write(&buffer, b"mesh")?;
+        std::fs::remove_file(&image)?;
+        assert!(accept(&db, id).is_err());
+        std::fs::write(&image, b"skin")?;
+        let plan = import_plan(&row)?;
+        let (imported, destination) = accept_compared(&db, id, &plan)?;
+        assert_eq!(imported.status, ReviewStatus::Imported);
+        let imported_dir = root.join(destination);
+        for (name, expected) in [("Geometry Data.bin", b"mesh".as_slice()), ("Paint.png", b"skin"), ("Paint.png.meta", b"importer")] {
+            assert_eq!(std::fs::read(imported_dir.with_file_name(name))?, expected);
+        }
+        let changed = crate::worktree::git(root, &["show", "--format=", "--name-only", "HEAD"])?;
+        assert!(changed.contains("Geometry Data.bin") && changed.contains("Paint.png"));
+        assert!(!changed.contains("Unused.png"));
+        assert!(unrelated.is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn gltf_submission_refuses_missing_nested_and_aliased_resources() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let model = project.path().join("Crate.gltf");
+        for uri in ["Missing.bin", "Nested/Geometry.bin", "Crate.gltf", "crate.gltf", "../Geometry.bin"] {
+            std::fs::write(&model, serde_json::to_vec(&serde_json::json!({
+                "asset":{"version":"2.0"},"buffers":[{"uri":uri,"byteLength":4}]
+            }))?)?;
+            assert!(resources::submission_siblings(&model).is_err(), "{uri}");
+        }
+        #[cfg(unix)]
+        {
+            std::fs::write(&model, br#"{"asset":{"version":"2.0"},"buffers":[{"uri":"Linked.bin","byteLength":4}]}"#)?;
+            std::os::unix::fs::symlink("Crate.gltf", model.with_file_name("Linked.bin"))?;
+            assert!(resources::submission_siblings(&model).is_err());
+        }
+        Ok(())
     }
 
     #[test]

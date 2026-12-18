@@ -1,8 +1,10 @@
 //! Inspect glTF resource names without asking the loader to open them.
 //! The caller reconstructs an isolated folder from a specific Git tree.
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Component, Path, PathBuf};
 
 fn dependency(uri: &str) -> Result<Option<PathBuf>> {
     if uri.starts_with("data:") {
@@ -33,11 +35,87 @@ fn dependency(uri: &str) -> Result<Option<PathBuf>> {
             && path.split('/').next_back() != Some("."),
         "This glTF resource is outside the model folder or uses an unsupported URI"
     );
-    Ok(Some(PathBuf::from(path)))
+    let normalized: PathBuf = Path::new(&path)
+        .components()
+        .filter(|part| *part != Component::CurDir)
+        .collect();
+    Ok(Some(normalized))
 }
 
 pub fn gltf_review_resources(path: &Path) -> Result<Vec<PathBuf>> {
-    resources(gltf::Gltf::open(path)?)
+    read_document(path, false)
+}
+
+/// Discover and confine each resource before a review producer opens it.
+pub fn submission_siblings(path: &Path) -> Result<Vec<String>> {
+    let ext = path.extension().and_then(|ext| ext.to_str()).unwrap_or_default();
+    if !ext.eq_ignore_ascii_case("gltf") && !ext.eq_ignore_ascii_case("glb") {
+        return Ok(Vec::new());
+    }
+    let primary = path.file_name().and_then(|name| name.to_str()).context("invalid model name")?;
+    let mut seen = BTreeSet::from([primary.to_lowercase()]);
+    read_document(path, ext.eq_ignore_ascii_case("glb"))?
+        .into_iter()
+        .map(|relative| {
+            let name = relative.file_name().and_then(|name| name.to_str()).context("invalid glTF resource name")?;
+            ensure!(
+                relative.as_os_str() == name && !name.to_lowercase().ends_with(".meta")
+                    && seen.insert(name.to_lowercase()),
+                "glTF submissions need distinct sibling resources: {}", relative.display()
+            );
+            let metadata = path.with_file_name(name).symlink_metadata()
+                .with_context(|| format!("missing glTF resource: {name}"))?;
+            ensure!(metadata.is_file(), "glTF resource is not a regular file: {name}");
+            Ok(name.to_owned())
+        })
+        .collect()
+}
+
+fn read_document(path: &Path, allow_opaque_glb: bool) -> Result<Vec<PathBuf>> {
+    const MAX_DOCUMENT: u64 = 128 * 1024 * 1024;
+    let file = File::open(path)?;
+    let length = file.metadata()?.len();
+    let mut reader = BufReader::new(file);
+    if reader.fill_buf()?.starts_with(b"glTF") {
+        // External references are in the first JSON chunk. Embedded binary
+        // data can be much larger and does not need to be loaded for review.
+        let mut header = [0u8; 20];
+        reader.read_exact(&mut header)?;
+        let field = |offset: usize| u32::from_le_bytes(header[offset..offset + 4].try_into().unwrap());
+        let json_len = u64::from(field(12));
+        ensure!(
+            field(4) == 2 && u64::from(field(8)) == length && &header[16..] == b"JSON"
+                && json_len <= MAX_DOCUMENT && json_len <= length.saturating_sub(20),
+            "Invalid glTF JSON chunk"
+        );
+        let mut json = Vec::new();
+        reader.take(json_len).read_to_end(&mut json)?;
+        ensure!(json.len() as u64 == json_len, "Incomplete glTF JSON chunk");
+        return gltf_review_resources_from_slice(&json);
+    }
+    // Some older review producers store opaque material under a .glb name.
+    // A JSON model under that name still declares real resource paths.
+    if allow_opaque_glb {
+        loop {
+            let window = reader.fill_buf()?;
+            match window.iter().position(|byte| !byte.is_ascii_whitespace()) {
+                Some(index) if window[index] == b'{' => {
+                    reader.consume(index);
+                    break;
+                }
+                Some(_) => return Ok(Vec::new()),
+                None if window.is_empty() => return Ok(Vec::new()),
+                None => {
+                    let count = window.len();
+                    reader.consume(count);
+                }
+            }
+        }
+    }
+    let mut json = Vec::new();
+    reader.take(MAX_DOCUMENT + 1).read_to_end(&mut json)?;
+    ensure!(json.len() as u64 <= MAX_DOCUMENT, "glTF document exceeds 128 MiB");
+    gltf_review_resources_from_slice(&json)
 }
 
 pub fn gltf_review_resources_from_slice(bytes: &[u8]) -> Result<Vec<PathBuf>> {

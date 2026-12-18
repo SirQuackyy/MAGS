@@ -173,6 +173,7 @@ pub async fn submit(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
                 report["texture"] = t;
             }
             AssetKind::Model | AssetKind::Animation => {
+                studio_core::review::resources::submission_siblings(&abs2)?;
                 let t = if kind == AssetKind::Animation { Some("animation".to_owned()) } else { tier_s };
                 let audit = studio_mesh::audit::audit(&abs2, &budget(t.as_deref(), None)?)?;
                 pass &= audit.pass;

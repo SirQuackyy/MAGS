@@ -20,6 +20,8 @@ studio-templates.workspace = true
 studio-media.workspace = true
 # 2D animation frame processing (`anim2d`), same version studio-media uses.
 image.workspace = true
+# Review reads glTF manifests without a renderer or an image/buffer loader.
+gltf = { version = "1.4.1", default-features = false }
 anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true

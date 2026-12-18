@@ -1,8 +1,5 @@
 use super::*;
 
-fn no_links(_: &[u8]) -> Result<Vec<PathBuf>> {
-    panic!("textures do not use a model resource parser")
-}
 use crate::roles::Role;
 use serde_json::json;
 use std::fs;
@@ -50,7 +47,7 @@ fn records_each_side_and_refuses_file_importer_and_revision_changes() -> Result<
     fs::write(root.join(format!("{STAGED}.meta")), b"proposed settings")?;
     let row = submit(&root, &db)?;
     let plan = import_plan(&row)?;
-    let shot = prepare(&db, &row, &plan, no_links)?;
+    let shot = prepare(&db, &row, &plan)?;
     let current = shot.current.as_ref().unwrap();
     assert_eq!(
         current.metadata.as_deref(),
@@ -68,8 +65,7 @@ fn records_each_side_and_refuses_file_importer_and_revision_changes() -> Result<
         &plan,
         &shot,
         Some(&proposed_reply),
-        &current_reply,
-        no_links
+        &current_reply
     )
     .is_err());
     let report = record(
@@ -79,12 +75,11 @@ fn records_each_side_and_refuses_file_importer_and_revision_changes() -> Result<
         &shot,
         Some(&current_reply),
         &proposed_reply,
-        no_links,
     )?;
     assert_eq!(report.current.unwrap().properties["width"], 16);
     assert_eq!(report.proposed.properties["width"], 8);
     assert_eq!(
-        read(&db, &row, &plan, no_links)?
+        read(&db, &row, &plan)?
             .unwrap()
             .proposed
             .properties["width"],
@@ -96,34 +91,32 @@ fn records_each_side_and_refuses_file_importer_and_revision_changes() -> Result<
     );
 
     fs::write(root.join(TARGET), b"changed pixels")?;
-    assert!(read(&db, &row, &plan, no_links)?.is_none());
+    assert!(read(&db, &row, &plan)?.is_none());
     fs::write(root.join(TARGET), b"current pixels")?;
     fs::write(root.join(format!("{STAGED}.meta")), b"altered settings!")?;
-    assert!(read(&db, &row, &plan, no_links)?.is_none());
+    assert!(read(&db, &row, &plan)?.is_none());
     assert!(record(
         &db,
         &row,
         &plan,
         &shot,
         Some(&current_reply),
-        &proposed_reply,
-        no_links
+        &proposed_reply
     )
     .is_err());
     fs::write(root.join(format!("{STAGED}.meta")), b"proposed settings")?;
-    assert!(read(&db, &row, &plan, no_links)?.is_some());
+    assert!(read(&db, &row, &plan)?.is_some());
     let next = submit(&root, &db)?;
     assert_ne!(next.id, row.id);
-    assert!(read(&db, &next, &import_plan(&next)?, no_links)?.is_none());
-    assert!(read(&db, &row, &plan, no_links)?.is_none());
+    assert!(read(&db, &next, &import_plan(&next)?)?.is_none());
+    assert!(read(&db, &row, &plan)?.is_none());
     assert!(record(
         &db,
         &row,
         &plan,
         &shot,
         Some(&current_reply),
-        &proposed_reply,
-        no_links
+        &proposed_reply
     )
     .is_err());
     Ok(())
@@ -141,7 +134,7 @@ fn retained_settings_match_both_sides_and_linked_groups_are_excluded() -> Result
     fs::write(root.join(format!("{TARGET}.meta")), b"retain this")?;
     let row = submit(&root, &db)?;
     let plan = import_plan(&row)?;
-    let snapshot = prepare(&db, &row, &plan, no_links)?;
+    let snapshot = prepare(&db, &row, &plan)?;
     let left = snapshot.current.as_ref().unwrap();
     assert_eq!(left.metadata, snapshot.proposed.metadata);
     let left_reply = reply(left, 16);
@@ -153,10 +146,9 @@ fn retained_settings_match_both_sides_and_linked_groups_are_excluded() -> Result
         &snapshot,
         Some(&left_reply),
         &right_reply,
-        no_links,
     )?;
     fs::write(root.join(format!("{TARGET}.meta")), b"different!!")?;
-    assert!(read(&db, &row, &plan, no_links)?.is_none());
+    assert!(read(&db, &row, &plan)?.is_none());
     let extra = root.join(STAGED).with_file_name("Torch.extra.json");
     fs::write(extra, b"dependency")?;
     let linked = submit(&root, &db)?;
@@ -169,13 +161,6 @@ const IMPORTED_MODEL: &str = "Assets/_Project/Art/Models/fixture/Lantern.gltf";
 const BUFFER: &str = "Lantern.bin";
 const SOURCE: &[u8] =
     br#"{"asset":{"version":"2.0"},"buffers":[{"uri":"Lantern.bin","byteLength":4}]}"#;
-
-fn model_links(bytes: &[u8]) -> Result<Vec<PathBuf>> {
-    let data: Value = serde_json::from_slice(bytes)?;
-    Ok(vec![PathBuf::from(
-        data["buffers"][0]["uri"].as_str().unwrap(),
-    )])
-}
 
 fn model_reply(input: &Input, width: f64) -> Value {
     json!({
@@ -228,7 +213,7 @@ fn identical_models_bind_distinct_linked_sets_and_metadata() -> Result<()> {
     )?;
     let row = db.review_item(id)?.unwrap();
     let plan = import_plan(&row)?;
-    let snapshot = prepare(&db, &row, &plan, model_links)?;
+    let snapshot = prepare(&db, &row, &plan)?;
     let left = snapshot.current.as_ref().unwrap();
     assert_eq!(left.sha256, snapshot.proposed.sha256);
     assert_eq!(left.resources[BUFFER], b"left");
@@ -250,8 +235,7 @@ fn identical_models_bind_distinct_linked_sets_and_metadata() -> Result<()> {
         &plan,
         &snapshot,
         Some(&right_reply),
-        &left_reply,
-        model_links
+        &left_reply
     )
     .is_err());
     record(
@@ -261,18 +245,17 @@ fn identical_models_bind_distinct_linked_sets_and_metadata() -> Result<()> {
         &snapshot,
         Some(&left_reply),
         &right_reply,
-        model_links,
     )?;
     assert_eq!(
-        read(&db, &row, &plan, model_links)?
+        read(&db, &row, &plan)?
             .unwrap()
             .proposed
             .properties["widthMetres"],
         1.85
     );
     fs::remove_file(current.with_file_name(BUFFER))?;
-    assert!(prepare(&db, &row, &import_plan(&row)?, model_links).is_err());
-    assert!(read(&db, &row, &plan, model_links)?.is_none());
+    assert!(prepare(&db, &row, &import_plan(&row)?).is_err());
+    assert!(read(&db, &row, &plan)?.is_none());
     fs::write(current.with_file_name(BUFFER), b"left")?;
     fs::write(staged.with_file_name(BUFFER), b"oops")?;
     assert!(record(
@@ -281,8 +264,7 @@ fn identical_models_bind_distinct_linked_sets_and_metadata() -> Result<()> {
         &plan,
         &snapshot,
         Some(&left_reply),
-        &right_reply,
-        model_links
+        &right_reply
     )
     .is_err());
     fs::write(staged.with_file_name(BUFFER), b"new!")?;
@@ -290,15 +272,14 @@ fn identical_models_bind_distinct_linked_sets_and_metadata() -> Result<()> {
         staged.with_file_name("Lantern.bin.meta"),
         b"altered linked importer",
     )?;
-    assert!(read(&db, &row, &plan, model_links)?.is_none());
+    assert!(read(&db, &row, &plan)?.is_none());
     fs::write(
         staged.with_file_name("Lantern.bin.meta"),
         b"updated linked importer",
     )?;
-    fn unmapped(_: &[u8]) -> Result<Vec<PathBuf>> {
-        Ok(vec![PathBuf::from("Missing.png")])
-    }
-    assert!(prepare(&db, &row, &plan, unmapped).is_err());
-    assert!(read(&db, &row, &plan, model_links)?.is_some());
+    let mut legacy = row.clone();
+    legacy.auto_report[IMPORT_FILES].as_array_mut().unwrap().retain(|value| value["name"] != BUFFER);
+    assert!(verify_included_files(&legacy).is_err());
+    assert!(read(&db, &row, &plan)?.is_some());
     Ok(())
 }

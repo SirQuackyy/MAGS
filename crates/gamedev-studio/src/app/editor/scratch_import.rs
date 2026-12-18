@@ -53,7 +53,7 @@ pub(super) async fn measure(
         fs::write(scratch.join(format!("{relative}.meta")), metadata)?;
     }
     let linked = if matches!(ext, "glb" | "gltf") {
-        studio_mesh::gltf_review_resources_from_slice(bytes)?
+        studio_core::review::resources::gltf_review_resources_from_slice(bytes)?
     } else {
         Vec::new()
     };

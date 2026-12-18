@@ -719,24 +719,30 @@ pub fn stage(
     let path = q.root.join(&rel);
     let dir = staging_directory(&q.root, &rel)?;
     ensure!(
-        adjacent(&path, false)?.is_empty(),
+        adjacent(&path, false, &[])?.is_empty(),
         "Move unexpected staging companions aside first"
     );
     write_staged(&dir, &path, bytes)?;
     let report = serde_json::json!({"manualVariant":recipe,"stagedBranch":base.branch,"stagedHead":base.head,"previous":previous});
-    let inserted = q.db.insert_review_item(
-        SERIES,
-        None,
-        kind,
-        kind.owner(),
-        &q.root,
-        &rel,
-        &report,
-        false,
-        "Manual variant · human approval required",
-        &[],
-        expected,
-    );
+    let inserted = (|| {
+        ensure!(
+            resources::submission_siblings(&path)?.is_empty(),
+            "Forge variants must contain their model resources"
+        );
+        q.db.insert_review_item(
+            SERIES,
+            None,
+            kind,
+            kind.owner(),
+            &q.root,
+            &rel,
+            &report,
+            false,
+            "Manual variant · human approval required",
+            &[],
+            expected,
+        )
+    })();
     let id = match inserted {
         Ok(id) => id,
         Err(e) => {

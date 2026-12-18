@@ -8,7 +8,6 @@ use std::io::Read;
 
 const MAX_ASSET: u64 = 16 * 1024 * 1024;
 const MAX_METADATA: u64 = 256 * 1024;
-type DiscoverResources = fn(&[u8]) -> Result<Vec<PathBuf>>;
 
 #[derive(Debug, thiserror::Error)]
 #[error("The review or its importer changed during the Unity check. Refresh Review.")]
@@ -191,7 +190,6 @@ fn collect_side(
     item: &ReviewItem,
     plan: &ImportPlan,
     current: bool,
-    discover: DiscoverResources,
 ) -> Result<Input> {
     let primary = &plan.files[0];
     let primary_metadata = metadata(item, plan, 0, current)?;
@@ -203,7 +201,7 @@ fn collect_side(
     let mut resources = BTreeMap::new();
     if matches!(extension(&primary.destination), Some("glb" | "gltf")) {
         let mut names = BTreeSet::new();
-        for path in discover(&bytes)? {
+        for path in resources::gltf_review_resources_from_slice(&bytes)? {
             let name = path
                 .file_name()
                 .and_then(|v| v.to_str())
@@ -259,7 +257,6 @@ pub fn prepare(
     db: &Db,
     item: &ReviewItem,
     shown: &ImportPlan,
-    discover: DiscoverResources,
 ) -> Result<Snapshot> {
     let row = current_row(db, item)?;
     ensure!(
@@ -278,9 +275,9 @@ pub fn prepare(
         current: primary
             .current
             .as_ref()
-            .map(|_| collect_side(&row, &plan, true, discover))
+            .map(|_| collect_side(&row, &plan, true))
             .transpose()?,
-        proposed: collect_side(&row, &plan, false, discover)?,
+        proposed: collect_side(&row, &plan, false)?,
     })
 }
 
@@ -301,7 +298,6 @@ pub fn read(
     db: &Db,
     item: &ReviewItem,
     plan: &ImportPlan,
-    discover: DiscoverResources,
 ) -> Result<Option<Report>> {
     if !supported(plan) {
         return Ok(None);
@@ -329,7 +325,7 @@ pub fn read(
     {
         return Ok(None);
     }
-    let Ok(snapshot) = prepare(db, item, plan, discover) else {
+    let Ok(snapshot) = prepare(db, item, plan) else {
         return Ok(None);
     };
     let matches = |input: &Input, saved: &Measurement| {
@@ -352,9 +348,8 @@ pub fn record(
     snapshot: &Snapshot,
     current: Option<&Value>,
     proposed: &Value,
-    discover: DiscoverResources,
 ) -> Result<Report> {
-    let fresh = prepare(db, item, shown, discover)?;
+    let fresh = prepare(db, item, shown)?;
     ensure!(
         snapshot.key == fresh.key && current.is_some() == fresh.current.is_some(),
         ReviewChanged

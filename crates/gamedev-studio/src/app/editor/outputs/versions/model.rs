@@ -72,7 +72,7 @@ fn collect(
     };
     let (path, _) = materialize(main)?;
     let mut linked = BTreeMap::new();
-    for relative in studio_mesh::gltf_review_resources(&path)? {
+    for relative in studio_core::review::resources::gltf_review_resources(&path)? {
         // Import plans currently carry sibling files only. Match the full
         // destination too, so similarly named entries cannot be substituted.
         let name = relative
