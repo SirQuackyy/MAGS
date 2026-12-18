@@ -191,7 +191,7 @@ Start from skeleton, rig or motion clip. Keep rig, pose, state graph and contact
 
 #### 2D animation · `anim-2d`
 
-Start from sprite or image sequence. Keep onion skin, atlas and animation preview in view. Inspector covers slice, pivot, frame rate and rig.
+Start from sprite or image sequence. Keep onion skin, atlas and animation preview in view. Inspector covers slice, pivot, frame rate and rig. The native panel now separates read-only selection from hold edits, keeps the selected frame visible beside Scene, and opens its exact file in Review. Escape returns to the same frame. See pass100/animation-review-p30/verified.json.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
