@@ -12,12 +12,13 @@ use studio_core::unity::{CallOptions, UnityBridge};
 pub(super) async fn measure(
     bytes: &[u8],
     metadata: Option<&[u8]>,
+    resources: &std::collections::BTreeMap<String, Vec<u8>>,
     ext: &str,
     sha256: &str,
     editor_path: Option<PathBuf>,
 ) -> Result<Value> {
     ensure!(
-        matches!(ext, "glb" | "png" | "wav"),
+        matches!(ext, "glb" | "gltf" | "png" | "wav"),
         "Unsupported scratch asset"
     );
     let mut folders = tempfile::Builder::new();
@@ -51,12 +52,35 @@ pub(super) async fn measure(
     if let Some(metadata) = metadata {
         fs::write(scratch.join(format!("{relative}.meta")), metadata)?;
     }
-    if ext == "glb" {
+    let linked = if matches!(ext, "glb" | "gltf") {
+        studio_mesh::gltf_review_resources_from_slice(bytes)?
+    } else {
+        Vec::new()
+    };
+    ensure!(
+        linked.iter().all(|path| {
+            path.to_str()
+                .is_some_and(|name| resources.contains_key(name))
+        }),
+        "The staged model needs a verified copy of every linked file."
+    );
+    let parent = model.parent().context("Missing candidate folder")?;
+    for (name, content) in resources {
+        let asset_name = name.strip_suffix(".meta").unwrap_or(name);
         ensure!(
-            studio_mesh::gltf_review_resources(&model)?.is_empty(),
-            "The staged model needs separate resources. Use an embedded GLB."
+            linked.iter().any(|path| path.as_os_str() == asset_name)
+                && Path::new(name)
+                    .file_name()
+                    .is_some_and(|file| file == name.as_str())
+                && matches!(
+                    Path::new(asset_name).extension().and_then(|e| e.to_str()),
+                    Some("bin" | "png" | "jpg" | "jpeg")
+                ),
+            "Unexpected scratch dependency"
         );
+        fs::write(parent.join(name), content)?;
     }
+    let hashes = studio_core::review::unity_comparison::resource_hashes(resources);
     fs::write(
         settings.join("ProjectVersion.txt"),
         format!("m_EditorVersion: {SCRATCH_EDITOR}\n"),
@@ -77,7 +101,7 @@ pub(super) async fn measure(
         .call_batch_env(
             "forge_preflight",
             json!({
-                "token": token, "path": relative, "sha256": sha256,
+                "token": token, "path": relative, "sha256": sha256, "resources": hashes,
             }),
             &opts,
             &child_env,
@@ -96,9 +120,17 @@ pub(super) async fn measure(
             && result["metadata"] == forge::digest(&fs::read(meta)?)
             && result["guid"].as_str() == guid.as_deref()
             && guid.is_some()
+            && (hashes.is_empty() && result.get("resources").is_none()
+                || result["resources"] == serde_json::to_value(&hashes)?)
             && forge::digest(&fs::read(&model)?) == sha256,
         "Unity returned an unverified scratch import."
     );
+    for (name, expected) in hashes {
+        ensure!(
+            forge::digest(&fs::read(parent.join(name))?) == expected,
+            "A scratch dependency changed during import."
+        );
+    }
     ensure!(
         result["usable"] == true,
         "Unity could not load the staged asset."

@@ -18,7 +18,7 @@ pub mod font;
 pub mod render;
 pub mod scene;
 mod review_resources;
-pub use review_resources::gltf_review_resources;
+pub use review_resources::{gltf_review_resources, gltf_review_resources_from_slice};
 pub mod topology;
 
 pub use anim::{loop_seam_error, sample_pose, skin_positions, LoopSeamError, Pose};

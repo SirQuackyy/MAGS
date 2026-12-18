@@ -11,7 +11,12 @@ pub(super) struct State {
 }
 
 pub(super) fn saved(db: &Db, review: &ReviewItem, plan: &ImportPlan) -> Option<evidence::Report> {
-    match evidence::read(db, review, plan) {
+    match evidence::read(
+        db,
+        review,
+        plan,
+        studio_mesh::gltf_review_resources_from_slice,
+    ) {
         Ok(report) => report,
         Err(error) => {
             tracing::warn!(%error, "Could not read the saved Unity import comparison");
@@ -27,7 +32,12 @@ async fn check(
 ) -> Result<evidence::Report> {
     let cfg = studio.config().unity;
     ensure!(cfg.allow_batch, "Local Unity batch checks are disabled.");
-    let snapshot = evidence::prepare(&studio.db, &review, &plan)?;
+    let snapshot = evidence::prepare(
+        &studio.db,
+        &review,
+        &plan,
+        studio_mesh::gltf_review_resources_from_slice,
+    )?;
     let current = match &snapshot.current {
         Some(input) => Some(measure(input, snapshot.extension(), cfg.editor_path.clone()).await?),
         None => None,
@@ -40,6 +50,7 @@ async fn check(
         &snapshot,
         current.as_ref(),
         &proposed,
+        studio_mesh::gltf_review_resources_from_slice,
     )
 }
 
@@ -47,6 +58,7 @@ async fn measure(input: &evidence::Input, ext: &str, editor: Option<PathBuf>) ->
     crate::app::editor::scratch_import::measure(
         &input.bytes,
         input.metadata.as_deref(),
+        &input.resources,
         ext,
         &input.sha256,
         editor,
@@ -80,14 +92,26 @@ fn side(name: &str, photo: Option<&Photo>, report: Option<&evidence::Measurement
             |d, text| d.child(label(text).text_xs()),
         )
         .when_some(report, |d, measure| {
-            d.child(div().text_xs().child(summary(measure))).child(
-                label(if measure.copied_metadata {
-                    "Copied importer settings"
-                } else {
-                    "Default importer settings"
+            let count = measure
+                .resources
+                .keys()
+                .filter(|name| !name.ends_with(".meta"))
+                .count();
+            d.child(div().text_xs().child(summary(measure)))
+                .when_some(measure.properties["widthMetres"].as_f64(), |d, width| {
+                    d.child(label(format!("X width {width:.3} m")).text_xs())
                 })
-                .text_xs(),
-            )
+                .when(count > 0, |d| {
+                    d.child(label(format!("{count} verified linked")).text_xs())
+                })
+                .child(
+                    label(if measure.copied_metadata {
+                        "Copied importer settings"
+                    } else {
+                        "Default importer settings"
+                    })
+                    .text_xs(),
+                )
         })
 }
 

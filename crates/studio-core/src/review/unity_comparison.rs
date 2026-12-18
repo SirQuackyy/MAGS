@@ -1,12 +1,14 @@
-//! An isolated import report for a complete, self-contained Tier-2 comparison.
+//! Isolated Unity import reports bound to the exact Tier-2 file sets.
 use super::*;
 use anyhow::ensure;
 use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::Read;
 
 const MAX_ASSET: u64 = 16 * 1024 * 1024;
 const MAX_METADATA: u64 = 256 * 1024;
+type DiscoverResources = fn(&[u8]) -> Result<Vec<PathBuf>>;
 
 #[derive(Debug, thiserror::Error)]
 #[error("The review or its importer changed during the Unity check. Refresh Review.")]
@@ -18,7 +20,10 @@ pub fn supported(plan: &ImportPlan) -> bool {
     };
     if plan.base().is_none()
         || plan.recovery.is_some()
-        || !matches!(extension(&primary.destination), Some("glb" | "png" | "wav"))
+        || !matches!(
+            extension(&primary.destination),
+            Some("gltf" | "glb" | "png" | "wav")
+        )
         || primary.proposed.bytes > MAX_ASSET
         || primary
             .current
@@ -26,6 +31,9 @@ pub fn supported(plan: &ImportPlan) -> bool {
             .is_some_and(|file| file.bytes > MAX_ASSET)
     {
         return false;
+    }
+    if matches!(extension(&primary.destination), Some("glb" | "gltf")) {
+        return plan.importer_for(0).is_some();
     }
     match (plan.importer_for(0), plan.files.as_slice()) {
         (Some(ImporterPlan::Generate | ImporterPlan::Retain(_)), [_]) => true,
@@ -48,6 +56,7 @@ pub struct Input {
     pub bytes: Vec<u8>,
     pub metadata: Option<Vec<u8>>,
     pub sha256: String,
+    pub resources: BTreeMap<String, Vec<u8>>,
 }
 
 pub struct Snapshot {
@@ -68,6 +77,8 @@ pub struct Measurement {
     pub properties: Value,
     pub metadata_sha256: String,
     pub copied_metadata: bool,
+    #[serde(default)]
+    pub resources: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -123,46 +134,142 @@ fn current_row(db: &Db, item: &ReviewItem) -> Result<ReviewItem> {
     Ok(row)
 }
 
-pub fn prepare(db: &Db, item: &ReviewItem, shown: &ImportPlan) -> Result<Snapshot> {
+fn metadata(
+    item: &ReviewItem,
+    plan: &ImportPlan,
+    index: usize,
+    current: bool,
+) -> Result<Option<Vec<u8>>> {
+    let target = format!("{}.meta", plan.files[index].destination);
+    let staged = Path::new(&item.path);
+    let read_meta = |path: &Path, sha: &str| read_exact(&item.worktree, path, sha, MAX_METADATA);
+    match plan.importer_for(index).context("Missing importer plan")? {
+        ImporterPlan::Generate => Ok(None),
+        ImporterPlan::Retain(sha) => read_meta(Path::new(&target), sha).map(Some),
+        ImporterPlan::Included(meta) if current => meta
+            .current
+            .as_ref()
+            .map(|file| read_meta(Path::new(&target), &file.sha256))
+            .transpose(),
+        ImporterPlan::Included(meta) => read_meta(
+            &staged.with_file_name(&meta.proposed.name),
+            &meta.proposed.sha256,
+        )
+        .map(Some),
+    }
+}
+
+fn read_side(
+    item: &ReviewItem,
+    plan: &ImportPlan,
+    index: usize,
+    current: bool,
+    remaining: &mut u64,
+) -> Result<Vec<u8>> {
+    let entry = &plan.files[index];
+    let (path, file) = if current {
+        let file = entry
+            .current
+            .as_ref()
+            .context("Current is missing a reviewed linked file.")?;
+        (PathBuf::from(&entry.destination), file)
+    } else {
+        (
+            Path::new(&item.path).with_file_name(&entry.proposed.name),
+            &entry.proposed,
+        )
+    };
+    *remaining = remaining
+        .checked_sub(file.bytes)
+        .context("Each Unity comparison side must fit within 16 MiB")?;
+    let bytes = read_exact(&item.worktree, &path, &file.sha256, file.bytes)?;
+    ensure!(bytes.len() as u64 == file.bytes, ReviewChanged);
+    Ok(bytes)
+}
+
+fn collect_side(
+    item: &ReviewItem,
+    plan: &ImportPlan,
+    current: bool,
+    discover: DiscoverResources,
+) -> Result<Input> {
+    let primary = &plan.files[0];
+    let primary_metadata = metadata(item, plan, 0, current)?;
+    let mut remaining = MAX_ASSET
+        - primary_metadata
+            .as_ref()
+            .map_or(0, |data| data.len() as u64);
+    let bytes = read_side(item, plan, 0, current, &mut remaining)?;
+    let mut resources = BTreeMap::new();
+    if matches!(extension(&primary.destination), Some("glb" | "gltf")) {
+        let mut names = BTreeSet::new();
+        for path in discover(&bytes)? {
+            let name = path
+                .file_name()
+                .and_then(|v| v.to_str())
+                .context("Invalid glTF resource name")?;
+            ensure!(
+                path.as_os_str() == name
+                    && name != primary.proposed.name
+                    && matches!(extension(name), Some("bin" | "png" | "jpg" | "jpeg"))
+                    && names.insert(name.to_lowercase()),
+                "Unity needs distinct reviewed sibling buffers or PNG/JPEG textures."
+            );
+            let target = Path::new(&primary.destination).with_file_name(name);
+            let mut matches = plan.files.iter().enumerate().filter(|(_, change)| {
+                change.proposed.name == name && Path::new(&change.destination) == target
+            });
+            let (index, _) = matches
+                .next()
+                .with_context(|| format!("Missing reviewed linked file: {name}"))?;
+            ensure!(
+                matches.next().is_none(),
+                "Ambiguous reviewed linked file: {name}"
+            );
+            resources.insert(
+                name.to_owned(),
+                read_side(item, plan, index, current, &mut remaining)?,
+            );
+            if let Some(importer) = metadata(item, plan, index, current)? {
+                remaining = remaining
+                    .checked_sub(importer.len() as u64)
+                    .context("Each Unity comparison side must fit within 16 MiB")?;
+                resources.insert(format!("{name}.meta"), importer);
+            }
+        }
+    }
+    Ok(Input {
+        bytes,
+        metadata: primary_metadata,
+        sha256: if current {
+            primary
+                .current
+                .as_ref()
+                .context("Missing Current file")?
+                .sha256
+                .clone()
+        } else {
+            primary.proposed.sha256.clone()
+        },
+        resources,
+    })
+}
+
+pub fn prepare(
+    db: &Db,
+    item: &ReviewItem,
+    shown: &ImportPlan,
+    discover: DiscoverResources,
+) -> Result<Snapshot> {
     let row = current_row(db, item)?;
     ensure!(
         supported(shown),
-        "Select a self-contained PNG, WAV or embedded GLB for a scratch comparison."
+        "Select a reviewed PNG, WAV or glTF model for a scratch comparison."
     );
     let plan = import_plan(&row)?;
     ensure!(plan == *shown, ReviewChanged);
     verify_included_files(&row)?;
     let primary = &plan.files[0];
-    let rel = Path::new(&row.path);
-    let meta_path = format!("{}.meta", primary.destination);
-    let read_meta = |path: &Path, sha: &str| read_exact(&row.worktree, path, sha, MAX_METADATA);
-    let (current_meta, proposed_meta) =
-        match plan.importer_for(0).context("Missing importer plan")? {
-            ImporterPlan::Generate => (None, None),
-            ImporterPlan::Retain(sha) => {
-                let metadata = read_meta(Path::new(&meta_path), sha)?;
-                (Some(metadata.clone()), Some(metadata))
-            }
-            ImporterPlan::Included(meta) => (
-                meta.current
-                    .as_ref()
-                    .map(|file| read_meta(Path::new(&meta_path), &file.sha256))
-                    .transpose()?,
-                Some(read_meta(
-                    &rel.with_file_name(&meta.proposed.name),
-                    &meta.proposed.sha256,
-                )?),
-            ),
-        };
-    let input = |path: &Path, file: &IncludedFile, metadata| -> Result<Input> {
-        let bytes = read_exact(&row.worktree, path, &file.sha256, MAX_ASSET)?;
-        ensure!(bytes.len() as u64 == file.bytes, ReviewChanged);
-        Ok(Input {
-            bytes,
-            metadata,
-            sha256: file.sha256.clone(),
-        })
-    };
     Ok(Snapshot {
         key: fingerprint(&row, &plan)?,
         extension: extension(&primary.destination)
@@ -171,10 +278,17 @@ pub fn prepare(db: &Db, item: &ReviewItem, shown: &ImportPlan) -> Result<Snapsho
         current: primary
             .current
             .as_ref()
-            .map(|file| input(Path::new(&primary.destination), file, current_meta))
+            .map(|_| collect_side(&row, &plan, true, discover))
             .transpose()?,
-        proposed: input(rel, &primary.proposed, proposed_meta)?,
+        proposed: collect_side(&row, &plan, false, discover)?,
     })
+}
+
+pub fn resource_hashes(resources: &BTreeMap<String, Vec<u8>>) -> BTreeMap<String, String> {
+    resources
+        .iter()
+        .map(|(name, data)| (name.clone(), forge::digest(data)))
+        .collect()
 }
 
 fn record_key(id: i64) -> String {
@@ -183,7 +297,12 @@ fn record_key(id: i64) -> String {
 
 /// Reload only a matching report. Its fingerprint includes the branch, exact
 /// reviewed files, the current file and retained or submitted importer hashes.
-pub fn read(db: &Db, item: &ReviewItem, plan: &ImportPlan) -> Result<Option<Report>> {
+pub fn read(
+    db: &Db,
+    item: &ReviewItem,
+    plan: &ImportPlan,
+    discover: DiscoverResources,
+) -> Result<Option<Report>> {
     if !supported(plan) {
         return Ok(None);
     }
@@ -210,10 +329,20 @@ pub fn read(db: &Db, item: &ReviewItem, plan: &ImportPlan) -> Result<Option<Repo
     {
         return Ok(None);
     }
-    match prepare(db, item, plan) {
-        Ok(_) => Ok(Some(report)),
-        Err(_) => Ok(None),
-    }
+    let Ok(snapshot) = prepare(db, item, plan, discover) else {
+        return Ok(None);
+    };
+    let matches = |input: &Input, saved: &Measurement| {
+        saved.resources == resource_hashes(&input.resources)
+            && saved.copied_metadata == input.metadata.is_some()
+    };
+    Ok((matches(&snapshot.proposed, &report.proposed)
+        && snapshot
+            .current
+            .as_ref()
+            .zip(report.current.as_ref())
+            .is_none_or(|(input, saved)| matches(input, saved)))
+    .then_some(report))
 }
 
 pub fn record(
@@ -223,8 +352,9 @@ pub fn record(
     snapshot: &Snapshot,
     current: Option<&Value>,
     proposed: &Value,
+    discover: DiscoverResources,
 ) -> Result<Report> {
-    let fresh = prepare(db, item, shown)?;
+    let fresh = prepare(db, item, shown, discover)?;
     ensure!(
         snapshot.key == fresh.key && current.is_some() == fresh.current.is_some(),
         ReviewChanged
@@ -236,10 +366,17 @@ pub fn record(
             &shown.files[0].destination,
             result,
         )?;
+        let resources = resource_hashes(&input.resources);
+        ensure!(
+            (resources.is_empty() && result.get("resources").is_none())
+                || result["resources"] == serde_json::to_value(&resources)?,
+            "Unity did not verify the reviewed linked files."
+        );
         Ok(Measurement {
             properties,
             metadata_sha256,
             copied_metadata: input.metadata.is_some(),
+            resources,
         })
     };
     let report = Report {

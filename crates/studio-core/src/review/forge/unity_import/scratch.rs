@@ -85,7 +85,7 @@ pub(in crate::review) fn inspect_scratch_result(
         .filter(|s| hash_shape(s))
         .context("Missing scratch importer digest")?;
     let expected_importer = match ext {
-        "glb" => {
+        "glb" | "gltf" => {
             ensure!(
                 reply["package"] == "com.unity.cloud.gltfast"
                     && reply["packageVersion"] == SCRATCH_GLTFAST,

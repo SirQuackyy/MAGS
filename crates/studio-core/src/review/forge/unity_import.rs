@@ -30,7 +30,7 @@ fn metadata_digest(root: &Path, r: &ImportReceipt) -> Result<String> {
 pub(in crate::review) fn measured_properties(path: &Path, reply: &Value) -> Option<Value> {
     let positive = |field: &str| reply[field].as_u64().filter(|v| *v > 0);
     Some(match (path.extension()?.to_str()?, reply["type"].as_str()?) {
-        ("glb", "GameObject") => {
+        ("glb" | "gltf", "GameObject") => {
             let meshes = positive("meshes")?;
             let mut out = json!({"type":"GameObject","meshes":meshes});
             if let (Some(unique), Some(vertices), Some(triangles)) = (
@@ -41,6 +41,9 @@ pub(in crate::review) fn measured_properties(path: &Path, reply: &Value) -> Opti
                 out["uniqueMeshes"] = json!(unique);
                 out["importedVertices"] = json!(vertices);
                 out["importedTriangles"] = json!(triangles);
+            }
+            if let Some(width) = reply["widthMetres"].as_f64().filter(|v| v.is_finite() && *v >= 0.) {
+                out["widthMetres"] = json!(width);
             }
             out
         }

@@ -13,7 +13,7 @@ async fn verify(
     let ext = pending.scratch_extension().context("Choose one supported staged asset up to 16 MiB.")?;
     let bytes = forge::staged_preview(&root, &pending)?;
     let result = crate::app::editor::scratch_import::measure(
-        &bytes, None, ext, &pending.item.sha256, editor_path,
+        &bytes, None, &Default::default(), ext, &pending.item.sha256, editor_path,
     ).await?;
     let relative = format!("Assets/_Project/forge/Candidate.{ext}");
     let summary = verify::describe(Path::new(&relative), &result)?;

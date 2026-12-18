@@ -37,7 +37,14 @@ fn dependency(uri: &str) -> Result<Option<PathBuf>> {
 }
 
 pub fn gltf_review_resources(path: &Path) -> Result<Vec<PathBuf>> {
-    let gltf = gltf::Gltf::open(path)?;
+    resources(gltf::Gltf::open(path)?)
+}
+
+pub fn gltf_review_resources_from_slice(bytes: &[u8]) -> Result<Vec<PathBuf>> {
+    resources(gltf::Gltf::from_slice(bytes)?)
+}
+
+fn resources(gltf: gltf::Gltf) -> Result<Vec<PathBuf>> {
     let buffers = gltf.buffers().filter_map(|b| match b.source() {
         gltf::buffer::Source::Uri(uri) => Some(uri),
         gltf::buffer::Source::Bin => None,
@@ -62,6 +69,23 @@ pub fn gltf_review_resources(path: &Path) -> Result<Vec<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reviewed_resources_are_identical_in_json_and_glb_containers() {
+        let mut json = br#"{"asset":{"version":"2.0"},"buffers":[{"uri":"Model%20Data.bin","byteLength":4}],"images":[{"uri":"Model.png"}]}"#.to_vec();
+        let expected = vec![PathBuf::from("Model Data.bin"), PathBuf::from("Model.png")];
+        assert_eq!(gltf_review_resources_from_slice(&json).unwrap(), expected);
+        while json.len() % 4 != 0 {
+            json.push(b' ');
+        }
+        let mut glb = b"glTF".to_vec();
+        glb.extend(2u32.to_le_bytes());
+        glb.extend(((20 + json.len()) as u32).to_le_bytes());
+        glb.extend((json.len() as u32).to_le_bytes());
+        glb.extend(b"JSON");
+        glb.extend(json);
+        assert_eq!(gltf_review_resources_from_slice(&glb).unwrap(), expected);
+    }
+
     #[test]
     fn review_only_permits_resources_inside_the_snapshot() {
         assert_eq!(

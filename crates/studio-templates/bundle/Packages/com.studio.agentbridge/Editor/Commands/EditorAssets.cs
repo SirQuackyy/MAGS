@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using Newtonsoft.Json.Linq;
+using Unity.Collections;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -125,7 +126,7 @@ namespace Studio.AgentBridge
 
         // A local Git receipt is independent of the Editor import result. Require
         // the exact approved path, GUID and content before asking Unity to reload it.
-        [CliCommand("forge_preflight", Description = "Measure one staged Forge asset in a dedicated desktop scratch import.")]
+        [CliCommand("forge_preflight", Description = "Measure a reviewed asset and its verified siblings in a disposable desktop import.")]
         public static object VerifyScratch(JObject args)
         {
             string token = CliArgs.RequireStr(args, "token");
@@ -143,7 +144,7 @@ namespace Studio.AgentBridge
 
             string path = CliArgs.RequireStr(args, "path");
             string ext = Path.GetExtension(path);
-            if (!new[]{".glb", ".png", ".wav"}.Contains(ext) ||
+            if (!new[]{".glb", ".gltf", ".png", ".wav"}.Contains(ext) ||
                 path != "Assets/_Project/forge/Candidate" + ext)
                 throw new CliException("Only the copied candidate can be checked.");
 
@@ -151,7 +152,12 @@ namespace Studio.AgentBridge
                 ["path"]=path, ["sha256"]=CliArgs.RequireStr(args,"sha256"),
                 ["guid"]=GuidAt(path), ["metadata"]=Hash(path+".meta")
             };
-            var result = VerifyVariant(verify);
+            var resources = args["resources"] as JObject ?? new JObject();
+            if (resources.Count != 0 && ext != ".gltf" && ext != ".glb")
+                throw new CliException("Only glTF candidates can use linked resources.");
+            CheckScratchResources(path, resources);
+            var result = VerifyVariant(verify, scratch: true);
+            result["resources"] = CheckScratchResources(path, resources);
             var importer = AssetImporter.GetAtPath(path);
             if (!importer) throw new CliException("Unity did not load a candidate importer.");
             var package = UnityEditor.PackageManager.PackageInfo.FindForAssembly(importer.GetType().Assembly);
@@ -163,7 +169,70 @@ namespace Studio.AgentBridge
             return result;
         }
 
-        static JObject VerifyVariant(JObject args)
+        static JObject CheckScratchResources(string candidate, JObject resources)
+        {
+            if (resources.Count > 128)
+                throw new CliException("Too many scratch dependencies.");
+            string folder = Path.GetDirectoryName(candidate).Replace('\\', '/');
+            var hashes = new JObject();
+            foreach (var property in resources.Properties())
+            {
+                string name = property.Name;
+                bool meta = name.EndsWith(".meta", StringComparison.Ordinal);
+                string asset = meta ? name.Substring(0, name.Length - 5) : name;
+                string ext = Path.GetExtension(asset);
+                if (name.Length > 255 || name.Any(char.IsControl)
+                    || name.IndexOfAny(new[]{'/', '\\', ':', '#', '?', '%'}) >= 0
+                    || !new[]{".bin", ".png", ".jpg", ".jpeg"}.Contains(ext)
+                    || (meta && resources[asset] == null)
+                    || property.Value.Type != JTokenType.String)
+                    throw new CliException("Invalid scratch dependency.");
+                string path = folder + "/" + name;
+                CheckParts(path);
+                CheckLocal(path);
+                string hash = Hash(path);
+                if (hash != (string)property.Value)
+                    throw new CliException("A reviewed scratch dependency changed.");
+                hashes[name] = hash;
+            }
+            return hashes;
+        }
+
+        static float? ImportedMeshWidth(GameObject model)
+        {
+            var instances = model.GetComponentsInChildren<MeshFilter>(true)
+                .Select(filter => (mesh: filter.sharedMesh, transform: filter.transform))
+                .Concat(model.GetComponentsInChildren<SkinnedMeshRenderer>(true)
+                    .Select(renderer => (mesh: renderer.sharedMesh, transform: renderer.transform)))
+                .Where(instance => instance.mesh && instance.mesh.vertexCount != 0)
+                .ToArray();
+            // Measure the imported vertices in the authored pose. glTF accessors
+            // can declare the same bounds even when the linked positions differ.
+            const int vertexLimit = 1_000_000;
+            long vertexCount = instances.Sum(instance => (long)instance.mesh.vertexCount);
+            if (vertexCount == 0 || vertexCount > vertexLimit) return null;
+
+            float minimum = float.PositiveInfinity;
+            float maximum = float.NegativeInfinity;
+            foreach (var instance in instances)
+            {
+                using var data = MeshUtility.AcquireReadOnlyMeshData(instance.mesh);
+                using var vertices = new NativeArray<Vector3>(data[0].vertexCount, Allocator.Temp);
+                data[0].GetVertices(vertices);
+                var matrix = instance.transform.localToWorldMatrix;
+                foreach (var vertex in vertices)
+                {
+                    float x = matrix.MultiplyPoint3x4(vertex).x;
+                    if (float.IsNaN(x) || float.IsInfinity(x)) return null;
+                    minimum = Mathf.Min(minimum, x);
+                    maximum = Mathf.Max(maximum, x);
+                }
+            }
+            float width = maximum - minimum;
+            return float.IsInfinity(width) ? null : width;
+        }
+
+        static JObject VerifyVariant(JObject args, bool scratch = false)
         {
             string path = CliArgs.RequireStr(args, "path");
             string guid = CliArgs.RequireStr(args, "guid");
@@ -171,7 +240,8 @@ namespace Studio.AgentBridge
             CheckParts(path);
             var ext = Path.GetExtension(path);
             if (!path.StartsWith("Assets/_Project/", StringComparison.Ordinal) ||
-                !path.Contains("/forge/") || !new[]{".glb", ".png", ".wav"}.Contains(ext))
+                !path.Contains("/forge/") || (!new[]{".glb", ".png", ".wav"}.Contains(ext)
+                    && !(scratch && ext == ".gltf")))
                 throw new CliException("Select an imported Forge variant.");
             CheckLocal(path);
             CheckLocal(path + ".meta");
@@ -236,7 +306,7 @@ namespace Studio.AgentBridge
                 result["channels"]=clip.channels;
                 result["usable"]=clip.samples>0 && clip.channels>0 && clip.frequency>0;
             }
-            else if (ext == ".glb" && asset is GameObject model)
+            else if ((ext == ".glb" || ext == ".gltf") && asset is GameObject model)
             {
                 var meshes = model.GetComponentsInChildren<MeshFilter>(true).Select(m=>m.sharedMesh)
                     .Concat(model.GetComponentsInChildren<SkinnedMeshRenderer>(true).Select(m=>m.sharedMesh))
@@ -255,6 +325,8 @@ namespace Studio.AgentBridge
                 result["uniqueMeshes"]=unique.Length;
                 result["importedVertices"]=unique.Sum(mesh=>(long)mesh.vertexCount);
                 result["importedTriangles"]=triangles;
+                if (scratch && ImportedMeshWidth(model) is float width)
+                    result["widthMetres"] = width;
                 result["usable"]=meshes.Length>0;
             }
             return result;
