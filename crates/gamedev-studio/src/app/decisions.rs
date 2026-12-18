@@ -135,11 +135,12 @@ struct Batch {
     rows: Vec<ReviewItem>,
 }
 
-fn passing<'a>(items: &'a [ReviewItem], scope: Option<&str>) -> Vec<&'a ReviewItem> {
+pub(super) fn passing<'a>(items: &'a [ReviewItem], scope: Option<&str>) -> Vec<&'a ReviewItem> {
     let mut eligible: Vec<_> = items
         .iter()
         .filter(|i| {
             i.status == ReviewStatus::Pending
+                && i.feedback.is_none()
                 && i.auto_pass
                 && scope.is_none_or(|id| i.idea_id == id)
         })

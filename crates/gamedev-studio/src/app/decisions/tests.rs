@@ -77,7 +77,7 @@ fn passing_batch_rechecks_exact_visible_scope_and_mixed_eligibility() {
 #[test]
 fn stale_worktree_report_hash_revision_or_extra_files_block_the_entire_batch() {
     let rows = vec![row(1, "a", true), row(2, "a", true)];
-    let changes: [fn(&mut ReviewItem); 8] = [
+    let changes: [fn(&mut ReviewItem); 9] = [
         |r| r.worktree = "other".into(),
         |r| r.auto_report["approved"] = false.into(),
         |r| r.sha256 = "f".repeat(64),
@@ -85,6 +85,7 @@ fn stale_worktree_report_hash_revision_or_extra_files_block_the_entire_batch() {
         |r| r.previews.push("alternate.png".into()),
         |r| r.asset_id = None,
         |r| r.status = ReviewStatus::SentBack,
+        |r| r.feedback = Some("Previous revision needs review".into()),
         |r| r.path.push('2'),
     ];
     for change in changes {

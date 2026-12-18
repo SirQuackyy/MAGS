@@ -1,6 +1,6 @@
 use super::*;
 use crate::blueprint::{AssetKind, TaskContract};
-use crate::codex::client::fake::pair;
+use crate::codex::client::fake::{pair, FakeServer};
 use crate::review::{import_plan, ImportFailure, ImportReceipt, Recovery};
 use std::fs;
 use tokio::sync::Barrier;
@@ -62,7 +62,22 @@ async fn restarting_after_companion_records_approval_starts_one_dependent_worker
     review_dispatch(Scenario::CompanionInterrupted).await
 }
 
-async fn review_dispatch(scenario: Scenario) -> Result<()> {
+struct ReviewFixture {
+    _repo: tempfile::TempDir,
+    root: PathBuf,
+    cfg: StudioConfig,
+    studio: Arc<Studio>,
+    rx: crate::events::EventRx,
+    fake: FakeServer,
+    id: i64,
+    idea: String,
+    checkout: PathBuf,
+    staged: PathBuf,
+    bytes: Vec<u8>,
+    project_head: String,
+}
+
+async fn review_fixture() -> Result<ReviewFixture> {
     let repo = worktree::tests::init_repo();
     let root = repo.path().canonicalize()?;
     fs::write(
@@ -82,7 +97,7 @@ async fn review_dispatch(scenario: Scenario) -> Result<()> {
     cfg.unity.allow_batch = false;
     let (tx, rx) = crate::events::channel();
     let studio = Studio::open(&root, cfg.clone(), tx).await?;
-    let (client, mut fake) = pair();
+    let (client, fake) = pair();
     studio.inject_server(client).await;
 
     let mut bp = crate::blueprint::tests::sample();
@@ -141,6 +156,37 @@ async fn review_dispatch(scenario: Scenario) -> Result<()> {
         &[],
         &review::sha256_file(&staged)?,
     )?;
+    Ok(ReviewFixture {
+        _repo: repo,
+        root,
+        cfg,
+        studio,
+        rx,
+        fake,
+        id,
+        idea,
+        checkout,
+        staged,
+        bytes,
+        project_head,
+    })
+}
+
+async fn review_dispatch(scenario: Scenario) -> Result<()> {
+    let ReviewFixture {
+        _repo,
+        root,
+        cfg,
+        studio,
+        rx,
+        mut fake,
+        id,
+        idea,
+        checkout,
+        bytes,
+        project_head,
+        ..
+    } = review_fixture().await?;
     let before = worktree::git(&checkout, &["rev-parse", "HEAD"])?;
     let compared = import_plan(&studio.db.review_item(id)?.unwrap())?;
     let offer = if scenario.companion() {
@@ -470,5 +516,169 @@ async fn review_dispatch(scenario: Scenario) -> Result<()> {
         })
         .await?;
     }
+    Ok(())
+}
+
+const REVISION_NOTE: &str = "Use a wider blue outline.";
+const REVISION_TICKET: &str = "mags-desktop-run:fixture-revision";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn interrupted_companion_send_back_returns_to_review_before_worker_admission() -> Result<()> {
+    interrupted_send_back(false).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn interrupted_companion_send_back_preserves_evidence_after_worker_admission() -> Result<()> {
+    interrupted_send_back(true).await
+}
+
+async fn interrupted_send_back(worker_admitted: bool) -> Result<()> {
+    let ReviewFixture {
+        _repo,
+        root,
+        cfg,
+        studio,
+        mut fake,
+        id,
+        idea,
+        checkout,
+        staged,
+        bytes,
+        project_head,
+        ..
+    } = review_fixture().await?;
+    let pending = studio.db.review_item(id)?.context("Missing review")?;
+    let head = worktree::git(&checkout, &["rev-parse", "HEAD"])?;
+    let offer = crate::phone_assets::offer(&root, &pending)?;
+    let revision = crate::phone_assets::digest(&offer);
+    let decision = ReviewDecision::SendBack {
+        feedback: REVISION_NOTE.into(),
+    };
+    let sent_back = studio
+        .db
+        .phone_asset_decision(&root, id, &revision, REVISION_TICKET, &decision)?
+        .context("Companion revision was not recorded")?;
+    assert_eq!(sent_back.status, ReviewStatus::SentBack);
+    if worker_admitted {
+        // The production request starts this same turn after the durable decision.
+        // End its future after the server accepted the turn, before its response
+        // or a new submission can reach Studio.
+        let worker = tokio::spawn({
+            let studio = studio.clone();
+            let item = sent_back.clone();
+            async move {
+                let prompt = review::feedback_prompt(&item, REVISION_NOTE);
+                studio
+                    .inject_turn(&item.idea_id, item.role, &item.worktree, &prompt)
+                    .await
+            }
+        });
+        let thread = timeout(Duration::from_secs(10), fake.recv()).await?;
+        assert_eq!(thread["method"], "thread/start");
+        assert_eq!(
+            thread["params"]["cwd"].as_str().map(Path::new),
+            Some(checkout.as_path())
+        );
+        fake.reply(
+            &thread,
+            json!({"thread":{"id":"revise-thread"},"model":"fixture"}),
+        )
+        .await;
+        let turn = timeout(Duration::from_secs(10), fake.recv()).await?;
+        assert_eq!(turn["method"], "turn/start");
+        assert!(turn["params"]["input"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains(REVISION_NOTE));
+        fake.reply(
+            &turn,
+            json!({"turn":{"id":"revision-turn","items":[],"status":"inProgress"}}),
+        )
+        .await;
+        fs::write(&staged, b"partially revised bytes")?;
+        worker.abort();
+        assert!(worker.await.unwrap_err().is_cancelled());
+    }
+    studio.shutdown().await;
+    drop(studio);
+
+    let (tx, _rx) = crate::events::channel();
+    let reopened = Studio::open(&root, cfg.clone(), tx).await?;
+    let (client, mut fake) = pair();
+    reopened.inject_server(client).await;
+    let returned = reopened
+        .db
+        .review_item(id)?
+        .context("Missing recovered review")?;
+    assert_eq!(returned.status, ReviewStatus::Pending);
+    assert_eq!(returned.revision, pending.revision);
+    assert_eq!(returned.sha256, pending.sha256);
+    let saved_feedback = returned.feedback.as_deref().unwrap();
+    assert!(saved_feedback.starts_with(REVISION_NOTE));
+    assert!(saved_feedback.contains("Studio restarted before a new revision was confirmed"));
+    let mut permitted = cfg.autopilot;
+    permitted.enabled = true;
+    permitted.auto_accept_passing_assets = true;
+    assert!(crate::autopilot::should_auto_accept(&pending, &permitted));
+    assert!(!crate::autopilot::should_auto_accept(&returned, &permitted));
+    assert_eq!(
+        reopened.db.meta_get(REVISION_TICKET)?.as_deref(),
+        Some("started")
+    );
+
+    // Replay the original ticket, then try a different ticket with the original
+    // digest. A fresh offer requires the user to see the recovery feedback.
+    for ticket in ["fixture-revision", "fixture-obsolete-revision"] {
+        reopened
+            .clone()
+            .companion_request(
+                ticket.into(),
+                "asset-send-back".into(),
+                REVISION_NOTE.into(),
+                id.to_string(),
+                revision.clone(),
+            )
+            .await?;
+    }
+    assert_eq!(
+        reopened
+            .db
+            .meta_get("mags-desktop-run:fixture-obsolete-revision")?
+            .as_deref(),
+        Some("stale")
+    );
+    assert_eq!(reopened.resume_incomplete()?, 1);
+    assert!(timeout(Duration::from_millis(300), fake.recv())
+        .await
+        .is_err());
+    assert_eq!(
+        reopened.db.review_item(id)?.unwrap().feedback,
+        returned.feedback
+    );
+    assert_eq!(
+        reopened.load_dag(&idea)?.get("hook").unwrap().status,
+        TaskStatus::AwaitingReview
+    );
+    assert_eq!(
+        reopened.load_dag(&idea)?.get("wire").unwrap().status,
+        TaskStatus::Pending
+    );
+    assert_eq!(worktree::git(&checkout, &["rev-parse", "HEAD"])?, head);
+    assert_eq!(worktree::git(&root, &["rev-parse", "HEAD"])?, project_head);
+    assert!(ImportReceipt::read(&reopened.db, &returned)?.is_none());
+    if worker_admitted {
+        assert_eq!(fs::read(&staged)?, b"partially revised bytes");
+        assert!(reopened
+            .clone()
+            .review_decision(id, ReviewDecision::Accept)
+            .await
+            .is_err());
+    } else {
+        assert_eq!(fs::read(&staged)?, bytes);
+        let fresh = crate::phone_assets::offer(&root, &returned)?;
+        assert_ne!(crate::phone_assets::digest(&fresh), revision);
+    }
+    eprintln!("reopened review #{id} after interrupted Send Back · worker admitted {worker_admitted} · no replay");
+    reopened.shutdown().await;
     Ok(())
 }

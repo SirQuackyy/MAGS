@@ -990,6 +990,24 @@ impl Db {
         Ok(())
     }
 
+    /// Call once at startup under the project's exclusive engine lease.
+    /// The previous owner may have dispatched the turn, so only reopen the review.
+    pub(crate) fn reopen_interrupted_reviews(&self) -> Result<usize> {
+        let message = "Studio restarted before a new revision was confirmed. Check the staged file and any agent work before requesting another revision.";
+        self.with(|c| {
+            c.execute(
+                "UPDATE review_items
+                 SET status='pending', decided_ms=NULL,
+                     feedback=CASE WHEN COALESCE(feedback, '')='' THEN ?1
+                                   ELSE feedback || char(10,10) || ?1 END
+                 WHERE status='sent-back'
+                   AND NOT EXISTS (SELECT 1 FROM meta
+                       WHERE key IN ('mags-cancelled:'||idea_id,'mags-deleted:'||idea_id))",
+                [message],
+            )
+        })
+    }
+
     // Reserve the exact pending revision before touching files. No competing decision or
     // resubmission can interleave with the move. A failed Git operation may still require
     // manual worktree recovery and must never be retried automatically.

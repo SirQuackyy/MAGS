@@ -252,6 +252,12 @@ impl Studio {
         studio.recover_empty_inspections();
         studio.recover_planning()?;
         studio.db.reconcile_retries()?;
+        let interrupted_reviews = studio.db.reopen_interrupted_reviews()?;
+        if interrupted_reviews > 0 {
+            studio.log(Level::Warn, "review", format!(
+                "Returned {interrupted_reviews} interrupted asset revision(s) to Review. Inspect the staged files before deciding."
+            ));
+        }
         studio.refresh_integrations().await;
         studio.start_pollers();
         Ok(studio)

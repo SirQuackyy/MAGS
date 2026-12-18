@@ -1390,8 +1390,8 @@ impl StudioApp {
             .flex_col()
             .gap_3()
             .child(sections.panel("Review queue")
-                .when(self.review.iter().any(|i| i.status == ReviewStatus::Pending && i.auto_pass), |d| {
-                d.child(button("accept-all", "✔ Accept all items that passed the automated checks", OK).on_click(self.passing_click(cx)))
+                .when(!decisions::passing(&self.review, self.model.selected_idea.as_deref()).is_empty(), |d| {
+                d.child(button("accept-all", "✔ Accept passing submissions awaiting their first decision", OK).on_click(self.passing_click(cx)))
             })
                 .children(items.into_iter().take(80).map(|it| {
                 let id = it.id;
@@ -1431,6 +1431,10 @@ impl StudioApp {
                 .when_some(sel_item, |d, it| {
                 let pending = it.status == ReviewStatus::Pending;
                 d.child(section("INSPECTOR"))
+                    .when_some(it.feedback.clone(), |d, note| {
+                        d.child(section("PREVIOUS REVIEW FEEDBACK"))
+                            .child(div().text_xs().text_color(rgb(TEXT)).child(note))
+                    })
                     .child(self.preview.clone())
                     .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} · {} · asset id {}", it.idea_id, it.role.display_name(), it.asset_id.clone().unwrap_or("-".into()))))
                     .when(!it.notes.is_empty(), |d| d.child(div().text_xs().text_color(rgb(TEXT)).child(format!("Agent notes: {}", it.notes))))

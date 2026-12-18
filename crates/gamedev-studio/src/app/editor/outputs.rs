@@ -1983,6 +1983,14 @@ impl StudioApp {
             info = info
                 .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title.clone()))
                 .child(label(shown.map(|c|c.destination.clone()).unwrap_or_else(||item.rel.to_string_lossy().to_string())));
+            if let Some(feedback) = item
+                .review
+                .as_deref()
+                .and_then(|review| review.feedback.as_deref())
+                .filter(|note| !note.trim().is_empty())
+            {
+                info = info.child(section("REVIEW FEEDBACK")).child(feedback.to_owned());
+            }
             if let Some(l) = &b.loaded {
                 info = info
                     .child(
@@ -2185,9 +2193,6 @@ impl StudioApp {
                             }),
                     )
                     .child(r.notes.clone());
-                if let Some(feedback) = r.feedback.as_deref().filter(|text| !text.trim().is_empty()) {
-                    info = info.child(section("REVIEW FEEDBACK")).child(feedback.to_owned());
-                }
                 if let Some(dest) = r
                     .destination
                     .as_ref()
