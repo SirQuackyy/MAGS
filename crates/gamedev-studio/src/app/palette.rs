@@ -490,10 +490,17 @@ impl StudioApp {
                     .when(!h.item.detail.is_empty(), |d| d.child(div().max_w(px(200.)).truncate().text_xs().text_color(rgb(MUTED)).child(h.item.detail.clone())))
                     .when(!h.item.keys.is_empty(), |d| d.child(chip(h.item.keys.clone(), MUTED)))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(batch)=&ticket {
-                            if !this.palette_open || !window.is_window_active() || cx.active_window()!=Some(window.window_handle())
-                                || window.pending_input().is_some()
-                                || !batch.as_ref().zip(this.palette_batch_token()).is_some_and(|(before,now)|before.ptr_eq(&now)) {return}
+                        if !this.palette_open || !window.is_window_active()
+                            || cx.active_window() != Some(window.window_handle())
+                        {
+                            return;
+                        }
+                        if let Some(batch) = &ticket {
+                            if window.pending_input().is_some()
+                                || !batch.as_ref().zip(this.palette_batch_token()).is_some_and(|(before, now)| before.ptr_eq(&now))
+                            {
+                                return;
+                            }
                         }
                         this.close_palette(window, cx);
                         this.run_cmd(cmd.clone(), cx);
@@ -503,10 +510,11 @@ impl StudioApp {
         }
         div()
             .absolute()
-            .top(px(48.))
-            .left_0()
-            .right_0()
+            .inset_0()
+            .pt(px(48.))
+            .occlude()
             .flex()
+            .items_start()
             .justify_center()
             .child(
                 div()
