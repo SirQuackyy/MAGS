@@ -4,7 +4,7 @@
 use super::acceptance::Outcome;
 use anyhow::{bail, ensure, Context, Result};
 use roxmltree::Node;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug)]
 pub(in crate::engine) struct Assessment {
@@ -81,6 +81,50 @@ fn passed(case: Node<'_, '_>) -> bool {
         && !case.descendants().any(|n| n.has_tag_name("failure"))
 }
 
+fn observed_cases<'a, 'input>(root: Node<'a, 'input>) -> Result<Vec<Node<'a, 'input>>> {
+    let mut ids = BTreeSet::new();
+    let mut names = BTreeMap::new();
+    let cases: Vec<_> = root
+        .descendants()
+        .filter(|node| node.has_tag_name("test-case"))
+        .collect();
+    for &case in &cases {
+        let name = ["fullname", "name", "methodname"]
+            .iter()
+            .filter_map(|&key| case.attribute(key))
+            .find(|name| !name.trim().is_empty())
+            .context("Missing Unity test identity")?;
+        let id = case.attribute("id");
+        if let Some(id) = id {
+            ensure!(
+                !id.trim().is_empty() && ids.insert(id),
+                "Duplicate or empty Unity runner ID · {}",
+                describe(case)
+            );
+        }
+        let assembly = case.ancestors().find(|node| {
+            node.has_tag_name("test-suite") && node.attribute("type") == Some("Assembly")
+        });
+        // Distinct runner IDs can represent parameterized cases with the
+        // same display name. Without IDs, repeated names in the same
+        // assembly and fixture cannot prove separate executions.
+        let class = if case.attribute("fullname").is_some_and(|full| full == name) {
+            ""
+        } else {
+            case.attribute("classname").unwrap_or_default()
+        };
+        let identity = (assembly.map(|node| node.id().get()), class, name);
+        if let Some(previous_has_id) = names.insert(identity, id.is_some()) {
+            ensure!(
+                previous_has_id && id.is_some(),
+                "Duplicate Unity test without distinct runner IDs · {}",
+                describe(case)
+            );
+        }
+    }
+    Ok(cases)
+}
+
 /// Assessing a test run records deferrals for the task log. Releasing a
 /// candidate additionally requires real execution of every named case.
 pub(super) fn require_passes(
@@ -89,7 +133,8 @@ pub(super) fn require_passes(
     full_suite: bool,
 ) -> Result<()> {
     let doc = roxmltree::Document::parse(text)?;
-    let cases = doc.descendants().filter(|n| n.has_tag_name("test-case"));
+    let cases = observed_cases(doc.root_element())?;
+    let cases = cases.iter().copied();
     let rejection = |case: Node<'_, '_>, binding: &str| {
         let state = match case.attribute("result") {
             Some("Skipped") => Outcome::Skipped,
@@ -344,10 +389,7 @@ pub(in crate::engine) fn assess(
 ) -> Result<Assessment> {
     let doc = roxmltree::Document::parse(text)?;
     let root = doc.root_element();
-    let cases: Vec<_> = root
-        .descendants()
-        .filter(|n| n.has_tag_name("test-case"))
-        .collect();
+    let cases = observed_cases(root)?;
     if let Some(failed) = cases.iter().find(|c| {
         c.attribute("result") == Some("Failed")
             || c.descendants().any(|n| n.has_tag_name("failure"))
@@ -593,4 +635,31 @@ mod tests {
         let skipped = PEER.replace("Passed", "Skipped");
         assert!(require_named(&skipped, None).is_err());
     }
+
+    #[test]
+    fn duplicate_or_anonymous_cases_cannot_inflate_a_passing_run() {
+        let first = r#"<test-case id="1-2" fullname="Game.Case(1)" methodname="Case" result="Passed"/>"#;
+        let run = |entries: &str| {
+            format!(r#"<test-run total="2" passed="2" failed="0" skipped="0" inconclusive="0" result="Passed"><test-suite type="Assembly">{first}{entries}</test-suite></test-run>"#)
+        };
+        let required = BTreeSet::from(["Game.Case".to_owned()]);
+        for (xml, reason) in [
+            (run(first), "Duplicate or empty Unity runner ID"),
+            (run(&first.replace("Game.Case(1)", "Game.Case(2)")), "Duplicate or empty Unity runner ID"),
+            (run(&first.replace(r#"id="1-2" "#, "")), "Duplicate Unity test"),
+            (run(r#"<test-case result="Passed"/>"#), "Missing Unity test identity"),
+        ] {
+            assert!(assess(&xml, None).unwrap_err().to_string().contains(reason));
+            assert!(require_passes(&xml, Some(&required), false).unwrap_err().to_string().contains(reason));
+        }
+        for valid in [
+            first.replace("1-2", "1-3").replace("Game.Case(1)", "Game.Case(2)"),
+            first.replace("1-2", "1-3"), // NUnit may assign duplicate display names.
+        ] {
+            let xml = run(&valid);
+            assert_eq!(assess(&xml, Some(&required)).unwrap().summary, "2 passed");
+            assert!(require_passes(&xml, Some(&required), true).is_ok());
+        }
+    }
+
 }

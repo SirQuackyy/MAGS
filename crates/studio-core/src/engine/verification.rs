@@ -1076,6 +1076,24 @@ mod tests {
         studio.db.set_blueprint(&id, &bp)?;
         studio.verify_tool(&id, &runs, &base, &head)?;
         review(&runs)?.recheck(dir.path())?;
+
+        // Even if the archived digest and declared counts agree with the
+        // replacement XML, two records of one test are not two executions.
+        let mut duplicate = runs.clone();
+        let staged = duplicate.iter_mut().find(|run| run.stage == "EditMode").unwrap();
+        let evidence = archive::run(dir.path(), &head, &staged.archive)?.join("EditMode.xml");
+        let original = fs::read_to_string(&evidence)?;
+        let repeated = original
+            .replace(r#"passed="1" total="1""#, r#"passed="2" total="2""#)
+            .replace("</test-run>", r#"<test-case result="Passed" name="Fixture"/></test-run>"#);
+        fs::write(&evidence, &repeated)?;
+        staged.result = "2 passed".into();
+        staged.xml = Some(crate::phone_assets::digest(&repeated));
+        assert!(studio.verify_tool(&id, &duplicate, &base, &head)
+            .unwrap_err().to_string().contains("Duplicate Unity test"));
+        assert!(review(&duplicate).unwrap_err().to_string().contains("Duplicate Unity test"));
+        fs::write(&evidence, original)?;
+        review(&runs)?.recheck(dir.path())?;
         bp.test_plan[0].name = "MissingFixtureCase".into();
         studio.db.set_blueprint(&id, &bp)?;
         assert!(studio

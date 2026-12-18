@@ -324,12 +324,13 @@ mod tests {
     use super::*;
     #[test]
     fn never_count_empty_inconsistent_or_failed_reports_as_a_pass() {
-        let xml = r#"<test-run passed="1" total="1" skipped="0" failed="0" inconclusive="0" result="Passed"><test-case result="Passed"/></test-run>"#;
+        let xml = r#"<test-run passed="1" total="1" skipped="0" failed="0" inconclusive="0" result="Passed"><test-case name="RepairFixture" result="Passed"/></test-run>"#;
         assert!(test_summary(xml).is_ok());
         for bad in [
             xml.replace("total=\"1\"", "total=\"0\""),
             xml.replace("skipped=\"0\"", "skipped=\"1\""),
             xml.replace("Passed", "Failed"),
+            xml.replace("name=\"RepairFixture\" ", ""),
             "no result".into(),
         ] {
             assert!(test_summary(&bad).is_err())
