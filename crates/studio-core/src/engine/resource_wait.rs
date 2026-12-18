@@ -163,7 +163,13 @@ impl Studio {
         if resource == "desktop checkpoint storage" && !checkpoint_disk_ready(&self.paths.root) {
             return Ok(false);
         }
-        if resource.starts_with("Unity") && !crate::unity::batch_available()? {
+        if let Some(needed) = crate::engine::verification::storage::needed_from_report(&resource) {
+            if !crate::engine::verification::storage::check_job_storage(&self.paths.root, needed) {
+                return Ok(false);
+            }
+        }
+        if (resource.starts_with("Unity") || crate::engine::verification::storage::needed_from_report(&resource).is_some())
+            && !crate::unity::batch_available()? {
             return Ok(false);
         }
         Ok(true)

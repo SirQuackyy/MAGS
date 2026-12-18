@@ -1,6 +1,7 @@
 //! Run executable contracts against repository objects, never an agent's checkout.
 //! Results are scoped to an exact commit and retained outside the exported project.
 use super::*;
+pub(super) mod storage;
 mod suite;
 // v5 seals Unity's console evidence at exit. Legacy failures can be
 // checked once on this verifier without re-running the producing tasks.
@@ -78,59 +79,83 @@ fn input_roots() -> impl Iterator<Item = &'static str> {
     project_graph::UNITY_ROOTS.into_iter().chain(["Tests"])
 }
 
-fn export(root: &Path, head: &str) -> Result<(tempfile::TempDir, BTreeMap<String, String>)> {
+fn export(root: &Path, head: &str) -> Result<(tempfile::TempDir, BTreeMap<String, String>, u64)> {
     let repo = Repository::open(root)?;
     let files = project_graph::files(&repo, head, input_roots())?;
     ensure!(
         files.contains_key("ProjectSettings/ProjectVersion.txt"),
         "No Unity project at the required revision"
     );
-    let dir = tempfile::Builder::new().prefix("mags-check-").tempdir()?;
-    let mut hashes = BTreeMap::new();
-    for (path, oid) in files {
-        ensure!(
-            !path.contains([':', '\\'])
-                && path
-                    .split('/')
-                    .all(|c| !matches!(c, "" | "." | ".." | ".git")),
-            "Invalid Unity input"
-        );
-        let target = dir.path().join(&path);
-        fs::create_dir_all(target.parent().unwrap())?;
-        let b = repo.find_blob(oid)?;
-        let mut f = fs::File::create_new(&target)?;
-        if b.content()
-            .starts_with(b"version https://git-lfs.github.com/spec/v1\n")
-        {
-            let sha = std::str::from_utf8(b.content())?
-                .lines()
-                .find_map(|s| s.strip_prefix("oid sha256:"))
-                .filter(|h| h.len() == 64 && h.bytes().all(|c| c.is_ascii_hexdigit()))
-                .context("Invalid LFS hash")?;
-            let p = repo
-                .commondir()
-                .join("lfs/objects")
-                .join(&sha[..2])
-                .join(&sha[2..4])
-                .join(sha);
-            std::io::copy(
-                &mut fs::File::open(p)
-                    .with_context(|| format!("Missing cached LFS content for {path}"))?,
-                &mut f,
-            )?;
-            drop(f);
-            ensure!(
-                review::sha256_file(&target)? == sha,
-                "Wrong LFS bytes for {path}"
-            );
-            hashes.insert(path, sha.to_owned());
-        } else {
-            f.write_all(b.content())?;
-            drop(f);
-            hashes.insert(path, review::sha256_file(&target)?);
-        }
+    let mut bytes = 0u64;
+    let odb = repo.odb()?;
+    for (path, oid) in &files {
+        let (len, _) = odb.read_header(*oid)?;
+        let expanded = if len <= 1024 {
+            let blob = repo.find_blob(*oid)?;
+            if blob.content().starts_with(b"version https://git-lfs.github.com/spec/v1\n") {
+                std::str::from_utf8(blob.content())?.lines()
+                    .find_map(|line| line.strip_prefix("size "))
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .with_context(|| format!("Invalid LFS size for {path}"))?
+            } else { len as u64 }
+        } else { len as u64 };
+        bytes = bytes.saturating_add(expanded);
     }
-    Ok((dir, hashes))
+    let needed = storage::required_space(bytes, files.len());
+    let dir = storage::select_scratch(needed)?;
+    let write_files = (|| -> Result<BTreeMap<String, String>> {
+        let mut hashes = BTreeMap::new();
+        for (path, oid) in files {
+            ensure!(
+                !path.contains([':', '\\'])
+                    && path
+                        .split('/')
+                        .all(|c| !matches!(c, "" | "." | ".." | ".git")),
+                "Invalid Unity input"
+            );
+            let target = dir.path().join(&path);
+            fs::create_dir_all(target.parent().unwrap())?;
+            let b = repo.find_blob(oid)?;
+            let mut f = fs::File::create_new(&target)?;
+            if b.content()
+                .starts_with(b"version https://git-lfs.github.com/spec/v1\n")
+            {
+                let sha = std::str::from_utf8(b.content())?
+                    .lines()
+                    .find_map(|s| s.strip_prefix("oid sha256:"))
+                    .filter(|h| h.len() == 64 && h.bytes().all(|c| c.is_ascii_hexdigit()))
+                    .context("Invalid LFS hash")?;
+                let p = repo
+                    .commondir()
+                    .join("lfs/objects")
+                    .join(&sha[..2])
+                    .join(&sha[2..4])
+                    .join(sha);
+                std::io::copy(
+                    &mut fs::File::open(p)
+                        .with_context(|| format!("Missing cached LFS content for {path}"))?,
+                    &mut f,
+                )?;
+                drop(f);
+                ensure!(
+                    review::sha256_file(&target)? == sha,
+                    "Wrong LFS bytes for {path}"
+                );
+                hashes.insert(path, sha.to_owned());
+            } else {
+                f.write_all(b.content())?;
+                drop(f);
+                hashes.insert(path, review::sha256_file(&target)?);
+            }
+        }
+        Ok(hashes)
+    })();
+    let hashes = write_files.map_err(|e| if storage::disk_full(&e) {
+        storage::Hold { needed }.into()
+    } else {
+        e
+    })?;
+    Ok((dir, hashes, needed))
 }
 fn unchanged(dir: &Path, expected: &BTreeMap<String, String>) -> Result<()> {
     for root in input_roots() {
@@ -484,13 +509,17 @@ impl Studio {
         };
         let root = self.paths.root.clone();
         let sha = head.to_string();
-        let (dir, hashes) = tokio::task::spawn_blocking(move || export(&root, &sha)).await??;
+        if !storage::archive_ready(&root) {
+            return Err(storage::Hold { needed: storage::required_space(0, 0) }.into());
+        }
+        let (dir, hashes, needed) = tokio::task::spawn_blocking(move || export(&root, &sha)).await??;
         let out = self.paths.studio_dir().join("verification").join(head);
-        fs::create_dir_all(&out)?;
-        let logs = tempfile::Builder::new()
-            .prefix("run-")
-            .tempdir_in(out)?
-            .keep();
+        let logs = (|| -> Result<PathBuf> {
+            fs::create_dir_all(&out)?;
+            Ok(tempfile::Builder::new().prefix("run-").tempdir_in(out)?.keep())
+        })().map_err(|error| if storage::disk_full(&error) {
+            storage::Hold { needed }.into()
+        } else { error })?;
         for (key, stage) in [
             ("compile", "Compile"),
             ("edit-mode", "EditMode"),
@@ -524,8 +553,13 @@ impl Studio {
                 "Existing results cannot authorize a new run"
             );
             let mut cmd = tokio::process::Command::new(&exe);
+            let temp = dir.path().join(".mags-temp");
+            fs::create_dir_all(&temp)?;
             cmd.kill_on_drop(true)
                 .current_dir(dir.path())
+                .env("TMPDIR", &temp)
+                .env("TMP", &temp)
+                .env("TEMP", &temp)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -547,7 +581,7 @@ impl Studio {
                     .env("MAGS_FIXTURE_LOG", &stream)
                     .env("MAGS_FIXTURE_XML", &xml);
             }
-            let status = cmd.status().await?;
+            let status = cmd.status().await.map_err(|error| storage::classify_io(error.into(), needed))?;
             if !status.success() {
                 let issue = fs::read_to_string(&xml)
                     .ok()
@@ -555,9 +589,20 @@ impl Studio {
                     .and_then(suite_issue)
                     .map(|reason| format!(" {reason}"))
                     .unwrap_or_default();
+                let exhausted = fs::metadata(&stream)
+                    .is_ok_and(|info| info.len() <= 2 * 1024 * 1024)
+                    && fs::read_to_string(&stream).is_ok_and(|log| {
+                        log.contains("ENOSPC")
+                            || log.to_ascii_lowercase().contains("no space left on device")
+                    });
+                if exhausted {
+                    return Err(anyhow::Error::new(storage::Hold { needed })
+                        .context(format!("{stage} ran out of storage. See {}", stream.display())));
+
+                }
                 bail!("{stage} failed ({status}).{issue} See {}", stream.display());
             }
-            let sealed_log=seal_log(&stream,&log)?;
+            let sealed_log = seal_log(&stream, &log).map_err(|error| storage::classify_io(error, needed))?;
             let (result, xml, deferred) = if key == "compile" {
                 (
                     required.compile_summary(),
@@ -565,7 +610,7 @@ impl Studio {
                     required.external.iter().cloned().collect::<Vec<_>>(),
                 )
             } else {
-                let text = fs::read_to_string(&xml)?;
+                let text = fs::read_to_string(&xml).map_err(|error| storage::classify_io(error.into(), needed))?;
                 let assessed = suite(&text, required.names.get(key)).with_context(|| {
                     format!("{stage} verification incomplete. See {}", xml.display())
                 })?;
@@ -730,7 +775,7 @@ mod tests {
         fs::write(root.join(REPLAY), "local edit")?;
         fs::write(root.join("Tests/local.json"), "untracked")?;
 
-        let (dir, hashes) = export(root, &head)?;
+        let (dir, hashes, _) = export(root, &head)?;
         let copy = dir.path();
         let replay = copy.join(REPLAY);
         assert_eq!(fs::read(&replay)?, b"pinned");
@@ -764,7 +809,7 @@ mod tests {
         fs::create_dir_all(root.join("Tests/Replays"))?;
         fs::write(root.join("Tests/Replays/a.json"), "recording")?;
         let head = crate::worktree::commit_all(root, "regular fixture")?.unwrap();
-        let (dir, hashes) = export(root, &head)?;
+        let (dir, hashes, _) = export(root, &head)?;
         fs::remove_dir_all(dir.path().join("Tests"))?;
         symlink(root.join("Tests"), dir.path().join("Tests"))?;
         assert!(unchanged(dir.path(), &hashes).is_err());
@@ -957,5 +1002,74 @@ mod tests {
         let xml = r#"<test-run passed="1" total="1" skipped="0" failed="0" inconclusive="0" result="Passed"><test-case result="Passed" name="OldTest"/></test-run>"#;
         assert!(suite(xml, Some(&BTreeSet::from(["NewTest".to_owned()]))).is_err());
         assert!(suite(xml, Some(&BTreeSet::from(["OldTest".to_owned()]))).is_ok());
+    }
+}
+
+
+#[derive(Serialize, Deserialize)]
+struct SavedVerification {
+    head: String,
+    input: String,
+    summary: String,
+}
+
+impl Studio {
+    fn saved_verification_key(idea: &str, task: &str) -> String {
+        format!("saved-verification-v1:{idea}:{task}")
+    }
+
+    pub(super) async fn finish_or_wait_for_verification(
+        &self, idea: &str, node: &crate::dag::TaskNode, checkout: &Path, summary: &str,
+    ) -> Result<TaskStatus> {
+        if self.execution_plan(idea)?.is_none() {
+            self.seal_delivery(idea, node, checkout, summary).await?;
+            return Ok(TaskStatus::Done);
+        }
+        let key = Self::saved_verification_key(idea, &node.id);
+        let input = self.db.meta_get(&format!("inputs-v1:{idea}:{}", node.id))?
+            .context("Missing input receipt before verification")?;
+        let head = worktree::git(checkout, &["rev-parse", "HEAD"])?.trim().to_owned();
+        let saved = SavedVerification {
+            head,
+            input: crate::phone_assets::digest(&input),
+            summary: summary.to_owned(),
+        };
+        self.db.meta_set(&key, &serde_json::to_string(&saved)?)?;
+        self.check_saved_output(idea, node, checkout, &saved).await
+    }
+
+    pub(super) async fn resume_saved_verification(
+        &self, idea: &str, node: &crate::dag::TaskNode,
+    ) -> Result<Option<TaskStatus>> {
+        let Some(raw) = self.db.meta_get(&Self::saved_verification_key(idea, &node.id))? else {
+            return Ok(None);
+        };
+        let saved: SavedVerification = serde_json::from_str(&raw)?;
+        let (checkout, _) = self.task_checkout(idea, node)?;
+        self.check_saved_output(idea, node, &checkout, &saved).await.map(Some)
+    }
+
+    async fn check_saved_output(
+        &self, idea: &str, node: &crate::dag::TaskNode, checkout: &Path, saved: &SavedVerification,
+    ) -> Result<TaskStatus> {
+        ensure!(self.execution_plan(idea)?.is_some(), "Saved verification has no active plan");
+        let input = self.db.meta_get(&format!("inputs-v1:{idea}:{}", node.id))?
+            .context("Missing saved verification input")?;
+        let (_, branch) = self.task_checkout(idea, node)?;
+        ensure!(
+            crate::phone_assets::digest(&input) == saved.input
+                && worktree::git(checkout, &["rev-parse", "HEAD"])?.trim() == saved.head
+                && worktree::git(checkout, &["branch", "--show-current"])?.trim() == branch
+                && worktree::git(checkout, &["status", "--porcelain", "--untracked-files=all"])?.is_empty(),
+            "Saved verification input changed. Review the checkpoint before continuing."
+        );
+        match self.seal_delivery(idea, node, checkout, &saved.summary).await {
+            Ok(()) => Ok(TaskStatus::Done),
+            Err(error) => {
+                let Some(hold) = error.downcast_ref::<storage::Hold>() else { return Err(error) };
+                self.db.defer_active_worker(idea, &node.id, &hold.to_string(), crate::db::now_ms(), node.status)?;
+                Ok(TaskStatus::Pending)
+            }
+        }
     }
 }

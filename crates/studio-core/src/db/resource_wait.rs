@@ -10,6 +10,18 @@ impl Db {
         resource: &str,
         now: i64,
     ) -> Result<Option<i64>> {
+        self.defer_active_worker(idea, id, resource, now, TaskStatus::Running)
+    }
+
+    pub(crate) fn defer_active_worker(
+        &self,
+        idea: &str,
+        id: &str,
+        resource: &str,
+        now: i64,
+        expected: TaskStatus,
+    ) -> Result<Option<i64>> {
+        anyhow::ensure!(matches!(expected, TaskStatus::Running | TaskStatus::AwaitingReview));
         let mut c = self.conn.lock();
         let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let count: i64 = tx
@@ -23,9 +35,9 @@ impl Db {
         let delay = (10_i64 << count.clamp(0, 6)).min(600);
         let msg=format!("Waiting for {resource}. Automatic retry after {delay}s once available. Preserve existing changes and resume only unfinished verification.");
         let changed=tx.execute("UPDATE tasks SET status='pending',updated_ms=?3,summary=?4||char(10)||substr(COALESCE(summary,''),1,3300)
-            WHERE idea_id=?1 AND task_id=?2 AND status='running'
+            WHERE idea_id=?1 AND task_id=?2 AND status=?5
             AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('mags-cancelled:'||?1,'mags-deleted:'||?1,'mags-pause:'||?1,'mags-pause:'||?1||'/'||?2,'mags-drain:'||?1||'/'||?2))",
-            params![idea,id,now,msg])?;
+            params![idea,id,now,msg,enum_str(&expected)])?;
         if changed != 1 {
             return Ok(None);
         }

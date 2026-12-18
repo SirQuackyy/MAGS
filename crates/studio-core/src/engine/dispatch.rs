@@ -60,7 +60,13 @@ impl Studio {
                 "Waiting for the previous checkpoint to finish".into()
             } else if let Ok(Some((r, at))) = self.db.worker_resource(idea, &n.id) {
                 if now < at || !self.resource_ready(idea, &n.id).unwrap_or(false) {
-                    format!("Waiting for {r} · automatic retry")
+                    if r == "desktop checkpoint storage"
+                        || crate::engine::verification::storage::needed_from_report(&r).is_some()
+                    {
+                        "Waiting for disk space · automatic retry".into()
+                    } else {
+                        format!("Waiting for {r} · automatic retry")
+                    }
                 } else {
                     eligible.push(n.id.clone());
                     continue;

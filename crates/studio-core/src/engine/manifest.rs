@@ -823,8 +823,27 @@ mod tests {
         let a = s.snapshot(&id, first, &bp, plan.clone())?;
         assert!(s.seal_delivery(&id, first, &a, "All done").await.is_err());
         fs::write(a.join(FILE), "class Declared {}\n")?;
-        commit_all(&a, "deliver core")?;
-        s.seal_delivery(&id, first, &a, "Ready").await?;
+        let output = commit_all(&a, "deliver core")?.unwrap();
+        let key = format!("saved-verification-v1:{id}:core");
+        let input = s.db.meta_get(&format!("inputs-v1:{id}:core"))?.unwrap();
+        let resume = json!({
+            "head": output,
+            "input": crate::phone_assets::digest(&input),
+            "summary": "Ready"
+        });
+        s.db.meta_set(&key, &resume.to_string())?;
+        let hold = crate::engine::verification::storage::Hold { needed: 4 * 1024 * 1024 * 1024 };
+        assert!(s.db.defer_active_worker(&id, "core", &hold.to_string(), crate::db::now_ms() - 60_000,
+            TaskStatus::Running)?.is_some());
+        assert_eq!(s.db.tasks(&id)?[0].0.status, TaskStatus::Pending);
+        assert!(s.db.reserve_task(&id, "core")?);
+        fs::write(a.join(FILE), "class Unreviewed {}\n")?;
+        assert!(s.resume_saved_verification(&id, first).await.is_err());
+        assert!(s.db.meta_get(&key)?.is_some());
+        fs::write(a.join(FILE), "class Declared {}\n")?;
+        assert_eq!(s.resume_saved_verification(&id, first).await?, Some(TaskStatus::Done));
+        assert!(s.db.meta_get(&key)?.is_none());
+        assert!(s.db.worker_resource(&id, "core")?.is_none());
         let saved = s.db.tasks(&id)?;
         assert_eq!(saved[0].0.status, TaskStatus::Done);
         assert_eq!(saved[0].2.as_deref(), Some("Ready"));

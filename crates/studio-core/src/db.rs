@@ -579,6 +579,8 @@ impl Db {
                 AND NOT EXISTS (SELECT 1 FROM meta WHERE key IN ('mags-cancelled:'||?1,'mags-deleted:'||?1))",
                 params![idea,task,enum_str(&expected),summary,now_ms()])?;
             if count==1 {
+                tx.execute("DELETE FROM meta WHERE key=?1", [format!("saved-verification-v1:{idea}:{task}")])?;
+                tx.execute("DELETE FROM resource_wait WHERE idea_id=?1 AND task_id=?2", params![idea,task])?;
                 if let Some(proof)=receipt {
                     tx.execute("INSERT INTO meta(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                         params![format!("output-v1:{idea}:{task}"),proof])?;
