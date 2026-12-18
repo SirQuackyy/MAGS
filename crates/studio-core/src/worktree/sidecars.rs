@@ -275,7 +275,8 @@ pub(crate) fn resolve_dependency_index(
                 .or_else(|| super::automatic::append_both(&before, &one, &two))
         } else {
             super::automatic::parallel_notes(repo, &path, &one, &two, a.id(), b.id())
-        }.context("Overlapping note edits")?;
+        }.or_else(|| super::automatic::deduplicated_note(&one, &two))
+            .context("Overlapping note edits")?;
         notes.push((path, repo.blob(text.as_bytes())?));
     }
     if !sidecars.is_empty() {
