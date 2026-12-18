@@ -595,6 +595,7 @@ pub fn command() -> Result<bool> {
         let mut announced = false;
         let started = std::time::Instant::now();
         let mut verified = started;
+        let mut limits_read = started;
         let mut publication_failed=false;
         let mut blocked=false;
         loop {
@@ -604,6 +605,10 @@ pub fn command() -> Result<bool> {
                 break;
             }
             while b.rx.try_recv().is_ok() {}
+            if limits_read.elapsed() >= Duration::from_secs(6) {
+                b.refresh_worker_limits();
+                limits_read = std::time::Instant::now();
+            }
             if let Some(s) = b.studio() {
                 let transfer = || lifecycle::takeover_pending(&f, &token);
                 let planned = || transfer() || std::fs::read(f.with_extension("checkpoint-drain"))
