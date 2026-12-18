@@ -440,6 +440,8 @@ A native desktop replay kept the original Game and Scene frames attached to the 
 
 The live macOS North Pier fixture crossed its trigger once using native W input. EditMode reported one pass and the intended fixture failure under the clean Git candidate. The QA report opened the W release, and that event reopened the same QA report. The two recorded frame previews retained identical RGB pixels across an actual capture timeout, script reload and native Retry. Live view reconnected to the same Unity PID. This verifies in-session inspection across a Unity reload.
 
+A live Tweak change now carries the Editor epoch from the rendered control. With Unity domain reload enabled and disabled, the attached Editor refused old writes in both directions and restored the runtime value on Stop. Native macOS input changed a field from 3 to 4 beside the live Scene, reviewed the exact delta after Stop and discarded it. The disposable candidate stayed clean. The capture-bound Keep and QA checks remain open. See pass100/tweak-scope-p31/verified.json.
+
 **Acceptance**  Pass split target on reference machine. No repeated inputs. Distinguish runtime and persistent changes. No HUD claim for preview.
 
 The North Pier PlayMode run uses virtual input. Unity reported temporary allocation warnings during the 330-case run. Physical input and audio, as well as applying a selected runtime change after Stop, are still open.
