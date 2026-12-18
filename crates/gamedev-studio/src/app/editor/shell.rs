@@ -2301,14 +2301,16 @@ impl StudioApp {
                             return;
                         }
                         let rotate = d.field == "rotation";
-                        d.value = d.initial
+                        let value = d.initial
                             + if let Some(handle) = d.handle {
                                 handle.delta(ev.position)
                             } else {
                                 f64::from(f32::from(ev.position.x) - d.origin)
                                     * if rotate { 0.5 } else { 0.02 }
                             };
-                        snap::apply(d, &e.state, ev.modifiers.control || ev.modifiers.platform);
+                        if !snap::update_drag(d, value, &e.state, ev.modifiers.control || ev.modifiers.platform) {
+                            return;
+                        }
                         e.preview_transform();
                         // A fresh stream already schedules one paint per new image.
                         // Pointer events can arrive hundreds of times a second.

@@ -223,7 +223,16 @@ fn quantize(origin: f64, value: f64, step: f64) -> f64 {
     origin + ((value - origin) / step).round() * step
 }
 
-pub(super) fn apply(d: &mut Drag, state: &Value, momentary: bool) {
+pub(super) fn update_drag(d: &mut Drag, value: f64, state: &Value, momentary: bool) -> bool {
+    let previous = d.value;
+    d.value = value;
+    apply(d, state, momentary);
+    // GPUI replays the last drag event on macOS for autoscroll. An unchanged
+    // transform must not renew Unity's edit lease while the pointer is still.
+    d.value != previous
+}
+
+fn apply(d: &mut Drag, state: &Value, momentary: bool) {
     // A pinned handle carries its original settings through begin, preview
     // and mouse-up. A late poll or modifier cannot quantize it a second time.
     if let Some(step) = d.handle.and_then(|grip| grip.increment) {
@@ -405,6 +414,20 @@ mod tests {
             assert_eq!(done["id"], "bell");
             assert!(ops.is_empty() && e.drag.is_none());
         }
+    }
+
+    #[test]
+    fn replayed_drag_and_unchanged_snap_do_not_send_a_proposal() {
+        let (mut e, _open) = scene();
+        assert!(e.start_handle(gizmo::Grip::guard_fixture(), 42, 3));
+        let d = e.drag.as_mut().unwrap();
+        let initial = d.initial;
+        assert!(update_drag(d, initial + 0.25, &e.state, true));
+        assert!(!update_drag(d, initial + 0.25, &e.state, true));
+        assert!(!update_drag(d, initial + 0.26, &e.state, true));
+        assert!(update_drag(d, initial + 0.26, &e.state, false));
+        assert!(update_drag(d, initial, &e.state, false));
+        assert!(!update_drag(d, initial, &e.state, false));
     }
 
     #[test]
