@@ -113,6 +113,7 @@ impl Studio {
         let g = Graph::load(self, &self.db.backlog_items()?)?;
         let d = g.inspect(self, &g.key(id))?;
         d.require_ready()?;
+        let linked_repair = self.db.meta_get(&format!("repair-draft-link:{id}"))?.is_some();
         if auto {
             let p = self.can_automate()?;
             ensure!(
@@ -123,7 +124,7 @@ impl Studio {
             let blocks = autopilot::auto_approve_blockers(bp, &p);
             ensure!(blocks.is_empty(), "{}", blocks.join(" · "));
             ensure!(
-                self.db
+                linked_repair || self.db
                     .meta_get(&format!("blueprint-attempt:{id}"))?
                     .as_deref()
                     == Some(&stamp(bp, &d)?),
@@ -136,8 +137,9 @@ impl Studio {
                 "Planning failed"
             );
         }
-        if self.seed_review_repair(id, auto, bp)? {
+        if linked_repair {
             ensure!(d.partial.is_empty(), "A linked repair cannot acquire additional unreviewed inputs");
+            ensure!(self.seed_review_repair(id, auto, bp)?, "The saved repair link disappeared");
             return Ok(());
         }
         self.seed_inputs(id, &d)
@@ -236,20 +238,24 @@ impl Studio {
             "Review interrupted. Retry the blueprint."
         );
         let bp = row.blueprint.as_ref().context("No blueprint available")?;
-        let signature = stamp(bp, &d)?;
-        let previous = self.db.meta_get(&format!("blueprint-attempt:{id}"))?;
-        // All old cards lack fresh critic receipts. Reassess them once, never
-        // turn an absent / malformed critic response into an implicit pass.
-        if previous.as_deref() != Some(&signature) {
-            ensure!(can_review, "Waiting for a planning slot");
-            if self.db.claim_revision(id, bp, &signature)? {
-                self.emit(StudioEvent::Gate {
-                    idea: id.clone(),
-                    state: GateState::Revising,
-                });
-                self.schedule_reassessment(row, queue);
+        if self.db.meta_get(&format!("repair-draft-link:{id}"))?.is_some() {
+            // The approved producer scope and immutable reviewer finding bind
+            // this card. A general replan could change its authorized targets.
+            ensure!(self.auto_review_repairs_enabled(&p), "Manual repair approval required");
+        } else {
+            let signature = stamp(bp, &d)?;
+            let previous = self.db.meta_get(&format!("blueprint-attempt:{id}"))?;
+            if previous.as_deref() != Some(&signature) {
+                ensure!(can_review, "Waiting for a planning slot");
+                if self.db.claim_revision(id, bp, &signature)? {
+                    self.emit(StudioEvent::Gate {
+                        idea: id.clone(),
+                        state: GateState::Revising,
+                    });
+                    self.schedule_reassessment(row, queue);
+                }
+                return Ok("Rechecking blueprint against available inputs".into());
             }
-            return Ok("Rechecking blueprint against available inputs".into());
         }
         let blockers = autopilot::auto_approve_blockers(bp, &p);
         ensure!(blockers.is_empty(), "{}", blockers.join(" · "));
@@ -314,6 +320,8 @@ impl Studio {
                     "Paused"
                 } else if self.db.meta_get(&format!("merge-blocked:{id}"))?.is_some() {
                     "Waiting for merge review"
+                } else if let Some(note)=self.review_repair_wait(id)? {
+                    note
                 } else if let Some(why)=waiting {
                     self.note(Some(it.id),&format!("Waiting to retry automatically · {why}"))?;
                     continue;
@@ -330,6 +338,22 @@ impl Studio {
                     && !items.iter().any(|it| it.idea_id.as_deref() == Some(id))
                 {
                     cards.push((row, None))
+                }
+            }
+        }
+        if self.auto_review_repairs_enabled(p) {
+            let repair_ids = self.db.with(|db| {
+                let mut stmt = db.prepare(
+                    "SELECT id FROM ideas WHERE gate='awaiting-approval' AND source='producer-repair' ORDER BY seq",
+                )?;
+                let rows = stmt.query_map([], |row| row.get::<_,String>(0))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()
+            })?;
+            for id in repair_ids {
+                if !cards.iter().any(|(row, _)| row.id == id) {
+                    if let Some(row) = self.db.idea(&id)? {
+                        cards.push((row, None));
+                    }
                 }
             }
         }

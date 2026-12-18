@@ -76,6 +76,9 @@ fn draft(bp: &FeatureBlueprint, producer: &str, review: &str, finding: &str) -> 
     card.summary = "Repair the pinned producer revision and independently recheck the result.".into();
     card.assets.clear();
     card.activated_agents = vec![repair.role];
+    if check.role != repair.role {
+        card.activated_agents.push(check.role);
+    }
     card.critique.clear();
     card.tasks = vec![repair, check];
     card.to_dag()?;
@@ -577,10 +580,78 @@ impl Studio {
         Ok(())
     }
 
+    pub(in crate::engine) fn auto_review_repairs_enabled(&self, policy: &crate::config::AutopilotConfig) -> bool {
+        policy.enabled && policy.auto_approve_blueprints && policy.auto_resolve_conflicts && !policy.stop_on_failure
+    }
+
+    /// Keep failures actionable while their exact repair is still progressing.
+    /// A failed or rejected repair returns control to ordinary failure handling.
+    pub(in crate::engine) fn review_repair_wait(&self, parent: &str) -> Result<Option<&'static str>> {
+        if self.db.meta_get(&format!("repair-draft-link:{parent}"))?.is_some() {
+            return Ok(None);
+        }
+        let mut failed: BTreeSet<String> = self.db.with(|db| {
+            let mut stmt = db.prepare("SELECT task_id FROM tasks WHERE idea_id=?1 AND status='failed'")?;
+            let rows = stmt.query_map([parent], |row| row.get(0))?;
+            rows.collect()
+        })?;
+        if failed.is_empty() {
+            return Ok(None);
+        }
+        let mut waiting_for_registration = false;
+        let mut waiting_for_approval = false;
+        for (key, raw) in self.db.meta_prefixed(&format!("review-repair-v1:{parent}:"))? {
+            let finding: serde_json::Value = serde_json::from_str(&raw)?;
+            let Some(review) = finding["review"].as_str().filter(|review| failed.contains(*review)) else { continue };
+            let latest: Option<i64> = self.db.with(|db| db.query_row(
+                "SELECT max(seq) FROM workflow_events WHERE idea=?1 AND task=?2 AND kind='task'",
+                params![parent,review], |row| row.get(0),
+            ))?;
+            if latest.is_none() || latest != finding["reviewFailureSequence"].as_i64() { continue; }
+            if let Some(child) = self.db.meta_get(&format!("repair-draft-for:{key}"))? {
+                let Some(row) = self.db.idea(&child)? else { continue };
+                let usable = match row.gate {
+                    GateState::AwaitingApproval => {
+                        waiting_for_approval = true;
+                        true
+                    }
+                    GateState::Approved => self.db.tasks(&child)?.iter()
+                        .all(|(task, _, _)| !matches!(task.status, TaskStatus::Failed | TaskStatus::Cancelled))
+                        && self.db.meta_get(&format!("merge-blocked:{child}"))?.is_none(),
+                    _ => false,
+                };
+                if usable && ["mags-cancelled","mags-deleted","discarded"].iter().all(|prefix|
+                    self.db.meta_get(&format!("{prefix}:{child}")).is_ok_and(|value| value.is_none()))
+                {
+                    failed.remove(review);
+                }
+            } else if self.db.meta_get(&format!("repair-draft-queued-v1:{key}"))?.as_deref() == Some(parent) {
+                waiting_for_registration = true;
+                failed.remove(review);
+            }
+        }
+        Ok(failed.is_empty().then_some(if waiting_for_registration {
+            "Review needs repair · waiting for a repair draft"
+        } else if waiting_for_approval {
+            "Review needs repair · repair blueprint awaiting approval"
+        } else {
+            "Review needs repair · waiting for verified replacement"
+        }))
+    }
+
     pub(in crate::engine) fn seed_review_repair(&self, idea: &str, auto: bool, card: &FeatureBlueprint) -> Result<bool> {
         let Some(raw) = self.db.meta_get(&format!("repair-draft-link:{idea}"))? else { return Ok(false) };
-        ensure!(!auto, "Approve this linked repair explicitly");
         let link: Link = serde_json::from_str(&raw)?;
+        if auto {
+            let policy = self.can_automate()?;
+            ensure!(self.auto_review_repairs_enabled(&policy)
+                && self.integrations_ready()
+                && !crate::config::account_migration_held(&self.paths.root)
+                && self.db.meta_get("account-auto-hold")?.as_deref() != Some("yes")
+                && self.db.meta_get(&format!("repair-draft-link:{}", link.parent))?.is_none()
+                && !self.budget.blocks_idea(&link.parent),
+                "This repair needs explicit approval under the current project policy");
+        }
         let request = self.db.meta_get(&link.request)?.context("Original repair request is unavailable")?;
         let evidence: serde_json::Value = serde_json::from_str(&request)?;
         self.ensure_open_workflow(&link.parent)?;
@@ -595,6 +666,7 @@ impl Studio {
             && settlement.as_ref().map(|(_, result)| result) == link.review_result.as_ref()
             && evidence["reviewFailureSequence"].as_i64().is_some_and(|seq| Some(seq) == current_review)
             && !self.db.manually_paused(&link.parent, Some(&link.review))?
+            && !self.db.manually_paused(&link.parent, Some(&link.producer))?
             && planning::digest(card)? == link.blueprint
             && planning::digest(&request)? == link.evidence
             && reviewed.commit == link.commit

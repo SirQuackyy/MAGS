@@ -1601,6 +1601,14 @@ impl Studio {
                     self.emit(StudioEvent::BacklogChanged);
                 }
                 Outcome::Failed(why) => {
+                    if self.auto_review_repairs_enabled(&p) {
+                        if let Some(note) = self.review_repair_wait(&idea)? {
+                            if self.db.queue_note(it.id, note)? {
+                                self.emit(StudioEvent::BacklogChanged);
+                            }
+                            continue;
+                        }
+                    }
                     self.db.backlog_set_status(it.id, BacklogStatus::Failed, None, Some(&why))?;
                     self.emit(StudioEvent::BacklogChanged);
                     self.autopilot_failed(&p, &format!("{idea}: {why}"));

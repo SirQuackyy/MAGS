@@ -709,6 +709,40 @@ impl Db {
                 "Approval needs one complete workflow with unique tasks");
             registration::pristine(&tx, idea)?;
         }
+        if approval.is_some() {
+            let linked = tx.query_row(
+                "SELECT source='producer-repair' OR EXISTS(SELECT 1 FROM meta WHERE key='repair-draft-link:'||id)
+                 FROM ideas WHERE id=?1", [idea], |row| row.get::<_,Option<bool>>(0),
+            ).optional()?.flatten().unwrap_or(false);
+            if linked {
+                let automatic = approval.is_some_and(|(ticket, _)| ticket.starts_with("autopilot-approved:"));
+                let current = tx.query_row(
+                    "WITH link(parent,producer,review,request,commit_id) AS (
+                       SELECT json_extract(value,'$.parent'),json_extract(value,'$.producer'),
+                              json_extract(value,'$.review'),json_extract(value,'$.request'),
+                              json_extract(value,'$.commit')
+                       FROM meta WHERE key='repair-draft-link:'||?1
+                     )
+                     SELECT EXISTS(SELECT 1 FROM link l JOIN ideas i ON i.id=l.parent
+                       JOIN meta r ON r.key=l.request
+                       JOIN meta o ON o.key='output-v1:'||l.parent||':'||l.producer
+                       JOIN tasks p ON p.idea_id=l.parent AND p.task_id=l.producer
+                       JOIN tasks v ON v.idea_id=l.parent AND v.task_id=l.review
+                       WHERE i.gate='approved' AND p.status='done' AND v.status='failed'
+                         AND json_extract(o.value,'$.commit')=l.commit_id
+                         AND json_extract(r.value,'$.reviewFailureSequence')=(
+                             SELECT max(seq) FROM workflow_events WHERE idea=l.parent AND task=l.review AND kind='task')
+                         AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN
+                           ('mags-cancelled:'||l.parent,'mags-deleted:'||l.parent,'mags-pause:'||l.parent,
+                            'mags-pause:'||l.parent||'/'||l.producer,'mags-pause:'||l.parent||'/'||l.review,
+                            'discarded:'||l.parent,'main-merge:'||l.parent,'service-drain-v2'))
+                         AND (?2=0 OR NOT EXISTS(SELECT 1 FROM meta
+                           WHERE key='account-auto-hold' AND value='yes')))",
+                    params![idea,automatic], |row| row.get::<_,bool>(0),
+                )?;
+                anyhow::ensure!(current, "The original review changed or is held. Refresh before approving the repair.");
+            }
+        }
         // Upsert installs a DAG. It must never substitute for publication
         // of a modern completed task, including on a partially restored DB.
         if let Some(done) = nodes.iter().find(|n| n.status == TaskStatus::Done) {
