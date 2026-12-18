@@ -346,6 +346,19 @@ mod tests {
 
     #[tokio::test]
     async fn hosted_repair_requires_a_new_passing_receipt_for_the_exact_candidate() -> Result<()> {
+        exercise_repair(None).await
+    }
+
+    #[tokio::test]
+    #[ignore = "Uses an explicit live provider binary and a synthetic verification receipt"]
+    async fn live_provider_draft_is_staged_behind_a_new_verification_gate() -> Result<()> {
+        let executable = std::env::var_os("MAGS_LIVE_REPAIR_CODEX")
+            .context("Set MAGS_LIVE_REPAIR_CODEX to the signed-in Codex executable")?;
+        let executable = PathBuf::from(executable).canonicalize()?;
+        exercise_repair(Some(executable)).await
+    }
+
+    async fn exercise_repair(provider: Option<PathBuf>) -> Result<()> {
         let temp = init_repo();
         let root = temp.path();
         fs::create_dir(root.join("ProjectSettings"))?;
@@ -354,8 +367,19 @@ mod tests {
             "m_EditorVersion: 6000.5.10f1\n",
         )?;
         commit_all(root, "Pin fixture Editor")?;
-        let (studio, id, mut plan) =
-            crate::engine::manifest::parked_hosted_workflow(root, "Hosted repair", None).await?;
+        let live = provider.is_some();
+        let (studio, id, mut plan) = if live {
+            crate::engine::manifest::parked_hosted_workflow_with_source(
+                root, "Repair a synthetic compilation fixture", None,
+                concat!(
+                    "Fix CS0029 in Reviewed.Value. It is a public int property and must return 42. ",
+                    "Keep the existing API and change only the implementation returning a string."
+                ),
+                "public sealed class Reviewed { public int Value => \"42\"; }\n",
+            ).await?
+        } else {
+            crate::engine::manifest::parked_hosted_workflow(root, "Hosted repair", None).await?
+        };
         let original = plan["commit"]
             .as_str()
             .context("Missing fixture commit")?
@@ -401,13 +425,22 @@ mod tests {
         let mut view = studio
             .hosted_repair_view(&id)?
             .context("Missing confirmed repair view")?;
-        // The model returns only data. Exercise the real materializer, staging,
-        // merge queue and authenticated receipt entry point with a fixed draft.
-        studio.materialize(&mut view, serde_json::from_value(json!({
-            "summary":"Correct the verified implementation", "question":"",
-            "files":[{"index":0,"base":"task","why":"Fix the implementation without modifying tests",
-                      "edits":[{"find":"class Reviewed {}", "replace":"class Reviewed { public int Value => 42; }"}]}]
-        }))?, vec![])?;
+        if let Some(executable) = provider {
+            let mut config = studio.config();
+            config.codex.path = Some(executable);
+            studio.set_config(config);
+            let prior = view.clone();
+            studio.propose(&mut view, &prior, "", false).await?;
+            assert_eq!(view.agent, "patch", "Live provider did not return an applicable patch");
+        } else {
+            // The model returns only data. Exercise the real materializer, staging,
+            // merge queue and authenticated receipt entry point with a fixed draft.
+            studio.materialize(&mut view, serde_json::from_value(json!({
+                "summary":"Correct the verified implementation", "question":"",
+                "files":[{"index":0,"base":"task","why":"Fix the implementation without modifying tests",
+                          "edits":[{"find":"class Reviewed {}", "replace":"class Reviewed { public int Value => 42; }"}]}]
+            }))?, vec![])?;
+        }
         studio.stage_hosted_repair(&view)?;
         studio.clone().merge_queue(&id, false).await;
         let repaired_plan: Value = serde_json::from_slice(&fs::read(&handoff)?)?;
@@ -419,7 +452,17 @@ mod tests {
         assert!(repaired_plan["isolation"].is_null());
         assert!(studio.db.meta_get(&format!("merge-done:{id}"))?.is_none());
         assert_eq!(git(root, &["rev-parse", "HEAD"])?, project_tip);
-        assert!(git(root, &["show", &format!("{repaired}:{path}")])?.contains("Value => 42"));
+        let code = git(root, &["show", &format!("{repaired}:{path}")])?;
+        if live {
+            assert!(code.contains("Value") && code.contains("42") && !code.contains("\"42\""));
+        } else {
+            assert!(code.contains("Value => 42"));
+        }
+        assert_eq!(
+            git(root, &["diff", "--name-only", &original, repaired])?.trim(),
+            path,
+            "A repair may change only the owned implementation file"
+        );
         let mut receipt = json!({
             "job": job, "generation": 2, "candidate": "a".repeat(64),
             "commit": repaired, "base": base, "tree": repaired_plan["tree"],
@@ -446,6 +489,21 @@ mod tests {
         assert_eq!(studio.verified(&id)?.head, repaired);
         assert!(!studio.pending_hosted_repair(&id)?);
         assert_eq!(git(root, &["rev-parse", "HEAD"])?, project_tip);
+        if live {
+            if let Some(folder) = std::env::var_os("MAGS_LIVE_REPAIR_EVIDENCE") {
+                let folder = PathBuf::from(folder);
+                fs::create_dir(&folder)?;
+                fs::write(folder.join("original.cs"), git(root, &["show", &format!("{original}:{path}")])?)?;
+                fs::write(folder.join("repaired.cs"), code)?;
+                fs::write(folder.join("proof.json"), serde_json::to_vec_pretty(&json!({
+                    "original": original,
+                    "repaired": repaired,
+                    "changedPath": path,
+                    "projectBranchAdvanced": false,
+                    "receiptKind": "fixture",
+                }))?)?;
+            }
+        }
         Ok(())
     }
 }
