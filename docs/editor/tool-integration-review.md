@@ -199,7 +199,7 @@ Start from sprite or image sequence. Keep onion skin, atlas and animation previe
 |---|---|
 | `rig2d_setup` | Poseable layered sprite and joint hierarchy → stage rig |
 | `sprite_frames_generate` | Frame scrubber with onion skin and source contact sheet → pack or review |
-| `sprite_tool` | The producing task opens exact saved PNGs with pixel and transparency inspection beside Scene. Atlas and slice order are preserved in the receipt. Verify native atlas and slice interactions, reversible crop and playback edits, and the transition to staged variants. |
+| `sprite_tool` | The producing task opens exact saved PNGs with pixel and transparency inspection beside Scene. Native input opened the exact atlas and selected the fourth image from the ordered four-frame slice result. Verify atlas overlays, reversible crop and playback edits, and the transition to staged variants. |
 | `spritesheet_import` | Source atlas with detected rectangles and pivots → stage import |
 | `spritesheet_pack` | Pack utilization and zoomable padded borders → compare atlas |
 | `unity_sprite_animation` | Loop, event markers and pivot overlay → stage clip |
