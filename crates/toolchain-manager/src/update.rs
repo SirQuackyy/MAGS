@@ -965,6 +965,15 @@ pub struct UpdateState {
     pub last_check_ms: u64,
     pub latest_seen: Option<String>,
     pub pending_cleanup: Vec<PathBuf>,
+    pub pending_startup: Option<PendingStartup>,
+}
+
+/// The backup remains available until this executable starts and verifies these projects.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingStartup {
+    pub executable_sha256: String,
+    /// True for a project that must retain its Companion connection.
+    pub projects: BTreeMap<PathBuf, bool>,
 }
 
 impl UpdateState {
@@ -980,12 +989,24 @@ impl UpdateState {
     pub fn check_due(&self, now_ms: u64) -> bool {
         now_ms.saturating_sub(self.last_check_ms) >= CHECK_INTERVAL_MS || self.last_check_ms > now_ms
     }
+
+    /// Consume only the exact verification record observed before probing projects.
+    pub fn acknowledge_startup(&mut self, observed: &PendingStartup) -> bool {
+        if self.pending_startup.as_ref() != Some(observed) {
+            return false;
+        }
+        self.pending_startup = None;
+        true
+    }
 }
 
 /// Delete moved-aside originals recorded in `state.pending_cleanup` (only `*.old-<digits>`
 /// paths; files still in use — Windows, the old process just exiting — stay for next time).
 /// Returns how many were removed.
 pub fn cleanup_previous(state: &mut UpdateState) -> usize {
+    if state.pending_startup.is_some() {
+        return 0;
+    }
     let mut removed = 0;
     state.pending_cleanup.retain(|p| {
         let ours = p.file_name().and_then(|n| n.to_str()).and_then(|n| n.rsplit_once(".old-")).is_some_and(|(_, s)| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
@@ -1403,6 +1424,36 @@ mod tests {
         assert_eq!(std::fs::read(install.join("user-notes.txt")).unwrap(), b"keep me");
         assert_eq!(std::fs::read(&quarantine).unwrap(), b"new-module");
         assert!(!additional.exists());
+    }
+
+    #[test]
+    fn cleanup_requires_acknowledging_the_exact_pending_startup_after_restart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let previous = tmp.path().join("MAGS.app.old-4");
+        std::fs::create_dir(&previous).unwrap();
+        std::fs::write(previous.join("checkpoint"), b"previous package").unwrap();
+        let pending = PendingStartup {
+            executable_sha256: "8".repeat(64),
+            projects: BTreeMap::from([(tmp.path().join("Project"), true)]),
+        };
+        let state = UpdateState {
+            pending_cleanup: vec![previous.clone()],
+            pending_startup: Some(pending.clone()),
+            ..Default::default()
+        };
+        state.save(tmp.path()).unwrap();
+        let mut reopened = UpdateState::load(tmp.path());
+        assert_eq!(reopened, state);
+        assert_eq!(cleanup_previous(&mut reopened), 0);
+        assert!(previous.exists());
+
+        let mut stale = pending.clone();
+        stale.projects.clear();
+        assert!(!reopened.acknowledge_startup(&stale));
+        assert_eq!(cleanup_previous(&mut reopened), 0);
+        assert!(reopened.acknowledge_startup(&pending));
+        assert_eq!(cleanup_previous(&mut reopened), 1);
+        assert!(!previous.exists());
     }
 
     #[test]

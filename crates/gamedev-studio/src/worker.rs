@@ -180,6 +180,11 @@ impl Drain {
     pub fn commit(mut self) {
         self.1 = true;
     }
+    pub(crate) fn still_drained(&self, b: &Backend) -> bool {
+        b.engines.loaded().len() == self.0.len()
+            && self.0.iter().all(|s| s.drained() &&
+                b.engines.get(&s.paths.root).is_some_and(|current| Arc::ptr_eq(s, &current)))
+    }
     pub async fn wait(b: &Backend) -> Result<Self> {
         Self::wait_while(b, || true)
             .await?

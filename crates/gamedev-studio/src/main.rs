@@ -36,14 +36,13 @@ fn main() -> anyhow::Result<()> {
     let check = std::env::args_os().any(|arg| arg == "--check-ui");
     let small = check && std::env::var_os("MAGS_CHECK_COMPACT").is_some();
     let backend = backend::Backend::new()?;
-    if !check { backend.updates_on_startup(); }
     let b2 = backend.clone();
     gpui_platform::application().run(move |cx: &mut App| {
         app::palette::bind_keys(cx);
         let dimensions = if small { size(px(820.), px(620.)) } else if check && std::env::var_os("MAGS_CHECK_WIDE").is_some() { size(px(1360.), px(900.)) } else { size(px(1180.), px(740.)) };
         let bounds = Bounds::centered(None, dimensions, cx);
         let backend = b2.clone();
-        cx.open_window(
+        let opening = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions { title: Some(SharedString::from("MAGS — Multi Agent Game Studio")), ..Default::default() }),
@@ -56,8 +55,17 @@ fn main() -> anyhow::Result<()> {
                 window.focus(&focus, cx);
                 view
             },
-        )
-        .detach_and_log_err(cx);
+        );
+        if check {
+            opening.detach_and_log_err(cx);
+        } else {
+            let backend = b2.clone();
+            cx.spawn(async move |_| {
+                opening.await?;
+                backend.updates_on_startup();
+                Ok::<(), anyhow::Error>(())
+            }).detach_and_log_err(cx);
+        }
         if !check { tray::install(b2.clone(), cx); }
         cx.activate(true);
     });
