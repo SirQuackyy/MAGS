@@ -46,7 +46,7 @@ impl StudioApp {
                 .map(|id| format!("   #id:{id}"))
                 .unwrap_or_else(|| "   (no id)".into()),
         );
-        let mut row = div().flex().items_center().gap_2().min_w_0().child(
+        let row = div().flex().items_center().gap_2().min_w_0().child(
             div()
                 .flex_1()
                 .min_w_0()
@@ -59,29 +59,28 @@ impl StudioApp {
                 }))
                 .child(caption),
         );
-        if self.editor_visible()
-            && line.kind == LineKind::Line
-            && line.id.is_some()
-            && let Some(studio) = self.backend.studio()
-        {
-            let line = line.clone();
-            let owner = Arc::downgrade(&studio);
-            row = row.child(
-                button(
-                    SharedString::from(format!("nv-voice-takes:{}:{}", line.file, line.line)),
-                    "Find voice takes",
-                    ACCENT,
-                )
-                .flex_shrink_0()
-                .tab_index(0)
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    if app.owns_voice_take(&owner) {
-                        app.load_voice_takes(line.clone(), cx);
-                    }
-                })),
-            );
+        if !self.editor_visible() || line.kind != LineKind::Line || line.id.is_none() {
+            return row;
         }
-        row
+        let Some(studio) = self.backend.studio() else {
+            return row;
+        };
+        let line = line.clone();
+        let owner = Arc::downgrade(&studio);
+        row.child(
+            button(
+                SharedString::from(format!("nv-voice-takes:{}:{}", line.file, line.line)),
+                "Find voice takes",
+                ACCENT,
+            )
+            .flex_shrink_0()
+            .tab_index(0)
+            .on_click(cx.listener(move |app, _, _, cx| {
+                if app.owns_voice_take(&owner) {
+                    app.load_voice_takes(line.clone(), cx);
+                }
+            })),
+        )
     }
 
     fn load_voice_takes(&mut self, line: DialogueLine, cx: &mut Context<Self>) {
