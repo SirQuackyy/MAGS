@@ -572,7 +572,10 @@ impl Db {
                AND NOT EXISTS (SELECT 1 FROM meta WHERE key IN ('mags-cancelled:'||?1,'mags-deleted:'||?1))
                AND NOT EXISTS (SELECT 1 FROM review_items
                    WHERE idea_id=?1 AND role=?3 AND (?5 IS NULL OR worktree=?5)
-                     AND status IN ('pending','sent-back'))",
+                     AND status IN ('pending','sent-back'))
+               AND NOT EXISTS (SELECT 1 FROM review_revision_turns hold
+                   JOIN review_items owner ON owner.id=hold.review_id
+                   WHERE owner.idea_id=?1 AND owner.role=?3 AND (?5 IS NULL OR hold.worktree=?5))",
             params![idea, task, role.dir(), now_ms(), isolated.map(|path| path.to_string_lossy())],
             )?;
             if let (1, Some(proof)) = (changed, proof) {

@@ -890,10 +890,41 @@ async fn reissue_send_back(
         .is_err());
     // Remove only the test's own untracked note after confirming approval honored it.
     fs::remove_file(human_note)?;
-    studio
-        .clone()
-        .accept_reviewed_output(new_id, import_plan(&queued)?)
-        .await?;
+    // Keep the two normal settlement paths queued behind the same checkout
+    // lock until SQLite records the import. Both must see one certified output.
+    let settlement = studio.review_settlement_lock(checkout);
+    let guard = settlement.clone().lock_owned().await;
+    let approving = studio.clone();
+    let plan = import_plan(&queued)?;
+    let approval =
+        tokio::spawn(async move { approving.accept_reviewed_output(new_id, plan).await });
+    timeout(Duration::from_secs(10), async {
+        loop {
+            if studio
+                .db
+                .review_item(new_id)?
+                .is_some_and(|row| row.status == ReviewStatus::Imported)
+            {
+                return Ok::<_, anyhow::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .context("Receipt did not land while settlement was held")??;
+    let recovering = studio.clone();
+    let workflow = idea.clone();
+    let recovery = tokio::spawn(async move { recovering.recover_wait(&workflow).await });
+    timeout(Duration::from_secs(10), async {
+        while Arc::strong_count(&settlement) < 4 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .context("Both settlement paths must contend before the checkout is released")?;
+    drop(guard);
+    timeout(Duration::from_secs(15), approval).await???;
+    timeout(Duration::from_secs(15), recovery).await???;
     let imported = studio
         .db
         .review_item(new_id)?

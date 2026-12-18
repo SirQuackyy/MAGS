@@ -32,7 +32,7 @@ use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::sync::{watch, Notify, Semaphore};
 
@@ -103,6 +103,7 @@ pub use ownership::ProjectLease;
 
 type SessionKey = (String, Role);
 type SharedSession = Arc<tokio::sync::Mutex<AgentSession>>;
+type SettlementLock = tokio::sync::Mutex<()>;
 
 pub struct Studio {
     _project_lease: ProjectLease,
@@ -120,6 +121,7 @@ pub struct Studio {
     parallel: Arc<Semaphore>,
     admission: Arc<Mutex<crate::coordination::admission::Queue>>,
     checkout_lock: Mutex<()>,
+    review_settlements: Mutex<HashMap<PathBuf, Weak<SettlementLock>>>,
     wake: Arc<Notify>,
     running: Mutex<HashSet<(String, String)>>,
     team_inboxes: Mutex<HashMap<(String, String), parallel_tasks::WorkerInbox>>,
@@ -232,6 +234,7 @@ impl Studio {
             parallel: Arc::new(Semaphore::new(parallel)),
             admission: Default::default(),
             checkout_lock: Mutex::new(()),
+            review_settlements: Default::default(),
             wake: Arc::new(Notify::new()),
             running: Default::default(),
             team_inboxes: Default::default(),
@@ -2540,7 +2543,22 @@ impl Studio {
         Ok(())
     }
 
+    fn review_settlement_lock(&self, wt: &Path) -> Arc<SettlementLock> {
+        let mut locks = self.review_settlements.lock();
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        if let Some(current) = locks.get(wt).and_then(Weak::upgrade) {
+            return current;
+        }
+        let lock = Arc::new(SettlementLock::new(()));
+        locks.insert(wt.to_path_buf(), Arc::downgrade(&lock));
+        lock
+    }
+
     async fn settle_asset_task(&self, idea: &str, role: Role, wt: &Path) -> Result<()> {
+        // Decision handling and scheduler recovery can see the same receipt.
+        // Recheck the task and review after taking the checkout's single writer.
+        let lock = self.review_settlement_lock(wt);
+        let _settling = lock.lock().await;
         if self.pending_reviews(idea, role, wt)? > 0 {
             return Ok(());
         }
