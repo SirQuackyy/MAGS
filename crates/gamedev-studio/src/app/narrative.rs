@@ -12,8 +12,11 @@ use studio_core::narrative::lines::LineKind;
 use studio_core::narrative::voice::{self, VoicePlan};
 use studio_core::narrative::{self, characters, NarrativeReport};
 
+mod line_ids;
+
 #[derive(Default)]
 pub struct NarrativeUi {
+    ids: line_ids::State,
     report: Option<NarrativeReport>,
     loaded: bool,
     scanning: bool,
@@ -84,6 +87,7 @@ impl StudioApp {
             self.narrative_ui.loaded = true;
             self.narrative_rescan(cx);
         }
+        self.scope_line_ids();
         let ui = &self.narrative_ui;
         let has_project = self.backend.studio().is_some();
         let report = ui.report.clone().unwrap_or_default();
@@ -126,7 +130,8 @@ impl StudioApp {
                         this.narrative_rescan(cx);
                         cx.notify();
                     })))
-                    .child(button("nv-ids", "Add missing line ids", ACCENT).on_click(cx.listener(|this, _, _, cx| {
+                    .children(self.line_id_button(cx))
+                    .when(!self.editor_visible(), |d| d.child(button("nv-ids", "Add missing line ids", ACCENT).on_click(cx.listener(|this, _, _, cx| {
                         if let Some(s) = this.backend.studio() {
                             let root = s.paths.root.clone();
                             this.run_bg("narrative", async move { tokio::task::spawn_blocking(move || narrative::write_missing_ids(&root)).await? }, cx, |app, e: narrative::lines::IdEdit| {
@@ -135,7 +140,7 @@ impl StudioApp {
                             });
                         }
                         cx.notify();
-                    })))
+                    }))))
                     .child(button("nv-subs", "Sync subtitles", ACCENT).on_click(cx.listener(|this, _, _, cx| {
                         if let Some(s) = this.backend.studio() {
                             this.run_bg("narrative", async move { s.narrative_sync_subtitles().await }, cx, |app, n: usize| app.narrative_ui.status = Some(format!("{n} subtitle line(s) written to the {} table", narrative::SUBTITLE_TABLE)));
@@ -207,6 +212,8 @@ impl StudioApp {
         if let Some(st) = status {
             root = root.child(div().text_xs().text_color(rgb(MUTED)).child(st));
         }
+
+        root = root.children(self.line_id_review(cx));
 
         // graph
         root = root.child(desk.heading("Dialogue graph", SharedString::from(format!("KNOT GRAPH{}", report.stories.get(story_ix).map(|s| format!(" — {}", s.main_file)).unwrap_or_default()))));

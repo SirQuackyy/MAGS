@@ -20,6 +20,7 @@ pub mod check;
 pub mod graph;
 pub mod ink;
 pub mod lines;
+pub mod reviewed_ids;
 pub mod voice;
 
 use crate::engine::Studio;
@@ -151,13 +152,18 @@ pub fn analyze_files(files: &[(String, String)], chars: Vec<characters::Characte
     r
 }
 
-/// Add missing `#id:` tags to every story's spoken lines and write the changed files.
-pub fn write_missing_ids(root: &Path) -> Result<lines::IdEdit> {
+fn missing_id_edit(root: &Path) -> (BTreeMap<String, String>, lines::IdEdit) {
     let files = ink_files(root);
     let stories = ink::parse_stories(&files);
     let known = characters::known_names(&characters::load(root));
     let sources: BTreeMap<String, String> = files.into_iter().collect();
     let edit = lines::add_missing_ids(&stories, &sources, &known);
+    (sources, edit)
+}
+
+/// Add missing `#id:` tags to every story's spoken lines and write the changed files.
+pub fn write_missing_ids(root: &Path) -> Result<lines::IdEdit> {
+    let (_, edit) = missing_id_edit(root);
     for (rel, text) in &edit.files {
         let (p, _) = crate::guard::resolve_in_root(root, rel)?;
         std::fs::write(&p, text).with_context(|| format!("writing {rel}"))?;
