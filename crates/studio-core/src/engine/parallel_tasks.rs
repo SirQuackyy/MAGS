@@ -1,5 +1,7 @@
 //! Private worktrees for graph siblings, with a bounded, workflow-local mailbox.
 use super::*;
+mod rollup;
+pub(super) use rollup::prefer_integrated_input;
 use crate::dag::TaskNode;
 use std::fs;
 use std::io::Write;
@@ -85,6 +87,9 @@ impl Studio {
             verified.push((node.role,id,head));
         }
         self.integrate_patch(idea,&verified,false)?;
+        if !self.approved_repair.lock().contains_key(idea) {
+            rollup::prefer_join(&self.paths.root, idea, &mut verified)?;
+        }
         for (role,id,head) in verified {
             let target=self.worktrees.ensure(role,idea)?;
             anyhow::ensure!(worktree::git(&target.path,&["symbolic-ref","--short","HEAD"])?.trim()==target.branch,"{role} branch changed");

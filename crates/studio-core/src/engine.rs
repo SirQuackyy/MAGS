@@ -2404,6 +2404,7 @@ impl Studio {
         if let Some(snapshot) = &frozen {
             snapshot.append_to(&mut upstream)?;
         }
+        let mut legacy_inputs = Vec::new();
         for dep in node.deps.iter().filter(|_| frozen.is_none()) {
             if let Some((dn, _, summary)) = tasks.iter().find(|(n, _, _)| &n.id == dep) {
                 if let Some(s) = summary {
@@ -2413,19 +2414,25 @@ impl Studio {
                 if (dn.role.needs_worktree() || crate::coordination::admission::needs_doc_checkout(dn)) && checked_out {
                     let (source,_)=self.task_checkout(idea,dn)?;
                     let branch=self.task_input(idea,dep).context("Legacy workflow requires a verified predecessor checkpoint")?;
-                    if source==wt {
-                        let tip=worktree::git(&wt,&["rev-parse","HEAD"])?;
-                        if tip.trim()!=branch {
-                            self.verify_legacy_resume(idea,&node,&wt,&branch,tip.trim())
-                                .context("Legacy checkout contains undeclared work. Preserve it and prepare a fresh snapshot.")?;
-                            upstream.push(format!("Resuming the saved output for {task_id} at {}. Inspect existing artifacts and finish only missing evidence. Never repeat generation or payment.",tip.trim()));
-                        }
-                    }else{
-                        let policy=self.team_autopilot_policy(self.cfg.read().autopilot.clone());
-                        if let MergeOutcome::Conflict(files) = worktree::merge_task_branch(&wt,&branch,&format!("Bring in {dep} output for {task_id}"),policy.enabled && policy.auto_resolve_conflicts && self.can_automate().is_ok())? {
-                            bail!("merge conflict pulling {dep} into {task_id}: {}. Both branches preserved.",files.join(", "))
-                        }
-                    }
+                    legacy_inputs.push((dep.as_str(), branch, source == wt));
+                }
+            }
+        }
+        if !self.approved_repair.lock().contains_key(idea) {
+            parallel_tasks::prefer_integrated_input(&wt, &mut legacy_inputs)?;
+        }
+        for (dep, branch, shared_checkout) in legacy_inputs {
+            if shared_checkout {
+                let tip=worktree::git(&wt,&["rev-parse","HEAD"])?;
+                if tip.trim()!=branch {
+                    self.verify_legacy_resume(idea,&node,&wt,&branch,tip.trim())
+                        .context("Legacy checkout contains undeclared work. Preserve it and prepare a fresh snapshot.")?;
+                    upstream.push(format!("Resuming the saved output for {task_id} at {}. Inspect existing artifacts and finish only missing evidence. Never repeat generation or payment.",tip.trim()));
+                }
+            }else{
+                let policy=self.team_autopilot_policy(self.cfg.read().autopilot.clone());
+                if let MergeOutcome::Conflict(files) = worktree::merge_task_branch(&wt,&branch,&format!("Bring in {dep} output for {task_id}"),policy.enabled && policy.auto_resolve_conflicts && self.can_automate().is_ok())? {
+                    bail!("merge conflict pulling {dep} into {task_id}: {}. Both branches preserved.",files.join(", "))
                 }
             }
         }
