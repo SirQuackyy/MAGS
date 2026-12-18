@@ -23,7 +23,15 @@ pub(super) struct Proof {
     pub checked: i64,
     pub checks: Vec<merge_checks::Check>,
     pub runs: Vec<verification::Run>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hosted: Option<verification::HostedProof>,
 }
+
+pub(super) enum ExecutableEvidence {
+    Local(Vec<verification::Run>),
+    Hosted(verification::HostedProof),
+}
+
 fn rev(repo: &Repository, branch: &str) -> Result<String> {
     Ok(repo
         .refname_to_id(&format!("refs/heads/{branch}"))?
@@ -253,9 +261,18 @@ impl Studio {
         initial: &Inputs,
         head: &str,
         checks: &[merge_checks::Check],
-        runs: Vec<verification::Run>,
+        evidence: ExecutableEvidence,
     ) -> Result<(i64, String)> {
-        self.verify_tool(id, &runs, &initial.base, head)?;
+        let (runs, hosted) = match evidence {
+            ExecutableEvidence::Local(runs) => {
+                self.verify_tool(id, &runs, &initial.base, head)?;
+                (runs, None)
+            }
+            ExecutableEvidence::Hosted(proof) => {
+                self.verify_hosted_proof(id, initial, head, &proof)?;
+                (Vec::new(), Some(proof))
+            }
+        };
         let _project = self.write_guard("project")?;
         ensure!(
             self.inspect_candidate(id, c, initial)? == head,
@@ -315,6 +332,7 @@ impl Studio {
             tree: candidate_tree,
             checked,
             runs,
+            hosted,
             checks: checks.to_vec(),
         };
         self.db.record_merge_checks(
@@ -354,7 +372,12 @@ impl Studio {
                 && merge_checks::complete(&proof.checks),
             "Candidate, inputs, policy, toolchain or destination changed. Recheck the merge."
         );
-        self.verify_tool(id, &proof.runs, &proof.inputs.base, &proof.head)?;
+        if let Some(hosted) = &proof.hosted {
+            ensure!(proof.runs.is_empty(), "Unexpected local runs in hosted verification proof");
+            self.verify_hosted_proof(id, &proof.inputs, &proof.head, hosted)?;
+        } else {
+            self.verify_tool(id, &proof.runs, &proof.inputs.base, &proof.head)?;
+        }
         Ok(proof)
     }
 }

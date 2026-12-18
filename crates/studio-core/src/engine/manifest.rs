@@ -857,6 +857,31 @@ mod tests {
         assert!(studio.record_hosted_verification(&receipt.to_string()).is_err());
         assert_eq!(git(dir.path(), &["rev-parse", "HEAD"])?, base);
         assert!(studio.db.meta_get(&format!("merge-done:{id}"))?.is_none());
+        assert!(studio.can_resume_hosted_wait(&id)?);
+        studio.cfg.write().unity.allow_batch = true;
+        assert!(!studio.can_resume_hosted_wait(&id)?);
+        studio.cfg.write().unity.allow_batch = false;
+
+        let pause = format!("mags-pause:{id}");
+        studio.db.meta_set(&pause, "1")?;
+        assert!(!studio.resume_recorded_hosted_verification().await?);
+        studio.db.meta_delete(&pause)?;
+        assert!(studio.resume_recorded_hosted_verification().await?);
+        let proof = studio.verified(&id)?;
+        assert!(proof.hosted.is_some() && proof.runs.is_empty());
+        assert_eq!(proof.head, result["commit"].as_str().unwrap());
+        assert_eq!(git(dir.path(), &["rev-parse", "HEAD"])?, base);
+        assert!(studio.executable_wait(&id)?.is_none() && !file.exists());
+        assert!(!studio.resume_recorded_hosted_verification().await?);
+
+        let proof_key = format!("hosted-verification-receipt:{id}");
+        let saved = studio.db.meta_get(&proof_key)?.unwrap();
+        let mut altered: Value = serde_json::from_str(&saved)?;
+        altered["checks"]["compile"]["artifact"] = "9".repeat(64).into();
+        studio.db.meta_set(&proof_key, &altered.to_string())?;
+        assert!(!studio.has_current_proof(&id));
+        studio.db.meta_set(&proof_key, &saved)?;
+        assert!(studio.has_current_proof(&id));
         studio.shutdown().await;
         Ok(())
     }

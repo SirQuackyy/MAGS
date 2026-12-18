@@ -2651,8 +2651,10 @@ impl Studio {
             Ok(g)=>g,Err(e)=>{self.log(Level::Warn,"merge",e.to_string());return;}
         };
         use merge_checks::{Check,Gate};
-        if let Err(error) = self.clear_hosted_handoff(idea) {
-            self.log(Level::Warn, "verification", format!("Could not clear previous hosted handoff: {error}"));
+        if !self.can_resume_hosted_wait(idea).unwrap_or(false) {
+            if let Err(error) = self.clear_hosted_handoff(idea) {
+                self.log(Level::Warn, "verification", format!("Could not clear previous hosted handoff: {error}"));
+            }
         }
         let prepared=(||->Result<_>{
             let tasks = self.db.tasks(idea)?;
@@ -2741,23 +2743,32 @@ impl Studio {
                     }
                 }
                 let mut runs=vec![];
+                let mut hosted_proof = None;
                 if r.conflicts.is_empty() && r.gate_violations.is_empty(){
                     if let Ok(head)=&before_checks{
-                        match self.verify_runs(idea,None,&inputs.base,head).await{
-                            Ok(raw)=>runs=raw,
-                            Err(e)=>{
-                                if let Err(error) = self.save_hosted_handoff(idea, &candidate, &inputs, head) {
-                                    self.log(Level::Warn, "verification", format!("Could not prepare hosted handoff: {error}"));
+                        match self.hosted_proof_for_candidate(idea, &inputs, head) {
+                            Ok(proof) => hosted_proof = proof,
+                            Err(error) => self.log(Level::Warn, "verification", format!("Could not reuse hosted evidence: {error:#}")),
+                        }
+                        if hosted_proof.is_some() {
+                            checks.push(Check::passed(Gate::Integration));
+                        } else {
+                            match self.verify_runs(idea,None,&inputs.base,head).await{
+                                Ok(raw)=>runs=raw,
+                                Err(e)=>{
+                                    if let Err(error) = self.save_hosted_handoff(idea, &candidate, &inputs, head) {
+                                        self.log(Level::Warn, "verification", format!("Could not prepare hosted handoff: {error}"));
+                                    }
+                                    // Mark this verifier revision so the upgrade recovery
+                                    // poller never repeats a genuine failure every cycle.
+                                    if ["unity-scratch-wait", "unity-editor-wait"].iter().all(|kind|
+                                        self.db.meta_get(&format!("{kind}:{idea}")).ok().flatten().is_none())
+                                    {
+                                        let _ = self.db.meta_set(&format!("unity-verifier:{idea}"), verification::POLICY);
+                                    }
+                                    r.gate_violations.push(format!("Required executable checks: {e:#}"));
+                                    checks.push(Check::blocked(Gate::Integration));
                                 }
-                                // Mark this verifier revision so the upgrade recovery
-                                // poller never repeats a genuine failure every cycle.
-                                if ["unity-scratch-wait", "unity-editor-wait"].iter().all(|kind|
-                                    self.db.meta_get(&format!("{kind}:{idea}")).ok().flatten().is_none())
-                                {
-                                    let _ = self.db.meta_set(&format!("unity-verifier:{idea}"), verification::POLICY);
-                                }
-                                r.gate_violations.push(format!("Required executable checks: {e:#}"));
-                                checks.push(Check::blocked(Gate::Integration));
                             }
                         }
                     }
@@ -2787,7 +2798,12 @@ impl Studio {
                     msg.push_str(&format!(" · {deferred} external checks deferred"));
                 }
                 if ok {
-                    let (checked,pin)=match self.publish_candidate(idea,&candidate,&inputs,&matched.unwrap(),&checks,runs){
+                    let hosted = hosted_proof.is_some();
+                    let executable = match hosted_proof {
+                        Some(proof) => evidence::ExecutableEvidence::Hosted(proof),
+                        None => evidence::ExecutableEvidence::Local(runs),
+                    };
+                    let (checked,pin)=match self.publish_candidate(idea,&candidate,&inputs,&matched.unwrap(),&checks,executable){
                         Ok(record)=>record,
                         Err(err)=>{
                             checks.push(Check::blocked(Gate::Recording));
@@ -2795,6 +2811,12 @@ impl Studio {
                             return;
                         }
                     };
+                    if hosted {
+                        let _ = self.clear_hosted_handoff(idea);
+                        let _ = self.db.meta_delete(&format!("unity-editor-wait:{idea}"));
+                        let _ = self.db.meta_delete(&format!("unity-scratch-wait:{idea}"));
+                        msg.push_str(" · Verified Unity checks on the assigned desktop");
+                    }
                     self.remember_checks(idea, checked, Some(pin), None, checks);
                     self.emit(StudioEvent::MergeQueue { idea: idea.into(), message: msg.clone(), ok: true });
                 } else {
@@ -2858,6 +2880,9 @@ impl Studio {
         }
         body+=&format!("\n## Verified integration\n\nCandidate `{}` on `{}` · tree `{}`\n",proof.head,proof.inputs.base,proof.tree);
         for r in &proof.runs{body+=&format!("- {} · {}\n",r.stage,r.result);}
+        if proof.hosted.is_some() {
+            body += "- Required Unity checks passed on the assigned desktop.\n";
+        }
         let (s2, i2) = (self.clone(), idea.clone());
         if let Ok(Ok(review)) = tokio::task::spawn_blocking(move || s2.review_diff(&i2)).await {
             body += &review.markdown_overview(40);

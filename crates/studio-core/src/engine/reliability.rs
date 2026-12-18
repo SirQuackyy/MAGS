@@ -335,6 +335,9 @@ impl Studio {
     }
 
     pub(super) async fn service_integrations(self: &Arc<Self>) -> Result<()> {
+        if self.resume_recorded_hosted_verification().await? {
+            return Ok(());
+        }
         let Ok(policy)=self.can_automate() else { return Ok(()) };
         if crate::config::account_migration_held(&self.paths.root) { return Ok(()); }
         if self.finish_ready()? { return Ok(()); }

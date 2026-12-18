@@ -3,6 +3,7 @@ use super::*;
 use std::io::Write;
 
 mod receipt;
+pub(in crate::engine) use receipt::HostedProof;
 
 impl Studio {
     fn hosted_handoff_path(&self, id: &str) -> Result<PathBuf> {

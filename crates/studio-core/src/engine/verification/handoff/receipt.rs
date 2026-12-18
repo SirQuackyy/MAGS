@@ -4,6 +4,13 @@ use std::io::Read;
 
 const PREFIX: &str = "native-auto-";
 
+/// Reference to a confirmed receipt saved by the originating desktop.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(in crate::engine) struct HostedProof {
+    receipt: String,
+    previous_integration: String,
+}
+
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Receipt {
@@ -136,6 +143,184 @@ impl Studio {
         Ok(requests)
     }
 
+    fn validate_hosted_checks(
+        &self,
+        id: &str,
+        receipt: &Receipt,
+        inputs: &crate::engine::evidence::Inputs,
+    ) -> Result<()> {
+        let required = self.required_runs(id, None, &receipt.base, &receipt.commit)?;
+        let current_input = planning::digest(&(
+            POLICY,
+            &inputs,
+            &required.stages,
+            &required.names,
+            &required.external,
+        ))?;
+        ensure!(
+            current_input == receipt.input_digest
+                && required.external.is_empty()
+                && required.stages.len() == receipt.checks.len()
+                && required.stages.contains("compile"),
+            "Hosted receipt does not cover the current verification requirements"
+        );
+        for stage in &required.stages {
+            let kind = if stage == "compile" {
+                "unity-compile"
+            } else {
+                stage.as_str()
+            };
+            let check = receipt
+                .checks
+                .get(stage)
+                .context("Missing hosted verification check")?;
+            let cases = required.names.get(stage).and_then(hosted::case_digest);
+            ensure!(
+                check.kind == kind
+                    && check.passed
+                    && check.candidate == receipt.candidate
+                    && check.commit == receipt.commit
+                    && hash(&check.environment, 64)
+                    && hash(&check.artifact, 64)
+                    && check.case_digest == cases,
+                "Hosted verification check differs from the workflow requirements"
+            );
+        }
+
+        Ok(())
+    }
+
+    fn read_hosted_receipt(&self, id: &str) -> Result<Option<Receipt>> {
+        self.db
+            .meta_get(&receipt_key(id))?
+            .map(|value| serde_json::from_str(&value).map_err(Into::into))
+            .transpose()
+    }
+
+    pub(in crate::engine) fn hosted_proof_for_candidate(
+        &self,
+        id: &str,
+        inputs: &crate::engine::evidence::Inputs,
+        head: &str,
+    ) -> Result<Option<HostedProof>> {
+        let Some(receipt) = self.read_hosted_receipt(id)? else {
+            return Ok(None);
+        };
+        if receipt.job != format!("{PREFIX}{id}")
+            || receipt.commit != head
+            || receipt.base != inputs.base
+        {
+            return Ok(None);
+        }
+        let required = self.required_runs(id, None, &inputs.base, head)?;
+        let current_input = planning::digest(&(
+            POLICY,
+            inputs,
+            &required.stages,
+            &required.names,
+            &required.external,
+        ))?;
+        if receipt.input_digest != current_input {
+            return Ok(None);
+        }
+        let proof = HostedProof {
+            receipt: planning::digest(&receipt)?,
+            previous_integration: inputs.green.clone(),
+        };
+        self.verify_hosted_proof(id, inputs, head, &proof)?;
+        Ok(Some(proof))
+    }
+
+    pub(in crate::engine) fn verify_hosted_proof(
+        &self,
+        id: &str,
+        inputs: &crate::engine::evidence::Inputs,
+        head: &str,
+        proof: &HostedProof,
+    ) -> Result<()> {
+        let receipt = self
+            .read_hosted_receipt(id)?
+            .context("Missing hosted verification receipt")?;
+        let repo = Repository::open(&self.paths.root)?;
+        let commit = repo.find_commit(head.parse()?)?;
+        ensure!(
+            receipt.job == format!("{PREFIX}{id}")
+                && receipt.commit == head
+                && receipt.base == inputs.base
+                && receipt.tree == commit.tree_id().to_string()
+                && proof.receipt == planning::digest(&receipt)?
+                && (inputs.green == proof.previous_integration || inputs.green == head),
+            "Hosted evidence no longer matches this candidate"
+        );
+        // Publication advances the integration ref. Recreate the exact input
+        // binding the worker was assigned while still checking today's policy.
+        let mut original = inputs.clone();
+        original.green.clone_from(&proof.previous_integration);
+        self.validate_hosted_checks(id, &receipt, &original)
+    }
+
+    pub(in crate::engine) fn can_resume_hosted_wait(&self, id: &str) -> Result<bool> {
+        let Ok(plan) = self.current_handoff(id) else {
+            return Ok(false);
+        };
+        let Some(head) = plan["commit"].as_str() else {
+            return Ok(false);
+        };
+        let Ok(inputs) = self.checked_inputs_at_head(id) else {
+            return Ok(false);
+        };
+        Ok(self
+            .hosted_proof_for_candidate(id, &inputs, head)?
+            .is_some())
+    }
+
+    pub(in crate::engine) async fn resume_recorded_hosted_verification(
+        self: &Arc<Self>,
+    ) -> Result<bool> {
+        if self.draining()
+            || self
+                .shutting_down
+                .load(std::sync::atomic::Ordering::Acquire)
+            || crate::config::account_migration_held(&self.paths.root)
+        {
+            return Ok(false);
+        }
+        let ids = self.db.with(|db| {
+            let mut query = db.prepare(
+                "SELECT i.id FROM ideas i
+                 JOIN meta w ON w.key='unity-editor-wait:'||i.id
+                 JOIN meta r ON r.key='hosted-verification-receipt:'||i.id
+                 JOIN meta b ON b.key='merge-blocked:'||i.id
+                 WHERE i.gate='approved'
+                 AND instr(b.value,'Required executable checks: ')>0
+                 AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('merge-done:'||i.id,
+                     'mags-pause:'||i.id,'mags-cancelled:'||i.id,'mags-deleted:'||i.id,'discarded:'||i.id,
+                     'main-merge:'||i.id))
+                 ORDER BY i.seq"
+            )?;
+            let ids = query.query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(ids)
+        })?;
+        for id in ids {
+            if self.executing.lock().contains(&id) || self.budget.blocks_idea(&id) {
+                continue;
+            }
+            if !self.can_resume_hosted_wait(&id).unwrap_or(false) {
+                continue;
+            }
+            if let Err(error) = self.clone().check_finished_merge(&id).await {
+                self.log(
+                    Level::Warn,
+                    "verification",
+                    format!("{id} · Could not resume hosted verification: {error}"),
+                );
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     /// Call only for a coordinator response on the authenticated account adapter pipe.
     pub fn record_hosted_verification(&self, wire: &str) -> Result<bool> {
         ensure!(wire.len() <= 8192, "Oversized hosted receipt");
@@ -175,43 +360,7 @@ impl Studio {
             "Hosted receipt target is no longer the audited candidate"
         );
         self.verify_outputs_in_tree(id, &receipt.commit)?;
-        let required = self.required_runs(id, None, &receipt.base, &receipt.commit)?;
-        let current_input = planning::digest(&(
-            POLICY,
-            &inputs,
-            &required.stages,
-            &required.names,
-            &required.external,
-        ))?;
-        ensure!(
-            current_input == receipt.input_digest
-                && required.external.is_empty()
-                && required.stages.len() == receipt.checks.len()
-                && required.stages.contains("compile"),
-            "Hosted receipt does not cover the current verification requirements"
-        );
-        for stage in &required.stages {
-            let kind = if stage == "compile" {
-                "unity-compile"
-            } else {
-                stage.as_str()
-            };
-            let check = receipt
-                .checks
-                .get(stage)
-                .context("Missing hosted verification check")?;
-            let cases = required.names.get(stage).and_then(hosted::case_digest);
-            ensure!(
-                check.kind == kind
-                    && check.passed
-                    && check.candidate == receipt.candidate
-                    && check.commit == receipt.commit
-                    && hash(&check.environment, 64)
-                    && hash(&check.artifact, 64)
-                    && check.case_digest == cases,
-                "Hosted verification check differs from the workflow requirements"
-            );
-        }
+        self.validate_hosted_checks(id, &receipt, &inputs)?;
 
         let key = receipt_key(id);
         if let Some(raw) = self.db.meta_get(&key)? {
@@ -225,6 +374,7 @@ impl Studio {
             );
         }
         self.db.meta_set(&key, &serde_json::to_string(&receipt)?)?;
+        self.wake.notify_waiters();
         Ok(true)
     }
 }
