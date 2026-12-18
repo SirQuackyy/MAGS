@@ -311,22 +311,31 @@ namespace Studio.AgentBridge
                 var meshes = model.GetComponentsInChildren<MeshFilter>(true).Select(m=>m.sharedMesh)
                     .Concat(model.GetComponentsInChildren<SkinnedMeshRenderer>(true).Select(m=>m.sharedMesh))
                     .Where(m=>m && m.vertexCount>0).ToArray();
-                var unique = meshes.Distinct().ToArray();
+                var unique = meshes.GroupBy(mesh => mesh).ToArray();
                 long triangles = 0;
-                foreach (var mesh in unique)
+                long instanceTriangles = 0;
+                foreach (var group in unique)
                 {
+                    var mesh = group.Key;
+                    long meshTriangles = 0;
                     for (int submesh = 0; submesh < mesh.subMeshCount; submesh++)
                     {
                         if (mesh.GetTopology(submesh) == MeshTopology.Triangles)
-                            triangles += mesh.GetIndexCount(submesh) / 3;
+                            meshTriangles += mesh.GetIndexCount(submesh) / 3;
                     }
+                    triangles += meshTriangles;
+                    instanceTriangles += meshTriangles * group.Count();
                 }
                 result["meshes"]=meshes.Length;
                 result["uniqueMeshes"]=unique.Length;
-                result["importedVertices"]=unique.Sum(mesh=>(long)mesh.vertexCount);
+                result["importedVertices"]=unique.Sum(group=>(long)group.Key.vertexCount);
                 result["importedTriangles"]=triangles;
-                if (scratch && ImportedMeshWidth(model) is float width)
-                    result["widthMetres"] = width;
+                if (scratch)
+                {
+                    result["importedInstanceTriangles"] = instanceTriangles;
+                    if (ImportedMeshWidth(model) is float width)
+                        result["widthMetres"] = width;
+                }
                 result["usable"]=meshes.Length>0;
             }
             return result;

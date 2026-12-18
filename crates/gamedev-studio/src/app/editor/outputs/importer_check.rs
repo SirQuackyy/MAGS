@@ -115,6 +115,37 @@ fn side(name: &str, photo: Option<&Photo>, report: Option<&evidence::Measurement
         })
 }
 
+fn instance_triangles(properties: &Value) -> Option<u64> {
+    if let Some(count) = properties["importedInstanceTriangles"].as_u64() {
+        return Some(count);
+    }
+    // Older results only measured unique meshes. They are sufficient when
+    // each mesh appears once in the imported model.
+    let uses = properties["meshes"].as_u64()?;
+    (properties["uniqueMeshes"].as_u64()? == uses)
+        .then(|| properties["importedTriangles"].as_u64())
+        .flatten()
+}
+
+fn budget_side(measurement: &evidence::Measurement, limit: u64) -> String {
+    match instance_triangles(&measurement.properties) {
+        Some(count) => format!("{count} · {}", versions::triangle_margin(limit, count)),
+        None => "Recheck in Unity".into(),
+    }
+}
+
+fn imported_budget(report: &evidence::Report, limit: u64) -> Div {
+    let current = report.current.as_ref().map_or_else(
+        || "No file at destination".to_owned(),
+        |current| budget_side(current, limit),
+    );
+    col().gap_1()
+        .child(label(format!("Instance triangles · source limit {limit}")).text_xs())
+        .child(row().items_start().gap_2()
+            .child(div().flex_1().min_w_0().text_xs().child(current))
+            .child(div().flex_1().min_w_0().text_xs().child(budget_side(&report.proposed, limit))))
+}
+
 impl StudioApp {
     pub(super) fn review_import_check(&self, item: &Item, cx: &mut Context<Self>) -> Option<Div> {
         let review = item.decision_target()?;
@@ -156,6 +187,9 @@ impl StudioApp {
                             Some(&report.proposed),
                         )),
                 )
+                .when_some(comparison.verified_triangle_limit(), |card, limit| {
+                    card.child(imported_budget(report, limit))
+                })
                 .child(
                     label(format!(
                         "Isolated Unity {SCRATCH_EDITOR} · project settings can differ"
@@ -285,5 +319,25 @@ impl StudioApp {
             });
         }).detach();
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn import_budget_counts_shared_mesh_instances_and_handles_old_reports() {
+        let mut props = json!({
+            "meshes": 3, "uniqueMeshes": 1, "importedTriangles": 120,
+            "importedInstanceTriangles": 360
+        });
+        assert_eq!(instance_triangles(&props), Some(360));
+        assert_eq!(versions::triangle_margin(300, 360), "60 over");
+        props.as_object_mut().unwrap().remove("importedInstanceTriangles");
+        assert_eq!(instance_triangles(&props), None);
+        props["meshes"] = json!(1);
+        assert_eq!(instance_triangles(&props), Some(120));
+        assert_eq!(versions::triangle_margin(300, 120), "180 under");
     }
 }

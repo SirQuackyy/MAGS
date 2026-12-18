@@ -41,6 +41,11 @@ pub(in crate::review) fn measured_properties(path: &Path, reply: &Value) -> Opti
                 out["uniqueMeshes"] = json!(unique);
                 out["importedVertices"] = json!(vertices);
                 out["importedTriangles"] = json!(triangles);
+                if let Some(instances) = reply["importedInstanceTriangles"].as_u64().filter(|count| {
+                    *count >= triangles && (unique < meshes || *count == triangles)
+                }) {
+                    out["importedInstanceTriangles"] = json!(instances);
+                }
             }
             if let Some(width) = reply["widthMetres"].as_f64().filter(|v| v.is_finite() && *v >= 0.) {
                 out["widthMetres"] = json!(width);

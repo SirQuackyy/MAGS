@@ -109,15 +109,18 @@ impl Media {
     }
 
     pub(super) fn observe_geometry(&mut self, viewer: &AssetPreview) {
-        if let Some((current, proposed)) = self.pair.as_ref()
-            .filter(|pair| pair.kind == AssetKind::Model)
-            .map(|pair| (pair.path(true), pair.path(false)))
-        {
-            let side = [current, proposed].iter().position(|path| viewer.path.as_deref() == Some(*path));
-            if let Some(side) = side {
-                self.geometry[side] = viewer.model_geometry();
-            }
+        let Some(path) = viewer.path.as_deref() else { return };
+        if self.proposed() == Some(path) {
+            self.geometry[1] = viewer.model_geometry();
+        } else if self.pair.as_ref().is_some_and(|pair| {
+            pair.kind == AssetKind::Model && pair.path(true) == path
+        }) {
+            self.geometry[0] = viewer.model_geometry();
         }
+    }
+
+    pub(super) fn verified_proposed_triangles(&self, audited: u64) -> bool {
+        self.geometry[1].is_some_and(|model| model.triangles as u64 == audited)
     }
 
     pub(super) fn geometry_label(&self) -> Option<[String; 3]> {
@@ -131,19 +134,22 @@ impl Media {
 
     pub(super) fn triangle_budget_label(&self, limit: u64, audited_proposed: u64) -> Option<String> {
         let [Some(current), Some(proposed)] = self.geometry else { return None };
-        if proposed.triangles as u64 != audited_proposed {
+        if !self.verified_proposed_triangles(audited_proposed) {
             return None;
         }
-        let margin = |triangles: usize| match limit.checked_sub(triangles as u64) {
-            Some(0) => "at limit".to_owned(),
-            Some(n) => format!("{n} under"),
-            None => format!("{} over", triangles as u64 - limit),
-        };
         Some(format!(
             "Triangle limit {limit} · {} → {}",
-            margin(current.triangles),
-            margin(proposed.triangles),
+            triangle_margin(limit, current.triangles as u64),
+            triangle_margin(limit, proposed.triangles as u64),
         ))
+    }
+}
+
+pub(super) fn triangle_margin(limit: u64, triangles: u64) -> String {
+    match limit.checked_sub(triangles) {
+        Some(0) => "at limit".to_owned(),
+        Some(n) => format!("{n} under"),
+        None => format!("{} over", triangles - limit),
     }
 }
 

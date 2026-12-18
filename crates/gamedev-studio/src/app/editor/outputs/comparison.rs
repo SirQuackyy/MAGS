@@ -97,6 +97,11 @@ impl Comparison {
         self.media.triangle_budget_label(limit, audited_proposed)
     }
 
+    pub(super) fn verified_triangle_limit(&self) -> Option<u64> {
+        let (limit, audited_proposed) = self.triangle_budget?;
+        self.media.verified_proposed_triangles(audited_proposed).then_some(limit)
+    }
+
     fn importer(&self) -> Option<Div> {
         use studio_core::review::ImporterPlan;
         let entry = self.selected();
