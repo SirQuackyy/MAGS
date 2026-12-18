@@ -178,6 +178,7 @@ impl StudioApp {
                 div().p_2().rounded_md().bg(rgb(0x191e28))
                     .child(approved::pending_measurements(evidence)),
             ))
+            .children(self.forge_scratch_control(cx))
             .children(context)
             .child(card))
     }

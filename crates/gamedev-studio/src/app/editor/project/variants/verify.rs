@@ -5,7 +5,7 @@ use studio_core::review::ImportReceipt;
 mod intent;
 pub(super) use intent::Intent;
 
-fn describe(path: &Path, reply: &Value) -> Result<String> {
+pub(super) fn describe(path: &Path, reply: &Value) -> Result<String> {
     let kind = reply["type"].as_str().unwrap_or("Unknown");
     let positive = |field: &str| {
         reply[field]

@@ -18,6 +18,7 @@ mod inspect;
 mod mips;
 mod recipe;
 mod shelf;
+mod scratch;
 mod usage;
 mod verify;
 use super::super::shortcuts::Command;
@@ -45,6 +46,9 @@ pub(in crate::app::editor) struct Variants {
     notice: Option<String>,
     error: bool,
     unity: Option<verify::Check>,
+    scratch: Option<scratch::Report>,
+    scratch_error: Option<String>,
+    checking_scratch: bool,
     usage: usage::Usage,
     geometry: geometry::View,
     audit: Option<audit::Audit>,
@@ -382,6 +386,8 @@ impl StudioApp {
         let token = Arc::new(());
         v.busy = Some(token.clone());
         v.notice = None;
+        v.scratch = None;
+        v.scratch_error = None;
         let current = root.clone();
         let work = self.backend.rt.spawn_blocking(move || -> Result<_> {
             let take = &set.takes[index];

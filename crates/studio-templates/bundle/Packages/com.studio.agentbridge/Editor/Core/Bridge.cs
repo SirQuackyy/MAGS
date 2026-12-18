@@ -548,6 +548,8 @@ namespace Studio.AgentBridge
                     throw new CliException("Camera key readback requires the attached desktop.");
                 if (req.Command=="cutscene_animator" && (req.Role!="studio" || exitOnComplete))
                     throw new CliException("Animator cue lookup requires the attached desktop.");
+                if (req.Command=="forge_preflight" && (req.Role!="studio" || !exitOnComplete))
+                    throw new CliException("Forge preflight requires a dedicated desktop scratch import.");
                 if (req.Command=="editor_objects" && req.Role!="studio" &&
                     ((string)req.Args["action"]=="newScene" || (string)req.Args["action"]=="openScene"))
                     throw new CliException("Scene dialogs require the desktop.");

@@ -125,6 +125,44 @@ namespace Studio.AgentBridge
 
         // A local Git receipt is independent of the Editor import result. Require
         // the exact approved path, GUID and content before asking Unity to reload it.
+        [CliCommand("forge_preflight", Description = "Measure one staged Forge asset in a dedicated desktop scratch import.")]
+        public static object VerifyScratch(JObject args)
+        {
+            string token = CliArgs.RequireStr(args, "token");
+            string root = ProjectPaths.RootForward;
+            if (!Application.isBatchMode || token.Length != 32 || !token.All(Uri.IsHexDigit) ||
+                BatchEntry.GetArg("-magsForgeScratch") != token ||
+                !Path.GetFileName(root).StartsWith("mags-forge-check-", StringComparison.Ordinal) ||
+                Directory.Exists(Path.Combine(root, ".git")) || File.Exists(Path.Combine(root, ".git")))
+                throw new CliException("This check needs the disposable Forge Editor.");
+
+            string marker = Path.Combine(root, ".mags-forge-scratch");
+            if (!File.Exists(marker) || (File.GetAttributes(marker) & FileAttributes.ReparsePoint) != 0 ||
+                new FileInfo(marker).Length != 32 || File.ReadAllText(marker) != token)
+                throw new CliException("The scratch import identity changed.");
+
+            string path = CliArgs.RequireStr(args, "path");
+            string ext = Path.GetExtension(path);
+            if (!new[]{".glb", ".png", ".wav"}.Contains(ext) ||
+                path != "Assets/_Project/forge/Candidate" + ext)
+                throw new CliException("Only the copied candidate can be checked.");
+
+            var verify = new JObject {
+                ["path"]=path, ["sha256"]=CliArgs.RequireStr(args,"sha256"),
+                ["guid"]=GuidAt(path), ["metadata"]=Hash(path+".meta")
+            };
+            var result = VerifyVariant(verify);
+            var importer = AssetImporter.GetAtPath(path);
+            if (!importer) throw new CliException("Unity did not load a candidate importer.");
+            var package = UnityEditor.PackageManager.PackageInfo.FindForAssembly(importer.GetType().Assembly);
+            result["token"] = token;
+            result["unityVersion"] = Application.unityVersion;
+            result["importer"] = importer.GetType().FullName;
+            result["package"] = package?.name;
+            result["packageVersion"] = package?.version;
+            return result;
+        }
+
         static JObject VerifyVariant(JObject args)
         {
             string path = CliArgs.RequireStr(args, "path");
