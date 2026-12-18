@@ -781,6 +781,8 @@ impl SessionHost {
                 let mut review_pipe=child.stdin.take();
                 let mut report_job:Option<tokio::task::JoinHandle<serde_json::Value>>=None;
                 let mut next_report=std::time::Instant::now();
+                let mut next_receipts=std::time::Instant::now();
+                let mut receipt_requests=Vec::new();
                 let mut sync_failures=crate::backend::preferences::Values::new();
                 let mut verifier=studio_core::engine::HostedSession::new(root.clone());
                 let mut lines=BufReader::new(child.stdout.take().unwrap()).lines();
@@ -854,6 +856,17 @@ impl SessionHost {
                         }
                         continue;
                     }
+                    if let Some(raw) = line.strip_prefix("MAGS_HOSTED_RECEIPT ") {
+                        if watching && raw.len() <= 8192 {
+                            let owner = studio.clone();
+                            let wire = raw.to_owned();
+                            if matches!(tokio::task::spawn_blocking(move || owner.record_hosted_verification(&wire)).await, Ok(Ok(true))) {
+                                next_receipts = std::time::Instant::now();
+                                b.log(Level::Info, "verification", "Recorded verified Unity evidence for the current workflow.");
+                            }
+                        }
+                        continue;
+                    }
                     if line.starts_with("MAGS_VERIFICATION_") {
                         if watching && verifier.handle_message(&line).await.is_err() {
                             b.log(Level::Warn,"verification","Hosted verification command could not be applied.");
@@ -869,6 +882,15 @@ impl SessionHost {
                                 if let Some(active) = b.engines.get(&root).filter(|s| s.paths.root == root && std::sync::Arc::ptr_eq(s, &studio)) {
                                     if watching {
                                         if let Some(ready)=verifier.status().await {response["verification"]=ready;}
+                                        if std::time::Instant::now() >= next_receipts {
+                                            let owner = active.clone();
+                                            receipt_requests = match tokio::task::spawn_blocking(move || owner.hosted_verification_requests()).await {
+                                                Ok(Ok(requests)) => requests,
+                                                _ => Vec::new(),
+                                            };
+                                            next_receipts = std::time::Instant::now() + std::time::Duration::from_secs(15);
+                                        }
+                                        response["verificationReceipts"] = serde_json::json!(receipt_requests);
                                     }
                                     response["cloudEdit"]=state.lock().unwrap().get(&root).and_then(|v|v.cloud_edit.clone()).unwrap_or_default();
                                     response["preferences"]=serde_json::json!(crate::backend::preferences::values(&b.config()));

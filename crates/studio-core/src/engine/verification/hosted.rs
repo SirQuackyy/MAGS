@@ -28,11 +28,15 @@ struct Check {
 
 impl Check {
     fn case_digest(&self) -> Option<String> {
-        (!self.cases.is_empty()).then(|| {
-            let names = self.cases.iter().map(String::as_str).collect::<Vec<_>>();
-            crate::phone_assets::digest(&names.join("\0"))
-        })
+        case_digest(&self.cases)
     }
+}
+
+pub(super) fn case_digest(cases: &BTreeSet<String>) -> Option<String> {
+    (!cases.is_empty()).then(|| {
+        let names = cases.iter().map(String::as_str).collect::<Vec<_>>();
+        crate::phone_assets::digest(&names.join("\0"))
+    })
 }
 
 #[derive(Debug)]

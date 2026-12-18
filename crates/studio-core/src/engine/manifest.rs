@@ -830,6 +830,31 @@ mod tests {
         assert_eq!(result["destination"]["commit"], base.trim());
         assert_eq!(result["commit"], git(dir.path(), &["rev-parse", &branch])?.trim());
         assert_eq!(result["stages"], serde_json::json!(["compile"]));
+        let job = format!("native-auto-{id}");
+        let requests = studio.hosted_verification_requests()?;
+        assert_eq!(requests[0]["job"], job);
+        let mut receipt = serde_json::json!({
+            "job": job, "generation": 2, "candidate": "a".repeat(64),
+            "commit": result["commit"], "base": base.trim(), "tree": result["tree"],
+            "inputDigest": result["inputDigest"], "evidence": "b".repeat(64),
+            "attempt": "c".repeat(64), "source": "unity-native-attestation-v1",
+            "checks": {"compile":{
+                "kind":"unity-compile", "environment":"d".repeat(64),
+                "candidate":"a".repeat(64), "commit":result["commit"],
+                "artifact":"e".repeat(64), "passed":true
+            }}
+        });
+        let mut stale = receipt.clone();
+        stale["inputDigest"] = "f".repeat(64).into();
+        assert!(studio.record_hosted_verification(&stale.to_string()).is_err());
+        stale = receipt.clone();
+        stale["checks"]["compile"]["passed"] = false.into();
+        assert!(studio.record_hosted_verification(&stale.to_string()).is_err());
+        assert!(studio.record_hosted_verification(&receipt.to_string())?);
+        assert!(!studio.record_hosted_verification(&receipt.to_string())?);
+        assert!(studio.hosted_verification_requests()?.is_empty());
+        receipt["generation"] = 1.into();
+        assert!(studio.record_hosted_verification(&receipt.to_string()).is_err());
         assert_eq!(git(dir.path(), &["rev-parse", "HEAD"])?, base);
         assert!(studio.db.meta_get(&format!("merge-done:{id}"))?.is_none());
         studio.shutdown().await;

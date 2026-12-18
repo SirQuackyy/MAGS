@@ -2,6 +2,8 @@
 use super::*;
 use std::io::Write;
 
+mod receipt;
+
 impl Studio {
     fn hosted_handoff_path(&self, id: &str) -> Result<PathBuf> {
         ensure!(
