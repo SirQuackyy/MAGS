@@ -2058,3 +2058,7 @@ The locked desktop passed 1,066 tests and both shells passed 396 paint observati
 Signed macOS source `93522ee5` placed the preview action and its validation status above the shared tool form fields. Native input entered the localization draft and opened its preview in the default compact arrangement. Scene stayed visible without moving the tool below it. The first generic ability replay stopped before the palette opened. A fresh run passed validation, preview, insertion, Undo and Redo. Camera rig, ability comparison and the Project file handoff also passed as separate native fixtures. The Project source and draft retained their expected bytes.
 
 Locked desktop passed 1,066 and both shells repainted 396 page observations. See `pass100/compact-tool-input-p45/verified.json`, `compact-preview.png` and the four native replay results. The fixture performed no provider or Unity execution.
+
+## Current Companion contract rerun
+
+The iOS tree recorded in `pass100/companion-contract-p45/verified.json` produced 55 Swift PASS reports across contracts, sync, artifacts and repair. The Agent request contract suite also passed. Node passed six repository and tool-routing checks, and Python passed four merge-simulator fixture checks. The first standalone artifact and repair invocations included an unrelated source file without its sign-in dependencies. Both passed after using the suites’ own data and transport sources. These checks used injected transports. They do not establish signed physical-device, live relay or delivery parity.
