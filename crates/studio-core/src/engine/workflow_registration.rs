@@ -224,7 +224,7 @@ impl Studio {
             Ok(Some(control)) => control,
             Ok(None) => return,
             Err(_) => {
-                tokio::select! {_=notified=>{},_=tokio::time::sleep(Duration::from_secs(5))=>{}}
+                self.wait_at_checkpoint(idea, notified, Duration::from_secs(5)).await;
                 return;
             }
         };
@@ -236,7 +236,7 @@ impl Studio {
         };
         if let Some(delay) = wait.remaining() {
             self.registration_explanation(idea, wait, waiting);
-            tokio::select! {_=notified=>{},_=tokio::time::sleep(delay.min(Duration::from_secs(15)))=>{}}
+            self.wait_at_checkpoint(idea, notified, delay.min(Duration::from_secs(15))).await;
             return;
         }
         let channel = {
@@ -261,7 +261,7 @@ impl Studio {
         };
         let Some((owner, callback, mut generation, mut policy, limit)) = channel else {
             self.registration_explanation(idea, wait, waiting);
-            tokio::select! {_=notified=>{},_=tokio::time::sleep(Duration::from_secs(5))=>{}}
+            self.wait_at_checkpoint(idea, notified, Duration::from_secs(5)).await;
             return;
         };
         // A pause or cancellation must also release an in-flight registration
@@ -296,7 +296,7 @@ impl Studio {
                     wait,
                     "Waiting for the workflow or its tasks to resume",
                 );
-                tokio::select! {_=notified=>{},_=tokio::time::sleep(Duration::from_secs(5))=>{}}
+                self.wait_at_checkpoint(idea, notified, Duration::from_secs(5)).await;
                 return;
             }
             Ok(None) | Err(_) => {
@@ -311,7 +311,7 @@ impl Studio {
         if let Some(reason) = self.can_register(&request).unwrap_or(Some(REVIEW)) {
             drop(_slot);
             self.registration_explanation(idea, wait, reason);
-            tokio::select! {_=notified=>{},_=tokio::time::sleep(Duration::from_secs(5))=>{}}
+            self.wait_at_checkpoint(idea, notified, Duration::from_secs(5)).await;
             return;
         }
         self.registration_explanation(idea, wait, waiting);
