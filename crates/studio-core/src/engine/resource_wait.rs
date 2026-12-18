@@ -27,7 +27,27 @@ pub(super) fn planning_disconnect(note: &str) -> bool {
     note.trim().eq_ignore_ascii_case("thread event channel closed")
         || resource(note) == Some("agent connection")
 }
+fn checkpoint_disk_full(why: &str) -> bool {
+    let s = why.to_ascii_lowercase();
+    let cause = s.strip_prefix("harness error: ").unwrap_or(&s);
+    (cause.starts_with("git merge ") || cause.starts_with("failed to create locked file "))
+        && (cause.contains("no space left on device") || cause.contains("enospc"))
+        && !cause.contains("conflict")
+}
+
+fn checkpoint_disk_ready(root: &std::path::Path) -> bool {
+    const CHECKPOINT_HEADROOM: u64 = 2 * 1024 * 1024 * 1024;
+    sysinfo::Disks::new_with_refreshed_list()
+        .iter()
+        .filter(|disk| root.starts_with(disk.mount_point()))
+        .max_by_key(|disk| disk.mount_point().components().count())
+        .is_some_and(|disk| disk.available_space() >= CHECKPOINT_HEADROOM)
+}
+
 pub(super) fn resource(why: &str) -> Option<&'static str> {
+    if checkpoint_disk_full(why) {
+        return Some("desktop checkpoint storage");
+    }
     let s = why.to_ascii_lowercase();
     if [
         "permission denied",
@@ -140,6 +160,9 @@ impl Studio {
         {
             return Ok(false);
         }
+        if resource == "desktop checkpoint storage" && !checkpoint_disk_ready(&self.paths.root) {
+            return Ok(false);
+        }
         if resource.starts_with("Unity") && !crate::unity::batch_available()? {
             return Ok(false);
         }
@@ -165,11 +188,15 @@ impl Studio {
         let left=repo.head()?.peel_to_commit()?;
         let right=repo.find_commit(pin.parse()?)?;
         let mut index=repo.merge_commits(&left,&right,None)?;
-        let expected=format!(".gamedev-agent/{}/MEMORY.md",node.role.dir());
+        let journals = crate::roles::ALL_ROLES
+            .iter().map(|role| format!(".gamedev-agent/{}/MEMORY.md", role.dir()))
+            .collect::<HashSet<_>>();
         for conflict in index.conflicts()? {
-            let c=conflict?;
-            anyhow::ensure!(c.our.as_ref().is_some_and(|e| e.path==expected.as_bytes())
-                && c.their.as_ref().is_some_and(|e| e.path==expected.as_bytes()),"Unexpected conflict");
+            let c = conflict?;
+            let ours = c.our.context("Missing journal input")?;
+            let theirs = c.their.context("Missing journal input")?;
+            anyhow::ensure!(ours.path == theirs.path
+                && journals.contains(std::str::from_utf8(&ours.path)?), "Unexpected conflict");
         }
         worktree::resolve_dependency_index(&wt,&repo,&mut index,&left,&right)?;
         anyhow::ensure!(!index.has_conflicts(),"Journal still needs review");
@@ -244,7 +271,10 @@ impl Studio {
                 let queue = msg.starts_with("Agent blocked")
                     && resource(msg) == Some("Unity verification slot");
                 let notes=policy.auto_resolve_conflicts && t.deps.iter().any(|dep| {
-                    if msg!=format!("harness error: merge conflict pulling {dep} into {}: .gamedev-agent/{}/MEMORY.md. Both branches preserved.",t.id,t.role.dir()) { return false; }
+                    let Some(paths) = msg.strip_prefix(&format!("harness error: merge conflict pulling {dep} into {}: ", t.id))
+                        .and_then(|v| v.strip_suffix(". Both branches preserved.")) else { return false };
+                    if !paths.split(", ").all(|p| crate::roles::ALL_ROLES.iter().any(
+                        |role| p == format!(".gamedev-agent/{}/MEMORY.md", role.dir()))) { return false; }
                     let Ok(proof)=self.recoverable_notes(idea,t,dep) else { return false };
                     journals.push((t.id.clone(),proof));
                     true
@@ -272,7 +302,15 @@ impl Studio {
                     msg.starts_with("harness error: thread/start failed") && file_pressure(msg);
                 let metadata=policy.auto_resolve_conflicts && t.deps.iter().any(|d|msg.strip_prefix(&format!("harness error: merge conflict pulling {d} into {}: ",t.id))
                     .and_then(|v|v.strip_suffix(". Both branches preserved.")).is_some_and(|v|v.split(", ").all(|p|p.starts_with("Assets/")&&p.ends_with(".cs.meta"))));
-                if !(capacity || notes || metadata || repaired_input || (queue && crate::unity::batch_available()?)) {
+                let checkpoint_storage = msg.starts_with("harness error: ")
+                    && checkpoint_disk_full(msg)
+                    && checkpoint_disk_ready(&self.paths.root)
+                    && self.task_checkout(idea, t).is_ok_and(|(checkout, _)| {
+                        !checkout.exists() || worktree::git(&checkout, &[
+                            "status", "--porcelain", "--untracked-files=all",
+                        ]).is_ok_and(|status| status.is_empty())
+                    });
+                if !(capacity || notes || metadata || repaired_input || checkpoint_storage || (queue && crate::unity::batch_available()?)) {
                     safe = false;
                     break;
                 }
@@ -281,7 +319,7 @@ impl Studio {
                     t.id.clone(),
                     if capacity {
                         "capacity"
-                    } else if repaired_input { "reviewed-checkpoint" } else if metadata { "script-import" } else if notes {
+                    } else if checkpoint_storage { "checkpoint-storage" } else if repaired_input { "reviewed-checkpoint" } else if metadata { "script-import" } else if notes {
                         "notes"
                     } else {
                         "unity"
@@ -342,6 +380,10 @@ impl Studio {
 }
 #[test]
 fn distinguish_file_capacity_from_game_failures_and_permission_holds() {
+    assert_eq!(resource("harness error: git merge abc failed: No space left on device"), Some("desktop checkpoint storage"));
+    assert_eq!(resource("failed to create locked file x: ENOSPC"), Some("desktop checkpoint storage"));
+    assert_eq!(resource("Agent blocked: payment outcome unknown, no space left on device"), None);
+    assert_eq!(resource("harness error: merge conflict pulling input into QA. No space left on device"), None);
     assert!(planning_disconnect("thread event channel closed"));
     assert!(!planning_disconnect("permission denied: thread event channel closed"));
     assert_eq!(resource("thread event channel closed"),None);

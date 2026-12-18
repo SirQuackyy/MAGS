@@ -109,6 +109,7 @@ pub(super) fn join_sections(base: &str, ours: &str, theirs: &str) -> Option<Stri
         let mut lines = side.split_inclusive('\n').peekable();
         let mut groups = Vec::new();
         let mut fresh = std::collections::HashSet::new();
+        let mut in_section = false;
         for expected in base.split_inclusive('\n').map(Some).chain([None]) {
             let mut extra = Vec::new();
             while lines.peek().copied() != expected {
@@ -123,9 +124,10 @@ pub(super) fn join_sections(base: &str, ours: &str, theirs: &str) -> Option<Stri
                 }
                 extra.push(line);
             }
-            if !extra.is_empty() && expected.is_some_and(|e| !e.starts_with("## ")) {
+            if !extra.is_empty() && !in_section {
                 return None;
             }
+            in_section |= expected.is_some_and(|line| line.starts_with("## "));
             groups.push(extra);
             lines.next();
         }
@@ -161,6 +163,54 @@ pub(super) fn join_sections(base: &str, ours: &str, theirs: &str) -> Option<Stri
 // Criss-cross merges may have a synthetic stage 1 containing conflict
 // markers. Verify both tips against every actual merge base. Only use a
 // result which extends both tips by complete bullets in the same sections.
+// A previous merge can put the same complete bullet in a section twice.
+// Accept an already-recorded, deduplicated version only when every section
+// has the same facts and both sides have identical non-bullet content.
+pub(super) fn deduplicated_note(ours: &str, theirs: &str) -> Option<String> {
+    use std::collections::BTreeSet;
+    fn facts(note: &str) -> Option<(Vec<&str>, Vec<BTreeSet<&str>>, usize)> {
+        if !note.ends_with('\n') { return None; }
+        let mut structure = Vec::new();
+        let mut sections = Vec::<BTreeSet<&str>>::new();
+        let mut repeats = 0;
+        for line in note.lines() {
+            if line.contains('\0') || line.starts_with("<<<<<<<")
+                || line.starts_with("=======") || line.starts_with(">>>>>>>") { return None; }
+            if line.starts_with("## ") {
+                sections.push(BTreeSet::new());
+            }
+            if line.starts_with("- ") && line.trim().len() >= 3 {
+                let section = sections.last_mut()?;
+                if !section.insert(line) { repeats += 1; }
+            } else {
+                structure.push(line);
+            }
+        }
+        Some((structure, sections, repeats))
+    }
+    let (left, left_sections, left_repeats) = facts(ours)?;
+    let (right, right_sections, right_repeats) = facts(theirs)?;
+    if left != right || left_sections != right_sections { return None; }
+    match (left_repeats, right_repeats) {
+        (0, 1..) => Some(ours.to_owned()),
+        (1.., 0) => Some(theirs.to_owned()),
+        _ => None,
+    }
+}
+
+#[test]
+fn journal_recovery_preserves_distinct_entries_and_headings() {
+    let base = "## Decisions\n- base\n- anchor\n";
+    let ours = "## Decisions\n- base\n- implementation\n- anchor\n";
+    let theirs = "## Decisions\n- base\n- anchor\n- QA\n";
+    assert_eq!(join_sections(base, ours, theirs).unwrap(),
+        "## Decisions\n- base\n- implementation\n- anchor\n- QA\n");
+    let duplicate = "## Decisions\n- base\n- anchor\n- base\n";
+    assert_eq!(deduplicated_note(duplicate, base).as_deref(), Some(base));
+    assert!(deduplicated_note(duplicate, theirs).is_none());
+    assert!(deduplicated_note(duplicate, &base.replace("Decisions", "Release")).is_none());
+}
+
 pub(super) fn parallel_notes(repo: &Repository, path: &str, ours: &str, theirs: &str,
                             left: git2::Oid, right: git2::Oid) -> Option<String> {
     fn extends(base: &str, tip: &str) -> bool {
@@ -265,7 +315,7 @@ pub(super) fn join_notes(root: &Path, conflicts: &[String], message: &str) -> Re
             // The stage-1 blob may itself contain Git conflict markers.
             parallel_notes(&repo, path, &ours, &theirs, left.id(), right.id())
         };
-        let Some(body) = body
+        let Some(body) = body.or_else(|| deduplicated_note(&ours, &theirs))
         else {
             return Ok(false);
         };
