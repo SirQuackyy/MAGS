@@ -387,7 +387,7 @@ impl Studio {
     pub(super) fn note_capacity(&self, why: &str) {
         if file_pressure(why) {
             let max=self.cfg.read().harness.max_parallel_agents.max(1);
-            self.admission.lock().pressure(crate::db::now_ms(),max);
+            self.admission.lock().pressure_from(crate::db::now_ms(),max,"file handle pressure");
             self.autopilot.lock().capacity_until = crate::db::now_ms() + 30_000;
             self.log(
                 Level::Warn,

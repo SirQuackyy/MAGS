@@ -18,7 +18,7 @@ impl Meter {
             consecutive: 0,
         }
     }
-    pub(crate) fn overloaded(&mut self, agent:Option<u32>,wait_ms:u128) -> bool {
+    pub(crate) fn overloaded(&mut self, agent:Option<u32>,wait_ms:u128) -> Option<&'static str> {
         self.system.refresh_cpu_usage();
         self.system.refresh_memory();
         // Only count processes in this agent tree. Large unrelated projects
@@ -40,10 +40,20 @@ impl Meter {
         });
         let memory = self.system.total_memory() > 0
             && self.system.available_memory() < self.system.total_memory() / 16;
-        sustained(
-            &mut self.consecutive,
-            memory || process_pressure || self.system.global_cpu_usage() > 94. || wait_ms>=250 || file_pressure(agent),
-        )
+        let cause = if memory {
+            Some("low available memory")
+        } else if process_pressure {
+            Some("high agent process count")
+        } else if self.system.global_cpu_usage() > 94. {
+            Some("high CPU usage")
+        } else if wait_ms >= 250 {
+            Some("slow database access")
+        } else if file_pressure(agent) {
+            Some("file handle pressure")
+        } else {
+            None
+        };
+        if sustained(&mut self.consecutive, cause.is_some()) { cause } else { None }
     }
 }
 fn sustained(count: &mut u8, high: bool) -> bool {

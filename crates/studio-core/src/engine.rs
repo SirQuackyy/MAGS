@@ -546,9 +546,9 @@ impl Studio {
                     }).await else{break};
                     meter=sample;
                     let Some(studio)=owner.upgrade() else{break};
-                    if high{
+                    if let Some(cause)=high{
                         let max=studio.cfg.read().harness.max_parallel_agents.max(1);
-                        studio.admission.lock().pressure(crate::db::now_ms(),max);
+                        studio.admission.lock().pressure_from(crate::db::now_ms(),max,cause);
                     }
                 }
             }));
