@@ -126,10 +126,12 @@ mod tests {
         assert_eq!(shown.feedback.as_deref(), Some("Adjust the warm tones"));
 
         let next = submit()?;
-        let (imported, commit) = accept(&db, next)?;
+        let (imported, destination) = accept(&db, next)?;
         let accepted = SubmissionLink::from_item(&imported);
         let reopened = accepted.resolve(&db, "fixture", role, &root)?;
-        assert_eq!(ImportReceipt::read(&db, &reopened)?.unwrap().commit, commit);
+        let receipt = ImportReceipt::read(&db, &reopened)?.unwrap();
+        assert_eq!(receipt.destination, destination);
+        assert_eq!(receipt.commit, crate::worktree::git(&root, &["rev-parse", "HEAD"])?.trim());
         assert!(link.resolve(&db, "fixture", role, &root).is_err());
         assert!(accepted.resolve(&db, "other", role, &root).is_err());
         Ok(())
