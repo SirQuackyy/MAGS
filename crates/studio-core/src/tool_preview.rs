@@ -114,10 +114,21 @@ impl Reference {
             "Saved capture receipt changed"
         );
         let manifest: Manifest = serde_json::from_slice(&bytes)?;
+        // A finished task can retire its Unity worktree while its capture is
+        // still present in the main project. Only the same recorded path qualifies.
+        let recorded_worktree = match worktree.canonicalize() {
+            Ok(path) => path,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound && worktree.is_absolute() =>
+            {
+                worktree.to_owned()
+            }
+            Err(error) => return Err(error.into()),
+        };
         ensure!(
             manifest.role == role
                 && manifest.idea == idea
-                && manifest.worktree == worktree.canonicalize()?,
+                && manifest.worktree == recorded_worktree,
             "Saved capture belongs to another workflow or worktree"
         );
         let mut names = std::collections::HashSet::new();
@@ -264,8 +275,15 @@ mod tests {
             json!({"effect":"Ember","capture":"../capture-old","sha256":sha(&bytes)})
         )
         .is_none());
-        fs::write(path, b"replaced").unwrap();
-        assert!(open().is_err());
+        let retired = worktree.path().canonicalize().unwrap();
+        worktree.close().unwrap();
+        assert!(receipt
+            .resolve(project.path(), &retired, "idea-01", Role::Modeling3d)
+            .is_ok());
+        fs::write(&path, b"replaced").unwrap();
+        assert!(receipt
+            .resolve(project.path(), &retired, "idea-01", Role::Modeling3d)
+            .is_err());
     }
 
     #[test]
