@@ -365,7 +365,7 @@ impl Resize {
 
 
 impl Editor {
-    pub(super) fn cancel_split_resize(&mut self) -> bool {
+    pub(in crate::app::editor) fn cancel_split_resize(&mut self) -> bool {
         if self.resizing == Some(5) {
             self.resizing = None;
         }
