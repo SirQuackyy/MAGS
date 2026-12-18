@@ -58,10 +58,7 @@ impl StudioApp {
             let owner = self.backend.studio().map(|studio| Arc::downgrade(&studio));
             row = row.child(
                 button(
-                    (
-                        "nv-voice-takes",
-                        SharedString::from(format!("{}:{}", line.file, line.line)),
-                    ),
+                    SharedString::from(format!("nv-voice-takes:{}:{}", line.file, line.line)),
                     "Find voice takes",
                     ACCENT,
                 )
