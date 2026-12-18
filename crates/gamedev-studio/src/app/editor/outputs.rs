@@ -623,6 +623,16 @@ impl Browser {
             .filter(|it| it.source == "Project")
             .map(|it| it.name())
     }
+    fn choose(&mut self, item: Item, cx: &mut Context<StudioApp>) {
+        if self.chosen.as_ref().and_then(Item::id) != item.id() {
+            self.feedback = None;
+        }
+        if item.id().is_some() && self.feedback.is_none() {
+            self.feedback = Some(cx.new(|cx| TextInput::new(cx, "Describe a revision…", true)));
+        }
+        self.chosen = Some(item);
+    }
+
     fn reset(&mut self) {
         self.picked = None;
         self.probe = None;
@@ -1035,13 +1045,7 @@ impl StudioApp {
             b.crisp = false;
         }
         b.loading = true;
-        if b.chosen.as_ref().and_then(Item::id) != it.id() {
-            b.feedback = None
-        }
-        if it.id().is_some() && b.feedback.is_none() {
-            b.feedback = Some(cx.new(|cx| TextInput::new(cx, "Describe a revision…", true)))
-        }
-        b.chosen = Some(it.clone());
+        b.choose(it.clone(), cx);
         let token = Arc::new(());
         let current = Arc::downgrade(&token);
         b.request = Some(token);
@@ -2168,8 +2172,9 @@ impl StudioApp {
                                     .on_click(cx.listener(OutputDecision::listener(&decision, 3)))
                             )),
                     };
-                } else if r.status == ReviewStatus::Pending {
-                    let feedback = b.feedback.as_ref().unwrap();
+                } else if r.status == ReviewStatus::Pending && (b.scan || b.loading) {
+                    info = info.child(label("Checking import files…"));
+                } else if let Some(feedback) = b.feedback.as_ref().filter(|_| r.status == ReviewStatus::Pending) {
                     let has_note = !feedback.read(cx).text.trim().is_empty();
                     info = info.child(section("REVIEW NOTE")).child(feedback.clone());
                     if b.pending.is_some() {
@@ -3302,8 +3307,10 @@ impl StudioApp {
             review: Some(Box::new(r)),
             expected_sha: None,
         };
-        self.editor.outputs.leave_tool_set(cx);
-        self.editor.outputs.chosen = Some(it);
+        let browser = &mut self.editor.outputs;
+        browser.leave_tool_set(cx);
+        browser.release(cx);
+        browser.choose(it, cx);
         self.show_outputs(None, cx);
     }
 }
