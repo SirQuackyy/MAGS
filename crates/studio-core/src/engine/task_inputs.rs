@@ -1013,20 +1013,20 @@ mod tests {
         let (queue, id) = add(&s, "Producer", &sample())?;
         s.db.set_task_status(&id, "qa", TaskStatus::Done)?;
         s.db.set_task_summary(&id, "qa", "QA result: failed")?;
-        let edge = Edge { queue, producer: id.clone(), task: None, signal: false };
+        let edge = Edge { queue, producer: id.clone(), task: None, signal: false, source: false };
 
-        assert!(s.resolve_edge(&edge).unwrap_err().to_string().contains("QA held"));
+        assert!(s.resolve_edge(&edge, None).unwrap_err().to_string().contains("QA held"));
         let repo = Repository::open(&s.paths.root)?;
         let head = repo.head()?.peel_to_commit()?.id().to_string();
         let key = format!("main-merge:{id}");
         s.db.meta_set(&key, &json!({"commit": "1111111111111111111111111111111111111111"}).to_string())?;
-        assert!(s.resolve_edge(&edge).is_err());
+        assert!(s.resolve_edge(&edge, None).is_err());
         s.db.meta_set(&key, &json!({"commit": head}).to_string())?;
-        assert_eq!(s.resolve_edge(&edge)?, head);
+        assert_eq!(s.resolve_edge(&edge, None)?, head);
         let task_edge = Edge { task: Some("core".into()), ..edge.clone() };
-        assert!(s.resolve_edge(&task_edge).unwrap_err().to_string().contains("QA held"));
+        assert!(s.resolve_edge(&task_edge, None).unwrap_err().to_string().contains("QA held"));
         s.db.meta_set(&format!("main-merge-undone:{id}"), "1")?;
-        assert!(s.resolve_edge(&edge).is_err());
+        assert!(s.resolve_edge(&edge, None).is_err());
         Ok(())
     }
 
