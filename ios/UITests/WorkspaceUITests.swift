@@ -189,7 +189,16 @@ final class WorkspaceUITests:XCTestCase {
         hit.tap()
         XCTAssertTrue(app.navigationBars["Dependencies"].waitForExistence(timeout:10))
         shot("File relationships")
-        app.navigationBars.buttons.firstMatch.tap()
+        let asset=app.buttons.containing(NSPredicate(format:"label CONTAINS %@", "Crew.prefab")).firstMatch
+        XCTAssertTrue(asset.waitForExistence(timeout:10))
+        asset.tap()
+        button("View saved hierarchy").tap()
+        let root=app.buttons.containing(NSPredicate(format:"label CONTAINS %@", "Crew")).firstMatch
+        XCTAssertTrue(root.waitForExistence(timeout:10))
+        root.tap()
+        XCTAssertTrue(app.staticTexts["CrewMotor"].firstMatch.waitForExistence(timeout:10))
+        shot("Saved object")
+        for _ in 0..<4 { app.navigationBars.buttons.firstMatch.tap() }
         app.swipeUp()
         button("Unity comparisons").tap()
         let row=app.buttons.containing(NSPredicate(format:"label CONTAINS %@", "C# compilation")).firstMatch

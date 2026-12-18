@@ -199,6 +199,9 @@ private struct GraphFile: View {
     var body: some View {
         List {
             Text(path).font(.callout.monospaced()).textSelection(.enabled)
+            if path.hasSuffix(".prefab") || path.hasSuffix(".unity") {
+                NavigationLink("View saved hierarchy") { HierarchyBrowser(source:source,path:path) }
+            }
             Picker("Trace",selection:$operation) {
                 Text("Used by").tag("usedBy")
                 Text("Uses").tag("references")
@@ -210,5 +213,112 @@ private struct GraphFile: View {
                 Text(operation == "impact" ? "Includes indirect dependencies. An inferred link is a lead to investigate." : "Only direct relationships at this checkpoint are shown.")
             }
         }.navigationTitle("Dependencies").navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct SavedHierarchy: Decodable {
+    struct Component: Decodable { let type: String }
+    struct Node: Decodable {
+        let name, tag: String
+        let active: Bool
+        let layerIndex: Int
+        let components: [Component]
+        let children: [Node]
+    }
+    struct Tree: Decodable { let source: String; let roots: [Node] }
+    let revision, state, origin: String
+    let result: Tree?
+    let reason: String?
+    let verification: Bool
+}
+
+private struct HierarchyBrowser: View {
+    @EnvironmentObject private var cloud: AccountCloud
+    let source: GraphSource
+    let path: String
+    @State private var reply: SavedHierarchy?
+    @State private var error: String?
+
+    private func explanation(_ reason: String?) -> String {
+        switch reason {
+        case "prefab-inheritance": return "Unity needs to resolve a nested prefab or its overrides before you can inspect these objects."
+        case "unresolved-script": return "A component’s script could not be identified from the saved files. Open this revision in Unity to resolve it."
+        case "hierarchy-budget", "incomplete-hierarchy", "index-budget": return "The hierarchy is too large for a complete saved preview. Inspect it in Unity."
+        case "asset-not-indexed": return "Update the project index to include the saved hierarchy."
+        default: return "MAGS couldn’t resolve every object from the saved files. Inspect this asset in Unity."
+        }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                if let tree = reply?.result {
+                    ForEach(tree.roots.indices,id:\.self) { index in
+                        ObjectLink(node:tree.roots[index],parentActive:true)
+                    }
+                } else if let reply {
+                    Label("Unity needed",systemImage:"desktopcomputer")
+                    Text(explanation(reply.reason))
+                } else if let error {
+                    Text(error)
+                    Button("Try again") { Task { await load() } }
+                } else { ProgressView("Reading saved objects…") }
+            } header: {
+                Text("Checkpoint \(source.number)")
+            } footer: {
+                Text("This shows objects saved in the project. Unsaved edits and objects created at runtime are only visible in Unity.")
+            }
+        }
+        .navigationTitle("Saved hierarchy").navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+    }
+
+    @MainActor private func load() async {
+        error=nil
+        do {
+            let key = path.hasSuffix(".prefab") ? "prefabPath" : "scenePath"
+            let args: [String:Any] = [key:path,"maxDepth":96]
+            let request: [String:Any] = ["op":"inspect","tool":"unity_scene_graph","args":args,
+                                         "revision":source.revision,"number":source.number]
+            let result = try await cloud.graph(source.project,request,as:SavedHierarchy.self)
+            try Task.checkCancellation()
+            let expected = (key == "prefabPath" ? "prefab:" : "scene:") + path
+            guard result.revision == source.revision, !result.verification,
+                  (result.origin == "serialized-asset" && result.state == "available" && result.result?.source == expected)
+                    || (result.state == "editor-required" && result.result == nil) else { throw Issue.conflict }
+            reply=result
+        } catch is CancellationError {
+        } catch { self.error="Couldn’t load this checkpoint. Refresh the project index and try again." }
+    }
+}
+
+private struct ObjectLink: View {
+    let node: SavedHierarchy.Node
+    let parentActive: Bool
+    var body: some View {
+        NavigationLink {
+            List {
+                LabeledContent("Active in hierarchy",value:parentActive && node.active ? "Yes" : "No")
+                LabeledContent("Active on this object",value:node.active ? "Yes" : "No")
+                LabeledContent("Tag",value:node.tag)
+                LabeledContent("Layer",value:String(node.layerIndex))
+                Section("Components") {
+                    ForEach(node.components.indices,id:\.self) { i in Text(node.components[i].type) }
+                }
+                if !node.children.isEmpty {
+                    Section("Children") {
+                        ForEach(node.children.indices,id:\.self) { i in
+                            ObjectLink(node:node.children[i],parentActive:parentActive && node.active)
+                        }
+                    }
+                }
+            }.navigationTitle(node.name).navigationBarTitleDisplayMode(.inline)
+        } label: {
+            VStack(alignment:.leading,spacing:4) {
+                Label(node.name,systemImage:parentActive && node.active ? "cube" : "cube.transparent")
+                Text("\(node.components.count) components · \(node.children.count) children")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
     }
 }

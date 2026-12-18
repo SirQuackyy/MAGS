@@ -156,6 +156,11 @@ extension SimulatorStudy {
         case "status","refresh":
             return ["state":"indexed","revision":revision,"manifest":String(repeating:"a",count:64),
                     "number":17,"counts":["files":52,"edges":89,"symbols":24,"issues":1,"unknown":3]]
+        case "inspect":
+            let root:[String:Any] = ["name":"Crew","active":true,"tag":"Player","layerIndex":8,
+                                     "components":[["type":"Transform"],["type":"CrewMotor"]],"children":[]]
+            return ["revision":revision,"state":"available","origin":"serialized-asset","verification":false,
+                    "result":["source":"prefab:Assets/Prefabs/Crew.prefab","roots":[root]]]
         case "search":
             return ["revision":revision,"total":1,"truncated":false,"results":[["symbol","CrewMotor",file]]]
         default:
