@@ -101,10 +101,10 @@ impl Studio {
                 "Waiting for the previous checkpoint to finish".into()
             } else if let Some((r, at)) = view.waits.get(&n.id) {
                 if now < *at || !self.resource_ready(idea, &n.id).unwrap_or(false) {
-                    if r == "desktop checkpoint storage"
-                        || super::verification::storage::needed_from_report(r).is_some()
-                    {
-                        "Waiting for disk space · automatic retry".into()
+                    if let Some(needed) = super::verification::storage::needed_from_report(r) {
+                        super::verification::storage::verification_wait(&self.paths.root, needed, now < *at)
+                    } else if r == "desktop checkpoint storage" {
+                        "Waiting for 2 GiB free for checkpoints · automatic retry".into()
                     } else {
                         format!("Waiting for {r} · automatic retry")
                     }

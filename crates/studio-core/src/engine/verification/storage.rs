@@ -56,6 +56,37 @@ pub(crate) fn check_job_storage(project: &Path, needed: u64) -> bool {
     archive_ready(project) && scratch_capacity().is_ok_and(|bytes| bytes >= needed)
 }
 
+pub(crate) fn verification_wait(project: &Path, needed: u64, delayed: bool) -> String {
+    verification_reason(needed, archive_ready(project), scratch_capacity().ok(), delayed)
+}
+
+fn verification_reason(needed: u64, archive: bool, scratch: Option<u64>, delayed: bool) -> String {
+    let size = if needed % GIB == 0 {
+        format!("{} GiB", needed / GIB)
+    } else {
+        format!("{} MiB", needed.div_ceil(1024 * 1024))
+    };
+    let reason = match scratch {
+        None => format!("Waiting for a readable Unity scratch drive with {size} free"),
+        Some(free) if free < needed => format!("Waiting for {size} free on the Unity scratch drive"),
+        _ if !archive => "Waiting for 1 GiB free on the project drive to save verification".into(),
+        _ if delayed => "Waiting to retry saved Unity verification".into(),
+        _ => "Waiting for the Unity verification slot".into(),
+    };
+    format!("{reason} · automatic retry")
+}
+
+#[test]
+fn saved_verification_names_the_current_constraint() {
+    let reason = |scratch| verification_reason(4 * GIB, true, scratch, false);
+    assert!(reason(Some(3 * GIB)).contains("4 GiB free"));
+    assert!(reason(Some(4 * GIB)).contains("verification slot"));
+    assert!(reason(None).contains("readable"));
+    assert!(verification_reason(4 * GIB + 1, true, Some(4 * GIB), false).contains("4097 MiB"));
+    assert!(verification_reason(4 * GIB, false, Some(8 * GIB), false).contains("project drive"));
+    assert!(verification_reason(4 * GIB, true, Some(8 * GIB), true).contains("retry saved"));
+}
+
 pub(super) fn scratch_capacity() -> Result<u64> {
     roots()
         .filter_map(|root| fs::canonicalize(root).ok())
