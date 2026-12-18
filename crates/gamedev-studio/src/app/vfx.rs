@@ -55,8 +55,8 @@ fn vfx_sample_image(capture: &preview::Preview, sample: usize) -> gpui::Div {
             capture.source, capture.frames.len(), frame.seconds, frame.particles.unwrap_or_default()),
     );
     div().flex().flex_col().gap_1()
-        .child(img(image).w_full().h(px(192.)).object_fit(ObjectFit::Contain))
         .child(div().text_xs().text_color(rgb(MUTED)).child(label))
+        .child(img(image).w_full().h(px(192.)).object_fit(ObjectFit::Contain))
 }
 
 fn studio_dir(root: &Path) -> PathBuf {
@@ -444,8 +444,8 @@ impl StudioApp {
         }
         div().flex().flex_col().gap_1()
             .child(div().text_xs().text_color(rgb(MUTED)).truncate().child(capture.prefab.clone()))
-            .child(vfx_sample_image(capture, selected))
             .child(buttons)
+            .child(vfx_sample_image(capture, selected))
     }
 
     fn vfx_capture_panel(&self, capture: &Arc<preview::Preview>, cx: &mut Context<Self>) -> gpui::Div {
