@@ -52,7 +52,9 @@ impl Move {
         if layouts.active != Mode::Playtest && tab != Tab::Review && panes[0].is_none() {
             moves.push(Self::Stack(!layouts.stacked[i]));
         }
-        if panes.iter().any(Option::is_some) || !empty_previews(&layouts.previews[i]) {
+        if panes.iter().any(Option::is_some) || !empty_previews(&layouts.previews[i])
+            || layouts.tools[i].floating_tools.iter().any(Option::is_some)
+        {
             moves.push(Self::DockAll);
         }
         if current.topology.is_none() {
@@ -103,6 +105,11 @@ impl Move {
             }
             if current.topology.is_some() && current.extra_groups() == 0 {
                 moves.push(Self::AutomaticSplits);
+            }
+        }
+        for (index, group) in Group::TOOLS.into_iter().enumerate() {
+            if !current.tab_list(TabGroup::EXTRA[index]).is_empty() {
+                moves.push(Self::Window(group, layouts.placement(layouts.active, group).is_none()));
             }
         }
         for group in [Group::ScenePreview, Group::GamePreview] {
@@ -176,6 +183,10 @@ impl Move {
                     Group::Hierarchy => "Hierarchy",
                     Group::Inspector => "Inspector",
                     Group::Assets => "Project and Console",
+                    Group::Tool1 => "Dock 1",
+                    Group::Tool2 => "Dock 2",
+                    Group::Tool3 => "Dock 3",
+                    Group::Tool4 => "Dock 4",
                     Group::ScenePreview | Group::GamePreview => unreachable!(),
                 },
                 if out {
@@ -284,6 +295,7 @@ impl Move {
             Self::DockAll => {
                 next.windows[i] = Default::default();
                 next.previews[i] = Default::default();
+                next.tools[i].floating_tools = Default::default();
             }
             Self::Undo => {
                 if let Some(previous) = prior {
@@ -521,6 +533,7 @@ impl Menu {
         let floating = hidden
             .iter()
             .chain(after.previews[slot].iter())
+            .chain(after.tools[slot].floating_tools.iter())
             .flatten()
             .count();
         if floating > 0 {
@@ -1081,10 +1094,34 @@ mod tests {
         assert!(!Move::choices(playtest, Tab::Home, false).contains(&on));
     }
     #[test]
+    fn custom_dock_window_preserves_tabs_and_geometry_in_named_layouts() {
+        let mut prefs = Layouts::default();
+        let place = prefs.placement(Mode::Studio, Group::Tool1);
+        assert_eq!(place, None);
+        prefs.place(Mode::Studio, Group::Tool1, Some(floating::Placement::centered()));
+        assert_eq!(prefs.placement(Mode::Studio, Group::Tool1), None);
+        prefs.tools[0] = prefs.tools[0].split_tab(Tab::Lighting, Pane::Scene, Edge::Left, 0.25, false).unwrap();
+        let base = prefs;
+        let option = Move::Window(Group::Tool1, true);
+        assert!(Move::choices(prefs, Tab::Lighting, false).contains(&option));
+        let detached = option.preview(prefs, None);
+        let saved = Snapshot::new("Lighting desk".to_owned(), detached).with_active_tool(Tab::Lighting);
+        let serialized = serde_json::to_vec(&saved).unwrap();
+        let restored: Snapshot = serde_json::from_slice(&serialized).unwrap();
+        restored.apply(&mut prefs);
+        assert_eq!(prefs, detached);
+        assert_eq!(restored.active_tool(), Some(Tab::Lighting));
+        assert_eq!(Move::DockAll.preview(detached, None), base);
+        prefs.tools[0].forget_tab(Tab::Lighting);
+        assert_eq!(prefs.placement(Mode::Studio, Group::Tool1), None);
+        assert!(prefs.tools[0].valid());
+    }
+
+    #[test]
     fn choose_destinations_without_inverting_already_moved_panels() {
         let initial = Layouts::default();
         let mut next = initial;
-        for group in Group::ALL {
+        for group in Group::ALL.into_iter().filter(|group| group.tool_index().is_none()) {
             let to_window = Move::Window(group, true);
             assert!(Move::choices(next, Tab::Home, false).contains(&to_window));
             next = to_window.preview(next, None);

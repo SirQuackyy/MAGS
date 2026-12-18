@@ -1,6 +1,6 @@
 //! Window-local focus and screen coordinates. The views borrow one StudioApp
 //! and never construct a second backend, session or image stream.
-use super::*;
+use super::{tool_dock::tabs::TabGroup, *};
 use gpui::{
     AnyWindowHandle, AppContext, FocusHandle, Subscription, TitlebarOptions, WeakEntity,
     WindowBounds, WindowOptions,
@@ -14,12 +14,27 @@ pub enum Group {
     Assets,
     ScenePreview,
     GamePreview,
+    Tool1,
+    Tool2,
+    Tool3,
+    Tool4,
 }
 use Group::*;
 mod lens;
 mod preview;
 impl Group {
-    pub(super) const ALL: [Self; 5] = [Hierarchy, Inspector, Assets, ScenePreview, GamePreview];
+    pub(super) const TOOLS: [Self; 4] = [Tool1, Tool2, Tool3, Tool4];
+    pub(super) const ALL: [Self; 9] = [
+        Hierarchy, Inspector, Assets, ScenePreview, GamePreview, Tool1, Tool2, Tool3, Tool4,
+    ];
+
+    pub(super) fn tool_index(self) -> Option<usize> {
+        Self::TOOLS.iter().position(|&group| group == self)
+    }
+
+    pub(super) fn tool(tab_group: TabGroup) -> Option<Self> {
+        TabGroup::EXTRA.iter().position(|&group| group == tab_group).map(|index| Self::TOOLS[index])
+    }
     pub(super) fn preview_index(self) -> Option<usize> {
         match self {
             ScenePreview => Some(0),
@@ -35,13 +50,17 @@ impl Group {
             _ => None,
         }
     }
-    fn title(self) -> &'static str {
+    pub(super) fn title(self) -> &'static str {
         match self {
             Hierarchy => "MAGS · Hierarchy",
             Inspector => "MAGS · Inspector",
             Assets => "MAGS · Project and Console",
             ScenePreview => "MAGS · Scene preview",
             GamePreview => "MAGS · Game preview",
+            Tool1 => "MAGS · Dock 1",
+            Tool2 => "MAGS · Dock 2",
+            Tool3 => "MAGS · Dock 3",
+            Tool4 => "MAGS · Dock 4",
         }
     }
     fn size(self) -> (f32, f32) {
@@ -50,6 +69,7 @@ impl Group {
             Inspector => (390., 660.),
             Assets => (660., 330.),
             ScenePreview | GamePreview => (850., 530.),
+            Tool1 | Tool2 | Tool3 | Tool4 => (520., 620.),
         }
     }
 }
@@ -157,8 +177,8 @@ impl Opening {
 #[derive(Default)]
 pub(super) struct Windows {
     pub main: Option<AnyWindowHandle>,
-    pub panes: [Option<Pane>; 5],
-    opening: [Option<Arc<Opening>>; 5],
+    pub panes: [Option<Pane>; Group::ALL.len()],
+    opening: [Option<Arc<Opening>>; Group::ALL.len()],
     changed: Option<Instant>,
 }
 impl Windows {
@@ -222,6 +242,9 @@ impl Render for Floating {
                     }
                     return preview::monitor(group, e, focus, &mut self.lens, w);
                 }
+                if let Some(index) = group.tool_index() {
+                    return s.floating_tool(group, TabGroup::EXTRA[index], focus, w, cx);
+                }
                 div().size_full().child(
                     div()
                         .id("detached-root")
@@ -245,7 +268,7 @@ impl Render for Floating {
 }
 
 impl Editor {
-    fn owns_pane(&self, g: Group, handle: AnyWindowHandle) -> bool {
+    pub(super) fn owns_pane(&self, g: Group, handle: AnyWindowHandle) -> bool {
         self.layouts.placement(self.mode, g).is_some()
             && self.windows.panes[g as usize]
                 .as_ref()
@@ -257,6 +280,11 @@ impl Editor {
             .is_some_and(|p| p.mode == self.mode)
     }
     pub(super) fn toggle_window(&mut self, g: Group) {
+        if g.tool_index().is_some_and(|index| {
+            self.layouts.tools[self.mode as usize].tab_list(TabGroup::EXTRA[index]).is_empty()
+        }) {
+            return;
+        }
         self.windows.opening[g as usize] = None;
         let next = self
             .layouts
@@ -429,7 +457,7 @@ impl Editor {
                                         Hierarchy => Panel::Hierarchy,
                                         Inspector => Panel::Inspector,
                                         Assets => e.lower,
-                                        ScenePreview | GamePreview => e.panel,
+                                        _ => e.panel,
                                     };
                                 } else if group == Inspector {
                                     e.finish(false)
@@ -502,6 +530,52 @@ impl Editor {
         }
     }
 }
+impl StudioApp {
+    fn floating_tool(
+        &mut self, window: Group, group: TabGroup, focus: FocusHandle,
+        w: &mut Window, cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let active = self.editor.layouts.tools[self.editor.mode as usize].tab_group(self.tab) == group;
+        let tabs = tool_dock::tabs::strip(
+            &self.editor, self.tab, group, false, w, self.backend.studio(), cx,
+        );
+        let return_to_dock = div().id("reattach-tool-dock").cursor_pointer().px_2()
+            .py_1().rounded_md().hover(|d| d.bg(rgb(0x354868))).child("Return to dock")
+            .on_click(cx.listener(move |app, _, w, cx| {
+                if app.editor_unobstructed() && w.is_window_active()
+                    && cx.active_window() == Some(w.window_handle())
+                    && app.editor.owns_pane(window, w.window_handle())
+                {
+                    app.editor.toggle_window(window);
+                    cx.notify();
+                }
+            }));
+        let page = active.then(|| {
+            let width = f32::from(w.viewport_size().width);
+            let height = f32::from(w.viewport_size().height);
+            let saved = (self.nav.window_width, self.nav.window_height);
+            (self.nav.window_width, self.nav.window_height) = (width, height);
+            let page = if self.tab == Tab::Review {
+                self.output_page(width, height - 64., cx).into_any_element()
+            } else {
+                self.workspace_content(cx).into_any_element()
+            };
+            (self.nav.window_width, self.nav.window_height) = saved;
+            page
+        });
+        let available = self.editor_unobstructed();
+        let dock = shell::col().size_full().text_xs().text_color(rgb(0xe1e5ed))
+            .id("floating-tool-dock").track_focus(&focus)
+            .child(shell::strip().child(group.label()).child(div().flex_1()).child(return_to_dock))
+            .children(tabs)
+            .when_some(page, |d, page| d.child(div().min_h_0().flex_1().overflow_hidden().child(page)))
+            .when(!available, |d| d.relative().child(div().absolute().inset_0().occlude()
+                .flex().items_center().justify_center().bg(gpui::rgba(0x181c23e8))
+                .child("Finish the dialog in the main workspace")));
+        div().size_full().child(dock)
+    }
+}
+
 impl StudioApp {
     // Focus handles survive deactivation. A deferred menu action can also
     // arrive after a detached pane was retired but before its window closes.

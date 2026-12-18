@@ -15,6 +15,9 @@ struct Tile(u32, f32, f32, f32, f32);
 
 impl Snapshot {
     fn docked(&self, group: Group) -> bool {
+        if let Some(index) = group.tool_index() {
+            return self.tool.floating_tools[index].is_none();
+        }
         match group.preview_index() {
             Some(i) => self.previews[i].is_none(),
             None => self.windows[group as usize].is_none(),
@@ -22,7 +25,10 @@ impl Snapshot {
     }
 
     fn tiles(&self) -> Vec<Tile> {
-        if let Some(root) = self.tool.topology.and_then(|tree| tree.view(self.tool_assets)) {
+        let detached_tools = Group::TOOLS.into_iter().zip(tool_dock::tabs::TabGroup::EXTRA)
+            .filter(|&(window, _)| !self.docked(window))
+            .fold(0, |mask, (_, group)| mask | tool_dock::splits::Pane::from(group).bit());
+        if let Some(root) = self.tool.topology.and_then(|tree| tree.view_without(self.tool_assets, detached_tools)) {
             return root.rectangles(WIDTH, HEIGHT).into_iter().enumerate()
                 .map(|(index, rect)| ([SCENE, TOOLS, INSPECTOR, LOWER].get(index).copied().unwrap_or(TOOLS), rect))
                 .filter_map(|(color, rect)| rect.map(|[x, y, w, h]| Tile(color, x, y, w, h)))

@@ -16,6 +16,8 @@ pub(super) struct Placement {
     pub lower_tabs: tabs::Tabs,
     #[serde(default, rename = "extraTabs", skip_serializing_if = "tabs::extra_empty")]
     pub extra_tabs: [tabs::Tabs; tabs::TabGroup::EXTRA.len()],
+    #[serde(default, rename = "floatingTools", skip_serializing_if = "no_floating_tools")]
+    pub(super) floating_tools: [Option<floating::Placement>; tabs::TabGroup::EXTRA.len()],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topology: Option<splits::Topology>,
     pub below: bool,
@@ -25,6 +27,9 @@ pub(super) struct Placement {
     pub leading: bool,
     pub side_fraction: f32,
     pub lower_fraction: f32,
+}
+fn no_floating_tools(places: &[Option<floating::Placement>; tabs::TabGroup::EXTRA.len()]) -> bool {
+    places.iter().all(Option::is_none)
 }
 fn is_trailing(v: &bool) -> bool {
     !*v
@@ -36,6 +41,7 @@ impl Default for Placement {
             context_tabs: Default::default(),
             lower_tabs: Default::default(),
             extra_tabs: Default::default(),
+            floating_tools: Default::default(),
             topology: None,
             below: false,
             leading: false,
@@ -52,6 +58,7 @@ impl Placement {
         Self::SIDE.contains(&self.side_fraction)
             && Self::LOWER.contains(&self.lower_fraction)
             && self.valid_tab_groups()
+            && self.floating_tools.iter().zip(self.extra_tabs).all(|(place, tabs)| place.is_none() || !tabs.is_empty())
             && self.topology.map_or(self.extra_groups() == 0, |tree| tree.valid(self.extra_groups()))
     }
     // Old presets allowed splitter sizes outside today's range. A bad

@@ -196,6 +196,7 @@ impl Placement {
     pub(super) fn prune_group(&mut self, group: TabGroup) {
         if group.extra() && group.list(self).is_empty() {
             self.topology = self.topology.and_then(|tree| tree.remove_group(group.into()));
+            self.floating_tools[group.extra_index()] = None;
         }
     }
 
@@ -399,6 +400,7 @@ pub(in crate::app::editor) fn strip(
     let mode = e.mode;
     let placement = e.layouts.tools[mode as usize];
     let tabs = *group.list(&placement);
+    let main = e.windows.main == Some(w.window_handle());
     let offer_move = e.dock.moving_tab.as_ref().is_some_and(|moving| {
         accepts_tabs && moving.group != group && tabs.0.contains(&None)
     });
@@ -461,7 +463,7 @@ pub(in crate::app::editor) fn strip(
                                 b.tooltip(crate::app::perf::tip(labels.join("\n")))
                             })
                         })
-                        .map(|button| {
+                        .when(main, |button| {
                             TabDrag {
                                 tab,
                                 group,
@@ -476,12 +478,12 @@ pub(in crate::app::editor) fn strip(
                             }
                             .bind(button, cx)
                         })
-                        .map(|button| drop_on(
+                        .when(main, |button| drop_on(
                             button, DropTarget { group, index: Some(index) }, accepts_tabs, cx,
                         ))
                         .hover(|d| d.bg(rgb(0x37527a)))
                         .on_click(cx.listener(move |app, _, w, cx| {
-                            if app.editor.dock.moving_tab.is_some() || !valid(app, w, cx, mode, placement, &visit) {
+                            if app.editor.dock.moving_tab.is_some() || !valid(app, w, cx, mode, placement, &visit, group) {
                                 return;
                             }
                             w.focus(&app.pane_focus(w), cx);
@@ -504,7 +506,7 @@ pub(in crate::app::editor) fn strip(
                         .tooltip(crate::app::perf::tip("Remove this tab from the layout"))
                         .hover(|d| d.bg(rgb(0x4a5465)))
                         .on_click(cx.listener(move |app, _, w, cx| {
-                            if app.editor.dock.moving_tab.is_some() || !valid(app, w, cx, mode, placement, &remove) {
+                            if app.editor.dock.moving_tab.is_some() || !valid(app, w, cx, mode, placement, &remove, group) {
                                 return;
                             }
                             let e = &mut app.editor;
@@ -558,7 +560,8 @@ impl TabDrag {
         self.window == w.window_handle()
             && self.size == w.viewport_size()
             && self.layouts == app.editor.layouts
-            && valid(app, w, cx, self.mode, self.placement, &self.visit)
+            && app.editor.windows.main == Some(self.window)
+            && valid(app, w, cx, self.mode, self.placement, &self.visit, self.group)
             && match (&self.owner, app.backend.studio()) {
                 (None, None) => true,
                 (Some(old), Some(now)) => old.ptr_eq(&Arc::downgrade(&now)),
@@ -701,11 +704,13 @@ fn valid(
     mode: Mode,
     placement: Placement,
     visit: &std::sync::Weak<()>,
+    group: TabGroup,
 ) -> bool {
     let e = &app.editor;
     w.is_window_active()
         && cx.active_window() == Some(w.window_handle())
-        && e.windows.main == Some(w.window_handle())
+        && (e.windows.main == Some(w.window_handle())
+            || Group::tool(group).is_some_and(|owner| e.owns_pane(owner, w.window_handle())))
         && app.editor_unobstructed()
         && e.mode == mode
         && e.layouts.tools[mode as usize] == placement

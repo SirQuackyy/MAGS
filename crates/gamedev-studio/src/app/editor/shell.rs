@@ -328,15 +328,20 @@ impl StudioApp {
         } else {
             None
         };
+        let detached = |group| Group::tool(group).is_some_and(|window| self.editor.detached(window));
+        let floating_panes = TabGroup::EXTRA.into_iter().filter(|&group| detached(group))
+            .fold(0, |hidden, group| hidden | Pane::from(group).bit());
+        let active_group = placement.tab_group(self.tab);
+        let detached_route = !changes && detached(active_group);
         let custom = placement.topology
             .filter(|_| docked && !reviewing && width >= 800. && height >= 600.)
             .and_then(|topology| {
-                let root = topology.view(tool_row.is_some())?.fit(width - rail, height - 64.)?;
+                let root = topology.view_without(tool_row.is_some(), floating_panes)?.fit(width - rail, height - 64.)?;
                 let sizes = root.sizes(width - rail, height - 64.);
                 let draft = self.editor.dock.split_resize.as_ref()
                     .filter(|_| self.editor.resizing == Some(5))
                     .and_then(|drag| drag.draft(&self.editor, w))
-                    .and_then(|tree| tree.view(tool_row.is_some()))
+                    .and_then(|tree| tree.view_without(tool_row.is_some(), floating_panes))
                     .and_then(|draft| draft.fit(width - rail, height - 64.))
                     .map(|draft| {
                         let sizes = draft.sizes(width - rail, height - 64.);
@@ -346,7 +351,6 @@ impl StudioApp {
             });
         let column = custom.is_none() && tool_row.is_some()
             && self.editor.layouts.column_for(self.tab, &placement.measure(width, height, rail));
-        let active_group = placement.tab_group(self.tab);
         let active_in_lower = tool_row.is_some() && active_group == TabGroup::Lower;
         if main {
             self.editor.dock.show_asset_placement(tool_row.map(|_| self.tab), column);
@@ -370,7 +374,7 @@ impl StudioApp {
         };
         let active_in_context = docked && !changes
             && placement.tab_group(self.tab) == TabGroup::Context;
-        let active_in_extra = custom.is_some() && active_group.extra();
+        let active_in_extra = custom.is_some() && active_group.extra() && !detached_route;
         let route_pane = if active_in_lower { Pane::Lower }
             else if active_in_context || active_in_extra { active_group.into() } else { Pane::Tool };
         let page_width = if let Some((page_width, _)) = custom.as_ref().and_then(|(_, sizes)| sizes[route_pane as usize]) {
@@ -389,7 +393,9 @@ impl StudioApp {
         let page = docked.then(|| {
             let outer = self.nav.window_width;
             self.nav.window_width = page_width;
-            let page = if changes {
+            let page = if detached_route {
+                div().p_3().child(label("Tool is open in a separate window")).into_any_element()
+            } else if changes {
                 div().relative().size_full().child(self.diff_review_overlay(true, cx)).into_any_element()
             } else if let Some(view) = self.repair_lens(cx) {
                 div().relative().size_full().child(view).into_any_element()
@@ -1777,9 +1783,42 @@ impl StudioApp {
                 }
                 ContextTab::Inspector => inspection,
             });
-            let mut header = strip().child(tool_dock::edges::grip(
-                e, self.tab, self.backend.studio(), w, cx,
-            ));
+            let mut header = if detached_route {
+                strip().child(label(routes::title(self.tab)))
+            } else {
+                strip().child(tool_dock::edges::grip(e, self.tab, self.backend.studio(), w, cx))
+            };
+            if let Some(owner) = Group::tool(active_group) {
+                let tab = self.tab;
+                header = header.child(div().id("tool-dock-window").cursor_pointer().px_2().py_1()
+                    .rounded_md().hover(|d| d.bg(rgb(0x354868)))
+                    .child(if detached_route { "Focus window" } else { "Open in window" })
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        if s.tab != tab || !s.editor_unobstructed() || !w.is_window_active()
+                            || cx.active_window() != Some(w.window_handle())
+                            || s.editor.windows.main != Some(w.window_handle())
+                            || Group::tool(s.editor.layouts.tools[s.editor.mode as usize].tab_group(tab)) != Some(owner)
+                        {
+                            return;
+                        }
+                        if let Some(pane) = &s.editor.windows.panes[owner as usize] {
+                            let focus = pane.focus.clone();
+                            let handle = pane.handle;
+                            let app = cx.weak_entity();
+                            cx.defer(move |cx| {
+                                if app.update(cx, |s, _| s.editor.owns_pane(owner, handle)).unwrap_or(false) {
+                                    let _ = handle.update(cx, |_, w, cx| {
+                                        w.activate_window();
+                                        w.focus(&focus, cx);
+                                    });
+                                }
+                            });
+                        } else if s.editor.layouts.placement(s.editor.mode, owner).is_none() {
+                            s.editor.toggle_window(owner);
+                            cx.notify();
+                        }
+                    })));
+            }
             for &tab in e
                 .dock
                 .history
@@ -1816,7 +1855,7 @@ impl StudioApp {
                 .when(custom.is_none() && placement.topology.is_some(), |d| {
                     d.child(label(if placement.extra_groups() == 0 { "Split paused" } else { "Docks folded" }))
                 })
-                .when(custom.is_none() && width - rail >= 730., |d| {
+                .when(!detached_route && custom.is_none() && width - rail >= 730., |d| {
                     d.child(dock_button(
                         cx,
                         "tool-alignment",
@@ -1937,7 +1976,8 @@ impl StudioApp {
             let tool = col().children(tabs(TabGroup::Tool))
                 .children(tool_row.is_none().then(|| tabs(TabGroup::Lower)).flatten())
                 .children(TabGroup::EXTRA.into_iter().filter(|&group| {
-                    custom.is_none() && !placement.tab_list(group).is_empty()
+                    custom.is_none() && floating_panes & Pane::from(group).bit() == 0
+                        && !placement.tab_list(group).is_empty()
                 }).filter_map(tabs))
                 .child(tool_body.flex_1());
             let details = col().children(tabs(TabGroup::Context)).child(context_body.flex_1())
@@ -1984,7 +2024,7 @@ impl StudioApp {
             let mut contents = std::array::from_fn(|_| None);
             if custom.is_some() {
                 for group in TabGroup::EXTRA {
-                    if placement.tab_list(group).is_empty() {
+                    if floating_panes & Pane::from(group).bit() != 0 || placement.tab_list(group).is_empty() {
                         continue;
                     }
                     let pane = Pane::from(group);

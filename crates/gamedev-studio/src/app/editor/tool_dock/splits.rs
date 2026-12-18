@@ -210,8 +210,17 @@ impl Topology {
     }
 
     pub(in crate::app::editor) fn view(self, lower: bool) -> Option<Branch> {
-        let (root, _) = self.decode()?;
-        if lower { Some(root) } else { root.remove(Pane::Lower) }
+        self.view_without(lower, 0)
+    }
+
+    pub(in crate::app::editor) fn view_without(self, lower: bool, hidden: u8) -> Option<Branch> {
+        let (mut root, _) = self.decode()?;
+        for pane in Pane::ALL {
+            if hidden & pane.bit() != 0 || pane == Pane::Lower && !lower {
+                root = root.remove(pane)?;
+            }
+        }
+        Some(root)
     }
 
     pub(in crate::app::editor) fn move_pane(

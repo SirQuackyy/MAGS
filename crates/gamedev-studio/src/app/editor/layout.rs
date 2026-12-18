@@ -69,6 +69,9 @@ fn empty_previews(places: &PreviewPlaces) -> bool {
 impl Layouts {
     pub(super) fn placement(&self, mode: Mode, group: Group) -> Option<floating::Placement> {
         let i = mode as usize;
+        if let Some(n) = group.tool_index() {
+            return self.tools[i].floating_tools[n];
+        }
         match group.preview_index() {
             Some(n) => self.previews[i][n],
             None => self.windows[i][group as usize],
@@ -76,6 +79,12 @@ impl Layouts {
     }
     pub(super) fn place(&mut self, mode: Mode, group: Group, value: Option<floating::Placement>) {
         let i = mode as usize;
+        if let Some(n) = group.tool_index() {
+            if value.is_none() || !self.tools[i].extra_tabs[n].is_empty() {
+                self.tools[i].floating_tools[n] = value;
+            }
+            return;
+        }
         match group.preview_index() {
             Some(n) => self.previews[i][n] = value,
             None => self.windows[i][group as usize] = value,
