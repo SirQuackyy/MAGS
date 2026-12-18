@@ -3284,19 +3284,12 @@ impl StudioApp {
         cx.notify();
     }
 
-    pub(in crate::app) fn inspect_submission(&mut self, id: i64, cx: &mut Context<Self>) {
+    pub(in crate::app) fn inspect_submission(&mut self, r: ReviewItem, cx: &mut Context<Self>) {
         if !self.editor_visible() {
             self.go_tab(Tab::Review);
             cx.notify();
             return;
         }
-        let Some(studio) = self.backend.studio() else {
-            return;
-        };
-        let Ok(Some(r)) = studio.db.review_item(id) else {
-            self.show_outputs(None, cx);
-            return;
-        };
         let rel = if r.status == ReviewStatus::Imported {
             r.destination.clone().unwrap_or_else(|| r.path.clone())
         } else {
