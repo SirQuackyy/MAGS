@@ -132,6 +132,7 @@ namespace Studio.AgentBridge
             return new JObject
             {
                 ["playing"] = playing,
+                ["editScope"] = EditorApplication.isPlayingOrWillChangePlaymode == playing ? Bridge.Epoch : null,
                 ["targets"] = targets,
                 ["truncated"] = truncated,
                 ["prefabsScanned"] = prefabsScanned,
@@ -188,6 +189,12 @@ namespace Studio.AgentBridge
             Description = "Set [Tweakable] fields: {target, field, value} or {changes:[...]}. Play Mode: live, captured for the keep/discard prompt when play ends. Edit Mode: Undo + dirty.")]
         public static object Set(JObject args)
         {
+            if (args.TryGetValue("expectedScope", out JToken scope) &&
+                (scope.Type != JTokenType.String ||
+                 !String.Equals((string)scope, Bridge.Epoch, StringComparison.Ordinal) ||
+                 EditorApplication.isPlayingOrWillChangePlaymode != EditorApplication.isPlaying))
+                throw new CliException("The Tweak session changed. Refresh the fields before editing.");
+
             JArray changes = Changes(args);
             bool playing = EditorApplication.isPlaying;
             bool save = CliArgs.Bool(args, "save", false) && !playing;

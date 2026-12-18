@@ -12,8 +12,9 @@ use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, px, rgb, Context, Div, Entity, SharedString};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
-use studio_core::events::Level;
+use studio_core::{engine::Studio, events::Level};
 use studio_core::tweak::{self, Change, Debouncer, PendingChange, TweakField, TweakKind, TweakList, TweakTargetEntry};
 
 /// Slider resolution (clickable cells).
@@ -21,6 +22,7 @@ const CELLS: usize = 24;
 const CHANNEL_CELLS: usize = 12;
 
 pub struct TweakUi {
+    owner: Option<Weak<Studio>>,
     list: Option<TweakList>,
     error: Option<String>,
     in_flight: bool,
@@ -44,6 +46,7 @@ pub struct TweakUi {
 impl TweakUi {
     pub fn new(cx: &mut Context<StudioApp>) -> Self {
         Self {
+            owner: None,
             list: None,
             error: None,
             in_flight: false,
@@ -76,9 +79,27 @@ fn sid(parts: &[&dyn std::fmt::Display]) -> SharedString {
 }
 
 impl StudioApp {
+    fn bind_tweak_project(&mut self, cx: &mut Context<Self>) {
+        let owner = self.backend.studio().as_ref().map(Arc::downgrade);
+        let same = match (&self.tweak_ui.owner, &owner) {
+            (Some(old), Some(new)) => old.ptr_eq(new),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            let ticking = self.tweak_ui.ticking;
+            self.tweak_ui = TweakUi { owner, ticking, ..TweakUi::new(cx) };
+        }
+    }
+
+    fn tweak_owns(&self, studio: &Arc<Studio>) -> bool {
+        self.tweak_ui.owner.as_ref().is_some_and(|owner| owner.ptr_eq(&Arc::downgrade(studio)))
+    }
+
     /// Like `run_bg`, but the result (error included) goes to `done` — offline polls must not spam the log.
     fn tweak_bg<T: Send + 'static>(
         &mut self,
+        owner: Weak<Studio>,
         fut: impl std::future::Future<Output = anyhow::Result<T>> + Send + 'static,
         cx: &mut Context<Self>,
         done: impl FnOnce(&mut StudioApp, anyhow::Result<T>, &mut Context<StudioApp>) + 'static,
@@ -87,8 +108,12 @@ impl StudioApp {
         cx.spawn(async move |this, cx| {
             let r = handle.await.unwrap_or_else(|e| Err(anyhow::anyhow!("background task failed: {e}")));
             let _ = this.update(cx, |app, cx| {
-                done(app, r, cx);
-                cx.notify();
+                if app.backend.studio().is_some_and(|studio| {
+                    owner.ptr_eq(&Arc::downgrade(&studio)) && app.tweak_owns(&studio)
+                }) {
+                    done(app, r, cx);
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -108,6 +133,7 @@ impl StudioApp {
                         app.tweak_ui.ticking = false;
                         return false;
                     }
+                    app.bind_tweak_project(cx);
                     app.tweak_flush(cx);
                     app.tweak_poll(false, cx);
                     true
@@ -121,6 +147,7 @@ impl StudioApp {
     }
 
     fn tweak_poll(&mut self, force: bool, cx: &mut Context<Self>) {
+        self.bind_tweak_project(cx);
         let ui = &self.tweak_ui;
         let playing = ui.list.as_ref().is_some_and(|l| l.playing);
         let every = if ui.error.is_some() { 3000 } else if playing { 250 } else { 1500 };
@@ -134,11 +161,15 @@ impl StudioApp {
         self.tweak_ui.in_flight = true;
         self.tweak_ui.last_poll = Some(Instant::now());
         let prefabs = self.tweak_ui.include_prefabs;
-        self.tweak_bg(async move { s.tweak_list(prefabs, None).await }, cx, |app, r, cx| {
+        self.tweak_bg(Arc::downgrade(&s), async move { s.tweak_list(prefabs, None).await }, cx, |app, r, cx| {
             app.tweak_ui.in_flight = false;
             match r {
                 Ok(mut list) => {
-                    // keep the optimistic values of slider moves that are not sent yet
+                    let previous = app.tweak_ui.list.as_ref().and_then(TweakList::write_scope);
+                    if previous != list.write_scope() {
+                        app.tweak_ui.deb = Debouncer::default();
+                    }
+                    // Optimistic values belong only to this Editor and Play interval.
                     if !app.tweak_ui.deb.is_empty() {
                         if let Some(old) = &app.tweak_ui.list {
                             for t in &old.targets {
@@ -159,14 +190,17 @@ impl StudioApp {
                         app.tweak_fetch_pending(cx);
                     }
                 }
-                Err(e) => app.tweak_ui.error = Some(format!("{e:#}")),
+                Err(e) => {
+                    app.tweak_ui.deb = Debouncer::default();
+                    app.tweak_ui.error = Some(format!("{e:#}"));
+                }
             }
         });
     }
 
     fn tweak_fetch_pending(&mut self, cx: &mut Context<Self>) {
         let Some(s) = self.backend.studio() else { return };
-        self.tweak_bg(async move { s.tweak_pending().await }, cx, |app, r, _cx| match r {
+        self.tweak_bg(Arc::downgrade(&s), async move { s.tweak_pending().await }, cx, |app, r, _cx| match r {
             Ok(p) => {
                 app.tweak_ui.keep = p.iter().filter(|c| c.persistable && !c.is_noop()).map(|c| c.id.clone()).collect();
                 app.tweak_ui.pending = p;
@@ -175,8 +209,16 @@ impl StudioApp {
         });
     }
 
-    fn tweak_push(&mut self, key: &str, field: &str, value: Value) {
-        let Some(list) = self.tweak_ui.list.as_mut() else { return };
+    fn tweak_push(&mut self, owner: &Weak<Studio>, scope: &str, key: &str, field: &str, value: Value) {
+        if self.tab != Tab::Tweak || self.tweak_ui.error.is_some()
+            || !self.backend.studio().is_some_and(|studio| {
+                owner.ptr_eq(&Arc::downgrade(&studio)) && self.tweak_owns(&studio)
+            })
+        {
+            return;
+        }
+        let Some(list) = self.tweak_ui.list.as_mut().filter(|list| list.write_scope() == Some(scope))
+            else { return };
         let Some((t, _)) = list.find(key, field) else { return };
         let change = Change { target: t.target.clone(), field: field.to_owned(), value: value.clone() };
         list.set_local(key, field, value);
@@ -184,16 +226,19 @@ impl StudioApp {
     }
 
     fn tweak_flush(&mut self, cx: &mut Context<Self>) {
-        if self.tweak_ui.sending {
+        if self.tweak_ui.sending || self.tweak_ui.error.is_some() {
             return;
         }
+        let Some(scope) = self.tweak_ui.list.as_ref().and_then(TweakList::write_scope).map(str::to_owned)
+            else { return };
+        let Some(s) = self.backend.studio().filter(|studio| self.tweak_owns(studio))
+            else { return };
         let due = self.tweak_ui.deb.take_due(studio_core::db::now_ms());
         if due.is_empty() {
             return;
         }
-        let Some(s) = self.backend.studio() else { return };
         self.tweak_ui.sending = true;
-        self.tweak_bg(async move { s.tweak_set(due).await }, cx, |app, r, _cx| {
+        self.tweak_bg(Arc::downgrade(&s), async move { s.tweak_set(due, &scope).await }, cx, |app, r, _cx| {
             app.tweak_ui.sending = false;
             match r {
                 Ok(v) => {
@@ -201,18 +246,23 @@ impl StudioApp {
                         app.tweak_ui.status = Some((e["error"].as_str().unwrap_or("tweak failed").to_owned(), WARN));
                     }
                 }
-                Err(e) => app.tweak_ui.status = Some((format!("{e:#}"), ERR)),
+                Err(e) => {
+                    app.tweak_ui.deb = Debouncer::default();
+                    app.tweak_ui.last_poll = None;
+                    app.tweak_ui.status = Some((format!("{e:#}"), ERR));
+                }
             }
         });
     }
 
     fn tweak_keep(&mut self, keep_all: bool, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
+        let Some(s) = self.backend.studio().filter(|studio| self.tweak_owns(studio))
+            else { return };
         let pending = std::mem::take(&mut self.tweak_ui.pending);
         let keep = if keep_all { std::mem::take(&mut self.tweak_ui.keep) } else { BTreeSet::new() };
         self.tweak_ui.keep.clear();
         let p2 = pending.clone();
-        self.tweak_bg(async move { s.tweak_keep(&p2, &keep).await }, cx, move |app, r, _cx| match r {
+        self.tweak_bg(Arc::downgrade(&s), async move { s.tweak_keep(&p2, &keep).await }, cx, move |app, r, _cx| match r {
             Ok(v) => {
                 let n = v["kept"].as_array().map(Vec::len).unwrap_or(0);
                 let saved: Vec<&str> = v["savedScenes"].as_array().into_iter().flatten().chain(v["savedAssets"].as_array().into_iter().flatten()).filter_map(Value::as_str).collect();
@@ -254,9 +304,15 @@ impl StudioApp {
     }
 
     fn tweak_apply_preset(&mut self, name: String, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
+        let Some(s) = self.backend.studio().filter(|studio| self.tweak_owns(studio))
+            else { return };
+        let Some(scope) = self.tweak_ui.list.as_ref().and_then(TweakList::write_scope).map(str::to_owned)
+            else {
+                self.tweak_ui.status = Some(("Wait for a current Editor session before applying a preset.".into(), WARN));
+                return;
+            };
         let n2 = name.clone();
-        self.tweak_bg(async move { s.tweak_apply_preset(&n2).await }, cx, move |app, r, _cx| match r {
+        self.tweak_bg(Arc::downgrade(&s), async move { s.tweak_apply_preset(&n2, &scope).await }, cx, move |app, r, _cx| match r {
             Ok((_, missing)) => {
                 app.tweak_ui.status = Some((
                     format!("applied {name}{}", if missing.is_empty() { String::new() } else { format!(" — {} value(s) no longer exist", missing.len()) }),
@@ -282,6 +338,7 @@ impl StudioApp {
 
     pub(super) fn tweak_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let desk = self.nav.sections.clone();
+        self.bind_tweak_project(cx);
         self.tweak_ensure_ticker(cx);
         if self.tweak_ui.list.is_none() && self.tweak_ui.error.is_none() {
             self.tweak_poll(false, cx);
@@ -292,6 +349,8 @@ impl StudioApp {
         let (mode, mode_color) = match (&ui.error, &ui.list) {
             (Some(e), _) => (format!("Unity not reachable — {e}"), WARN),
             (None, None) => ("connecting to the Unity Editor…".to_owned(), MUTED),
+            (None, Some(snapshot)) if snapshot.write_scope().is_none() =>
+                ("Read-only fields. Wait for Play or Edit Mode to settle, or update Agent Bridge.".to_owned(), WARN),
             (None, Some(_)) if playing => ("● Play Mode — changes are live; when you stop playing you choose which ones to keep".to_owned(), OK),
             (None, Some(_)) => ("Edit Mode — changes use Undo and mark the scene/asset dirty (save in Unity)".to_owned(), MUTED),
         };
@@ -515,10 +574,15 @@ impl StudioApp {
             None => f.label.clone(),
         };
         let row = div().flex().gap_2().items_center().child(div().w(px(150.)).text_xs().text_color(rgb(TEXT)).truncate().child(label));
+        let write_scope = self.tweak_ui.list.as_ref().and_then(TweakList::write_scope);
+        let (Some(owner), Some(write_scope), None) = (&self.tweak_ui.owner, write_scope, &self.tweak_ui.error)
+            else { return row.child(div().text_xs().text_color(rgb(MUTED)).child(f.display())); };
         let id = |part: &str, i: usize| sid(&[&"tw", &scope, &f.field, &part, &i]);
         let push = |key: String, field: String, v: Value| {
+            let owner = owner.clone();
+            let write_scope = write_scope.to_owned();
             cx.listener(move |this: &mut StudioApp, _: &gpui::ClickEvent, _: &mut gpui::Window, cx: &mut Context<StudioApp>| {
-                this.tweak_push(&key, &field, v.clone());
+                this.tweak_push(&owner, &write_scope, &key, &field, v.clone());
                 cx.notify();
             })
         };

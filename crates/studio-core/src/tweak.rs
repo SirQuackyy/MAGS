@@ -361,6 +361,8 @@ impl TweakTargetEntry {
 pub struct TweakList {
     pub playing: bool,
     #[serde(default)]
+    pub edit_scope: Option<String>,
+    #[serde(default)]
     pub targets: Vec<TweakTargetEntry>,
     #[serde(default)]
     pub truncated: bool,
@@ -375,6 +377,12 @@ pub struct TweakList {
 }
 
 impl TweakList {
+    pub fn write_scope(&self) -> Option<&str> {
+        self.edit_scope.as_deref().filter(|scope| {
+            scope.len() == 32 && scope.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+    }
+
     pub fn find(&self, key: &str, field: &str) -> Option<(&TweakTargetEntry, &TweakField)> {
         let t = self.targets.iter().find(|t| t.key == key)?;
         Some((t, t.fields.iter().find(|f| f.field == field)?))
@@ -822,8 +830,9 @@ impl Studio {
     }
 
     /// Send coerced changes (live in Play Mode; Undo + dirty in Edit Mode).
-    pub async fn tweak_set(&self, changes: Vec<Change>) -> Result<Value> {
-        let args = set_request(&changes)?;
+    pub async fn tweak_set(&self, changes: Vec<Change>, scope: &str) -> Result<Value> {
+        let mut args = set_request(&changes)?;
+        args["expectedScope"] = json!(scope);
         self.tweak_online()?.call("tweak_set", args, &opts(15)).await?.into_result()
     }
 
@@ -844,16 +853,19 @@ impl Studio {
     }
 
     /// Apply a saved preset to the live values; returns the result and values that no longer exist.
-    pub async fn tweak_apply_preset(&self, name: &str) -> Result<(Value, Vec<String>)> {
+    pub async fn tweak_apply_preset(&self, name: &str, scope: &str) -> Result<(Value, Vec<String>)> {
         let preset = load_preset(&self.paths.root, name)?;
         let list = self.tweak_list(false, None).await?;
+        if list.write_scope() != Some(scope) {
+            bail!("The Tweak session changed. Refresh the fields before editing.");
+        }
         let (changes, missing) = preset_changes(&preset, &list);
         if changes.is_empty() {
             return Ok((json!({ "applied": [], "note": "all values already match" }), missing));
         }
         let mut out = Value::Null;
         for chunk in changes.chunks(MAX_CHANGES) {
-            out = self.tweak_set(chunk.to_vec()).await?;
+            out = self.tweak_set(chunk.to_vec(), scope).await?;
         }
         Ok((out, missing))
     }
@@ -875,6 +887,17 @@ mod tests {
 
     fn field(kind: TweakKind, min: Option<f64>, max: Option<f64>, step: Option<f64>) -> TweakField {
         TweakField { field: "f".into(), label: "F".into(), group: String::new(), kind, value: json!(0), min, max, step, enum_names: vec![] }
+    }
+
+    #[test]
+    fn write_scope_requires_a_current_bridge_token() {
+        let mut list = sample_list();
+        assert_eq!(list.write_scope(), None);
+        list.edit_scope = Some("invalid".to_owned());
+        assert_eq!(list.write_scope(), None);
+        let scope = "0fedcba9876543210fedcba987654321";
+        list.edit_scope = Some(scope.to_owned());
+        assert_eq!(list.write_scope(), Some(scope));
     }
 
     /// A trimmed `tweak_list` answer in the bridge's exact shape.
