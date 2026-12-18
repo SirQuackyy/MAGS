@@ -554,28 +554,50 @@ impl Db {
         })
     }
 
-    /// The draft and its deduplication receipt must survive or roll back together.
+    /// The repair draft, registration identity and deduplication receipt
+    /// must survive or roll back together.
     pub(crate) fn create_repair_draft(
         &self, request: &str, expected: &str, link: &str, bp: &FeatureBlueprint,
     ) -> Result<Option<String>> {
-        let mut db = self.conn.lock();
-        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let key = format!("repair-draft-for:{request}");
-        if !tx.query_row("SELECT EXISTS(SELECT 1 FROM meta WHERE key=?1 AND value=?2)
-                 AND NOT EXISTS(SELECT 1 FROM meta WHERE key=?3)",
-                 params![request, expected, key], |r| r.get::<_, bool>(0))? {
-            return Ok(None);
-        }
-        let seq = phone_intake::next_sequence(&tx)?;
-        let id = format!("idea-{seq:04}-producer-repair");
-        let now = now_ms();
-        tx.execute("INSERT INTO ideas(id,seq,title,prompt,kind,gate,blueprint,source,created_ms,updated_ms)
-                VALUES(?1,?2,?3,?4,'Full-Feature','awaiting-approval',?5,'producer-repair',?6,?6)",
-            params![id,seq,bp.title,bp.summary,serde_json::to_string(bp)?,now])?;
-        tx.execute("INSERT INTO meta(key,value) VALUES(?1,?2),(?3,?4)",
-            params![key,id,format!("repair-draft-link:{id}"),link])?;
-        tx.commit()?;
-        Ok(Some(id))
+        self.with_durable_transaction(|tx| {
+            let key = format!("repair-draft-for:{request}");
+            let queued = format!("repair-draft-queued-v1:{request}");
+            if !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM meta r JOIN meta q ON q.key=?4 JOIN ideas i ON i.id=q.value
+                  JOIN tasks t ON t.idea_id=i.id AND t.task_id=json_extract(r.value,'$.review')
+                  WHERE r.key=?1 AND r.value=?2 AND i.gate='approved' AND t.status='failed'
+                    AND json_extract(r.value,'$.reviewFailureSequence')=(
+                        SELECT max(seq) FROM workflow_events WHERE idea=i.id AND task=t.task_id AND kind='task')
+                    AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN
+                        ('mags-cancelled:'||i.id,'mags-deleted:'||i.id,'mags-pause:'||i.id,
+                         'mags-pause:'||i.id||'/'||t.task_id,'discarded:'||i.id,'main-merge:'||i.id,
+                         'account-auto-hold','service-drain-v2') AND (key!='account-auto-hold' OR value='yes'))
+                    AND NOT EXISTS(SELECT 1 FROM meta WHERE key=?3))",
+                params![request, expected, key, queued], |r| r.get::<_, bool>(0),
+            )? {
+                return Ok(None);
+            }
+
+            let seq = phone_intake::next_sequence(tx)?;
+            let now = now_ms();
+            let id = if tx.query_row("SELECT required FROM dispatch_required_v2", [], |r| r.get::<_, bool>(0))? {
+                let Some(id) = registration::allocate_repair(tx, seq, now, bp)? else {
+                    // A registered checkout may lose its policy while offline.
+                    // Leave the finding queued so it can get a delegated identity.
+                    return Ok(None);
+                };
+                id
+            } else {
+                format!("idea-{seq:04}-producer-repair")
+            };
+            tx.execute("INSERT INTO ideas(id,seq,title,prompt,kind,gate,blueprint,source,created_ms,updated_ms)
+                    VALUES(?1,?2,?3,?4,'Full-Feature','awaiting-approval',?5,'producer-repair',?6,?6)",
+                params![id,seq,bp.title,bp.summary,serde_json::to_string(bp)?,now])?;
+            tx.execute("INSERT INTO meta(key,value) VALUES(?1,?2),(?3,?4)",
+                params![key,id,format!("repair-draft-link:{id}"),link])?;
+            tx.execute("DELETE FROM meta WHERE key=?1", [queued])?;
+            Ok(Some(id))
+        })
     }
 
     pub fn set_blueprint(&self, idea: &str, bp: &FeatureBlueprint) -> Result<()> {

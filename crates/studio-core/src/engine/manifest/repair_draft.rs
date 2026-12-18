@@ -367,11 +367,44 @@ impl Studio {
         })
     }
 
+    pub(in crate::engine) fn stage_pending_review_repairs(&self) -> Result<()> {
+        let candidates = self.db.with(|db| {
+            let mut query = db.prepare(
+                "SELECT q.value,r.key,r.value FROM meta q JOIN meta r
+                    ON r.key=substr(q.key,length('repair-draft-queued-v1:')+1)
+                 JOIN ideas i ON i.id=q.value
+                 WHERE q.key>='repair-draft-queued-v1:' AND q.key<'repair-draft-queued-v1;'
+                    AND i.gate='approved' ORDER BY q.key",
+            )?;
+            let rows = query.query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        })?;
+        for (id, key, raw) in candidates {
+            let result = serde_json::from_str(&raw).map_err(anyhow::Error::from)
+                .and_then(|row| self.stage_review_repair_draft(&id, &key, &row));
+            if let Err(error) = result {
+                self.log(Level::Warn, "review", format!("{id} · Could not stage the saved repair: {error:#}"));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn stage_review_repair_draft(
-        &self, id: &str, review: &str, producer: &str, request: &str, row: &serde_json::Value,
+        &self, id: &str, request: &str, row: &serde_json::Value,
     ) -> Result<()> {
+        if self.draining() || crate::config::account_migration_held(&self.paths.root) {
+            return Ok(());
+        }
         let bp = self.db.idea(id)?.and_then(|idea| idea.blueprint).context("Missing approved blueprint")?;
-        let card = draft(&bp, producer, review, row["finding"].as_str().context("Missing repair finding")?)?;
+        let review = row["review"].as_str().context("Missing repair reviewer")?;
+        let producer = row["producer"].as_str().context("Missing repair producer")?;
+        let card = match draft(&bp, producer, review, row["finding"].as_str().context("Missing repair finding")?) {
+            Ok(card) => card,
+            Err(error) => {
+                self.db.meta_delete(&format!("repair-draft-queued-v1:{request}"))?;
+                return Err(error);
+            }
+        };
         let raw = row.to_string();
         let link = Link {
             parent: id.to_owned(),
@@ -395,9 +428,17 @@ impl Studio {
         ensure!(!auto, "Approve this linked repair explicitly");
         let link: Link = serde_json::from_str(&raw)?;
         let request = self.db.meta_get(&link.request)?.context("Original repair request is unavailable")?;
+        let evidence: serde_json::Value = serde_json::from_str(&request)?;
+        self.ensure_open_workflow(&link.parent)?;
+        let current_review: Option<i64> = self.db.with(|db| db.query_row(
+            "SELECT max(seq) FROM workflow_events WHERE idea=?1 AND task=?2 AND kind='task'",
+            params![link.parent,link.review], |row| row.get(0),
+        ))?;
         let reviewed = self.delivery(&link.parent, &link.producer)?.context("Original producer receipt is unavailable")?;
         let tasks = self.db.tasks(&link.parent)?;
-        ensure!(planning::digest(card)? == link.blueprint
+        ensure!(evidence["reviewFailureSequence"].as_i64().is_some_and(|seq| Some(seq) == current_review)
+            && !self.db.manually_paused(&link.parent, Some(&link.review))?
+            && planning::digest(card)? == link.blueprint
             && planning::digest(&request)? == link.evidence
             && reviewed.commit == link.commit
             && tasks.iter().any(|(n, _, _)| n.id == link.review && n.status == TaskStatus::Failed)

@@ -715,8 +715,12 @@ impl Studio {
                 rusqlite::params![id, review], |r| r.get(0))?;
             row["reviewFailureSequence"] = serde_json::json!(review_sequence);
             let repair = row.to_string();
-            tx.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?1,?2)",
+            let inserted = tx.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?1,?2)",
                 rusqlite::params![key, repair])?;
+            if inserted != 0 {
+                tx.execute("INSERT INTO meta(key,value) VALUES(?1,?2)",
+                    rusqlite::params![format!("repair-draft-queued-v1:{key}"), id])?;
+            }
             crate::db::durable::terminal(tx, id, review, "repair-needed", &summary, Some(&repair))?;
             Ok(Some(children))
         })?;
@@ -726,7 +730,7 @@ impl Studio {
             self.emit(StudioEvent::Task { idea: id.into(), task: child, status: TaskStatus::Cancelled });
         }
         self.log(Level::Warn, "review", format!("{id}/{review}: {summary}"));
-        if let Err(error) = self.stage_review_repair_draft(id, review, producer, &key, &row) {
+        if let Err(error) = self.stage_review_repair_draft(id, &key, &row) {
             self.log(Level::Warn, "review", format!("Saved the finding. Repair draft unavailable: {error:#}"));
         }
         Ok(true)
@@ -1121,10 +1125,19 @@ mod tests {
         assert!(s.db.reserve_task(&id, "review-core")?);
         let checkout = s.snapshot(&id, &reviewer, &bp, plan.clone())?;
         let before = s.db.meta_get(&format!("inputs-v1:{id}:review-core"))?.unwrap();
+        if !adopt {
+            s.db.meta_set("account-auto-hold", "yes")?;
+        }
         assert!(s.record_review_repair(&id, "review-core", "core", "Fix the demonstrated failure")?);
         let original = s.delivery(&id, "core")?.unwrap();
         let request = format!("review-repair-v1:{id}:review-core:{}", original.commit);
+        if !adopt {
+            assert!(s.db.meta_get(&format!("repair-draft-for:{request}"))?.is_none());
+            s.db.meta_delete("account-auto-hold")?;
+            s.stage_pending_review_repairs()?;
+        }
         let repair_id = s.db.meta_get(&format!("repair-draft-for:{request}"))?.unwrap();
+        assert!(s.db.meta_get(&format!("repair-draft-queued-v1:{request}"))?.is_none());
         assert_ne!(repair_id, id);
         let repair_row = s.db.idea(&repair_id)?.unwrap();
         assert_eq!(repair_row.gate, GateState::AwaitingApproval);

@@ -107,6 +107,69 @@ fn reserve(db: &Db, i: &DispatchIntent) -> Result<bool> {
 }
 
 #[test]
+fn repair_draft_waits_for_delegation_and_seals_a_fresh_reviewed_workflow() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("db");
+    let db = Db::open(&file)?;
+    let parent = db.create_idea("Feature", "Add fruit", "Full-Feature", None)?;
+    let (plan, tasks) = card(&db, &parent, false)?;
+    db.set_gate(&parent, GateState::Approved)?;
+    db.save_tasks(&parent, &tasks, None)?;
+    db.set_task_status(&parent, "test", TaskStatus::Failed)?;
+    let seq: i64 = db.with(|conn| conn.query_row(
+        "SELECT max(seq) FROM workflow_events WHERE idea=?1 AND task='test' AND kind='task'",
+        [&parent], |row| row.get(0),
+    ))?;
+    let request = format!("review-repair-v1:{parent}:test:original");
+    let raw = serde_json::json!({"review":"test","reviewFailureSequence":seq}).to_string();
+    let queued = format!("repair-draft-queued-v1:{request}");
+    db.meta_set(&request, &raw)?;
+    db.meta_set(&queued, &parent)?;
+    db.meta_set(BINDING, OWNER)?;
+    db.meta_set(MARKER, OWNER)?;
+    assert!(db.create_repair_draft(&request, &raw, "pinned repair link", &plan).context("Stage repair draft")?.is_none());
+    assert_eq!(db.ideas()?.len(), 1);
+    assert_eq!(db.meta_get(&queued)?, Some(parent.clone()));
+
+    drop(db);
+    let db = Db::open(&file)?;
+    let mut restricted = policy();
+    restricted.max_tasks = 1;
+    db.cache_registration_policy(OWNER, Some(&restricted)).context("Cache restricted policy")?;
+    assert!(db.create_repair_draft(&request, &raw, "pinned repair link", &plan).context("Stage repair draft")?.is_none());
+    restricted.sources.retain(|source| source != "desktop");
+    db.cache_registration_policy(OWNER, Some(&restricted)).context("Cache restricted policy")?;
+    assert!(db.create_repair_draft(&request, &raw, "pinned repair link", &plan).context("Stage repair draft")?.is_none());
+    db.cache_registration_policy(OWNER, Some(&policy()))?;
+    let repair = db.create_repair_draft(&request, &raw, "pinned repair link", &plan).context("Stage repair draft")?.context("Missing repair")?;
+    assert!(reserved(&repair));
+    assert_eq!(db.idea(&repair)?.unwrap().gate, GateState::AwaitingApproval);
+    assert!(db.tasks(&repair)?.is_empty());
+    assert!(db.create_repair_draft(&request, &raw, "pinned repair link", &plan).context("Stage repair draft")?.is_none());
+    assert_eq!(db.ideas()?.len(), 2);
+    assert!(db.meta_get(&queued)?.is_none());
+
+    let (bp, nodes) = card(&db, &repair, false)?;
+    db.save_tasks(&repair, &nodes, Some((&format!("approve:{repair}"), &hash(&bp)?))).context("Seal approved repair")?;
+    let registration = db.pending_registration(&repair).context("Read sealed repair")?.context("Missing repair registration")?;
+    assert_eq!(registration.source, "desktop");
+    assert_eq!(registration.approval, "reviewed");
+    assert_eq!(registration.tasks, "build,test");
+    assert!(db.prepare_durable_dispatch(&mut intent(&db, &repair)?, OWNER).is_err());
+    db.meta_set(&format!("repair-draft-link:{repair}"), "changed link")?;
+    assert!(db.pending_registration(&repair).is_err());
+    db.meta_set(&format!("repair-draft-link:{repair}"), "pinned repair link")?;
+    assert_eq!(db.pending_registration(&repair)?, Some(registration.clone()));
+    let generation = db.registration_generation(&repair)?.unwrap();
+    assert!(db.confirm_registration(OWNER, &registration, &generation).context("Confirm service registration")?);
+    let claim = &mut intent(&db, &repair)?;
+    db.prepare_durable_dispatch(claim, OWNER).context("Prepare registered repair start")?;
+    assert!(reserve(&db, claim).context("Reserve registered repair start")?);
+    assert_eq!(db.tasks(&parent)?[1].0.status, TaskStatus::Failed);
+    Ok(())
+}
+
+#[test]
 fn registration_reopen_replays_only_original_approval_and_binds_both_claims() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("db");

@@ -217,6 +217,7 @@ impl Intake {
         source: &str,
         request: String,
         backlog: Option<i64>,
+        task_count: usize,
     ) -> Result<Option<Self>> {
         let Some((binding, delegation, checksum)) = c
             .query_row(
@@ -241,6 +242,7 @@ impl Intake {
         ensure!(durable::bound(c, &binding)?, RegistrationHold);
         let p = parse_policy(&delegation)?;
         if p.expires <= now_ms() / 1000
+            || task_count > p.max_tasks as usize
             || !p.sources.iter().any(|v| v == source)
             || source == "desktop" && !p.approvals.iter().any(|v| v == "reviewed")
             || source == "quick" && !p.approvals.iter().any(|v| v == "quick")
@@ -367,7 +369,7 @@ fn queued_request(c: &Connection, id: i64) -> Result<String> {
 }
 
 pub(super) fn queue(c: &Connection, source: &str, id: i64) -> Result<()> {
-    if let Some(record) = Intake::new(c, source, queued_request(c, id)?, Some(id))? {
+    if let Some(record) = Intake::new(c, source, queued_request(c, id)?, Some(id), 0)? {
         record.insert(c)?;
     }
     Ok(())
@@ -384,7 +386,7 @@ pub(super) fn allocate(
     prompt: &str,
     kind: &str,
 ) -> Result<Option<(String, bool)>> {
-    let mut rec = if let Some(n) = backlog {
+    let rec = if let Some(n) = backlog {
         let Some(rec) = Intake::get(c, None, Some(n))? else {
             return Ok(None);
         };
@@ -413,6 +415,7 @@ pub(super) fn allocate(
             class,
             hash(("workflow-request-v1", class, prompt, kind))?,
             None,
+            0,
         )?
         else {
             return Ok(None);
@@ -421,18 +424,30 @@ pub(super) fn allocate(
     } else {
         return Ok(None);
     };
+    Ok(Some((attach(c, rec, seq, now)?, false)))
+}
+
+pub(super) fn allocate_repair(c: &Connection, seq: i64, now: i64, card: &FeatureBlueprint) -> Result<Option<String>> {
+    let request = hash(("workflow-request-v1", "desktop", &card.summary, "Full-Feature"))?;
+    let Some(intake) = Intake::new(c, "desktop", request, None, card.tasks.len())? else {
+        return Ok(None);
+    };
+    Ok(Some(attach(c, intake, seq, now)?))
+}
+
+fn attach(c: &Connection, mut rec: Intake, seq: i64, now: i64) -> Result<String> {
     let id = format!("idea-{seq:04}-n{}", rec.birth);
     rec.idea = Some(id.clone());
     rec.seq = Some(seq);
     rec.created = Some(now);
     rec.policy()?;
-    if backlog.is_some() {
+    if rec.backlog.is_some() {
         ensure!(c.execute("UPDATE workflow_intake_v2 SET idea=?1,seq=?2,created_ms=?3,checksum=?4 WHERE birth=?5 AND idea IS NULL",
            params![id,seq,now,rec.checksum()?,rec.birth])?==1,BAD);
     } else {
         rec.insert(c)?;
     }
-    Ok(Some((id, false)))
+    Ok(id)
 }
 
 fn no_worker_history(c: &Connection, id: &str) -> Result<()> {
@@ -608,7 +623,7 @@ fn approved(c: &Connection, i: &Intake) -> Result<WorkflowRegistration> {
         hex(&witness, 64) && meta(c, &format!("plan-copy-v2:{id}"))?.is_some(),
         BAD
     );
-    let inputs = hash((
+    let mut inputs = hash((
         "workflow-inputs-v1",
         &i.request,
         &primary,
@@ -617,6 +632,9 @@ fn approved(c: &Connection, i: &Intake) -> Result<WorkflowRegistration> {
         meta(c, &format!("blueprint-inputs:{id}"))?,
         meta(c, &format!("task-links-v1:{id}"))?,
     ))?;
+    if let Some(link) = meta(c, &format!("repair-draft-link:{id}"))? {
+        inputs = hash(("workflow-repair-inputs-v1", inputs, link))?;
+    }
     let approval = match meta(c, &format!("quick-edit:{id}"))?.as_deref() {
         Some("1") => "quick",
         None => "reviewed",

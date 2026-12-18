@@ -368,6 +368,7 @@ impl Studio {
     }
 
     pub(super) async fn service_integrations(self: &Arc<Self>) -> Result<()> {
+        self.stage_pending_review_repairs()?;
         if self.resume_recorded_hosted_verification().await? {
             return Ok(());
         }
