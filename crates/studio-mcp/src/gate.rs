@@ -125,11 +125,10 @@ pub async fn submit(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
         bail!("assets must be staged under `{prefix}<kind>/` before review (got `{rel}`)");
     }
     // Wiring tasks wait for blueprint asset ids, so every submission must name one.
-    let manifest: Vec<(String, AssetKind)> = ctx
-        .db
-        .idea(&idea)?
-        .and_then(|i| i.blueprint)
-        .map(|bp| bp.assets.into_iter().map(|a| (a.id, a.kind)).collect())
+    let workflow = ctx.db.idea(&idea)?;
+    let blueprint = workflow.as_ref().and_then(|row| row.blueprint.as_ref());
+    let manifest: Vec<(String, AssetKind)> = blueprint
+        .map(|bp| bp.assets.iter().map(|a| (a.id.clone(), a.kind)).collect())
         .unwrap_or_default();
     let asset_id = a.get("assetId").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
     if !manifest.is_empty() {
@@ -147,6 +146,27 @@ pub async fn submit(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
     if !rel.starts_with(&expected) {
         bail!("{kind:?} assets belong under `{expected}`");
     }
+    let selection: Option<studio_core::tool_preview::SpriteSelection> = a.get("spritePreview")
+        .cloned().map(serde_json::from_value).transpose()?;
+    let verify_selection = |selection: &studio_core::tool_preview::SpriteSelection| {
+        selection.verify(&ctx.project, &ctx.worktree, &idea, ctx.role, &rel)
+    };
+    let recorded = if let Some(selection) = &selection {
+        anyhow::ensure!(kind == AssetKind::Sprite, "Recorded sprite previews require a sprite submission");
+        anyhow::ensure!(workflow.as_ref().is_some_and(|row| row.gate == studio_core::blueprint::GateState::Approved),
+            "Approve the workflow before submitting a recorded sprite");
+        anyhow::ensure!(manifest.is_empty() || manifest.iter().any(|(id, kind)| {
+            Some(id) == asset_id.as_ref() && *kind == AssetKind::Sprite
+        }), "The blueprint assignment must be a sprite asset");
+        if let (Some(bp), Some(asset)) = (blueprint, asset_id.as_ref()) {
+            anyhow::ensure!(bp.tasks.iter().filter(|task| task.produces_assets.contains(asset))
+                .all(|task| task.role == ctx.role), "The sprite belongs to another producing role");
+        }
+        Some(verify_selection(selection)?)
+    } else {
+        None
+    };
+    let audited_sprite = recorded.as_ref().map(|asset| ctx.project.join(&asset.relative));
     let style_dir = ctx.worktree.join(".gamedev-agent/style-bible");
     let previews_root = ctx.previews_dir(&format!("review/{}", studio_core::db::slugify(&rel, 80)));
     let tier_s = a.get("tier").and_then(Value::as_str).map(str::to_owned);
@@ -157,7 +177,7 @@ pub async fn submit(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
         .or_else(|| ctx.db.meta_get(&format!("master-kind:{rel}")).ok().flatten());
     let abs2 = abs.clone();
     let rel2 = rel.clone();
-    let (report, pass, previews) = tokio::task::spawn_blocking(move || -> Result<(Value, bool, Vec<PathBuf>)> {
+    let (mut report, pass, previews) = tokio::task::spawn_blocking(move || -> Result<(Value, bool, Vec<PathBuf>)> {
         std::fs::create_dir_all(&previews_root)?;
         let mut previews = vec![];
         let mut report = json!({ "kind": kind, "path": rel2 });
@@ -198,12 +218,13 @@ pub async fn submit(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
                 }
             }
             AssetKind::Sprite => {
-                let sp = studio_media::sprite::inspect(&abs2)?;
+                let audited = audited_sprite.as_deref().unwrap_or(&abs2);
+                let sp = studio_media::sprite::inspect(audited)?;
                 report["sprite"] = serde_json::to_value(&sp)?;
                 let errors = report["sprite"]["issues"].as_array().map(|v| v.iter().any(|i| i["severity"] == "error")).unwrap_or(false);
                 pass &= !errors;
                 if style_dir.is_dir() {
-                    report["style"] = style_check(&abs2, &style_dir, &previews_root, 0.5)?;
+                    report["style"] = style_check(audited, &style_dir, &previews_root, 0.5)?;
                 }
                 previews.push(abs2.clone());
             }
@@ -289,7 +310,13 @@ pub async fn submit(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
             "report": report,
         }));
     }
-    let sha = studio_core::review::sha256_file(&abs)?;
+    let sha = if let Some(selection) = selection {
+        let candidate = verify_selection(&selection)?;
+        report["recordedSprite"] = json!(selection);
+        candidate.sha256
+    } else {
+        studio_core::review::sha256_file(&abs)?
+    };
     let notes = a.get("notes").and_then(Value::as_str).unwrap_or_default();
     let id = ctx.db.insert_review_item(&idea, asset_id.as_deref(), kind, ctx.role, &ctx.worktree, &rel, &report, true, notes, &previews, &sha)?;
     let mut result = json!({ "queued": true, "reviewItemId": id, "path": rel, "previews": previews, "report": report });

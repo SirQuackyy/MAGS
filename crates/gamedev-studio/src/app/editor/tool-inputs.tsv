@@ -134,7 +134,7 @@ steam_achievements	qa-telemetry unity-systems	action	achievement appId id stat
 studio_job	2d-ui-design ideation-generalist orchestrator qa-telemetry unity-systems	kind	args note priority
 studio_status	ideation-generalist orchestrator qa-telemetry unity-systems	-	sections
 style_bible_checker	2d-ui-design 3d-modeling	path	threshold
-submit_for_review	2d-ui-design 3d-modeling animation-rigging audio-sound	assetId path	audioKind kind notes tier
+submit_for_review	2d-ui-design 3d-modeling animation-rigging audio-sound	assetId path	audioKind kind notes spritePreview tier
 surface_audio_build	audio-sound unity-systems	-	force
 surface_audio_map	audio-sound orchestrator qa-telemetry unity-systems	action	events maxClips perCell seed source surfaces toml
 system_kits_list	2d-ui-design ideation-generalist orchestrator unity-systems	-	-

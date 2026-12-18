@@ -17,6 +17,7 @@ const EVENT_PREFIX: &str = "studio-vfx-preview: ";
 const CUTSCENE_PREFIX: &str = "studio-cutscene-preview: ";
 const SPRITE_PREFIX: &str = "studio-sprite-preview: ";
 const MAX_SPRITES: usize = 64;
+const SPRITE_RECEIPT_LIMIT: u64 = 64 * 1024;
 const MAX_SPRITE_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -92,11 +93,61 @@ struct Manifest {
 struct File {
     name: String,
     sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    original: Option<String>,
 }
 
 pub struct Asset {
     pub relative: PathBuf,
     pub sha256: String,
+}
+
+/// An exact image selected from a Sprite Tools result, in its role checkout.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SpriteSelection {
+    pub receipt: Reference,
+    pub index: usize,
+}
+
+impl SpriteSelection {
+    pub fn verify(
+        &self,
+        project: &Path,
+        worktree: &Path,
+        idea: &str,
+        role: Role,
+        expected_path: &str,
+    ) -> Result<Asset> {
+        let r = &self.receipt;
+        ensure!(Reference::parse(serde_json::to_value(r)?).is_some() && r.kind == Kind::Sprite,
+            "Select a recorded sprite result");
+        ensure!(r.effect != "pack_atlas", "Review a packed atlas together with its manifest");
+        let (folder, files) = r.open_manifest(project, worktree, idea, role)?;
+        let record = files.get(self.index).context("Selected sprite is missing from its receipt")?;
+        let original = record.original.as_deref().context("This older sprite preview has no verified staging source")?;
+        let expected_prefix = format!("_Staging/{idea}/sprites/");
+        ensure!(original == expected_path && original.starts_with(&expected_prefix)
+            && png_name(Path::new(original)), "Selected sprite belongs to a different staging file");
+        let cached = folder.join(&record.name);
+        exact_image(project, &cached, &record.sha256)?;
+        exact_image(worktree, Path::new(original), &record.sha256)?;
+        Ok(Asset { relative: cached, sha256: record.sha256.clone() })
+    }
+}
+
+fn exact_image(root: &Path, relative: &Path, sha256: &str) -> Result<()> {
+    let root = crate::guard::normalize_canonical_path(root.canonicalize()?);
+    let name = relative.to_str().context("Sprite path must be Unicode")?;
+    let (file, safe_relative) = crate::guard::resolve_in_root(&root, name)?;
+    let meta = file.symlink_metadata()?;
+    ensure!(Path::new(&safe_relative) == relative
+        && meta.is_file()
+        && meta.len() <= MAX_SPRITE_BYTES
+        && crate::guard::dunce_canonical(&file) == file,
+        "Recorded sprite file is missing, redirected or too large");
+    ensure!(crate::review::sha256_file(&file)? == sha256, "Recorded sprite file changed");
+    Ok(())
 }
 
 fn component(text: &str) -> bool {
@@ -157,6 +208,19 @@ impl Reference {
         idea: &str,
         role: Role,
     ) -> Result<Vec<Asset>> {
+        let (folder, files) = self.open_manifest(project, worktree, idea, role)?;
+        Ok(files.into_iter().map(|file| Asset {
+            relative: folder.join(file.name), sha256: file.sha256,
+        }).collect())
+    }
+
+    fn open_manifest(
+        &self,
+        project: &Path,
+        worktree: &Path,
+        idea: &str,
+        role: Role,
+    ) -> Result<(PathBuf, Vec<File>)> {
         ensure!(component(idea), "Invalid preview workflow");
         let folder = PathBuf::from(".gamedev-studio/previews")
             .join(idea)
@@ -177,12 +241,13 @@ impl Reference {
             );
         }
         ensure!(path.is_file(), "Saved capture receipt unavailable");
+        let limit = if self.kind == Kind::Sprite { SPRITE_RECEIPT_LIMIT } else { LIMIT };
         let mut bytes = Vec::new();
         fs::File::open(path)?
-            .take(LIMIT + 1)
+            .take(limit + 1)
             .read_to_end(&mut bytes)?;
         ensure!(
-            bytes.len() as u64 <= LIMIT && sha(&bytes) == self.sha256,
+            bytes.len() as u64 <= limit && sha(&bytes) == self.sha256,
             "Saved capture receipt changed"
         );
         let manifest: Manifest = serde_json::from_slice(&bytes)?;
@@ -212,38 +277,30 @@ impl Reference {
             Kind::Sprite => (1..=MAX_SPRITES).contains(&manifest.files.len()),
         };
         ensure!(valid_count, "Unexpected saved capture size");
-        manifest
-            .files
-            .into_iter()
-            .enumerate()
-            .map(|(index, file)| {
-                let name = Path::new(&file.name);
-                ensure!(
-                    name.components().count() == 1
-                        && matches!(name.components().next(), Some(Component::Normal(_)))
-                        && digest(&file.sha256),
-                    "Invalid file in saved capture"
-                );
-                let expected_name = match self.kind {
-                    Kind::Sprite => png_name(name)
-                        && file.name.starts_with(&format!("{:02}-", index + 1)),
-                    Kind::Vfx | Kind::Cutscene => {
-                        (index == 0 && file.name == "contact-sheet.png")
-                            || (index > 0 && file.name.starts_with("frame_") && file.name.ends_with(".png"))
-                            || (self.kind == Kind::Vfx && index > 2 && file.name == "preview.gif")
-                    }
-                };
-                ensure!(expected_name, "Unexpected saved preview file");
-                ensure!(
-                    names.insert(file.name.clone()),
-                    "Duplicate saved capture file"
-                );
-                Ok(Asset {
-                    relative: folder.join(name),
-                    sha256: file.sha256,
-                })
-            })
-            .collect()
+        for (index, file) in manifest.files.iter().enumerate() {
+            let name = Path::new(&file.name);
+            ensure!(
+                name.components().count() == 1
+                    && matches!(name.components().next(), Some(Component::Normal(_)))
+                    && digest(&file.sha256),
+                "Invalid file in saved capture"
+            );
+            let expected_name = match self.kind {
+                Kind::Sprite => png_name(name)
+                    && file.name.starts_with(&format!("{:02}-", index + 1)),
+                Kind::Vfx | Kind::Cutscene => {
+                    (index == 0 && file.name == "contact-sheet.png")
+                        || (index > 0 && file.name.starts_with("frame_") && file.name.ends_with(".png"))
+                        || (self.kind == Kind::Vfx && index > 2 && file.name == "preview.gif")
+                }
+            };
+            ensure!(expected_name, "Unexpected saved preview file");
+            ensure!(
+                names.insert(file.name.clone()),
+                "Duplicate saved capture file"
+            );
+        }
+        Ok((folder, manifest.files))
     }
 }
 
@@ -271,6 +328,7 @@ pub fn write(
             Ok(File {
                 name: name.to_owned(),
                 sha256: crate::review::sha256_file(&path)?,
+                original: None,
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -344,11 +402,13 @@ pub fn write_sprites(
         let copied = std::io::copy(&mut source.take(remaining + 1), &mut output)?;
         ensure!(copied <= remaining, "Sprite preview exceeds the byte limit");
         remaining -= copied;
-        files.push(File { name, sha256: crate::review::sha256_file(&target)? });
+        let original = (relative.len() <= 640 && relative.starts_with(&format!("_Staging/{idea}/sprites/")))
+            .then_some(relative);
+        files.push(File { name, sha256: crate::review::sha256_file(&target)?, original });
     }
     let manifest = Manifest { kind: Kind::Sprite, idea: idea.to_owned(), role, worktree: root, files };
     let bytes = serde_json::to_vec(&manifest)?;
-    ensure!(bytes.len() as u64 <= LIMIT, "Preview receipt exceeds its size limit");
+    ensure!(bytes.len() as u64 <= SPRITE_RECEIPT_LIMIT, "Preview receipt exceeds its size limit");
     fs::write(staged.path().join(RECEIPT), &bytes)?;
     let capture = staged.path().file_name().and_then(|name| name.to_str())
         .and_then(|name| name.strip_prefix('.')).context("Invalid sprite preview directory")?
@@ -394,6 +454,30 @@ mod tests {
     }
 
     #[test]
+    fn recorded_sprite_selection_checks_both_copies_and_exact_path() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let worktree = tempfile::tempdir()?;
+        let source = "_Staging/idea/sprites/Beacon.png";
+        let path = worktree.path().join(source);
+        fs::create_dir_all(path.parent().unwrap())?;
+        let bytes = b"\x89PNG\r\n\x1a\n sprite pixels";
+        fs::write(&path, bytes)?;
+        let role = Role::UiDesign2d;
+        let receipt = write_sprites(project.path(), worktree.path(), "idea", role, "outline", &[source])?;
+        let selection = SpriteSelection { receipt, index: 0 };
+        let verify = |source| selection.verify(project.path(), worktree.path(), "idea", role, source);
+        let asset = verify(source)?;
+        assert_eq!(asset.sha256, sha(bytes));
+        assert!(verify("_Staging/idea/sprites/Other.png").is_err());
+        fs::write(&path, b"\x89PNG\r\n\x1a\n sprite PIXELS")?;
+        assert!(verify(source).is_err());
+        fs::write(&path, bytes)?;
+        fs::write(project.path().join(asset.relative), b"\x89PNG\r\n\x1a\n sprite PIXELS")?;
+        assert!(verify(source).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn saved_capture_is_scoped_and_rejects_a_replaced_receipt() {
         let project = tempfile::tempdir().unwrap();
         let worktree = tempfile::tempdir().unwrap();
@@ -410,6 +494,7 @@ mod tests {
         .map(|name| File {
             name: name.into(),
             sha256: sha(name.as_bytes()),
+            original: None,
         })
         .collect();
         let manifest = Manifest {

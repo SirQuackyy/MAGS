@@ -778,6 +778,25 @@ impl Db {
                     series,
                     |r| r.get(0),
                 )?;
+            // A recorded tool result is a single submitted selection. Recover
+            // its row on a retry before applying the ordinary revision rules.
+            if let Some(selection) = auto_report.get("recordedSprite") {
+                let existing: Option<(i64, Option<String>, String, String)> = c.query_row(
+                    "SELECT id,asset_id,status,sha256 FROM review_items
+                     WHERE idea_id=?1 AND role=?2 AND worktree=?3 AND path=?4
+                     AND json_extract(auto_report,'$.recordedSprite')=json(?5)
+                     ORDER BY revision DESC LIMIT 1",
+                    params![idea, role.dir(), worktree.to_string_lossy(), rel_path, selection.to_string()],
+                    |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
+                ).optional()?;
+                if let Some((id, recorded_asset, status, recorded_sha)) = existing {
+                    anyhow::ensure!(recorded_asset.as_deref() == asset_id && recorded_sha == sha256,
+                        "This recorded sprite was already submitted with another asset binding");
+                    anyhow::ensure!(matches!(status.as_str(), "pending" | "imported"),
+                        "This recorded sprite already has a decision. Submit a new output for review.");
+                    return Ok(id);
+                }
+            }
             // A new submission must not orphan a committed import whose
             // confirmation is still recoverable against the pending row.
             if prev_rev > 0 {
