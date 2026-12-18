@@ -2116,3 +2116,7 @@ The final signed source `b533c92093c5f2560c3d7ff4e9e99203a9f81eb2` passed a nati
 Next, link the assets declared as outputs in the active Blueprint to the verified review records. Fit the asset statuses within the task panel and verify both keyboard and mouse navigation with simultaneous missing, replaced and accepted entries. Keep the broader M12 group open until imported properties and tool and task links have matching evidence.
 
 The final signed build painted 396 GPUI observations across both shells. The standard Workflow regression passed all 19 states, including keyboard selection, graph and table handoff, exact input merge parents, stale owner refusal and return to the recorded task timeline. The disposable replay retained zero token rows. See `pass100/workflow-task-regression-p52/verified.json` and `pass100/foreground-p52/paint.log`.
+
+### Local test storage
+
+Six redundant raw desktop executables were retired after the raw and signed fixture hashes matched their existing payload receipts and each signed bundle passed strict verification. The signed apps, previews and logs remain available. The volume reported about 1.52 GB more free space at the end of the cleanup. See `pass100/retired-verified-raw-p46-p51.json`.
