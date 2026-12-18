@@ -116,6 +116,17 @@ fn docs_ownership_is_scoped_to_written_deliverables() {
     assert!(admission::needs_doc_checkout(&n));
     n.detail = "Inspect only Docs/Design/HJB-28/Interactions.md".into();
     assert!(!admission::needs_doc_checkout(&n));
+    n.detail = "Record the dependency ledger.".into();
+    let mut scope = crate::blueprint::TaskContract {
+        targets: vec!["Docs/Design/HJB-26/contract-register.md".into()],
+        ..Default::default()
+    };
+    assert!(admission::approved_doc_checkout(&n, &scope));
+    scope.read_only = true;
+    assert!(!admission::approved_doc_checkout(&n, &scope));
+    scope.read_only = false;
+    scope.targets = vec!["Assets/Other.cs".into()];
+    assert!(!admission::approved_doc_checkout(&n, &scope));
 }
 
 #[test]

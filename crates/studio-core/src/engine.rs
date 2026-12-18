@@ -2341,7 +2341,7 @@ impl Studio {
 
         // Planning sessions remain read-only. An approved Docs deliverable has
         // a scoped checkout, and goes through the same role audit as any code.
-        let checked_out=role.needs_worktree() || crate::coordination::admission::needs_doc_checkout(&node);
+        let checked_out=role.needs_worktree() || self.task_doc_checkout(idea, &node);
         // Lazy worktree only for the activated role.
         let bound=self.execution_plan(idea)?;
         let mut frozen = None;
@@ -2873,7 +2873,7 @@ impl Studio {
                 let mut seen = vec![];
                 for id in d.topo_order() {
                     let r = d.get(&id).unwrap().role;
-                    if (r.needs_worktree() || crate::coordination::admission::needs_doc_checkout(d.get(&id).unwrap())) && !seen.contains(&r) {
+                    if (r.needs_worktree() || self.task_doc_checkout(idea, d.get(&id).unwrap())) && !seen.contains(&r) {
                         seen.push(r);
                     }
                 }

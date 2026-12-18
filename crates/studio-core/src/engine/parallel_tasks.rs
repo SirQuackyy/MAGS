@@ -63,7 +63,7 @@ impl Studio {
         let mut verified=vec![];
         for id in dag.topo_order(){
             let node=dag.get(&id).context("Missing task")?;
-            if !node.role.needs_worktree() && !crate::coordination::admission::needs_doc_checkout(node){continue}
+            if !node.role.needs_worktree() && !self.task_doc_checkout(idea, node){continue}
             let (path,branch)=self.task_checkout(idea,node)?;
             if self.execution_plan(idea)?.is_some(){
                 let receipt=self.delivery(idea,&id)?.context("No immutable task output")?;

@@ -180,6 +180,24 @@ fn fallback(repo: &Repository, plan: &Plan, id: &str) -> Result<Value> {
     }
 }
 impl Studio {
+    pub(super) fn task_doc_checkout(&self, idea: &str, node: &TaskNode) -> bool {
+        use crate::coordination::admission::{approved_doc_checkout, needs_doc_checkout};
+        if node.role != Role::Orchestrator {
+            return false;
+        }
+        if matches!(self.execution_plan(idea), Ok(Some(_))) {
+            if let Ok(Some(row)) = self.db.idea(idea) {
+                if let Some(spec) = row.blueprint.as_ref()
+                    .and_then(|bp| bp.tasks.iter().find(|task| task.id == node.id))
+                {
+                    return !spec.contract.read_only
+                        && (approved_doc_checkout(node, &spec.contract) || needs_doc_checkout(node));
+                }
+            }
+        }
+        needs_doc_checkout(node)
+    }
+
     pub(super) fn bind_plan(&self, id: &str, bp: &FeatureBlueprint) -> Result<()> {
         let repo = Repository::open(&self.paths.root)?;
         let original =
@@ -303,7 +321,7 @@ impl Studio {
                 );
             }
             if node.role.needs_worktree()
-                || crate::coordination::admission::needs_doc_checkout(&node)
+                || self.task_doc_checkout(id, &node)
             {
                 declared
                     .entry(node.role)
@@ -343,7 +361,7 @@ impl Studio {
                 .delivery(id, &node.id)?
                 .context("Missing verified delivery")?;
             if node.role.needs_worktree()
-                || crate::coordination::admission::needs_doc_checkout(&node)
+                || self.task_doc_checkout(id, &node)
             {
                 ensure!(
                     d.commit == head || repo.graph_descendant_of(rev, d.commit.parse()?)?,
@@ -829,7 +847,7 @@ impl Studio {
                 .and_then(Path::to_str)
                 .context("Unverifiable task path")?;
             ensure!(
-                (n.role.needs_worktree() || crate::coordination::admission::needs_doc_checkout(n))
+                (n.role.needs_worktree() || self.task_doc_checkout(id, n))
                     && forge::gate_allows(&guard, id, &paths, path)
                     && (input.scope.allows(path)
                         || (delta.old_file().id().is_zero() && folder_meta(path))
@@ -871,7 +889,7 @@ impl Studio {
             || !prepared
                 && !input.scope.read_only
                 && (n.role.needs_worktree()
-                    || crate::coordination::admission::needs_doc_checkout(n))
+                    || self.task_doc_checkout(id, n))
                 && n.role != Role::QaTelemetry
                 && assets.is_empty()
                 && runs.is_empty()
