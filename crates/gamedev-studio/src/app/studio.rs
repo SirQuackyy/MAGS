@@ -807,12 +807,14 @@ impl StudioApp {
                         if let Some(stats)=&schedule{
                             block=block.child(hint(format!("{} · {} downstream tasks",studio_core::coordination::admission::pool(&n),stats.impacted.get(&n.id).copied().unwrap_or_default())));
                         }
+                        let previous=n.attempts>0 && matches!(n.status,TaskStatus::Pending|TaskStatus::Ready|TaskStatus::Running)
+                            && summary.as_deref().is_some_and(|v|!v.trim().is_empty() && !v.starts_with("Diagnosing failure") && !v.contains("Automatic retry"));
                         let result=summary.filter(|v|!v.trim().is_empty()).unwrap_or_else(||match n.status {
                             TaskStatus::Cancelled=>"Cancelled before completion.",TaskStatus::Paused=>"Paused. No result recorded yet.",
                             TaskStatus::Done|TaskStatus::Failed=>"No summary was saved for this task.",_=>"No result recorded yet."
                         }.into());
                         block=block.child(hint(format!("{} · {} · Recorded failures {} · Depends on {}",n.id,n.role.display_name(),n.attempts,if n.deps.is_empty(){"none".into()}else{n.deps.join(", ")})))
-                            .child(n.detail).child(title(match n.status {TaskStatus::Done=>"Completion summary",TaskStatus::Failed=>"Failure details",_=>"Latest result"})).child(result);
+                            .child(n.detail).child(title(match n.status {TaskStatus::Done=>"Completion summary",TaskStatus::Failed=>"Failure details",_ if previous=>"Previous attempt",_=>"Latest result"})).child(result);
                         for cp in self.checkpoints.iter().filter(|c|c.idea_id==*id && c.task_id==n.id).take(8) {
                             block=block.child(hint(format!("{} · {}",cp.label,cp.commit_oid.chars().take(10).collect::<String>())));
                         }

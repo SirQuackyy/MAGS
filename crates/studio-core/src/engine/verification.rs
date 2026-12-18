@@ -805,15 +805,7 @@ impl Studio {
         };
         if task.is_none() { self.db.meta_delete(&wait_key)?; }
         let mut runs = vec![];
-        let _lease = crate::unity::verification_slot().await?;
-        ensure!(
-            !self
-                .shutting_down
-                .load(std::sync::atomic::Ordering::Acquire)
-                && !self.db.manually_paused(id, task)?
-                && self.db.meta_get(&format!("mags-cancelled:{id}"))?.is_none(),
-            "Verification paused or cancelled"
-        );
+        let _lease = self.await_verification_slot(id, task).await?;
         // Cache only completed final validation for the exact candidate, plan,
         // engine, editor and host configuration. Executable proofs are checked
         // again under the batch lock. A partial task run can never fill it.
@@ -1029,6 +1021,9 @@ impl Studio {
             if key == "compile" && deferred.is_empty() {
                 if let Some(lease) = lease {
                     lease.compiled(head)?;
+                    // Give the woken scheduler a turn while this source lease
+                    // is still live, even when the next check returns at once.
+                    tokio::task::yield_now().await;
                 }
             }
             runs.push(Run {
