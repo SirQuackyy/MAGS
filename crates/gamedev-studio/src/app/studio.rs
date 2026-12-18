@@ -148,6 +148,8 @@ impl StudioApp {
             if phase=="ready" {
                 header=header.child(button(SharedString::from(format!("watch-{location}-{id}")),format!("Show video · {location}"),ACCENT)
                     .on_click(cx.listener(move|_,_,_,cx|if let Some(p)=crate::backend::film::output(&key){cx.reveal_path(&p)})));
+            }else if location=="Cloud" && phase=="rendering" && record["receipt"]=="unverified" {
+                header=header.child(hint("Cloud video result could not be verified. MAGS will check this render again."));
             }else if !phase.is_empty(){
                 header=header.child(hint(format!("{location} · {}",if phase=="submitting"{"waiting for sync"}else{phase})));
             }

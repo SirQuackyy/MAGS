@@ -184,6 +184,11 @@ pub fn cloud_receipt(s:&Studio,v:&Value)->Result<()>{
     ensure!(matches!(v["state"].as_str(),Some("queued"|"rendering"|"failed"|"interrupted"|"ready")),"Bad movie receipt");
     if v["state"]=="ready" {ensure!(output(v["id"].as_str().unwrap()).is_some(),"Download not complete")}
     row.as_object_mut().unwrap().remove("snapshot");
+    if v["state"] == "rendering" && v["receipt"] == "unverified" {
+        row["receipt"] = json!("unverified");
+    } else {
+        row.as_object_mut().unwrap().remove("receipt");
+    }
     row["state"]=v["state"].clone();row["updated"]=json!(now_ms());
     cloud_store(s,&row)
 }
