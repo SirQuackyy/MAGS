@@ -1631,6 +1631,17 @@ impl Studio {
                 }
             }
         }
+        // A desktop retry can be committed by a different process after
+        // startup. Direct and producer-repair workflows have no backlog item.
+        if self.can_automate().is_ok() {
+            for idea in self.db.pending_direct_retries()? {
+                let tasks: Vec<_> = self.db.tasks(&idea)?.into_iter().map(|(t, _, _)| t).collect();
+                if self.can_reattach(&idea, &tasks)? {
+                    self.log(Level::Info, "scheduler", format!("{idea} · resuming requested retry from saved checkpoints"));
+                    tokio::spawn(self.clone().execute(idea));
+                }
+            }
+        }
         // Tier-2: accept items whose automated gate passed with zero warnings.
         if p.auto_accept_passing_assets && self.can_automate().is_ok() {
             let ideas: HashSet<String> = running.iter().filter_map(|i| i.idea_id.clone()).collect();

@@ -403,6 +403,60 @@ async fn agent_bug_reports_keep_their_own_queue_identity_without_rebinding_featu
 }
 
 #[tokio::test]
+async fn direct_retry_rejoins_without_inventing_a_backlog_item() -> Result<()> {
+    let (_dir, s) = fixture().await;
+    let (client, mut agent) = crate::codex::client::fake::pair();
+    s.inject_server(client).await;
+    let id = s.db.create_idea("Repair", "Repair producer", "full-feature", None)?;
+    let bp = sample();
+    let graph = Graph::load(&s, &[])?;
+    let deps = graph.inspect(&s, &graph.key(&id))?;
+    s.db.publish_blueprint(&id, &bp, &stamp(&bp, &deps)?)?;
+    s.db.set_gate(&id, GateState::Approved)?;
+    let mut nodes: Vec<_> = bp.to_dag()?.nodes().cloned().collect();
+    for t in &mut nodes {
+        t.status = if t.deps.is_empty() { TaskStatus::Failed } else { TaskStatus::Cancelled };
+    }
+    s.db.upsert_tasks(&id, &nodes)?;
+    let revision = s.db.with(|c| Db::retry_revision(c, &id))?;
+    assert!(s.db.pending_direct_retries()?.is_empty());
+    assert_eq!(s.db.retry_failed_revision(&id, Some(("retry", &revision)))?, nodes.len());
+    assert_eq!(s.db.pending_direct_retries()?, [id.clone()]);
+    assert!(s.db.backlog_items()?.is_empty());
+    let pause = format!("mags-pause:{id}");
+    s.db.meta_set(&pause, "yes")?;
+    s.clone().autopilot_tick().await?;
+    assert!(!s.executing.lock().contains(&id));
+    assert!(tokio::time::timeout(Duration::from_millis(50), agent.recv()).await.is_err());
+    s.db.meta_delete(&pause)?;
+    s.clone().autopilot_tick().await?;
+    let call = tokio::time::timeout(Duration::from_secs(10), agent.recv()).await?;
+    assert_eq!(call["method"], "thread/start");
+    assert!(s.db.pending_direct_retries()?.is_empty());
+    assert!(s.db.backlog_items()?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn retry_wakeup_rejects_changed_tasks_and_backlog_owners() -> Result<()> {
+    let (_dir, s) = fixture().await;
+    let (_, linked) = card(&s, "CODE-1 — linked", sample());
+    let direct = s.db.create_idea("Direct", "Direct", "full-feature", None)?;
+    for id in [&linked, &direct] {
+        s.db.set_gate(id, GateState::Approved)?;
+        let mut nodes: Vec<_> = sample().to_dag()?.nodes().cloned().collect();
+        for t in &mut nodes { t.status = TaskStatus::Failed; }
+        s.db.upsert_tasks(id, &nodes)?;
+        let revision = s.db.with(|c| Db::retry_revision(c, id))?;
+        assert_eq!(s.db.retry_failed_revision(id, Some((id, &revision)))?, nodes.len());
+    }
+    assert_eq!(s.db.pending_direct_retries()?, [direct.clone()]);
+    s.db.with(|c| c.execute("UPDATE tasks SET updated_ms=updated_ms+1 WHERE idea_id=?", [&direct]))?;
+    assert!(s.db.pending_direct_retries()?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn remote_requeue_only_reattaches_dormant_eligible_work() -> Result<()> {
     let (_dir,s)=fixture().await;
     let (_,id)=card(&s,"CODE-1 — dormant workflow",sample());
