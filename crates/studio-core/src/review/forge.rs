@@ -74,11 +74,28 @@ impl Pending {
         self.item.auto_report.get(sheet::REPORT).is_some()
     }
 
+    fn validate_staged_target(&self) -> Result<(&str, &str)> {
+        let (branch, head) = self.plan.base().context("Review requires a named branch")?;
+        let change = self.plan.files.first().context("Review requires a destination")?;
+        ensure!(
+            self.item.auto_report["previous"]
+                == serde_json::json!(change.current.as_ref().map(|f| &f.sha256)),
+            "Destination changed after staging. Review it in Project."
+        );
+        ensure!(
+            self.item.auto_report["stagedBranch"] == branch
+                && self.item.auto_report["stagedHead"] == head,
+            "The branch advanced. Discard and stage a fresh review."
+        );
+        Ok((branch, head))
+    }
+
     pub fn scratch_extension(&self) -> Option<&str> {
         let [file] = self.plan.files.as_slice() else { return None };
         let ext = Path::new(&file.destination).extension()?.to_str()?;
         (self.plan.recovery.is_none()
             && matches!(ext, "glb" | "png" | "wav")
+            && self.validate_staged_target().is_ok()
             && file.proposed.bytes <= 16 * 1024 * 1024
             && file.proposed.sha256 == self.item.sha256)
             .then_some(ext)
@@ -765,17 +782,7 @@ pub fn approve(root: &Path, shown: &Pending) -> Result<ImportReceipt> {
                 digest(&read_source(&q.root, &now.origin.source)?) == now.origin.sha256,
                 "Source changed. Discard and rebuild the variant."
             );
-            let (branch, head) = now.plan.base().unwrap();
-            ensure!(
-                now.item.auto_report["previous"]
-                    == serde_json::json!(now.plan.files[0].current.as_ref().map(|f| &f.sha256)),
-                "Destination changed after staging. Review it in Project."
-            );
-            ensure!(
-                now.item.auto_report["stagedBranch"] == branch
-                    && now.item.auto_report["stagedHead"] == head,
-                "The branch advanced. Discard and stage a fresh review."
-            );
+            let (branch, head) = now.validate_staged_target()?;
             let change = &now.plan.files[0];
             if sheet::Sheet::read(&now.item)?.is_some() {
                 let destinations = now
@@ -877,7 +884,11 @@ mod tests {
 
         let branch = pending.plan.base().unwrap().0;
         git(root, &["checkout", "-qb", "other-scratch-branch"])?;
-        assert!(history(root, &origin.source)?.pending_scratch.is_none());
+        let stale = history(root, &origin.source)?;
+        assert!(stale.pending_scratch.is_none());
+        let stale_pending = stale.pending.unwrap();
+        assert!(stale_pending.scratch_extension().is_none());
+        assert!(record_scratch_import(root, &stale_pending, &reply, summary).is_err());
         assert!(record_scratch_import(root, &pending, &reply, summary).is_err());
         git(root, &["checkout", branch])?;
         assert_eq!(history(root, &origin.source)?.pending_scratch.unwrap().properties["importedTriangles"], 384);
