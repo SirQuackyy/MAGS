@@ -360,6 +360,8 @@ The Inspector now shows exact Hash128 values and edits eligible top-level script
 - [x] Read nested material properties and directly address a 4,096-item serialized array in the Unity suite. Guard entity identity, revision and the exact parent field.
 - [ ] Run full gesture cycles through GPUI including surface and vertex snap, lease expiry and cancellation.
 
+The signed macOS desktop passed the stationary lease case with the attached Unity 6000.5.10f1 arm64 Editor. Replayed input had kept the lease alive for 880 proposals during a stationary hold. The fix sent only 15 proposals during actual movement and Unity refused release after 14.39 seconds without movement. A short drag and a longer drag with new movement at eight seconds each committed once and each reverted through one Cmd+Z. Surface and vertex writes remain open. See pass100/gesture-lease-p24/verified.json.
+
 The native enum picker used the latest option order and issued a single revision-bound edit. The duplicate-slot Inspector passed separately on T. A later run lost the active window before clearing the filter. Both runs used simulated Unity responses.
 
 A separate package run compiled and passed 362 attached EditMode tests including the LayerMask changes. Four import warnings predated the suite. In the native desktop a simulated Editor reported a changed layer table. The old edit was refused, and one fresh edit preserved the sign bit. Gradient hover exposed the sampled HDR and alpha values.
