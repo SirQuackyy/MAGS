@@ -17,6 +17,8 @@ use std::{
 use studio_core::anim2d::{self, Action, Anim2dSpec, SpecEntry};
 use studio_core::{engine::Studio, events::Level};
 
+mod sheet;
+
 /// Paid images one confirmed run may make from the app.
 pub const MAX_IMAGES_PER_RUN: usize = 48;
 
@@ -24,6 +26,9 @@ pub const MAX_IMAGES_PER_RUN: usize = 48;
 pub struct Anim2dUi {
     owner: Option<Weak<Studio>>,
     frame: Option<PathBuf>,
+    packed_sheet: Option<sheet::PackedSheet>,
+    sheet_pending: bool,
+    sheet_error: Option<String>,
     list: Vec<SpecEntry>,
     selected: Option<String>,
     action: Option<String>,
@@ -694,6 +699,13 @@ impl StudioApp {
                     );
                 }
 
+                let (source, preview_spec) = (PathBuf::from(&e.path), spec.clone());
+                detail = detail.child(desk.heading("Sheet preview", "Sheet preview"))
+                    .child(button("a2-preview-pack", "Prepare sheet preview", ACCENT).on_click(cx.listener(move |app, _, _, cx| {
+                        app.prepare_animation_sheet(source.clone(), preview_spec.clone(), cx);
+                        cx.notify();
+                    })))
+                    .child(self.animation_sheet_preview(&spec, cx));
                 let (p1, p2, p3, p4) = (spec.clone(), spec.clone(), spec.clone(), spec.clone());
                 let has_rig = spec.rig.as_ref().is_some_and(|r| !r.parts.is_empty());
                 detail = detail.child(desk.heading("Sheet and rig", "Sheet and rig")).child(
