@@ -22,7 +22,9 @@ namespace Studio.AgentBridge
         const string DefaultFolder = "Assets/_Project/Art/Animations";
 
         [CliCommand("sprite_animation", Description = "Create an AnimationClip (and optionally an Animator state) from a sliced sprite sheet or a sprite list.")]
-        public static object Run(JObject args)
+        public static object Run(JObject args) => Build(args, appendClosingKey: true);
+
+        internal static object Build(JObject args, bool appendClosingKey)
         {
             List<Sprite> sprites = LoadSprites(args, out string sourceName);
             if (sprites.Count == 0) throw new CliException("no sprites found (slice the texture first with sprite_slice)");
@@ -69,11 +71,13 @@ namespace Studio.AgentBridge
             }
 
             clip.frameRate = fps;
-            var keys = new ObjectReferenceKeyframe[sprites.Count + 1];
+            var keys = new ObjectReferenceKeyframe[sprites.Count + (appendClosingKey ? 1 : 0)];
             for (int i = 0; i < sprites.Count; i++)
                 keys[i] = new ObjectReferenceKeyframe { time = i / fps, value = sprites[i] };
-            // Closing key: the last frame stays up for a full 1/fps before the clip ends or loops.
-            keys[sprites.Count] = new ObjectReferenceKeyframe { time = sprites.Count / fps, value = sprites[sprites.Count - 1] };
+            // Unity includes the final sample when it evaluates the reviewed
+            // clip duration. Keep the explicit closing key for legacy callers.
+            if (appendClosingKey)
+                keys[sprites.Count] = new ObjectReferenceKeyframe { time = sprites.Count / fps, value = sprites[sprites.Count - 1] };
             EditorCurveBinding binding = EditorCurveBinding.PPtrCurve(targetPath, componentType, "m_Sprite");
             AnimationUtility.SetObjectReferenceCurve(clip, binding, keys);
 

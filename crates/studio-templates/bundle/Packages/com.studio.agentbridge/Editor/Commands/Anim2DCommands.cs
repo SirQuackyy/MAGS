@@ -27,7 +27,9 @@ namespace Studio.AgentBridge
     {
         [CliCommand("spritesheet_import",
             Description = "Slice a studio-packed spritesheet (frames + pivots) and create one AnimationClip per action (+ Animator states).")]
-        public static object Import(JObject args)
+        public static object Import(JObject args) => ImportCore(args, appendClosingKey: true);
+
+        static object ImportCore(JObject args, bool appendClosingKey)
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode) throw new CliException("leave Play Mode first — sheets are imported in Edit Mode");
             string sheet = ProjectPaths.NormalizeAssetPath(CliArgs.RequireStr(args, "sheet"));
@@ -75,7 +77,7 @@ namespace Studio.AgentBridge
                         clipArgs["stateName"] = anim;
                         clipArgs["setDefault"] = first;
                     }
-                    object made = SpriteAnimationCommand.Run(clipArgs);
+                    object made = SpriteAnimationCommand.Build(clipArgs, appendClosingKey);
                     clips.Add(made as JObject ?? JObject.FromObject(made));
                     first = false;
                 }
@@ -183,11 +185,11 @@ namespace Studio.AgentBridge
                     ["clips"] = clips, ["controller"] = controller, ["token"] = token };
             if (token != CliArgs.RequireStr(args, "expected"))
                 throw new CliException("Unity or the importer changed. Review the sheet again.");
-            return Import(new JObject
+            return ImportCore(new JObject
             {
                 ["sheet"] = sheet, ["rects"] = rects, ["pixelsPerUnit"] = ppu, ["filterMode"] = filter,
                 ["name"] = name, ["animations"] = animations, ["clipsFolder"] = folder, ["controllerPath"] = controller,
-            });
+            }, appendClosingKey: false);
 #endif
         }
 
