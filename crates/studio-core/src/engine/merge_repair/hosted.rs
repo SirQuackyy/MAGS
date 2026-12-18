@@ -366,6 +366,7 @@ mod tests {
         exercise_repair(Some(provider_executable()?), true).await
     }
 
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     #[ignore = "Uses the real dispatcher, Unity Editor, provider and deployed QA coordinator"]
     async fn native_scheduler_repairs_a_live_isolated_failure() -> Result<()> {

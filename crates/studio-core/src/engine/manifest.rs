@@ -1026,7 +1026,9 @@ impl Studio {
 #[cfg(test)]
 pub(super) use tests::{parked_hosted_workflow, parked_hosted_workflow_with_source};
 #[cfg(test)]
-pub(super) use tests::live_hosted_fixture::{prepare_hosted_fixture, verify_hosted_fixture, broker_with_timeout, NAMED_CASE};
+pub(super) use tests::live_hosted_fixture::{prepare_hosted_fixture, verify_hosted_fixture, NAMED_CASE};
+#[cfg(all(test, target_os = "macos"))]
+pub(super) use tests::live_hosted_fixture::broker_with_timeout;
 
 #[cfg(test)]
 mod tests {
