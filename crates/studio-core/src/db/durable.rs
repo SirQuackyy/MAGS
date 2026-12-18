@@ -546,6 +546,32 @@ pub(super) fn consume(
     Ok(true)
 }
 
+impl Db {
+    /// Pin the exact closed review to the separately approved repair. The
+    /// outbox can still be waiting for its ACK while the new draft is prepared.
+    pub(crate) fn repair_review_settlement(
+        &self, idea: &str, review: &str, evidence: &str,
+    ) -> Result<Option<(String, String)>> {
+        let conn = self.conn.lock();
+        let tx = conn.unchecked_transaction()?;
+        if !required(&tx)? {
+            return Ok(None);
+        }
+        let binding = marker(&tx)?.ok_or(OWNER)?;
+        check(bound(&tx, &binding)?, OWNER)?;
+        let entry = head(&tx, idea, review)?.ok_or(INVALID)?;
+        check(entry.binding == binding && matches!(entry.phase.as_str(), "pending" | "acked"), INVALID)?;
+        let receipt = entry.settlement().ok_or(INVALID)?;
+        let summary: String = tx.query_row(
+            "SELECT summary FROM tasks WHERE idea_id=?1 AND task_id=?2 AND status='failed'",
+            params![idea, review], |r| r.get(0),
+        )?;
+        check(receipt.outcome == "repair-needed" &&
+            receipt.result == entry.result("repair-needed", &summary, Some(evidence))?, INVALID)?;
+        Ok(Some((entry.intent.id.clone(), receipt.result.clone())))
+    }
+}
+
 /// Commit terminal evidence and its outbox entry together. A pending asset
 /// review is deliberately not terminal; approval may finish it after restart.
 pub(crate) fn terminal(
@@ -1074,19 +1100,22 @@ mod tests {
         assert!(reserve(&db, &original, true)?);
         let finding = r#"{"commit":"original","reviewFailureSequence":1}"#;
         let record = |proof| db.with_durable_transaction(|tx| {
-            tx.execute("UPDATE tasks SET status='failed' WHERE idea_id=?1 AND task_id='a'", [&idea])?;
+            tx.execute("UPDATE tasks SET status='failed',summary='Check failed' WHERE idea_id=?1 AND task_id='a'", [&idea])?;
             terminal(tx, &idea, "a", "repair-needed", "Check failed", proof)
         });
         assert!(record(None).is_err());
         assert_eq!(db.tasks(&idea)?[0].0.status, TaskStatus::Running);
         assert!(db.pending_durable_settlements(ACCOUNT, 1)?.is_empty());
         record(Some(finding))?;
+        assert!(db.repair_review_settlement(&idea, "a", "changed finding").is_err());
 
         let reopened = Db::open(db.path())?;
         let pending = reopened.pending_durable_settlements(ACCOUNT, 2)?;
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].id, original.id);
         assert_eq!(settlement(&pending[0]).outcome, "repair-needed");
+        assert_eq!(reopened.repair_review_settlement(&idea, "a", finding)?,
+            Some((original.id.clone(), settlement(&pending[0]).result.clone())));
         assert_eq!(settlement(&pending[0]).result,
             digest(("dispatch-result-v2", &original.id, "repair-needed", "Check failed", Some(finding)))?);
         assert!(reopened.acknowledge_durable_settlement(&pending[0], ACCOUNT)?);

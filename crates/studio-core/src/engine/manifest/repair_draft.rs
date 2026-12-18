@@ -46,6 +46,10 @@ struct Link {
     evidence: String,
     commit: String,
     blueprint: String,
+    #[serde(rename = "reviewTicket", default, skip_serializing_if = "Option::is_none")]
+    review_ticket: Option<String>,
+    #[serde(rename = "reviewResult", default, skip_serializing_if = "Option::is_none")]
+    review_result: Option<String>,
 }
 
 fn draft(bp: &FeatureBlueprint, producer: &str, review: &str, finding: &str) -> Result<FeatureBlueprint> {
@@ -406,6 +410,8 @@ impl Studio {
             }
         };
         let raw = row.to_string();
+        let (review_ticket, review_result) = self.db.repair_review_settlement(id, review, &raw)?
+            .map_or((None, None), |(ticket, result)| (Some(ticket), Some(result)));
         let link = Link {
             parent: id.to_owned(),
             producer: producer.to_owned(),
@@ -414,6 +420,8 @@ impl Studio {
             evidence: planning::digest(&raw)?,
             commit: row["commit"].as_str().context("Missing repair revision")?.to_owned(),
             blueprint: planning::digest(&card)?,
+            review_ticket,
+            review_result,
         };
         if let Some(idea) = self.db.create_repair_draft(request, &raw, &serde_json::to_string(&link)?, &card)? {
             self.emit(StudioEvent::IdeaCreated { idea: idea.clone(), title: card.title.clone() });
@@ -436,7 +444,10 @@ impl Studio {
         ))?;
         let reviewed = self.delivery(&link.parent, &link.producer)?.context("Original producer receipt is unavailable")?;
         let tasks = self.db.tasks(&link.parent)?;
-        ensure!(evidence["reviewFailureSequence"].as_i64().is_some_and(|seq| Some(seq) == current_review)
+        let settlement = self.db.repair_review_settlement(&link.parent, &link.review, &request)?;
+        ensure!(settlement.as_ref().map(|(ticket, _)| ticket) == link.review_ticket.as_ref()
+            && settlement.as_ref().map(|(_, result)| result) == link.review_result.as_ref()
+            && evidence["reviewFailureSequence"].as_i64().is_some_and(|seq| Some(seq) == current_review)
             && !self.db.manually_paused(&link.parent, Some(&link.review))?
             && planning::digest(card)? == link.blueprint
             && planning::digest(&request)? == link.evidence
