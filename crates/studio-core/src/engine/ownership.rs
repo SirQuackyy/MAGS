@@ -237,3 +237,6 @@ mod tests {
         assert!(!legacy_owner(&paths, dir.path()).unwrap());
     }
 }
+
+#[cfg(test)]
+mod process_tests;
