@@ -155,6 +155,7 @@ pub struct Studio {
     preparing: Mutex<HashMap<(String, String), manifest::Preparing>>,
     pause_signals: Mutex<HashMap<(String, String), watch::Sender<bool>>>,
     executing: Mutex<HashSet<String>>,
+    checkpoint_waiters: Mutex<HashSet<String>>,
     approved_repair: Mutex<HashMap<String, RepairView>>,
     tool_requests: Arc<Mutex<Approvals>>,
     secret_env: Mutex<Vec<(String, String)>>,
@@ -290,6 +291,7 @@ impl Studio {
             preparing: Default::default(),
             pause_signals: Default::default(),
             executing: Default::default(),
+            checkpoint_waiters: Default::default(),
             approved_repair: Default::default(),
             tool_requests: Arc::new(Mutex::new(Approvals::load(&root, crate::config::studio_config_dir()))),
             secret_env: Default::default(),
@@ -2110,10 +2112,7 @@ impl Studio {
             if view.held {
                 registration=cloud_dispatch::RegistrationWait::default();
                 self.admission.lock().withdraw(&idea);
-                tokio::select! {
-                    _ = self.wake.notified() => {}
-                    _ = tokio::time::sleep(Duration::from_secs(3)) => {}
-                }
+                self.wait_at_checkpoint(&idea, self.wake.notified(), Duration::from_secs(3)).await;
                 continue;
             }
             // One execution loop per workflow. Release the graph snapshot
@@ -2250,10 +2249,7 @@ impl Studio {
                     }).await;
                 });
             }
-            tokio::select! {
-                _ = self.wake.notified() => {}
-                _ = tokio::time::sleep(reconcile) => {}
-            }
+            self.wait_at_checkpoint(&idea, self.wake.notified(), reconcile).await;
         };
         self.admission.lock().withdraw(&idea);
         // Keep the execution reservation until the entire merge settles.

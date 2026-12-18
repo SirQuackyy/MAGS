@@ -41,7 +41,7 @@ impl Studio {
 
     /// An optimistic read of the current checkpoint boundary.
     pub fn checkpoint_ready(&self) -> bool {
-        self.draining.idle() && self.checkpoint_quiet()
+        self.draining.idle() && self.checkpoint_quiet(true)
     }
 
     /// Close admission for a planned update only after ongoing work settles.
@@ -51,7 +51,7 @@ impl Studio {
         }
         // The optimistic check may have raced with a published reservation.
         // The closed barrier keeps subsequent admissions out of this check.
-        if !self.checkpoint_quiet() {
+        if !self.checkpoint_quiet(true) {
             self.draining.reopen();
             return Ok(false);
         }
@@ -118,16 +118,42 @@ impl Studio {
         // This is a local process barrier. A saved outbox transfers with
         // the same project database to the next process. Cloud ownership
         // transfer and explicit unlink have their own strict receipt checks.
-        self.draining.settled() && self.checkpoint_quiet()
+        self.draining.settled() && self.checkpoint_quiet(false)
     }
 
-    fn checkpoint_quiet(&self) -> bool {
+    pub(super) async fn wait_at_checkpoint(
+        &self,
+        idea: &str,
+        notified: impl std::future::Future<Output = ()>,
+        delay: Duration,
+    ) {
+        self.checkpoint_waiters.lock().insert(idea.to_owned());
+        let _waiting = slots::on_exit(|| { self.checkpoint_waiters.lock().remove(idea); });
+        if !self.draining() {
+            tokio::select! {
+                _ = notified => {}
+                _ = tokio::time::sleep(delay) => {}
+            }
+        }
+    }
+
+    fn checkpoint_quiet(&self, allow_parked: bool) -> bool {
         if self.running_count() != 0
-            || !self.executing.lock().is_empty()
             || !self.runners.active().is_empty()
             || !self.parallel.idle()
         {
             return false;
+        }
+        {
+            let executing = self.executing.lock();
+            // Only scheduler loops explicitly parked at a wait boundary can
+            // remain when closing admission. They still have to exit before
+            // the project lease can be transferred.
+            if !executing.is_empty()
+                && (!allow_parked || !executing.is_subset(&self.checkpoint_waiters.lock()))
+            {
+                return false;
+            }
         }
         {
             let ap = self.autopilot.lock();

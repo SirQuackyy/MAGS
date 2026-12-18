@@ -183,6 +183,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn planned_handoff_releases_a_parked_approved_scheduler() -> Result<()> {
+        let repository = crate::worktree::tests::init_repo();
+        let (events, _) = events::channel();
+        let studio = Studio::open(repository.path(), StudioConfig::default(), events).await?;
+        let idea = studio.db.create_idea("paused handoff", "retain owner pause", "Feature", None)?;
+        let mut dag = crate::blueprint::tests::sample().to_dag()?;
+        dag.set_status("hook", TaskStatus::Done);
+        studio.db.seed_fixture_tasks(&idea, &dag.nodes().cloned().collect::<Vec<_>>())?;
+        studio.db.set_gate(&idea, GateState::Approved)?;
+        studio.db.change_pause(&idea, None, true, None)?;
+        assert_eq!(studio.resume_incomplete()?, 1);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !studio.checkpoint_waiters.lock().contains(&idea) {
+                tokio::task::yield_now().await;
+            }
+        }).await?;
+        assert!(studio.executing.lock().contains(&idea));
+        assert!(studio.try_start_checkpoint_drain()?);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !studio.drained() {
+                tokio::task::yield_now().await;
+            }
+        }).await?;
+        assert!(studio.db.manually_paused(&idea, None)?);
+        assert_eq!(studio.load_dag(&idea)?.get("hook").unwrap().status, TaskStatus::Done);
+        studio.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn cancelled_handoff_retries_a_busy_sqlite_writer_without_losing_the_checkpoint() -> Result<()> {
         let dir = crate::worktree::tests::init_repo();
         let root = dir.path();
