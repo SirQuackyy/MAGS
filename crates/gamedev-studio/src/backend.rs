@@ -432,7 +432,7 @@ impl Backend {
                     // A second foreground window and older clients may have
                     // no transfer endpoint. Stop waiting, never break a lease.
                     let acknowledged = takeover.is_some()
-                        && crate::worker::pulse(&root).is_some_and(|host| host.draining);
+                        && crate::worker::pulse(&root).is_some_and(|host| host.draining || host.checkpoint_pending);
                     if !owner_wait.observe(acknowledged, std::time::SystemTime::now()) {
                         bail!("Another MAGS session holds this project. This window stopped waiting. Use the other window or retry from Workspace after it finishes. You can open another project now.");
                     }
