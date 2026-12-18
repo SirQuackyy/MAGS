@@ -365,6 +365,92 @@ mod tests {
         exercise_repair(Some(provider_executable()?), true).await
     }
 
+    #[tokio::test]
+    #[ignore = "Uses the real dispatcher, Unity Editor, provider and deployed QA coordinator"]
+    async fn native_scheduler_repairs_a_live_isolated_failure() -> Result<()> {
+        use crate::engine::manifest::{broker_with_timeout, prepare_hosted_fixture, NAMED_CASE};
+        use std::time::Duration;
+
+        let provider = provider_executable()?;
+        let temp = init_repo();
+        let root = temp.path().canonicalize()?;
+        let (_, evidence) = prepare_hosted_fixture(&root, true).await?;
+        let path = "Assets/_Project/Scripts/A.cs";
+        fs::write(root.join(path), "public static class Reviewed { public static int Value() => 42; }\n")?;
+        commit_all(&root, "Pin passing isolation baseline")?;
+        let mut cfg = StudioConfig::default();
+        cfg.autopilot.enabled = true;
+        cfg.autopilot.auto_resolve_conflicts = true;
+        cfg.autopilot.stop_on_failure = false;
+        cfg.codex.path = Some(provider);
+        let label = format!("Live repair {}", uuid::Uuid::new_v4().simple());
+        let (studio, id, original) = crate::engine::manifest::parked_hosted_workflow_with_source(
+            &root, &label, Some(NAMED_CASE),
+            "Fix CS0029 in Reviewed.Value(). Keep the public static int method and make it return 42.",
+            "public static class Reviewed { public static int Value() => \"42\"; }\n",
+            Some(cfg),
+        ).await?;
+        ensure!(original["isolation"].is_object(), "The native scheduler did not authorize isolation");
+        let worker = uuid::Uuid::new_v4();
+        let key = zeroize::Zeroizing::new(format!(
+            "{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple()
+        ));
+        let worker_binary = std::env::current_exe()?;
+        let broker = |action| broker_with_timeout(action, json!({
+            "root": root,
+            "workflow": id,
+            "worker": worker,
+            "workerBinary": worker_binary,
+            "key": key.as_str(),
+        }), Duration::from_secs(420));
+
+        let result = async {
+            let decision = broker("isolate").await?;
+            ensure!(
+                decision["state"] == "reproducing-group" && decision["paths"] == json!([path]),
+                "The hosted isolator did not confirm the checked workflow path"
+            );
+            studio.service_integrations().await?;
+            let file = root.join(".git/mags-verification").join(format!("{id}.json"));
+            let repaired: Value = serde_json::from_slice(&fs::read(file)?)?;
+            ensure!(
+                repaired["commit"] != original["commit"] && repaired["destination"] == original["destination"]
+                    && repaired["isolation"].is_null() && !studio.can_resume_hosted_wait(&id)?,
+                "The repair did not park the exact replacement candidate for verification"
+            );
+            let receipt = broker("reverify").await?;
+            ensure!(
+                receipt["generation"] == 2 && receipt["commit"] == repaired["commit"]
+                    && receipt["inputDigest"] == repaired["inputDigest"]
+                    && receipt["checks"]["edit-mode"]["passed"] == true,
+                "The hosted receipt did not confirm the replacement and its required test"
+            );
+            ensure!(
+                studio.record_hosted_verification(&receipt.to_string())?
+                    && studio.resume_recorded_hosted_verification().await?,
+                "The native workflow did not resume from the verified repair"
+            );
+            let proof = studio.verified(&id)?;
+            ensure!(
+                proof.head == repaired["commit"]
+                    && git(&root, &["rev-parse", "HEAD"])?.trim() == original["destination"]["commit"],
+                "The workflow proof or project branch moved after repair"
+            );
+            fs::write(evidence.join("scheduler-proof.json"), serde_json::to_vec_pretty(&json!({
+                "original": original["commit"], "repaired": repaired["commit"],
+                "job": receipt["job"], "generation": receipt["generation"],
+                "isolation": decision["isolation"], "evidence": receipt["evidence"],
+                "projectBranchAdvanced": false,
+            }))?)?;
+            Ok::<(), anyhow::Error>(())
+        }.await;
+        let cleanup = broker("retire").await;
+        studio.shutdown().await;
+        let retired = cleanup.context("Could not retire the disposable scheduler fixture")?;
+        ensure!(retired["retired"] == true, "Disposable scheduler fixture still active");
+        result
+    }
+
     fn provider_executable() -> Result<PathBuf> {
         let executable = std::env::var_os("MAGS_LIVE_REPAIR_CODEX")
             .context("Set MAGS_LIVE_REPAIR_CODEX to the signed-in Codex executable")?;
@@ -396,6 +482,7 @@ mod tests {
                 root, &label, Some(NAMED_CASE),
                 "Fix CS0029 in Reviewed.Value(). Keep the public static int method and make it return 42.",
                 "public static class Reviewed { public static int Value() => \"42\"; }\n",
+                None,
             ).await?
         } else if live {
             crate::engine::manifest::parked_hosted_workflow_with_source(
@@ -405,6 +492,7 @@ mod tests {
                     "Keep the existing API and change only the implementation returning a string."
                 ),
                 "public sealed class Reviewed { public int Value => \"42\"; }\n",
+                None,
             ).await?
         } else {
             crate::engine::manifest::parked_hosted_workflow(root, "Hosted repair", None).await?

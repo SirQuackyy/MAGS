@@ -1026,7 +1026,7 @@ impl Studio {
 #[cfg(test)]
 pub(super) use tests::{parked_hosted_workflow, parked_hosted_workflow_with_source};
 #[cfg(test)]
-pub(super) use tests::live_hosted_fixture::{prepare_hosted_fixture, verify_hosted_fixture, NAMED_CASE};
+pub(super) use tests::live_hosted_fixture::{prepare_hosted_fixture, verify_hosted_fixture, broker_with_timeout, NAMED_CASE};
 
 #[cfg(test)]
 mod tests {
@@ -1043,14 +1043,15 @@ mod tests {
         } else {
             "class Reviewed {}\n"
         };
-        parked_hosted_workflow_with_source(dir, label, edit_mode_test, "Hosted verification", reviewed_code).await
+        parked_hosted_workflow_with_source(dir, label, edit_mode_test, "Hosted verification", reviewed_code, None).await
     }
 
     pub(in crate::engine) async fn parked_hosted_workflow_with_source(
         dir: &Path, label: &str, edit_mode_test: Option<&str>, request: &str, reviewed_code: &str,
+        config: Option<StudioConfig>,
     ) -> Result<(Arc<Studio>, String, Value)> {
         let (tx, _rx) = crate::events::channel();
-        let mut cfg = StudioConfig::default();
+        let mut cfg = config.unwrap_or_default();
         cfg.unity.allow_batch = false;
         let studio = Studio::open(dir, cfg, tx).await?;
         let id = studio.db.create_idea(label, request, "Full-Feature", None)?;
