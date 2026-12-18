@@ -873,7 +873,7 @@ The shared scene list now supports reviewed adjacent moves. A GPUI fixture check
 
 The dock keeps Scene visible while selecting a build destination. The six-target preview uses the engine’s output naming rules, labels examples in a disconnected workspace and distinguishes the active scene from inclusion in the build. The card labels the local or configured runner policy. All six target clicks passed in the Mac lab. Ctrl+B and Cmd+B opened the profile. Neither executed a build. The inventory still covers 66 destinations and eight roles.
 
-- [x] Check the exact main or registered integration WebGL destination in core tests. Refuse foreign or missing output. Clear obsolete Run results on build start and failure. Player launches are unverified.
+- [x] Check the exact main or registered integration WebGL destination in core tests. Refuse foreign or missing output. Clear obsolete Run results on build start and failure. The independent macOS player launch passed in the live local run below.
 - [x] Open the chooser by Ctrl+Shift+B and Cmd+Shift+B. Browse six targets without saving, check Android and WebGL once each, follow a missing scene to page two, cancel and persist only via Use target. Mac input against a protocol fixture.
 - [x] Read installed player modules and ordered enabled scenes for six targets from an attached Editor. Exercise stale target results, old-peer fallback, scene paging and issue selection separately in a GPUI fixture.
 - [x] Dispatch F5 through the recorded macOS build even while WebGL is selected. Refuse missing, foreign, replaced, in-progress and failed results. The test intercepted the final launch.
@@ -895,6 +895,12 @@ Build artifact inspection checked a synthetic historical receipt against a local
 Both disconnected inclusion paths passed, including stale refusal. A separate read-only Unity persistence check stopped before launch when other Unity processes were detected. No ticket was consumed or inclusion command repeated.
 
 Show in list followed the active scene at physical slot six to build index two and back in a synthetic inventory. All 13 checks passed with zero retries. A local Git and SQLite fixture measured 18 fewer bytes and one fewer file for matching builds. Changing the output suppressed the comparison until the exact bytes returned. No player build or signing occurred.
+
+The signed desktop built a development player through the attached Unity 6000.5.10f1 arm64 Editor. Build Profiles kept the Scene pane visible, showed progress and offered Run last build after the validated receipt arrived. Build left the player stopped. Clicking Run started the standalone process and captured its first rendered fixture scene. Unity reported zero build errors and warnings. The normalized disposable checkout stayed clean through shutdown. The first attempt had already launched successfully, but Unity generated four URP and Player settings edits and the clean-source check refused it. The repeat used a separate commit containing only those generated updates.
+
+The live player bundle exceeded the in-product 128 MiB receipt hash limit. The app recorded its footprint. A separate local verification hashed all 300 output files and verified the local bundle signature. The console still showed the pre-existing Input Manager warning. Release configuration, distribution signing, runner builds and cross-platform launch remain open.
+
+**Live evidence**  pass100/local-player-p01/p01b-verified.json · p01b-bundle-check.json · p01b-output-manifest.json · p01b-built.png-small.png · p01b-player.png · p01-dirty-receipt.json · editor-closed.exit
 
 **Acceptance**  All destination IDs and role lanes reachable. Build to temp, inspect diagnostics and verify publish requires separate intent.
 
@@ -1119,7 +1125,7 @@ The observed state is distinguished from the proposed interaction and the remain
 
 **Reference**  Platform, architecture, scene order, signing state, history and preflight.
 
-**Current evidence**  Build Profiles shows target, scene inclusion, support and signing. Native fixtures followed the active scene across pages and inspected changes in output size and file count. A changed artifact hid the comparison. This coverage does not establish player launch, signing or publication.
+**Current evidence**  Build Profiles shows target, scene inclusion, support and signing. Native fixtures followed the active scene across pages and inspected changes in output size and file count. A changed artifact hid the comparison. The local macOS development build and independent Run showed the first rendered scene. Distribution signing and publication remain open.
 
 - [ ] Show a single target summary and the first actionable blocker. Jump directly to missing module, license, scene or signing details. Keep build artifacts linked to their exact revision.
 - [ ] Build to a temporary folder. Separate Build, Build and Run, and Publish. Verify release actions cannot be triggered through a default selection.
