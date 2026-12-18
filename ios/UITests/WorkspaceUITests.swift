@@ -8,6 +8,7 @@ final class WorkspaceUITests:XCTestCase {
         if name.contains("testAutomaticReconnect") {app.launchArguments.append("--check-reconnect")}
         if name.contains("testLiveList") {app.launchArguments.append("--check-live-list")}
         if name.contains("testQuarantinedTaskReceipt") {app.launchArguments.append("--check-quarantined")}
+        if name.contains("testDevlogReceiptRecovery") {app.launchEnvironment["MAGS_TEST_VIDEO_RECEIPT"]="pending"}
         app.launch()
     }
     func button(_ name:String)->XCUIElement {
@@ -155,6 +156,42 @@ final class WorkspaceUITests:XCTestCase {
         alert.buttons["Keep run"].tap()
         XCTAssertTrue(alert.waitForNonExistence(timeout:8))
         XCTAssertTrue(app.buttons["Pause run"].waitForExistence(timeout:8))
+    }
+    func testDevlogReceiptRecovery(){
+        func openDevlog(){
+            button("editor.tab.Runs").tap()
+            labelled("Salvage pickups").tap()
+            button("Changes").tap()
+            button("Run details and actions").tap()
+            let disclosure=app.buttons["Devlog video"].firstMatch
+            for _ in 0..<6 {
+                if disclosure.isHittable {break}
+                app.swipeUp()
+            }
+            XCTAssertTrue(disclosure.isHittable)
+            disclosure.tap()
+            app.swipeUp()
+        }
+        openDevlog()
+        let pending=app.descendants(matching:.any)["film.receipt-pending"].firstMatch
+        XCTAssertTrue(pending.waitForExistence(timeout:12))
+        shot("Cloud video receipt pending")
+        let render=app.buttons["Render with ElevenLabs v4…"].firstMatch
+        for _ in 0..<5 {
+            if render.exists {break}
+            app.swipeUp()
+        }
+        XCTAssertTrue(render.exists)
+        XCTAssertFalse(render.isEnabled)
+
+        // Reopening against a recovered receipt shows the original cut.
+        app.terminate()
+        app.launchEnvironment["MAGS_TEST_VIDEO_RECEIPT"]="ready"
+        app.launch()
+        openDevlog()
+        XCTAssertTrue(button("Watch · 45s · ElevenLabs v4").isEnabled)
+        XCTAssertFalse(pending.exists)
+        shot("Recovered cloud video")
     }
     func testQuarantinedTaskReceipt(){
         button("editor.tab.Runs").tap()

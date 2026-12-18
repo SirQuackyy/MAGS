@@ -4156,7 +4156,6 @@ private struct WorkflowFilm:View {
     }
     var body:some View {
         DisclosureGroup(isExpanded:$expanded) {
-            composer
             if let cut=info?.cut {
                 if cut.state=="ready" {
                     if let player {
@@ -4169,19 +4168,21 @@ private struct WorkflowFilm:View {
                     }
                 } else if cloud && cut.awaitingVerification {
                     Label("Cloud video result could not be verified. MAGS will check this render again.",systemImage:"clock.badge.exclamationmark").font(.footnote)
+                        .accessibilityIdentifier("film.receipt-pending")
                 } else if processing {
                     Label((cut.state=="rendering" ? "Rendering · ":"Queued · ")+(cloud ? "Cloud":studio.desktopName(feed)),systemImage:"clock")
                 } else {Text("The render stopped. A new request is needed.").font(.footnote)}
             }
             if let message {Text(message).font(.footnote)}
             if busy {ProgressView()}
+            Button("Refresh video status"){Task {await refresh()}}.disabled(busy)
 
+            composer
             Button("Render with ElevenLabs v4…") {paid=true}.disabled(!canStart)
                 .confirmationDialog("Send the script and delivery cues to ElevenLabs v4 and use up to \(charLimit) characters of voice credits?",isPresented:$paid) {
                     Button("Render with voice") {Task {await refresh("narrate")}}
                     Button("Cancel",role:.cancel){}
                 }
-            Button("Refresh video status"){Task {await refresh()}}.disabled(busy)
         } label:{Label("Devlog video",systemImage:"film")}
         .buttonStyle(.borderless)
         .onAppear{visible=true}

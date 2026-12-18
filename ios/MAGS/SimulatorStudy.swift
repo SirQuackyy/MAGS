@@ -126,6 +126,19 @@ enum SimulatorStudy {
                       let query=try? JSONSerialization.jsonObject(with:body) as? [String:Any] {
                 if query["op"] as? String=="comment-list" {
                     bytes=Data(#"{"comments":[]}"#.utf8)
+                } else if query["op"] as? String=="cloud-film-get",query["idea"] as? String=="salvage",
+                          let fixture=ProcessInfo.processInfo.environment["MAGS_TEST_VIDEO_RECEIPT"] {
+                    let ready=fixture=="ready"
+                    var cut:[String:Any]=["id":String(repeating:"7",count:64),"idea":"salvage",
+                                          "mode":"narrate","state":ready ? "ready":"rendering"]
+                    if ready {
+                        let hash=String(repeating:"1",count:64)
+                        cut["hash"]=hash;cut["bytes"]=1500;cut["parts"]=[hash]
+                        cut["voice"]="ElevenLabs v4";cut["duration"]=45
+                    } else {
+                        cut["receipt"]="unverified"
+                    }
+                    bytes=try JSONSerialization.data(withJSONObject:["capable":true,"cut":cut])
                 } else if query["op"] as? String=="devices" {
                     let device:[String:Any]=[
                         "feed":mac,"label":"Studio Mac","session":session,"age":1,"online":true,
