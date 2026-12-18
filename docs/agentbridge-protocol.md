@@ -895,6 +895,12 @@ Match the returned epoch, path, GUID and file digest. Require `usable=true` and 
 
 If a PNG loaded as a Cubemap, the response can include `fixSprite` with the current importer metadata digest. Only an explicit **Set 2D sprite** action sends this value back. Unity checks it again, switches the texture to a single 2D sprite and saves the importer settings. Review the resulting local metadata change separately. This action never commits, approves an agent task or launches an Editor.
 
+### Install clips from an approved sprite sheet
+
+Protocol 1 accepts the desktop command `sprite_sheet_install_reviewed` in an attached Editor in Edit Mode. The desktop verifies both files against a local Forge approval on its current branch. The request includes the asset-relative `sheet` and `manifest` paths, `sheetSha256`, `manifestSha256`, and the optional `controller` choice. The files must form one paired Forge output and the attached Editor must have the 2D Sprite package.
+
+`op: "review"` returns the sprite count, exact clip paths, frame steps, rates and optional controller path. It reads an approved PNG before Unity imports it, so the user can review while the Editor is unfocused. It returns a token bound to the Editor epoch, file digests, importer metadata and controller choice. `op: "apply"` supplies that token as `expected` and requires the same inputs and unused output paths. Apply uses a 2D texture importer, preserves the sprite IDs of unchanged names when available, and creates the reviewed clips through Unity. The reviewed clip duration matches the manifest steps at their frame rate. An uncertain write follows the usual desktop receipt barrier. The legacy `spritesheet_import` and `sprite_animation` calls retain their original behavior.
+
 ### Inspect a Forge replacement
 
 When status advertises `assetUsage=1`, **Used by → Check in Unity** sends a read-only `editor_objects` request as Studio in idle Edit Mode. Send `action=assetUsage`, `editorEpoch` and the approved destination's `path`, `guid` and `sha256`. Keep sending that identity with the one-use `cursor` returned by each incomplete page. There is one scan per Editor. A new scan supersedes it. A cursor expires after 12 seconds. A different project revision, identity or epoch invalidates the observation.
