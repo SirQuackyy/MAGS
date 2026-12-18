@@ -2080,3 +2080,9 @@ Locked desktop passed 1,066 cases and both shells painted 396 pages across the s
 Signed macOS source `9e2c0df7` derives mesh count, source vertices and triangles from each decoded, SHA-verified side of the comparison. The Inspector shows the pair after both sides have been visited. Review uses its existing load and camera controls, so the summary requires no separate model decode or scene readback.
 
 The native fixture displayed 384 triangles, 1,152 source vertices and two meshes for each side. The verified buffer change altered the lantern width from 0.925 to 1.850 metres and left the source geometry counts equal. Orbit, zoom, staged file hashes and the previous Scene view survived. The native test rejects the wrong dependency label or geometry result. Locked desktop passed 1,066 cases, both shells painted 396 page observations, and the editor-lab suite ran 803 cases with one skip. See `pass100/linked-review-p47/verified.json` and `proposed-preview.png`. These are source model counts, separate from Unity's imported meshes or GPU cost.
+
+## Show the triangle limit recorded for the submission
+
+Signed macOS source `7a7da13e` displays headroom for both model versions when the recorded audit names the staged asset and its proposed triangle count agrees with the verified model. Older submissions and unmatched audits show the measured source counts without a budget verdict. A model approaching the limit can be compared without starting an audit job or changing an approval rule.
+
+The native offline replay confirmed the linked buffer and the 3,000-triangle fixture limit. It displayed 2,616 triangles of headroom on both sides and preserved Scene, camera, and all input bytes. Unit tests exercise under, at, and over budget, stale audit counts, bad paths, and missing sides. Locked desktop passed 1,068 and both shells passed 396 paints. See `pass100/linked-review-p48/verified.json`, `proposed-preview.png`, and `proposed-ocr.tsv`.
