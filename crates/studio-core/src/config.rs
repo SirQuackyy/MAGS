@@ -78,9 +78,21 @@ pub enum Forge {
     None,
 }
 
+/// Earliest start for approved source-only cross-workflow inputs.
+/// Delivery and merge always require the complete verification chain.
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum SourceScheduling {
+    #[default]
+    Strict,
+    Balanced,
+    Accelerated,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct HarnessConfig {
+    pub source_scheduling: SourceScheduling,
     pub lease_secs: u64,
     pub max_parallel_agents: usize,
     /// Optional simultaneous task limits per specialist pool. Absent or
@@ -107,6 +119,7 @@ pub struct HarnessConfig {
 impl Default for HarnessConfig {
     fn default() -> Self {
         Self {
+            source_scheduling: SourceScheduling::Strict,
             lease_secs: 180,
             max_parallel_agents: 4,
             worker_pool_limits: Default::default(),

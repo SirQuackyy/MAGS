@@ -9,6 +9,8 @@ mod dispatch_context;
 pub(super) use dispatch_context::{DispatchHold, Frozen};
 mod overlap;
 mod typed;
+mod prepared;
+pub(super) use prepared::{Preparing, SourceLease};
 use super::*;
 use crate::{dag::TaskNode, db::ReviewItem};
 use anyhow::ensure;
@@ -55,6 +57,11 @@ pub(super) struct Delivery {
     assets: BTreeMap<String, Value>,
     result: String,
     runs: Vec<verification::Run>,
+}
+impl Delivery {
+    pub(super) fn predecessors(&self) -> &BTreeMap<String, String> {
+        &self.input.predecessors
+    }
 }
 fn blob(repo: &Repository, commit: Oid, path: &str) -> Result<(String, String)> {
     use sha2::{Digest, Sha256};
@@ -521,6 +528,8 @@ impl Studio {
             ensure!(out.input.role == producer.role && out.input.scope == spec.contract
                     && out.input.outputs == spec.produces_assets && out.input.plan == plan,
                 "Producer {dep} changed its task contract. Revalidate its saved delivery.");
+            self.check_source_lineage(id, dep, out.predecessors())
+                .map_err(|_| DispatchHold(dep.clone()))?;
             predecessors.insert(dep.clone(), out.commit.clone());
             for (a, r) in &out.assets {
                 if n.consumes_assets.contains(a) {
@@ -653,7 +662,7 @@ impl Studio {
                     None,
                     &sig,
                     &sig,
-                    &format!("Verified input {dep} for {}", n.id),
+                    &format!("Pinned input {dep} for {}", n.id),
                     &tree,
                     &[&next, &predecessor],
                 )?;
@@ -691,6 +700,7 @@ impl Studio {
             outputs: spec.produces_assets.clone(),
         };
         let frozen = Frozen::capture(self, id, n, input, previous, refreshed_review, handoffs, &r, info.branch)?;
+        self.bind_snapshot_sources(id, &n.id, &external)?;
         Ok((wt, frozen))
     }
 
@@ -809,7 +819,61 @@ impl Studio {
         )?;
         ensure!(input.plan == plan, continuity::HOLD);
         self.db.with(|c| Ok(continuity::check_input(c,id,&n.id,&input)))??;
-        let runs = self.verify_runs(id, Some(&n.id), &input.snapshot, &expected).await?;
+        self.await_source_deliveries(id, &n.id, &input.predecessors).await?;
+        let lease = if self.can_prepare_source(n, &input) {
+            let (checked, _) = self.inspect_delivery(id, n, wt, summary, &expected, vec![])?;
+            self.prepare_source(id, n, &checked)?
+        } else {
+            None
+        };
+        let runs = self.verify_with_source(id, Some(&n.id), &input.snapshot, &expected, lease.as_ref(), &mut Vec::new()).await?;
+        let (d, identities) = self.inspect_delivery(id, n, wt, summary, &expected, runs)?;
+        ensure!(d.input == input, "Task inputs changed during verification");
+        self.require_source_deliveries(id, &n.id, &input.predecessors)?;
+        let r = Repository::open(wt)?;
+        let head = r.find_commit(expected.parse()?)?;
+        let key = planning::digest(&(id, &n.id, &d.commit))?;
+        let pin = r
+            .reference(
+                &format!("refs/mags/outputs/{key}"),
+                head.id(),
+                false,
+                "verified task output",
+            )
+            .or_else(|e| {
+                if e.code() == git2::ErrorCode::Exists {
+                    r.find_reference(&format!("refs/mags/outputs/{key}"))
+                } else {
+                    Err(e)
+                }
+            })?;
+        ensure!(
+            pin.target() == Some(head.id()),
+            "The output reference changed during delivery"
+        );
+        self.db.finish_with_assets(
+            id,
+            &n.id,
+            n.status,
+            summary,
+            Some(&serde_json::to_string(&d)?),
+            &d.input.plan.base,&identities,
+        )?;
+        drop(lease);
+        if let Err(e)=self.rehearse(id){
+            self.log(Level::Warn,"preflight",format!("Preview unavailable for {id}. Full checks remain required. {e}"));
+        }
+        Ok(())
+    }
+
+    fn inspect_delivery(
+        &self, id: &str, n: &TaskNode, wt: &Path, summary: &str,
+        expected: &str, runs: Vec<verification::Run>,
+    ) -> Result<(Delivery, Vec<(String, String)>)> {
+        let input: Input = serde_json::from_str(
+            &self.db.meta_get(&format!("inputs-v1:{id}:{}", n.id))?
+                .context("Missing task input receipt")?,
+        )?;
         let r = Repository::open(wt)?;
         let head = r.head()?.peel_to_commit()?;
         ensure!(
@@ -955,37 +1019,7 @@ impl Studio {
             assets,
             result: planning::digest(&summary)?,
         };
-        let key = planning::digest(&(id, &n.id, &d.commit))?;
-        let pin = r
-            .reference(
-                &format!("refs/mags/outputs/{key}"),
-                head.id(),
-                false,
-                "verified task output",
-            )
-            .or_else(|e| {
-                if e.code() == git2::ErrorCode::Exists {
-                    r.find_reference(&format!("refs/mags/outputs/{key}"))
-                } else {
-                    Err(e)
-                }
-            })?;
-        ensure!(
-            pin.target() == Some(head.id()),
-            "The output reference changed during delivery"
-        );
-        self.db.finish_with_assets(
-            id,
-            &n.id,
-            n.status,
-            summary,
-            Some(&serde_json::to_string(&d)?),
-            &d.input.plan.base,&identities,
-        )?;
-        if let Err(e)=self.rehearse(id){
-            self.log(Level::Warn,"preflight",format!("Preview unavailable for {id}. Full checks remain required. {e}"));
-        }
-        Ok(())
+        Ok((d, identities))
     }
 }
 
