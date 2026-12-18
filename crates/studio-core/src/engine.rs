@@ -2434,17 +2434,24 @@ impl Studio {
                 self.reopen_asset_task(&item.idea_id, item.role, &item.worktree)?;
                 let this = self.clone();
                 tokio::spawn(async move {
-                    let prompt = review::feedback_prompt(&item, &feedback);
-                    if let Err(e) = this.inject_turn(&item.idea_id, item.role, &item.worktree, &prompt).await {
+                    let result = this.inject_revision(&item, &feedback).await;
+                    if let Err(e) = &result {
                         this.log(Level::Error, "review", format!("send-back turn failed: {e:#}"));
                     }
-                    let _ = worktree::commit_all(&item.worktree, &format!("{}: revise {} after review", item.role, item.path));
-                    // No (passing) resubmission? Hand the decision back to the human instead of waiting forever.
+                    // Approval owns publication. Keep the staging files and any
+                    // worktree edits in place, including after a failed turn.
                     if let Ok(Some(now)) = this.db.review_item(item.id) {
                         if now.status == ReviewStatus::SentBack {
-                            let _ = this.db.decide_review(item.id, ReviewStatus::Pending, Some(&format!("{feedback}\n(agent finished without a passing resubmission — decide again)")), None);
-                            this.log(Level::Warn, "review", format!("#{} returned to the queue: the agent did not resubmit a passing revision", item.id));
-                            this.emit(StudioEvent::ReviewQueueChanged);
+                            let status = if result.is_ok() {
+                                "The revision turn finished without a passing resubmission."
+                            } else {
+                                "The revision turn did not confirm a passing resubmission. Inspect the staged file and agent work before requesting another revision."
+                            };
+                            let note = format!("{feedback}\n\n{status}");
+                            if this.db.decide_review(item.id, ReviewStatus::Pending, Some(&note), None).is_ok() {
+                                this.log(Level::Warn, "review", format!("#{} returned to Review. {status}", item.id));
+                                this.emit(StudioEvent::ReviewQueueChanged);
+                            }
                         }
                     }
                     let _ = this.settle_asset_task(&item.idea_id, item.role, &item.worktree).await;
@@ -2463,11 +2470,63 @@ impl Studio {
         Ok(())
     }
 
-    async fn inject_turn(&self, idea: &str, role: Role, wt: &Path, text: &str) -> Result<()> {
-        let session = self.session_for(idea, role, wt, None, None).await?;
+    async fn inject_revision(&self, item: &crate::db::ReviewItem, feedback: &str) -> Result<()> {
+        let idea = &item.idea_id;
+        let role = item.role;
+        let wt = &item.worktree;
+        let task = if self.execution_plan(idea)?.is_some() {
+            anyhow::ensure!(self.db.with(|c| crate::phone_assets::assigned(c, item))?,
+                "This task no longer owns the submission. Refresh Review.");
+            let mut owner = None;
+            for (node, _, _) in self.db.tasks(idea)? {
+                if node.role == role && matches!(node.status, TaskStatus::Running | TaskStatus::AwaitingReview)
+                    && self.task_checkout(idea, &node)?.0 == *wt
+                {
+                    anyhow::ensure!(owner.is_none(), "Ambiguous revision task assignment");
+                    owner = Some(node.id);
+                }
+            }
+            Some(owner.context("Missing revision task assignment")?)
+        } else {
+            None
+        };
+        let persona = match task.as_deref() {
+            Some(id) => self.db.idea(idea)?.and_then(|row| row.blueprint)
+                .and_then(|bp| bp.tasks.into_iter().find(|t| t.id == id))
+                .and_then(|t| t.persona)
+                .and_then(|id| crate::plugins::find_persona(&self.plugin_personas(), &id).cloned()),
+            None => None,
+        };
+        let session = self.session_for(idea, role, wt, persona.as_ref(), task.as_deref()).await?;
         let mut s = session.lock().await;
-        let ctl = self.ctl_for(self.sink(role, Some(idea.into()), None), idea);
-        s.drive(text, None, &ctl).await?;
+        anyhow::ensure!(self.db.review_item(item.id)?.is_some_and(|row| row.status == ReviewStatus::SentBack),
+            "This revision request changed before admission. Refresh Review.");
+        anyhow::ensure!(!self.budget.blocks_idea(idea)
+            && !self.db.manually_paused(idea, None)?
+            && !self.db.manually_paused(idea, task.as_deref())?
+            && self.db.meta_get(&format!("mags-cancelled:{idea}"))?.is_none()
+            && self.db.meta_get(&format!("mags-deleted:{idea}"))?.is_none(),
+            "Resume the workflow and its revision task before sending more work.");
+        let mut prompt = review::feedback_prompt(item, feedback);
+        if let Some(id) = task.as_deref() {
+            if let Some(input) = self.db.meta_get(&format!("inputs-v1:{idea}:{id}"))? {
+                prompt.push_str(&format!("\nApproved task inputs and scope: {input}"));
+            }
+            self.db.set_task_thread(idea, id, &s.thread_id, None)?;
+        }
+        prompt.push_str("\nReuse existing results and preserve all unrelated edits. Do not commit, import, merge or repeat paid generation.");
+        let ctl = self.ctl_for(self.sink(role, Some(idea.clone()), task.clone()), idea);
+        // Send Back is a specific human decision. Replaying a failed turn can
+        // repeat generation after an unconfirmed outcome.
+        let outcome = s.run_turn(&prompt, None, &ctl).await?;
+        if let Some(id) = task {
+            self.db.set_task_thread(idea, &id, &s.thread_id, Some(&outcome.turn_id))?;
+        }
+        if let Some(err) = outcome.error.as_ref().filter(|_| outcome.is_rate_limited()) {
+            let until_ms = ctl.gate.trip(err, crate::db::now_ms());
+            (ctl.sink)(AgentEvent::RateLimited { until_ms, message: err.message.clone() });
+        }
+        anyhow::ensure!(outcome.status == TurnStatus::Completed, "Revision turn {:?}", outcome.status);
         Ok(())
     }
 
