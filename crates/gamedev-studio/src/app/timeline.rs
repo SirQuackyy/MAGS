@@ -6,7 +6,7 @@
 
 use super::StudioApp;
 use crate::widgets::{button, chip, fmt_tokens, primary, section, theme::*, ts_label, TextInput};
-use gpui::{div, prelude::*, px, rgb, Context, Entity, SharedString};
+use gpui::{div, prelude::*, px, rgb, Context, Div, Entity, SharedString};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use studio_core::events::Level;
@@ -37,6 +37,7 @@ pub struct TimelineUi {
     drafts: ForkDrafts,
     requested_task: Option<(String, String)>,
     task_anchor: Option<gpui::ScrollAnchor>,
+    result_anchor: Option<gpui::ScrollAnchor>,
 }
 
 impl TimelineUi {
@@ -55,6 +56,7 @@ impl TimelineUi {
             drafts: Default::default(),
             requested_task: None,
             task_anchor: None,
+            result_anchor: None,
         }
     }
 
@@ -273,6 +275,7 @@ impl StudioApp {
 
     /// The TIMELINE section of a feature / Quick Edit card.
     pub(super) fn timeline_section(&mut self, idea: &str, cx: &mut Context<Self>) -> gpui::Div {
+        self.timeline_ui.result_anchor = None;
         let open = self.timeline_ui.view.open && self.timeline_ui.idea == idea;
         if open {
             self.timeline_reload(idea, false, cx);
@@ -487,7 +490,11 @@ impl StudioApp {
             .child(div().flex().items_center().gap_1().child(chip(e.kind.icon(), kind_color(e.kind))).child(div().text_sm().text_color(rgb(TEXT)).child(e.title.clone())))
             .child(div().text_xs().text_color(rgb(MUTED)).child(meta))
             .when_some(e.status.clone(), |d, s| d.child(div().text_xs().text_color(rgb(MUTED)).child(format!("status: {s}"))))
-            .children(result)
+            .children(result.map(|report| {
+                let anchor = gpui::ScrollAnchor::for_handle(self.nav.sections.scroll.clone());
+                self.timeline_ui.result_anchor = Some(anchor.clone());
+                div().id("timeline-result-detail").anchor_scroll(Some(anchor)).child(report)
+            }))
             .when(e.kind != EventKind::ToolCall && !e.body.is_empty(), |d| d.child(body_view(e)))
             .when(e.truncated, |d| {
                 d.child(div().text_xs().text_color(rgb(WARN)).child(if e.body.is_empty() {

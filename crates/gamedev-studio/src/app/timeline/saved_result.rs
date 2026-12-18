@@ -95,6 +95,13 @@ fn note(text: impl Into<SharedString>) -> gpui::Div {
         .child(text.into())
 }
 
+fn result_button(id: &'static str, label: &'static str, color: u32) -> gpui::Stateful<Div> {
+    button(id, label, color)
+        .flex_none()
+        .tab_index(0)
+        .focus(|d| d.border_color(rgb(ACCENT)).bg(rgb(PANEL2)))
+}
+
 impl StudioApp {
     pub(super) fn saved_tool_result(
         &mut self,
@@ -160,22 +167,30 @@ impl StudioApp {
                 opened_tool: None,
             });
         }
-        let recorded = self.timeline_ui.saved_result.as_ref().unwrap();
-        let result = match &recorded.report {
+        match &self.timeline_ui.saved_result.as_ref().unwrap().report {
             Ok(document) => document.view(&self.nav.workflow_controls, browse, cx),
             Err(message) => note(message.clone()),
-        };
-        if !self.editor_visible() {
-            return result;
         }
-        let route = recorded_tool(&e.title, thread.role).and_then(routes::lookup);
+    }
+
+    pub(in crate::app) fn recorded_result_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.editor_visible() || self.tab != Tab::Blueprint {
+            return None;
+        }
+        let timeline = &self.timeline_ui;
+        let recorded = timeline.saved_result.as_ref().filter(|r| r.current(self))?;
+        let anchor = timeline.result_anchor.clone()?;
+        let event = timeline.events.iter().find(|e| e.id == recorded.id)?;
+        let title = event.title.clone();
+        let project = recorded.project.upgrade()?;
+        let route = recorded_tool(&title, recorded.role).and_then(routes::lookup);
         let id = recorded.id;
         let ticket = recorded.controls.clone();
         let capture = recorded.preview.clone().map(|receipt| {
             let id = recorded.id;
             let ticket = recorded.controls.clone();
-            let idea = thread.idea.clone().unwrap_or_default();
-            let worktree = thread.cwd.clone();
+            let idea = timeline.idea.clone();
+            let worktree = recorded.worktree.clone();
             let role = recorded.role;
             let root = project.paths.root.clone();
             let title = if recorded.preview_loading {
@@ -183,7 +198,7 @@ impl StudioApp {
             } else {
                 "Inspect saved capture"
             };
-            let button = crate::widgets::button("recorded-open-capture", title, ACCENT);
+            let button = result_button("recorded-open-capture", title, ACCENT);
             #[cfg(debug_assertions)]
             let button =
                 crate::app::studio::tasks::mark_replay_target("recorded-open-capture", button, cx);
@@ -240,8 +255,8 @@ impl StudioApp {
         let preview_error = recorded.preview_error;
         let submission = recorded.submission.clone().map(|link| {
             let ticket = recorded.controls.clone();
-            let idea = thread.idea.clone().unwrap_or_default();
-            let worktree = thread.cwd.clone();
+            let idea = timeline.idea.clone();
+            let worktree = recorded.worktree.clone();
             let role = recorded.role;
             let db = project.db.clone();
             let title = if recorded.submission_loading {
@@ -249,7 +264,7 @@ impl StudioApp {
             } else {
                 "Open submitted asset"
             };
-            let button = crate::widgets::button("recorded-open-submission", title, ACCENT);
+            let button = result_button("recorded-open-submission", title, ACCENT);
             #[cfg(debug_assertions)]
             let button = crate::app::studio::tasks::mark_replay_target(
                 "recorded-open-submission",
@@ -315,7 +330,8 @@ impl StudioApp {
         });
         let open_tool =
             route.map(|(tab, tool)| {
-                let button = crate::widgets::button("recorded-open-tool", "Open tool", MUTED);
+                let ticket = ticket.clone();
+                let button = result_button("recorded-open-tool", "Open tool", MUTED);
                 #[cfg(debug_assertions)]
                 let button =
                     crate::app::studio::tasks::mark_replay_target("recorded-open-tool", button, cx);
@@ -337,22 +353,48 @@ impl StudioApp {
                     cx.notify();
                 }))
             });
-        div()
+        let details = result_button("recorded-details", "Result details", MUTED)
+            .on_click(cx.listener(move |app, _, w, cx| {
+                if !w.is_window_active()
+                    || cx.active_window() != Some(w.window_handle())
+                    || w.pending_input().is_some()
+                    || !app.editor_unobstructed()
+                    || !app.timeline_ui.saved_result.as_ref().is_some_and(|r| {
+                        r.id == id && ticket.ptr_eq(&r.controls) && r.current(app)
+                    })
+                {
+                    return;
+                }
+                anchor.scroll_to(w, cx);
+                cx.notify();
+            }));
+        Some(div()
+            .flex_none()
             .flex()
             .flex_col()
             .gap_1()
-            .children(open_tool)
-            .children(submission)
+            .px_3()
+            .py_1()
+            .border_b_1()
+            .border_color(rgb(BORDER))
+            .bg(rgb(PANEL))
+            .child(div().text_xs().text_color(rgb(MUTED)).truncate().child(title))
+            .child(div()
+                .flex()
+                .flex_wrap()
+                .gap_1()
+                .children(submission)
+                .children(capture)
+                .children(open_tool)
+                .child(details))
             .when(recorded.submission_error, |row| {
                 row.child(note("This submission is unavailable or no longer pending. Open the current submission from its task."))
             })
-            .children(capture)
             .when(preview_error, |row| {
                 row.child(note(
                     "This capture is unavailable or belongs to a different workspace.",
                 ))
-            })
-            .child(result)
+            }))
     }
 
     pub(in crate::app) fn back_to_recorded_tool_result(

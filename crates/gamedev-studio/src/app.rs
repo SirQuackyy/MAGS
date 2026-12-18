@@ -1141,6 +1141,7 @@ impl StudioApp {
         }
         page.children(self.workspace_rail(cx)).children(self.nav.sections.links(cx))
             .children(self.forge_decision_bar(cx, compact))
+            .children(self.recorded_result_bar(cx))
             .child(div().id(id).flex_1().min_h_0().overflow_scroll().track_scroll(&self.nav.sections.scroll)
                 .child(div().w_full().min_w(px(320.))
                     .p(px(if compact { 8. } else { 12. }))
