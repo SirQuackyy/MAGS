@@ -3,6 +3,10 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.11.0-preview.2]
+
+- Import PNG and JPEG model textures with a generated GUID-only sidecar as 2D textures. Preserve existing importer settings and asset GUIDs.
+
 ## [0.11.0-preview.1]
 
 - Add an optional project-bound Editor session with object IDs, revision checks, grouped edits and Undo.

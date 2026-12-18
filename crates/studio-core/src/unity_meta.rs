@@ -267,6 +267,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bridge_update_installs_generated_model_texture_defaults() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let bridge = project.path().join("Packages/com.studio.agentbridge");
+        let original = project.path().join("Assets/Original.png");
+        std::fs::create_dir_all(&bridge)?;
+        std::fs::create_dir_all(original.parent().unwrap())?;
+        std::fs::write(bridge.join("package.json"), br#"{"version":"0.0.0"}"#)?;
+        std::fs::write(&original, b"artist texture")?;
+
+        assert!(update_bridge_package(project.path())? > 0);
+        let bundled = bundled_bridge_version().context("missing bundled package version")?;
+        assert_eq!(installed_bridge_version(project.path()).as_deref(), Some(bundled.as_str()));
+        let runtime = std::fs::read_to_string(bridge.join("Editor/Core/Bridge.cs"))?;
+        assert!(runtime.contains(&format!(r#"public const string Version = "{bundled}";"#)));
+        assert!(bridge.join("Editor/Core/GeneratedModelTextureDefaults.cs").is_file());
+        assert_eq!(std::fs::read(original)?, b"artist texture");
+        Ok(())
+    }
+
+    #[test]
     fn deterministic_metas_match_across_worktrees() {
         let a = tempfile::tempdir().unwrap();
         let b = tempfile::tempdir().unwrap();
