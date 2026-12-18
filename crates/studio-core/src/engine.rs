@@ -1844,6 +1844,7 @@ impl Studio {
                 .and_then(|v| serde_json::from_value::<FeatureBlueprint>(v).map_err(Into::into))
                 .and_then(|mut bp| {
                     crate::plugins::normalize_blueprint(&personas, &mut bp);
+                    bp.validate_draft_tests()?;
                     bp.prepare_assignments()?;
                     crate::module_path::validate_steps(request,&bp)?;
                     Ok(bp)

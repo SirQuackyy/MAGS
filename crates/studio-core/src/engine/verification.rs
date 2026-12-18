@@ -727,10 +727,7 @@ impl Studio {
                     }
                     // Built-in upgrades request full suites; other explicit
                     // bindings still require the named case in the XML.
-                    if matches!(
-                        (t.kind.as_str(), t.name.as_str()),
-                        ("edit-mode", "EditMode tests") | ("play-mode", "PlayMode tests")
-                    ) {
+                    if t.full_unity_suite() {
                         required.full_suites.insert(t.kind.clone());
                     } else {
                         required
