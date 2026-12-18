@@ -14,6 +14,8 @@ struct Edge {
     task: Option<String>,
     #[serde(default)]
     signal: bool,
+    #[serde(default)]
+    source: bool,
 }
 type Links = BTreeMap<String, Vec<Edge>>;
 type Pins = BTreeMap<String, String>;
@@ -30,6 +32,49 @@ impl Edge {
             None => format!("#{} (project merge)", self.queue),
         }
     }
+}
+
+// Recheck the source and checkout receipts inside the very transaction that
+// marks the consumer Done. A concurrent rewind or pause must win this race.
+pub(super) fn check_source_commit(
+    tx: &rusqlite::Connection,
+    id: &str,
+    task: &str,
+    contract: &blueprint::TaskContract,
+    snapshot: &Pins,
+) -> Result<()> {
+    let mut requested = contract.wait_for.iter().filter_map(|s| s.strip_prefix("source:")).peekable();
+    if requested.peek().is_none() {
+        return Ok(());
+    }
+    let read = |key: String| tx.query_row("SELECT value FROM meta WHERE key=?", [key], |r| r.get::<_, String>(0));
+    let links: Links = serde_json::from_str(&read(key(id))?)?;
+    let checkout: Pins = serde_json::from_str(&read(receipt(id, task))?)?;
+    for label in requested {
+        let edge = links.get(task).into_iter().flatten()
+            .find(|e| e.source && !e.signal && e.label() == label)
+            .context("Source declaration lost its approved producer")?;
+        let name = edge.task.as_deref().context("Missing source task")?;
+        let expected = snapshot.get(label).context("Missing prepared source")?;
+        let current: bool = tx.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM backlog b JOIN tasks t ON b.idea_id=t.idea_id
+                JOIN ideas i ON i.id=b.idea_id
+                JOIN meta m ON m.key='output-v1:'||t.idea_id||':'||t.task_id
+                WHERE b.id=?1 AND b.idea_id=?2 AND t.task_id=?3 AND t.status='done'
+                  AND b.status!='skipped' AND i.gate='approved' AND json_extract(m.value,'$.commit')=?4
+                  AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN (
+                    'mags-pause:'||?2,'mags-pause:'||?2||'/'||?3,'mags-drain:'||?2||'/'||?3,
+                    'mags-deleted:'||?2,'mags-cancelled:'||?2,'discarded:'||?2,
+                    'main-merge-undone:'||?2,'merge-blocked:'||?2)))",
+            rusqlite::params![edge.queue, edge.producer, name, expected],
+            |r| r.get(0),
+        )?;
+        if !current || checkout.get(label) != Some(expected) {
+            return Err(InputChanged(format!("{label} verification changed before delivery")).into());
+        }
+    }
+    Ok(())
 }
 
 // Explicit operator repair for an already approved, interrupted plan. Never
@@ -104,7 +149,8 @@ impl Studio {
                 // Some tasks need to compare an owner's approved contract
                 // without inheriting a second implementation of shared files.
                 let reference = name.strip_prefix("read:");
-                let spec = reference
+                let source = name.strip_prefix("source:");
+                let spec = reference.or(source)
                     .unwrap_or(name)
                     .strip_prefix('#')
                     .context("Use #queue/task or #queue")?;
@@ -112,7 +158,7 @@ impl Studio {
                     .split_once('/')
                     .map_or((spec, None), |(q, t)| (q, Some(t)));
                 ensure!(
-                    reference.is_none() || t.is_some(),
+                    (reference.is_none() && source.is_none()) || t.is_some(),
                     "A reference needs a specific task"
                 );
                 let queue = q.parse::<i64>()?;
@@ -145,11 +191,12 @@ impl Studio {
                     producer,
                     task: t.map(str::to_owned),
                     signal: reference.is_some(),
+                    source: source.is_some(),
                 };
                 let v = links.entry(consumer.clone()).or_default();
                 ensure!(
                     !v.iter()
-                        .any(|old| old.label() == edge.label() && old.signal != edge.signal),
+                        .any(|old| old.label() == edge.label() && (old.signal != edge.signal || old.source != edge.source)),
                     "Choose either a reference or a checkout for {name}"
                 );
                 if !v.contains(&edge) {
@@ -247,7 +294,7 @@ impl Studio {
         if title.is_empty() { label } else { format!("{title} · {label}") }
     }
 
-    fn resolve_edge(&self, e: &Edge) -> Result<String> {
+    fn check_edge_owner(&self, e: &Edge) -> Result<()> {
         let row = self.db.backlog_item(e.queue)?.context("workflow removed")?;
         ensure!(
             row.idea_id.as_ref() == Some(&e.producer),
@@ -263,8 +310,23 @@ impl Studio {
             !self.db.manually_paused(&e.producer, None)?,
             "producer paused"
         );
+        Ok(())
+    }
+
+    fn resolve_edge(&self, e: &Edge, consumer: Option<(&str, &str)>) -> Result<String> {
+        self.check_edge_owner(e)?;
         if let Some(t) = &e.task {
             qa_hold::require_clear(&self.db.tasks(&e.producer)?)?;
+            if e.source && !e.signal {
+                if let Some((id, task)) = consumer {
+                    if let Some(pin) = self.prepared_source(&e.producer, t, id, task, &e.label())? {
+                        return Ok(pin);
+                    }
+                }
+            }
+            if e.source {
+                ensure!(self.execution_plan(&e.producer)?.is_some(), "Source input requires an approved execution plan");
+            }
             return self.task_input(&e.producer, t);
         }
         let Some(oid) = self.main_merge_commit(&e.producer) else {
@@ -286,7 +348,7 @@ impl Studio {
         let mut pins = Pins::new();
         let mut waits = vec![];
         for edge in self.task_links(id)?.get(task).into_iter().flatten() {
-            match self.resolve_edge(edge) {
+            match self.resolve_edge(edge, Some((id, task))) {
                 Ok(sha) => {
                     pins.insert(edge.label(), sha);
                 }
@@ -314,6 +376,101 @@ impl Studio {
         }
         Ok(pins)
     }
+    pub(super) fn bind_snapshot_sources(&self, id: &str, task: &str, actual: &Pins) -> Result<()> {
+        let links = self.task_links(id)?;
+        if !links.get(task).is_some_and(|v| v.iter().any(|e| e.source)) {
+            return Ok(());
+        }
+        let pins = self.check_live_inputs(id, task)?;
+        if actual.iter().any(|(label, sha)| pins.get(label) != Some(sha)) {
+            return Err(InputChanged("producer changed while building the source checkout".into()).into());
+        }
+        self.db.meta_set(&receipt(id, task), &serde_json::to_string(&pins)?)
+    }
+
+    // Traverse the actual recorded pins, not every task in every related
+    // workflow. An invalidated source cannot ride through a sealed intermediary.
+    pub(super) fn check_source_lineage(&self, id: &str, task: &str, pins: &Pins) -> Result<()> {
+        let mut stack = vec![(id.to_owned(), task.to_owned(), pins.clone())];
+        let mut seen = HashSet::new();
+        while let Some((idea, name, inputs)) = stack.pop() {
+            if !seen.insert((idea.clone(), name.clone())) { continue; }
+            let links = self.task_links(&idea)?;
+            if !links.values().flatten().any(|e| e.source) { continue; }
+            for edge in links.get(&name).into_iter().flatten().filter(|e| e.source) {
+                self.check_edge_owner(edge)?;
+                let t = edge.task.as_deref().context("Source task missing")?;
+                let current = self.direct_task_input(&edge.producer, t)?;
+                ensure!(inputs.get(&edge.label()) == Some(&current),
+                    "Source {} changed. Revalidate {name}.", edge.label());
+                if let Some(delivery) = self.delivery(&edge.producer, t)? {
+                    stack.push((edge.producer.clone(), t.to_owned(), delivery.predecessors().clone()));
+                }
+            }
+            let dag = self.load_dag(&idea)?;
+            for dep in &dag.get(&name).context("Missing source consumer")?.deps {
+                let delivery = self.delivery(&idea, dep)?.context("Missing local source")?;
+                ensure!(dag.get(dep).is_some_and(|n| n.status == TaskStatus::Done)
+                    && !self.db.manually_paused(&idea, Some(dep))?
+                    && inputs.get(dep) == Some(&delivery.commit), "Local source {dep} changed");
+                stack.push((idea.clone(), dep.clone(), delivery.predecessors().clone()));
+            }
+        }
+        Ok(())
+    }
+
+    // A consumer may write concurrently, but cannot seal, supply another
+    // workflow or take an Editor slot before its own source inputs pass.
+    fn sources_ready(&self, id: &str, task: &str, snapshot: &Pins) -> Result<bool> {
+        let links = self.task_links(id)?;
+        let mut ready = true;
+        for e in links.get(task).into_iter().flatten().filter(|e| e.source) {
+            let label = e.label();
+            let pin = snapshot.get(&label).context("Missing source in the checkout receipt")?;
+            let current = self.resolve_edge(e, Some((id, task)))?;
+            ensure!(&current == pin, "{label} changed. Preserve the checkout and revalidate this task.");
+            if self.resolve_edge(e, None).as_ref().ok() != Some(pin) {
+                ready = false;
+            }
+        }
+        if ready {
+            self.check_source_lineage(id, task, snapshot)?;
+        }
+        Ok(ready)
+    }
+
+    pub(super) fn require_source_deliveries(&self, id: &str, task: &str, snapshot: &Pins) -> Result<()> {
+        match self.sources_ready(id, task, snapshot) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(InputChanged("source verification".into()).into()),
+            Err(err) => Err(InputChanged(err.to_string()).into()),
+        }
+    }
+
+    pub(super) async fn await_source_deliveries(&self, id: &str, task: &str, snapshot: &Pins) -> Result<()> {
+        let mut announced = false;
+        loop {
+            let notified = self.wake.notified();
+            match self.sources_ready(id, task, snapshot) {
+                Ok(true) => return Ok(()),
+                Err(err) => return Err(InputChanged(err.to_string()).into()),
+                Ok(false) => {}
+            }
+            if self.shutting_down.load(std::sync::atomic::Ordering::Acquire)
+                || self.db.manually_paused(id, Some(task))? || self.ensure_open_workflow(id).is_err() {
+                return Err(InputChanged("workflow paused during source verification".into()).into());
+            }
+            if !announced {
+                self.log(Level::Info, "scheduler", format!("{id}/{task} saved. Waiting for the pinned source to finish verification."));
+                announced = true;
+            }
+            tokio::select! {
+                _ = notified => {},
+                _ = tokio::time::sleep(Duration::from_secs(2)) => {},
+            }
+        }
+    }
+
     pub(super) fn input_wait(&self, id: &str, task: &str) -> Option<String> {
         self.cross_inputs(id, task)
             .err()
@@ -391,7 +548,11 @@ impl Studio {
             }else{
                 "Use this exact input revision. Preserve the producer's ownership."
             };
-            format!("Verified prerequisite {tag} at {sha}. {usage} Do not merge branches. Reuse completed checks and assets.")
+            if edges.iter().any(|e| e.source && e.label() == tag) {
+                format!("Source input {tag} pinned at {sha}. Verification may still be running. Work only in your declared scope. Delivery waits for this exact revision to pass. Do not merge branches.")
+            } else {
+                format!("Verified prerequisite {tag} at {sha}. {usage} Do not merge branches. Reuse completed checks and assets.")
+            }
         }).collect())
     }
     pub(super) fn require_cross_merges(&self, id: &str) -> Result<()> {
@@ -407,6 +568,12 @@ impl Studio {
                 "Missing input receipt for {task}"
             );
             let pins = self.cross_inputs(id, &task)?;
+            if edges.iter().any(|edge| edge.source) {
+                let out = self.delivery(id, &task)?.context("Missing source consumer delivery")?;
+                self.require_source_deliveries(id, &task, out.predecessors())?;
+                ensure!(edges.iter().filter(|e| e.source).all(|e| out.predecessors().get(&e.label()) == pins.get(&e.label())),
+                    "Checkout and source receipts disagree");
+            }
             ensure!(
                 self.db.meta_get(&receipt(id, &task))?.as_deref()
                     == Some(&serde_json::to_string(&pins)?),
@@ -605,6 +772,7 @@ impl Studio {
                 return Ok(false);
             }
             e.signal = true;
+            e.source = false;
             group.push(e);
         }
         if before == group.len() || group.len() > 64 {
@@ -683,6 +851,8 @@ mod tests {
     use super::*;
     use crate::blueprint::tests::sample;
     use crate::worktree::tests::init_repo;
+
+    mod source;
 
     async fn fixture() -> (tempfile::TempDir, Arc<Studio>) {
         let dir = init_repo();

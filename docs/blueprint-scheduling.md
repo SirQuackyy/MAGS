@@ -23,6 +23,20 @@ When generating a backlog from the GDD, the planner supplies keys and direct pre
 - Before the consumer can merge into the project or open a PR, the producer must pass its own merge and include the pinned input. A missing, undone or incompatible change needs review.
 - A non-feature job with no branch must finish successfully. Quick edits and executable jobs never run as speculative blueprint preparation.
 
+## Starting source work while verification runs
+
+Open **Settings → Source dependencies** and save a mode. The default is **Strict**. In a reviewed task contract, use `"waitFor": ["source:#12/core-types"]` when the task only needs the committed C# source of that producer. A normal `#12/core-types` waits for the completed task. A `read:#12/core-types` reference supplies no code. A whole-workflow `#12` still waits for the project merge.
+
+| Mode | Earliest start for an eligible source consumer |
+| --- | --- |
+| Strict | The producer finishes all required checks and saves its delivery receipt. |
+| Balanced | The pinned producer passes compilation. Its remaining tests may still be running. |
+| Accelerated | MAGS checks the producer's clean history, allowed paths, required files and metadata, then pins the exact source. Compilation may still be queued. |
+
+Early starts require two approved Unity Systems tasks at the same project base with disjoint, explicit write targets. The producer must request `changed-files` and an executable check. Only regular C# files and their metadata under Assets are eligible. Deletions, other file types, asset dependencies, handoff reviews and QA wait for a sealed result. The desktop uses its own Unity compile milestone for Balanced. A cloud prediction cannot satisfy an executable requirement.
+
+The consumer works in its own checkout. If it finishes first, MAGS waits before running its verification or marking it done. A failed or interrupted verifier withdraws the early start. MAGS keeps the consumer's work and checks the saved pins on resume. A different revision needs revalidation. A producer pause or QA hold also blocks downstream use of that input. Final project approval, producer merge and executable checks apply in all modes.
+
 ## How review works
 
 Unity Systems, QA and specialists responsible for the proposed work independently review each candidate. A major finding can be advisory when implementation can safely address it. A blocker, an unsafe start, an unresolved dependency, a required outside decision or an incomplete review prevents automatic approval. Script and asset counts are estimates. They never block auto-approval. Existing count limits are ignored when settings load. Asset review, budget and concurrency rules still apply.
