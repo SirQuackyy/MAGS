@@ -22,13 +22,18 @@ impl Sections {
         self.links.borrow_mut().clear();
     }
 
+    pub fn mark(&self, label: &'static str) -> ScrollAnchor {
+        let anchor = ScrollAnchor::for_handle(self.scroll.clone());
+        self.links.borrow_mut().push((label, anchor.clone()));
+        anchor
+    }
+
     pub fn heading(
         &self,
         label: &'static str,
         title: impl Into<SharedString>,
     ) -> gpui::Stateful<Div> {
-        let anchor = ScrollAnchor::for_handle(self.scroll.clone());
-        self.links.borrow_mut().push((label, anchor.clone()));
+        let anchor = self.mark(label);
         div()
             .pt_1()
             .pb_1()

@@ -596,6 +596,19 @@ impl StudioApp {
             }))))
             .when(!compact, |d| d.child(symbol(t).0.draw(symbol(t).1, 19.))
                 .child(div().text_xl().font_weight(gpui::FontWeight::BOLD).text_color(rgb(TEXT)).child(label)))
+            .when_some(self.nav.sections.anchor("Preview controls").filter(|_| compact), |d, controls| {
+                let scroll = self.nav.sections.scroll.clone();
+                d.child(crate::widgets::button("forge-short-preview", "Preview", MUTED)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        scroll.set_offset(Default::default());
+                        cx.notify();
+                    })))
+                    .child(crate::widgets::button("forge-short-controls", "Preview controls", MUTED)
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            controls.scroll_to(window, cx);
+                            cx.notify();
+                        })))
+            })
             .child(div().flex_1())
             .when(super::path::available(t), |d| d.child(self.module_toggle(t, cx)))
             .when(t != Tab::Home && !self.nav.modules.steps().is_empty(), |d|

@@ -1174,8 +1174,9 @@ impl StudioApp {
             );
         }
         panel = if short_pane.is_some() {
+            let controls = self.nav.sections.mark("Preview controls");
             div().flex().flex_col().gap_2().min_w_0().text_sm()
-                .child(picture).child(panel)
+                .child(picture).child(panel.id("forge-preview-controls").anchor_scroll(Some(controls)))
         } else {
             panel.child(picture)
         };
