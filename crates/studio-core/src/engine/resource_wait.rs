@@ -55,6 +55,9 @@ pub(super) fn local_disk_full(error: &anyhow::Error) -> bool {
 }
 
 pub(super) fn resource(why: &str) -> Option<&'static str> {
+    if checkpoint_disk_full(why) {
+        return Some("desktop checkpoint storage");
+    }
     let s = why.to_ascii_lowercase();
     if [
         "permission denied",
