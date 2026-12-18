@@ -405,13 +405,16 @@ impl StudioApp {
                     )
                 }
                 Act::Approve => {
-                    let receipt = forge::approve(&root, draft.as_ref().unwrap())?;
-                    format!(
-                        "Imported {}  ·  {}  ·  {}",
-                        take.title,
-                        receipt.branch,
-                        short(&receipt.commit)
-                    )
+                    let pending = draft.as_ref().unwrap();
+                    let receipt = forge::approve(&root, pending)?;
+                    let action = if recovering {
+                        "Recovered existing receipt".to_owned()
+                    } else if pending.is_sprite_sheet() {
+                        "Imported sprite sheet and manifest".to_owned()
+                    } else {
+                        format!("Imported {}", take.title)
+                    };
+                    format!("{action}  ·  {}  ·  {}", receipt.branch, short(&receipt.commit))
                 }
                 Act::Discard => {
                     forge::discard(&root, draft.as_ref().unwrap())?;
@@ -618,7 +621,10 @@ impl StudioApp {
         if let Some(msg) = v
             .notice
             .as_ref()
-            .filter(|_| v.error || v.history.pending.is_none() && v.history.receipts.is_empty())
+            .filter(|_| v.error
+                || v.history.pending.is_none()
+                    && (v.history.receipts.is_empty()
+                        || v.history.receipts.first().is_some_and(|(_, receipt)| receipt.files == 2)))
         {
             panel = panel.child(
                 div()
@@ -631,6 +637,7 @@ impl StudioApp {
             return Some(panel);
         };
         let selected = &set.takes[v.selected];
+        let paired_review = v.history.pending.as_ref().is_some_and(forge::Pending::is_sprite_sheet);
         // Show the complete image and keep both decisions in reach on a laptop.
         // Cancel returns to the same channel, crop and variant.
         let deciding_image = v.decision.pending.is_some() && set.kind == AssetKind::Sprite;
@@ -639,8 +646,10 @@ impl StudioApp {
         } else if v.enlarged {
             // Keep the variant rail and staging action in the window on a laptop.
             // Taller displays can use the full 304-point inspection area.
-            let controls = if selected.mips.is_some() { 526. } else { 494. };
+            let controls = if paired_review || selected.mips.is_some() { 526. } else { 494. };
             (self.nav.window_height - controls).clamp(206., 304.)
+        } else if paired_review && self.nav.window_height < 800. {
+            144.
         } else if v.geometry.open || v.audit.is_some() {
             136.
         } else {
@@ -957,7 +966,8 @@ impl StudioApp {
                 // In a larger image preview, trade thumbnail height for the
                 // channel row. Keep every variant selectable by name.
                 .when(!v.geometry.open && v.audit.is_none()
-                    && !(v.enlarged && selected.channels.is_some()), |d| {
+                    && !(v.enlarged && selected.channels.is_some())
+                    && !(paired_review && self.nav.window_height < 800.), |d| {
                     d.child(
                         img(take.image.clone())
                             .w_full()
@@ -1050,8 +1060,8 @@ impl StudioApp {
                             short(head)
                         ))),
                 )
-                .child(div().text_xs().child(change.destination.clone()));
-            if p.is_sprite_sheet() {
+                .when(!paired_review, |d| d.child(div().text_xs().child(change.destination.clone())));
+            if paired_review {
                 let primary = PathBuf::from(&p.item.path);
                 let files = p
                     .plan
@@ -1062,23 +1072,24 @@ impl StudioApp {
                         sha256: file.proposed.sha256.clone(),
                     })
                     .collect::<Vec<_>>();
-                let target = p.plan.files[1].destination.clone();
-                panel = panel.child(div().text_xs().child(target)).child(
-                    button("variant-sheet-files", "Inspect atlas and manifest", ACCENT).on_click(
-                        cx.listener(move |app, _, _, cx| {
-                            app.inspect_saved_capture(
-                                files
-                                    .iter()
-                                    .map(|file| studio_core::tool_preview::Asset {
+                let manifest = &p.plan.files[1];
+                let names = format!("{} + {}", change.proposed.name, manifest.proposed.name);
+                let paths = format!("{}\n{}", change.destination, manifest.destination);
+                panel = panel.child(
+                    row().flex_wrap()
+                        .child(label(names).text_xs().id("sheet-import-paths")
+                            .tooltip(crate::app::perf::tip(paths)))
+                        .child(shelf::nav_button("variant-sheet-files", "Inspect atlas and manifest", ACCENT)
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                app.inspect_saved_capture(
+                                    files.iter().map(|file| studio_core::tool_preview::Asset {
                                         relative: file.relative.clone(),
                                         sha256: file.sha256.clone(),
-                                    })
-                                    .collect(),
-                                "Staged sprite sheet",
-                                cx,
-                            );
-                        }),
-                    ),
+                                    }).collect(),
+                                    "Staged sprite sheet",
+                                    cx,
+                                );
+                            }))),
                 );
             }
             if let Some(action_type) = v.decision.pending {
