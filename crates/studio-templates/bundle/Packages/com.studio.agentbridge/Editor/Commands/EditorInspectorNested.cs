@@ -253,7 +253,7 @@ namespace Studio.AgentBridge
                     {
                         row["browseChildren"] = true;
                         row["reason"] = child.propertyType == SerializedPropertyType.ManagedReference
-                            ? "Browse the saved reference fields." : "Browse nested fields.";
+                            ? "Browse managed reference fields." : "Browse nested fields.";
                     }
                     else if (child.propertyType == SerializedPropertyType.ManagedReference &&
                         ancestors.Contains(child.managedReferenceId))
