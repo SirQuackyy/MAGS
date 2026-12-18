@@ -2000,3 +2000,9 @@ Attached EditMode passed twice and PlayMode once. The post-install Console conta
 ## Review dialogue IDs before writing
 
 The signed native source `3f49fea2cd234b232dc342f9cebaed4d34406e31` opened Narrative through Cmd+K. The read-only review showed each Ink line, its exact generated tag, and whether the tag goes above a divert. Native input switched between two files and rejected a same-size outside change. Applying the restored and reviewed proposal changed only Dock.ink, preserved CRLF and the original divert, and left the remaining file untouched after Cancel. No Git commit or provider call occurred. The new route uses the existing project-wide ID allocator, rechecks the selected file and global ID claims, and retains the legacy direct action. See pass100/narrative-review-p36/verified.json, p36-id-preview.png and p36-stale-refused.png. The focused Narrative suite passed 23 cases, locked desktop passed 1,063 and GPUI paint passed 396.
+
+## Compare and play takes for a dialogue line
+
+Signed macOS source `70269e6ef67b480939efbd610964cedd61d7fe61` displayed two distinct takes for one dialogue line. The project clip matched the line text and the staged clip carried an older text digest. The Voice takes link revealed both rows while the labeled Scene still stayed in view. Native playback advanced to 0.94 seconds in the project waveform. A same-size external rewrite was blocked, and Escape returned to the same line. The staged waveform opened separately at 1.50 seconds. The disposable fixture returned to its clean Git state.
+
+The focused Narrative suite passed 24 cases, locked desktop passed 1,063 and GPUI painted 396 page observations. The fixture used local generated tones, and playback evidence is the native player state. See `pass100/narrative-takes-p37/verified.json`, `p37e-chooser.png` and `p37e-playing.png`. The voice review issued no provider or project write.
