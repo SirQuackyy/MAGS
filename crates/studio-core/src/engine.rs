@@ -2743,7 +2743,11 @@ impl Studio {
                             Err(e)=>{
                                 // Mark this verifier revision so the upgrade recovery
                                 // poller never repeats a genuine failure every cycle.
-                                let _ = self.db.meta_set(&format!("unity-verifier:{idea}"), verification::POLICY);
+                                if self.db.meta_get(&format!("unity-scratch-wait:{idea}"))
+                                    .ok().flatten().is_none()
+                                {
+                                    let _ = self.db.meta_set(&format!("unity-verifier:{idea}"), verification::POLICY);
+                                }
                                 r.gate_violations.push(format!("Required executable checks: {e:#}"));
                                 checks.push(Check::blocked(Gate::Integration));
                             }

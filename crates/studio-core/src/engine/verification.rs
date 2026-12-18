@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::Write,
+    io::{ErrorKind, Read, Write},
     process::Stdio,
 };
 pub(super) use suite::{assess as suite, Assessment};
@@ -99,31 +99,15 @@ fn export(root: &Path, head: &str) -> Result<(tempfile::TempDir, BTreeMap<String
         fs::create_dir_all(target.parent().unwrap())?;
         let b = repo.find_blob(oid)?;
         let mut f = fs::File::create_new(&target)?;
-        if b.content()
-            .starts_with(b"version https://git-lfs.github.com/spec/v1\n")
-        {
-            let sha = std::str::from_utf8(b.content())?
-                .lines()
-                .find_map(|s| s.strip_prefix("oid sha256:"))
-                .filter(|h| h.len() == 64 && h.bytes().all(|c| c.is_ascii_hexdigit()))
-                .context("Invalid LFS hash")?;
-            let p = repo
-                .commondir()
-                .join("lfs/objects")
-                .join(&sha[..2])
-                .join(&sha[2..4])
-                .join(sha);
-            std::io::copy(
-                &mut fs::File::open(p)
-                    .with_context(|| format!("Missing cached LFS content for {path}"))?,
-                &mut f,
-            )?;
+        if let Some((sha, source, size)) = cached_lfs(&repo, &path, b.content())? {
+            let copied = std::io::copy(&mut fs::File::open(source)?.take(size), &mut f)?;
+            ensure!(copied == size, "LFS input changed size for {path}");
             drop(f);
             ensure!(
                 review::sha256_file(&target)? == sha,
                 "Wrong LFS bytes for {path}"
             );
-            hashes.insert(path, sha.to_owned());
+            hashes.insert(path, sha);
         } else {
             f.write_all(b.content())?;
             drop(f);
@@ -132,6 +116,51 @@ fn export(root: &Path, head: &str) -> Result<(tempfile::TempDir, BTreeMap<String
     }
     Ok((dir, hashes))
 }
+fn cached_lfs(repo: &Repository, path: &str, blob: &[u8]) -> Result<Option<(String, PathBuf, u64)>> {
+    if !blob.starts_with(b"version https://git-lfs.github.com/spec/v1\n") {
+        return Ok(None);
+    }
+    let pointer = std::str::from_utf8(blob)?;
+    let sha = pointer.lines()
+        .find_map(|line| line.strip_prefix("oid sha256:"))
+        .filter(|hash| hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit()))
+        .with_context(|| format!("Invalid LFS hash for {path}"))?;
+    let size = pointer.lines()
+        .find_map(|line| line.strip_prefix("size "))
+        .and_then(|value| value.parse::<u64>().ok())
+        .with_context(|| format!("Invalid LFS size for {path}"))?;
+    let source = repo.commondir().join("lfs/objects").join(&sha[..2]).join(&sha[2..4]).join(sha);
+    let metadata = fs::symlink_metadata(&source)
+        .with_context(|| format!("Missing cached LFS content for {path}"))?;
+    ensure!(metadata.is_file() && metadata.len() == size, "Wrong cached LFS size for {path}");
+    Ok(Some((sha.to_owned(), source, size)))
+}
+
+const GIB: u64 = 1024 * 1024 * 1024;
+
+fn scratch_budget(checkout_bytes: u64) -> u64 {
+    // Checkout plus estimated imports, with headroom for logs and the OS.
+    checkout_bytes.saturating_mul(2).saturating_add(2 * GIB)
+}
+
+fn required_scratch(root: &Path, head: &str) -> Result<u64> {
+    let repo = Repository::open(root)?;
+    let odb = repo.odb()?;
+    let mut bytes = 0u64;
+    for (path, oid) in project_graph::files(&repo, head, input_roots())? {
+        let (length, _) = odb.read_header(oid)?;
+        let mut size = length as u64;
+        if length <= 1024 {
+            let blob = repo.find_blob(oid)?;
+            if let Some((_, _, pinned_size)) = cached_lfs(&repo, &path, blob.content())? {
+                size = pinned_size;
+            }
+        }
+        bytes = bytes.saturating_add(size);
+    }
+    Ok(scratch_budget(bytes))
+}
+
 fn unchanged(dir: &Path, expected: &BTreeMap<String, String>) -> Result<()> {
     for root in input_roots() {
         let path = dir.join(root);
@@ -474,6 +503,7 @@ impl Studio {
                         "verification",
                         format!("Rechecked archived Unity evidence for {id} at {head}."),
                     );
+                    self.db.meta_delete(&format!("unity-scratch-wait:{id}"))?;
                     return Ok(prior);
                 }
             }
@@ -484,7 +514,42 @@ impl Studio {
         };
         let root = self.paths.root.clone();
         let sha = head.to_string();
-        let (dir, hashes) = tokio::task::spawn_blocking(move || export(&root, &sha)).await??;
+        let scratch_key = format!("unity-scratch-wait:{id}");
+        let mut admission = None;
+        if !(cfg!(test) && cfg.version == "fixture-runner") {
+            let estimate_root = root.clone();
+            let estimate_sha = sha.clone();
+            let required_bytes = tokio::task::spawn_blocking(move || required_scratch(&estimate_root, &estimate_sha)).await??;
+            let available = crate::doctor::free_bytes(&std::env::temp_dir()).await
+                .context("Could not read free space on the Unity verification volume")?;
+            admission = Some((required_bytes, available));
+            if available < required_bytes {
+                if task.is_none() {
+                    self.db.meta_set(&scratch_key, &required_bytes.to_string())?;
+                }
+                bail!(
+                    "Out of storage for Unity verification. Free at least {} MiB on the temporary volume to resume this revision.",
+                    (required_bytes - available).div_ceil(1024 * 1024)
+                );
+            }
+        }
+        if task.is_none() {
+            self.db.meta_delete(&scratch_key)?;
+        }
+        let exported = tokio::task::spawn_blocking(move || export(&root, &sha)).await?;
+        if exported.as_ref().err().is_some_and(|error|
+            error.chain().any(|cause| cause.downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == ErrorKind::StorageFull)))
+        {
+            if task.is_none() {
+                if let Some((estimate, available)) = admission {
+                    let retry_bytes = estimate.max(available.saturating_add(GIB / 4));
+                    self.db.meta_set(&scratch_key, &retry_bytes.to_string())?;
+                }
+            }
+            bail!("Out of storage while preparing Unity verification. Free more space on the temporary volume to resume this revision.");
+        }
+        let (dir, hashes) = exported?;
         let out = self.paths.studio_dir().join("verification").join(head);
         fs::create_dir_all(&out)?;
         let logs = tempfile::Builder::new()
@@ -706,6 +771,26 @@ mod tests {
         assert!(seal_log(&source,&dir.path().join("failed.log")).is_err());
         Ok(())
     }
+    #[test]
+    fn scratch_estimate_counts_pinned_large_files() -> Result<()> {
+        let tmp = crate::worktree::tests::init_repo();
+        let root = tmp.path();
+        let repo = Repository::open(root)?;
+        let data = vec![42u8; 4096];
+        let hash = crate::phone_assets::digest(&"*".repeat(data.len()));
+        let storage = repo.commondir().join("lfs/objects").join(&hash[..2]).join(&hash[2..4]);
+        fs::create_dir_all(&storage)?;
+        fs::write(storage.join(&hash), &data)?;
+        let pointer = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{hash}\nsize {}\n", data.len());
+        let (actual, _, size) = cached_lfs(&repo, "Assets/large.bin", pointer.as_bytes())?.unwrap();
+        assert_eq!(actual, hash);
+        assert_eq!(scratch_budget(size), 2 * GIB + 8192);
+        fs::write(storage.join(&hash), b"wrong length")?;
+        assert!(cached_lfs(&repo, "Assets/large.bin", pointer.as_bytes()).is_err());
+        assert_eq!(scratch_budget(u64::MAX), u64::MAX);
+        Ok(())
+    }
+
     #[test]
     fn verification_exports_only_pinned_test_inputs_and_detects_drift() -> Result<()> {
         let repo = crate::worktree::tests::init_repo();
