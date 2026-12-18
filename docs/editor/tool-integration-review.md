@@ -234,7 +234,7 @@ Start from cue, stem or adaptive state. Keep synchronized mix, waveform and tran
 
 #### Surface audio · `surface-audio`
 
-Start from surface material, trigger or emitter. Keep footstep mapping, impact audition and reverb zones in view. Inspector covers variation, attenuation and uncovered surfaces.
+Start from surface material, trigger or emitter. Keep footstep mapping, impact audition and reverb zones in view. Inspector covers variation, attenuation and uncovered surfaces. The pinned dock lists imported and staged takes for the selected matrix cell. Inspect opens the exact local source waveform in read-only Review beside Scene. Escape returns to the active tool and retained cell. Verified with two disposable macOS Studios at pass100/surface-audio-p19/verified.json.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
