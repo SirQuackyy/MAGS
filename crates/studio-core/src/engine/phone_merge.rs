@@ -1051,6 +1051,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn updated_verifier_rechecks_only_the_matching_post_repair_diagnostic() {
+        let (_dir, s, id) = fixture().await;
+        s.cfg.write().autopilot.enabled = true;
+        let blocked = format!("merge-blocked:{id}");
+        let repair = format!("merge-repair:{id}");
+        let policy = format!("unity-verifier:{id}");
+        let failure = "merged 4 branch(es) into studio/example/candidate; merge-gate violations: Required executable checks: Compile failed (exit status: 1). See Compile.runner.log";
+        s.db.meta_delete(&format!("merge-done:{id}")).unwrap();
+        s.db.meta_set(&blocked, failure).unwrap();
+        s.db.meta_set(&policy, "unity-verified-v4").unwrap();
+        let mut seed = serde_json::to_value(s.repair_view(&id).unwrap()).unwrap();
+        seed["stage"] = "remaining".into();
+        seed["at"] = 123.into();
+        assert_eq!(seed["reason"], "rules");
+        for (field, value) in [
+            ("backup", serde_json::json!("saved")),
+            ("choices", serde_json::json!(["task"])),
+            ("sideSelection", serde_json::json!(true)),
+            ("snapshot", serde_json::json!("reviewed")),
+            ("binding", serde_json::json!("older-attempt")),
+            ("validation", serde_json::json!(["manual hold"])),
+            ("futureDecision", serde_json::json!("keep")),
+        ] {
+            let mut edited = seed.clone();
+            edited[field] = value;
+            s.db.meta_set(&repair, &edited.to_string()).unwrap();
+            s.recheck_legacy_verification().await.unwrap();
+            assert_eq!(s.db.meta_get(&repair).unwrap(), Some(edited.to_string()), "{field}");
+            assert_eq!(s.db.meta_get(&blocked).unwrap().as_deref(), Some(failure));
+        }
+        s.db.meta_set(&repair, &seed.to_string()).unwrap();
+        s.db.meta_set(&policy, super::super::verification::POLICY).unwrap();
+        s.recheck_legacy_verification().await.unwrap();
+        assert_eq!(s.db.meta_get(&repair).unwrap(), Some(seed.to_string()));
+        s.db.meta_set(&policy, "unity-verified-v4").unwrap();
+        s.recheck_legacy_verification().await.unwrap();
+        assert!(s.db.meta_get(&repair).unwrap().is_none());
+        assert!(s.db.meta_get(&blocked).unwrap().is_none());
+        assert!(s.verified(&id).is_ok());
+        assert!(s.main_merge_commit(&id).is_none());
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn updated_verifier_rechecks_only_empty_inspection_and_keeps_user_choices() {
         let (_dir,s,id)=fixture().await;
         s.cfg.write().autopilot.enabled=true;

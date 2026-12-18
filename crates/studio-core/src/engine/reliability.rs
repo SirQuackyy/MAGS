@@ -266,7 +266,7 @@ impl Studio {
                     'mags-cancelled:'||i.id,'mags-deleted:'||i.id,'mags-pause:'||i.id,
                     'merge-recheck:'||i.id,'mags-drain:'||i.id)
                     OR (key='merge-repair:'||i.id AND CASE WHEN json_valid(value)
-                        THEN coalesce(json_extract(value,'$.stage'),'') NOT IN ('passed','inspected') ELSE 1 END)
+                        THEN coalesce(json_extract(value,'$.stage'),'') NOT IN ('passed','inspected','remaining') ELSE 1 END)
                     OR (key='unity-verifier:'||i.id AND value=?1
                         AND NOT EXISTS(SELECT 1 FROM meta s WHERE s.key IN ('unity-scratch-wait:'||i.id, 'unity-editor-wait:'||i.id))))
                 ORDER BY (SELECT releases FROM workflow_state_v2 WHERE idea=i.id) DESC,
@@ -305,13 +305,16 @@ impl Studio {
             let mut inspection = None;
             if let Some(raw) = self.db.meta_get(&key)? {
                 let state = serde_json::from_str::<serde_json::Value>(&raw)?;
-                if state["stage"] != "passed" {
+                if state["stage"] == "remaining" {
+                    if !self.remaining_check_only(&id, &state) { continue; }
+                    inspection = Some(raw);
+                } else if state["stage"] != "passed" {
                     let Ok(v) = serde_json::from_str::<merge_repair::RepairView>(&raw) else { continue };
                     if v.id != id || v.stage != "inspected" || v.reason != "rules" || v.qa
                         || !v.files.is_empty() || !v.role.is_empty() || v.backup.is_some()
                         || !v.agent.is_empty() || !v.advice.is_empty() || !v.choices.is_empty()
                         || !v.task.is_empty() || v.draft.is_some() || v.batch.is_some()
-                        || !v.validation.is_empty() { continue; }
+                        || v.side_selection || !v.whole_files.is_empty() || !v.validation.is_empty() { continue; }
                     inspection = Some(raw);
                 }
             }

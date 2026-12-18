@@ -388,6 +388,20 @@ impl Studio {
             whole_files: Vec::new(),
         })
     }
+    // A successful conflict repair can be followed by a failed executable
+    // check. Only reopen the exact diagnostic generated for this failure
+    // and these task attempts. Unknown fields may be newer review decisions.
+    pub(super) fn remaining_check_only(&self, id: &str, saved: &serde_json::Value) -> bool {
+        let Some(at) = saved["at"].as_i64().filter(|at| *at > 0) else { return false };
+        let Ok(mut seed) = self.repair_seed(id) else { return false };
+        if seed.reason != "rules" || seed.qa || seed.validation.len() != 1 {
+            return false;
+        }
+        seed.stage = "remaining".into();
+        seed.at = at;
+        serde_json::to_value(seed).is_ok_and(|value| value == *saved)
+    }
+
     pub fn repair_view(&self, id: &str) -> Result<RepairView> {
         let seed = self.repair_seed(id)?;
         let Some(raw) = self.db.meta_get(&format!("merge-repair:{id}"))? else {
