@@ -2,7 +2,7 @@
 
 **14–17 December 2026 · engine-redesign · local development**
 
-The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 126 locally verified and 49 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
+The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 127 locally verified and 48 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
 
 The reference is the graphite and cobalt design. Keep Studio as the default layout inside the flagged editor and preserve the current shell until parity. Place the user’s current work in the center. Put navigation and inputs on the left, properties and decisions on the right, and related files, diagnostics or timing underneath. Use the same project, selection and revision when moving between them.
 
@@ -16,9 +16,9 @@ The table counts each action group once. A group can need several platform or de
 | Home, workflows, Merge and Quick Edit | M10, M11, M13 | 14 of 17 | 3 | 82% |
 | Workspace, conflicts, cloud and Companion | M17, M18, M19, M20, M21 | 19 of 26 | 7 | 73% |
 | Baseline, Unity connection, Scene transport and Play | M00, M01, M02, M03, M04 | 9 of 15 | 6 | 60% |
-| Editor state, layouts, authoring, keyboard and QA | M05, M05K, M06, M07, M08, M08K, M09, M09K | 27 of 46 | 19 | 59% |
+| Editor state, layouts, authoring, keyboard and QA | M05, M05K, M06, M07, M08, M08K, M09, M09K | 28 of 46 | 18 | 61% |
 | Build Profiles, acceptance and rollout | M22, M23, M24 | 9 of 14 | 5 | 64% |
-| **Total** | **28 milestones** | **126 of 175** | **49** | **72.0%** |
+| **Total** | **28 milestones** | **127 of 175** | **48** | **72.6%** |
 
 ## Phone and desktop
 
@@ -430,19 +430,21 @@ The 17 December North Pier rerun passed both virtual-input PlayMode tests. Physi
 
 The split views stay visible over a bounded, selectable event ruler. A pointer click and Right, Left, Right selected event IDs 1, 2, 1 and 2. The selection survived Stop. Confirmed Unity replies, unconfirmed requests and local inputs have separate markers. Inspecting an event sends no Unity control. This is an observation history. It does not rewind the simulation or store a video.
 
-- [ ] Attach recorded frames and QA failures to their exact event and candidate. Verify inspection during capture loss and after a reload.
+- [x] Attach recorded frames and QA failures to their exact event and candidate. Verify inspection during capture loss and after a reload.
 - [ ] Pair virtual devices, release on every exit path and distinguish camera fallback from final HUD.
 - [ ] Diff eligible temporary tweaks after Stop and apply chosen values through a fresh Undo group. Bind QA to the exact candidate.
 
-The attached replay retained paired Scene and Game captures after Stop. A separate offline QA replay checked the event and test links in both directions and refused a changed Git revision. The QA replay used synthetic results. Live linkage through reload and capture loss remains open.
+The attached replay retained paired Scene and Game captures after Stop. A separate offline QA replay checked the event and test links in both directions and refused a changed Git revision. The QA replay used synthetic results.
 
-A native desktop replay kept the original Game and Scene frames attached to the selected event across capture loss and Retry, including enlargement. It checked the QA failure against a local Git candidate and refused stale inspection. The images, QA result and reconnect were simulated in one window. A live reload with the same inspection remains open.
+A native desktop replay kept the original Game and Scene frames attached to the selected event across capture loss and Retry, including enlargement. It checked the QA failure against a local Git candidate and refused stale inspection. The images, QA result and reconnect were simulated in one window.
+
+The live macOS North Pier fixture crossed its trigger once using native W input. EditMode reported one pass and the intended fixture failure under the clean Git candidate. The QA report opened the W release, and that event reopened the same QA report. The two recorded frame previews retained identical RGB pixels across an actual capture timeout, script reload and native Retry. Live view reconnected to the same Unity PID. This verifies in-session inspection across a Unity reload.
 
 **Acceptance**  Pass split target on reference machine. No repeated inputs. Distinguish runtime and persistent changes. No HUD claim for preview.
 
 The North Pier PlayMode run uses virtual input. Unity reported temporary allocation warnings during the 330-case run. Physical input and audio, as well as applying a selected runtime change after Stop, are still open.
 
-**Evidence**  pass100/qa-reload-ad/verified.json · pass100/split-event-z-lab/review-pixels.json · pass100/qa-z-lab/verified.json · pass100/north117/PlayMode.json · pass100/north117/console-PlayMode.json · pass100/north115/PlayMode.json · pass100/north114/console-PlayMode.json · pages62/mesh/unity/retest.log · pages62/mesh/unity/attached-PlayMode.json · split4.log · split4-check.json · split4-small.png · scene30/split-comparison.json · final16-split.log · final16-replay.log · ruler24.log · scene30/ruler24-rate.json
+**Evidence**  pass100/qa-capture-p29/verified.json · pass100/qa-capture-p29/linked-after-reload.png · pass100/qa-capture-p29/reopened-qa.png · pass100/qa-capture-p29/reopened-event.png · pass100/qa-capture-p29/closing.json · pass100/qa-reload-ad/verified.json · pass100/split-event-z-lab/review-pixels.json · pass100/qa-z-lab/verified.json · pass100/north117/PlayMode.json · pass100/north117/console-PlayMode.json · pass100/north115/PlayMode.json · pass100/north114/console-PlayMode.json · pages62/mesh/unity/retest.log · pages62/mesh/unity/attached-PlayMode.json · split4.log · split4-check.json · split4-small.png · scene30/split-comparison.json · final16-split.log · final16-replay.log · ruler24.log · scene30/ruler24-rate.json
 
 ### M10 · Home, project switching and Codex
 
@@ -654,6 +656,8 @@ Material review displayed two UV sets and the normal, metallic and roughness cha
 A drag from a selected, verified Project tile onto a visible folder proposes the same filename there. A native fixture captured the proposed path and source thumbnail and cancelled with Escape. No plan or move was sent. A separate attached replay verified keyboard review and material move, then tracked the same material through an external move after restart. The referenced prefab moved out and back with Unity identity and scene hashes intact. See pass100/project-folder-cg-preview/verified.json and pass100/project-move-live-cg/verified.json.
 
 The native dock now keeps the camera while switching complete named detail levels. The source lantern rendered 224 or 12 triangles. A separate painted-image check verified the bottom-left sprite pivot at (0.25, 0.75) on a non-square image. No importer write or runtime distance change is implied.
+
+Project now reviews a whole-image single PNG pivot against the imported Unity sprite. The signed native replay showed both positions beside Scene, invalidated Apply when the draft changed, and checked explicit Apply, toolbar Undo, Cmd+Shift+Z and Cmd+Z from Project. The attached Unity Editor kept the image and sprite IDs intact and restored the original metadata bytes. Multi-sprite atlases and further material and LOD comparisons remain open. See pass100/project-pivot-p28b/verified.json and enlarged-review.png.
 
 The model viewer now respects authored texture filtering. Ten local renderer checks passed on the Mac, including real Metal output. The native viewer replay changed detail groups and kept the original GLB intact.
 
