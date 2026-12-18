@@ -98,7 +98,10 @@ def verify(rows, resumed=False, narrow=False):
     need(len(rows) == len(expected), "Missing or repeated tool drag event")
     placement = "bottom" if resumed or narrow else "right"
     initial = prior = pointer = None
-    saved_placement = "bottom" if resumed else "right"
+    if narrow and rows[0]["saved"] is not None:
+        saved_placement = "top" if rows[0]["saved"]["tools"][0].get("leading") else "bottom"
+    else:
+        saved_placement = "bottom" if resumed else "right"
     for row, (edge, step) in zip(rows, expected):
         where = f"{edge} {step}"
         need((row["edge"], row["step"]) == (edge, step), f"Expected {where}")
