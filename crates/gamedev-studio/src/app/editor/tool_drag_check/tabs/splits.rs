@@ -142,6 +142,14 @@ impl Session<'_> {
     pub(super) async fn drop_group_tab(&self, cx: &mut AsyncApp, hold: u64) -> Result<()> {
         use crate::app::editor::tool_dock::tabs::TabGroup;
 
+        cx.update_window(self.owner.window, |_, w, cx| -> Result<()> {
+            self.app.update(cx, |s, cx| {
+                s.editor.lab_targets.borrow_mut().clear();
+                cx.notify();
+            })?;
+            w.refresh();
+            Ok(())
+        })??;
         let mut target = None;
         for stage in ["start", "grip", "hover", "drop", "placed"] {
             cx.background_executor().timer(Duration::from_millis(550)).await;
@@ -156,17 +164,27 @@ impl Session<'_> {
                     ensure!(placement.tab_group(Tab::Lighting) == TabGroup::Group1, "active tab moved");
                     let expected = if stage == "placed" { TabGroup::Group1 } else { TabGroup::Tool };
                     ensure!(placement.tab_group(Tab::Materials) == expected, "tab transfer changed at {stage}");
-                    let source = marks.remove("layout-open-materials").map(|b| b.center())
-                        .ok_or_else(|| anyhow::anyhow!("missing Materials tab"))?;
+                    let source = if matches!(stage, "start" | "grip") {
+                        let [left, top, right, bottom]: [f32; 4] =
+                            serde_json::from_value(row["tabs"][2].clone())
+                                .map_err(|_| anyhow::anyhow!("missing painted Materials tab at {stage}"))?;
+                        Some(gpui::point(px((left + right) / 2.), px((top + bottom) / 2.)))
+                    } else {
+                        None
+                    };
                     let destination = marks.remove("dock-tabs-group-1-drop").map(|b| b.center());
                     Ok((row, source, destination))
                 })??;
                 match stage {
                     "start" => {
+                        let start = start.ok_or_else(|| anyhow::anyhow!("missing drag origin"))?;
                         ensure!(valid(start, w), "Materials tab outside viewport");
                         deliver("down", start, w, cx);
                     }
-                    "grip" => deliver("grip", gpui::point(start.x + px(9.), start.y), w, cx),
+                    "grip" => {
+                        let start = start.ok_or_else(|| anyhow::anyhow!("missing drag origin"))?;
+                        deliver("grip", gpui::point(start.x + px(9.), start.y), w, cx);
+                    }
                     "hover" => {
                         let hit = destination.ok_or_else(|| anyhow::anyhow!("new dock has no tab target"))?;
                         ensure!(valid(hit, w), "new dock drop target outside viewport");
