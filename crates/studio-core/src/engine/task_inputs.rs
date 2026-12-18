@@ -471,6 +471,16 @@ impl Studio {
         }
     }
 
+    pub(super) fn require_local_deliveries(&self, id: &str, deps: &[String]) -> Result<()> {
+        if deps.is_empty() || self.execution_plan(id)?.is_none() {
+            return Ok(());
+        }
+        for dep in deps {
+            self.delivery(id, dep)?.with_context(|| format!("Missing verified output from {dep}"))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn input_wait(&self, id: &str, task: &str) -> Option<String> {
         self.cross_inputs(id, task)
             .err()

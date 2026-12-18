@@ -87,6 +87,8 @@ impl Studio {
                 format!("Waiting for asset review · {}", missing.join(", "))
             } else if let Some(reason)=(view.has_links || view.pinned.contains(&n.id)).then(|| self.input_wait(idea,&n.id)).flatten() {
                 reason
+            } else if let Err(err) = self.require_local_deliveries(idea, &n.deps) {
+                format!("Waiting for verified output · {err}")
             } else if let Some(reason) = task_holds.get(&n.id) {
                 (*reason).into()
             } else if let Some(why) = storage_reason {

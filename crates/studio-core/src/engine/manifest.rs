@@ -287,6 +287,22 @@ impl Studio {
                 == d.commit,
             "Output pin changed for {task}"
         );
+        // A restored commit and its ref can survive even when a required Git
+        // or LFS object was omitted. Preserve the seal and hold its consumers.
+        let tree = repo.find_tree(d.tree.parse()?)?;
+        let required: BTreeSet<_> = d.input.scope.required_files.iter().map(String::as_str)
+            .chain(d.input.scope.outputs.iter().map(|output| output.path.as_str())).collect();
+        for path in required {
+            let entry = tree.get_path(Path::new(path))
+                .with_context(|| format!("Missing required output {path}"))?;
+            ensure!(matches!(entry.filemode(), 0o100644 | 0o100755),
+                "Invalid required output {path}");
+            let object = repo.find_blob(entry.id())
+                .with_context(|| format!("Missing output bytes: {path}"))?;
+            ensure!(object.size() > 0, "Empty required output {path}");
+            verification::cached_lfs(repo.commondir(), object.content(), path)
+                .with_context(|| format!("Unavailable required LFS output {path}"))?;
+        }
         let current = self.latest_assets(id)?;
         for (a, expected) in d.assets.iter().chain(&d.input.assets) {
             let rev = current.get(a).context("Asset approval missing")?;

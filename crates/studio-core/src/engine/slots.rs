@@ -152,7 +152,10 @@ impl Studio {
                     .filter(|(idea, _)| idea == id)
                     .map(|(_, key)| key.clone())
                     .collect();
-                if view.dag.ready_worker(task,&satisfied,&running) {
+                if view.dag.ready_worker(task,&satisfied,&running)
+                    && view.dag.get(task).is_some_and(|node|
+                        self.require_local_deliveries(id, &node.deps).is_ok())
+                {
                     return Ok(Some((lease,view.version)));
                 }
                 return Ok(None);

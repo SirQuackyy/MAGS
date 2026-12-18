@@ -16,8 +16,10 @@ impl Studio {
             return Ok(false);
         }
         let (assets,_) = self.satisfied_assets(id)?;
-        for t in self.load_dag(id)?.ready_workers(&assets, &HashSet::new()) {
+        let dag = self.load_dag(id)?;
+        for t in dag.ready_workers(&assets, &HashSet::new()) {
             if !self.db.manually_paused(id,Some(&t))? && self.input_wait(id,&t).is_none()
+                && dag.get(&t).is_some_and(|node| self.require_local_deliveries(id, &node.deps).is_ok())
                 && self.db.worker_resource(id,&t)?.is_none_or(|(_,ms)|ms<=crate::db::now_ms()) {
                 return Ok(true);
             }

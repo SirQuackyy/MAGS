@@ -195,3 +195,112 @@ async fn withdrawal_never_reuses_a_prepared_pin_or_switches_the_checkout() -> Re
     assert!(s.delivery(&consumer, "core")?.is_none());
     Ok(())
 }
+
+#[tokio::test]
+async fn restored_missing_output_holds_only_consumers_and_recovers_the_same_receipt() -> Result<()> {
+    let dir = init_repo();
+    let (events, _) = crate::events::channel();
+    let s = Studio::open_for_review(dir.path(), StudioConfig::default(), events)?;
+    use crate::blueprint::contracts::{Input, Output};
+    let mut producer = plan(FILE, vec![]);
+    producer.tasks[0].contract.outputs.push(Output {
+        id: "source-code".into(),
+        path: FILE.into(),
+        media: "csharp".into(),
+        version: 1,
+    });
+    let mut optional = plan(OTHER, vec![]).tasks.remove(0);
+    optional.id = "optional".into();
+    optional.contract.inputs.push(Input {
+        producer: "core".into(),
+        output: "source-code".into(),
+        media: "csharp".into(),
+        version: 1,
+        optional: true,
+    });
+    let mut mandatory = optional.clone();
+    mandatory.id = "mandatory".into();
+    mandatory.contract.inputs[0].optional = false;
+    mandatory.contract.targets = vec!["Assets/_Project/Scripts/C.cs".into()];
+    mandatory.contract.required_files = mandatory.contract.targets.clone();
+    producer.tasks.extend([optional, mandatory]);
+    let (queue, owner) = bind(&s, "Artifact producer", &producer)?;
+    let (node, path) = checkout(&s, &owner, &producer)?;
+    let payload = b"class RestoredRequiredArtifact {}\n";
+    fs::write(path.join(FILE), payload)?;
+    worktree::commit_all(&path, "Seal the required artifact")?;
+    s.seal_delivery(&owner, &node, &path, "Verified artifact").await?;
+    let pin = s.task_input(&owner, "core")?;
+
+    let consumer = plan(OTHER, vec![format!("#{queue}/core")]);
+    let (_, held) = bind(&s, "Required consumer", &consumer)?;
+    let producer_rows = s.db.tasks(&owner)?;
+    let output_key = format!("output-v1:{owner}:core");
+    let previous_receipt = s.db.meta_get(&output_key)?.context("Missing fixture receipt")?;
+    let db_path = s.db.path().to_owned();
+    let backup = tempfile::tempdir()?;
+    let saved_db = backup.path().join("studio.db");
+    s.db.with(|c| c.execute("VACUUM INTO ?1", [saved_db.to_str().unwrap()]))?;
+    s.shutdown().await;
+    drop(s);
+
+    // Restore the real SQLite snapshot, with a Git commit and ref present
+    // but its required loose blob absent. No production repository is used.
+    let repo = Repository::open(dir.path())?;
+    let artifact = repo.find_commit(pin.parse()?)?.tree()?.get_path(Path::new(FILE))?.id();
+    let digest = artifact.to_string();
+    let object = repo.commondir().join("objects").join(&digest[..2]).join(&digest[2..]);
+    let missing = backup.path().join("withheld-git-object");
+    fs::rename(&object, &missing)?;
+    fs::copy(&saved_db, &db_path)?;
+    let (events, _) = crate::events::channel();
+    let restored = Studio::open_for_review(dir.path(), StudioConfig::default(), events)?;
+    assert_eq!(restored.db.tasks(&owner)?, producer_rows);
+    let dag = restored.load_dag(&held)?;
+    assert!(restored.dispatch_order(&held, &dag, vec!["core".into()], &BTreeSet::new(), false).is_empty());
+    let reason = &restored.db.decisions(&held)?["core"];
+    assert!(reason.contains(&format!("#{queue}/core")) && reason.contains(FILE), "{reason}");
+    assert_eq!(restored.db.tasks(&held)?[0].0.attempts, 0);
+
+    let local = restored.load_dag(&owner)?;
+    assert_eq!(restored.dispatch_order(&owner, &local, vec!["mandatory".into(), "optional".into()],
+        &BTreeSet::new(), false), ["optional"]);
+    assert!(restored.db.decisions(&owner)?["mandatory"].contains(FILE));
+    assert!(restored.db.reserve_task(&owner, "optional")?);
+    let worker = restored.load_dag(&owner)?.get("optional").unwrap().clone();
+    let (output, _) = restored.prepare_dispatch(&owner, &worker, &producer,
+        restored.execution_plan(&owner)?.unwrap())?;
+    fs::write(output.join(OTHER), "class IndependentlyDelivered {}\n")?;
+    worktree::commit_all(&output, "Complete optional work")?;
+    restored.seal_delivery(&owner, &worker, &output, "Optional done").await?;
+    let task_row = |name: &str| -> Result<_> {
+        restored.db.tasks(&owner)?.into_iter().find(|row| row.0.id == name).context("Missing task")
+    };
+    let optional_saved = task_row("optional")?;
+    assert_eq!(optional_saved.0.status, TaskStatus::Done);
+    let optional_starts = || restored.db.with(|c| {
+        c.query_row(
+            "SELECT count(*) FROM workflow_events
+             WHERE idea=?1 AND task='optional' AND kind='task' AND state='running'",
+            [&owner], |r| r.get::<_, i64>(0),
+        )
+    });
+    assert_eq!(optional_starts()?, 1);
+    assert!(restored.delivery(&owner, "optional")?.is_some());
+    assert_eq!(task_row("mandatory")?.0.attempts, 0);
+    assert_eq!(restored.active_features()?, 0, "held consumers must yield workflow capacity");
+
+    // Restoring the exact bytes releases the gate, without replacing the
+    // completed producer's receipt or reserving another attempt on it.
+    fs::rename(&missing, &object)?;
+    assert_eq!(restored.cross_inputs(&held, "core")?[&format!("#{queue}/core")], pin);
+    assert_eq!(restored.dispatch_order(&held, &dag, vec!["core".into()], &BTreeSet::new(), false), ["core"]);
+    assert_eq!(task_row("core")?, *producer_rows.iter().find(|row| row.0.id == "core").unwrap());
+    assert_eq!(restored.dispatch_order(&owner, &restored.load_dag(&owner)?, vec!["mandatory".into()],
+        &BTreeSet::new(), false), ["mandatory"]);
+    assert_eq!(restored.db.meta_get(&output_key)?.as_deref(), Some(previous_receipt.as_str()));
+    assert_eq!(task_row("optional")?, optional_saved);
+    assert_eq!(optional_starts()?, 1);
+    restored.shutdown().await;
+    Ok(())
+}
