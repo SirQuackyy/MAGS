@@ -2052,3 +2052,9 @@ Locked desktop passed 1,065 tests and both shells passed 396 paints. The precedi
 Signed macOS source `15a98405` opened the existing localization tool through the palette. Its inline draft preview held the same entry while switching among English, French and Japanese. The wide control changed the French wrapping, and the second entry distinguished missing Japanese from an explicitly empty French translation. The smart-string source was labeled. Clearing the form retired the preview. The Below layout kept the saved Scene visible. No localization import, Unity request or provider job ran.
 
 The locked desktop passed 1,066 tests and both shells passed 396 paint observations. This previews wrapping with the MAGS font. Unity typography and the final in-game subtitle fit require their own checks. See `pass100/localization-preview-p44/verified.json`, `localization-french-wide.png` and `localization-missing.png`. Checklist coverage remains at 129 of 175 locally verified groups.
+
+## Keep Preview inputs above long forms
+
+Signed macOS source `93522ee5` placed the preview action and its validation status above the shared tool form fields. Native input entered the localization draft and opened its preview in the default compact arrangement. Scene stayed visible without moving the tool below it. The first generic ability replay stopped before the palette opened. A fresh run passed validation, preview, insertion, Undo and Redo. Camera rig, ability comparison and the Project file handoff also passed as separate native fixtures. The Project source and draft retained their expected bytes.
+
+Locked desktop passed 1,066 and both shells repainted 396 page observations. See `pass100/compact-tool-input-p45/verified.json`, `compact-preview.png` and the four native replay results. The fixture performed no provider or Unity execution.
