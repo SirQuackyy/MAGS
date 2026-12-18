@@ -2886,7 +2886,10 @@ impl Studio {
         let (candidate,base,reviews)=match prepared {Ok(v)=>v,Err(e)=>{self.blocked_checks(idea,e.to_string(),vec![Check::blocked(Gate::Integration)],None);return;}};
         let done_key = format!("merge-done:{idea}");
         if self.db.meta_get(&done_key).ok().flatten().is_some() {
-            if self.verified(idea).is_ok(){return;}
+            if self.verified(idea).is_ok() {
+                self.report_repair_return(idea);
+                return;
+            }
             if self.db.meta_delete(&done_key).is_err(){return;}
         }
         let mut accepted_dirs: std::collections::BTreeMap<Role, Vec<String>> = Default::default();
@@ -3060,6 +3063,10 @@ impl Studio {
                     self.blocked_checks(idea, msg.clone(), checks, self.phone_pin(idea).ok());
                 }
                 if ok {
+                    if self.db.meta_get(&format!("repair-draft-link:{idea}")).is_ok_and(|link| link.is_some()) {
+                        self.report_repair_return(idea);
+                        return;
+                    }
                     let quick = self.is_quick_edit(idea);
                     match self.feature_diff(idea) {
                         Ok(diff) => {

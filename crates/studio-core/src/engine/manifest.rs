@@ -1076,6 +1076,31 @@ mod tests {
         );
         assert!(s.require_upstream_merges(&repair_id).is_err());
         assert!(s.db.tasks(&repair_id)?.is_empty());
+        assert!(s.record_verified_repair_return(&repair_id).is_err());
+        let repair_dag = repair_card.to_dag()?;
+        s.bind_plan(&repair_id, &repair_card)?;
+        let revision = planning::digest(&repair_card)?;
+        let approval = format!("desktop-approved:{repair_id}:{revision}");
+        s.db.save_tasks(&repair_id, &repair_dag.nodes().cloned().collect::<Vec<_>>(),
+            Some((&approval, &revision)))?;
+        let repair_plan = s.execution_plan(&repair_id)?.unwrap();
+        for task in ["core", "review-core"] {
+            let mut node = repair_dag.get(task).unwrap().clone();
+            assert!(s.db.reserve_task(&repair_id, task)?);
+            node.status = TaskStatus::Running;
+            let wt = s.snapshot(&repair_id, &node, &repair_card, repair_plan.clone())?;
+            if task == "core" {
+                fs::write(wt.join(FILE), "class LinkedRepair {}\n")?;
+                commit_all(&wt, "verified linked repair")?;
+            }
+            s.seal_delivery(&repair_id, &node, &wt, "Reviewed linked work").await?;
+        }
+        s.clone().merge_queue(&repair_id, false).await;
+        let returns = s.db.meta_prefixed(&format!("repair-return-v1:{repair_id}:"))?;
+        assert_eq!(returns.len(), 1, "{:?}", s.db.meta_get(&format!("merge-blocked:{repair_id}"))?);
+        assert_eq!(s.delivery(&id, "core")?.unwrap().commit, original.commit);
+        assert_eq!(s.db.meta_get(&format!("inputs-v1:{id}:review-core"))?, Some(before.clone()));
+        assert!(!s.record_verified_repair_return(&repair_id)?);
         // Simulate an authorized producer repair. The reviewer must keep its
         // original pin until the repaired producer has delivered again.
         s.db.set_task_status(&id, "core", TaskStatus::Pending)?;

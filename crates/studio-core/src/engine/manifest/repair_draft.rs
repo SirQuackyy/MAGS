@@ -1,6 +1,7 @@
 //! Start repair on a fresh workflow identity without editing the completed
 //! producer, its receipts, or the downstream approvals of the failed review.
 use super::*;
+use rusqlite::{params, OptionalExtension};
 
 #[derive(Serialize, Deserialize)]
 struct Link {
@@ -44,6 +45,101 @@ fn draft(bp: &FeatureBlueprint, producer: &str, review: &str, finding: &str) -> 
 }
 
 impl Studio {
+    pub(in crate::engine) fn report_repair_return(&self, idea: &str) {
+        match self.record_verified_repair_return(idea) {
+            Ok(true) => {
+                self.log(Level::Info, "review", format!("Verified repair {idea} is ready to return to its original workflow."));
+                self.emit(StudioEvent::BacklogChanged);
+            }
+            Ok(false) => {}
+            Err(error) => self.log(Level::Warn, "review", format!("Could not return repair {idea}: {error:#}")),
+        }
+    }
+
+    /// A verified repair is a separate result. Recording the handoff never
+    /// changes the parent's receipts, task statuses, or integration branch.
+    pub(in crate::engine) fn record_verified_repair_return(&self, idea: &str) -> Result<bool> {
+        let link_key = format!("repair-draft-link:{idea}");
+        let Some(raw_link) = self.db.meta_get(&link_key)? else { return Ok(false) };
+        let link: Link = serde_json::from_str(&raw_link)?;
+        let proof_key = format!("verified-v1:{idea}");
+        let raw_proof = self.db.meta_get(&proof_key)?.context("Missing repair integration proof")?;
+        let proof = self.verified(idea)?;
+        ensure!(planning::digest(&proof)? == planning::digest(&serde_json::from_str::<super::super::evidence::Proof>(&raw_proof)?)?,
+            "Repair integration proof changed");
+        let request = self.db.meta_get(&link.request)?.context("Original repair request is unavailable")?;
+        let parent = self.delivery(&link.parent, &link.producer)?.context("Original producer receipt is unavailable")?;
+        let revised = self.delivery(idea, &link.producer)?.context("Missing verified repair delivery")?;
+        let review = self.delivery(idea, &link.review)?.context("Missing verified repair review")?;
+        let card = self.db.idea(idea)?.and_then(|row| row.blueprint).context("Missing repair card")?;
+        let repo = Repository::open(&self.paths.root)?;
+        let old = link.commit.parse()?;
+        let new = revised.commit.parse()?;
+        let integrated: Oid = proof.head.parse()?;
+        ensure!(
+            planning::digest(&request)? == link.evidence
+                && planning::digest(&card)? == link.blueprint
+                && parent.commit == link.commit && revised.input.plan.base == link.commit
+                && revised.input.scope.targets == parent.input.scope.targets
+                && revised.input.scope.checks == parent.input.scope.checks
+                && revised.changes.keys().all(|path| parent.input.scope.allows(path))
+                && old != new && repo.graph_descendant_of(new, old)?
+                && (integrated == new || repo.graph_descendant_of(integrated, new)?)
+                && review.input.scope.read_only && review.changes.is_empty()
+                && review.tree == revised.tree
+                && review.input.predecessors.len() == 1
+                && review.input.predecessors.get(&link.producer) == Some(&revised.commit),
+            "Repair or review no longer matches the original request"
+        );
+        // Bind the complete receipts, including the verified Unity run digests,
+        // rather than trusting a task's textual report or just its Git tip.
+        let result = serde_json::json!({
+            "workflow": idea, "parent": link.parent, "producer": link.producer, "review": link.review,
+            "request": link.request, "requestDigest": link.evidence, "originalCommit": link.commit,
+            "repairCommit": revised.commit, "repairTree": revised.tree,
+            "producerReceipt": planning::digest(&revised)?, "reviewReceipt": planning::digest(&review)?,
+            "integrationCommit": proof.head, "integrationTree": proof.tree,
+            "integrationReceipt": planning::digest(&raw_proof)?,
+        });
+        let key = format!("repair-return-v1:{idea}:{}", planning::digest(&result)?);
+        let records = [
+            (format!("output-v1:{}:{}", link.parent, link.producer), serde_json::to_value(&parent)?),
+            (format!("output-v1:{idea}:{}", link.producer), serde_json::to_value(&revised)?),
+            (format!("output-v1:{idea}:{}", link.review), serde_json::to_value(&review)?),
+        ];
+        self.db.with(|db| {
+            let tx = db.unchecked_transaction()?;
+            let stable = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM meta WHERE key=?1 AND value=?2)
+                    AND EXISTS(SELECT 1 FROM meta WHERE key=?3 AND value=?4)
+                    AND EXISTS(SELECT 1 FROM meta WHERE key=?5 AND value=?6)
+                    AND EXISTS(SELECT 1 FROM tasks WHERE idea_id=?7 AND task_id=?8 AND status='failed')
+                    AND EXISTS(SELECT 1 FROM tasks WHERE idea_id=?7 AND task_id=?9 AND status='done')
+                    AND EXISTS(SELECT 1 FROM ideas WHERE id=?7 AND gate='approved')
+                    AND EXISTS(SELECT 1 FROM ideas WHERE id=?10 AND gate='approved')
+                    AND EXISTS(SELECT 1 FROM meta WHERE key='merge-done:'||?10 AND value=?11)
+                    AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?10 AND status!='done')
+                    AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN
+                       ('mags-cancelled:'||?7,'mags-deleted:'||?7,'mags-pause:'||?7,
+                        'main-merge:'||?7,'discarded:'||?7,
+                        'mags-cancelled:'||?10,'mags-deleted:'||?10,'mags-pause:'||?10))",
+                params![link_key,raw_link,proof_key,raw_proof,link.request,request,
+                    link.parent,link.review,link.producer,idea,proof.checked.to_string()], |row| row.get::<_, bool>(0))?;
+            if !stable { return Ok(false); }
+            for (receipt, expected) in &records {
+                let raw: Option<String> = tx.query_row("SELECT value FROM meta WHERE key=?1", [receipt],
+                    |row| row.get(0)).optional()?;
+                if raw.and_then(|value| serde_json::from_str::<serde_json::Value>(&value).ok()).as_ref() != Some(expected) {
+                    return Ok(false);
+                }
+            }
+            let inserted = tx.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?1,?2)",
+                params![key, result.to_string()])?;
+            tx.commit()?;
+            Ok(inserted == 1)
+        })
+    }
+
     pub(super) fn stage_review_repair_draft(
         &self, id: &str, review: &str, producer: &str, request: &str, row: &serde_json::Value,
     ) -> Result<()> {
