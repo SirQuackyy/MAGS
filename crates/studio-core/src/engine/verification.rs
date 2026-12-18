@@ -122,7 +122,7 @@ impl Required {
 // assets. Select them from the same commit and audit the same roots after
 // every stage. Never copy a local replay over the candidate's version.
 fn input_roots() -> impl Iterator<Item = &'static str> {
-    project_graph::UNITY_ROOTS.into_iter().chain(["Tests"])
+    project_graph::UNITY_ROOTS.into_iter().chain(["Tests", "Design"])
 }
 
 // Exporting a Git tree cannot reveal a *missing* required file. Check the
@@ -134,7 +134,9 @@ fn check_fixtures(repo: &Repository, tree: &git2::Tree<'_>, bp: &FeatureBlueprin
             let Some((root, _)) = path.split_once('/') else {
                 continue;
             };
-            if !input_roots().any(|r| r == root) || !path.split('/').any(|part| part == "Tests") {
+            if !input_roots().any(|r| r == root)
+                || (root != "Design" && !path.split('/').any(|part| part == "Tests"))
+            {
                 continue;
             }
             let entry = tree.get_path(Path::new(path)).with_context(|| {
@@ -1067,12 +1069,14 @@ mod tests {
         let repo = crate::worktree::tests::init_repo();
         let root = repo.path();
         const REPLAY: &str = "Tests/Replays/session/replay.json";
+        const DESIGN: &str = "Design/levels/boss/definition.json";
         for (path, contents) in [
             (
                 "ProjectSettings/ProjectVersion.txt",
                 "m_EditorVersion: 6000.0.0f1",
             ),
             (REPLAY, "pinned"),
+            (DESIGN, "pinned design fixture"),
             ("Tests/Fixtures/expected.bin", "fixture"),
             ("Docs/private.txt", "not a test input"),
         ] {
@@ -1084,12 +1088,14 @@ mod tests {
         fs::write(root.join(REPLAY), "newer commit")?;
         crate::worktree::commit_all(root, "advance branch")?;
         fs::write(root.join(REPLAY), "local edit")?;
+        fs::write(root.join(DESIGN), "local design edit")?;
         fs::write(root.join("Tests/local.json"), "untracked")?;
 
         let (dir, hashes) = export(root, &head)?;
         let copy = dir.path();
         let replay = copy.join(REPLAY);
         assert_eq!(fs::read(&replay)?, b"pinned");
+        assert_eq!(fs::read(copy.join(DESIGN))?, b"pinned design fixture");
         assert_eq!(
             fs::read(copy.join("Tests/Fixtures/expected.bin"))?,
             b"fixture"
@@ -1102,6 +1108,9 @@ mod tests {
         fs::write(&extra, "untracked")?;
         assert!(unchanged(copy, &hashes).is_err());
         fs::remove_file(extra)?;
+        fs::write(copy.join(DESIGN), "altered design fixture")?;
+        assert!(unchanged(copy, &hashes).is_err());
+        fs::write(copy.join(DESIGN), "pinned design fixture")?;
         fs::write(&replay, "altered")?;
         assert!(unchanged(copy, &hashes).is_err());
         fs::remove_file(&replay)?;
