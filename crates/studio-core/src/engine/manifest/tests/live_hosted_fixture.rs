@@ -268,9 +268,9 @@ async fn real_hosted_compile_resumes_the_original_native_workflow() -> Result<()
     result
 }
 
-/// Runs the normal native fetch, Unity and signing code for an externally
-/// orchestrated verification fixture. The short-lived signing key stays on
-/// stdin and is never written to the fixture output.
+/// Runs the normal native Unity and signing code for an externally orchestrated
+/// verification fixture. An opt-in local store allows tests of the hosted queue
+/// using a disposable Git remote. The signing key stays on stdin.
 #[tokio::test]
 #[ignore = "Uses an assigned GitHub verification ref and a real Mac Editor"]
 async fn live_github_candidate_worker() -> Result<()> {
@@ -309,11 +309,20 @@ async fn live_github_candidate_worker() -> Result<()> {
         job: packet["job"].as_str().context("Missing job ID")?,
         key_revision: 1,
     };
-    let repository = packet["repository"].as_str().context("Missing registered repository")?;
     let active = || SystemTime::now().duration_since(UNIX_EPOCH).is_ok_and(|now| now.as_secs() < deadline);
-    let fetched = crate::engine::fetch_hosted_candidate(repository, &std::env::temp_dir(), &lease, active).await?;
+    let editor_store;
+    let path = if let Some(store) = std::env::var_os("MAGS_LIVE_RECEIPT_LOCAL_STORE") {
+        ensure!(packet.get("repository").is_none(), "Select exactly one fixture transport");
+        PathBuf::from(store)
+    } else {
+        let repository = packet["repository"].as_str().context("Missing registered repository")?;
+        editor_store = crate::engine::fetch_hosted_candidate(
+            repository, &std::env::temp_dir(), &lease, active,
+        ).await?;
+        editor_store.path().to_owned()
+    };
     let native = crate::engine::run_hosted_candidate(
-        fetched.path(), &editor, &evidence, &lease, true, None, active,
+        &path, &editor, &evidence, &lease, true, None, active,
     ).await?;
     let result = json!({"report":native.report(&lease)?, "archive":native.archive,
                         "attestation":native.attest(&lease, &scope, &key)?});
