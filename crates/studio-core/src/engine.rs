@@ -1274,6 +1274,8 @@ impl Studio {
         if automatic {
             anyhow::ensure!(self.db.meta_get(&crate::models::no_auto_merge_key(idea))?.is_none(),
                 "Review and approve this merge on desktop or phone.");
+            anyhow::ensure!(self.can_automate()?.auto_merge_to_main,
+                "Automatic merging is disabled for this project");
         }
         let proof=self.verified(idea)?;
         let title = row.blueprint.as_ref().map(|b| b.title.clone()).unwrap_or(row.title.clone());
@@ -3094,10 +3096,11 @@ impl Studio {
                         self.toast("Feature ready", &format!("{idea}: {msg}. Merge into your project, build, or open a PR."));
                     }
                     if !run_automations { return; }
-                    let ap = self.cfg.read().autopilot.clone();
                     let tasks: Vec<_> = self.db.tasks(idea).unwrap_or_default().into_iter().map(|(n, _, _)| n).collect();
                     let clean = gitops::tracked_changes(&self.paths.root).map(|d| d.is_empty()).unwrap_or(false);
-                    if autopilot::should_auto_merge(&tasks, &ap, clean) && self.verified(idea).is_ok() && self.qa_allows_automatic_merge(idea) && !crate::models::auto_merge_blocked(&self.db, idea) {
+                    if self.can_automate().is_ok_and(|ap| autopilot::should_auto_merge(&tasks, &ap, clean))
+                        && self.verified(idea).is_ok() && self.qa_allows_automatic_merge(idea)
+                        && !crate::models::auto_merge_blocked(&self.db, idea) {
                         self.log(Level::Info, "autopilot", format!("auto-merging {idea} into your branch (required checks satisfied, tree clean)"));
                         let _ = self.apply_to_main(idea,true);
                     }
