@@ -59,6 +59,14 @@ fn measured_properties(path: &Path, reply: &Value) -> Option<Value> {
 }
 
 pub(super) fn read(q: &Queue, r: &ImportReceipt) -> Result<Option<UnityImportMeasurement>> {
+    Ok(read_record(q, r)?.filter(|measurement| {
+        metadata_digest(&q.root, r).is_ok_and(|sha| sha == measurement.metadata_sha256)
+    }))
+}
+
+/// Historical readback represents an earlier measured state. The working
+/// copy's importer may since have changed.
+pub(super) fn read_record(q: &Queue, r: &ImportReceipt) -> Result<Option<UnityImportMeasurement>> {
     let Some(raw) = q.db.meta_get(&key(r))? else {
         return Ok(None);
     };
@@ -66,7 +74,11 @@ pub(super) fn read(q: &Queue, r: &ImportReceipt) -> Result<Option<UnityImportMea
         return Ok(None);
     };
     Ok((measurement.receipt == *r
-        && metadata_digest(&q.root, r).is_ok_and(|sha| sha == measurement.metadata_sha256))
+        && measurement.metadata_sha256.len() == 64
+        && measurement.metadata_sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        && measurement.recorded_ms > 0
+        && measured_properties(Path::new(&r.destination), &measurement.properties)
+            .is_some_and(|properties| properties == measurement.properties))
         .then_some(measurement))
 }
 

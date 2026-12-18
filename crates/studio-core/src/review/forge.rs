@@ -308,6 +308,25 @@ pub struct ApprovedFile {
     pub sprite_sheet: bool,
     pub older: Option<(Origin, ImportReceipt)>,
     pub newer: Option<(Origin, ImportReceipt)>,
+    pub unity: ApprovedUnityComparison,
+}
+
+#[derive(Debug)]
+pub struct ApprovedUnityComparison {
+    pub selected: Option<UnityImportMeasurement>,
+    pub neighbor: Option<(ImportReceipt, Option<UnityImportMeasurement>)>,
+}
+
+fn receipt_precedes(repo: &git2::Repository, earlier: &ImportReceipt, later: &ImportReceipt) -> bool {
+    let (Ok(ancestor), Ok(descendant)) = (
+        git2::Oid::from_str(&earlier.commit),
+        git2::Oid::from_str(&later.commit),
+    ) else {
+        return false;
+    };
+    earlier.branch == later.branch
+        && earlier.destination == later.destination
+        && repo.graph_descendant_of(descendant, ancestor).unwrap_or(false)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -388,6 +407,8 @@ pub fn preview_revision(
     );
     let mut older = None;
     let mut newer = None;
+    let mut earlier_measurement = None;
+    let mut later_measurement = None;
     for other in q.db.review_items(Some(ReviewStatus::Imported))? {
         if other.worktree != q.root || other.id == shown.id {
             continue;
@@ -400,12 +421,30 @@ pub fn preview_revision(
             continue;
         };
         if other.id < shown.id {
+            if receipt_precedes(&repo, &record, shown) {
+                earlier_measurement = Some(record.clone());
+            }
             older = Some((source, record));
         } else {
-            newer = Some((source, record));
-            break;
+            if later_measurement.is_none() && receipt_precedes(&repo, shown, &record) {
+                later_measurement = Some(record.clone());
+            }
+            if newer.is_none() {
+                newer = Some((source, record));
+            }
+            if earlier_measurement.is_some() || later_measurement.is_some() {
+                break;
+            }
         }
     }
+    let neighbor = earlier_measurement.or(later_measurement);
+    let unity = ApprovedUnityComparison {
+        selected: unity_import::read_record(&q, shown)?,
+        neighbor: neighbor.map(|receipt| -> Result<_> {
+            let reading = unity_import::read_record(&q, &receipt)?;
+            Ok((receipt, reading))
+        }).transpose()?,
+    };
     let item = q.db.review_item(shown.id)?.ok_or(ApprovalChanged)?;
     let sprite_sheet = sheet::approved_manifest(&q.root, &item, shown)?.is_some();
     drop(q);
@@ -419,6 +458,7 @@ pub fn preview_revision(
         sprite_sheet,
         older,
         newer,
+        unity,
     })
 }
 
@@ -819,9 +859,27 @@ mod tests {
         let replacement = stage(root, &origin, AssetKind::Model, b"blue", &digest(b"blue"))?;
         let second = approve(root, &replacement)?;
         let now = history(root, &origin.source)?;
-        assert_eq!(now.current_receipt, Some(second));
+        assert_eq!(now.current_receipt, Some(second.clone()));
         assert!(now.current_import_measurement.is_none());
         assert!(record_unity_import(root, &first, &reply, summary).is_err());
+
+        let archived = approved_preview(root, &origin, &second)?;
+        assert!(archived.unity.selected.is_none());
+        let (previous, prior_measurement) = archived.unity.neighbor.unwrap();
+        assert_eq!(previous, first);
+        assert_eq!(prior_measurement.unwrap().properties["importedTriangles"], 1);
+
+        reply["metadata"] = digest(&fs::read(&metadata)?).into();
+        reply["sha256"] = second.sha256.clone().into();
+        reply["importedTriangles"] = 2.into();
+        assert!(record_unity_import(root, &second, &reply, summary)?.is_some());
+        let archived = approved_preview(root, &origin, &second)?;
+        assert_eq!(archived.unity.selected.unwrap().properties["importedTriangles"], 2);
+        let (peer, previous) = archived.unity.neighbor.unwrap();
+        assert_eq!(peer, first);
+        assert_eq!(previous.unwrap().properties["importedTriangles"], 1);
+        let older = approved_preview(root, &origin, &first)?;
+        assert_eq!(older.unity.neighbor.unwrap().0, second);
         Ok(())
     }
     fn sheet_fixture() -> (tempfile::TempDir, Origin, Vec<u8>, Vec<u8>) {

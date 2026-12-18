@@ -7,6 +7,62 @@ mod sheet_install;
 
 type Revision = (forge::Origin, ImportReceipt);
 
+fn measured_value(measurement: Option<&forge::UnityImportMeasurement>, key: &str) -> Option<String> {
+    let value = measurement?.properties.get(key)?;
+    value.as_str().map(str::to_owned).or_else(|| value.as_u64().map(|n| n.to_string()))
+}
+
+fn import_measurements(receipt: &ImportReceipt, unity: &forge::ApprovedUnityComparison) -> Div {
+    let current = unity.selected.as_ref();
+    let peer = unity.neighbor.as_ref();
+    let compared = peer.and_then(|(_, record)| record.as_ref());
+    let edition = |r: &ImportReceipt, measurement: Option<&forge::UnityImportMeasurement>| {
+        div().flex_1().min_w_0().child(label(format!("r{} · {}", r.revision, short(&r.commit))).text_xs())
+            .child(label(if measurement.is_some() { "Recorded import" } else { "No saved measurement" }).text_xs())
+    };
+    let mut card = div().flex().flex_col().gap_1().pt_2()
+        .child(label("Unity import measurements").text_xs())
+        .child(row().gap_2().child(label("Property").w(px(98.)).flex_none().text_xs()).child(edition(receipt, current))
+            .when_some(peer, |r, (revision, measurement)| r.child(edition(revision, measurement.as_ref()))));
+    let fields = [
+        ("type", "Imported type"),
+        ("meshes", "Mesh uses"),
+        ("uniqueMeshes", "Distinct meshes"),
+        ("importedVertices", "Vertices"),
+        ("importedTriangles", "Triangles"),
+        ("width", "Width (px)"),
+        ("height", "Height (px)"),
+        ("mipLevels", "Mip levels"),
+        ("graphicsFormat", "Texture format"),
+        ("samples", "Samples"),
+        ("rate", "Sample rate (Hz)"),
+        ("channels", "Audio channels"),
+    ];
+    let values = fields.into_iter().map(|(key, title)| {
+        (title, measured_value(current, key), measured_value(compared, key))
+    }).chain(std::iter::once((
+        "Importer SHA-256",
+        current.map(|m| short(&m.metadata_sha256)),
+        compared.map(|m| short(&m.metadata_sha256)),
+    )));
+    for (title, left, right) in values.filter(|(_, l, r)| l.is_some() || r.is_some()) {
+        let color = if left.as_ref().zip(right.as_ref()).is_some_and(|(l, r)| l != r) {
+            ACCENT
+        } else {
+            TEXT
+        };
+        let cell = |value: Option<String>| {
+            div().flex_1().min_w_0().whitespace_normal().text_xs().text_color(rgb(color))
+                .child(value.unwrap_or_else(|| "—".to_owned()))
+        };
+        card = card.child(row().gap_2()
+            .child(label(title).w(px(98.)).flex_none().text_xs())
+            .child(cell(left))
+            .when(peer.is_some(), |r| r.child(cell(right))));
+    }
+    card
+}
+
 pub(super) struct Failure {
     pub(super) message: String,
     target: Revision,
@@ -20,6 +76,7 @@ pub(super) struct Snapshot {
     displayed: Revision,
     older: Option<Revision>,
     newer: Option<Revision>,
+    unity: forge::ApprovedUnityComparison,
     install: Option<sheet_install::State>,
     _temp: Option<tempfile::TempDir>,
 }
@@ -35,9 +92,7 @@ impl Variants {
         &mut self,
         displayed: Revision,
         mut decoded: Set,
-        older: Option<Revision>,
-        newer: Option<Revision>,
-        sprite_sheet: bool,
+        file: forge::ApprovedFile,
         cx: &mut Context<StudioApp>,
     ) -> Result<()> {
         let back = self
@@ -97,9 +152,10 @@ impl Variants {
             index,
             back,
             displayed,
-            older,
-            newer,
-            install: sprite_sheet.then(sheet_install::State::default),
+            older: file.older,
+            newer: file.newer,
+            unity: file.unity,
+            install: file.sprite_sheet.then(sheet_install::State::default),
             _temp: temp,
         });
         self.choose(index, cx);
@@ -149,7 +205,7 @@ impl StudioApp {
                         recipe::decode(displayed.0.source.clone(), &file.bytes, true, None)?
                     };
                     forge::recheck_approval(&root, &displayed.0, &displayed.1, scope)?;
-                    anyhow::Ok((displayed, decoded, file.older, file.newer, file.sprite_sheet))
+                    anyhow::Ok((displayed, decoded, file))
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
@@ -161,8 +217,8 @@ impl StudioApp {
                     return;
                 }
                 v.busy = None;
-                if let Err(err) = result.and_then(|(r, decoded, older, newer, sprite_sheet)| {
-                    v.show_snapshot(r, decoded, older, newer, sprite_sheet, cx)
+                if let Err(err) = result.and_then(|(r, decoded, file)| {
+                    v.show_snapshot(r, decoded, file, cx)
                 }) {
                     v.archive_error = Some(Failure {
                         message: format!("History unavailable · {err}"),
@@ -258,7 +314,8 @@ impl StudioApp {
 
     pub(super) fn approval_card(&self, cx: &mut Context<Self>) -> Option<Div> {
         let v = &self.editor.variants;
-        let (source, receipt) = &v.archive.as_ref().filter(|_| v.archived())?.displayed;
+        let snapshot = v.archive.as_ref().filter(|_| v.archived())?;
+        let (source, receipt) = &snapshot.displayed;
         let changed = !v.archive_only && v.set.as_ref()?.takes[0].sha != source.sha256;
         let commit = receipt.commit.clone();
         Some(
@@ -309,7 +366,8 @@ impl StudioApp {
                             .text_color(rgb(WARN)),
                     )
                 })
-                .child(label(receipt.destination.clone()).text_xs()),
+                .child(label(receipt.destination.clone()).text_xs())
+                .child(import_measurements(receipt, &snapshot.unity)),
         )
     }
 

@@ -1193,7 +1193,7 @@ impl StudioApp {
                 _ if epoch.is_none()=>"Local commit · Unity import unverified. Connect a supported Editor in Edit Mode.".into(),
                 _=>"Local commit · Unity import unverified.".into(),
             };
-            status = status.child(label(text).text_xs().flex_1());
+            status = status.child(label(text).text_xs().w_full().min_w_0().whitespace_normal());
             if let (Some(epoch), Some(receipt)) = (
                 epoch.as_deref().filter(|_| selected.bytes <= 16 * 1024 * 1024),
                 v.history.current_receipt.as_ref().filter(|r| r.sha256 == selected.sha),
