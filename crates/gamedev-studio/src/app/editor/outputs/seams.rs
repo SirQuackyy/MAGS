@@ -183,6 +183,7 @@ mod tests {
         let mut b = Browser::default();
         b.reset();
         b.loaded = Some(Loaded {
+            recorded_media: None,
             path: PathBuf::from("fixture.png"),
             sha: String::new(),
             bytes: 0,

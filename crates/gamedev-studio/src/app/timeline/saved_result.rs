@@ -401,7 +401,7 @@ impl StudioApp {
                 .children(open_tool)
                 .child(details))
             .when(recorded.submission_error, |row| {
-                row.child(note("This submission is unavailable or no longer pending. Open the current submission from its task."))
+                row.child(note("This revision is unavailable or superseded. Open the current submission from its task."))
             })
             .when(preview_error, |row| {
                 row.child(note(

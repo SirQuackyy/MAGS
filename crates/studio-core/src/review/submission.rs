@@ -60,7 +60,7 @@ impl SubmissionLink {
 
     fn matches(&self, item: &ReviewItem, idea: &str, role: Role, worktree: &Path) -> bool {
         self == &Self::from_item(item)
-            && item.status == ReviewStatus::Pending
+            && item.status != ReviewStatus::Superseded
             && item.idea_id == idea
             && item.role == role
             && item.worktree.is_absolute()
@@ -68,7 +68,9 @@ impl SubmissionLink {
     }
 
     /// The selected managed thread supplies the workflow, role and checkout.
-    /// Verify those first, then reuse the importer's staged file checks.
+    /// Verify pending files before offering decisions. A closed decision can
+    /// still be inspected when its original file is missing. The preview
+    /// independently checks the recorded digest before decoding any bytes.
     pub fn resolve(&self, db: &Db, idea: &str, role: Role, worktree: &Path) -> Result<ReviewItem> {
         ensure!(worktree.is_absolute(), "Missing role checkout");
         let worktree = crate::guard::dunce_canonical(worktree);
@@ -77,8 +79,16 @@ impl SubmissionLink {
             self.matches(&row, idea, role, &worktree),
             "Submission belongs to a different or superseded review"
         );
-        destination_for(row.kind, idea, &row.path)?;
+        let destination = destination_for(row.kind, idea, &row.path)?;
+        if row.status == ReviewStatus::Imported {
+            ensure!(row.destination.as_deref() == Some(destination.as_str()), "Invalid imported destination");
+            ImportReceipt::read(db, &row)?;
+        }
+        if row.status != ReviewStatus::Pending {
+            return Ok(row);
+        }
         let (row, _, _) = verified_pending(db, self.id)?;
+        ensure!(row.status == ReviewStatus::Pending, "Submission changed while being opened");
         ensure!(
             self.matches(&row, idea, role, &worktree),
             "Submission changed while being opened"
@@ -91,6 +101,39 @@ impl SubmissionLink {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn closed_decisions_reopen_with_their_own_metadata_and_import_receipt() -> Result<()> {
+        let repo = crate::worktree::tests::init_repo();
+        let root = repo.path().canonicalize()?;
+        let path = "_Staging/fixture/sprites/Icon.png";
+        let file = root.join(path);
+        std::fs::create_dir_all(file.parent().unwrap())?;
+        let db = Db::open_in_memory()?;
+        let role = Role::UiDesign2d;
+        let submit = || -> Result<i64> {
+            std::fs::write(&file, b"fixture pixels")?;
+            db.insert_review_item("fixture", None, AssetKind::Sprite, role, &root, path,
+                &json!({}), true, "", &[], &sha256_file(&file)?)
+        };
+
+        let first = submit()?;
+        let sent = send_back(&db, first, "Adjust the warm tones")?;
+        let link = SubmissionLink::from_item(&sent);
+        std::fs::remove_file(&file)?;
+        let shown = link.resolve(&db, "fixture", role, &root)?;
+        assert_eq!(shown.status, ReviewStatus::SentBack);
+        assert_eq!(shown.feedback.as_deref(), Some("Adjust the warm tones"));
+
+        let next = submit()?;
+        let (imported, commit) = accept(&db, next)?;
+        let accepted = SubmissionLink::from_item(&imported);
+        let reopened = accepted.resolve(&db, "fixture", role, &root)?;
+        assert_eq!(ImportReceipt::read(&db, &reopened)?.unwrap().commit, commit);
+        assert!(link.resolve(&db, "fixture", role, &root).is_err());
+        assert!(accepted.resolve(&db, "other", role, &root).is_err());
+        Ok(())
+    }
 
     #[test]
     fn resolves_only_the_owned_pending_revision_and_matching_bytes() -> Result<()> {

@@ -89,9 +89,9 @@ impl Item {
     fn parent_submission(&self) -> Option<Self> {
         let r = self.review.as_ref()?;
         let primary = match r.status {
-            ReviewStatus::Pending => &r.path,
             ReviewStatus::Imported => r.destination.as_ref()?,
-            _ => return None,
+            ReviewStatus::Superseded => return None,
+            _ => &r.path,
         };
         if self.rel == Path::new(primary) || self.root != r.worktree {
             return None;
@@ -276,6 +276,7 @@ struct Photo {
     alpha: bool,
 }
 struct Loaded {
+    recorded_media: Option<versions::Media>,
     comparison: Option<comparison::Comparison>,
     path: PathBuf,
     sha: String,
@@ -294,7 +295,8 @@ fn inspect(item: &Item) -> Result<Loaded> {
 }
 fn inspect_active(item: &Item, active: impl Fn() -> bool) -> Result<Loaded> {
     let mut data = decode_output(item, &active)?;
-    data.comparison = comparison::Comparison::load(item, &data, active)?;
+    data.comparison = comparison::Comparison::load(item, &data, &active)?;
+    data.recorded_media = versions::Media::closed_review(item, &data, &active)?;
     Ok(data)
 }
 fn decode_output(item: &Item, active: impl Fn() -> bool) -> Result<Loaded> {
@@ -358,11 +360,7 @@ fn decode_bounded(item: &Item, active: impl Fn() -> bool, limit_mib: u64) -> Res
             );
         } else {
             ensure!(r.sha256 == sha, "Submission changed · request a new review");
-            if r.status == ReviewStatus::Imported {
-                // A saved receipt names the imported folder. Never rediscover
-                // attachments in a newer staging revision with the same name.
-                included = studio_core::review::included_files(r)?;
-            } else if r.status == ReviewStatus::Pending {
+            if r.status == ReviewStatus::Pending {
                 included = studio_core::review::verify_included_files(r)?;
                 // The parent can be accepted without opening each sidecar.
                 // Never offer import when a companion is only a pointer.
@@ -386,10 +384,15 @@ fn decode_bounded(item: &Item, active: impl Fn() -> bool, limit_mib: u64) -> Res
                         sidecar.name
                     );
                 }
+            } else {
+                // Use the original manifest for decided reviews, even if the
+                // worktree now contains other files with similar names.
+                included = studio_core::review::included_files(r)?;
             }
         }
     }
     let mut result = Loaded {
+        recorded_media: None,
         comparison: None,
         path,
         sha,
@@ -527,6 +530,7 @@ pub(super) struct Browser {
     presentation: presentation::Presentation,
     files: Vec<Item>,
     chosen: Option<Item>,
+    exact_on_scan: bool,
     loading: bool,
     limited: bool,
     loaded: Option<Loaded>,
@@ -967,6 +971,7 @@ impl StudioApp {
                 b.scan = false;
                 b.limited = limit;
                 let from_project = prefer.is_some();
+                let exact = std::mem::take(&mut b.exact_on_scan);
                 let select = if let Some(p) = prefer {
                     // A Project card names an exact file. A same-path review from
                     // a role worktree must never replace the file the user chose.
@@ -990,6 +995,10 @@ impl StudioApp {
                         b.files.insert(0, item.clone());
                         Some(item)
                     })
+                } else if exact {
+                    b.chosen.as_ref()
+                        .and_then(|old| b.files.iter().find(|item| item.id() == old.id()))
+                        .cloned()
                 } else {
                     b.chosen
                         .as_ref()
@@ -1002,6 +1011,9 @@ impl StudioApp {
                 } else {
                     b.release(cx);
                     b.chosen = None;
+                    if exact {
+                        b.error = Some("This revision is unavailable or superseded. Open the current submission from its task.".into());
+                    }
                 }
                 cx.notify();
             });
@@ -1089,14 +1101,21 @@ impl StudioApp {
                         });
                         // A reviewed model must never reopen a mutable staging folder
                         // after the snapshot worker rejected a linked file.
-                        let preview = data.comparison.as_ref().and_then(|c| c.media.proposed());
+                        let preview = data.comparison.as_ref().and_then(|c| c.media.proposed())
+                            .or_else(|| data.recorded_media.as_ref().and_then(versions::Media::proposed));
                         let blocked = data.comparison.is_some() && preview.is_none()
                             && matches!(it.extension().as_str(), "glb" | "gltf");
                         if let Some(kind) =
-                            kind.filter(|k| !blocked && data.photo.is_none() && it.can_render(*k))
+                            kind.filter(|k| {
+                                let verified_source = it.review.as_ref().is_none_or(|r| {
+                                    r.status == ReviewStatus::Pending || data.recorded_media.is_some()
+                                });
+                                verified_source && !blocked && data.photo.is_none() && it.can_render(*k)
+                            })
                         {
                             let viewer = cx.new(|_| AssetPreview::in_review());
-                            let previews = review.map(|r| r.previews.clone()).unwrap_or_default();
+                            let previews = review.filter(|r| r.status == ReviewStatus::Pending)
+                                .map(|r| r.previews.clone()).unwrap_or_default();
                             let report = review.map(|r| r.auto_report.clone()).unwrap_or_default();
                             let path = preview.unwrap_or(&data.path).to_owned();
                             let model = if from_project && it.source == "Project" && it.review.is_none()
@@ -2148,6 +2167,9 @@ impl StudioApp {
                             }),
                     )
                     .child(r.notes.clone());
+                if let Some(feedback) = r.feedback.as_deref().filter(|text| !text.trim().is_empty()) {
+                    info = info.child(section("REVIEW FEEDBACK")).child(feedback.to_owned());
+                }
                 if let Some(dest) = r
                     .destination
                     .as_ref()
@@ -3311,6 +3333,7 @@ impl StudioApp {
         browser.leave_tool_set(cx);
         browser.release(cx);
         browser.choose(it, cx);
+        browser.exact_on_scan = true;
         self.show_outputs(None, cx);
     }
 }

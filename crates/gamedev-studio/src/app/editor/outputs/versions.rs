@@ -45,6 +45,58 @@ impl Media {
         }
     }
 
+    pub(super) fn closed_review(
+        item: &Item,
+        output: &Loaded,
+        active: &impl Fn() -> bool,
+    ) -> Result<Option<Self>> {
+        let Some(r) = item.review.as_ref().filter(|r| r.status != ReviewStatus::Pending) else {
+            return Ok(None);
+        };
+        let kind = if item.parent_submission().is_some() {
+            match item.category() {
+                "3D" => AssetKind::Model,
+                "Audio" => AssetKind::Audio,
+                _ => return Ok(None),
+            }
+        } else {
+            r.kind
+        };
+        if output.photo.is_some()
+            || !matches!(kind, AssetKind::Model | AssetKind::Animation | AssetKind::Audio)
+            || !item.can_render(kind)
+        {
+            return Ok(None);
+        }
+        let primary = IncludedFile {
+            name: item.name(),
+            bytes: output.bytes,
+            sha256: output.sha.clone(),
+        };
+        let files = studio_core::review::included_files(r)?;
+        if matches!(item.extension().as_str(), "glb" | "gltf") {
+            let row = |file: IncludedFile| ImportChange {
+                destination: item.rel.with_file_name(&file.name).to_string_lossy().into_owned(),
+                current: None,
+                proposed: file,
+            };
+            let primary = row(primary);
+            let files: Vec<_> = files.into_iter().map(row).collect();
+            return model::prepare(item, &primary, &files, active).map(Some);
+        }
+
+        let dir = tempfile::Builder::new().prefix("mags-recorded-review-").tempdir()?;
+        let mut remaining = LIMIT.checked_sub(primary.bytes).context("Review exceeds 128 MiB")?;
+        let main = copy_verified(item, &primary, dir.path(), active)?;
+        if kind == AssetKind::Model && item.parent_submission().is_none() {
+            for file in &files {
+                remaining = remaining.checked_sub(file.bytes).context("Review exceeds 128 MiB")?;
+                copy_verified(&item.attachment(file), file, dir.path(), active)?;
+            }
+        }
+        Ok(Some(Self { single: Some((dir, main)), ..Default::default() }))
+    }
+
     pub(super) fn proposed(&self) -> Option<&Path> {
         self.pair
             .as_ref()
