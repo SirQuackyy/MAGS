@@ -7,6 +7,9 @@ use std::sync::Weak;
 use studio_core::engine::Studio;
 use serde::{Deserializer, Serializer};
 
+#[cfg(target_os = "macos")]
+pub(super) mod cross_window;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(in crate::app::editor) struct Tabs([Option<Tab>; 6]);
 
@@ -265,7 +268,7 @@ impl Placement {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct DropTarget {
     group: TabGroup,
     index: Option<usize>,
@@ -443,7 +446,6 @@ pub(in crate::app::editor) fn strip(
     let mode = e.mode;
     let placement = e.layouts.tools[mode as usize];
     let tabs = *group.list(&placement);
-    let main = e.windows.main == Some(w.window_handle());
     let offer_move = e.dock.moving_tab.as_ref().is_some_and(|moving| {
         accepts_tabs && moving.group != group && tabs.0.contains(&None)
     });
@@ -454,6 +456,8 @@ pub(in crate::app::editor) fn strip(
         .id(group.drop_id())
         .track_scroll(group.scroll(&e.dock))
         .overflow_x_scroll();
+    #[cfg(target_os = "macos")]
+    let painted = cross_window::PaintedStrip::register(e, w, group, accepts_tabs);
     for (index, tab) in tabs.iter().enumerate() {
         let measure = |button: gpui::Stateful<gpui::Div>, _remove: bool| {
             #[cfg(debug_assertions)]
@@ -506,7 +510,7 @@ pub(in crate::app::editor) fn strip(
                                 b.tooltip(crate::app::perf::tip(labels.join("\n")))
                             })
                         })
-                        .when(main, |button| {
+                        .map(|button| {
                             TabDrag {
                                 tab,
                                 group,
@@ -521,9 +525,12 @@ pub(in crate::app::editor) fn strip(
                             }
                             .bind(button, cx)
                         })
-                        .when(main, |button| drop_on(
-                            button, DropTarget { group, index: Some(index) }, accepts_tabs, cx,
-                        ))
+                        .map(|button| {
+                            let target = DropTarget { group, index: Some(index) };
+                            #[cfg(target_os = "macos")]
+                            let button = painted.decorate(button, target, e);
+                            drop_on(button, target, accepts_tabs, cx)
+                        })
                         .hover(|d| d.bg(rgb(0x37527a)))
                         .on_click(cx.listener(move |app, _, w, cx| {
                             if app.editor.dock.moving_tab.is_some() || !valid(app, w, cx, mode, placement, &visit, group) {
@@ -574,8 +581,13 @@ pub(in crate::app::editor) fn strip(
             .text_color(rgb(0xb8d6ff))
             .child(label)
             .children(super::edges::mark(e, group.drop_id()));
-        strip = strip.child(drop_on(target, DropTarget { group, index: None }, true, cx));
+        let append = DropTarget { group, index: None };
+        #[cfg(target_os = "macos")]
+        let target = painted.decorate(target, append, e);
+        strip = strip.child(drop_on(target, append, true, cx));
     }
+    #[cfg(target_os = "macos")]
+    let strip = cross_window::capture(strip, group, cx);
     Some(strip.into_any_element())
 }
 
@@ -583,8 +595,13 @@ pub(in crate::app::editor) struct MovingTab {
     token: Arc<()>,
     group: TabGroup,
     tab: Tab,
+    #[cfg(target_os = "macos")]
+    source: TabDrag,
+    #[cfg(target_os = "macos")]
+    cross_target: Option<cross_window::Destination>,
 }
 
+#[derive(Clone)]
 struct TabDrag {
     tab: Tab,
     group: TabGroup,
@@ -603,7 +620,6 @@ impl TabDrag {
         self.window == w.window_handle()
             && self.size == w.viewport_size()
             && self.layouts == app.editor.layouts
-            && app.editor.windows.main == Some(self.window)
             && valid(app, w, cx, self.mode, self.placement, &self.visit, self.group)
             && match (&self.owner, app.backend.studio()) {
                 (None, None) => true,
@@ -613,6 +629,16 @@ impl TabDrag {
     }
 
     fn owns_drop(&self, app: &StudioApp, w: &Window, cx: &gpui::App) -> bool {
+        self.captured(app, w, cx)
+            && {
+                #[cfg(target_os = "macos")]
+                { cross_window::under_pointer(w, w.mouse_position()) }
+                #[cfg(not(target_os = "macos"))]
+                { true }
+            }
+    }
+
+    fn captured(&self, app: &StudioApp, w: &Window, cx: &gpui::App) -> bool {
         self.current(app, w, cx) && app.pane_focus(w).is_focused(w)
             && app.editor.dock.moving_tab.as_ref().is_some_and(|moving| Arc::ptr_eq(&moving.token, &self.token))
     }
@@ -634,6 +660,10 @@ impl TabDrag {
                         s.editor.dock.leave_asset_row();
                         s.editor.dock.moving_tab = Some(MovingTab {
                             token: token.clone(), group: source.group, tab: source.tab,
+                            #[cfg(target_os = "macos")]
+                            source: source.clone(),
+                            #[cfg(target_os = "macos")]
+                            cross_target: None,
                         });
                         cx.notify();
                     }
@@ -676,16 +706,29 @@ fn drop_on(
             {
                 return;
             }
-            let Some((updated, index)) = target.apply(source.placement, source.tab, source.group) else {
-                return;
-            };
-            let e = &mut app.editor;
-            e.dock.moving_tab = None;
-            e.layouts.tools[e.mode as usize] = updated;
-            target.group.scroll(&e.dock).scroll_to_item(index);
-            e.save_layout();
-            cx.notify();
+            apply_drop(app, source, target, cx);
         }))
+}
+
+fn apply_drop(
+    app: &mut StudioApp,
+    source: &TabDrag,
+    target: DropTarget,
+    cx: &mut Context<StudioApp>,
+) -> bool {
+    let Some((mut updated, index)) = target.apply(source.placement, source.tab, source.group) else {
+        return false;
+    };
+    if app.tab == source.tab {
+        updated.remember_floating_tab(source.tab);
+    }
+    let e = &mut app.editor;
+    e.dock.moving_tab = None;
+    e.layouts.tools[e.mode as usize] = updated;
+    target.group.scroll(&e.dock).scroll_to_item(index);
+    e.save_layout();
+    cx.notify();
+    true
 }
 
 /// Reserve edge targets away from the tab strip. Every target previews a fit

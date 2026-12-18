@@ -159,6 +159,8 @@ pub(super) struct Dock {
     pub extra_tab_scroll: [gpui::ScrollHandle; tabs::TabGroup::EXTRA.len()],
     pub moving: Option<std::sync::Arc<()>>,
     pub moving_tab: Option<tabs::MovingTab>,
+    #[cfg(target_os = "macos")]
+    pub tab_drop_strips: tabs::cross_window::Strips,
     pub context: ContextTab,
     pub tree: bool,
     pub scene_focus: bool,

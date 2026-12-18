@@ -1,0 +1,261 @@
+//! Track the native pointer for a tab drag captured by an editor window.
+//! GPUI's outbound drag payload is a file export, so tabs stay in process.
+use super::*;
+use gpui::{AnyWindowHandle, Bounds, Pixels, Point, Size};
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSView, NSWindow};
+use objc2_foundation::NSPoint;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::{
+    cell::{Cell, RefCell},
+    rc::{Rc, Weak as RcWeak},
+};
+
+#[derive(Default)]
+pub(in crate::app::editor) struct Strips(RefCell<[RcWeak<PaintedStrip>; TabGroup::ALL.len()]>);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Destination {
+    window: AnyWindowHandle,
+    target: DropTarget,
+}
+
+const APPEND: usize = 6;
+
+pub(super) struct PaintedStrip {
+    window: AnyWindowHandle,
+    viewport: Size<Pixels>,
+    layout: layout::Layouts,
+    visit: Weak<()>,
+    accepts_tabs: bool,
+    hits: [Cell<Option<Bounds<Pixels>>>; APPEND + 1],
+}
+
+impl PaintedStrip {
+    pub(super) fn register(
+        e: &Editor,
+        w: &Window,
+        group: TabGroup,
+        accepts_tabs: bool,
+    ) -> Rc<Self> {
+        let strip = Rc::new(Self {
+            window: w.window_handle(),
+            viewport: w.viewport_size(),
+            layout: e.layouts,
+            visit: Arc::downgrade(&e.dock.visit_token),
+            accepts_tabs,
+            hits: Default::default(),
+        });
+        e.dock.tab_drop_strips.0.borrow_mut()[group as usize] = Rc::downgrade(&strip);
+        strip
+    }
+
+    pub(super) fn decorate(
+        self: &Rc<Self>,
+        button: Stateful<Div>,
+        target: DropTarget,
+        e: &Editor,
+    ) -> Stateful<Div> {
+        let index = target.index.unwrap_or(APPEND);
+        let strip = self.clone();
+        let over = e
+            .dock
+            .moving_tab
+            .as_ref()
+            .and_then(|moving| moving.cross_target)
+            == Some(Destination {
+                window: self.window,
+                target,
+            });
+        button
+            .relative()
+            .when(over, |button| {
+                button.bg(rgb(0x2858c9)).text_color(rgb(0xffffff))
+            })
+            .child(
+                gpui::canvas(
+                    move |bounds, w, _| {
+                        strip.hits[index].set(Some(bounds.intersect(&w.content_mask().bounds)));
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+    }
+}
+
+fn native_window(w: &Window) -> Option<objc2::rc::Retained<NSWindow>> {
+    let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(w).ok()?.as_raw() else {
+        return None;
+    };
+    // GPUI returns its retained NSView, valid for the borrowed Window.
+    // All callers run in GPUI's main-thread window callbacks.
+    unsafe { handle.ns_view.cast::<NSView>().as_ref() }.window()
+}
+
+fn native_point(w: &Window, point: Point<Pixels>) -> Option<(NSPoint, isize)> {
+    let mtm = MainThreadMarker::new()?;
+    let window = native_window(w)?;
+    let native = NSPoint::new(
+        f32::from(point.x) as f64,
+        f32::from(w.viewport_size().height - point.y) as f64,
+    );
+    let global = window.convertPointToScreen(native);
+    let top = NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(global, 0, mtm);
+    Some((global, top))
+}
+
+pub(super) fn under_pointer(w: &Window, point: Point<Pixels>) -> bool {
+    let Some((_, top)) = native_point(w, point) else {
+        // GPUI's simulated window has no native view.
+        return true;
+    };
+    native_window(w).is_some_and(|window| window.windowNumber() == top)
+}
+
+fn destination(
+    app: &StudioApp,
+    source: &TabDrag,
+    position: Point<Pixels>,
+    w: &Window,
+    cx: &mut Context<StudioApp>,
+) -> Option<Destination> {
+    let (global, top) = native_point(w, position)?;
+    if native_window(w)?.windowNumber() == top {
+        return None;
+    }
+    let strips = app.editor.dock.tab_drop_strips.0.borrow();
+    TabGroup::ALL.into_iter().find_map(|group| {
+        let strip = strips[group as usize].upgrade()?;
+        if !strip.accepts_tabs
+            || strip.window == source.window
+            || strip.layout != source.layouts
+            || !strip.visit.ptr_eq(&source.visit)
+        {
+            return None;
+        }
+        let detached = Group::tool(group);
+        let owns_group = if app.editor.windows.main == Some(strip.window) {
+            !detached.is_some_and(|g| app.editor.detached(g))
+        } else {
+            detached.is_some_and(|g| app.editor.owns_pane(g, strip.window))
+        };
+        if !owns_group {
+            return None;
+        }
+        let local = strip
+            .window
+            .update(cx, |_, target, _| {
+                let window = native_window(target)?;
+                if window.windowNumber() != top || target.viewport_size() != strip.viewport {
+                    return None;
+                }
+                let point = window.convertPointFromScreen(global);
+                Some(gpui::point(
+                    px(point.x as f32),
+                    strip.viewport.height - px(point.y as f32),
+                ))
+            })
+            .ok()??;
+        strip.hits.iter().enumerate().find_map(|(index, hit)| {
+            let bounds = hit.get()?;
+            if bounds.size.width <= px(0.)
+                || bounds.size.height <= px(0.)
+                || !bounds.contains(&local)
+            {
+                return None;
+            }
+            let target = DropTarget {
+                group,
+                index: (index != APPEND).then_some(index),
+            };
+            target.apply(source.placement, source.tab, source.group)?;
+            Some(Destination {
+                window: strip.window,
+                target,
+            })
+        })
+    })
+}
+
+pub(super) fn capture(
+    strip: Stateful<Div>,
+    group: TabGroup,
+    cx: &Context<StudioApp>,
+) -> Stateful<Div> {
+    let release = cx.listener(move |app, event: &gpui::MouseUpEvent, w, cx| {
+        let Some(moving) = app
+            .editor
+            .dock
+            .moving_tab
+            .as_ref()
+            .filter(|m| m.group == group)
+        else {
+            return;
+        };
+        let source = moving.source.clone();
+        if !source.captured(app, w, cx) {
+            return;
+        }
+        // Resolve again on release. A window may have moved or become obscured
+        // between the last drag event and mouse-up.
+        let Some(destination) = destination(app, &source, event.position, w, cx) else {
+            return;
+        };
+        let activate = app.tab == source.tab
+            || (source.group.extra() && source.group.list(&source.placement).iter().count() == 1);
+        if apply_drop(app, &source, destination.target, cx) {
+            cx.stop_active_drag(w);
+            cx.stop_propagation();
+            if activate {
+                let app = cx.weak_entity();
+                cx.defer(move |cx| {
+                    let _ = destination.window.update(cx, |_, w, cx| {
+                        let _ = app.update(cx, |app, cx| {
+                            if app.editor_unobstructed()
+                                && app.editor.mode == source.mode
+                                && app.editor.layouts.tools[source.mode as usize]
+                                    .tab_group(source.tab)
+                                    == destination.target.group
+                            {
+                                w.activate_window();
+                                w.focus(&app.pane_focus(w), cx);
+                            }
+                        });
+                    });
+                });
+            }
+        }
+    });
+    let release = Rc::new(release);
+    strip
+        .on_drag_move(
+            cx.listener(move |app, event: &gpui::DragMoveEvent<TabDrag>, w, cx| {
+                let Some(source) = event.dragged_item().downcast_ref::<TabDrag>() else {
+                    return;
+                };
+                if source.group != group || !source.captured(app, w, cx) {
+                    return;
+                }
+                let destination = destination(app, source, event.event.position, w, cx);
+                if let Some(moving) = app
+                    .editor
+                    .dock
+                    .moving_tab
+                    .as_mut()
+                    .filter(|moving| moving.cross_target != destination)
+                {
+                    moving.cross_target = destination;
+                    cx.notify();
+                }
+            }),
+        )
+        .on_mouse_up(gpui::MouseButton::Left, {
+            let release = release.clone();
+            move |event, w, cx| release(event, w, cx)
+        })
+        .on_mouse_up_out(gpui::MouseButton::Left, move |event, w, cx| {
+            release(event, w, cx)
+        })
+}
