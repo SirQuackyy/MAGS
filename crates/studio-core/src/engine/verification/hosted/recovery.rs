@@ -43,7 +43,7 @@ pub(super) fn directory(account: Uuid, project: Uuid) -> Result<PathBuf> {
         .join("hosted-recovery-v1").join(account.to_string()).join(project.to_string()))
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Record {
     pub request: Uuid,
     pub worker: Uuid,
@@ -52,6 +52,17 @@ pub(super) struct Record {
     pub lease_digest: String,
     boot: Option<Boot>,
     reaped: bool,
+}
+
+/// The guardian receives only a sealed terminal record. It never receives the
+/// enrollment key or the ability to sign a verification receipt.
+#[derive(Serialize, Deserialize)]
+pub(super) struct StopWitness {
+    pub account: Uuid,
+    pub project: Uuid,
+    request: Uuid,
+    initial: [u8; 32],
+    terminal: Vec<u8>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -75,23 +86,28 @@ impl Record {
 
     pub(super) fn write(&self, root: &Path, key: &[u8; 32], replacing: bool) -> Result<()> {
         fs::create_dir_all(root)?;
-        let mut temp = tempfile::NamedTempFile::new_in(root)?;
-        let tag: [u8; 32] = hmac::sign(&record_key(key), &serde_json::to_vec(self)?)
-            .as_ref().try_into()?;
-        serde_json::to_writer(&mut temp, &serde_json::json!({"record":self,"tag":tag}))?;
-        temp.flush()?;
-        temp.as_file().sync_all()?;
-        let target = root.join(format!("{}.json", self.request));
-        if replacing {
-            temp.persist(target)?;
-        } else {
-            temp.persist_noclobber(target)?;
-        }
-        #[cfg(unix)]
-        fs::File::open(root)?.sync_all()?;
-        Ok(())
+        let _lock = journal_lock(root)?;
+        persist(root, self.request, &self.seal(key)?, replacing)
     }
 
+    fn seal(&self, key: &[u8; 32]) -> Result<Vec<u8>> {
+        let tag: [u8; 32] = hmac::sign(&record_key(key), &serde_json::to_vec(self)?)
+            .as_ref().try_into()?;
+        Ok(serde_json::to_vec(&serde_json::json!({"record":self,"tag":tag}))?)
+    }
+
+    pub(super) fn witness(&self, account: Uuid, project: Uuid, key: &[u8; 32]) -> Result<StopWitness> {
+        ensure!(!self.reaped, "Hosted Editor is already recorded as stopped");
+        let mut reaped = self.clone();
+        reaped.reaped = true;
+        Ok(StopWitness {
+            account, project, request: self.request,
+            initial: ring::digest::digest(&ring::digest::SHA256, &self.seal(key)?).as_ref().try_into()?,
+            terminal: reaped.seal(key)?,
+        })
+    }
+
+    #[cfg(test)]
     pub(super) fn mark_reaped(&mut self, root: &Path, key: &[u8; 32]) -> Result<()> {
         self.reaped = true;
         self.write(root, key, true)
@@ -102,6 +118,51 @@ impl Record {
     }
 }
 
+impl StopWitness {
+    pub(super) fn publish(&self, root: &Path) -> Result<()> {
+        let _lock = journal_lock(root)?;
+        let path = root.join(format!("{}.json", self.request));
+        let Some(initial) = journal_bytes(&path) else { return Ok(()) };
+        if ring::digest::digest(&ring::digest::SHA256, &initial).as_ref() != self.initial {
+            return Ok(());
+        }
+        let terminal: Sealed = serde_json::from_slice(&self.terminal)?;
+        ensure!(self.terminal.len() <= 2048 && terminal.record.request == self.request
+            && terminal.record.reaped, "Invalid hosted stop witness");
+        persist(root, self.request, &self.terminal, true)
+    }
+}
+
+fn journal_lock(root: &Path) -> Result<fs::File> {
+    let file = fs::OpenOptions::new().create(true).truncate(false).read(true).write(true)
+        .open(root.join(".publish.lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+fn persist(root: &Path, request: Uuid, content: &[u8], replacing: bool) -> Result<()> {
+    let mut temporary = tempfile::NamedTempFile::new_in(root)?;
+    temporary.write_all(content)?;
+    temporary.as_file().sync_all()?;
+    let target = root.join(format!("{request}.json"));
+    if replacing {
+        temporary.persist(target)?;
+    } else {
+        temporary.persist_noclobber(target)?;
+    }
+    #[cfg(unix)]
+    fs::File::open(root)?.sync_all()?;
+    Ok(())
+}
+
+fn journal_bytes(path: &Path) -> Option<Vec<u8>> {
+    let stat = fs::symlink_metadata(path).ok()?;
+    if !stat.is_file() || stat.len() > 2048 {
+        return None;
+    }
+    fs::read(path).ok()
+}
+
 pub(super) fn stopped_records(root: &Path, read_key: impl Fn(Uuid) -> Option<VerifierKey>) -> Vec<(Record, VerifierKey)> {
     let Ok(entries) = fs::read_dir(root) else { return Vec::new() };
     let boot = std::cell::OnceCell::new();
@@ -110,11 +171,7 @@ pub(super) fn stopped_records(root: &Path, read_key: impl Fn(Uuid) -> Option<Ver
         if path.extension().and_then(|x| x.to_str()) != Some("json") {
             return None;
         }
-        let stat = fs::symlink_metadata(&path).ok()?;
-        if !stat.is_file() || stat.len() > 2048 {
-            return None;
-        }
-        let Sealed {record,tag} = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
+        let Sealed {record,tag} = serde_json::from_slice(&journal_bytes(&path)?).ok()?;
         if path.file_stem()?.to_str()?.parse::<Uuid>().ok()? != record.request {
             return None;
         }
@@ -126,7 +183,9 @@ pub(super) fn stopped_records(root: &Path, read_key: impl Fn(Uuid) -> Option<Ver
 }
 
 pub(super) fn forget(root: &Path, request: Uuid) {
-    let _ = fs::remove_file(root.join(format!("{request}.json")));
+    if let Ok(_lock) = journal_lock(root) {
+        let _ = fs::remove_file(root.join(format!("{request}.json")));
+    }
 }
 
 #[cfg(test)]

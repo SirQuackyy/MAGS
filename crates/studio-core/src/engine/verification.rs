@@ -16,7 +16,7 @@ mod hosted;
 mod handoff;
 pub(super) use handoff::{workflow_job, HostedProof};
 pub use hosted::{candidate_environment, fetch_hosted_candidate, run_hosted_candidate, CandidateEvidence, CandidateLease, HostedCandidate};
-pub use hosted::{HostedSession, VerifierKey, VerifierScope};
+pub use hosted::{run_hosted_unity_guardian, HostedSession, VerifierKey, VerifierScope, HOSTED_UNITY_GUARDIAN_ARG};
 // v5 seals Unity's console evidence at exit. Legacy failures can be
 // checked once on this verifier without re-running the producing tasks.
 pub(super) const POLICY: &str = "unity-verified-v5";
@@ -435,6 +435,7 @@ async fn run_stage(
     names: Option<&BTreeSet<String>>,
     _fixture: bool,
     active: Option<&(dyn Fn() -> bool + Sync)>,
+    guardian: Option<&mut hosted::guardian::Guardian>,
 ) -> Result<(String, String, Option<String>, Vec<String>)> {
     scratch.ensure_current()?;
     let dir = scratch.path();
@@ -475,18 +476,34 @@ async fn run_stage(
             .env("MAGS_FIXTURE_XML", &xml);
     }
     scratch.ensure_current()?;
-    let mut child = cmd.spawn()?;
-    let status = tokio::select! {
-        biased;
-        error = scratch.invalidated() => {
-            let _ = child.kill().await;
-            return Err(error);
-        },
-        _ = until_inactive(active) => {
-            child.kill().await?;
-            return Err(hosted::EditorStopped.into());
-        },
-        status = child.wait() => status?,
+    let status = if let Some(guardian) = guardian {
+        guardian.start(&cmd).await?;
+        tokio::select! {
+            biased;
+            error = scratch.invalidated() => {
+                guardian.close().await?;
+                return Err(error);
+            },
+            _ = until_inactive(active) => {
+                guardian.close().await?;
+                return Err(hosted::EditorStopped.into());
+            },
+            status = guardian.wait() => status?,
+        }
+    } else {
+        let mut child = cmd.spawn()?;
+        tokio::select! {
+            biased;
+            error = scratch.invalidated() => {
+                let _ = child.kill().await;
+                return Err(error);
+            },
+            _ = until_inactive(active) => {
+                child.kill().await?;
+                return Err(hosted::EditorStopped.into());
+            },
+            status = child.wait() => status?.into(),
+        }
     };
     scratch.ensure_current()?;
     if !status.success() {

@@ -55,7 +55,7 @@ mod slots;
 mod project_graph;
 mod verification;
 pub use verification::{candidate_environment, fetch_hosted_candidate, run_hosted_candidate, CandidateEvidence, CandidateLease, HostedCandidate};
-pub use verification::{HostedSession, VerifierKey, VerifierScope};
+pub use verification::{run_hosted_unity_guardian, HostedSession, VerifierKey, VerifierScope, HOSTED_UNITY_GUARDIAN_ARG};
 pub(crate) mod manifest;
 mod planning;
 mod pause;
