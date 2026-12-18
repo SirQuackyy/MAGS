@@ -341,6 +341,7 @@ Engine action rows total 293, including 37 added, 93 covered, 108 human-only and
 | Polish pass | `polish_pass` (tweak.rs) | `feel_apply`, `backlog` | covered |  |
 | apply tweak preset | `tweak_apply_preset` (tweak.rs) | `tweak_set` | covered |  |
 | keep play-mode changes | `tweak_keep` (tweak.rs) | — | human-only |  |
+| Apply reviewed play-mode changes | `tweak_apply_review` (tweak.rs) | — | human-only | The desktop confirms the selected changes against the exact Git revision before applying them through Unity Undo. |
 | Tweak tab | `tweak_list` (tweak.rs) | `tweak_list` | covered |  |
 | keep play-mode changes | `tweak_pending` (tweak.rs) | — | human-only |  |
 | Tweak slider | `tweak_set` (tweak.rs) | `tweak_set` | covered |  |
@@ -377,6 +378,7 @@ Engine action rows total 293, including 37 added, 93 covered, 108 human-only and
 | Localization QA: shorten / widen / font fallback | `l10n_qa_act` (l10n_qa.rs) | `backlog` | covered | agents queue the fix; the studio action is a UI click |
 | 2D animation tab | `anim2d_specs` (anim2d.rs) | `sprite_frames_generate`, `spritesheet_pack` | covered |  |
 | 2D animation: pack & import | `anim2d_import` (anim2d.rs) | `spritesheet_import` | covered |  |
+| 2D animation: install an approved sheet | `anim2d_reviewed_install` (anim2d.rs) | — | human-only | The desktop reviews the approved atlas and manifest and confirms the clip paths in the attached Editor. |
 | 2D animation: rig | `anim2d_rig` (anim2d.rs) | `rig2d_setup` | covered |  |
 
 ## Studio jobs (`studio_job`)
