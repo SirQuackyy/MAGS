@@ -156,6 +156,11 @@ the previous sheet, even if the new operation fails. A failed save leaves
 the scene available in Unity for recovery. A build with saving disabled
 requires an already open scene.
 
+For a recorded `cutscene_preview` run, choose **Inspect saved capture**
+from the Workflow event. Review shows the retained contact sheet and the
+individual camera frames beside Scene. Each frame filename includes its
+shot and sample time. Press Escape to return to the original event.
+
 **Storyboards:** *Generate storyboard* makes one concept frame per shot that
 has none (≤ 12 per click). It uses the OpenAI Images API with your
 `OPENAI_API_KEY` (each image is a paid call) and the style bible. Frames are
