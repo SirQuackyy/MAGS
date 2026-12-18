@@ -838,6 +838,22 @@ impl SessionHost {
                         }
                         continue;
                     }
+                    if let Some(raw)=line.strip_prefix("MAGS_VERIFICATION_STORAGE ") {
+                        if watching && raw.len()<=512 {
+                            if let Ok(value)=serde_json::from_str::<serde_json::Value>(raw) {
+                                if let (Some(job), Some(bytes))=(value["job"].as_str(),value["additionalBytes"].as_u64()) {
+                                    if !job.is_empty() && job.len()<=96 && bytes>0
+                                        && job.bytes().all(|c|c.is_ascii_alphanumeric()||b"_.-".contains(&c)) {
+                                        let mib=bytes.div_ceil(1024*1024);
+                                        b.log(Level::Warn,"verification",format!(
+                                            "Verification for {job} is waiting for storage. Free at least {mib} MiB on this Mac to continue."
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     if line.starts_with("MAGS_VERIFICATION_") {
                         if watching && verifier.handle_message(&line).await.is_err() {
                             b.log(Level::Warn,"verification","Hosted verification command could not be applied.");
