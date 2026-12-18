@@ -146,6 +146,8 @@ the main thread; do not `await` inside them.
   Samples are taken once per Editor update (≈ once per player frame).
 * PlayMode `run_tests` refuses to start while open scenes are dirty (the Test
   Runner would block on a save dialog) unless `saveDirtyScenes: true`.
+  When the test framework exposes its active-run check, the bridge waits for
+  cleanup to finish before returning results or runner errors.
 * Batch mode: `Unity.exe -batchmode -projectPath <p> -executeMethod
   Studio.AgentBridge.BatchEntry.Run -agentbridgeRequest <req.json>
   -agentbridgeResponse <resp.json> -logFile <log>` (no `-quit`). Exit code 0 =

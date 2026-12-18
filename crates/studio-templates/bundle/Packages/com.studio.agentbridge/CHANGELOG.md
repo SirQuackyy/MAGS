@@ -3,6 +3,10 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.10.3]
+
+- Wait for Unity Test Framework teardown before closing a batch Editor to prevent orphaned PlayMode test scenes.
+
 ## [0.10.2]
 
 - Locate the C# compiler in Unity 6.5's bundled SDK for live evaluation on macOS.
