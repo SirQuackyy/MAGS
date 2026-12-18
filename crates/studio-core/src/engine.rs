@@ -2340,6 +2340,10 @@ impl Studio {
         let tasks = self.db.tasks(idea)?;
         let (node, previous_thread, _) = tasks.iter().find(|(n, _, _)| n.id == task_id).cloned().context("task not found")?;
         let role = node.role;
+        if let Some(status) = self.resume_saved_verification(idea, &node).await? {
+            self.emit(StudioEvent::Task { idea: idea.into(), task: task_id.into(), status });
+            return Ok(());
+        }
 
         // Planning sessions remain read-only. An approved Docs deliverable has
         // a scoped checkout, and goes through the same role audit as any code.
@@ -2589,17 +2593,22 @@ impl Studio {
                     return self.handle_failure(idea, task_id, &why, &final_summary).await;
                 }
             }
-            if status==TaskStatus::Done{
-                self.seal_delivery(idea,&node,&wt,&final_summary).await?;
+            let status = if status == TaskStatus::Done {
+                self.finish_or_wait_for_verification(idea, &node, &wt, &final_summary).await?
             } else {
                 self.db.finish_task(idea, task_id, status, &final_summary)?;
-            }
+                status
+            };
             self.emit(StudioEvent::Task { idea: idea.into(), task: task_id.into(), status });
             self.emit(StudioEvent::Lane {
                 role,
                 idea: Some(idea.into()),
                 task: Some(task_id.into()),
-                state: if status == TaskStatus::AwaitingReview { LaneState::AwaitingReview } else { LaneState::Done },
+                state: match status {
+                    TaskStatus::AwaitingReview => LaneState::AwaitingReview,
+                    TaskStatus::Pending => LaneState::Stalled,
+                    _ => LaneState::Done,
+                },
                 detail: node.title.clone(),
                 tokens: None,
                 context_pct: None,
@@ -2772,14 +2781,21 @@ impl Studio {
         }
         for (n, _, summary) in self.db.tasks(idea)? {
             if n.role == role && n.status == TaskStatus::AwaitingReview && ((self.execution_plan(idea)?.is_none() && !self.load_dag(idea)?.parallel_role(role)) || self.task_checkout(idea,&n)?.0==wt) {
-                if let Err(err)=self.seal_delivery(idea,&n,wt,summary.as_deref().unwrap_or_default()).await{
-                    if !self.db.tasks(idea)?.iter().any(|(current,_,_)|current.id==n.id && current.status==TaskStatus::AwaitingReview) {continue;}
-                    let report=format!("Output verification failed: {err:#}. Inspect the submitted revision. Paid generation must not be repeated.");
-                    self.db.set_task_summary(idea,&n.id,&report)?;
-                    self.fail_task(idea,&n.id,&report);
-                    continue;
-                }
-                self.emit(StudioEvent::Task { idea: idea.into(), task: n.id, status: TaskStatus::Done });
+                let status = match self.finish_or_wait_for_verification(idea, &n, wt, summary.as_deref().unwrap_or_default()).await {
+                    Ok(status) => status,
+                    Err(err) => {
+                        if !self.db.tasks(idea)?.iter().any(|(current, _, _)|
+                            current.id == n.id && current.status == TaskStatus::AwaitingReview
+                        ) {
+                            continue;
+                        }
+                        let report = format!("Output verification failed: {err:#}. Inspect the submitted revision. Paid generation must not be repeated.");
+                        self.db.set_task_summary(idea, &n.id, &report)?;
+                        self.fail_task(idea, &n.id, &report);
+                        continue;
+                    }
+                };
+                self.emit(StudioEvent::Task { idea: idea.into(), task: n.id, status });
             }
         }
         Ok(())
@@ -3024,7 +3040,9 @@ impl Studio {
                                     }
                                     // Mark this verifier revision so the upgrade recovery
                                     // poller never repeats a genuine failure every cycle.
-                                    if ["unity-scratch-wait", "unity-editor-wait"].iter().all(|kind|
+                                    if e.chain().any(|cause| cause.is::<verification::storage::Hold>()) {
+                                        let _ = self.db.meta_delete(&format!("unity-verifier:{idea}"));
+                                    } else if ["unity-scratch-wait", "unity-editor-wait"].iter().all(|kind|
                                         self.db.meta_get(&format!("{kind}:{idea}")).ok().flatten().is_none())
                                     {
                                         let _ = self.db.meta_set(&format!("unity-verifier:{idea}"), verification::POLICY);

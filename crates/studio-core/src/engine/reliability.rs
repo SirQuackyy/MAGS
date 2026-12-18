@@ -220,7 +220,6 @@ impl Studio {
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(ids)
         })?;
-        let mut available_scratch = None;
         for id in ids {
             if self.executing.lock().contains(&id) || self.budget.blocks_idea(&id)
                 || qa_hold::require_clear(&self.db.tasks(&id)?).is_err() {
@@ -240,15 +239,7 @@ impl Studio {
             let waiting_for_space = self.db.meta_get(&format!("unity-scratch-wait:{id}"))?
                 .and_then(|value| value.parse::<u64>().ok());
             if let Some(bytes) = waiting_for_space {
-                let free = match available_scratch {
-                    Some(value) => value,
-                    None => {
-                        let value = crate::doctor::free_bytes(&std::env::temp_dir()).await.unwrap_or(0);
-                        available_scratch = Some(value);
-                        value
-                    }
-                };
-                if free < bytes {
+                if !verification::storage::check_job_storage(&self.paths.root, bytes) {
                     continue;
                 }
             }
@@ -269,10 +260,21 @@ impl Studio {
                     inspection = Some(raw);
                 }
             }
+            let failure = self.db.meta_get(&format!("merge-blocked:{id}"))?.unwrap_or_default();
+            let storage_retry = format!("merge-storage-retry-v1:{id}");
+            if let Some(needed) = verification::storage::needed_from_report(&failure) {
+                let allowed = self.db.meta_get(&storage_retry)?
+                    .and_then(|value| value.parse::<i64>().ok()).unwrap_or_default();
+                if allowed > crate::db::now_ms()
+                    || !verification::storage::check_job_storage(&self.paths.root, needed) {
+                    continue;
+                }
+            }
             self.can_automate()?;
-            self.log(Level::Info,"revalidation",format!("{id} · Resuming Unity verification. Completed tasks are preserved."));
+            self.log(Level::Info,"revalidation",format!("{id} · Rechecking Unity against the saved candidate. Completed tasks are preserved."));
             let result=self.clone().check_finished_merge(&id).await;
             if result.is_ok() {
+                self.db.meta_delete(&storage_retry)?;
                 if let Some(raw) = inspection {
                     // A phone may have opened a new review during the checks.
                     self.db.with(|c| {
@@ -282,11 +284,14 @@ impl Studio {
                 }
             }
             if let Err(e)=result {
-                if !self.draining() && !self.shutting_down.load(Ordering::Acquire)
+                if verification::storage::needed_from_report(&format!("{e:#}")).is_some() {
+                    self.db.meta_set(&storage_retry, &(crate::db::now_ms() + 60_000).to_string())?;
+                } else if !self.draining() && !self.shutting_down.load(Ordering::Acquire)
                     && !self.db.manually_paused(&id,None)? && !e.to_string().contains("already executing")
                     && self.db.meta_get(&format!("unity-scratch-wait:{id}"))?.is_none()
                     && self.executable_wait(&id)?.is_none() {
                     self.db.meta_set(&format!("unity-verifier:{id}"),verification::POLICY)?;
+                    self.db.meta_delete(&storage_retry)?;
                 }
                 self.log(Level::Warn,"revalidation",format!("{id} · {e:#}"));
             }

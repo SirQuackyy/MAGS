@@ -6,6 +6,57 @@ use std::{
 };
 
 const GIB: u64 = 1024 * 1024 * 1024;
+const WAIT_PREFIX: &str = "MAGS verification storage: need ";
+
+#[derive(Debug)]
+pub(crate) struct Hold {
+    pub(crate) needed: u64,
+}
+
+impl std::fmt::Display for Hold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{WAIT_PREFIX}{} bytes before Unity verification can resume", self.needed)
+    }
+}
+
+impl std::error::Error for Hold {}
+
+pub(crate) fn needed_from_report(text: &str) -> Option<u64> {
+    let (_, message) = text.split_once(WAIT_PREFIX)?;
+    let (bytes, _) = message.split_once(" bytes before Unity verification can resume")?;
+    bytes.parse::<u64>().ok().filter(|needed| *needed >= GIB)
+}
+
+pub(crate) fn disk_full(error: &anyhow::Error) -> bool {
+    error.chain().filter_map(|cause| cause.downcast_ref::<std::io::Error>()).any(|io| {
+        io.kind() == std::io::ErrorKind::StorageFull || io.raw_os_error() == Some(if cfg!(windows) { 112 } else { libc::ENOSPC })
+    })
+}
+
+pub(crate) fn classify_io(error: anyhow::Error, needed: u64) -> anyhow::Error {
+    if disk_full(&error) {
+        anyhow::Error::new(Hold { needed }).context(error)
+    } else {
+        error
+    }
+}
+
+pub(crate) fn check_job_storage(project: &Path, needed: u64) -> bool {
+    archive_ready(project) && roots().filter_map(|root| fs::canonicalize(root).ok())
+            .any(|root| available(&root).is_ok_and(|bytes| bytes >= needed))
+}
+
+pub(super) fn archive_ready(project: &Path) -> bool {
+    available(project).is_ok_and(|bytes| bytes >= GIB)
+}
+
+fn roots() -> impl Iterator<Item = PathBuf> {
+    std::env::var_os("MAGS_VERIFICATION_SCRATCH")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .into_iter()
+        .chain([std::env::temp_dir()])
+}
 
 pub(super) fn required_space(input_bytes: u64, files: usize) -> u64 {
     // Budget for allocation overhead and give Package Manager/imported assets
@@ -15,11 +66,7 @@ pub(super) fn required_space(input_bytes: u64, files: usize) -> u64 {
 }
 
 pub(super) fn select_scratch(required: u64) -> Result<tempfile::TempDir> {
-    let default = std::env::temp_dir();
-    let preferred = std::env::var_os("MAGS_VERIFICATION_SCRATCH")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute());
-    select(preferred.into_iter().chain([default]), required, available)
+    select(roots(), required, available)
 }
 
 fn select(
@@ -46,14 +93,14 @@ fn select(
             else {
                 continue;
             };
-            if probe(dir.path()).is_ok_and(|after| after >= required) {
-                return Ok(dir);
+            if let Ok(after) = probe(dir.path()) {
+                if after >= required { return Ok(dir); }
+                largest = Some(after);
             }
         }
     }
-    if let Some(free) = largest.filter(|free| *free < required) {
-        bail!("MAGS verification storage: need about {} GiB and have {:.1} GiB available. Free storage or configure a writable scratch volume before rechecking.",
-            required.div_ceil(GIB), free as f64 / GIB as f64);
+    if largest.is_some_and(|free| free < required) {
+        return Err(Hold { needed: required }.into());
     }
     bail!("MAGS verification storage unavailable: choose a writable scratch directory before rechecking.");
 }
@@ -128,7 +175,7 @@ mod tests {
         let scratch = tempfile::tempdir()?;
         let result = select([scratch.path().to_path_buf()], 4 * GIB, |_| Ok(2 * GIB));
         let error = result.unwrap_err().to_string();
-        assert!(error.contains("need about 4 GiB and have 2.0 GiB"));
+        assert_eq!(needed_from_report(&error), Some(4 * GIB));
         assert_eq!(fs::read_dir(scratch.path())?.count(), 0);
         assert_eq!(required_space(0, 0), 4 * GIB);
         assert_eq!(required_space(u64::MAX, usize::MAX), u64::MAX);

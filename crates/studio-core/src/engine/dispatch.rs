@@ -99,7 +99,13 @@ impl Studio {
                 "Waiting for the previous checkpoint to finish".into()
             } else if let Some((r, at)) = view.waits.get(&n.id) {
                 if now < *at || !self.resource_ready(idea, &n.id).unwrap_or(false) {
-                    format!("Waiting for {r} · automatic retry")
+                    if r == "desktop checkpoint storage"
+                        || super::verification::storage::needed_from_report(r).is_some()
+                    {
+                        "Waiting for disk space · automatic retry".into()
+                    } else {
+                        format!("Waiting for {r} · automatic retry")
+                    }
                 } else {
                     eligible.push(n.id.clone());
                     continue;
