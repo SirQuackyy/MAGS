@@ -40,6 +40,15 @@ impl Studio {
     }
 
     pub(super) fn task_checkout(&self,idea:&str,node:&TaskNode)->Result<(PathBuf,String)> {
+        if let Some(repair) = self.db.meta_get(&format!("adopted-repair-checkout-v1:{idea}:{}",node.id))? {
+            anyhow::ensure!(repair != idea && node.status==TaskStatus::Done
+                && self.db.meta_get(&format!("repair-adopted-v1:{repair}"))?.is_some(),
+                "Missing adopted repair checkout");
+            let name = WorktreeManager::task_name(&repair,node.role,&node.id);
+            anyhow::ensure!(self.db.meta_get(&format!("task-tree:{repair}:{}",node.id))?.as_deref()==Some(name.as_str()),
+                "Verified repair task checkout changed");
+            return Ok((self.worktrees.path_for(&name),format!("studio/{repair}/{name}")));
+        }
         let name=WorktreeManager::task_name(idea,node.role,&node.id);
         if self.db.meta_get(&format!("task-tree:{idea}:{}",node.id))?.as_deref()==Some(&name) {
             return Ok((self.worktrees.path_for(&name),format!("studio/{idea}/{name}")));

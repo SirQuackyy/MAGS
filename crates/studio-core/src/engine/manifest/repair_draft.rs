@@ -79,7 +79,7 @@ fn draft(bp: &FeatureBlueprint, producer: &str, review: &str, finding: &str) -> 
 }
 
 impl Studio {
-    pub(in crate::engine) fn report_repair_return(&self, idea: &str) {
+    pub(in crate::engine) fn report_repair_return(self: &Arc<Self>, idea: &str, adopt: bool) {
         match self.record_verified_repair_return(idea) {
             Ok(true) => {
                 self.log(Level::Info, "review", format!("Verified repair {idea} is ready to return to its original workflow."));
@@ -88,14 +88,46 @@ impl Studio {
             Ok(false) => {}
             Err(error) => self.log(Level::Warn, "review", format!("Could not return repair {idea}: {error:#}")),
         }
+        if adopt {
+            let outcome = (|| -> Result<Option<String>> {
+                let Some(raw) = self.db.meta_get(&format!("repair-draft-link:{idea}"))? else { return Ok(None) };
+                let link: Link = serde_json::from_str(&raw)?;
+                Ok(self.adopt_verified_repair_return(idea)?.then_some(link.parent))
+            })();
+            match outcome {
+                Ok(Some(parent)) => {
+                    self.log(Level::Info, "review", format!("Adopted verified repair {idea} in {parent}."));
+                    self.emit(StudioEvent::BacklogChanged);
+                    tokio::spawn(self.clone().execute(parent));
+                }
+                Ok(None) => {}
+                Err(error) => self.log(Level::Warn, "review", format!("Repair adoption for {idea}: {error:#}")),
+            }
+        }
     }
 
     /// A verified repair is a separate result. Recording the handoff never
     /// changes the parent's receipts, task statuses, or integration branch.
-    pub(in crate::engine) fn record_verified_repair_return(&self, idea: &str) -> Result<bool> {
+    pub(in crate::engine) fn record_verified_repair_return(self: &Arc<Self>, idea: &str) -> Result<bool> {
+        self.repair_return(idea, false)
+    }
+
+    pub(in crate::engine) fn adopt_verified_repair_return(self: &Arc<Self>, idea: &str) -> Result<bool> {
+        self.repair_return(idea, true)
+    }
+
+    fn repair_return(self: &Arc<Self>, idea: &str, adopt: bool) -> Result<bool> {
         let link_key = format!("repair-draft-link:{idea}");
         let Some(raw_link) = self.db.meta_get(&link_key)? else { return Ok(false) };
         let link: Link = serde_json::from_str(&raw_link)?;
+        let adoption = format!("repair-adopted-v1:{idea}");
+        if self.db.meta_get(&adoption)?.is_some() { return Ok(false); }
+        let _parent = if adopt {
+            if !self.reserve_execution(&link.parent) { return Ok(false); }
+            Some(self.executing_reservation(&link.parent))
+        } else {
+            None
+        };
         let proof_key = format!("verified-v1:{idea}");
         let raw_proof = self.db.meta_get(&proof_key)?.context("Missing repair integration proof")?;
         let proof = self.verified(idea)?;
@@ -148,6 +180,22 @@ impl Studio {
         let review_input = self.db.meta_get(&review_input_key)?.context("Missing original review input")?;
         let (producer_delivery, review_delivery) =
             parent_deliveries(&repo, parent, serde_json::from_str(&review_input)?, revised, review, &link.producer)?;
+        let replacements = [(&link.producer, &producer_delivery), (&link.review, &review_delivery)];
+        if adopt {
+            // Git pins are immutable. An interrupted adoption can leave them
+            // unreferenced, but it must never expose half of the new delivery.
+            for (task, delivery) in replacements {
+                let pin = format!("refs/mags/outputs/{}", planning::digest(&(&link.parent, task, &delivery.commit))?);
+                let commit = delivery.commit.parse()?;
+                match repo.refname_to_id(&pin) {
+                    Ok(existing) => ensure!(existing == commit, "Repair output pin changed"),
+                    Err(e) if e.code() == git2::ErrorCode::NotFound => {
+                        repo.reference(&pin, commit, false, "verified repair output")?;
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        }
         result["parentDeliveries"] = serde_json::json!({
             "producer": producer_delivery, "review": review_delivery,
             "originalReviewInputDigest": planning::digest(&review_input)?,
@@ -200,8 +248,69 @@ impl Studio {
             let key = format!("repair-return-v1:{idea}:{digest}");
             let inserted = tx.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?1,?2)",
                 params![key, result.to_string()])?;
+            if adopt {
+                // Account-managed completions need an authoritative cloud
+                // adoption receipt. Do not rewrite a closed dispatch locally.
+                let eligible: bool = tx.query_row(
+                    "SELECT NOT EXISTS(SELECT 1 FROM dispatch_binding_v2 WHERE mode='strict')
+                        AND NOT EXISTS(SELECT 1 FROM dispatch_journal_v2 WHERE idea=?1)
+                        AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status='running')
+                        AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN
+                           ('main-merge:'||?1,'merge-done:'||?1,'mags-deleted:'||?1,'mags-cancelled:'||?1,
+                            'mags-pause:'||?1||'/'||?2,'mags-pause:'||?1||'/'||?3,?4))",
+                    params![link.parent,link.producer,link.review,adoption], |row| row.get(0))?;
+                if !eligible || review_sequence.is_none() { return Ok(false); }
+                let consumed: bool = tx.query_row(
+                    "WITH RECURSIVE descendants(id) AS (
+                        SELECT ?2
+                        UNION
+                        SELECT t.task_id FROM tasks t, json_each(t.deps) d JOIN descendants a ON a.id=d.value
+                        WHERE t.idea_id=?1
+                     )
+                     SELECT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND task_id<>?2 AND task_id<>?3
+                        AND task_id IN (SELECT id FROM descendants)
+                        AND (attempts>0 OR status IN ('done','awaiting-review','running')))",
+                    params![link.parent,link.producer,link.review], |row| row.get(0))?;
+                if consumed { return Ok(false); }
+                for (task, delivery) in replacements {
+                    for (kind, data) in [
+                        ("inputs", serde_json::to_string(&delivery.input).map_err(json_sql_error)?),
+                        ("output", serde_json::to_string(delivery).map_err(json_sql_error)?),
+                    ] {
+                        let active = format!("{kind}-v1:{}:{task}", link.parent);
+                        let archive = format!("repair-prior-{kind}-v1:{idea}:{task}");
+                        tx.execute("INSERT INTO meta(key,value) SELECT ?1,value FROM meta WHERE key=?2",
+                            params![archive, active])?;
+                        tx.execute("INSERT INTO meta(key,value) VALUES(?1,?2)
+                            ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![active,data])?;
+                    }
+                    tx.execute("INSERT INTO meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        params![format!("adopted-repair-checkout-v1:{}:{task}",link.parent),idea])?;
+                }
+                tx.execute("UPDATE tasks SET status='done',updated_ms=?3
+                    WHERE idea_id=?1 AND task_id=?2 AND status='failed'", params![link.parent,link.review,crate::db::now_ms()])?;
+                let candidates = serde_json::json!(releasable.keys().collect::<Vec<_>>()).to_string();
+                let blocked = {
+                    let mut query = tx.prepare(
+                        "WITH RECURSIVE blocked(id) AS (
+                            SELECT task_id FROM tasks WHERE idea_id=?1 AND status IN ('failed','cancelled')
+                              AND task_id NOT IN (SELECT value FROM json_each(?2))
+                            UNION
+                            SELECT t.task_id FROM tasks t, json_each(t.deps) d JOIN blocked b ON b.id=d.value
+                            WHERE t.idea_id=?1
+                         ) SELECT id FROM blocked")?;
+                    let rows = query.query_map(params![link.parent,candidates], |row| row.get::<_,String>(0))?;
+                    rows.collect::<rusqlite::Result<BTreeSet<_>>>()?
+                };
+                for task in releasable.keys().filter(|task| !blocked.contains(*task)) {
+                    tx.execute("UPDATE tasks SET status='pending',updated_ms=?3
+                        WHERE idea_id=?1 AND task_id=?2 AND status='cancelled' AND attempts=0",
+                        params![link.parent,task,crate::db::now_ms()])?;
+                }
+                tx.execute("INSERT INTO meta(key,value) VALUES(?1,?2)", params![adoption,key])?;
+            }
             tx.commit()?;
-            Ok(inserted == 1)
+            Ok(adopt || inserted == 1)
         })
     }
 
@@ -252,4 +361,8 @@ impl Studio {
         }
         Ok(true)
     }
+}
+
+fn json_sql_error(error: serde_json::Error) -> rusqlite::Error {
+    rusqlite::Error::ToSqlConversionFailure(Box::new(error))
 }

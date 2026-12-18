@@ -1054,6 +1054,15 @@ mod tests {
 
     #[tokio::test]
     async fn clean_read_only_review_adopts_only_a_requested_repair() -> Result<()> {
+        exercise_review_repair(false).await
+    }
+
+    #[tokio::test]
+    async fn verified_return_resumes_only_its_cancelled_dependents() -> Result<()> {
+        exercise_review_repair(true).await
+    }
+
+    async fn exercise_review_repair(adopt: bool) -> Result<()> {
         let dir = init_repo();
         let (tx, _rx) = crate::events::channel();
         let s = Studio::open(dir.path(), StudioConfig::default(), tx).await?;
@@ -1077,7 +1086,10 @@ mod tests {
         dependent.deps = vec![review.id.clone()];
         let mut cancelled = dependent.clone();
         cancelled.id = "already-cancelled".into();
-        bp.tasks.extend([review, dependent, cancelled]);
+        let mut still_blocked = dependent.clone();
+        still_blocked.id = "another-blocker".into();
+        still_blocked.deps.push(cancelled.id.clone());
+        bp.tasks.extend([review, dependent, cancelled, still_blocked]);
         s.db.set_blueprint(&id, &bp)?;
         s.db.set_gate(&id, GateState::Approved)?;
         let dag = bp.to_dag()?;
@@ -1151,6 +1163,28 @@ mod tests {
         assert_eq!(s.delivery(&id, "core")?.unwrap().commit, original.commit);
         assert_eq!(s.db.meta_get(&format!("inputs-v1:{id}:review-core"))?, Some(before.clone()));
         assert!(!s.record_verified_repair_return(&repair_id)?);
+        if adopt {
+            let old_path = implementation.join(FILE);
+            let original_attempts = s.load_dag(&id)?.get("core").unwrap().attempts;
+            assert!(s.adopt_verified_repair_return(&repair_id)?);
+            assert!(!s.adopt_verified_repair_return(&repair_id)?);
+            let graph = s.load_dag(&id)?;
+            assert_eq!(graph.get("review-core").unwrap().status, TaskStatus::Done);
+            assert_eq!(graph.get("after-review").unwrap().status, TaskStatus::Pending);
+            assert_eq!(graph.get("already-cancelled").unwrap().status, TaskStatus::Cancelled);
+            assert_eq!(graph.get("another-blocker").unwrap().status, TaskStatus::Cancelled);
+            assert_eq!(graph.get("core").unwrap().attempts, original_attempts);
+            assert_eq!(fs::read_to_string(old_path)?, "class Initial {}\n");
+            let adopted = s.delivery(&id, "core")?.unwrap();
+            assert_eq!(adopted.commit, parent_receipt.commit);
+            let output = s.db.meta_get(&format!("repair-prior-output-v1:{repair_id}:core"))?.unwrap();
+            assert_eq!(serde_json::from_str::<Delivery>(&output)?.commit, original.commit);
+            let task = graph.get("after-review").unwrap();
+            let work = s.snapshot(&id, task, &bp, plan)?;
+            assert_eq!(fs::read_to_string(work.join(FILE))?, "class LinkedRepair {}\n");
+            s.shutdown().await;
+            return Ok(());
+        }
         // Simulate an authorized producer repair. The reviewer must keep its
         // original pin until the repaired producer has delivered again.
         s.db.set_task_status(&id, "core", TaskStatus::Pending)?;

@@ -2887,7 +2887,7 @@ impl Studio {
         let done_key = format!("merge-done:{idea}");
         if self.db.meta_get(&done_key).ok().flatten().is_some() {
             if self.verified(idea).is_ok() {
-                self.report_repair_return(idea);
+                self.report_repair_return(idea, run_automations);
                 return;
             }
             if self.db.meta_delete(&done_key).is_err(){return;}
@@ -3064,7 +3064,7 @@ impl Studio {
                 }
                 if ok {
                     if self.db.meta_get(&format!("repair-draft-link:{idea}")).is_ok_and(|link| link.is_some()) {
-                        self.report_repair_return(idea);
+                        self.report_repair_return(idea, run_automations);
                         return;
                     }
                     let quick = self.is_quick_edit(idea);
