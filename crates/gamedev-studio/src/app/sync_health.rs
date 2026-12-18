@@ -21,6 +21,7 @@ enum Activity {
     #[default]
     Waiting,
     Current(SystemTime),
+    Preview(SystemTime),
     Delayed,
     Limited,
 }
@@ -52,6 +53,7 @@ impl SyncHealth {
             "MAGS_ACTIVITY_LIMIT" => self.activity = Activity::Limited,
             "MAGS_ACTIVITY_DELAYED" => self.activity = Activity::Delayed,
             "MAGS_ACTIVITY_CURRENT" => self.activity = Activity::Current(now),
+            "MAGS_ACTIVITY_PREVIEW" => self.activity = Activity::Preview(now),
             "MAGS_LINKED_PAUSED" => self.linked_paused = true,
             "MAGS_LINKED_CURRENT" => self.linked_paused = false,
             _ if line
@@ -67,10 +69,13 @@ impl SyncHealth {
     // The fast publisher repeats successes as a heartbeat. Refresh the
     // freshness window on every success but announce only the transition.
     pub(super) fn refresh(&mut self, line: &str, now: SystemTime) -> bool {
-        let already_current = matches!(self.activity, Activity::Current(stamp)
-            if now.duration_since(stamp).is_ok_and(|age| age < MAX_ACTIVITY_AGE));
+        let repeated = match (line, self.activity) {
+            ("MAGS_ACTIVITY_CURRENT", Activity::Current(stamp))
+            | ("MAGS_ACTIVITY_PREVIEW", Activity::Preview(stamp)) => fresh(stamp, now),
+            _ => false,
+        };
         self.observe(line, now);
-        line != "MAGS_ACTIVITY_CURRENT" || !already_current
+        !repeated
     }
 
     pub(super) fn label(&self, now: SystemTime) -> &'static str {
@@ -89,16 +94,15 @@ impl SyncHealth {
             Activity::Delayed => "Activity delayed",
             _ if !self.started || self.checkpoint == Checkpoint::Waiting => "Connecting…",
             Activity::Waiting => "Waiting for activity",
-            Activity::Current(then)
-                if now
-                    .duration_since(then)
-                    .is_ok_and(|age| age < MAX_ACTIVITY_AGE) =>
-            {
-                "Activity synced"
-            }
-            Activity::Current(_) => "Activity delayed",
+            Activity::Current(then) if fresh(then, now) => "Activity synced",
+            Activity::Preview(then) if fresh(then, now) => "Activity preview",
+            Activity::Current(_) | Activity::Preview(_) => "Activity delayed",
         }
     }
+}
+
+fn fresh(stamp: SystemTime, now: SystemTime) -> bool {
+    now.duration_since(stamp).is_ok_and(|age| age < MAX_ACTIVITY_AGE)
 }
 
 #[cfg(test)]
@@ -152,6 +156,20 @@ mod tests {
         assert!(h.refresh("MAGS_ACTIVITY_CURRENT", later + MAX_ACTIVITY_AGE));
         assert!(h.refresh("MAGS_ACTIVITY_DELAYED", later + MAX_ACTIVITY_AGE));
         assert!(h.refresh("MAGS_ACTIVITY_CURRENT", later + MAX_ACTIVITY_AGE));
+    }
+
+    #[test]
+    fn legacy_preview_expires_and_full_inventory_announces_recovery() {
+        let now = UNIX_EPOCH;
+        let mut h = healthy(now);
+        assert!(h.refresh("MAGS_ACTIVITY_PREVIEW", now));
+        assert_eq!(h.label(now), "Activity preview");
+        let later = now + Duration::from_secs(50);
+        assert!(!h.refresh("MAGS_ACTIVITY_PREVIEW", later));
+        assert_eq!(h.label(later + Duration::from_secs(59)), "Activity preview");
+        assert_eq!(h.label(later + MAX_ACTIVITY_AGE), "Activity delayed");
+        assert!(h.refresh("MAGS_ACTIVITY_CURRENT", later));
+        assert_eq!(h.label(later), "Activity synced");
     }
 
     #[test]

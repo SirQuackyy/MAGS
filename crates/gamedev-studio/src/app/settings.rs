@@ -96,6 +96,7 @@ fn session_message(line: &str) -> Option<(Level, String)> {
         "MAGS_RETRY" => warn("Checkpoint incomplete. Keeping local edits and retrying."),
         "MAGS_ACTIVITY_DELAYED" => warn("Companion activity is delayed. Retrying automatically."),
         "MAGS_ACTIVITY_CURRENT" => info("Companion activity is up to date."),
+        "MAGS_ACTIVITY_PREVIEW" => warn("Companion activity is available as a preview. The cloud service needs an update to verify totals and deletions."),
         "MAGS_LINKED_PAUSED" => warn("A linked worktree needs its original pairing. Main project sync is still active."),
         "MAGS_LINKED_CURRENT" => info("Linked worktrees verified."),
         "MAGS_UNPAIRED" => warn("Enter a pairing name to connect this folder."),
