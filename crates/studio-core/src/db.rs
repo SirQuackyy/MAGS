@@ -15,7 +15,7 @@ pub use phone_intake::{
 pub(crate) mod scheduler;
 mod resource_wait;
 pub mod retained;
-mod retry_branch;
+pub(crate) mod retry_branch;
 pub use retry_branch::BranchRetry;
 mod reconcile;
 pub use reconcile::Reconciliation;
@@ -865,7 +865,7 @@ impl Db {
         Ok(changed)
     }
 
-    fn record_retry(tx:&Connection,idea:&str,request:Option<(&str,&str)>,changed:usize)->Result<()> {
+    pub(crate) fn record_retry(tx:&Connection,idea:&str,request:Option<(&str,&str)>,changed:usize)->Result<()> {
         if changed > 0 {
             tx.execute("UPDATE backlog SET status='running',finished_ms=NULL,note='Retrying unfinished tasks' WHERE idea_id=? AND status='failed'",[idea])?;
         }
@@ -937,7 +937,6 @@ impl Db {
         anyhow::ensure!(matches!(expected,TaskStatus::Running|TaskStatus::AwaitingReview),"Task is no longer active");
         let mut conn=self.conn.lock();
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        crate::engine::manifest::check_completion(&tx,idea,task,receipt)?;
         for (path,guid) in assets {
             tx.execute("INSERT OR IGNORE INTO unity_identity_v2 VALUES(?,?,?,?,?)",params![base,path,guid,idea,task])?;
             let (other,owner,source,prior):(String,String,String,String)=tx.query_row(
@@ -957,6 +956,8 @@ impl Db {
                 }
             }
         anyhow::ensure!(count==1,"Task changed before the result could be saved");
+        // Check the saved summary inside the same transaction as its receipt.
+        crate::engine::manifest::check_completion(&tx,idea,task,receipt)?;
         durable::terminal(&tx, idea, task, "done", summary, receipt)?;
         tx.commit()?;
         Ok(())

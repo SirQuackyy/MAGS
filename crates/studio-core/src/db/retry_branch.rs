@@ -10,7 +10,7 @@ pub struct BranchRetry {
     pub tasks: Vec<String>,
 }
 
-fn plan(c: &Connection, idea: &str, root: &str) -> Result<Option<BranchRetry>> {
+pub(crate) fn plan(c: &Connection, idea: &str, root: &str) -> Result<Option<BranchRetry>> {
     if !c.query_row(
         "SELECT EXISTS(SELECT 1 FROM ideas WHERE id=?1 AND gate='approved')
        AND NOT EXISTS(SELECT 1 FROM backlog WHERE idea_id=?1 AND status!='failed')

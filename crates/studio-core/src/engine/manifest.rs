@@ -2,6 +2,9 @@
 //! harness. Workers cannot add dependencies through their final response.
 mod rehearsal;
 mod retained;
+mod evidence_retry;
+mod inbox;
+pub(super) use inbox::requested as inbox_handoff;
 mod repair_draft;
 #[cfg(test)]
 pub(super) use repair_draft::draft as review_repair_fixture;
@@ -70,6 +73,8 @@ pub(super) struct Delivery {
     changes: BTreeMap<String, Option<String>>,
     assets: BTreeMap<String, Value>,
     result: String,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    handoff: Option<inbox::Proof>,
     runs: Vec<verification::Run>,
 }
 impl Delivery {
@@ -293,6 +298,7 @@ impl Studio {
             return Ok(None);
         };
         let d: Delivery = serde_json::from_str(&raw)?;
+        self.db.with(|c| Ok(inbox::verify(c, id, &d)))??;
         let repo = Repository::open(&self.paths.root)?;
         ensure!(self.retained_source(id,task)? == d.input.retained, "Delivery source receipt changed");
         ensure!(
@@ -1052,8 +1058,17 @@ impl Studio {
             .meta_get(&format!("prepared-input:{id}"))?
             .as_deref()
             == Some(&input.plan.base);
+        let handoff = if inbox::candidate(n.role, &n.detail)
+            && input.scope == blueprint::TaskContract::default()
+            && !n.deps.is_empty() && input.outputs.is_empty() && n.consumes_assets.is_empty()
+        {
+            ensure!(head.id() == base.id() && changes.is_empty() && assets.is_empty(),
+                "An inbox-only design handoff changed the checkout or added assets");
+            Some(self.db.with(|c| Ok(inbox::capture(c, id, &input, summary)))??)
+        } else { None };
         if input.scope.checks.iter().any(|c| c == "changed-files")
             || !prepared
+                && handoff.is_none()
                 && !input.scope.read_only
                 && (n.role.needs_worktree()
                     || self.task_doc_checkout(id, n))
@@ -1085,6 +1100,7 @@ impl Studio {
             changes,
             assets,
             result: planning::digest(&summary)?,
+            handoff,
         };
         Ok((d, identities))
     }
@@ -1586,6 +1602,150 @@ mod tests {
         let history = format!("review-input-history-v1:{id}:review-core:{}", planning::digest(&before)?);
         assert_eq!(s.db.meta_get(&history)?, Some(before));
         s.seal_delivery(&id, &reviewer, &checkout, "Rechecked and passed").await?;
+        s.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn evidence_repair_preserves_the_rejected_pin_and_rechecks_the_replacement() -> Result<()> {
+        let dir = init_repo();
+        let (tx, _rx) = crate::events::channel();
+        let s = Studio::open(dir.path(), StudioConfig::default(), tx).await?;
+        let id = s.db.create_idea("Evidence", "JSON", "Full-Feature", None)?;
+        let mut bp = crate::blueprint::tests::sample();
+        bp.assets.clear();
+        bp.test_plan.clear();
+        bp.tasks.truncate(1);
+        let folder = format!("_Staging/{id}/audio/evidence/core/");
+        let file = format!("{folder}events.json");
+        bp.tasks[0].role = Role::AudioSound;
+        bp.tasks[0].contract = blueprint::TaskContract {
+            targets: vec![folder.clone()],
+            required_files: vec![file.clone()],
+            checks: vec!["changed-files".into()],
+            ..Default::default()
+        };
+        let mut review = bp.tasks[0].clone();
+        review.id = "review-core".into();
+        review.deps = vec!["core".into()];
+        review.contract = blueprint::TaskContract { read_only: true, ..Default::default() };
+        bp.tasks.push(review);
+        s.db.set_blueprint(&id, &bp)?;
+        s.db.set_gate(&id, GateState::Approved)?;
+        let dag = bp.to_dag()?;
+        s.db.save_tasks(&id, &dag.nodes().cloned().collect::<Vec<_>>(), None)?;
+        s.worktrees.ensure_integration_branch(&id)?;
+        s.bind_plan(&id, &bp)?;
+        let plan = s.execution_plan(&id)?.unwrap();
+        let mut producer = dag.get("core").unwrap().clone();
+        let mut reviewer = dag.get("review-core").unwrap().clone();
+        producer.status = TaskStatus::Running;
+        reviewer.status = TaskStatus::Running;
+        assert!(s.db.reserve_task(&id, "core")?);
+        let work = s.snapshot(&id, &producer, &bp, plan.clone())?;
+        fs::create_dir_all(work.join(folder))?;
+        fs::write(work.join(&file), "[24]")?;
+        git(&work, &["add", "-f", "--", &file])?;
+        commit_all(&work, "initial evidence")?;
+        s.seal_delivery(&id, &producer, &work, "Initial").await?;
+        let old = s.delivery(&id,"core")?.unwrap();
+        assert!(s.db.reserve_task(&id, "review-core")?);
+        let check = s.snapshot(&id, &reviewer, &bp, plan.clone())?;
+        let finding = "NEEDS_REPAIR for core — measure the second interval independently";
+        s.db.with(|c| {
+            c.execute("UPDATE tasks SET thread_id='fixture',status='failed',summary=?2 WHERE idea_id=?1 AND task_id='review-core'",
+                rusqlite::params![id,finding])?;
+            c.execute("INSERT INTO thread_events(thread_id,kind,title,body,ts_ms) VALUES('fixture','agent-message','Review',?,1)",
+                [format!("STATUS: BLOCKED\nNOTES: {finding}")])
+        })?;
+        let repo = Repository::open(dir.path())?;
+        let run = |apply| s.db.retry_evidence_review(&repo,&id,"review-core",apply);
+        let preview = run(None)?;
+        assert!(run(Some(("retry","stale"))).is_err());
+        assert_eq!(s.delivery(&id,"core")?.unwrap().commit,old.commit);
+        let digest = preview["revision"].as_str().unwrap();
+        assert_eq!(run(Some(("retry",digest)))?,preview);
+        assert!(run(Some(("retry",digest))).is_err());
+        assert!(s.delivery(&id,"core")?.is_none());
+        assert!(s.db.meta_get(&format!("evidence-repair-history-v1:{id}:core:{}",old.commit))?.is_some());
+        assert!(s.db.reserve_task(&id, "core")?);
+        assert_eq!(s.snapshot(&id, &producer, &bp, plan.clone())?,work);
+        fs::write(work.join(&file), "[36]")?;
+        commit_all(&work, "corrected interval")?;
+        s.seal_delivery(&id, &producer, &work, "Corrected").await?;
+        assert!(s.db.reserve_task(&id, "review-core")?);
+        assert_eq!(s.snapshot(&id, &reviewer, &bp, plan)?,check);
+        assert_eq!(fs::read_to_string(check.join(file))?, "[36]");
+        s.seal_delivery(&id, &reviewer,&check,"Rechecked").await?;
+        s.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn inbox_handoff_requires_a_complete_pinned_report_and_its_own_peer_note() -> Result<()> {
+        let dir = init_repo();
+        let (tx, _rx) = crate::events::channel();
+        let s = Studio::open(dir.path(), StudioConfig::default(), tx).await?;
+        let id = s.db.create_idea("Design", "Design handoff", "Full-Feature", None)?;
+        let mut bp = crate::blueprint::tests::sample();
+        bp.assets.clear();
+        bp.test_plan.clear();
+        bp.tasks.truncate(1);
+        let mut design = bp.tasks[0].clone();
+        design.id = "design".into();
+        design.role = Role::UiDesign2d;
+        design.detail = "Deliver to implementation through the summary and peer inbox. No production files, generators or paid requests.".into();
+        design.deps = vec!["core".into()];
+        design.contract = Default::default();
+        assert!(inbox_handoff(&design));
+        let mut must_write = design.clone();
+        must_write.contract.checks.push("changed-files".into());
+        assert!(!inbox_handoff(&must_write));
+        must_write.contract = Default::default();
+        must_write.produces_assets.push("asset".into());
+        assert!(!inbox_handoff(&must_write));
+        bp.tasks.push(design);
+        s.db.set_blueprint(&id, &bp)?;
+        s.db.set_gate(&id, GateState::Approved)?;
+        let dag = bp.to_dag()?;
+        s.db.save_tasks(&id, &dag.nodes().cloned().collect::<Vec<_>>(), None)?;
+        s.worktrees.ensure_integration_branch(&id)?;
+        s.bind_plan(&id, &bp)?;
+        let plan = s.execution_plan(&id)?.unwrap();
+        let mut producer = dag.get("core").unwrap().clone();
+        let mut node = dag.get("design").unwrap().clone();
+        producer.status = TaskStatus::Running;
+        node.status = TaskStatus::Running;
+        assert!(s.db.reserve_task(&id, "core")?);
+        let work = s.snapshot(&id, &producer, &bp, plan.clone())?;
+        fs::create_dir_all(work.join(FILE).parent().unwrap())?;
+        fs::write(work.join(FILE), "class DesignInputs {}")?;
+        commit_all(&work, "inputs")?;
+        s.seal_delivery(&id, &producer, &work, "Inputs").await?;
+        assert!(s.db.reserve_task(&id, "design")?);
+        let checkout = s.snapshot(&id, &node, &bp, plan)?;
+        let head = git(&checkout, &["rev-parse", "HEAD"])?;
+        let pin = head.trim();
+        let summary = format!("Design for {pin}\n{}\nSTATUS: DONE", "Detailed specification. ".repeat(380));
+        let inspect = |text:&str| s.inspect_delivery(&id,&node,&checkout,text,pin,vec![]);
+        assert!(inspect(&summary).is_err());
+        s.db.publish_note(&id,"design",&format!("Incorrect revision {pin}abc"))?;
+        assert!(inspect(&summary).is_err());
+        s.db.publish_note(&id,"design",&format!("To implementation, sightline findings at {pin}"))?;
+        assert!(inspect("STATUS: DONE").is_err());
+        assert!(inspect(&format!("{summary}\nSTATUS: NEEDS_REPAIR")).is_err());
+        assert!(inspect(&format!("{summary}\nSTATUS: BLOCKED")).is_err());
+        s.seal_delivery(&id,&node,&checkout,&summary).await?;
+        let mut d = s.delivery(&id,"design")?.unwrap();
+        assert!(d.changes.is_empty() && d.handoff.is_some());
+        d.handoff = None;
+        assert!(s.db.with(|c|Ok(inbox::verify(c,&id,&d)))?.is_err());
+        s.db.set_task_summary(&id,"design","shortened")?;
+        assert!(s.delivery(&id,"design").is_err());
+        s.db.set_task_summary(&id,"design",&summary)?;
+        assert!(s.delivery(&id,"design")?.is_some());
+        s.db.with(|c|c.execute("UPDATE team_messages SET body=body||' edited' WHERE sender=?",[&id]))?;
+        assert!(s.delivery(&id,"design").is_err());
         s.shutdown().await;
         Ok(())
     }

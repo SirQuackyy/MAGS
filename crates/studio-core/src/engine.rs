@@ -2552,6 +2552,11 @@ impl Studio {
         if role == Role::QaTelemetry {
             upstream.push("Run every available check. Report tests that require unavailable hardware, multiplayer peers, a separate runner or manual interaction as DEFERRED with their names and missing prerequisites. A deferred check alone does not require a blocked task or an integration hold. Never call it passed. Preserve real failures, broken fixtures, missing inputs and explicit QA holds. Do not disable, relabel or modify tests to obtain a passing result.".into());
         }
+        let inbox_handoff = bp.tasks.iter().find(|t| t.id == task_id).is_some_and(manifest::inbox_handoff);
+        if inbox_handoff && checked_out {
+            let snapshot = worktree::git(&wt, &["rev-parse", "HEAD"])?;
+            upstream.push(format!("Deliver the full design specification in your final summary and send the findings to the named peers through the project outbox. Include the full input revision {} in both. Leave tracked files unchanged. Use STATUS: DONE only for a complete result. Report actual blockers or corrections explicitly.",snapshot.trim()));
+        }
         self.append_context(idea,&node,&mut upstream);
         let mut prompt = instructions::task_prompt(&bp.title, &bp.to_markdown(), &node.title, &node.detail, &upstream);
         if bound.is_some(){
@@ -2619,7 +2624,7 @@ impl Studio {
             }
             self.emit(StudioEvent::Checkpoint { idea: idea.into(), task: task_id.into(), step: cp2.step, id: cp2.id, label: cp2.label.clone() });
         }
-        let final_summary = if outcome.final_message.chars().count() > 3800 {
+        let final_summary = if !inbox_handoff && outcome.final_message.chars().count() > 3800 {
             format!("{}\n… [excerpt] …\n{}",outcome.final_message.chars().take(2300).collect::<String>(),tail(&outcome.final_message,1500))
         } else {outcome.final_message.clone()};
 
