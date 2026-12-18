@@ -500,6 +500,221 @@ impl StudioApp {
             .child(bar)
     }
 
+    /// Keep the exact staged decision above the tool's scrolling preview.
+    pub(in crate::app) fn forge_decision_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let v = &self.editor.variants;
+        if self.tab != Tab::Forge
+            || !self.editor_visible()
+            || v.busy.is_some()
+            || v.error
+            || v.archived()
+        {
+            return None;
+        }
+        let set = v.set.as_ref()?;
+        let selected = set.takes.get(v.selected)?;
+        let action = |tag: &'static str, text: &'static str, act: Act, cx: &mut Context<Self>| {
+            let btn = if act == Act::Discard {
+                button(tag, text, WARN)
+            } else {
+                primary(tag, text, 0x3569dd).text_color(rgb(0xffffff))
+            };
+            let shown = v.decision.controls.clone();
+            measure(self, tag, btn)
+                .on_click(cx.listener(move |s, _, _, cx| s.variant_action(act, &shown, cx)))
+        };
+        let Some(p) = &v.history.pending else {
+            return (!set.packed_sheet
+                && self.manual_writes()
+                && v.history.writable
+                && v.ready(cx)
+                && (1..=3).contains(&v.selected)
+                && selected.sha != set.takes[0].sha
+                && v.history.current.as_ref() != Some(&selected.sha))
+            .then(|| {
+                row().px_3().py_1().flex_none().justify_end().child(action(
+                    "variant-stage",
+                    "Send to staging",
+                    Act::Stage,
+                    cx,
+                ))
+            });
+        };
+        let paired_review = p.is_sprite_sheet();
+        let imported = v
+            .history
+            .current
+            .as_ref()
+            .and_then(|sha| set.takes.iter().position(|t| &t.sha == sha));
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .min_w_0()
+            .gap_1()
+            .mx_3()
+            .mb_2()
+            .p_2()
+            .rounded_md()
+            .bg(rgb(0x191e28));
+        let (branch, head) = p.plan.base().unwrap();
+        let change = &p.plan.files[0];
+        let restore = matches!(p.plan.recovery, Some(Recovery::Confirm(_)));
+        let matches = p.item.sha256 == selected.sha
+            && (!set.packed_sheet || v.selected == 1)
+            && (restore || set.takes[0].sha == p.origin.sha256);
+        let changed = set.detached
+            || (change.current.is_some() && imported.is_none())
+            || p.origin.sha256 != set.takes[0].sha
+            || p.item.auto_report["stagedBranch"] != branch
+            || p.item.auto_report["stagedHead"] != head
+            || p.item.auto_report["previous"] != json!(change.current.as_ref().map(|f| &f.sha256));
+        panel = panel
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(chip(
+                        format!("Staged · {} · r{}", p.origin.recipe, p.item.revision),
+                        ACCENT,
+                    ))
+                    .child(label(format!(
+                        "{} · {}   {}",
+                        change.action(),
+                        branch,
+                        short(head)
+                    ))),
+            )
+            .when(!paired_review, |d| {
+                d.child(
+                    div()
+                        .min_w_0()
+                        .text_xs()
+                        .truncate()
+                        .id("staged-destination")
+                        .tooltip(crate::app::perf::tip(change.destination.clone()))
+                        .child(change.destination.clone()),
+                )
+            });
+        if paired_review {
+            let primary = PathBuf::from(&p.item.path);
+            let files = p
+                .plan
+                .files
+                .iter()
+                .map(|file| studio_core::tool_preview::Asset {
+                    relative: primary.with_file_name(&file.proposed.name),
+                    sha256: file.proposed.sha256.clone(),
+                })
+                .collect::<Vec<_>>();
+            let manifest = &p.plan.files[1];
+            let names = format!("{} + {}", change.proposed.name, manifest.proposed.name);
+            let paths = format!("{}\n{}", change.destination, manifest.destination);
+            panel = panel.child(
+                row()
+                    .flex_wrap()
+                    .child(
+                        label(names)
+                            .text_xs()
+                            .id("sheet-import-paths")
+                            .tooltip(crate::app::perf::tip(paths)),
+                    )
+                    .child(
+                        shelf::nav_button(
+                            "variant-sheet-files",
+                            "Inspect atlas and manifest",
+                            ACCENT,
+                        )
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.inspect_saved_capture(
+                                files
+                                    .iter()
+                                    .map(|file| studio_core::tool_preview::Asset {
+                                        relative: file.relative.clone(),
+                                        sha256: file.sha256.clone(),
+                                    })
+                                    .collect(),
+                                "Staged sprite sheet",
+                                cx,
+                            );
+                        })),
+                    ),
+            );
+        }
+        if !self.manual_writes() || !v.history.writable {
+            return Some(
+                panel.child(label("Review only · Open the writable project to decide.").text_xs()),
+            );
+        }
+        if let Some(action_type) = v.decision.pending {
+            let shown = v.decision.controls.clone();
+            let (note, cta) = match action_type {
+                Act::Discard if p.is_sprite_sheet() => {
+                    ("Remove both staged sheet files?", "Discard sheet")
+                }
+                Act::Discard => ("Remove only the staged copy?", "Discard copy"),
+                _ if restore => ("Restore the existing Git receipt?", "Restore receipt"),
+                _ if p.is_sprite_sheet() => (
+                    "Commit the reviewed atlas and manifest together?",
+                    "Confirm import",
+                ),
+                _ => (
+                    "Import the reviewed bytes and commit locally on the branch shown?",
+                    "Confirm import",
+                ),
+            };
+            panel = panel.child(label(note).text_xs()).child(
+                row()
+                    .flex_wrap()
+                    .justify_end()
+                    .child(
+                        measure(self, "cancel", button("variant-cancel", "Cancel", MUTED))
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.editor.variants.decision.cancel(&shown);
+                                cx.notify();
+                            })),
+                    )
+                    .child(action("variant-confirm", cta, action_type, cx)),
+            );
+        } else if matches!(p.plan.recovery, Some(Recovery::Inspect)) {
+            panel = panel.child(label("Inspect the earlier Git import before deciding."));
+        } else {
+            let mut bar = row().flex_wrap().justify_end();
+            if !restore {
+                bar = bar.child(action("variant-discard", "Discard…", Act::Discard, cx));
+            }
+            if set.detached && !restore {
+                bar = bar.child(
+                    label("Source unavailable or changed. Only the staged copy is shown.")
+                        .text_xs()
+                        .text_color(rgb(WARN)),
+                );
+            } else if changed && !restore {
+                bar = bar.child(
+                    label("Source, branch or target changed. Discard and restage.")
+                        .text_xs()
+                        .text_color(rgb(WARN)),
+                );
+            } else if matches && !v.ready(cx) {
+                bar = bar.child(label("Approval needs a loaded preview.").text_xs());
+            } else if matches {
+                bar = bar.child(action(
+                    "variant-approve",
+                    if restore {
+                        "Recover receipt…"
+                    } else {
+                        "Approve & import…"
+                    },
+                    Act::Approve,
+                    cx,
+                ));
+            } else {
+                bar = bar.child(label("Select the staged version to approve.").text_xs());
+            }
+            panel = panel.child(bar);
+        }
+        Some(panel)
+    }
+
     pub(in crate::app) fn variant_panel(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let v = &self.editor.variants;
         let path = v.source.clone()?;
@@ -1028,162 +1243,18 @@ impl StudioApp {
         if v.archived() {
             return Some(panel.child(self.history_controls(cx)));
         }
-        let action = |tag: &'static str, text: &'static str, act: Act, cx: &mut Context<Self>| {
-            let btn = if act == Act::Discard {
-                button(tag, text, WARN)
-            } else {
-                primary(tag, text, 0x3569dd).text_color(rgb(0xffffff))
-            };
-            let shown = v.decision.controls.clone();
-            measure(self, tag, btn)
-                .on_click(cx.listener(move |s, _, _, cx| s.variant_action(act, &shown, cx)))
-        };
-        if let Some(p) = &v.history.pending {
-            let (branch, head) = p.plan.base().unwrap();
-            let change = &p.plan.files[0];
-            let restore = matches!(p.plan.recovery, Some(Recovery::Confirm(_)));
-            let matches = p.item.sha256 == selected.sha
-                && (!set.packed_sheet || v.selected == 1)
-                && (restore || set.takes[0].sha == p.origin.sha256);
-            let changed = set.detached
-                || (change.current.is_some() && imported.is_none())
-                || p.origin.sha256 != set.takes[0].sha
-                || p.item.auto_report["stagedBranch"] != branch
-                || p.item.auto_report["stagedHead"] != head
-                || p.item.auto_report["previous"]
-                    != json!(change.current.as_ref().map(|f| &f.sha256));
-            panel = panel
-                .child(
-                    row()
-                        .flex_wrap()
-                        .child(chip(
-                            format!("Staged · {} · r{}", p.origin.recipe, p.item.revision),
-                            ACCENT,
-                        ))
-                        .child(label(format!(
-                            "{} · {}   {}",
-                            change.action(),
-                            branch,
-                            short(head)
-                        ))),
-                )
-                .when(!paired_review, |d| d.child(div().text_xs().child(change.destination.clone())));
-            if paired_review {
-                let primary = PathBuf::from(&p.item.path);
-                let files = p
-                    .plan
-                    .files
-                    .iter()
-                    .map(|file| studio_core::tool_preview::Asset {
-                        relative: primary.with_file_name(&file.proposed.name),
-                        sha256: file.proposed.sha256.clone(),
-                    })
-                    .collect::<Vec<_>>();
-                let manifest = &p.plan.files[1];
-                let names = format!("{} + {}", change.proposed.name, manifest.proposed.name);
-                let paths = format!("{}\n{}", change.destination, manifest.destination);
+        if v.history.pending.is_none() {
+            if set.packed_sheet {
+                return Some(panel.child(self.history_controls(cx)));
+            }
+            if !self.manual_writes() || !v.history.writable {
                 panel = panel.child(
-                    row().flex_wrap()
-                        .child(label(names).text_xs().id("sheet-import-paths")
-                            .tooltip(crate::app::perf::tip(paths)))
-                        .child(shelf::nav_button("variant-sheet-files", "Inspect atlas and manifest", ACCENT)
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.inspect_saved_capture(
-                                    files.iter().map(|file| studio_core::tool_preview::Asset {
-                                        relative: file.relative.clone(),
-                                        sha256: file.sha256.clone(),
-                                    }).collect(),
-                                    "Staged sprite sheet",
-                                    cx,
-                                );
-                            }))),
+                    label("Preview only · Staging needs a writable project on a named Git branch.")
+                        .text_xs(),
                 );
+            } else if !v.ready(cx) {
+                panel = panel.child(label("Staging needs a loaded preview.").text_xs());
             }
-            if let Some(action_type) = v.decision.pending {
-                let shown = v.decision.controls.clone();
-                let (note, cta) = match action_type {
-                    Act::Discard if p.is_sprite_sheet() => {
-                        ("Remove both staged sheet files?", "Discard sheet")
-                    }
-                    Act::Discard => ("Remove only the staged copy?", "Discard copy"),
-                    _ if restore => ("Restore the existing Git receipt?", "Restore receipt"),
-                    _ if p.is_sprite_sheet() => (
-                        "Commit the reviewed atlas and manifest together?",
-                        "Confirm import",
-                    ),
-                    _ => (
-                        "Import the reviewed bytes and commit locally on the branch shown?",
-                        "Confirm import",
-                    ),
-                };
-                panel = panel.child(label(note).text_xs()).child(
-                    row()
-                        .justify_end()
-                        .child(
-                            measure(self, "cancel", button("variant-cancel", "Cancel", MUTED))
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    s.editor.variants.decision.cancel(&shown);
-                                    cx.notify();
-                                })),
-                        )
-                        .child(action("variant-confirm", cta, action_type, cx)),
-                );
-            } else if matches!(p.plan.recovery, Some(Recovery::Inspect)) {
-                panel = panel.child(label("Inspect the earlier Git import before deciding."));
-            } else {
-                let mut bar = row().flex_wrap().justify_end();
-                if !restore {
-                    bar = bar.child(action("variant-discard", "Discard…", Act::Discard, cx));
-                }
-                if set.detached && !restore {
-                    bar = bar.child(
-                        label("Source unavailable or changed. Only the staged copy is shown.")
-                            .text_xs()
-                            .text_color(rgb(WARN)),
-                    );
-                } else if changed && !restore {
-                    bar = bar.child(
-                        label("Source, branch or target changed. Discard and restage.")
-                            .text_xs()
-                            .text_color(rgb(WARN)),
-                    );
-                } else if matches && !v.ready(cx) {
-                    bar = bar.child(label("Approval needs a loaded preview.").text_xs());
-                } else if matches {
-                    bar = bar.child(action(
-                        "variant-approve",
-                        if restore {
-                            "Recover receipt…"
-                        } else {
-                            "Approve & import…"
-                        },
-                        Act::Approve,
-                        cx,
-                    ));
-                } else {
-                    bar = bar.child(label("Select the staged version to approve.").text_xs());
-                }
-                panel = panel.child(bar);
-            }
-        } else if set.packed_sheet {
-            return Some(panel.child(self.history_controls(cx)));
-        } else if !self.manual_writes() || !v.history.writable {
-            panel = panel.child(
-                label("Preview only · Staging needs a writable project on a named Git branch.")
-                    .text_xs(),
-            );
-        } else if !v.ready(cx) {
-            panel = panel.child(label("Staging needs a loaded preview.").text_xs());
-        } else if (1..=3).contains(&v.selected)
-            && selected.sha != set.takes[0].sha
-            && v.history.current.as_ref() != Some(&selected.sha)
-        {
-            panel = panel.child(
-                row()
-                    .flex_wrap()
-                    .child(label("Keeps the original intact").flex_1().text_xs())
-                    .child(action("variant-stage", "Send to staging", Act::Stage, cx)),
-            );
         }
         if v.history.pending.is_none() && v.history.current.as_ref() == Some(&selected.sha) {
             let epoch = self.forge_epoch();
