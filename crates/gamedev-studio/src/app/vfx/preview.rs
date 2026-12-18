@@ -1,7 +1,7 @@
 use anyhow::Result;
 use serde_json::Value;
 use std::{ops::Deref, path::Path};
-use studio_media::vfx_capture::{Capture, Request};
+use studio_media::frame_capture::{Capture, Request};
 
 pub(super) const SAMPLES: usize = 8;
 pub(super) const SIZE: u32 = 256;

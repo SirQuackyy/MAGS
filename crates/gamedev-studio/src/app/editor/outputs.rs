@@ -3231,16 +3231,17 @@ impl StudioApp {
         self.open_tool_set(root, list, first, cx);
     }
 
-    pub(in crate::app) fn inspect_saved_vfx(
+    pub(in crate::app) fn inspect_saved_capture(
         &mut self,
         assets: Vec<studio_core::tool_preview::Asset>,
+        source: &'static str,
         cx: &mut Context<Self>,
     ) {
         let Some(root) = self.output_root().filter(|_| self.editor_visible()) else { return };
         let list: Vec<_> = assets.into_iter().map(|asset| Item {
             root: root.clone(),
             rel: asset.relative,
-            source: "Recorded VFX capture",
+            source,
             review: None,
             expected_sha: Some(asset.sha256),
         }).collect();

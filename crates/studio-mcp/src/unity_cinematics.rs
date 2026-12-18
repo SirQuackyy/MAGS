@@ -182,25 +182,26 @@ pub async fn run(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
             let count = a.get("count").and_then(Value::as_u64).unwrap_or(0).min(64) as usize;
             let w = a.get("width").and_then(Value::as_u64).unwrap_or(480).clamp(64, 1920) as u32;
             let h = a.get("height").and_then(Value::as_u64).unwrap_or(270).clamp(36, 1080) as u32;
-            let mut r = source.preview_attached(&ctx.bridge(), ctx.bridge_opts(240), scene.as_deref(), count, w, h).await?;
-            let frames: Vec<PathBuf> = r["frames"].as_array().map(|f| f.iter().filter_map(|x| x["path"].as_str().map(PathBuf::from)).collect()).unwrap_or_default();
-            if !frames.is_empty() {
-                let dir = ctx.previews_dir("cutscenes");
-                let (dir, rel) = studio_core::guard::resolve_in_root(&ctx.project, &dir.to_string_lossy())?;
-                if !rel.starts_with(".gamedev-studio/previews/") || !rel.ends_with("/cutscenes") {
-                    bail!("Choose a local cutscene preview folder.");
-                }
-                // Independent requests never replace another review's contact sheet.
-                let (out, l) = tokio::task::spawn_blocking(move || -> Result<_> {
-                    std::fs::create_dir_all(&dir)?;
-                    let file = tempfile::Builder::new().prefix("camera-").suffix(".png").tempfile_in(&dir)?.into_temp_path();
-                    let layout = studio_media::contact_sheet::compose_verified(&frames, 4, 1920, &file)?;
-                    Ok((file.keep()?, layout))
-                }).await??;
-                r["sheet"] = json!(out.to_string_lossy().replace('\\', "/"));
-                r["sheetLayout"] = serde_json::to_value(l)?;
-            }
-            Ok(r)
+            let reply = source.preview_attached(&ctx.bridge(), ctx.bridge_opts(240), scene.as_deref(), count, w, h).await?;
+            let name = source.plan().name.clone();
+            tokio::task::spawn_blocking(move || {
+                use studio_core::tool_preview::{self, Kind};
+                use studio_media::frame_capture::Capture;
+
+                let dir = ctx.previews_dir("cutscenes").join(&name);
+                let capture = Capture::compose_cutscene(
+                    &ctx.worktree, &ctx.project, dir.strip_prefix(&ctx.project)?, w, h, reply,
+                )?;
+                let layout = serde_json::to_value(capture.layout)?;
+                let receipt = tool_preview::write(
+                    &capture, Kind::Cutscene, &name, ctx.idea.as_deref().unwrap_or("adhoc"),
+                    ctx.role, &ctx.worktree,
+                )?;
+                let mut result = capture.publish()?;
+                result["sheetLayout"] = layout;
+                result["previewReceipt"] = serde_json::to_value(receipt)?;
+                Ok::<_, anyhow::Error>(result)
+            }).await?
         }
         "playtest_heatmap" => heatmap_tool(ctx, a).await,
         other => bail!("unknown tool `{other}`"),
@@ -458,6 +459,15 @@ mod tests {
             if tool == "cutscene_preview" {
                 let path = PathBuf::from(reply["sheet"].as_str().unwrap());
                 assert!(path.starts_with(ctx.previews_dir("cutscenes")) && path.is_file());
+                let saved = studio_core::tool_preview::Reference::parse(reply["previewReceipt"].clone()).unwrap();
+                assert_eq!(saved.kind(), studio_core::tool_preview::Kind::Cutscene);
+                let assets = saved.resolve(&project, &root, idea, ctx.role).unwrap();
+                assert_eq!(assets.len(), 2);
+                assert_eq!(project.join(&assets[0].relative), path);
+                assert_eq!(project.join(&assets[1].relative), PathBuf::from(reply["frames"][0]["path"].as_str().unwrap()));
+                assert!(assets[1].relative.ends_with("frame_000-intro-1.000s.png"));
+                assert_eq!(assets[0].sha256, studio_core::review::sha256_file(&path).unwrap());
+                assert!(saved.resolve(&project, &root, idea, Role::Modeling3d).is_err());
                 assert_eq!(paths, before);
                 sheets.push(path);
             } else {

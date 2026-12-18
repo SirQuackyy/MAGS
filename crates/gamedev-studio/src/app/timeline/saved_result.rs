@@ -135,10 +135,12 @@ impl StudioApp {
                 id: e.id,
                 role: thread.role,
                 report,
-                preview: (e.status.as_deref() == Some("completed")
-                    && recorded_tool(&e.title, thread.role) == Some("vfx_preview"))
-                .then(|| Reference::in_event(&e.body))
-                .flatten(),
+                preview: (e.status.as_deref() == Some("completed"))
+                    .then(|| Reference::in_event(&e.body))
+                    .flatten()
+                    .filter(|receipt| {
+                        recorded_tool(&e.title, thread.role) == Some(receipt.kind().tool())
+                    }),
                 preview_loading: false,
                 preview_error: false,
                 opened_tool: None,
@@ -191,6 +193,7 @@ impl StudioApp {
                 };
                 let ticket = recorded.controls.clone();
                 let receipt = receipt.clone();
+                let source = receipt.kind().source();
                 let (root, worktree, idea) = (root.clone(), worktree.clone(), idea.clone());
                 if let Some(recorded) = app.timeline_ui.saved_result.as_mut() {
                     recorded.preview_loading = true;
@@ -213,7 +216,7 @@ impl StudioApp {
                         }
                         if scope.current(app) && app.editor_unobstructed() {
                             if let Ok(assets) = result {
-                                app.inspect_saved_vfx(assets, cx);
+                                app.inspect_saved_capture(assets, source, cx);
                             }
                         }
                         cx.notify();

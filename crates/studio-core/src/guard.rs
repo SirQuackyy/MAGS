@@ -88,21 +88,17 @@ pub fn resolve_in_root(root: &Path, input: &str) -> Result<(PathBuf, String), Pa
 /// `canonicalize` without the `\\?\` prefix on Windows, falling back to the
 /// input when the path does not exist.
 pub fn dunce_canonical(p: &Path) -> PathBuf {
-    match std::fs::canonicalize(p) {
-        Ok(c) => {
-            #[cfg(windows)]
-            {
-                let s = c.to_string_lossy();
-                if let Some(stripped) = s.strip_prefix(r"\\?\") {
-                    if !stripped.starts_with("UNC\\") {
-                        return PathBuf::from(stripped);
-                    }
-                }
-            }
-            c
+    std::fs::canonicalize(p).map(normalize_canonical_path).unwrap_or_else(|_| p.to_owned())
+}
+
+pub(crate) fn normalize_canonical_path(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(stripped) = path.to_str().and_then(|name| name.strip_prefix(r"\\?\")) {
+        if !stripped.starts_with("UNC\\") {
+            return PathBuf::from(stripped);
         }
-        Err(_) => p.to_path_buf(),
     }
+    path
 }
 
 fn glob(pattern: &str) -> Glob {

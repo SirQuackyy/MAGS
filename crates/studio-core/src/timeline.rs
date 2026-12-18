@@ -291,7 +291,8 @@ pub fn describe_item(item: &Value) -> (EventKind, String, String, Option<String>
                 let result = mcp_result_text(r);
                 body.push_str(&format!("\nresult:\n{result}\n"));
                 if s(item, "server") == crate::codex::agent::STUDIO_MCP_SERVER
-                    && s(item, "tool") == "vfx_preview" && st.as_deref() == Some("completed")
+                    && matches!(s(item, "tool"), "vfx_preview" | "cutscene_preview")
+                    && st.as_deref() == Some("completed")
                     && item.get("error").is_none_or(Value::is_null)
                     && r.get("isError").and_then(Value::as_bool) != Some(true)
                 {
@@ -299,8 +300,8 @@ pub fn describe_item(item: &Value) -> (EventKind, String, String, Option<String>
                         .or_else(|| serde_json::from_str(&result).ok());
                     if let Some(receipt) = payload.and_then(|p| {
                         crate::tool_preview::Reference::parse(p.get("previewReceipt")?.clone())
-                    }).and_then(|r| serde_json::to_string(&r).ok()) {
-                        body.insert_str(0, &format!("{}{receipt}\n", crate::tool_preview::EVENT_PREFIX));
+                    }).filter(|r| r.kind().tool() == s(item, "tool")).and_then(|r| r.event_line()) {
+                        body.insert_str(0, &receipt);
                     }
                 }
             }

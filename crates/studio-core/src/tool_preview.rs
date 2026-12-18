@@ -7,17 +7,62 @@ use std::{
     io::Read,
     path::{Component, Path, PathBuf},
 };
-use studio_media::vfx_capture::Capture;
+use studio_media::frame_capture::Capture;
 
 use crate::Role;
 
 const RECEIPT: &str = ".preview.json";
 const LIMIT: u64 = 16 * 1024;
-pub const EVENT_PREFIX: &str = "studio-vfx-preview: ";
+const EVENT_PREFIX: &str = "studio-vfx-preview: ";
+const CUTSCENE_PREFIX: &str = "studio-cutscene-preview: ";
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    #[default]
+    Vfx,
+    Cutscene,
+}
+
+impl Kind {
+    fn folder(self) -> &'static str {
+        match self {
+            Self::Vfx => "vfx",
+            Self::Cutscene => "cutscenes",
+        }
+    }
+
+    pub fn tool(self) -> &'static str {
+        match self {
+            Self::Vfx => "vfx_preview",
+            Self::Cutscene => "cutscene_preview",
+        }
+    }
+
+    pub fn source(self) -> &'static str {
+        match self {
+            Self::Vfx => "Recorded VFX capture",
+            Self::Cutscene => "Recorded cutscene cameras",
+        }
+    }
+
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Vfx => EVENT_PREFIX,
+            Self::Cutscene => CUTSCENE_PREFIX,
+        }
+    }
+
+    fn is_vfx(&self) -> bool {
+        *self == Self::Vfx
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Reference {
+    #[serde(default, skip_serializing_if = "Kind::is_vfx")]
+    kind: Kind,
     effect: String,
     capture: String,
     sha256: String,
@@ -26,6 +71,8 @@ pub struct Reference {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
+    #[serde(default, skip_serializing_if = "Kind::is_vfx")]
+    kind: Kind,
     idea: String,
     role: Role,
     worktree: PathBuf,
@@ -70,12 +117,25 @@ impl Reference {
         .then_some(r)
     }
 
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    pub fn event_line(&self) -> Option<String> {
+        let data = serde_json::to_string(self).ok()?;
+        Some(format!("{}{data}\n", self.kind.prefix()))
+    }
+
     pub fn in_event(body: &str) -> Option<Self> {
-        let line = body.lines().next()?.strip_prefix(EVENT_PREFIX)?;
-        if line.len() > 512 {
-            return None;
-        }
-        Self::parse(serde_json::from_str(line).ok()?)
+        let line = body.lines().next()?;
+        [Kind::Vfx, Kind::Cutscene].into_iter().find_map(|kind| {
+            let data = line.strip_prefix(kind.prefix())?;
+            if data.len() > 512 {
+                return None;
+            }
+            let reference = Self::parse(serde_json::from_str(data).ok()?)?;
+            (reference.kind == kind).then_some(reference)
+        })
     }
 
     pub fn resolve(
@@ -88,7 +148,7 @@ impl Reference {
         ensure!(component(idea), "Invalid preview workflow");
         let folder = PathBuf::from(".gamedev-studio/previews")
             .join(idea)
-            .join("vfx")
+            .join(self.kind.folder())
             .join(&self.effect)
             .join(&self.capture);
         let root = project.canonicalize()?;
@@ -126,16 +186,19 @@ impl Reference {
             Err(error) => return Err(error.into()),
         };
         ensure!(
-            manifest.role == role
+            manifest.kind == self.kind
+                && manifest.role == role
                 && manifest.idea == idea
-                && manifest.worktree == recorded_worktree,
+                && crate::guard::normalize_canonical_path(manifest.worktree)
+                    == crate::guard::normalize_canonical_path(recorded_worktree),
             "Saved capture belongs to another workflow or worktree"
         );
         let mut names = std::collections::HashSet::new();
-        ensure!(
-            (3..=50).contains(&manifest.files.len()),
-            "Unexpected saved capture size"
-        );
+        let valid_count = match self.kind {
+            Kind::Vfx => (3..=50).contains(&manifest.files.len()),
+            Kind::Cutscene => (2..=crate::cutscene::MAX_SHOTS + 1).contains(&manifest.files.len()),
+        };
+        ensure!(valid_count, "Unexpected saved capture size");
         manifest
             .files
             .into_iter()
@@ -153,7 +216,7 @@ impl Reference {
                         || (index > 0
                             && file.name.starts_with("frame_")
                             && file.name.ends_with(".png"))
-                        || (index > 2 && file.name == "preview.gif"),
+                        || (self.kind == Kind::Vfx && index > 2 && file.name == "preview.gif"),
                     "Unexpected saved capture file"
                 );
                 ensure!(
@@ -173,6 +236,7 @@ impl Reference {
 /// It becomes visible in the single existing publication rename.
 pub fn write(
     capture: &Capture,
+    kind: Kind,
     effect: &str,
     idea: &str,
     role: Role,
@@ -196,9 +260,10 @@ pub fn write(
         })
         .collect::<Result<Vec<_>>>()?;
     let manifest = Manifest {
+        kind,
         idea: idea.to_owned(),
         role,
-        worktree: worktree.canonicalize()?,
+        worktree: crate::guard::normalize_canonical_path(worktree.canonicalize()?),
         files,
     };
     let bytes = serde_json::to_vec(&manifest)?;
@@ -208,6 +273,7 @@ pub fn write(
     );
     let capture_name = capture.write_receipt(&bytes)?;
     Ok(Reference {
+        kind,
         effect: effect.to_owned(),
         capture: capture_name,
         sha256: sha(&bytes),
@@ -239,6 +305,7 @@ mod tests {
         })
         .collect();
         let manifest = Manifest {
+            kind: Kind::Vfx,
             idea: "idea-01".into(),
             role: Role::Modeling3d,
             worktree: worktree.path().canonicalize().unwrap(),
@@ -284,6 +351,26 @@ mod tests {
         assert!(receipt
             .resolve(project.path(), &retired, "idea-01", Role::Modeling3d)
             .is_err());
+    }
+
+    #[test]
+    fn timeline_capture_uses_the_typed_history_marker() {
+        let reference = json!({
+            "kind":"cutscene", "effect":"Pier", "capture":"capture-test", "sha256":sha(b"manifest")
+        });
+        let item = |tool: &str| {
+            json!({
+                "type":"mcpToolCall","id":"sample","server":crate::codex::agent::STUDIO_MCP_SERVER,
+                "tool":tool,"status":"completed","arguments":{},
+                "result":{"structuredContent":{"previewReceipt":reference}}
+            })
+        };
+        let (_, _, body, _, _) = crate::timeline::describe_item(&item("cutscene_preview"));
+        assert_eq!(Reference::in_event(&body).unwrap().kind(), Kind::Cutscene);
+        let (_, _, wrong, _, _) = crate::timeline::describe_item(&item("vfx_preview"));
+        assert!(Reference::in_event(&wrong).is_none());
+        let wrong_prefix = format!("{EVENT_PREFIX}{reference}");
+        assert!(Reference::in_event(&wrong_prefix).is_none());
     }
 
     #[test]

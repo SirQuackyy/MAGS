@@ -115,7 +115,7 @@ def trace(log, retry=False, recorded_tool=False, recorded_capture=False):
         need(exact(events[1:], steps), "Wrong capture, replacement or return route")
         return dict(fixture=seed, clicks=[v for k, v in steps if k == "CLICK"],
                     exactCapture=True, changedFileRejected=True, returnedToRecordedEvent=True,
-                    execution="saved VFX receipt fixture, no invocation")
+                    execution="saved capture receipt fixture, no invocation")
     if recorded_tool:
         steps = [("CLICK", "row-light"), ("CLICK", "timeline"), ("CLICK", "recorded-open-tool"),
                  ("HISTORY", "opened"), ("CLICK", "tool-back-to-history"),
@@ -271,7 +271,8 @@ def database(root, seed, tree, blob, revisions=None, recorded_tool=False, record
         rows = conn.execute("SELECT idea_id,task_id,role,status,deps,thread_id,attempts FROM tasks ORDER BY rowid")
         need([(i, t, r, s, parse(d), th, a) for i, t, r, s, d, th, a in rows] ==
              [(IDEA, t, r, s, deps, th, 0) for t, r, s, deps, th in tasks], "Tasks changed or restarted")
-        history_role = "3d-modeling" if recorded_capture else "unity-systems"
+        history_role = ("animation-rigging" if recorded_capture == "cutscene" else
+                        "3d-modeling" if recorded_capture else "unity-systems")
         need(conn.execute("SELECT idea_id,task_id,thread_id,role,retired FROM threads ORDER BY thread_id").fetchall()
              == [(IDEA, "light", "light-thread", history_role, 0),
                  (IDEA, "base", "other-thread", "unity-systems", 0)], "Wrong task thread ownership")
@@ -298,11 +299,12 @@ def database(root, seed, tree, blob, revisions=None, recorded_tool=False, record
         recorded = conn.execute("SELECT thread_id,item_id,kind,status,truncated FROM thread_events").fetchall()
         expected_record = [("light-thread", "console-fixture", "tool-call", "completed", 0)] if recorded_tool else []
         if recorded_capture:
-            expected_record = [("light-thread", "vfx-capture-fixture", "tool-call", "completed", 0)]
+            event = "cutscene-capture-fixture" if recorded_capture == "cutscene" else "vfx-capture-fixture"
+            expected_record = [("light-thread", event, "tool-call", "completed", 0)]
         need(recorded == expected_record, "A recorded tool event was changed or executed")
 
 
-def run(binary, out, hold_ms, retry=False, recorded_tool=False, capture_inputs=None):
+def run(binary, out, hold_ms, retry=False, recorded_tool=False, capture_inputs=None, capture_kind="1"):
     need(sys.platform == "darwin" and 0 <= hold_ms <= 3500, "Use a Mac and a hold of 0–3500 ms")
     binary = binary.resolve(strict=True)
     need(binary.is_file() and os.access(binary, os.X_OK), "Missing development desktop")
@@ -331,7 +333,7 @@ def run(binary, out, hold_ms, retry=False, recorded_tool=False, capture_inputs=N
     if recorded_tool:
         env["MAGS_WORKFLOW_RECORDED_TOOL"] = "1"
     if capture_inputs:
-        env["MAGS_WORKFLOW_RECORDED_CAPTURE"] = "1"
+        env["MAGS_WORKFLOW_RECORDED_CAPTURE"] = capture_kind
         env["MAGS_EDITOR_LAB"] = str(roots[1])
         for name, path in zip(("saved-scene.png", "sample-0.png", "sample-1.png"), capture_inputs):
             path = path.resolve(strict=True)
@@ -347,7 +349,8 @@ def run(binary, out, hold_ms, retry=False, recorded_tool=False, capture_inputs=N
     need(identities(roots) == identity and not os.path.lexists(roots[0] / ".git"),
          "Replaced fixture, marker or repository")
     tree, blob = git_proof(roots[1], result["fixture"])
-    database(roots[1], result["fixture"], tree, blob, result.get("revisions"), recorded_tool, bool(capture_inputs))
+    database(roots[1], result["fixture"], tree, blob, result.get("revisions"), recorded_tool,
+             capture_kind if capture_inputs else False)
     result.update(verifiedInputTree=tree, verifiedOutputBlob=blob, fixtureRecordsMatch=True,
                   recordedTokenRows=0, logSha256=sha(log.read_bytes()), binarySha256=binary_hash)
     with (out / "verified.json").open("x") as stream:
@@ -368,5 +371,8 @@ if __name__ == "__main__":
                       help="Open the owning panel and return to the same read-only tool event")
     mode.add_argument("--recorded-capture", type=Path, nargs=3, metavar=("STILL", "FRAME_A", "FRAME_B"),
                       help="Open a verified saved VFX frame set, reject a replacement and return")
+    mode.add_argument("--recorded-cutscene", type=Path, nargs=3, metavar=("STILL", "FRAME_A", "FRAME_B"),
+                      help="Open a saved Timeline camera set from Workflow and reject a replacement")
     args = parser.parse_args()
-    run(args.binary, args.out, args.hold_ms, args.retry, args.recorded_tool, args.recorded_capture)
+    run(args.binary, args.out, args.hold_ms, args.retry, args.recorded_tool,
+        args.recorded_cutscene or args.recorded_capture, "cutscene" if args.recorded_cutscene else "1")

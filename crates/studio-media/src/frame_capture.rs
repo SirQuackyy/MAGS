@@ -1,4 +1,4 @@
-//! Materialize verified Unity particle captures before exposing them to either client.
+//! Materialize verified Unity frames before exposing them in desktop and role-tool previews.
 
 use anyhow::{ensure, Context, Result};
 use image::{
@@ -25,16 +25,25 @@ pub struct Request<'a> {
 pub struct Frame {
     pub path: PathBuf,
     pub seconds: f64,
-    pub particles: u64,
+    pub particles: Option<u64>,
 }
 
 pub struct Capture {
     directory: tempfile::TempDir,
     reply: Value,
     pub sheet: PathBuf,
+    pub layout: crate::contact_sheet::SheetLayout,
     pub frames: Vec<Frame>,
     pub gif: Option<PathBuf>,
     pub gif_error: Option<String>,
+}
+
+enum Format<'a> {
+    Vfx {
+        bridge_id: Option<&'a str>,
+        gif: bool,
+    },
+    Cutscene,
 }
 
 impl Capture {
@@ -71,11 +80,71 @@ impl Capture {
         );
         let samples = reply["frames"].as_array().context("No Unity VFX frames")?;
         ensure!(samples.len() == times.len(), "Incomplete Unity VFX preview");
+        for (sample, expected) in samples.iter().zip(times) {
+            let seconds = sample["t"].as_f64().context("Missing VFX frame time")?;
+            ensure!(
+                (seconds - expected.clamp(0., 60.)).abs() < 0.001,
+                "Unexpected VFX frame time"
+            );
+            ensure!(
+                sample["particles"].as_u64().is_some(),
+                "Missing VFX particle count"
+            );
+        }
+        Self::stage(
+            unity_root,
+            project_root,
+            output,
+            (size, size),
+            Format::Vfx { bridge_id, gif },
+            reply,
+        )
+    }
 
+    /// Store the exact frames already verified against a Timeline request.
+    pub fn compose_cutscene(
+        unity_root: &Path,
+        project_root: &Path,
+        output: &Path,
+        width: u32,
+        height: u32,
+        reply: Value,
+    ) -> Result<Self> {
+        ensure!(
+            (64..=1920).contains(&width)
+                && (36..=1080).contains(&height)
+                && reply["width"].as_u64() == Some(width.into())
+                && reply["height"].as_u64() == Some(height.into()),
+            "Unexpected Timeline preview resolution"
+        );
+        let samples = reply["frames"].as_array().context("No Timeline frames")?;
+        ensure!(
+            (1..=100).contains(&samples.len()),
+            "Unexpected Timeline sample count"
+        );
+        Self::stage(
+            unity_root,
+            project_root,
+            output,
+            (width, height),
+            Format::Cutscene,
+            reply,
+        )
+    }
+
+    fn stage(
+        unity_root: &Path,
+        project_root: &Path,
+        output: &Path,
+        size: (u32, u32),
+        format: Format<'_>,
+        reply: Value,
+    ) -> Result<Self> {
+        let samples = reply["frames"].as_array().context("No Unity frames")?;
         let shots = unity_root.canonicalize()?.join("Library/AgentBridge/shots");
         ensure!(
             shots.canonicalize()? == shots,
-            "VFX capture directory is redirected"
+            "Unity capture directory is redirected"
         );
         let folder = preview_folder(project_root, output)?;
         let directory = tempfile::Builder::new()
@@ -83,24 +152,33 @@ impl Capture {
             .tempdir_in(folder)?;
         let mut frames = Vec::with_capacity(samples.len());
         let mut seen = HashSet::new();
-        for (index, (sample, expected)) in samples.iter().zip(times).enumerate() {
-            let seconds = sample["t"].as_f64().context("Missing VFX frame time")?;
-            ensure!(
-                (seconds - expected.clamp(0., 60.)).abs() < 0.001,
-                "Unexpected VFX frame time"
+        for (index, sample) in samples.iter().enumerate() {
+            let seconds = sample["t"]
+                .as_f64()
+                .filter(|time| *time >= 0.)
+                .context("Missing Unity frame time")?;
+            let particles = sample["particles"].as_u64();
+            let input = Path::new(
+                sample["path"]
+                    .as_str()
+                    .context("Missing Unity frame path")?,
             );
-            let particles = sample["particles"]
-                .as_u64()
-                .context("Missing VFX particle count")?;
-            let source = Path::new(sample["path"].as_str().context("Missing VFX frame path")?)
-                .canonicalize()?;
+            ensure!(
+                input.is_absolute() && !input.is_symlink(),
+                "Unexpected Unity capture file"
+            );
+            let source = input.canonicalize()?;
             ensure!(
                 source.parent() == Some(&shots)
                     && source.extension().is_some_and(|ext| ext == "png")
                     && seen.insert(source.clone()),
-                "Unexpected or duplicate VFX capture file"
+                "Unexpected or duplicate Unity capture file"
             );
-            if let Some(id) = bridge_id {
+            if let Format::Vfx {
+                bridge_id: Some(id),
+                ..
+            } = format
+            {
                 let expected = format!("{id}_{index:02}.png");
                 ensure!(
                     source
@@ -109,7 +187,25 @@ impl Capture {
                     "VFX frame does not belong to this Unity reply"
                 );
             }
-            let frame_name = format!("frame_{index:03}-{seconds:.3}s.png");
+            let shot = if matches!(format, Format::Cutscene) {
+                sample["shot"]
+                    .as_str()
+                    .filter(|name| {
+                        !name.is_empty()
+                            && name.len() <= 64
+                            && name
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                    })
+                    .context("Unexpected Timeline shot label")?
+            } else {
+                ""
+            };
+            let frame_name = if shot.is_empty() {
+                format!("frame_{index:03}-{seconds:.3}s.png")
+            } else {
+                format!("frame_{index:03}-{shot}-{seconds:.3}s.png")
+            };
             let path = directory.path().join(frame_name);
             copy_png(&source, &path, size)?;
             frames.push(Frame {
@@ -120,16 +216,21 @@ impl Capture {
         }
         let paths: Vec<_> = frames.iter().map(|frame| frame.path.clone()).collect();
         let sheet = directory.path().join("contact-sheet.png");
-        crate::contact_sheet::compose_verified(&paths, 4, 1600, &sheet)?;
+        let max_width = match format {
+            Format::Vfx { .. } => 1600,
+            Format::Cutscene => 1920,
+        };
+        let layout = crate::contact_sheet::compose_verified(&paths, 4, max_width, &sheet)?;
         let mut capture = Self {
             directory,
             reply,
             sheet,
+            layout,
             frames,
             gif: None,
             gif_error: None,
         };
-        if gif {
+        if matches!(format, Format::Vfx { gif: true, .. }) {
             match create_gif(capture.directory.path(), &paths) {
                 Ok(gif) => capture.gif = Some(gif),
                 Err(error) => capture.gif_error = Some(format!("{error:#}")),
@@ -141,10 +242,16 @@ impl Capture {
     /// Write a receipt for the completed files before publishing the directory.
     pub fn write_receipt(&self, bytes: &[u8]) -> Result<String> {
         let staged = self.directory.path();
-        let name = staged.file_name().and_then(|name| name.to_str())
-            .and_then(|name| name.strip_prefix('.')).context("Invalid VFX output directory")?;
+        let name = staged
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix('.'))
+            .context("Invalid VFX output directory")?;
         use io::Write as _;
-        File::options().create_new(true).write(true).open(staged.join(".preview.json"))?
+        File::options()
+            .create_new(true)
+            .write(true)
+            .open(staged.join(".preview.json"))?
             .write_all(bytes)?;
         Ok(name.to_owned())
     }
@@ -212,7 +319,7 @@ fn preview_folder(root: &Path, relative: &Path) -> Result<PathBuf> {
     Ok(folder)
 }
 
-fn copy_png(source: &Path, destination: &Path, size: u32) -> Result<()> {
+fn copy_png(source: &Path, destination: &Path, (width, height): (u32, u32)) -> Result<()> {
     ensure!(source.is_file(), "VFX capture is not a regular file");
     let mut input = File::open(source)?;
     let mut header = [0; 24];
@@ -220,14 +327,14 @@ fn copy_png(source: &Path, destination: &Path, size: u32) -> Result<()> {
     ensure!(
         header[..8] == *b"\x89PNG\r\n\x1a\n"
             && header[12..16] == *b"IHDR"
-            && header[16..20] == size.to_be_bytes()
-            && header[20..24] == size.to_be_bytes(),
+            && header[16..20] == width.to_be_bytes()
+            && header[20..24] == height.to_be_bytes(),
         "Unity VFX frame is not a PNG at the requested resolution"
     );
     use io::Write as _;
     let mut output = File::create(destination)?;
     output.write_all(&header)?;
-    let max_remaining = u64::from(size).pow(2) * 4 + 64 * 1024 - header.len() as u64;
+    let max_remaining = u64::from(width) * u64::from(height) * 4 + 64 * 1024 - header.len() as u64;
     ensure!(
         io::copy(&mut input.take(max_remaining + 1), &mut output)? <= max_remaining,
         "VFX capture exceeds the PNG size limit"
@@ -314,7 +421,7 @@ mod tests {
         assert_eq!(files.len(), SAMPLES + 1);
         assert_eq!(files[0], preview.sheet);
         assert_eq!(preview.frames[2].seconds, 0.375);
-        assert_eq!(preview.frames[2].particles, 6);
+        assert_eq!(preview.frames[2].particles, Some(6));
         assert!(files[3].ends_with("frame_002-0.375s.png"));
         assert_eq!(
             image::open(&files[3])

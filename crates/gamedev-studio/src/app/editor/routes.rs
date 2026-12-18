@@ -187,7 +187,7 @@ pub(in crate::app) fn measure_tool(
     #[cfg(debug_assertions)]
     let capture_refresh = _name == "refresh-output"
         && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("workflow-tasks")
-        && std::env::var("MAGS_WORKFLOW_RECORDED_CAPTURE").as_deref() == Ok("1");
+        && matches!(std::env::var("MAGS_WORKFLOW_RECORDED_CAPTURE").as_deref(), Ok("1" | "cutscene"));
     #[cfg(debug_assertions)]
     if _first && (matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(), Ok("favorite-tools" | "music-sources"))
         || matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(), Ok("materials"))

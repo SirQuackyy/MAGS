@@ -70,7 +70,7 @@ pub mod upscale;
 pub mod uxml;
 pub mod voice;
 pub mod voice_batch;
-pub mod vfx_capture;
+pub mod frame_capture;
 pub mod vfx_textures;
 
 /// Forward-slash path relative to `root` when possible (stable in reports across OSes).

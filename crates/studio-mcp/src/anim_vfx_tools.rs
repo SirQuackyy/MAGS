@@ -19,7 +19,7 @@ use std::sync::Arc;
 use studio_core::animator::{self, AnimatorSpec};
 use studio_core::vfx::{self, Platform, VfxSpec};
 use studio_core::Role;
-use studio_media::vfx_capture::{Capture, Request};
+use studio_media::frame_capture::{Capture, Request};
 
 pub struct AnimVfxTool {
     pub name: &'static str,
@@ -412,7 +412,7 @@ pub async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
                     reply,
                 )?;
                 let receipt = studio_core::tool_preview::write(
-                    &capture, &effect, owner.idea.as_deref().unwrap_or("adhoc"), owner.role, &owner.worktree,
+                    &capture, studio_core::tool_preview::Kind::Vfx, &effect, owner.idea.as_deref().unwrap_or("adhoc"), owner.role, &owner.worktree,
                 )?;
                 let mut reply = capture.publish()?;
                 reply["previewReceipt"] = serde_json::to_value(receipt)?;

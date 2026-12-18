@@ -176,7 +176,7 @@ pub(super) async fn open(home: PathBuf) -> Result<Fixture> {
     run(&["update-ref", "refs/mags/fixture-input", &merged])?;
     for (thread, task) in [("light-thread", "light"), ("other-thread", "base")] {
         let role = if task == "light" && super::recorded_capture::enabled() {
-            Role::Modeling3d
+            super::recorded_capture::role()
         } else {
             Role::UnitySystems
         };

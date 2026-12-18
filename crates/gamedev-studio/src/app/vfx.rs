@@ -406,7 +406,7 @@ impl StudioApp {
                     .on_click(cx.listener(self.inspect_vfx_frame(capture, 0)));
                 let samples = capture.frames.iter().enumerate().map(|(index, frame)| {
                     let sample = button(("inspect-vfx-frame", index as u64), format!(
-                        "{:.3} s · {} particles", frame.seconds, frame.particles
+                        "{:.3} s · {} particles", frame.seconds, frame.particles.unwrap_or_default()
                     ), MUTED).on_click(cx.listener(self.inspect_vfx_frame(capture, index + 1)));
                     super::editor::routes::measure_tool("vfx-frame", index == 2, sample, cx)
                 });

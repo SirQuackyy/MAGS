@@ -1,18 +1,35 @@
-//! Native output review from a saved managed VFX event in a disposable project.
+//! Native output review from a saved managed capture in a disposable project.
 use super::*;
 use studio_core::{timeline::Recorder, tool_preview, workspace::BackgroundPolicy};
 
 const EFFECT: &str = "SavedEmbers";
-const SOURCE: &str = "Recorded VFX capture";
 const PREFAB: &str = "Assets/SavedEmbers.prefab";
 
 pub(super) fn enabled() -> bool {
-    std::env::var("MAGS_WORKFLOW_RECORDED_CAPTURE").as_deref() == Ok("1")
+    matches!(
+        std::env::var("MAGS_WORKFLOW_RECORDED_CAPTURE").as_deref(),
+        Ok("1" | "cutscene")
+    )
+}
+
+fn kind() -> tool_preview::Kind {
+    if std::env::var("MAGS_WORKFLOW_RECORDED_CAPTURE").as_deref() == Ok("cutscene") {
+        tool_preview::Kind::Cutscene
+    } else {
+        tool_preview::Kind::Vfx
+    }
+}
+
+pub(super) fn role() -> Role {
+    match kind() {
+        tool_preview::Kind::Vfx => Role::Modeling3d,
+        tool_preview::Kind::Cutscene => Role::AnimationRigging,
+    }
 }
 
 pub(super) fn seed(studio: &Studio, idea: &str, home: &Path) -> Result<()> {
     use studio_core::codex::protocol::method;
-    use studio_media::vfx_capture::{Capture, Request};
+    use studio_media::frame_capture::{Capture, Request};
 
     let root = &studio.paths.root;
     let shots = root.join("Library/AgentBridge/shots");
@@ -29,36 +46,54 @@ pub(super) fn seed(studio: &Studio, idea: &str, home: &Path) -> Result<()> {
             let fixture = home.join(format!("sample-{i}.png"));
             ensure!(fixture.canonicalize()? == fixture && fixture.metadata()?.len() < 1024 * 1024);
             std::fs::copy(fixture, &path)?;
-            Ok(json!({"path": path, "t":t, "particles": 20 + i}))
+            Ok(json!({"path": path, "t":t, "particles": 20 + i, "shot":format!("pier-{i}")}))
         })
         .collect::<Result<Vec<_>>>()?;
-    let role = Role::Modeling3d;
+    let kind = kind();
+    let role = role();
+    let (name, event) = match kind {
+        tool_preview::Kind::Vfx => (EFFECT, "vfx-capture-fixture"),
+        tool_preview::Kind::Cutscene => ("PierPreview", "cutscene-capture-fixture"),
+    };
     let folder = PathBuf::from(".gamedev-studio/previews")
         .join(idea)
-        .join("vfx")
-        .join(EFFECT);
-    let reply = json!({"frames":frames, "size":320, "prefab":PREFAB});
-    let capture = Capture::compose(
-        root,
-        root,
-        &folder,
-        Request {
-            prefab: PREFAB,
-            size: 320,
-            times: &times,
-            bridge_id: Some("recorded"),
-            gif: false,
-        },
-        reply,
-    )?;
-    let receipt = tool_preview::write(&capture, EFFECT, idea, role, root)?;
+        .join(match kind {
+            tool_preview::Kind::Vfx => "vfx",
+            tool_preview::Kind::Cutscene => "cutscenes",
+        })
+        .join(name);
+    let capture = match kind {
+        tool_preview::Kind::Vfx => {
+            let reply = json!({"frames":frames, "size":320, "prefab":PREFAB});
+            Capture::compose(
+                root,
+                root,
+                &folder,
+                Request {
+                    prefab: PREFAB,
+                    size: 320,
+                    times: &times,
+                    bridge_id: Some("recorded"),
+                    gif: false,
+                },
+                reply,
+            )?
+        }
+        tool_preview::Kind::Cutscene => {
+            let (width, height) = image::image_dimensions(shots.join("recorded_00.png"))?;
+            let reply = json!({"frames":frames, "width":width, "height":height,
+                "scene":"Assets/North Pier.unity","timeline":"Assets/_Project/Cutscenes/PierPreview.playable"});
+            Capture::compose_cutscene(root, root, &folder, width, height, reply)?
+        }
+    };
+    let receipt = tool_preview::write(&capture, kind, name, idea, role, root)?;
     let mut result = capture.publish()?;
     result["previewReceipt"] = serde_json::to_value(receipt)?;
     Recorder::new(studio.db.clone()).on_notification(method::ITEM_COMPLETED, &json!({
         "threadId":"light-thread", "turnId":"read-only-fixture",
-        "item":{"type":"mcpToolCall", "id":"vfx-capture-fixture",
-            "server":studio_core::codex::agent::STUDIO_MCP_SERVER,"tool":"vfx_preview",
-            "status":"completed","arguments":{"name":EFFECT},"result":{"structuredContent":result}}
+        "item":{"type":"mcpToolCall", "id":event,
+            "server":studio_core::codex::agent::STUDIO_MCP_SERVER,"tool":kind.tool(),
+            "status":"completed","arguments":{"name":name},"result":{"structuredContent":result}}
     }));
     ensure!(studio.timeline_events("light-thread")?.len() == 1);
     Ok(())
@@ -101,7 +136,7 @@ pub(super) async fn run(lab: &Lab<'_>, cx: &mut AsyncApp, hold: u64) -> Result<(
     let receipt =
         tool_preview::Reference::in_event(&original[0].body).context("Missing saved receipt")?;
     let paths = receipt
-        .resolve(&root, &root, &lab.f.id, Role::Modeling3d)?
+        .resolve(&root, &root, &lab.f.id, role())?
         .into_iter()
         .map(|asset| root.join(asset.relative))
         .collect::<Vec<_>>();
@@ -112,10 +147,9 @@ pub(super) async fn run(lab: &Lab<'_>, cx: &mut AsyncApp, hold: u64) -> Result<(
             start.elapsed() < Duration::from_secs(8),
             "Saved capture or Scene did not load"
         );
-        if lab
-            .app
-            .update(cx, |s, _| s.lab_tool_set(&paths, 0, SOURCE).is_some())?
-        {
+        if lab.app.update(cx, |s, _| {
+            s.lab_tool_set(&paths, 0, kind().source()).is_some()
+        })? {
             break;
         }
         wait(cx, 100).await;
