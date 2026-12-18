@@ -172,17 +172,14 @@ impl StudioApp {
         } else {
             self.usage_panel(cx)
         };
-        Some(if let Some(context) = context {
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .gap_2()
-                .child(context)
-                .child(card)
-        } else {
-            card
-        })
+        let pending = v.history.pending_unity.as_ref().filter(|_| !v.archived());
+        Some(div().flex().flex_col().flex_none().gap_2()
+            .when_some(pending, |d, evidence| d.child(
+                div().p_2().rounded_md().bg(rgb(0x191e28))
+                    .child(approved::pending_measurements(evidence)),
+            ))
+            .children(context)
+            .child(card))
     }
 }
 

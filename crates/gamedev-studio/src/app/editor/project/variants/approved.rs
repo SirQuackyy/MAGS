@@ -13,20 +13,43 @@ fn measured_value(measurement: Option<&forge::UnityImportMeasurement>, key: &str
 }
 
 fn import_measurements(receipt: &ImportReceipt, unity: &forge::ApprovedUnityComparison) -> Div {
-    let current = unity.selected.as_ref();
-    let peer = unity.neighbor.as_ref();
-    let compared = peer.and_then(|(_, record)| record.as_ref());
-    let edition = |r: &ImportReceipt, measurement: Option<&forge::UnityImportMeasurement>| {
+    let name = |r: &ImportReceipt| format!("r{} · {}", r.revision, short(&r.commit));
+    measurement_table(
+        (name(receipt), unity.selected.as_ref()),
+        unity.neighbor.as_ref().map(|(r, measurement)| (name(r), measurement.as_ref())),
+    )
+}
+
+type MeasurementColumn<'a> = (String, Option<&'a forge::UnityImportMeasurement>);
+
+pub(super) fn pending_measurements(unity: &forge::PendingUnityComparison) -> Div {
+    let name = |caption: &str, record: Option<&forge::UnityImportMeasurement>| {
+        record.map_or_else(|| caption.to_owned(), |record| {
+            let receipt = record.receipt();
+            format!("{caption} · prior r{} · {}", receipt.revision, short(&receipt.commit))
+        })
+    };
+    measurement_table(
+        (name("Current", unity.current.as_ref()), unity.current.as_ref()),
+        Some((name("Proposed", unity.proposed.as_ref()), unity.proposed.as_ref())),
+    )
+}
+
+fn measurement_table(selected: MeasurementColumn<'_>, peer: Option<MeasurementColumn<'_>>) -> Div {
+    let current = selected.1;
+    let compared = peer.as_ref().and_then(|(_, record)| *record);
+    let has_peer = peer.is_some();
+    let edition = |(name, measurement): MeasurementColumn<'_>| {
         div().flex_1().min_w_0()
-            .child(label(format!("r{} · {}", r.revision, short(&r.commit))).text_xs().line_height(px(16.)))
+            .child(label(name).whitespace_normal().text_xs().line_height(px(16.)))
             .when(measurement.is_none(), |d| {
                 d.child(label("No saved measurement").text_xs().line_height(px(16.)))
             })
     };
     let mut card = div().flex().flex_col().gap(px(2.)).pt_1()
         .child(label("Unity import measurements").text_xs())
-        .child(row().gap_2().child(label("Property").w(px(98.)).flex_none().text_xs()).child(edition(receipt, current))
-            .when_some(peer, |r, (revision, measurement)| r.child(edition(revision, measurement.as_ref()))));
+        .child(row().gap_2().child(label("Property").w(px(98.)).flex_none().text_xs()).child(edition(selected))
+            .when_some(peer, |r, column| r.child(edition(column))));
     let fields = [
         ("type", "Imported type"),
         ("meshes", "Mesh uses"),
@@ -61,7 +84,7 @@ fn import_measurements(receipt: &ImportReceipt, unity: &forge::ApprovedUnityComp
         card = card.child(row().gap_2()
             .child(label(title).w(px(98.)).flex_none().text_xs().line_height(px(16.)))
             .child(cell(left))
-            .when(peer.is_some(), |r| r.child(cell(right))));
+            .when(has_peer, |r| r.child(cell(right))));
     }
     card
 }

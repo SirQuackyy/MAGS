@@ -82,8 +82,15 @@ pub struct History {
     /// The receipt is branch-specific even when two takes have identical bytes.
     pub current_receipt: Option<ImportReceipt>,
     pub current_import_measurement: Option<UnityImportMeasurement>,
+    pub pending_unity: Option<PendingUnityComparison>,
     pub pending: Option<Pending>,
     pub receipts: Vec<(Origin, ImportReceipt)>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct PendingUnityComparison {
+    pub current: Option<UnityImportMeasurement>,
+    pub proposed: Option<UnityImportMeasurement>,
 }
 
 struct Queue {
@@ -568,6 +575,9 @@ pub fn history(root: &Path, source: &Path) -> Result<History> {
             result.current_receipt = Some(r);
         }
     }
+    if let Some(pending) = &result.pending {
+        result.pending_unity = unity_import::pending_comparison(&q, &base, pending)?;
+    }
     Ok(result)
 }
 
@@ -880,6 +890,23 @@ mod tests {
         assert_eq!(previous.unwrap().properties["importedTriangles"], 1);
         let older = approved_preview(root, &origin, &first)?;
         assert_eq!(older.unity.neighbor.unwrap().0, second);
+
+        let prior_take = send(root, &origin)?;
+        let staged = history(root, &origin.source)?.pending_unity.unwrap();
+        assert_eq!(staged.current.unwrap().receipt(), &second);
+        assert_eq!(staged.proposed.unwrap().receipt(), &first);
+        let exact_metadata = fs::read(&metadata)?;
+        let mut changed = exact_metadata.clone();
+        changed.extend_from_slice(b"\n");
+        fs::write(&metadata, changed)?;
+        let stale = history(root, &origin.source)?.pending_unity.unwrap();
+        assert!(stale.current.is_none() && stale.proposed.is_none());
+        fs::write(&metadata, exact_metadata)?;
+        discard(root, &prior_take)?;
+        stage(root, &origin, AssetKind::Model, b"unmeasured", &digest(b"unmeasured"))?;
+        let staged = history(root, &origin.source)?.pending_unity.unwrap();
+        assert_eq!(staged.current.unwrap().receipt(), &second);
+        assert!(staged.proposed.is_none());
         Ok(())
     }
     fn sheet_fixture() -> (tempfile::TempDir, Origin, Vec<u8>, Vec<u8>) {

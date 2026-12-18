@@ -11,6 +11,12 @@ pub struct UnityImportMeasurement {
     pub recorded_ms: i64,
 }
 
+impl UnityImportMeasurement {
+    pub fn receipt(&self) -> &ImportReceipt {
+        &self.receipt
+    }
+}
+
 fn key(r: &ImportReceipt) -> String {
     format!("forge-unity-import-v1:{}", r.id)
 }
@@ -80,6 +86,56 @@ pub(super) fn read_record(q: &Queue, r: &ImportReceipt) -> Result<Option<UnityIm
         && measured_properties(Path::new(&r.destination), &measurement.properties)
             .is_some_and(|properties| properties == measurement.properties))
         .then_some(measurement))
+}
+
+pub(super) fn pending_comparison(
+    q: &Queue,
+    base: &import::Target,
+    pending: &Pending,
+) -> Result<Option<PendingUnityComparison>> {
+    // A measurement of just the primary file cannot describe a staged set
+    // with changed dependencies. Forge's single-file takes are self-contained.
+    let [change] = pending.plan.files.as_slice() else {
+        return Ok(None);
+    };
+    if pending.plan.recovery.is_some()
+        || !matches!(Path::new(&change.destination).extension().and_then(|s| s.to_str()),
+            Some("glb" | "png" | "wav"))
+    {
+        return Ok(None);
+    }
+    let mut result = PendingUnityComparison::default();
+    let Some(ImporterPlan::Retain(metadata)) = pending.plan.importer_for(0) else {
+        return Ok(Some(result));
+    };
+    for item in q.db.review_items(Some(ReviewStatus::Imported))?.into_iter().rev() {
+        if item.worktree != q.root || item.idea_id != SERIES
+            || item.destination.as_deref() != Some(change.destination.as_str())
+        {
+            continue;
+        }
+        let current = change.current.as_ref().is_some_and(|v| v.sha256 == item.sha256);
+        let proposed = change.proposed.sha256 == item.sha256;
+        if !(current || proposed) || origin(&item)?.source != pending.origin.source {
+            continue;
+        }
+        let Some(receipt) = ImportReceipt::read(&q.db, &item)? else { continue };
+        if receipt.branch != base.branch || verify_previous(&q.root, &base.head, &receipt).is_err() {
+            continue;
+        }
+        let Some(record) = read_record(q, &receipt)?
+            .filter(|record| record.metadata_sha256 == metadata) else { continue };
+        if current && result.current.is_none() {
+            result.current = Some(record.clone());
+        }
+        if proposed && result.proposed.is_none() {
+            result.proposed = Some(record);
+        }
+        if result.current.is_some() && result.proposed.is_some() {
+            break;
+        }
+    }
+    Ok(Some(result))
 }
 
 /// The desktop calls this only after an explicit verification on its attached
