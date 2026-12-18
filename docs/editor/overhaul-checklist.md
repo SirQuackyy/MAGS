@@ -518,6 +518,8 @@ Native material review compared five exact channel buffers across seven captures
 
 Signed native linked-model Review verified both buffers, side labels, source counts and triangle headroom, preserved orbit and zoom, and returned to Scene with exact original bytes. See `pass100/linked-review-p46-window/verified.json`, `pass100/linked-review-p47/verified.json` and `pass100/linked-review-p48/verified.json`. Imported Unity properties across both versions and review entry from every tool and task remain open.
 
+Forge History compares the recorded Unity properties of adjacent approved versions on the same branch and destination. Both revisions, importer hashes and the missing-measurement case passed in the native offline replay using the two prior attached-Editor receipts. Pending candidates still need isolated importer verification for a before-approval comparison. See `pass100/forge-history-comparison-p57/verified.json`.
+
 Asset Forge changed the model import order by impact, restored the manifest order and opened the exact sound. A subsequent Review test could not return to Scene, so the full sequence remains open. The new variant driver now checks the active foreground owner and exact content digests.
 
 Asset Forge kept the selected impact order across the exact submitted sound and back. Both orderings, seven GPUI states and all four unchanged source files passed. Approval still uses the original ordered manifest.
