@@ -23,7 +23,8 @@ impl Snapshot {
 
     fn tiles(&self) -> Vec<Tile> {
         if let Some(root) = self.tool.topology.and_then(|tree| tree.view(self.tool_assets)) {
-            return [SCENE, TOOLS, INSPECTOR, LOWER].into_iter().zip(root.rectangles(WIDTH, HEIGHT))
+            return root.rectangles(WIDTH, HEIGHT).into_iter().enumerate()
+                .map(|(index, rect)| ([SCENE, TOOLS, INSPECTOR, LOWER].get(index).copied().unwrap_or(TOOLS), rect))
                 .filter_map(|(color, rect)| rect.map(|[x, y, w, h]| Tile(color, x, y, w, h)))
                 .collect();
         }

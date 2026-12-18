@@ -370,8 +370,9 @@ impl StudioApp {
         };
         let active_in_context = docked && !changes
             && placement.tab_group(self.tab) == TabGroup::Context;
+        let active_in_extra = custom.is_some() && active_group.extra();
         let route_pane = if active_in_lower { Pane::Lower }
-            else if active_in_context { Pane::Context } else { Pane::Tool };
+            else if active_in_context || active_in_extra { active_group.into() } else { Pane::Tool };
         let page_width = if let Some((page_width, _)) = custom.as_ref().and_then(|(_, sizes)| sizes[route_pane as usize]) {
             page_width
         } else if active_in_lower && !column {
@@ -1812,7 +1813,9 @@ impl StudioApp {
                 .child(div().flex_1())
                 .when(reviewing && !changes, |d| d.child(e.review_size_control(true, cx)))
                 .when(!reviewing, |d| d.children(e.tool_row_toggle(self.tab, width, height, cx)))
-                .when(custom.is_none() && placement.topology.is_some(), |d| d.child(label("Split paused")))
+                .when(custom.is_none() && placement.topology.is_some(), |d| {
+                    d.child(label(if placement.extra_groups() == 0 { "Split paused" } else { "Docks folded" }))
+                })
                 .when(custom.is_none() && width - rail >= 730., |d| {
                     d.child(dock_button(
                         cx,
@@ -1915,6 +1918,11 @@ impl StudioApp {
             // other pane shows the Inspector, Inputs or Codex context.
             #[cfg(debug_assertions)]
             let routed = routed.relative().children(tool_dock::edges::mark(e, "dock-routed-tool-body"));
+            let (routed, mut extra_body) = if active_in_extra {
+                (div(), Some(routed))
+            } else {
+                (routed, None)
+            };
             let (tool_body, context_body, lower_body) = if active_in_lower {
                 let project = lower.overflow_hidden()
                     .on_mouse_down(MouseButton::Left, cx.listener(|s, _, _, _| {
@@ -1928,6 +1936,9 @@ impl StudioApp {
             };
             let tool = col().children(tabs(TabGroup::Tool))
                 .children(tool_row.is_none().then(|| tabs(TabGroup::Lower)).flatten())
+                .children(TabGroup::EXTRA.into_iter().filter(|&group| {
+                    custom.is_none() && !placement.tab_list(group).is_empty()
+                }).filter_map(tabs))
                 .child(tool_body.flex_1());
             let details = col().children(tabs(TabGroup::Context)).child(context_body.flex_1())
                 .relative().children(tool_dock::edges::mark(e, "dock-context-panel"));
@@ -1966,6 +1977,24 @@ impl StudioApp {
             });
             let tool = if active_in_lower { tool } else { upper(tool) };
             let (left, camera, details) = (upper(left), upper(camera), upper(details));
+            let mut contents = std::array::from_fn(|_| None);
+            if custom.is_some() {
+                for group in TabGroup::EXTRA {
+                    if placement.tab_list(group).is_empty() {
+                        continue;
+                    }
+                    let pane = Pane::from(group);
+                    let mut body = col().children(tabs(group)).children(pane_edges(pane));
+                    if group == active_group {
+                        body = body.children(extra_body.take().map(|view| view.flex_1()));
+                    }
+                    #[cfg(debug_assertions)]
+                    let body = body.relative().children(tool_dock::edges::mark(e, [
+                        "dock-extra-1", "dock-extra-2", "dock-extra-3", "dock-extra-4",
+                    ][group as usize - TabGroup::EXTRA[0] as usize]));
+                    contents[pane as usize] = Some(upper(body));
+                }
+            }
             let mut panes = row()
                 .flex_1()
                 .min_h_0()
@@ -1973,7 +2002,10 @@ impl StudioApp {
                 .items_stretch()
                 .when(rail > 0., |d| d.child(left).child(divider(cx, 0)));
             if let Some((root, _)) = custom {
-                let mut contents = [Some(camera), Some(tool), Some(details), lower.take()];
+                contents[Pane::Scene as usize] = Some(camera);
+                contents[Pane::Tool as usize] = Some(tool);
+                contents[Pane::Context as usize] = Some(details);
+                contents[Pane::Lower as usize] = lower.take();
                 panes.child(div().min_w_0().min_h_0().flex_1()
                     .child(root.render(&mut contents, placement.topology.expect("custom layout has a topology"), e, cx)))
             } else {

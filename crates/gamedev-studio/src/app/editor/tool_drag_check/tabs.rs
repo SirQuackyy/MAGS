@@ -192,7 +192,7 @@ impl Session<'_> {
     async fn library(&mut self, cx: &mut AsyncApp, tool: Tab, action: &str) -> Result<()> {
         let steps: &[&'static str] = match action {
             "restore" => &["ctrl-k", "query", "open", "restore"],
-            "split" => &["ctrl-k", "query", "open", "tab", "find-split", "apply-split"],
+            "split" | "split-tab" => &["ctrl-k", "query", "open", "tab", "find-split", "apply-split"],
             "cancel-transfer" => &["ctrl-k", "query", "open", "tab", "find-transfer", "cancel-transfer", "dismiss"],
             "apply-transfer" => &["ctrl-k", "query", "open", "tab", "find-transfer", "apply-transfer"],
             "save" => &["ctrl-k", "query", "open", "name", "save"],
@@ -220,7 +220,7 @@ impl Session<'_> {
                     found = cx.update_window(self.owner.window, |_, w, cx| -> Result<bool> {
                         let (selected, _) = self.app.update(cx, |s, cx| -> Result<_> {
                             self.current(s, w, cx, tool)?;
-                            let choice = if step == "find-split" { s.split_lab_preview(w) } else { s.tab_lab_cross_preview(w) };
+                            let choice = if step == "find-split" { s.split_lab_preview(action == "split-tab", w) } else { s.tab_lab_cross_preview(w) };
                             choice.ok_or_else(|| anyhow::anyhow!("missing panel choice"))
                         })??;
                         if !selected {
@@ -272,7 +272,7 @@ impl Session<'_> {
                             );
                         }
                         "apply-split" => {
-                            let (selected, preview) = s.split_lab_preview(w)
+                            let (selected, preview) = s.split_lab_preview(action == "split-tab", w)
                                 .ok_or_else(|| anyhow::anyhow!("missing split preview"))?;
                             ensure!(selected && s.editor.layouts.tools[0].topology.is_none(), "split preview wrote before apply");
                             println!("MAGS_SPLIT_PREVIEW {preview}");
@@ -365,6 +365,12 @@ pub(super) async fn run(
     } else {
         Lighting
     };
+    if phase == "tabs-group-drop" {
+        return s.drop_group_tab(cx, hold).await;
+    }
+    if matches!(phase, "tabs-group-edit" | "tabs-group-cold") {
+        return s.group_layout(cx, hold).await;
+    }
     if phase == "tabs-split-drop" {
         return s.drop_split(cx, hold).await;
     }

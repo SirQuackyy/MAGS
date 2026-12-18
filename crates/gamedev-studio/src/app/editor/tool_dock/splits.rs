@@ -12,10 +12,35 @@ pub(in crate::app::editor) enum Pane {
     Tool,
     Context,
     Lower,
+    Group1,
+    Group2,
+    Group3,
+    Group4,
 }
 
 impl Pane {
-    pub(in crate::app::editor) const ALL: [Self; 4] = [Self::Scene, Self::Tool, Self::Context, Self::Lower];
+    pub(in crate::app::editor) const COUNT: usize = 8;
+    const BUILT_IN: u8 = 0b1111;
+    pub(in crate::app::editor) const ALL: [Self; Self::COUNT] = [
+        Self::Scene, Self::Tool, Self::Context, Self::Lower,
+        Self::Group1, Self::Group2, Self::Group3, Self::Group4,
+    ];
+
+    pub(in crate::app::editor) fn bit(self) -> u8 {
+        1 << self as u8
+    }
+
+    pub(in crate::app::editor) fn present(self, placement: &Placement) -> bool {
+        (Self::BUILT_IN | placement.extra_groups()) & self.bit() != 0
+    }
+
+    pub(super) fn present_in_tree(self, topology: Option<Topology>) -> bool {
+        topology.and_then(Topology::decode).is_some_and(|(_, seen)| seen & self.bit() != 0)
+    }
+
+    pub(super) fn extra(self) -> bool {
+        Self::BUILT_IN & self.bit() == 0
+    }
 
     pub(in crate::app::editor) fn title(self) -> &'static str {
         match self {
@@ -23,6 +48,10 @@ impl Pane {
             Self::Tool => "Tool",
             Self::Context => "Context",
             Self::Lower => "Lower",
+            Self::Group1 => "Dock 1",
+            Self::Group2 => "Dock 2",
+            Self::Group3 => "Dock 3",
+            Self::Group4 => "Dock 4",
         }
     }
 }
@@ -33,6 +62,10 @@ impl From<TabGroup> for Pane {
             TabGroup::Tool => Self::Tool,
             TabGroup::Context => Self::Context,
             TabGroup::Lower => Self::Lower,
+            TabGroup::Group1 => Self::Group1,
+            TabGroup::Group2 => Self::Group2,
+            TabGroup::Group3 => Self::Group3,
+            TabGroup::Group4 => Self::Group4,
         }
     }
 }
@@ -74,10 +107,43 @@ enum Node {
     Split { vertical: bool, first: u8 },
 }
 
-/// Preorder storage is bounded to the four pane owners. No view or project
-/// state is serialized, and existing layouts omit the optional tree.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub(in crate::app::editor) struct Topology([Node; 7]);
+/// Bounded preorder storage. Both older four-pane trees and trees with extra
+/// dock groups use the same JSON array of actual nodes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::app::editor) struct Topology([Node; MAX_NODES], usize);
+const MAX_NODES: usize = 2 * Pane::COUNT - 1;
+
+impl Serialize for Topology {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0[..self.1].serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Topology {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Tree;
+        impl<'de> serde::de::Visitor<'de> for Tree {
+            type Value = Topology;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "a dock tree containing at most {MAX_NODES} nodes")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Topology, A::Error> {
+                let mut nodes = [Node::Pane(Pane::Scene); MAX_NODES];
+                for (index, slot) in nodes.iter_mut().enumerate() {
+                    let Some(node) = seq.next_element()? else { return Ok(Topology(nodes, index)) };
+                    *slot = node;
+                }
+                if seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                    return Err(serde::de::Error::invalid_length(MAX_NODES + 1, &self));
+                }
+                Ok(Topology(nodes, MAX_NODES))
+            }
+        }
+        deserializer.deserialize_seq(Tree)
+    }
+}
 
 #[derive(Debug)]
 pub(in crate::app::editor) enum Branch {
@@ -93,7 +159,7 @@ pub(in crate::app::editor) enum Branch {
 impl Topology {
     fn encode(root: Branch) -> Self {
         fn write<'a>(branch: Branch, nodes: &mut impl Iterator<Item = &'a mut Node>) {
-            let slot = nodes.next().expect("four panes fit their storage");
+            let slot = nodes.next().expect("dock groups fit their storage");
             match branch {
                 Branch::Leaf(pane) => *slot = Node::Pane(pane),
                 Branch::Split { vertical, first, children, .. } => {
@@ -104,18 +170,20 @@ impl Topology {
                 }
             }
         }
-        let mut nodes = [Node::Pane(Pane::Scene); 7];
-        write(root, &mut nodes.iter_mut());
-        Self(nodes)
+        let mut nodes = [Node::Pane(Pane::Scene); MAX_NODES];
+        let mut remaining = nodes.iter_mut();
+        write(root, &mut remaining);
+        let len = MAX_NODES - remaining.len();
+        Self(nodes, len)
     }
 
-    fn decode(self) -> Option<Branch> {
-        fn read(nodes: &[Node; 7], cursor: &mut usize, seen: &mut u8) -> Option<Branch> {
+    fn decode(self) -> Option<(Branch, u8)> {
+        fn read(nodes: &[Node], cursor: &mut usize, seen: &mut u8) -> Option<Branch> {
             let index = *cursor;
             *cursor += 1;
             match *nodes.get(index)? {
                 Node::Pane(pane) => {
-                    let bit = 1 << pane as u8;
+                    let bit = pane.bit();
                     if *seen & bit != 0 {
                         return None;
                     }
@@ -133,16 +201,16 @@ impl Topology {
         }
 
         let (mut cursor, mut seen) = (0, 0);
-        let root = read(&self.0, &mut cursor, &mut seen)?;
-        (cursor == self.0.len() && seen == 0b1111).then_some(root)
+        let root = read(&self.0[..self.1], &mut cursor, &mut seen)?;
+        (cursor == self.1 && seen & Pane::BUILT_IN == Pane::BUILT_IN).then_some((root, seen))
     }
 
-    pub(super) fn valid(self) -> bool {
-        self.decode().is_some()
+    pub(super) fn valid(self, extra: u8) -> bool {
+        self.decode().is_some_and(|(_, seen)| seen == Pane::BUILT_IN | extra)
     }
 
     pub(in crate::app::editor) fn view(self, lower: bool) -> Option<Branch> {
-        let root = self.decode()?;
+        let (root, _) = self.decode()?;
         if lower { Some(root) } else { root.remove(Pane::Lower) }
     }
 
@@ -152,8 +220,26 @@ impl Topology {
         if pane == anchor {
             return None;
         }
-        let root = self.decode()?.remove(pane)?;
-        Some(Self::encode(root.insert(pane, anchor, edge)))
+        let (root, seen) = self.decode()?;
+        if seen & pane.bit() == 0 || seen & anchor.bit() == 0 {
+            return None;
+        }
+        Some(Self::encode(root.remove(pane)?.insert(pane, anchor, edge)))
+    }
+
+    pub(super) fn add_group(self, group: Pane, anchor: Pane, edge: Edge) -> Option<Self> {
+        let (root, seen) = self.decode()?;
+        if !group.extra() || seen & group.bit() != 0 || seen & anchor.bit() == 0 {
+            return None;
+        }
+        Some(Self::encode(root.insert(group, anchor, edge)))
+    }
+
+    pub(super) fn remove_group(self, group: Pane) -> Option<Self> {
+        if !group.extra() {
+            return None;
+        }
+        Some(Self::encode(self.decode()?.0.remove(group)?))
     }
 
     pub(in crate::app::editor) fn automatic(
@@ -220,8 +306,8 @@ impl Branch {
         }
     }
 
-    pub(in crate::app::editor) fn rectangles(&self, width: f32, height: f32) -> [Option<[f32; 4]>; 4] {
-        fn walk(branch: &Branch, [x, y, width, height]: [f32; 4], rects: &mut [Option<[f32; 4]>; 4]) {
+    pub(in crate::app::editor) fn rectangles(&self, width: f32, height: f32) -> [Option<[f32; 4]>; Pane::COUNT] {
+        fn walk(branch: &Branch, [x, y, width, height]: [f32; 4], rects: &mut [Option<[f32; 4]>; Pane::COUNT]) {
             match branch {
                 Branch::Leaf(pane) => rects[*pane as usize] = Some([x, y, width, height]),
                 Branch::Split { vertical, first, children, .. } => {
@@ -238,12 +324,12 @@ impl Branch {
                 }
             }
         }
-        let mut rects = [None; 4];
+        let mut rects = [None; Pane::COUNT];
         walk(self, [0., 0., width, height], &mut rects);
         rects
     }
 
-    pub(in crate::app::editor) fn sizes(&self, width: f32, height: f32) -> [Option<(f32, f32)>; 4] {
+    pub(in crate::app::editor) fn sizes(&self, width: f32, height: f32) -> [Option<(f32, f32)>; Pane::COUNT] {
         self.rectangles(width, height).map(|r| r.map(|[_, _, width, height]| (width, height)))
     }
 
@@ -266,6 +352,7 @@ impl Branch {
             Self::Leaf(Pane::Tool) => (260., 180.),
             Self::Leaf(Pane::Context) => (208., 140.),
             Self::Leaf(Pane::Lower) => (260., 146.),
+            Self::Leaf(_) => (230., 165.),
             Self::Split { vertical, children, .. } => {
                 let (aw, ah) = children[0].minimum();
                 let (bw, bh) = children[1].minimum();
@@ -304,7 +391,7 @@ impl Branch {
     }
 
     pub(in crate::app::editor) fn render(
-        self, panes: &mut [Option<Div>; 4], topology: Topology, e: &Editor, cx: &mut Context<StudioApp>,
+        self, panes: &mut [Option<Div>; Pane::COUNT], topology: Topology, e: &Editor, cx: &mut Context<StudioApp>,
     ) -> Div {
         match self {
             Self::Leaf(pane) => panes[pane as usize].take().unwrap_or_else(div).size_full().overflow_hidden(),
@@ -329,6 +416,8 @@ impl Branch {
                     .children(edges::mark(e, [
                         "workspace-split-0", "workspace-split-1", "workspace-split-2",
                         "workspace-split-3", "workspace-split-4", "workspace-split-5", "workspace-split-6",
+                        "workspace-split-7", "workspace-split-8", "workspace-split-9", "workspace-split-10",
+                        "workspace-split-11", "workspace-split-12", "workspace-split-13", "workspace-split-14",
                     ][index]))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |s, ev: &MouseDownEvent, w, cx| {
                         if !s.editor_unobstructed() {
@@ -437,12 +526,12 @@ mod tests {
     #[test]
     fn nested_moves_and_folding_preserve_each_pane_owner() {
         let original = Topology::automatic(Placement::default(), 0.25, false);
-        for source in Pane::ALL {
-            for anchor in Pane::ALL.into_iter().filter(|&pane| pane != source) {
+        for source in Pane::ALL.into_iter().filter(|pane| !pane.extra()) {
+            for anchor in Pane::ALL.into_iter().filter(|&pane| pane != source && !pane.extra()) {
                 for edge in Edge::ALL {
                     let moved = original.move_pane(source, anchor, edge).unwrap();
                     let full = moved.view(true).unwrap().rectangles(1400., 900.);
-                    assert!(full.iter().all(Option::is_some));
+                    assert!(full[..4].iter().all(Option::is_some));
                     let a = full[source as usize].unwrap();
                     let b = full[anchor as usize].unwrap();
                     let distance = match edge {

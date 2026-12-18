@@ -1,6 +1,6 @@
 //! A saved tool tab carries only a stable router ID. Restoring the layout
 //! never opens a project, resumes an operation or restores a transcript.
-use super::*;
+use super::{splits::{Edge, Pane, Topology}, *};
 use crate::app::nav;
 use gpui::{AppContext, Div, Stateful};
 use std::sync::Weak;
@@ -82,16 +82,38 @@ pub(in crate::app::editor) enum TabGroup {
     Tool,
     Context,
     Lower,
+    Group1,
+    Group2,
+    Group3,
+    Group4,
 }
 
 impl TabGroup {
-    pub(in crate::app::editor) const ALL: [Self; 3] = [Self::Tool, Self::Context, Self::Lower];
+    pub(in crate::app::editor) const EXTRA: [Self; 4] = [
+        Self::Group1, Self::Group2, Self::Group3, Self::Group4,
+    ];
+    pub(in crate::app::editor) const ALL: [Self; 7] = [
+        Self::Tool, Self::Context, Self::Lower,
+        Self::Group1, Self::Group2, Self::Group3, Self::Group4,
+    ];
+
+    pub(in crate::app::editor) fn extra(self) -> bool {
+        self as usize >= Self::EXTRA[0] as usize
+    }
+
+    fn extra_index(self) -> usize {
+        self as usize - Self::EXTRA[0] as usize
+    }
 
     pub(in crate::app::editor) fn label(self) -> &'static str {
         match self {
             Self::Tool => "Tool dock",
             Self::Context => "Context dock",
             Self::Lower => "Lower dock",
+            Self::Group1 => "Dock 1",
+            Self::Group2 => "Dock 2",
+            Self::Group3 => "Dock 3",
+            Self::Group4 => "Dock 4",
         }
     }
 
@@ -100,6 +122,7 @@ impl TabGroup {
             Self::Tool => &placement.tabs,
             Self::Context => &placement.context_tabs,
             Self::Lower => &placement.lower_tabs,
+            extra => &placement.extra_tabs[extra.extra_index()],
         }
     }
 
@@ -108,6 +131,7 @@ impl TabGroup {
             Self::Tool => &mut placement.tabs,
             Self::Context => &mut placement.context_tabs,
             Self::Lower => &mut placement.lower_tabs,
+            extra => &mut placement.extra_tabs[extra.extra_index()],
         }
     }
 
@@ -116,6 +140,7 @@ impl TabGroup {
             Self::Tool => &dock.tab_scroll,
             Self::Context => &dock.context_tab_scroll,
             Self::Lower => &dock.lower_tab_scroll,
+            extra => &dock.extra_tab_scroll[extra.extra_index()],
         }
     }
 
@@ -124,11 +149,54 @@ impl TabGroup {
             Self::Tool => "dock-tabs-tool-drop",
             Self::Context => "dock-tabs-context-drop",
             Self::Lower => "dock-tabs-lower-drop",
+            Self::Group1 => "dock-tabs-group-1-drop",
+            Self::Group2 => "dock-tabs-group-2-drop",
+            Self::Group3 => "dock-tabs-group-3-drop",
+            Self::Group4 => "dock-tabs-group-4-drop",
         }
     }
 }
 
+pub(super) fn extra_empty(groups: &[Tabs; TabGroup::EXTRA.len()]) -> bool {
+    groups.iter().all(Tabs::is_empty)
+}
+
 impl Placement {
+    pub(in crate::app::editor) fn extra_groups(&self) -> u8 {
+        TabGroup::EXTRA.iter().copied().filter(|&group| !group.list(self).is_empty())
+            .fold(0, |bits, group| bits | Pane::from(group).bit())
+    }
+
+    pub(super) fn valid_tab_groups(&self) -> bool {
+        TabGroup::ALL.iter().enumerate().all(|(index, group)| {
+            group.list(self).iter().all(|tab| {
+                TabGroup::ALL[..index].iter().all(|prior| !prior.list(self).has(tab))
+            })
+        })
+    }
+
+    pub(in crate::app::editor) fn split_tab(
+        mut self, tab: Tab, anchor: Pane, edge: Edge, lower_fraction: f32, under_tool: bool,
+    ) -> Option<Self> {
+        let source = self.tab_group(tab);
+        let group = TabGroup::EXTRA.into_iter().find(|group| group.list(&self).is_empty())?;
+        let tree = self.topology.unwrap_or_else(|| Topology::automatic(self, lower_fraction, under_tool));
+        self.topology = Some(tree.add_group(group.into(), anchor, edge)?);
+        if self.has_tab(tab) {
+            self = self.place_tab(tab, group, None)?;
+        } else if !group.list_mut(&mut self).set(tab, true) {
+            return None;
+        }
+        // Splitting a dock with just this tab would move it to its own old slot.
+        (source != self.tab_group(tab) && self.valid()).then_some(self)
+    }
+
+    pub(super) fn prune_group(&mut self, group: TabGroup) {
+        if group.extra() && group.list(self).is_empty() {
+            self.topology = self.topology.and_then(|tree| tree.remove_group(group.into()));
+        }
+    }
+
     pub(in crate::app::editor) fn tab_group(&self, tab: Tab) -> TabGroup {
         TabGroup::ALL.into_iter().find(|group| group.list(self).has(tab)).unwrap_or(TabGroup::Tool)
     }
@@ -145,8 +213,13 @@ impl Placement {
         TabGroup::ALL.into_iter().any(|group| group.list(self).has(tab))
     }
 
-    pub(in crate::app::editor) fn forget_tab(&mut self, tab: Tab) {
-        self.tab_group(tab).list_mut(self).set(tab, false);
+    pub(in crate::app::editor) fn forget_tab(&mut self, tab: Tab) -> bool {
+        let group = self.tab_group(tab);
+        if !group.list_mut(self).set(tab, false) {
+            return false;
+        }
+        self.prune_group(group);
+        true
     }
 
     pub(in crate::app::editor) fn can_keep_tab(&self, tab: Tab) -> bool {
@@ -163,7 +236,9 @@ struct DropTarget {
 impl DropTarget {
     // Calculate a complete replacement before removing anything from the source.
     fn apply(self, mut placement: Placement, tab: Tab, from: TabGroup) -> Option<(Placement, usize)> {
-        if !from.list(&placement).has(tab) {
+        if !from.list(&placement).has(tab)
+            || (self.group.extra() && !Pane::from(self.group).present_in_tree(placement.topology))
+        {
             return None;
         }
         let target = self.group.list(&placement);
@@ -185,6 +260,7 @@ impl DropTarget {
         if to < end {
             target.move_to(tab, to);
         }
+        placement.prune_group(from);
         Some((placement, to))
     }
 }
@@ -430,7 +506,7 @@ pub(in crate::app::editor) fn strip(
                                 return;
                             }
                             let e = &mut app.editor;
-                            if group.list_mut(&mut e.layouts.tools[mode as usize]).set(tab, false) {
+                            if e.layouts.tools[mode as usize].forget_tab(tab) {
                                 e.save_layout();
                                 cx.notify();
                             }
@@ -822,6 +898,63 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn added_groups_own_tabs_and_prune_their_split_after_the_last_transfer() {
+        let mut placement = Placement::default();
+        placement.tabs.set(Tab::Lighting, true);
+        placement.tabs.set(Tab::Materials, true);
+        assert!(placement.place_tab(Tab::Lighting, TabGroup::Group1, None).is_none());
+        let split = placement.split_tab(Tab::Lighting, Pane::Tool, Edge::Right, 0.25, false).unwrap();
+        assert_eq!(split.tab_group(Tab::Lighting), TabGroup::Group1);
+        assert_eq!(split.tab_list(TabGroup::Tool).iter().collect::<Vec<_>>(), [Tab::Materials]);
+        let encoded = serde_json::to_value(split).unwrap();
+        assert_eq!(encoded["topology"].as_array().unwrap().len(), 9);
+        assert!(encoded.get("extraTabs").is_some());
+        let restored: Placement = serde_json::from_value(encoded).unwrap();
+        assert_eq!(restored, split);
+        assert!(restored.valid());
+
+        let both = restored.place_tab(Tab::Materials, TabGroup::Group1, Some(0)).unwrap();
+        assert_eq!(both.tab_list(TabGroup::Group1).iter().collect::<Vec<_>>(), [Tab::Materials, Tab::Lighting]);
+        let mut one = both.place_tab(Tab::Lighting, TabGroup::Tool, None).unwrap();
+        assert_eq!(one.topology, restored.topology);
+        one.forget_tab(Tab::Materials);
+        assert!(one.valid());
+        assert_eq!(one.extra_groups(), 0);
+        let collapsed = serde_json::to_value(one).unwrap();
+        assert_eq!(collapsed["topology"].as_array().unwrap().len(), 7);
+        assert!(collapsed.get("extraTabs").is_none());
+    }
+
+    #[test]
+    fn extra_dock_restore_rejects_missing_leaves_duplicate_tabs_and_overflow() {
+        let mut placement = Placement::default();
+        for (tab, group) in [
+            (Tab::Lighting, TabGroup::Group1),
+            (Tab::Materials, TabGroup::Group2),
+            (Tab::Vfx, TabGroup::Group3),
+            (Tab::Music, TabGroup::Group4),
+        ] {
+            placement = placement.split_tab(tab, Pane::Tool, Edge::Below, 0.25, false).unwrap();
+            assert_eq!(placement.tab_group(tab), group);
+        }
+        assert!(placement.split_tab(Tab::Review, Pane::Tool, Edge::Right, 0.25, false).is_none());
+        let mut duplicate = placement;
+        duplicate.tabs.set(Tab::Lighting, true);
+        assert!(!duplicate.valid());
+        let mut orphaned = placement;
+        orphaned.extra_tabs[0] = Tabs::default();
+        assert!(!orphaned.valid());
+        let mut missing_tree = placement;
+        missing_tree.topology = None;
+        assert!(!missing_tree.valid());
+        let mut overflow = serde_json::to_value(placement).unwrap();
+        let nodes = overflow["topology"].as_array_mut().unwrap();
+        assert_eq!(nodes.len(), 15);
+        nodes.push(nodes[0].clone());
+        assert!(serde_json::from_value::<Placement>(overflow).is_err());
     }
 
     #[test]

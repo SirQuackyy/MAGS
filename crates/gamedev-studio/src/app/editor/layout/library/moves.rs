@@ -16,6 +16,7 @@ pub(super) enum Move {
     KeepTab(Tab, bool),
     TabPosition(Tab, usize),
     TransferTab(Tab, TabGroup),
+    SplitTab(Tab, Pane, Edge),
     SplitPane(Pane, Pane, Edge),
     AutomaticSplits,
     Stack(bool),
@@ -87,10 +88,22 @@ impl Move {
             let lower = layouts.tool_assets && layouts.can_offer_tool_row(tab);
             let source: Pane = current.tab_group(tab).into();
             let source = if source == Pane::Lower && !lower { Pane::Tool } else { source };
-            for anchor in Pane::ALL.into_iter().filter(|&pane| pane != source && (pane != Pane::Lower || lower)) {
+            if !matches!(tab, Tab::Lane(_)) {
+                let can_split = !current.tab_group(tab).extra()
+                    || current.tab_list(current.tab_group(tab)).iter().count() > 1;
+                for edge in [Edge::Right, Edge::Below] {
+                    let choice = Self::SplitTab(tab, source, edge);
+                    if can_split && choice.preview(layouts, None) != layouts {
+                        moves.push(choice);
+                    }
+                }
+            }
+            for anchor in Pane::ALL.into_iter().filter(|&pane| {
+                pane != source && (pane != Pane::Lower || lower) && pane.present(&current)
+            }) {
                 moves.extend(Edge::ALL.into_iter().map(|edge| Self::SplitPane(source, anchor, edge)));
             }
-            if current.topology.is_some() {
+            if current.topology.is_some() && current.extra_groups() == 0 {
                 moves.push(Self::AutomaticSplits);
             }
         }
@@ -124,7 +137,15 @@ impl Move {
                     TabGroup::Tool => "Move tab to Tool dock",
                     TabGroup::Context => "Move tab to Context dock",
                     TabGroup::Lower => "Move tab to Lower dock",
+                    TabGroup::Group1 => "Move tab to Dock 1",
+                    TabGroup::Group2 => "Move tab to Dock 2",
+                    TabGroup::Group3 => "Move tab to Dock 3",
+                    TabGroup::Group4 => "Move tab to Dock 4",
                 },
+            ),
+            Self::SplitTab(tab, _, edge) => (
+                routes::title(tab),
+                if edge == Edge::Below { "Split tab below" } else { "Split tab right" },
             ),
             Self::SplitPane(source, _, edge) => (source.title(), edge.title()),
             Self::AutomaticSplits => ("Automatic pane layout", "Restore the standard splits"),
@@ -221,13 +242,22 @@ impl Move {
                     next.tools[i] = updated;
                 }
             }
+            Self::SplitTab(tab, anchor, edge) => {
+                if let Some(updated) =
+                    next.tools[i].split_tab(tab, anchor, edge, prefs.current().bottom, prefs.project_under_tool)
+                {
+                    next.tools[i] = updated;
+                }
+            }
             Self::Rails(swapped) => next.swapped[i] = swapped,
             Self::SplitPane(source, anchor, edge) => {
                 let placement = &mut next.tools[i];
                 let tree = placement.topology.unwrap_or_else(|| {
                     Topology::automatic(*placement, prefs.current().bottom, prefs.project_under_tool)
                 });
-                placement.topology = tree.move_pane(source, anchor, edge);
+                if let Some(updated) = tree.move_pane(source, anchor, edge) {
+                    placement.topology = Some(updated);
+                }
             }
             Self::AutomaticSplits => next.tools[i].topology = None,
             Self::Tool(below) | Self::LeadingTool(below) => {
@@ -343,7 +373,7 @@ impl Menu {
             .p_1()
             .bg(rgb(0x151920))
             .rounded_md();
-        if matches!(target, Move::SplitPane(..)) {
+        if matches!(target, Move::SplitPane(..) | Move::SplitTab(..)) {
             if let Some(root) = after.tools[slot].topology.and_then(|tree| tree.view(after.tool_assets)) {
                 return root.diagram();
             }
@@ -352,8 +382,13 @@ impl Menu {
             let placement = &after.tools[slot];
             let show_lower = after.tool_assets || !placement.lower_tabs.is_empty()
                 || !e.layouts.tools[slot].lower_tabs.is_empty();
-            return diagram.flex_col().h(px(if show_lower { 118. } else { 86. })).gap_1().children(
-                TabGroup::ALL.into_iter().filter(|group| show_lower || *group != TabGroup::Lower).map(|group| {
+            let previous = e.layouts.tools[slot];
+            let groups = TabGroup::ALL.into_iter().filter(|&group| {
+                (show_lower || group != TabGroup::Lower)
+                    && (!group.extra() || !placement.tab_list(group).is_empty() || !previous.tab_list(group).is_empty())
+            });
+            return diagram.flex_col().h(px(20. + 32. * groups.clone().count() as f32)).gap_1().children(
+                groups.map(|group| {
                     let tabs = placement.tab_list(group);
                     shell::row().flex_1().items_stretch().gap_1().child(tile(group.label(), false))
                         .when(tabs.is_empty(), |row| row.child(tile("Empty", false)))
@@ -547,13 +582,17 @@ impl StudioApp {
     }
 
     #[cfg(debug_assertions)]
-    pub(in crate::app::editor) fn split_lab_preview(&self, w: &Window) -> Option<(bool, Value)> {
+    pub(in crate::app::editor) fn split_lab_preview(&self, new_group: bool, w: &Window) -> Option<(bool, Value)> {
         let e = &self.editor;
         let menu = e.library.form.as_ref()?.moves.as_ref()?;
         if self.tab != Tab::Lighting || !menu.replay_focused(e, self.tab, w) {
             return None;
         }
-        let choice = Move::SplitPane(Pane::Tool, Pane::Context, Edge::Above);
+        let choice = if new_group {
+            Move::SplitTab(self.tab, Pane::Tool, Edge::Right)
+        } else {
+            Move::SplitPane(Pane::Tool, Pane::Context, Edge::Above)
+        };
         if !menu.entries.contains(&choice) {
             return None;
         }

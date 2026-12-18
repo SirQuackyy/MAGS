@@ -76,6 +76,120 @@ impl Session<'_> {
         Ok(())
     }
 
+    pub(super) async fn group_layout(&mut self, cx: &mut AsyncApp, hold: u64) -> Result<()> {
+        use crate::app::editor::tool_dock::tabs::TabGroup;
+
+        let cold = self.phase == "tabs-group-cold";
+        if !cold {
+            self.gesture(cx, Tab::Lighting, "tabs", "initial", hold).await?;
+            self.library(cx, Tab::Lighting, "split-tab").await?;
+        }
+        let stages: &[(&str, f32)] = if cold {
+            &[("cold", 1310.)]
+        } else {
+            &[("split", 1310.), ("folded", 760.), ("restored", 1310.)]
+        };
+        let mut saved = None;
+        for &(stage, width) in stages {
+            cx.update_window(self.owner.window, |_, w, cx| {
+                w.resize(gpui::size(px(width), px(860.)));
+                self.app.update(cx, |s, _| s.editor.lab_targets.borrow_mut().clear())?;
+                w.refresh();
+                Ok::<_, anyhow::Error>(())
+            })??;
+            cx.background_executor().timer(Duration::from_millis(630)).await;
+            cx.update_window(self.owner.window, |_, w, cx| -> Result<()> {
+                let row = self.app.update(cx, |s, cx| -> Result<_> {
+                    self.current(s, w, cx, Tab::Lighting)?;
+                    let mut gesture = Gesture { tool: Tab::Lighting, edge: "tabs", start: None, hover: None };
+                    let (mut row, _) = self.owner.sample(s, w, &mut gesture, "placed")?;
+                    let placement = s.editor.layouts.tools[0];
+                    ensure!(placement.tab_group(Tab::Lighting) == TabGroup::Group1, "wrong saved tab owner");
+                    ensure!(placement.tabs.iter().eq([Tab::Materials]), "wrong original dock tabs");
+                    let mut marks = s.editor.lab_targets.borrow_mut();
+                    let body = marks.remove("dock-routed-tool-body")
+                        .ok_or_else(|| anyhow::anyhow!("missing routed page"))?;
+                    let group = marks.remove("dock-extra-1");
+                    let scene: [f32; 4] = serde_json::from_value(row["scene"].clone())?;
+                    let tool: [f32; 4] = serde_json::from_value(row["panel"].clone())?;
+                    let [x, y, _, _] = rect(body);
+                    if stage == "folded" {
+                        ensure!(group.is_none() && x >= tool[0] && x < tool[2] && y >= tool[1] && y < tool[3],
+                            "folded tab did not stay in Tool");
+                    } else {
+                        ensure!(group.is_some_and(|g| g.contains(&body.center())) && tool[2] <= x + 1.,
+                            "route did not render in the split dock");
+                    }
+                    ensure!(scene[2] <= x + 1. || scene[3] <= y + 1., "tool overlaps Scene");
+                    ensure!(row["saved"] == row["layout"], "persisted layout differs");
+                    let stamp = (row["saved"].clone(), row["modified"].clone());
+                    ensure!(saved.get_or_insert(stamp.clone()) == &stamp, "resize wrote the layout");
+                    row["step"] = json!(stage);
+                    row["customDock"] = json!(group.map(rect));
+                    row["routedTool"] = json!(rect(body));
+                    Ok(row)
+                })??;
+                println!("MAGS_TOOL_DRAG {row}");
+                Ok(())
+            })??;
+            if matches!(stage, "folded" | "cold") {
+                cx.background_executor().timer(Duration::from_secs(hold)).await;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn drop_group_tab(&self, cx: &mut AsyncApp, hold: u64) -> Result<()> {
+        use crate::app::editor::tool_dock::tabs::TabGroup;
+
+        let mut target = None;
+        for stage in ["start", "grip", "hover", "drop", "placed"] {
+            cx.background_executor().timer(Duration::from_millis(550)).await;
+            cx.update_window(self.owner.window, |_, w, cx| -> Result<()> {
+                let (mut row, start, destination) = self.app.update(cx, |s, cx| -> Result<_> {
+                    self.current(s, w, cx, Tab::Lighting)?;
+                    let e = &s.editor;
+                    let mut gesture = Gesture { tool: Tab::Lighting, edge: "tabs", start: None, hover: None };
+                    let (row, _) = self.owner.sample(s, w, &mut gesture, "placed")?;
+                    let mut marks = e.lab_targets.borrow_mut();
+                    let placement = e.layouts.tools[0];
+                    ensure!(placement.tab_group(Tab::Lighting) == TabGroup::Group1, "active tab moved");
+                    let expected = if stage == "placed" { TabGroup::Group1 } else { TabGroup::Tool };
+                    ensure!(placement.tab_group(Tab::Materials) == expected, "tab transfer changed at {stage}");
+                    let source = marks.remove("layout-open-materials").map(|b| b.center())
+                        .ok_or_else(|| anyhow::anyhow!("missing Materials tab"))?;
+                    let destination = marks.remove("dock-tabs-group-1-drop").map(|b| b.center());
+                    Ok((row, source, destination))
+                })??;
+                match stage {
+                    "start" => {
+                        ensure!(valid(start, w), "Materials tab outside viewport");
+                        deliver("down", start, w, cx);
+                    }
+                    "grip" => deliver("grip", gpui::point(start.x + px(9.), start.y), w, cx),
+                    "hover" => {
+                        let hit = destination.ok_or_else(|| anyhow::anyhow!("new dock has no tab target"))?;
+                        ensure!(valid(hit, w), "new dock drop target outside viewport");
+                        target = Some(hit);
+                        deliver("hover", hit, w, cx);
+                    }
+                    "drop" => {
+                        let hit = destination.filter(|hit| Some(*hit) == target)
+                            .ok_or_else(|| anyhow::anyhow!("new dock drop target moved"))?;
+                        deliver("release", hit, w, cx);
+                    }
+                    _ => (),
+                }
+                row["step"] = json!(stage);
+                println!("MAGS_TOOL_DRAG {row}");
+                w.refresh();
+                Ok(())
+            })??;
+        }
+        cx.background_executor().timer(Duration::from_secs(hold)).await;
+        Ok(())
+    }
+
     pub(super) async fn drop_split(&mut self, cx: &mut AsyncApp, hold: u64) -> Result<()> {
         let mut target = None;
         for stage in ["start", "grip", "hover", "drop", "placed"] {

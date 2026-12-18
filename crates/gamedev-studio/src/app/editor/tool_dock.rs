@@ -14,6 +14,8 @@ pub(super) struct Placement {
     pub context_tabs: tabs::Tabs,
     #[serde(default, rename = "lowerTabs", skip_serializing_if = "tabs::Tabs::is_empty")]
     pub lower_tabs: tabs::Tabs,
+    #[serde(default, rename = "extraTabs", skip_serializing_if = "tabs::extra_empty")]
+    pub extra_tabs: [tabs::Tabs; tabs::TabGroup::EXTRA.len()],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topology: Option<splits::Topology>,
     pub below: bool,
@@ -33,6 +35,7 @@ impl Default for Placement {
             tabs: Default::default(),
             context_tabs: Default::default(),
             lower_tabs: Default::default(),
+            extra_tabs: Default::default(),
             topology: None,
             below: false,
             leading: false,
@@ -48,9 +51,8 @@ impl Placement {
     pub(super) fn valid(self) -> bool {
         Self::SIDE.contains(&self.side_fraction)
             && Self::LOWER.contains(&self.lower_fraction)
-            && self.context_tabs.iter().all(|tab| !self.tabs.has(tab))
-            && self.topology.is_none_or(splits::Topology::valid)
-            && self.lower_tabs.iter().all(|tab| !self.tabs.has(tab) && !self.context_tabs.has(tab))
+            && self.valid_tab_groups()
+            && self.topology.map_or(self.extra_groups() == 0, |tree| tree.valid(self.extra_groups()))
     }
     // Old presets allowed splitter sizes outside today's range. A bad
     // fraction does not invalidate tab order, direction or the other axis.
@@ -140,6 +142,7 @@ pub(super) struct Dock {
     pub tab_scroll: gpui::ScrollHandle,
     pub context_tab_scroll: gpui::ScrollHandle,
     pub lower_tab_scroll: gpui::ScrollHandle,
+    pub extra_tab_scroll: [gpui::ScrollHandle; tabs::TabGroup::EXTRA.len()],
     pub moving: Option<std::sync::Arc<()>>,
     pub moving_tab: Option<(std::sync::Arc<()>, tabs::TabGroup)>,
     pub context: ContextTab,
