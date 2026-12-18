@@ -25,13 +25,20 @@ use tokio::sync::{mpsc, watch};
 // suspend the idle alarm for known managed calls, never the cancellation path.
 fn verification_window(server: &str, tool: &str, args: &Value) -> Option<Duration> {
     if server != STUDIO_MCP_SERVER { return None; }
-    let seconds = match tool {
-        "unity_compile" => 360 + 2 * (630 + args["timeoutSec"].as_u64().unwrap_or(180).clamp(30, 1800)),
-        "unity_console" => 360 + 2 * 630,
-        "unity_run_tests" => 360 + 2400,
+    let (seconds, launches) = match tool {
+        "unity_compile" => (30 + args["timeoutSec"].as_u64().unwrap_or(180).clamp(30, 1800), 2),
+        "unity_console" => (30, 2),
+        "unity_run_tests" => (1800, 1),
+        "unity_input_replay" | "unity_profiler_gate" => (600, 1),
+        "unity_scene_graph" => (60, 1),
+        "unity_blockout" | "unity_prefab_wire" => (120, 1),
+        "unity_starter_scene" => (180, 1),
         _ => return None,
     };
-    Some(Duration::from_secs(seconds))
+    // The FIFO wait happens once, before the Editor's own deadline. Keep the
+    // watchdog bounded by the MCP transport even if a read check can retry.
+    let queue = crate::unity::batch_wait_budget(Duration::from_secs(seconds)).as_secs();
+    Some(Duration::from_secs((queue + 60 + launches * (600 + seconds)).min(5400)))
 }
 
 pub const STUDIO_MCP_SERVER: &str = "gamedev-studio";
@@ -1438,9 +1445,12 @@ mod tests {
 #[test]
 fn only_managed_verification_gets_bounded_quiet_time() {
     let window = |tool: &str, args: Value| verification_window(STUDIO_MCP_SERVER, tool, &args);
-    assert_eq!(window("unity_compile", json!({})), Some(Duration::from_secs(1980)));
-    assert_eq!(window("unity_compile", json!({"timeoutSec":99999})), Some(Duration::from_secs(5220)));
-    assert!(window("unity_run_tests", json!({})).unwrap().as_secs() > 2400);
+    assert_eq!(window("unity_compile", json!({})), Some(Duration::from_secs(4380)));
+    assert_eq!(window("unity_compile", json!({"timeoutSec":99999})), Some(Duration::from_secs(5400)));
+    assert_eq!(window("unity_run_tests", json!({})).unwrap().as_secs(), 5160);
+    assert_eq!(window("unity_blockout", json!({})).unwrap().as_secs(), 3480);
+    assert_eq!(window("unity_input_replay", json!({})).unwrap().as_secs(), 3960);
+    assert!(window("unity_build_player", json!({})).is_none());
     assert!(window("unity_console", json!({})).is_some());
     assert!(window("unity_live_eval", json!({})).is_none());
     assert!(verification_window("third-party", "unity_compile", &json!({})).is_none());

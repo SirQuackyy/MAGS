@@ -102,12 +102,51 @@ pub(super) fn available(path: &Path) -> Result<bool> {
     Ok(registration.active.is_empty() && acquire(&open_lock(path)?)?)
 }
 
+// One scope per MCP request. Desktop callers have their own progress channel.
+// Cancellation applies only while waiting, never to an Editor already launched.
+struct Observer {
+    cancelled: Box<dyn Fn(bool) -> bool + Send + Sync>,
+    report: Box<dyn Fn(u64, Option<usize>) + Send + Sync>,
+}
+
+tokio::task_local! {
+    static OBSERVER: Observer;
+}
+
+pub async fn observe_batch_wait<F: std::future::Future>(
+    cancelled: impl Fn(bool) -> bool + Send + Sync + 'static,
+    report: impl Fn(u64, Option<usize>) + Send + Sync + 'static,
+    work: F,
+) -> F::Output {
+    OBSERVER
+        .scope(
+            Observer {
+                cancelled: Box::new(cancelled),
+                report: Box::new(report),
+            },
+            work,
+        )
+        .await
+}
+
+fn check_cancelled(queued: bool) -> Result<()> {
+    if OBSERVER
+        .try_with(|o| (o.cancelled)(queued))
+        .unwrap_or(false)
+    {
+        bail!("Unity batch request cancelled in the queue. No Editor was started.");
+    }
+    Ok(())
+}
+
 pub(super) async fn slot(path: &Path, wait: Duration) -> Result<File> {
     let file = open_lock(path)?;
     let start = Instant::now();
     let mut ticket = None;
     let mut ahead = 0;
+    let mut reported = None;
     loop {
+        check_cancelled(ticket.is_some())?;
         if let Some(queue) = Registration::try_open(path)? {
             ahead = match &ticket {
                 Some((order, _)) => queue
@@ -117,6 +156,10 @@ pub(super) async fn slot(path: &Path, wait: Duration) -> Result<File> {
                 None => queue.active.len(),
             };
             if ahead == 0 && acquire(&file)? {
+                check_cancelled(ticket.is_some())?;
+                if ticket.is_some() {
+                    let _ = OBSERVER.try_with(|o| (o.report)(start.elapsed().as_secs(), None));
+                }
                 return Ok(file);
             }
             if ticket.is_none() && start.elapsed() < wait {
@@ -124,12 +167,27 @@ pub(super) async fn slot(path: &Path, wait: Duration) -> Result<File> {
                 tracing::info!(ahead, "Waiting for the shared Unity batch slot");
             }
         }
+        let elapsed = start.elapsed().as_secs();
+        if ticket.is_some() && reported.is_none_or(|last| elapsed >= last + 30) {
+            let _ = OBSERVER.try_with(|o| (o.report)(elapsed, Some(ahead)));
+            reported = Some(elapsed);
+        }
         if start.elapsed() >= wait {
             bail!("Unity batch queue busy after {wait:?}. Another verification is running. {ahead} earlier requests waiting. No second Editor was started.");
         }
         tokio::time::sleep(Duration::from_millis(200).min(wait.saturating_sub(start.elapsed())))
             .await;
     }
+}
+
+// Wait in FIFO order before launching scene tools. Acquiring a slot does
+// not grant retries, switch to a live Editor, or extend the command itself.
+pub(super) fn scene_check(command: &str, plain_batch: bool) -> bool {
+    plain_batch
+        && matches!(
+            command,
+            "blockout" | "scene_graph" | "prefab_wire" | "starter_scene"
+        )
 }
 
 // QA captures use the same exclusive Editor as full suites. Allow the queue
@@ -140,7 +198,7 @@ pub(super) fn play_check(command: &str, plain_batch: bool) -> bool {
 
 // The agent allows 90 minutes per tool call. Leave at least half for the
 // Editor and retain the previous five-minute minimum for very long checks.
-pub(super) fn wait_budget(timeout: Duration) -> Duration {
+pub(crate) fn wait_budget(timeout: Duration) -> Duration {
     Duration::from_secs(5400)
         .saturating_sub(timeout)
         .saturating_sub(Duration::from_secs(600))
@@ -259,7 +317,104 @@ mod tests {
         for command in ["build_player", "capture", "run_tests", "play_mode"] {
             assert!(!play_check(command, true));
         }
-        assert_eq!(wait_budget(Duration::from_secs(600)), Duration::from_secs(2700));
+        assert_eq!(
+            wait_budget(Duration::from_secs(600)),
+            Duration::from_secs(2700)
+        );
+    }
+
+    #[tokio::test]
+    async fn scene_queue_reports_then_cancels_without_stealing_a_slot() -> Result<()> {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("lock");
+        let owner = slot(&path, Duration::ZERO).await?;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut waiting = Box::pin(observe_batch_wait(
+            {
+                let cancel = cancel.clone();
+                move |_| cancel.load(Ordering::Acquire)
+            },
+            move |_, ahead| tx.send(ahead).unwrap(),
+            slot(&path, Duration::from_secs(30)),
+        ));
+        assert!(timeout(Duration::from_millis(30), &mut waiting)
+            .await
+            .is_err());
+        assert_eq!(rx.try_recv()?, Some(0));
+        cancel.store(true, Ordering::Release);
+        drop(owner);
+        assert!(timeout(Duration::from_secs(2), waiting)
+            .await?
+            .unwrap_err()
+            .to_string()
+            .contains("cancelled"));
+        assert!(rx.try_recv().is_err());
+        assert_released(&path).await
+    }
+
+    #[tokio::test]
+    async fn disconnected_client_leaves_no_delayed_edit_or_ticket() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("lock");
+        // A one-shot client can close stdin and collect an immediate result.
+        let owner =
+            observe_batch_wait(|queued| queued, |_, _| {}, slot(&path, Duration::ZERO)).await?;
+        let wait = observe_batch_wait(
+            |queued| queued,
+            |_, _| {},
+            slot(&path, Duration::from_secs(30)),
+        );
+        assert!(timeout(Duration::from_secs(2), wait)
+            .await?
+            .unwrap_err()
+            .to_string()
+            .contains("cancelled"));
+        drop(owner);
+        assert_released(&path).await
+    }
+
+    #[tokio::test]
+    async fn only_the_queued_request_receives_its_admission() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("lock");
+        let owner = slot(&path, Duration::ZERO).await?;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut waiting = Box::pin(observe_batch_wait(
+            |_| false,
+            move |_, ahead| tx.send(ahead).unwrap(),
+            slot(&path, Duration::from_secs(3)),
+        ));
+        assert!(timeout(Duration::from_millis(30), &mut waiting)
+            .await
+            .is_err());
+        assert_eq!(rx.try_recv()?, Some(0));
+        drop(owner);
+        drop(waiting.await?);
+        assert_eq!(rx.try_recv()?, None);
+        assert_released(&path).await
+    }
+
+    #[test]
+    fn scene_wait_excludes_builds_live_code_and_custom_launches() {
+        for command in ["blockout", "scene_graph", "prefab_wire", "starter_scene"] {
+            assert!(scene_check(command, true));
+            assert!(!scene_check(command, false));
+            assert!(!play_check(command, true));
+        }
+        for command in [
+            "eval",
+            "build_player",
+            "run_tests",
+            "play_mode",
+            "package_add",
+        ] {
+            assert!(!scene_check(command, true));
+        }
     }
 
     #[test]

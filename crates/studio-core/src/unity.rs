@@ -179,6 +179,8 @@ fn signed_editor(exe: &Path) -> bool {
 }
 
 mod batch_queue;
+pub use batch_queue::observe_batch_wait;
+pub(crate) use batch_queue::wait_budget as batch_wait_budget;
 use batch_queue::slot as batch_slot;
 
 pub(crate) async fn verification_slot()->Result<std::fs::File>{
@@ -417,7 +419,8 @@ impl UnityBridge {
         let plain_batch = nographics && env.is_empty() && extra_args.is_empty();
         let read_check = matches!(command, "compile" | "console") && plain_batch;
         let play_check = batch_queue::play_check(command, plain_batch);
-        let wait = if read_check || play_check || (command == "run_tests" && env.is_empty() && extra_args.is_empty()) {
+        let wait = if read_check || play_check || batch_queue::scene_check(command, plain_batch)
+            || (command == "run_tests" && env.is_empty() && extra_args.is_empty()) {
             batch_queue::wait_budget(opts.timeout)
         } else {
             Duration::from_secs(300)
@@ -429,6 +432,9 @@ impl UnityBridge {
         loop {
             // The Editor may have started while waiting. Only redirect safe
             // checks, and only to this exact worktree's own live mailbox.
+            if batch_queue::scene_check(command, plain_batch) && (self.is_online() || self.is_busy()) {
+                bail!("Unity became active while the scene request was queued. No second Editor was started. Check the worktree before requesting another edit.");
+            }
             if read_check && (self.is_online() || self.is_busy()) {
                 if self.is_online() { drop(_slot);return self.call_live(command, args, opts).await; }
                 bail!("Unity became busy while waiting for a batch slot. Wait for this worktree's Editor to finish importing.");
