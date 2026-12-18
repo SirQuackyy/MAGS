@@ -441,11 +441,9 @@ mod tests {
                     assert!(upper >= MIN_UPPER && lower >= 146.);
                     for below in [false, true] {
                         for fraction in [0.28, 0.68] {
-                            let p = tool_dock::Placement {
-                                below,
-                                lower_fraction: fraction,
-                                ..Default::default()
-                            };
+                            let mut p = tool_dock::Placement::default();
+                            p.below = below;
+                            p.lower_fraction = fraction;
                             let g = p.measure(width, upper, width * 0.2 + 5.);
                             assert!(g.camera_width() >= 240.);
                             if g.below {
