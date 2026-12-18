@@ -74,7 +74,18 @@ fn roots() -> impl Iterator<Item = PathBuf> {
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .into_iter()
+        // Keep the real path short for tools that canonicalize TMPDIR.
+        // Preserve explicit scratch precedence and nonstandard system roots.
+        .chain(short_system_root())
         .chain([std::env::temp_dir()])
+}
+
+fn short_system_root() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    if std::env::temp_dir().canonicalize().is_ok_and(|p| p.starts_with("/private/var/folders")) {
+        return Some("/private/tmp".into());
+    }
+    None
 }
 
 pub(super) fn required_space(input_bytes: u64, files: usize) -> u64 {
@@ -164,9 +175,13 @@ fn select(
         if free >= required {
             // Create the actual export directory, then recheck capacity on
             // that filesystem. The mount or free space may have changed.
-            let Ok(dir) = tempfile::Builder::new()
-                .prefix("mags-check-")
-                .tempdir_in(&root)
+            let mut builder = tempfile::Builder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                builder.permissions(fs::Permissions::from_mode(0o700));
+            }
+            let Ok(dir) = builder.prefix("mags-check-").tempdir_in(&root)
             else {
                 continue;
             };

@@ -55,8 +55,26 @@ pub(super) struct Run {
 /// Unity's compiler and ILPP children may keep an inherited log descriptor
 /// after the editor exits. Preserve the complete live stream for diagnosis,
 /// but bind proof to exactly the bytes the verifier read at successful exit.
+mod editor_temp;
+
+fn check_socket_path(text: &str, stream: &Path) -> Result<()> {
+    ensure!(!text.contains("invalid length for use with domain sockets"),
+        "Unity IPC path exceeded the local socket limit. Use a shorter verification scratch path and recheck. See {}", stream.display());
+    Ok(())
+}
+
+fn check_failed_runner(stream: &Path) -> Result<()> {
+    if archive::regular(stream).is_ok() && fs::metadata(stream).is_ok_and(|m| m.len() <= 32 * 1024 * 1024) {
+        if let Ok(text) = fs::read_to_string(stream) {
+            check_socket_path(&text, stream)?;
+        }
+    }
+    Ok(())
+}
+
 fn seal_log(stream:&Path, archived:&Path) -> Result<String> {
     let text=fs::read_to_string(stream)?;
+    check_socket_path(&text, stream)?;
     ensure!(!text.trim().is_empty() && !text.contains("error CS")
         && !text.contains("Scripts have compiler errors"),
         "Compiler failure or missing log in {}",stream.display());
@@ -439,8 +457,7 @@ async fn run_stage(
 ) -> Result<(String, String, Option<String>, Vec<String>)> {
     scratch.ensure_current()?;
     let dir = scratch.path();
-    let temp = dir.join(".mags-temp");
-    fs::create_dir_all(&temp)?;
+    let temp = editor_temp::EditorTemp::new(scratch)?;
     let stream = logs.join(format!("{stage}.runner.log"));
     let log = logs.join(format!("{stage}.log"));
     let xml = logs.join(format!("{stage}.xml"));
@@ -451,9 +468,9 @@ async fn run_stage(
     let mut cmd = tokio::process::Command::new(exe);
     cmd.kill_on_drop(true)
         .current_dir(dir)
-        .env("TMPDIR", &temp)
-        .env("TMP", &temp)
-        .env("TEMP", &temp)
+        .env("TMPDIR", &temp.path)
+        .env("TMP", &temp.path)
+        .env("TEMP", &temp.path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -507,6 +524,7 @@ async fn run_stage(
     };
     scratch.ensure_current()?;
     if !status.success() {
+        check_failed_runner(&stream)?;
         let diagnosed_exit = status.code() == Some(if stage == "Compile" { 1 } else { 2 });
         if active.is_some() && diagnosed_exit {
             if let Ok(recorded) = archive_stage_failure(dir, hashes, stage, &stream, &log, &xml, names) {
@@ -897,13 +915,12 @@ impl Studio {
             );
             let mut cmd = tokio::process::Command::new(&exe);
             dir.ensure_current()?;
-            let temp = dir.path().join(".mags-temp");
-            fs::create_dir_all(&temp).map_err(|error| storage::classify_io(error.into(), needed))?;
+            let temp = editor_temp::EditorTemp::new(&dir).map_err(|error| storage::classify_io(error, needed))?;
             cmd.kill_on_drop(true)
                 .current_dir(dir.path())
-                .env("TMPDIR", &temp)
-                .env("TMP", &temp)
-                .env("TEMP", &temp)
+                .env("TMPDIR", &temp.path)
+                .env("TMP", &temp.path)
+                .env("TEMP", &temp.path)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -957,6 +974,7 @@ impl Studio {
                         .context(format!("{stage} ran out of storage. See {}", stream.display())));
 
                 }
+                check_failed_runner(&stream)?;
                 bail!("{stage} failed ({status}).{issue} See {}", stream.display());
             }
             archive::regular(&stream)?;
@@ -1110,6 +1128,10 @@ mod tests {
         let archive=dir.path().join("EditMode.log");
         fs::write(&source,"Editor passed\n")?;
         let mut child=fs::OpenOptions::new().append(true).open(&source)?;
+        let ipc=dir.path().join("bee.runner.log");
+        fs::write(&ipc, "invalid length for use with domain sockets on this platform. Scripts have compiler errors.")?;
+        assert!(check_failed_runner(&ipc).unwrap_err().to_string().contains("IPC path"));
+        assert!(seal_log(&ipc, &archive).unwrap_err().to_string().contains("IPC path"));
         let digest=seal_log(&source,&archive)?;
         writeln!(child,"VB/C# compiler server shut down successfully.")?;
         assert_eq!(review::sha256_file(&archive)?,digest);
