@@ -3,7 +3,7 @@
 #[cfg(debug_assertions)]
 mod check;
 use super::*;
-use crate::app::Tab;
+use crate::app::{Tab, editor::PreviewScope};
 use crate::widgets::InputEvent;
 use gpui::{
     canvas, fill, point, size, Bounds, Div, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -237,93 +237,7 @@ impl Trial {
         target: Wipe,
         cx: &mut Context<StudioApp>,
     ) -> impl IntoElement {
-        let ready = frames.is_some();
-        let matched = target != Wipe::Rig;
-        let (width_px, height_px) = if matched {
-            study::SIZE
-        } else {
-            (rig::WIDTH, rig::HEIGHT)
-        };
-        let hit = self.wipe.clone();
-        let split = self.split;
-        div()
-            .id(match target {
-                Wipe::Rig => "lighting-wipe",
-                Wipe::Sun => "lighting-sun-wipe",
-                Wipe::Preset => "lighting-preset-wipe",
-            })
-            .relative()
-            .w_full()
-            .h(px(if matched { 244. } else { 174. }))
-            .flex_none()
-            .bg(rgb(BG))
-            .overflow_hidden()
-            .rounded_md()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_ew_resize()
-            .when(!ready, |d| {
-                d.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(MUTED))
-                        .child("Rendering material study…"),
-                )
-            })
-            .child(
-                canvas(
-                    |_, _, _| {},
-                    move |b: Bounds<Pixels>, _, w, _| {
-                        let Some((a, c)) = frames else {
-                            hit.set(None);
-                            return;
-                        };
-                        let scale = (f32::from(b.size.width) / width_px as f32)
-                            .min(f32::from(b.size.height) / height_px as f32);
-                        if scale <= 0. {
-                            hit.set(None);
-                            return;
-                        }
-                        let width = px(width_px as f32 * scale);
-                        let height = px(height_px as f32 * scale);
-                        let origin = point(b.center().x - width * 0.5, b.center().y - height * 0.5);
-                        let full = Bounds::new(origin, size(width, height));
-                        hit.set(Some(full));
-                        let left = Bounds::new(origin, size(width * split, height));
-                        let _ = w.paint_image(full, full, Default::default(), c, 0, false);
-                        if split > 0. {
-                            let _ = w.paint_image(left, full, Default::default(), a, 0, false);
-                        }
-                        if matched && (split == 0. || split == 1.) {
-                            return;
-                        }
-                        let x = origin.x + width * split;
-                        w.paint_quad(fill(
-                            Bounds::new(point(x - px(1.), origin.y), size(px(2.), height)),
-                            rgb(0xf0f5ff),
-                        ));
-                        w.paint_quad(fill(
-                            Bounds::new(
-                                point(x - px(6.), b.center().y - px(10.)),
-                                size(px(12.), px(20.)),
-                            ),
-                            rgb(0x215cdc),
-                        ));
-                        for dx in [-2., 1.] {
-                            w.paint_quad(fill(
-                                Bounds::new(
-                                    point(x + px(dx), b.center().y - px(5.)),
-                                    size(px(1.), px(10.)),
-                                ),
-                                rgb(TEXT),
-                            ));
-                        }
-                    },
-                )
-                .absolute()
-                .size_full(),
-            )
+        self.wipe_surface(frames, target, true)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, ev: &MouseDownEvent, w, cx| {
@@ -368,6 +282,101 @@ impl Trial {
             )
     }
 
+    fn wipe_surface(
+        &self,
+        frames: Option<(Arc<RenderImage>, Arc<RenderImage>)>,
+        target: Wipe,
+        interactive: bool,
+    ) -> gpui::Stateful<Div> {
+        let ready = frames.is_some();
+        let matched = target != Wipe::Rig;
+        let (width_px, height_px) = if matched {
+            study::SIZE
+        } else {
+            (rig::WIDTH, rig::HEIGHT)
+        };
+        let hit = interactive.then(|| self.wipe.clone());
+        let split = self.split;
+        div()
+            .id(match target {
+                Wipe::Rig => "lighting-wipe",
+                Wipe::Sun => "lighting-sun-wipe",
+                Wipe::Preset => "lighting-preset-wipe",
+            })
+            .relative()
+            .w_full()
+            .h(px(if matched { 244. } else { 174. }))
+            .flex_none()
+            .bg(rgb(BG))
+            .overflow_hidden()
+            .rounded_md()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(interactive, |d| d.cursor_ew_resize())
+            .when(!ready, |d| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child("Rendering material study…"),
+                )
+            })
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |b: Bounds<Pixels>, _, w, _| {
+                        let Some((a, c)) = frames else {
+                            if let Some(hit) = &hit { hit.set(None); }
+                            return;
+                        };
+                        let scale = (f32::from(b.size.width) / width_px as f32)
+                            .min(f32::from(b.size.height) / height_px as f32);
+                        if scale <= 0. {
+                            if let Some(hit) = &hit { hit.set(None); }
+                            return;
+                        }
+                        let width = px(width_px as f32 * scale);
+                        let height = px(height_px as f32 * scale);
+                        let origin = point(b.center().x - width * 0.5, b.center().y - height * 0.5);
+                        let full = Bounds::new(origin, size(width, height));
+                        if let Some(hit) = &hit { hit.set(Some(full)); }
+                        let left = Bounds::new(origin, size(width * split, height));
+                        let _ = w.paint_image(full, full, Default::default(), c, 0, false);
+                        if split > 0. {
+                            let _ = w.paint_image(left, full, Default::default(), a, 0, false);
+                        }
+                        if matched && (split == 0. || split == 1.) {
+                            return;
+                        }
+                        let x = origin.x + width * split;
+                        w.paint_quad(fill(
+                            Bounds::new(point(x - px(1.), origin.y), size(px(2.), height)),
+                            rgb(0xf0f5ff),
+                        ));
+                        w.paint_quad(fill(
+                            Bounds::new(
+                                point(x - px(6.), b.center().y - px(10.)),
+                                size(px(12.), px(20.)),
+                            ),
+                            rgb(0x215cdc),
+                        ));
+                        for dx in [-2., 1.] {
+                            w.paint_quad(fill(
+                                Bounds::new(
+                                    point(x + px(dx), b.center().y - px(5.)),
+                                    size(px(1.), px(10.)),
+                                ),
+                                rgb(TEXT),
+                            ));
+                        }
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+    }
+
     #[cfg(not(debug_assertions))]
     pub(super) fn mark(&self, _i: usize) -> impl IntoElement {
         gpui::Empty
@@ -409,6 +418,38 @@ impl StudioApp {
             t.dragging = false;
             cx.notify();
         }
+    }
+
+    pub(in crate::app) fn lighting_dock_preview(&self, scope: &PreviewScope, cx: &Context<Self>) -> Div {
+        let ui = &self.lighting;
+        let trial = &ui.trial;
+        let ready = ui.loaded_for == self.output_root() && trial.ready(&ui.edit);
+        let Some(painted) = trial.painted.as_ref().filter(|_| ready) else {
+            return div().text_xs().text_color(rgb(MUTED)).child("Open Lighting to render the comparison.");
+        };
+        let frames = Some((painted.a.clone(), painted.b.clone()));
+        let mut controls = div().flex().flex_wrap().gap_1();
+        for (id, name, split) in [("dock-light-a", "A", 1.), ("dock-light-wipe", "Compare", 0.5), ("dock-light-b", "B", 0.)] {
+            let scope = scope.clone();
+            let painted = Arc::downgrade(&painted.b);
+            controls = controls.child(button(id, name, if trial.split == split { ACCENT } else { MUTED })
+                .on_click(cx.listener(move |app, _, w, cx| {
+                    if scope.current(app, w, cx)
+                        && app.lighting.trial.ready(&app.lighting.edit)
+                        && app.lighting.trial.painted.as_ref().is_some_and(|frame| {
+                            painted.ptr_eq(&Arc::downgrade(&frame.b))
+                        })
+                    {
+                        app.lighting.trial.split = split;
+                        cx.notify();
+                    }
+                })));
+        }
+        div().flex().flex_col().gap_1().min_w_0()
+            .child(div().text_xs().text_color(rgb(MUTED)).truncate()
+                .child(format!("A · {}   B · {}", painted.pair.a.name, painted.pair.b.name)))
+            .child(trial.wipe_surface(frames, Wipe::Rig, false))
+            .child(controls)
     }
 
     pub(super) fn lighting_trial(&mut self, cx: &mut Context<Self>) -> Div {

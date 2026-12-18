@@ -2,6 +2,7 @@
 //! orientation are saved. Reopening a project never restores a tool operation.
 use super::*;
 pub(super) mod edges;
+pub(super) mod panel;
 pub(super) mod splits;
 pub(super) mod tabs;
 use serde::{Deserialize, Serialize};
@@ -150,6 +151,7 @@ pub(super) enum ContextTab {
 #[derive(Default)]
 pub(super) struct Dock {
     pub history: Vec<Tab>,
+    pages: [[Option<Tab>; tabs::TabGroup::ALL.len()]; 3],
     pub visit_token: std::sync::Arc<()>,
     pub tab_scroll: gpui::ScrollHandle,
     pub context_tab_scroll: gpui::ScrollHandle,
@@ -203,6 +205,18 @@ impl Dock {
         }
     }
 
+    pub(super) fn remember_page(&mut self, mode: Mode, placement: Placement, tab: Tab) {
+        if placement.has_tab(tab) {
+            self.pages[mode as usize][placement.tab_group(tab) as usize] = Some(tab);
+        }
+    }
+
+    fn page(&self, mode: Mode, placement: Placement, group: tabs::TabGroup) -> Option<Tab> {
+        let tabs = placement.tab_list(group);
+        self.pages[mode as usize][group as usize].filter(|&tab| tabs.has(tab))
+            .or_else(|| tabs.iter().next())
+    }
+
     pub(super) fn visit(&mut self, tab: Tab) {
         if self.history.first() == Some(&tab) {
             return;
@@ -225,6 +239,23 @@ impl Dock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn each_mode_remembers_pinned_pages_and_falls_back_after_a_transfer() {
+        use tabs::TabGroup;
+        let placement = Placement::default()
+            .split_tab(Tab::Lighting, splits::Pane::Scene, splits::Edge::Left, 0.25, false).unwrap()
+            .split_tab(Tab::Materials, splits::Pane::Scene, splits::Edge::Right, 0.25, false).unwrap();
+        let placement = placement.place_tab(Tab::Materials, TabGroup::Group1, None).unwrap();
+        let mut dock = Dock::default();
+        dock.remember_page(Mode::Studio, placement, Tab::Materials);
+        assert_eq!(dock.page(Mode::Studio, placement, TabGroup::Group1), Some(Tab::Materials));
+        assert_eq!(dock.page(Mode::Playtest, placement, TabGroup::Group1), Some(Tab::Lighting));
+
+        let moved = placement.place_tab(Tab::Materials, TabGroup::Tool, None).unwrap();
+        assert_eq!(dock.page(Mode::Studio, moved, TabGroup::Group1), Some(Tab::Lighting));
+        assert_eq!(dock.page(Mode::Studio, moved, TabGroup::Tool), Some(Tab::Materials));
+    }
+
     #[test]
     fn tool_row_visit_expires_on_focus_change_close_and_same_tool_reopen() {
         use std::sync::Arc;

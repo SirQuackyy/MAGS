@@ -363,6 +363,7 @@ impl StudioApp {
         let geometry = placement.measure(width, tool_window_height, rail);
         if docked && !changes {
             self.editor.dock.visit(self.tab);
+            self.editor.dock.remember_page(self.editor.mode, placement, self.tab);
             if reviewing && std::mem::take(&mut self.editor.search.to_review) {
                 w.focus(&pane_focus, cx);
             }
@@ -416,6 +417,19 @@ impl StudioApp {
             self.nav.window_width = outer;
             page
         });
+        let mut secondary: [Option<Div>; Pane::COUNT] = std::array::from_fn(|_| None);
+        if docked && !reviewing {
+            if let Some((_, sizes)) = custom.as_ref() {
+                for group in [TabGroup::Tool].into_iter().chain(TabGroup::EXTRA) {
+                    let pane = Pane::from(group);
+                    if sizes[pane as usize].is_some() && (group != active_group || detached_route)
+                        && (group != TabGroup::Tool || !active_in_context && !active_in_lower)
+                    {
+                        secondary[pane as usize] = self.dock_preview_panel(placement, group, w, cx);
+                    }
+                }
+            }
+        }
         let both_available = main
             && !reviewing
             && rail > 0.
@@ -1979,7 +1993,7 @@ impl StudioApp {
                     custom.is_none() && floating_panes & Pane::from(group).bit() == 0
                         && !placement.tab_list(group).is_empty()
                 }).filter_map(tabs))
-                .child(tool_body.flex_1());
+                .child(secondary[Pane::Tool as usize].take().unwrap_or(tool_body).flex_1());
             let details = col().children(tabs(TabGroup::Context)).child(context_body.flex_1())
                 .relative().children(tool_dock::edges::mark(e, "dock-context-panel"));
             #[cfg(debug_assertions)]
@@ -2032,6 +2046,8 @@ impl StudioApp {
                         .children(pane_edges(pane)).children(tab_edges(pane));
                     if group == active_group {
                         body = body.children(extra_body.take().map(|view| view.flex_1()));
+                    } else {
+                        body = body.children(secondary[pane as usize].take());
                     }
                     #[cfg(debug_assertions)]
                     let body = body.relative().children(tool_dock::edges::mark(e, [

@@ -1,0 +1,75 @@
+//! Dock previews can inspect local result state while another pane owns the
+//! full tool controls. Every action is bound to the window and layout painted.
+use super::{Placement, tabs::TabGroup, *};
+use gpui::{Div, Window};
+use std::sync::Weak;
+use studio_core::engine::Studio;
+
+#[derive(Clone)]
+pub(in crate::app) struct PreviewScope {
+    group: TabGroup,
+    tab: Tab,
+    layout: layout::Layouts,
+    window: gpui::AnyWindowHandle,
+    viewport: gpui::Size<Pixels>,
+    visit: Weak<()>,
+    owner: Option<Weak<Studio>>,
+}
+
+impl PreviewScope {
+    pub(in crate::app) fn current(&self, app: &StudioApp, w: &Window, cx: &gpui::App) -> bool {
+        let e = &app.editor;
+        let placement = e.layouts.tools[e.mode as usize];
+        self.window == w.window_handle()
+            && self.viewport == w.viewport_size()
+            && Group::tool(self.group).filter(|&group| e.detached(group))
+                .map_or(e.windows.main == Some(self.window), |group| e.owns_pane(group, self.window))
+            && w.is_window_active() && cx.active_window() == Some(self.window)
+            && app.editor_unobstructed()
+            && self.layout == e.layouts
+            && self.visit.ptr_eq(&Arc::downgrade(&e.dock.visit_token))
+            && app.tab != self.tab
+            && e.dock.page(e.mode, placement, self.group) == Some(self.tab)
+            && !e.capture && e.drag.is_none() && e.camera_drag.is_none()
+            && e.resizing.is_none() && e.dock.moving.is_none() && e.dock.moving_tab.is_none()
+            && match (&self.owner, app.backend.studio()) {
+                (None, None) => true,
+                (Some(old), Some(now)) => old.ptr_eq(&Arc::downgrade(&now)),
+                _ => false,
+            }
+    }
+}
+
+impl StudioApp {
+    pub(in crate::app::editor) fn dock_preview_panel(
+        &self, placement: Placement, group: TabGroup, w: &Window, cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let e = &self.editor;
+        let tab = e.dock.page(e.mode, placement, group)?;
+        if self.tab == tab || !matches!(tab, Tab::Lighting | Tab::Materials) {
+            return None;
+        }
+        let scope = PreviewScope {
+            group, tab, layout: e.layouts, window: w.window_handle(), viewport: w.viewport_size(),
+            visit: Arc::downgrade(&e.dock.visit_token),
+            owner: self.backend.studio().as_ref().map(Arc::downgrade),
+        };
+        let preview = match tab {
+            Tab::Lighting => self.lighting_dock_preview(&scope, cx),
+            Tab::Materials => self.material_dock_preview(&scope, cx),
+            _ => unreachable!("only the supported dock previews can reach this branch"),
+        };
+        let title = routes::title(tab);
+        let open = div().id(("open-dock-tool", group as usize)).px_2().py_1().rounded_md()
+            .cursor_pointer().hover(|d| d.bg(rgb(0x354868))).child("Open controls")
+            .on_click(cx.listener(move |app, _, w, cx| {
+                if scope.current(app, w, cx) {
+                    w.focus(&app.pane_focus(w), cx);
+                    app.editor_command(Command::Page(tab), cx);
+                }
+            }));
+        Some(shell::col().flex_1().child(shell::strip().child(title).child(div().flex_1()).child(open))
+            .child(div().id(("tool-dock-preview", group as usize)).flex_1().min_h_0()
+                .overflow_y_scroll().p_2().child(preview)))
+    }
+}

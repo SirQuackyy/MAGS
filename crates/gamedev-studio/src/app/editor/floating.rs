@@ -545,7 +545,8 @@ impl StudioApp {
         &mut self, window: Group, group: TabGroup, focus: FocusHandle,
         w: &mut Window, cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let active = self.editor.layouts.tools[self.editor.mode as usize].tab_group(self.tab) == group;
+        let placement = self.editor.layouts.tools[self.editor.mode as usize];
+        let active = placement.tab_group(self.tab) == group;
         let tabs = tool_dock::tabs::strip(
             &self.editor, self.tab, group, false, w, self.backend.studio(), cx,
         );
@@ -572,7 +573,7 @@ impl StudioApp {
             };
             (self.nav.window_width, self.nav.window_height) = saved;
             page
-        });
+        }).or_else(|| self.dock_preview_panel(placement, group, w, cx).map(IntoElement::into_any_element));
         let available = self.editor_unobstructed();
         let dock = shell::col().size_full().text_xs().text_color(rgb(0xe1e5ed))
             .id("floating-tool-dock").track_focus(&focus)

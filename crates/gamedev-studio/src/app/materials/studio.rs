@@ -1,7 +1,7 @@
 //! Material editing in the opt-in desktop. The existing library, paid
 //! generator and Unity handoff are shared with the original panel.
 use super::*;
-use crate::app::{editor::{routes::measure_tool, OutputScope}, perf::tip};
+use crate::app::{editor::{routes::measure_tool, OutputScope, PreviewScope}, perf::tip};
 use std::sync::Arc;
 use gpui::{FontWeight, ObjectFit};
 
@@ -20,7 +20,14 @@ fn caption(text: impl Into<SharedString>) -> Div {
 }
 
 impl StudioApp {
-    fn material_stage(&self, cx: &mut Context<Self>) -> Div {
+    pub(in crate::app) fn material_dock_preview(&self, scope: &PreviewScope, cx: &mut Context<Self>) -> Div {
+        if self.materials.draft.root != self.output_root() {
+            return caption("Open Materials to make a local preview.");
+        }
+        self.material_stage(Some(scope), cx)
+    }
+
+    fn material_stage(&self, dock: Option<&PreviewScope>, cx: &mut Context<Self>) -> Div {
         let m = &self.materials;
         let mut stage = div().flex().flex_col().flex_1().min_w(px(214.)).gap_1();
         let field = div()
@@ -59,11 +66,12 @@ impl StudioApp {
             .collect::<Vec<_>>();
         let selected = m.draft.channel.min(paths.len() - 1);
         let displayed = Arc::downgrade(set);
-        let origin = OutputScope::capture(self);
+        let origin = dock.is_none().then(|| OutputScope::capture(self)).flatten();
         let mut strip = div().flex().gap_1().h(px(37.)).min_w_0();
         for (i, path) in paths.iter().enumerate() {
             let painted = displayed.clone();
             let scope = origin.clone();
+            let dock = dock.cloned();
             let tile = div()
                     .id(("material-channel", i))
                     .flex_1()
@@ -77,9 +85,13 @@ impl StudioApp {
                     .cursor_pointer()
                     .hover(|d| d.border_color(rgb(ACCENT)))
                     .child(img(path.clone()).size_full().object_fit(ObjectFit::Contain))
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        if scope.as_ref().is_some_and(|scope| scope.current(app))
-                            && app.materials.draft.set.as_ref().is_some_and(|current|
+                    .on_click(cx.listener(move |app, _, w, cx| {
+                        let current = if let Some(dock) = &dock {
+                            dock.current(app, w, cx)
+                        } else {
+                            scope.as_ref().is_some_and(|scope| scope.current(app))
+                        };
+                        if current && app.materials.draft.set.as_ref().is_some_and(|current|
                                 painted.ptr_eq(&Arc::downgrade(current)))
                         {
                             app.materials.draft.channel = i;
@@ -109,7 +121,7 @@ impl StudioApp {
                         set.resolution.0, set.resolution.1
                     ))),
             )
-            .child(
+            .when(dock.is_none(), |d| d.child(
                 measure_tool("material-inspect", true,
                     button("inspect-draft", "Inspect all 7 files  ↗", ACCENT).on_click(cx.listener(
                         move |app, _, _, cx| {
@@ -126,7 +138,7 @@ impl StudioApp {
                     )),
                     cx,
                 ),
-            );
+            ));
         stage
     }
 
@@ -277,7 +289,7 @@ impl StudioApp {
                 })),
             );
         }
-        let stage = self.material_stage(cx);
+        let stage = self.material_stage(None, cx);
         let controls = self.surface_controls(cx);
         let preview = sections
             .panel("Preview")
