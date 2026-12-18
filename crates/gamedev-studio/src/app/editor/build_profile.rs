@@ -7,6 +7,8 @@ mod locate;
 mod order;
 pub(super) use order::Order;
 mod preflight;
+#[cfg(all(debug_assertions, target_os = "macos"))]
+pub(in crate::app) mod player_replay;
 #[cfg(debug_assertions)]
 mod run_last;
 use super::*;
@@ -174,6 +176,57 @@ fn select_detail(
 }
 
 impl StudioApp {
+    fn profile_player_actions(
+        &self,
+        studio: &Arc<studio_core::engine::Studio>,
+        target: BuildTarget,
+        remote: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let owner = Arc::downgrade(studio);
+        let root = studio.paths.root.clone();
+        let busy = self.ship_building(studio);
+        let output = self.model.build_output.as_ref()
+            .filter(|value| std::path::Path::new(value.as_str()).starts_with(&root));
+        if busy {
+            return row().child(label("Build in progress"));
+        }
+
+        let mut actions = row().flex_wrap();
+        for (development, id, name) in [
+            (true, "profile-build-dev", if remote { "Build on runner (Dev)" } else { "Build (Dev)" }),
+            (false, "profile-build-release", if remote { "Build on runner (Release)" } else { "Build (Release)" }),
+        ] {
+            let owner = owner.clone();
+            let root = root.clone();
+            actions = actions.child(measured(
+                &self.editor, id, choice(id, name, development).on_click(cx.listener(move |app, _, window, cx| {
+                    if app.owns_build_card(Some(&root), false, window)
+                        && app.backend.studio().is_some_and(|s| owner.ptr_eq(&Arc::downgrade(&s)))
+                        && app.ship.target == Some(target)
+                    {
+                        app.ship_build(None, development, cx);
+                    }
+                })),
+            ));
+        }
+        if let Some(output) = output {
+            let output = output.clone();
+            actions = actions.child(measured(
+                &self.editor, "profile-run-last", choice("profile-run-last", "Run last build", false)
+                    .on_click(cx.listener(move |app, _, window, _| {
+                        if app.owns_build_card(Some(&root), false, window)
+                            && app.backend.studio().is_some_and(|s| owner.ptr_eq(&Arc::downgrade(&s)))
+                            && app.model.build_output.as_ref() == Some(&output)
+                        {
+                            app.ship_run_output(&output);
+                        }
+                    })),
+            ));
+        }
+        actions
+    }
+
     pub(in crate::app) fn build_profile_card(
         &self,
         selected: BuildTarget,
@@ -330,6 +383,10 @@ impl StudioApp {
                     } else { path }
                 )),
         );
+
+        if let Some(owner) = studio.as_ref().filter(|_| !picker) {
+            card = card.child(self.profile_player_actions(owner, selected, remote, cx));
+        }
 
         let first = facts.as_ref().and_then(|f| f.issue(selected))
             .or_else(|| report.and_then(|r| first_issue(r, selected)));

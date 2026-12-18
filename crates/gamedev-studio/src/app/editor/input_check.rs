@@ -218,6 +218,11 @@ impl StudioApp {
             self.check_follow(cx);
             return;
         }
+        #[cfg(target_os = "macos")]
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("local-player-build") {
+            self.check_local_player_build(cx);
+            return;
+        }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("run-last") {
             self.check_run_last(cx);
             return;

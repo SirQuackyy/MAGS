@@ -28,6 +28,48 @@ pub struct AndroidSigning {
     pub keyalias_pass: publish::Secret,
 }
 
+fn nonempty_file(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
+}
+
+fn has_build_file(folder: &Path, predicate: impl Fn(&Path) -> bool) -> bool {
+    folder.read_dir().is_ok_and(|entries| entries.flatten().any(|entry| predicate(&entry.path())))
+}
+
+fn verified_build_output(report: &Value, target: BuildTarget, development: bool, out: &Path) -> Result<()> {
+    if report["result"].as_str() != Some("Succeeded") {
+        let result = report["result"].as_str().unwrap_or("has no result");
+        let errs: Vec<&str> = report["errors"].as_array()
+            .map(|list| list.iter().filter_map(Value::as_str).take(5).collect())
+            .unwrap_or_default();
+        bail!("{target} build {result}: {}", if errs.is_empty() { "see the Editor log".to_owned() } else { errs.join(" | ") });
+    }
+    // Older desktop builds return just the result and outputPath. Validate the
+    // additional fields whenever the attached or batch bridge supplies them.
+    let matches_output = report["outputPath"].as_str().is_some_and(|path| Path::new(path) == out);
+    let matches_target = report.get("target").is_none_or(|value| value.as_str() == Some(target.id()));
+    let matches_mode = report.get("development").is_none_or(|value| value.as_bool() == Some(development));
+    let no_errors = report.get("totalErrors").is_none_or(|value| value.as_u64() == Some(0))
+        && report.get("errors").is_none_or(|value| value.as_array().is_some_and(Vec::is_empty));
+    if !(matches_output && matches_target && matches_mode && no_errors) {
+        bail!("{target} build report does not confirm the requested player. See the Editor log.");
+    }
+    let playable = !out.is_symlink() && match target {
+        BuildTarget::Macos => nonempty_file(&out.join("Contents/Info.plist"))
+            && has_build_file(&out.join("Contents/MacOS"), nonempty_file),
+        BuildTarget::Webgl => nonempty_file(&out.join("index.html")),
+        BuildTarget::Ios => has_build_file(out, |project| {
+            !project.is_symlink() && project.extension().is_some_and(|ext| ext == "xcodeproj")
+                && nonempty_file(&project.join("project.pbxproj"))
+        }),
+        _ => nonempty_file(out),
+    };
+    if !playable {
+        bail!("{target} build report is missing the expected player files.");
+    }
+    Ok(())
+}
+
 impl Studio {
     // ---------------------------------------------------------------- settings
 
@@ -125,12 +167,9 @@ impl Studio {
         match bridge.build_player_with(target.id(), &out, development, extra, &env, Duration::from_secs(3600)).await {
             Ok(v) => {
                 attempt.unity_report(&v, &out);
-                let result = v["result"].as_str().unwrap_or("Succeeded");
-                if result != "Succeeded" {
-                    let errs: Vec<&str> = v["errors"].as_array().map(|a| a.iter().filter_map(Value::as_str).take(5).collect()).unwrap_or_default();
-                    let msg = format!("{target} build {result}: {}", if errs.is_empty() { "see the Editor log".to_owned() } else { errs.join(" | ") });
-                    self.emit(StudioEvent::Build { ok: false, message: msg.clone(), output: None });
-                    bail!(msg);
+                if let Err(error) = verified_build_output(&v, target, development, &out) {
+                    self.emit(StudioEvent::Build { ok: false, message: error.to_string(), output: None });
+                    return Err(error);
                 }
                 let _ = self.db.meta_set(&format!("build-out:{}", target.id()), &out.display().to_string());
                 let hint = match target {
@@ -386,4 +425,45 @@ mod tests {
         studio.shutdown().await;
     }
 
+}
+
+
+#[cfg(test)]
+mod player_receipt_tests {
+    use super::*;
+
+    #[test]
+    fn requires_explicit_matching_success_and_real_player_files() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let app = project.path().join("Lab.app");
+        let contents = app.join("Contents");
+        let binary = contents.join("MacOS/Player");
+        std::fs::create_dir_all(binary.parent().unwrap())?;
+        std::fs::write(contents.join("Info.plist"), b"plist")?;
+        let target = BuildTarget::Macos;
+        let report = json!({
+            "result": "Succeeded", "outputPath": app, "target": target.id(),
+            "development": true, "totalErrors": 0, "errors": [],
+        });
+        assert!(verified_build_output(&report, target, true, &app).is_err());
+        std::fs::write(binary, b"player")?;
+        verified_build_output(&report, target, true, &app)?;
+
+        for (key, value) in [
+            ("result", json!(null)),
+            ("target", json!("ios")),
+            ("development", json!(false)),
+            ("outputPath", json!(project.path().join("Foreign.app"))),
+            ("totalErrors", json!(1)),
+            ("errors", json!(["build failed"])),
+        ] {
+            let mut incorrect = report.clone();
+            incorrect[key] = value;
+            assert!(verified_build_output(&incorrect, target, true, &app).is_err(), "{key}");
+        }
+
+        let legacy = json!({"result": "Succeeded", "outputPath": app});
+        verified_build_output(&legacy, target, false, &app)?;
+        Ok(())
+    }
 }

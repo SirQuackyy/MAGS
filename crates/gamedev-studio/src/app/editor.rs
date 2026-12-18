@@ -12,7 +12,7 @@ mod connection_history;
 mod draft_context;
 use studio_core::editor_session::diagnostics::History;
 mod align;
-mod build_profile;
+pub(in crate::app) mod build_profile;
 mod camera;
 mod cached_still;
 mod components;

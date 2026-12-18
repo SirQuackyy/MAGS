@@ -355,7 +355,7 @@ impl StudioApp {
             Cmd::Build if self.editor_visible() => {
                 self.editor_command(super::editor::shortcuts::Command::BuildPreview, cx);
             }
-            Cmd::Build => self.build_dev(),
+            Cmd::Build => self.build_dev(cx),
             Cmd::OpenUnity if self.editor_visible() => self.open_editor_project(cx),
             Cmd::OpenUnity => {
                 if let Some(s) = studio {

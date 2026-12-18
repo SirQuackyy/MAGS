@@ -709,13 +709,13 @@ impl StudioApp {
         }
     }
 
-    fn build_dev(&mut self) {
+    fn build_dev(&mut self, cx: &mut Context<Self>) {
         if self.backend.studio().is_some() {
             let idea = self.model.selected_idea.clone().filter(|_| self.tab == Tab::Blueprint).filter(|i| {
                 let v = self.model.ideas.get(i);
                 v.and_then(|v| v.merge.as_ref()).map(|m| m.1).unwrap_or(false) && v.is_some_and(|v| v.merged_commit.is_none())
             });
-            self.ship_build(idea, true);
+            self.ship_build(idea, true, cx);
         }
     }
 

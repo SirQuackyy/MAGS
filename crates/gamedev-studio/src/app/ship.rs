@@ -24,6 +24,7 @@ use toolchain_manager::Platform;
 pub struct ShipUi {
     pub target: Option<BuildTarget>,
     pub modules: Vec<ModuleStatus>,
+    builds: Vec<(Weak<Studio>, Weak<()>)>,
     /// The running WebGL preview server (dropped = stopped).
     pub preview: Option<PreviewServer>,
     preview_owner: Weak<Studio>,
@@ -66,6 +67,7 @@ impl ShipUi {
         Self {
             target: None,
             modules: vec![],
+            builds: vec![],
             preview: None,
             preview_owner: Weak::new(),
             confirm_tool: None,
@@ -188,17 +190,37 @@ impl StudioApp {
         studio_core::engine::ship::AndroidSigning { keystore_pass: get("ANDROID_KEYSTORE_PASS"), keyalias_pass: get("ANDROID_KEYALIAS_PASS") }
     }
 
-    /// Build the selected target (the main Build button and Ctrl+B use this).
-    pub(super) fn ship_build(&mut self, idea: Option<String>, development: bool) {
+    pub(super) fn ship_building(&self, studio: &Arc<Studio>) -> bool {
+        let owner = Arc::downgrade(studio);
+        self.ship.builds.iter().any(|(s, job)| s.ptr_eq(&owner) && job.strong_count() > 0)
+    }
+
+    /// Build the selected target through the same local or configured runner route.
+    pub(super) fn ship_build(&mut self, idea: Option<String>, development: bool, cx: &mut Context<Self>) {
         #[cfg(debug_assertions)]
         if self.editor.run_last_sandbox() {
             eprintln!("MAGS_RUN_LAST_BLOCKED build");
             return;
         }
         let Some(s) = self.backend.studio() else { return };
+        if self.ship_building(&s) {
+            return;
+        }
         let target = self.ship.target.unwrap_or_else(|| s.last_build_target());
+        #[cfg(all(debug_assertions, target_os = "macos"))]
+        if !super::editor::build_profile::player_replay::allows(self, &s, target, None) {
+            return;
+        }
         let signing = (target == BuildTarget::Android).then(|| self.ship_signing());
-        self.backend.spawn("build", async move { s.build_for_target(idea, target, development, signing).await.map(|_| ()) });
+        self.ship.builds.retain(|(owner, job)| owner.strong_count() > 0 && job.strong_count() > 0);
+        let job = Arc::new(());
+        self.ship.builds.push((Arc::downgrade(&s), Arc::downgrade(&job)));
+        self.model.build_output = None;
+        self.run_bg("build", async move {
+            let _in_flight = job;
+            s.build_for_target(idea, target, development, signing).await.map(|_| ())
+        }, cx, |_, ()| {});
+        cx.notify();
     }
 
     /// Label of the main Build button: the target picked in the Ship tab (or last used).
@@ -244,6 +266,9 @@ impl StudioApp {
     /// when a WebGL folder has lost its index or belongs to another project.
     pub(super) fn ship_run_output(&mut self, out: &str) {
         let Some(owner) = self.backend.studio() else { return };
+        if self.ship_building(&owner) {
+            return;
+        }
         let (target, path) = match owner.checked_run_output(Path::new(out)) {
             Ok(result) => result,
             Err(e) => {
@@ -252,6 +277,10 @@ impl StudioApp {
             }
         };
         if !self.backend.studio().is_some_and(|s| Arc::ptr_eq(&s, &owner)) {
+            return;
+        }
+        #[cfg(all(debug_assertions, target_os = "macos"))]
+        if !super::editor::build_profile::player_replay::allows(self, &owner, target, Some(&path)) {
             return;
         }
         // The input lab stops before *every* external effect, even if its
@@ -442,8 +471,9 @@ impl StudioApp {
                     .flex()
                     .flex_wrap()
                     .gap_1()
-                    .child(primary("bt-dev", format!("Build {} (Dev)", selected.label()), OK).on_click(cx.listener(|this, _, _, _| this.ship_build(None, true))))
-                    .child(button("bt-rel", format!("Build {} (Release)", selected.label()), ACCENT).on_click(cx.listener(|this, _, _, _| this.ship_build(None, false))))
+                    .when(!self.editor_visible(), |d| d
+                        .child(primary("bt-dev", format!("Build {} (Dev)", selected.label()), OK).on_click(cx.listener(|this, _, _, cx| this.ship_build(None, true, cx))))
+                        .child(button("bt-rel", format!("Build {} (Release)", selected.label()), ACCENT).on_click(cx.listener(|this, _, _, cx| this.ship_build(None, false, cx)))))
                     .when(selected == BuildTarget::Android, |d| {
                         d.child(button("bt-aab", toggle_label(self.ship.app_bundle, "App Bundle (.aab)"), if self.ship.app_bundle { ACCENT } else { MUTED }).on_click(cx.listener(|this, _, _, cx| {
                             this.ship.app_bundle = !this.ship.app_bundle;
