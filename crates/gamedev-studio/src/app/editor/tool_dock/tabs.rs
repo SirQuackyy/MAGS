@@ -398,11 +398,9 @@ pub(in crate::app::editor) fn strip(
                             }
                             .bind(button, cx)
                         })
-                        .map(|button| if accepts_tabs {
-                            drop_on(button, DropTarget { group, index: Some(index) }, cx)
-                        } else {
-                            button
-                        })
+                        .map(|button| drop_on(
+                            button, DropTarget { group, index: Some(index) }, accepts_tabs, cx,
+                        ))
                         .hover(|d| d.bg(rgb(0x37527a)))
                         .on_click(cx.listener(move |app, _, w, cx| {
                             if app.editor.dock.moving_tab.is_some() || !valid(app, w, cx, mode, placement, &visit) {
@@ -453,7 +451,7 @@ pub(in crate::app::editor) fn strip(
             .text_color(rgb(0xb8d6ff))
             .child(label)
             .children(super::edges::mark(e, group.drop_id()));
-        strip = strip.child(drop_on(target, DropTarget { group, index: None }, cx));
+        strip = strip.child(drop_on(target, DropTarget { group, index: None }, true, cx));
     }
     Some(strip.into_any_element())
 }
@@ -518,10 +516,16 @@ impl TabDrag {
     }
 }
 
-fn drop_on(button: Stateful<Div>, target: DropTarget, cx: &Context<StudioApp>) -> Stateful<Div> {
+fn drop_on(
+    button: Stateful<Div>,
+    target: DropTarget,
+    accepts_tabs: bool,
+    cx: &Context<StudioApp>,
+) -> Stateful<Div> {
     button
         .drag_over::<TabDrag>(move |style, source, w, _| {
             if source.window == w.window_handle()
+                && (accepts_tabs || source.group == target.group)
                 && target.apply(source.placement, source.tab, source.group).is_some()
             {
                 style.bg(rgb(0x2858c9)).text_color(rgb(0xffffff))
@@ -530,7 +534,8 @@ fn drop_on(button: Stateful<Div>, target: DropTarget, cx: &Context<StudioApp>) -
             }
         })
         .on_drop(cx.listener(move |app, source: &TabDrag, w, cx| {
-            if !source.current(app, w, cx)
+            if (!accepts_tabs && source.group != target.group)
+                || !source.current(app, w, cx)
                 || !app.pane_focus(w).is_focused(w)
                 || !app.editor.dock.moving_tab.as_ref().is_some_and(|(active, _)| Arc::ptr_eq(active, &source.token))
             {

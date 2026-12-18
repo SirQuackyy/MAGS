@@ -11,7 +11,7 @@ impl Session<'_> {
             cx.update_window(self.owner.window, |_, w, cx| -> Result<()> {
                 let target = self.app.update(cx, |s, cx| -> Result<_> {
                     self.current(s, w, cx, Tab::Lighting)?;
-                    ensure!(!s.editor.layouts.tool_assets, "fixture row already enabled");
+                    ensure!(!s.editor.tool_row_visible(s.tab), "fixture row already enabled");
                     s.editor.lab_targets.borrow_mut().remove("tool-assets-toggle")
                         .map(|bounds| bounds.center())
                         .ok_or_else(|| anyhow::anyhow!("missing lower dock control"))
@@ -61,7 +61,7 @@ impl Session<'_> {
                     );
                     ensure!(placement.lower_tabs.iter().eq(if lower && changed { Some(Tab::Lighting) } else { None }),
                         "unexpected lower group at {step}");
-                    ensure!(!lower || e.layouts.tool_assets, "lower dock closed at {step}");
+                    ensure!(!lower || e.tool_row_visible(s.tab), "lower dock closed at {step}");
                     let mut marks = e.lab_targets.borrow_mut();
                     let pane = marks.remove(if lower { "dock-lower-panel" } else { "dock-context-panel" })
                         .ok_or_else(|| anyhow::anyhow!("missing destination dock"))?;
