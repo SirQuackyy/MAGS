@@ -42,11 +42,25 @@ async fn verify(
 ) -> Result<Report> {
     let ext = extension(&pending).context("Choose one supported staged asset up to 16 MiB.")?;
     let bytes = forge::staged_preview(&root, &pending)?;
-    let temp = tempfile::Builder::new()
-        .prefix("mags-forge-check-")
-        .rand_bytes(24)
-        .tempdir()?;
-    let scratch = temp.path().canonicalize()?;
+    let mut folders = tempfile::Builder::new();
+    folders.prefix("mags-forge-check-").rand_bytes(16);
+    // Bee builds a Unix socket path below TMPDIR. On macOS that address has
+    // a 104-byte limit, independent of the scratch project's asset paths.
+    #[cfg(target_os = "macos")]
+    let temp = folders.tempdir_in("/private/tmp")?;
+    #[cfg(not(target_os = "macos"))]
+    let temp = folders.tempdir()?;
+    let scratch = studio_core::guard::dunce_canonical(temp.path());
+    #[cfg(target_os = "macos")]
+    let child_env = vec![(
+        "TMPDIR".to_owned(),
+        scratch
+            .to_str()
+            .context("Invalid scratch directory path")?
+            .to_owned(),
+    )];
+    #[cfg(not(target_os = "macos"))]
+    let child_env = Vec::new();
     let token = forge::digest(scratch.as_os_str().as_encoded_bytes())[..32].to_owned();
     let relative = format!("Assets/_Project/forge/Candidate.{ext}");
     let model = scratch.join(&relative);
@@ -85,7 +99,7 @@ async fn verify(
                 "token": token, "path": relative, "sha256": pending.item.sha256,
             }),
             &opts,
-            &[],
+            &child_env,
             &["-magsForgeScratch", &token, "-job-worker-count", "2"],
         )
         .await?
@@ -176,6 +190,13 @@ impl StudioApp {
         if let Some(error) = &v.scratch_error {
             card = card.child(div().text_xs().text_color(rgb(WARN)).child(error.clone()));
         }
+        if self
+            .backend
+            .studio()
+            .is_some_and(|studio| !studio.config().unity.allow_batch)
+        {
+            return Some(card.child(label("Unity batch mode is disabled in Settings.").text_xs()));
+        }
         let r = forge::StagedRevision::from(&pending.item);
         let shown = v.decision.controls.clone();
         let visit = self.editor.dock.visit_token.clone();
@@ -207,6 +228,13 @@ impl StudioApp {
         let Some(root) = self.output_root() else {
             return;
         };
+        let unity = self
+            .backend
+            .studio()
+            .map(|studio| studio.config().unity.clone());
+        if unity.as_ref().is_some_and(|config| !config.allow_batch) {
+            return;
+        }
         let v = &mut self.editor.variants;
         if v.busy.is_some()
             || v.error
@@ -230,10 +258,7 @@ impl StudioApp {
         else {
             return;
         };
-        let editor = self
-            .backend
-            .studio()
-            .and_then(|s| s.config().unity.editor_path.clone());
+        let editor = unity.and_then(|config| config.editor_path);
         v.decision = Decision::default();
         v.scratch_error = None;
         v.scratch = None;
