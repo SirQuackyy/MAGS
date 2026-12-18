@@ -497,6 +497,8 @@ A native review in two isolated Studios with the same checkpoint number refused 
 
 **Evidence**  pass100/restore-as/verified.json · combined64/studio100as-restore.log · pass100/workflow-ad/verified.json · impact54/pages62-combined.log · pages62/swift.log · scene58/planning-parents.txt · impact54/planning-suite2.log · impact54/plan-workspace2.log · matrix5.log · set-workspace.log · review36/integrated6.log
 
+The native task panel opened exact required and declared asset reviews, returned with Escape, and showed a missing submission beside a pending review. It refused a previously displayed output link when the approved plan revision changed. See `pass100/task-assets-p52/verified.json` and `pass100/task-assets-p53/verified.json`. The paired-device Workflow checks remain open.
+
 ### M12 · Review before import
 
 **Partial** · Depends on M11 · Reference pages 05
