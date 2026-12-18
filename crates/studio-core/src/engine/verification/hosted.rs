@@ -3,6 +3,7 @@ use super::*;
 mod transfer;
 mod session;
 mod attestation;
+pub(super) mod failure;
 pub use attestation::{VerifierKey, VerifierScope};
 pub use session::HostedSession;
 pub use transfer::{fetch_hosted_candidate, HostedCandidate};
@@ -57,6 +58,8 @@ struct Evidence {
     case_digest: Option<String>,
     kind: String,
     environment: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diagnostic: Option<String>,
     log: String,
     xml: Option<String>,
 }
@@ -69,7 +72,23 @@ impl CandidateEvidence {
                 && self.commit == lease.commit && self.attempt == planning::digest(&lease.fence)?,
             "Evidence belongs to another verification attempt"
         );
-        ensure!(self.checks.len() == lease.checks.len(), "Evidence does not cover all leased checks");
+        let order = |kind: &str| match kind {
+            "unity-compile" => 0,
+            "edit-mode" => 1,
+            "play-mode" => 2,
+            _ => 3,
+        };
+        let failures = self.checks.values().filter(|check| check.diagnostic.is_some()).collect::<Vec<_>>();
+        if let [failed] = failures.as_slice() {
+            ensure!(
+                lease.checks.iter().all(|(id, check)| self.checks.contains_key(id) ==
+                    (order(&check.kind) <= order(&failed.kind))),
+                "Evidence does not end at its failed Unity stage"
+            );
+        } else {
+            ensure!(failures.is_empty() && self.checks.len() == lease.checks.len(),
+                    "Evidence does not cover all leased checks");
+        }
         for (id, evidence) in &self.checks {
             let required = lease.checks.get(id).context("Evidence check was not leased")?;
             ensure!(
@@ -204,18 +223,34 @@ pub async fn run_hosted_candidate(
     for (stage, check) in ordered {
         ensure!(active(), "Hosted verification lease ended");
         ensure!(review::sha256_file(editor)? == editor_digest, "Editor changed during hosted verification");
-        let (log, _, xml, deferred) = run_stage(
+        let run = run_stage(
             editor, exported.path(), &hashes, &archive, stage,
             "Passed".into(), vec![], Some(&check.cases), fixture, Some(&active),
-        ).await.with_context(|| format!("Hosted {stage} evidence is in {}", archive.display()))?;
-        ensure!(deferred.is_empty(), "Hosted check contains deferred results");
+        ).await;
+        let (log, xml, diagnostic) = match run {
+            Ok((log, _, xml, deferred)) => {
+                ensure!(deferred.is_empty(), "Hosted check contains deferred results");
+                (log, xml, None)
+            }
+            Err(error) => match error.downcast::<failure::RecordedFailure>() {
+                Ok(failed) => (failed.log, failed.xml, Some(failed.diagnostic)),
+                Err(error) => return Err(error).with_context(|| {
+                    format!("Hosted {stage} evidence is in {}", archive.display())
+                }),
+            },
+        };
+        let failed = diagnostic.is_some();
         checks.insert(check.id.clone(), Evidence {
             stage, case_digest: check.case_digest(), kind: check.kind.clone(),
-            environment: check.environment.clone(), log, xml,
+            environment: check.environment.clone(), diagnostic, log, xml,
         });
+        if failed {
+            break;
+        }
     }
     ensure!(active(), "Hosted verification lease ended");
     validate_pin(store, lease)?;
+    ensure!(review::sha256_file(editor)? == editor_digest, "Editor changed during hosted verification");
     Ok(CandidateEvidence {
         candidate: lease.candidate.clone(),
         commit: lease.commit.clone(),
@@ -296,6 +331,55 @@ mod tests {
         assert!(result.report(&lease).is_err());
         crate::worktree::git(&store, &["update-ref", "-d", &reference])?;
         assert!(run_hosted_candidate(&store, &editor, &evidence, &lease, true, None, || true).await.is_err());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod negative_unity_test {
+    use super::*;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    #[ignore = "requires disposable bare fixture stores and a local Unity editor"]
+    async fn signs_real_failures_with_unrun_later_stages() -> Result<()> {
+        let fixture_dir = PathBuf::from(std::env::var_os("MAGS_NEGATIVE_FIXTURE_DIR").context("fixture directory")?);
+        let editor = PathBuf::from(std::env::var_os("MAGS_NEGATIVE_EDITOR").context("Unity editor")?);
+        let environment = candidate_environment(&editor)?;
+        for (fixture, expected) in [
+            ("compiler", "6d276f08b3652b99223f59dd9824f8967f48884b74b8ab97e9ec03bf205101e6"),
+            ("tests", "b4e27b2594a176e953d728dffd2eca394e089e622ce2bee683258fdaa89a9ec9"),
+        ] {
+            let store = fixture_dir.join(format!("{fixture}.git"));
+            let repo = Repository::open_bare(&store)?;
+            let id = repo.head()?.peel_to_commit()?.id();
+            let candidate = crate::phone_assets::digest(fixture);
+            let reference = format!("refs/mags/candidates/{candidate}");
+            repo.reference(&reference, id, true, "Disposable failure verification fixture")?;
+            let commit = id.to_string();
+            let lease: CandidateLease = serde_json::from_value(serde_json::json!({
+                "candidate":candidate,"commit":commit,"generation":1,"fence":"f".repeat(64),"scratch":0,
+                "checks":{
+                    "compile":{"id":"compile","kind":"unity-compile","environment":environment},
+                    "edit":{"id":"edit","kind":"edit-mode","environment":environment,
+                            "cases":["VerifiedTestFailure.ExpectedFailure","VerifiedTestFailure.PassingControl"]},
+                    "play":{"id":"play","kind":"play-mode","environment":environment}
+                }
+            }))?;
+            let evidence = run_hosted_candidate(&store,&editor,&fixture_dir,&lease,true,None,||true).await?;
+            let failing = if fixture == "compiler" { "compile" } else { "edit" };
+            let report = evidence.report(&lease)?;
+            assert_eq!(report["checks"][failing]["diagnostic"],expected);
+            assert!(report["checks"].get("play").is_none());
+            assert_eq!(report["checks"].get("edit").is_some(),fixture=="tests");
+            let scope=VerifierScope {
+                account:Uuid::from_u128(1),project:Uuid::from_u128(2),worker:Uuid::from_u128(3),
+                job:fixture,key_revision:1,
+            };
+            let signed=evidence.attest(&lease,&scope,&[9;32])?;
+            let bundle=serde_json::json!({"archive":evidence.archive,"report":report,"attestation":signed});
+            fs::write(fixture_dir.join(format!("{fixture}-signed.json")),serde_json::to_vec_pretty(&bundle)?)?;
+        }
         Ok(())
     }
 }

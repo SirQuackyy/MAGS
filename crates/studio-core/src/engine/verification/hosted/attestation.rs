@@ -37,6 +37,8 @@ pub struct VerifierScope<'a> {
 struct OrderedCheck<'a> {
     #[serde(rename = "caseDigest", skip_serializing_if = "Option::is_none")]
     case_digest: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diagnostic: Option<&'a str>,
     environment: &'a str,
     kind: &'a str,
     log: &'a str,
@@ -96,15 +98,25 @@ impl CandidateEvidence {
         for (name, evidence) in &self.checks {
             let log = fs::read_to_string(self.archive.join(format!("{}.log",evidence.stage)))?;
             ensure!(crate::phone_assets::digest(&log) == evidence.log, "Archived Unity log changed");
-            validate_archive_log(&log, evidence.stage)?;
-            if let Some(expected) = &evidence.xml {
+            let required = &lease.checks.get(name).context("Missing leased check")?.cases;
+            let xml = evidence.xml.as_ref().map(|expected| -> Result<_> {
                 let xml = fs::read_to_string(self.archive.join(format!("{}.xml",evidence.stage)))?;
-                let required = &lease.checks.get(name).context("Missing leased check")?.cases;
-                ensure!(&crate::phone_assets::digest(&xml)==expected && suite(&xml,Some(required))?.deferred.is_empty(),
-                        "Archived Unity test results are incomplete or changed");
+                ensure!(&crate::phone_assets::digest(&xml)==expected, "Archived Unity test results changed");
+                Ok(xml)
+            }).transpose()?;
+            if let Some(expected) = &evidence.diagnostic {
+                ensure!(&failure::diagnostic(&log,evidence.stage,xml.as_deref(),Some(required))? == expected,
+                        "Archived Unity failure diagnostics changed");
+            } else {
+                validate_archive_log(&log, evidence.stage)?;
+                if let Some(xml) = xml {
+                    ensure!(suite(&xml,Some(required))?.deferred.is_empty(),
+                            "Archived Unity test results are incomplete");
+                }
             }
             checks.insert(name.as_str(),OrderedCheck {
                 case_digest:evidence.case_digest.as_deref(),
+                diagnostic:evidence.diagnostic.as_deref(),
                 environment:&evidence.environment, kind:&evidence.kind, log:&evidence.log,
                 xml:evidence.xml.as_deref(),
             });
@@ -170,6 +182,7 @@ mod tests {
         let xml = "e".repeat(64);
         let checks = BTreeMap::from([(check.id.as_str(), OrderedCheck {
             case_digest: cases.as_deref(),
+            diagnostic: None,
             environment: &check.environment,
             kind: &check.kind,
             log: &log,
@@ -185,7 +198,7 @@ mod tests {
         let environment="c".repeat(64);
         let log="d".repeat(64);
         let checks=BTreeMap::from([("compile",OrderedCheck{
-            case_digest:None, environment:&environment,kind:"unity-compile",log:&log,xml:None,
+            case_digest:None, diagnostic:None, environment:&environment,kind:"unity-compile",log:&log,xml:None,
         })]);
         let record=OrderedEvidence { candidate:&"a".repeat(64), checks, commit:&"b".repeat(40) };
         assert_eq!(planning::digest(&record)?,"1875ea99eb61cd4208e9cf5ffc4121cc8cfc4e5c912639388fa036bf678fbac6");

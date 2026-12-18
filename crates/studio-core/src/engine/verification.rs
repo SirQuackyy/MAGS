@@ -44,15 +44,19 @@ pub(super) struct Run {
 /// after the editor exits. Preserve the complete live stream for diagnosis,
 /// but bind proof to exactly the bytes the verifier read at successful exit.
 fn seal_log(stream:&Path, archived:&Path) -> Result<String> {
-    use std::fs::OpenOptions;
     let text=fs::read_to_string(stream)?;
     ensure!(!text.trim().is_empty() && !text.contains("error CS")
         && !text.contains("Scripts have compiler errors"),
         "Compiler failure or missing log in {}",stream.display());
+    archive_log(&text, archived)
+}
+
+fn archive_log(text: &str, archived: &Path) -> Result<String> {
+    use std::fs::OpenOptions;
     let mut f=OpenOptions::new().create_new(true).write(true).open(archived)?;
     f.write_all(text.as_bytes())?;
     f.sync_all()?;
-    let digest=crate::phone_assets::digest(&text);
+    let digest=crate::phone_assets::digest(text);
     ensure!(review::sha256_file(archived)?==digest, "Changed archived log");
     Ok(digest)
 }
@@ -401,6 +405,12 @@ async fn run_stage(
         status = child.wait() => status?,
     };
     if !status.success() {
+        let diagnosed_exit = status.code() == Some(if stage == "Compile" { 1 } else { 2 });
+        if active.is_some() && diagnosed_exit {
+            if let Ok(recorded) = archive_stage_failure(dir, hashes, stage, &stream, &log, &xml, names) {
+                return Err(recorded.into());
+            }
+        }
         let issue = fs::read_to_string(&xml)
             .ok()
             .as_deref()
@@ -429,6 +439,29 @@ async fn run_stage(
     };
     unchanged(dir, hashes)?;
     Ok((sealed_log, result, xml, deferred))
+}
+
+
+fn archive_stage_failure(
+    dir: &Path, hashes: &BTreeMap<String, String>, stage: &str, stream: &Path,
+    log: &Path, results: &Path, names: Option<&BTreeSet<String>>,
+) -> Result<hosted::failure::RecordedFailure> {
+    use std::io::Read;
+    fn bounded(path: &Path) -> Result<String> {
+        const MAX: u64 = 32 * 1024 * 1024;
+        let mut text = String::new();
+        fs::File::open(path)?.take(MAX + 1).read_to_string(&mut text)?;
+        ensure!(text.len() as u64 <= MAX, "Unity failure archive is too large");
+        Ok(text)
+    }
+
+    let text = bounded(stream)?;
+    let xml = (stage != "Compile").then(|| bounded(results)).transpose()?;
+    let diagnostic = hosted::failure::diagnostic(&text, stage, xml.as_deref(), names)?;
+    unchanged(dir, hashes)?;
+    let log = archive_log(&text, log)?;
+    let xml = xml.as_deref().map(crate::phone_assets::digest);
+    Ok(hosted::failure::RecordedFailure::new(log, xml, diagnostic))
 }
 
 async fn until_inactive(active: Option<&(dyn Fn() -> bool + Sync)>) {
