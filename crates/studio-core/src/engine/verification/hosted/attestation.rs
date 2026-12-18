@@ -35,6 +35,8 @@ pub struct VerifierScope<'a> {
 // evidence record. Check IDs are sorted by the existing BTreeMap.
 #[derive(Serialize)]
 struct OrderedCheck<'a> {
+    #[serde(rename = "caseDigest", skip_serializing_if = "Option::is_none")]
+    case_digest: Option<&'a str>,
     environment: &'a str,
     kind: &'a str,
     log: &'a str,
@@ -79,10 +81,12 @@ impl CandidateEvidence {
                 ensure!(args.any(|line| line=="-testPlatform") && args.next()==Some(evidence.stage),
                         "Archive does not record the required Unity test platform");
                 let xml = fs::read_to_string(self.archive.join(format!("{}.xml",evidence.stage)))?;
-                ensure!(&crate::phone_assets::digest(&xml)==expected && suite(&xml,None)?.deferred.is_empty(),
+                let required = &lease.checks.get(name).context("Missing leased check")?.cases;
+                ensure!(&crate::phone_assets::digest(&xml)==expected && suite(&xml,Some(required))?.deferred.is_empty(),
                         "Archived Unity test results are incomplete or changed");
             }
             checks.insert(name.as_str(),OrderedCheck {
+                case_digest:evidence.case_digest.as_deref(),
                 environment:&evidence.environment, kind:&evidence.kind, log:&evidence.log,
                 xml:evidence.xml.as_deref(),
             });
@@ -117,11 +121,38 @@ mod tests {
     }
 
     #[test]
+    fn named_evidence_digest_matches_coordinator_vector() -> Result<()> {
+        let check = Check {
+            id: "tests".into(),
+            kind: "edit-mode".into(),
+            environment: "c".repeat(64),
+            cases: BTreeSet::from(["Fixture".into(), "入力".into()]),
+        };
+        let cases = check.case_digest();
+        assert_eq!(
+            cases.as_deref(),
+            Some("c4e8c60ba942aa37ecf2528a3e82a0c751a6e4b1e736acfe922f95aae4a858da")
+        );
+        let log = "d".repeat(64);
+        let xml = "e".repeat(64);
+        let checks = BTreeMap::from([(check.id.as_str(), OrderedCheck {
+            case_digest: cases.as_deref(),
+            environment: &check.environment,
+            kind: &check.kind,
+            log: &log,
+            xml: Some(&xml),
+        })]);
+        let record = OrderedEvidence { candidate: &"a".repeat(64), checks, commit: &"b".repeat(40) };
+        assert_eq!(planning::digest(&record)?, "8d53da0be180613e2a5e404c4b02fc6ea21971af4d9c05f53b7612d7bbb2ed3d");
+        Ok(())
+    }
+
+    #[test]
     fn evidence_digest_and_attempt_match_coordinator_vectors() -> Result<()> {
         let environment="c".repeat(64);
         let log="d".repeat(64);
         let checks=BTreeMap::from([("compile",OrderedCheck{
-            environment:&environment,kind:"unity-compile",log:&log,xml:None,
+            case_digest:None, environment:&environment,kind:"unity-compile",log:&log,xml:None,
         })]);
         let record=OrderedEvidence { candidate:&"a".repeat(64), checks, commit:&"b".repeat(40) };
         assert_eq!(planning::digest(&record)?,"1875ea99eb61cd4208e9cf5ffc4121cc8cfc4e5c912639388fa036bf678fbac6");

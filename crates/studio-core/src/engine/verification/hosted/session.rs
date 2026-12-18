@@ -135,7 +135,7 @@ impl HostedSession {
         }
         let ready = self.ready.as_ref()?;
         let result = self.attempt.as_ref().and_then(|a| a.result.as_ref());
-        Some(json!({"environment":ready.environment,"free":ready.free,"attempt":result}))
+        Some(json!({"environment":ready.environment,"free":ready.free,"attempt":result,"namedTests":true}))
     }
 
     async fn collect_attempt(&mut self) {

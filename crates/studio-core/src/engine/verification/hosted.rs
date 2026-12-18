@@ -22,6 +22,17 @@ struct Check {
     id: String,
     kind: String,
     environment: String,
+    #[serde(default)]
+    cases: BTreeSet<String>,
+}
+
+impl Check {
+    fn case_digest(&self) -> Option<String> {
+        (!self.cases.is_empty()).then(|| {
+            let names = self.cases.iter().map(String::as_str).collect::<Vec<_>>();
+            crate::phone_assets::digest(&names.join("\0"))
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -38,6 +49,8 @@ pub struct CandidateEvidence {
 struct Evidence {
     #[serde(skip)]
     stage: &'static str,
+    #[serde(rename = "caseDigest", skip_serializing_if = "Option::is_none")]
+    case_digest: Option<String>,
     kind: String,
     environment: String,
     log: String,
@@ -52,7 +65,14 @@ impl CandidateEvidence {
                 && self.commit == lease.commit && self.attempt == planning::digest(&lease.fence)?,
             "Evidence belongs to another verification attempt"
         );
-        for evidence in self.checks.values() {
+        ensure!(self.checks.len() == lease.checks.len(), "Evidence does not cover all leased checks");
+        for (id, evidence) in &self.checks {
+            let required = lease.checks.get(id).context("Evidence check was not leased")?;
+            ensure!(
+                evidence.case_digest == required.case_digest() && evidence.kind == required.kind
+                    && evidence.environment == required.environment,
+                "Evidence does not match the leased check"
+            );
             ensure!(
                 review::sha256_file(&self.archive.join(format!("{}.log", evidence.stage)))? == evidence.log,
                 "Hosted verification log changed before reporting"
@@ -121,6 +141,12 @@ fn stages<'a>(lease: &'a CandidateLease, environment: &str) -> Result<Vec<(&'sta
             "play-mode" => (2, "PlayMode"),
             _ => bail!("Hosted check requires a different verifier"),
         };
+        ensure!(
+            (check.cases.is_empty() || order != 0) && check.cases.len() <= 64
+                && check.cases.iter().all(|name| !name.is_empty() && name.chars().count() <= 256
+                    && name.trim() == name && !name.chars().any(char::is_control)),
+            "Invalid named cases in hosted Unity check"
+        );
         ensure!(ordered.insert(order, (stage, check)).is_none(), "Duplicate hosted Unity stage");
     }
     Ok(ordered.into_values().collect())
@@ -176,11 +202,12 @@ pub async fn run_hosted_candidate(
         ensure!(review::sha256_file(editor)? == editor_digest, "Editor changed during hosted verification");
         let (log, _, xml, deferred) = run_stage(
             editor, exported.path(), &hashes, &archive, stage,
-            "Passed".into(), vec![], None, fixture, Some(&active),
+            "Passed".into(), vec![], Some(&check.cases), fixture, Some(&active),
         ).await.with_context(|| format!("Hosted {stage} evidence is in {}", archive.display()))?;
         ensure!(deferred.is_empty(), "Hosted check contains deferred results");
         checks.insert(check.id.clone(), Evidence {
-            stage, kind: check.kind.clone(), environment: check.environment.clone(), log, xml,
+            stage, case_digest: check.case_digest(), kind: check.kind.clone(),
+            environment: check.environment.clone(), log, xml,
         });
     }
     ensure!(active(), "Hosted verification lease ended");
@@ -238,6 +265,11 @@ mod tests {
         assert!(run_hosted_candidate(&store, &editor, &evidence, &lease, true, None, || true).await.is_err());
         lease.checks.get_mut("tests").unwrap().environment = env;
         assert!(run_hosted_candidate(&store, &editor, &evidence, &lease, true, None, || true).await.is_err());
+        lease.checks.get_mut("tests").unwrap().cases = BTreeSet::from(["Absent".into()]);
+        let missing = run_hosted_candidate(&store, &editor, &evidence, &lease, true, Some(root.path()), || true)
+            .await.expect_err("A green suite without the named test must fail");
+        assert!(format!("{missing:#}").contains("Required test 'Absent' was not observed"));
+        lease.checks.get_mut("tests").unwrap().cases = BTreeSet::from(["Fixture".into()]);
         let result = run_hosted_candidate(&store, &editor, &evidence, &lease, true, Some(root.path()), || true).await?;
         assert_eq!(result.commit, commit);
         assert_eq!(result.generation, 5);
@@ -246,6 +278,11 @@ mod tests {
         assert_eq!(fs::read_to_string(root.path().join("ProjectSettings/ProjectVersion.txt"))?, "primary checkout edit");
         assert_eq!(fs::read_to_string(cache.join(hash))?, blob);
         let report = result.report(&lease)?;
+        assert_eq!(report["checks"]["tests"]["caseDigest"], crate::phone_assets::digest("Fixture"));
+        assert!(report["checks"]["compile-before-merge"].get("caseDigest").is_none());
+        lease.checks.get_mut("tests").unwrap().cases.clear();
+        assert!(result.report(&lease).is_err());
+        lease.checks.get_mut("tests").unwrap().cases = BTreeSet::from(["Fixture".into()]);
         assert!(report.get("archive").is_none() && report["checks"]["tests"].get("stage").is_none());
         assert_eq!(report["checks"]["tests"]["xml"].as_str(), result.checks["tests"].xml.as_deref());
         lease.fence = "c".repeat(64);
