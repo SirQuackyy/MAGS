@@ -38,7 +38,7 @@ pub(super) fn stamp(root: &Path, rel: &Path) -> Option<Stamp> {
 }
 
 enum Preview {
-    Photo(Arc<RenderImage>, u32, u32),
+    Photo(Arc<RenderImage>, u32, u32, Option<String>),
     Unity(Arc<RenderImage>, String),
     Clip(Clip),
     Excerpt(String),
@@ -88,6 +88,7 @@ fn read(root: &Path, rel: &Path, active: impl Fn() -> bool) -> Result<Preview> {
             let mut data = Vec::new();
             f.take(size + 1).read_to_end(&mut data)?;
             ensure!(data.len() as u64 == size && active(), "Asset changed");
+            let sha = (ext == "png").then(|| studio_core::review::forge::digest(&data));
             let mut reader =
                 image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format()?;
             let mut limits = image::Limits::default();
@@ -104,6 +105,7 @@ fn read(root: &Path, rel: &Path, active: impl Fn() -> bool) -> Result<Preview> {
                 Arc::new(RenderImage::new(vec![image::Frame::new(thumb)])),
                 src.width(),
                 src.height(),
+                sha,
             ))
         }
         "Text" => {
@@ -171,6 +173,7 @@ pub(super) struct Peek {
     shader: Option<outputs::shader::Status>,
     show_shader: bool,
     pivot: Option<pivot::Pivot>,
+    unity_pivot: pivot::UnityPivot,
     handoff: pointer::Handoff,
     viewer: Option<Entity<AssetPreview>>,
     pub(super) stamp: Option<Stamp>,
@@ -297,10 +300,10 @@ impl Peek {
                     .replace("Universal Render Pipeline/", "URP / ");
                 body = body.child(img(im.clone()).size_full().object_fit(ObjectFit::Contain));
             }
-            Some(Preview::Photo(im, width, height)) => {
+            Some(Preview::Photo(im, width, height, _)) => {
                 if let Some(pivot) = self.pivot {
                     note = "Draft · click image".into();
-                    body = body.child(self.pivot_body(im.clone(), [*width,*height], pivot, cx));
+                    body = body.child(self.pivot_body(im.clone(), [*width,*height], pivot, editor, cx));
                 } else {
                     note = format!("{width} × {height}   ·   {note}");
                     body = body.child(img(im.clone()).size_full().object_fit(ObjectFit::Contain));
@@ -497,7 +500,7 @@ impl Peek {
         }
         match &self.preview {
             Some(Preview::Unity(_, _)) => ("unity", 0., 0.),
-            Some(Preview::Photo(_, w, h)) => ("image", *w as f32, *h as f32),
+            Some(Preview::Photo(_, w, h, _)) => ("image", *w as f32, *h as f32),
             Some(Preview::Clip(clip)) => clip.sample(),
             Some(Preview::Excerpt(_)) => ("text", 0., 0.),
             Some(Preview::Pointer(_)) => ("lfs", 0., 0.),
@@ -540,6 +543,7 @@ impl Editor {
             shader: None,
             show_shader: false,
             pivot: None,
+            unity_pivot: Default::default(),
             handoff: Default::default(),
             viewer: None,
             stamp: None,
@@ -643,6 +647,7 @@ mod tests {
             shader: None,
             show_shader: false,
             pivot: None,
+            unity_pivot: Default::default(),
             handoff: Default::default(),
             viewer: None,
             stamp: None,
@@ -746,14 +751,14 @@ mod tests {
         let first = stamp(root, path);
         assert!(matches!(
             read(root, path, || true).unwrap(),
-            Preview::Photo(_, 16, 9)
+            Preview::Photo(_, 16, 9, _)
         ));
         assert!(read(root, path, || false).is_err());
         image::RgbaImage::new(8, 4).save(root.join(path)).unwrap();
         assert_ne!(first, stamp(root, path));
         assert!(matches!(
             read(root, path, || true).unwrap(),
-            Preview::Photo(_, 8, 4)
+            Preview::Photo(_, 8, 4, _)
         ));
         std::fs::remove_file(root.join(path)).unwrap();
         assert!(read(root, path, || true).is_err());

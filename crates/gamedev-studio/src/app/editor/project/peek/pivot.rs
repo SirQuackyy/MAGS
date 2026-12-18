@@ -3,6 +3,8 @@
 use super::*;
 use gpui::{Bounds, Pixels, point, size};
 use std::{cell::Cell, rc::Rc};
+mod unity;
+pub(super) use unity::UnityPivot;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Pivot(f32, f32);
@@ -116,12 +118,15 @@ impl Peek {
                     .project
                     .peek
                     .as_mut()
-                    .filter(|p| p.current(&token) && p.pivot == shown)
+                    .filter(|p| p.current(&token) && p.pivot == shown && !p.unity_pivot.busy())
                 else {
                     return;
                 };
                 match action {
-                    Action::Set(new) => p.pivot = new,
+                    Action::Set(new) => {
+                        p.pivot = new;
+                        p.unity_pivot = UnityPivot::default();
+                    }
                     Action::Copy => {
                         if let Some(v) = shown {
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(v.text()));
@@ -153,12 +158,14 @@ impl Peek {
         im: Arc<RenderImage>,
         image: [u32; 2],
         v: Pivot,
+        editor: &Editor,
         cx: &mut Context<StudioApp>,
     ) -> Div {
         let token = Arc::downgrade(&self.request);
         let hit = Rc::new(Cell::new(None));
         let paint = hit.clone();
         let readout = v.readout(image);
+        let imported = self.imported_pivot(editor, v);
         #[cfg(debug_assertions)]
         let probe =
             (std::env::var("MAGS_MOVE_PIVOT").as_deref() == Ok("1")).then(|| cx.weak_entity());
@@ -207,6 +214,11 @@ impl Peek {
                     rect(f.left, y - weight * 0.5, f.width, weight, color);
                     rect(x - weight * 0.5, f.top, weight, f.height, color);
                 }
+                if let Some(prior) = imported.filter(|prior| *prior != v) {
+                    let (x, y) = f.position(prior);
+                    rect(x - 6., y - 1., 12., 2., 0x83dfb2);
+                    rect(x - 1., y - 6., 2., 12., 0x83dfb2);
+                }
                 rect(x - 5., y - 5., 10., 10., 0x192539);
                 rect(x - 3., y - 3., 6., 6., 0xffce75);
             },
@@ -243,7 +255,7 @@ impl Peek {
                             .project
                             .peek
                             .as_mut()
-                            .filter(|p| p.current(&token) && p.pivot == Some(v))
+                            .filter(|p| p.current(&token) && p.pivot == Some(v) && !p.unity_pivot.busy())
                         else {
                             return;
                         };
@@ -253,10 +265,12 @@ impl Peek {
                             .and_then(|frame| frame.pick(at.x.into(), at.y.into()))
                         {
                             p.pivot = Some(candidate);
+                            p.unity_pivot = UnityPivot::default();
                             cx.notify();
                         }
                     })),
             )
+            .children(self.unity_pivot_controls(editor, v, cx))
             .child(
                 div()
                     .id("pivot-coordinates")

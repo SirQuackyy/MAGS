@@ -185,6 +185,7 @@ namespace Studio.AgentBridge
                 ["groupSelection"]=1, ["selectionGroup"]=group, ["editGroupLights"]=1, ["editGroupBoolean"]=1,
                 ["sceneDocuments"]=1, ["sceneSet"]=EditorSceneDocuments.Scope(),
                 ["componentInspector"]=1, ["assetUsage"]=1, ["assetVerify"]=true, ["assetMoves"]=true, ["assetReceipt"]=2, ["assetRevision"]=EditorAssets.Revision,
+                ["assetSpritePivot"]=EditorAssets.SpritePivotAvailable,
                 ["assetThumbnails"]=true, ["propertyEditing"]=true, ["objectRename"]=true, ["objectDeleteReview"]=1, ["treeRevision"]=treeRevision, ["moveSnap"]=Vector(EditorSnapSettings.move),
                 ["rotationSnap"]=EditorSnapSettings.rotate, ["scaleSnap"]=EditorSnapSettings.scale,
                 ["activeScene"]=active.path, ["dirty"]=active.isDirty,
@@ -322,7 +323,7 @@ namespace Studio.AgentBridge
                 }
                 return state;
             }
-            if (op=="assetUsage" || op=="assetVerify" || op=="assetLocate" || op=="assetPlan" || op=="assetMove")
+            if (op=="assetUsage" || op=="assetVerify" || op=="assetPivot" || op=="assetLocate" || op=="assetPlan" || op=="assetMove")
             {
                 if (target && EditorApplication.timeSinceStartup<expires) throw new CliException("Finish the current gesture.");
                 return EditorAssets.Run(op,args);

@@ -862,6 +862,10 @@ The desktop shows diagnostics only for the matching attached Editor epoch and as
 
 The desktop enables move and rename only in a connected, idle Edit Mode session advertising `assetMoves` and `assetReceipt=2` in `editor_objects` status. An updated `assetRevision` triggers a fresh Project index. The following desktop operations use role `studio`, the current `editorEpoch` and the existing main-thread dispatcher. They are unavailable to role tools and batch mode.
 
+Unity 6000.5 or later with the 2D Sprite provider can advertise `assetSpritePivot`. For a whole-image single PNG sprite, `assetPivot` with `stage: "review"` checks the local path, texture SHA-256, Unity asset GUID, metadata digest and pivot editing capability. It returns the loaded pivot, sprite identity, importer revision and proposed normalized coordinates. If the proposal changes the pivot, the reply includes a one-time review token. The origin is bottom left.
+
+`stage: "apply"` consumes that token only for the same asset, importer, proposed pivot and revision. Unity applies the pivot through the Sprite Editor data provider and then verifies the loaded sprite and exact asset identity. Undo and Redo operate on the original Unity importer group. Its matching callback reimports only if the saved metadata, asset identity and restored importer settings still match that recorded edit. Texture bytes, sprite identity and scene content are preserved.
+
 | Action | Request and result |
 | --- | --- |
 | `assetLocate` | Resolve up to 512 known Unity GUIDs into current paths under Assets. Missing assets have no entry. The desktop verifies each result against the index and the metadata identity before assigning a favorite. |

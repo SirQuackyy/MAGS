@@ -11,13 +11,19 @@ namespace Studio.AgentBridge
 {
     // Invoked by EditorObjects on the Editor thread. A plan conveys no authority
     // outside its epoch, exact source bytes, importer state and destination.
-    internal static class EditorAssets
+    internal static partial class EditorAssets
     {
         static long revision = 1;
         static JObject pending;
         static double expires;
 
-        static EditorAssets() { EditorApplication.projectChanged += () => revision++; }
+        static EditorAssets()
+        {
+            EditorApplication.projectChanged += () => revision++;
+#if UNITY_6000_5_OR_NEWER && STUDIO_HAS_2D_SPRITE
+            Undo.undoRedoEvent += PivotUndoPerformed;
+#endif
+        }
         internal static long Revision => revision;
 
         static string GuidAt(string path)
@@ -300,6 +306,7 @@ namespace Studio.AgentBridge
                 EditorApplication.isUpdating || PrefabStageUtility.GetCurrentPrefabStage()!=null)
                 throw new CliException("Finish the current Unity operation and return to Edit Mode.");
             if (op=="assetVerify") return VerifyVariant(args);
+            if (op=="assetPivot") return SpritePivot(args);
             if (op=="assetUsage") return AssetUsage(args);
             if (op=="assetLocate")
             {
