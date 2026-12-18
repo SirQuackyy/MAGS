@@ -2,7 +2,7 @@
 
 **14–17 December 2026 · engine-redesign · local development**
 
-The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 125 locally verified and 50 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
+The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 126 locally verified and 49 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
 
 The reference is the graphite and cobalt design. Keep Studio as the default layout inside the flagged editor and preserve the current shell until parity. Place the user’s current work in the center. Put navigation and inputs on the left, properties and decisions on the right, and related files, diagnostics or timing underneath. Use the same project, selection and revision when moving between them.
 
@@ -16,9 +16,9 @@ The table counts each action group once. A group can need several platform or de
 | Home, workflows, Merge and Quick Edit | M10, M11, M13 | 14 of 17 | 3 | 82% |
 | Workspace, conflicts, cloud and Companion | M17, M18, M19, M20, M21 | 19 of 26 | 7 | 73% |
 | Baseline, Unity connection, Scene transport and Play | M00, M01, M02, M03, M04 | 9 of 15 | 6 | 60% |
-| Editor state, layouts, authoring, keyboard and QA | M05, M05K, M06, M07, M08, M08K, M09, M09K | 26 of 46 | 20 | 57% |
+| Editor state, layouts, authoring, keyboard and QA | M05, M05K, M06, M07, M08, M08K, M09, M09K | 27 of 46 | 19 | 59% |
 | Build Profiles, acceptance and rollout | M22, M23, M24 | 9 of 14 | 5 | 64% |
-| **Total** | **28 milestones** | **125 of 175** | **50** | **71.4%** |
+| **Total** | **28 milestones** | **126 of 175** | **49** | **72.0%** |
 
 ## Phone and desktop
 
@@ -358,9 +358,9 @@ The Inspector now shows exact Hash128 values and edits eligible top-level script
 - [x] Query the actual Unity camera for the lantern and board corners, deck surface and a sky miss at 1280 × 720 and 960 × 540. Require the same world coordinates, a single cancellation and no changes.
 - [x] Reject a hidden or picking-locked object and protected ancestors before Delete. Invalidate reviews when protection changes. Restore referenced objects and separate neighboring Undo groups in the disposable Unity suite.
 - [x] Read nested material properties and directly address a 4,096-item serialized array in the Unity suite. Guard entity identity, revision and the exact parent field.
-- [ ] Run full gesture cycles through GPUI including surface and vertex snap, lease expiry and cancellation.
+- [x] Run local macOS gesture cycles through GPUI including surface and vertex snap, lease expiry and cancellation.
 
-The signed macOS desktop passed the stationary lease case with the attached Unity 6000.5.10f1 arm64 Editor. Replayed input had kept the lease alive for 880 proposals during a stationary hold. The fix sent only 15 proposals during actual movement and Unity refused release after 14.39 seconds without movement. A short drag and a longer drag with new movement at eight seconds each committed once and each reverted through one Cmd+Z. Surface and vertex writes remain open. See pass100/gesture-lease-p24/verified.json.
+The signed macOS desktop passed the stationary lease case with the attached Unity 6000.5.10f1 arm64 Editor. Replayed input had kept the lease alive for 880 proposals during a stationary hold. The fix sent only 15 proposals during actual movement and Unity refused release after 14.39 seconds without movement. A short drag and a longer drag with new movement at eight seconds each committed once and each reverted through one Cmd+Z. The native Mesh Snap review marked the source and destination on Scene and kept the object unchanged until explicit Apply. Vertex and surface each applied once and reverted through one Cmd+Z. Escape and automatic review expiry both left the original pose unchanged. The separate cross-window focus run stopped on a macOS focus refusal. See pass100/gesture-lease-p24/verified.json and pass100/snap-surface-p27/native-verified.json.
 
 The native enum picker used the latest option order and issued a single revision-bound edit. The duplicate-slot Inspector passed separately on T. A later run lost the active window before clearing the filter. Both runs used simulated Unity responses.
 
