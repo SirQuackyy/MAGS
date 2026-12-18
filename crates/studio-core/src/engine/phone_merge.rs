@@ -1094,6 +1094,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn deferred_editor_checks_resume_only_for_the_pinned_workflow() -> Result<()> {
+        let (dir,s,id)=fixture().await;
+        s.cfg.write().autopilot.enabled=true;
+        let destination=git(dir.path(),&["rev-parse","HEAD"])?;
+        let before=s.db.tasks(&id)?;
+        let blocked=format!("merge-blocked:{id}");
+        let pending=format!("unity-editor-wait:{id}");
+        let policy=format!("unity-verifier:{id}");
+        s.db.meta_delete(&format!("merge-done:{id}"))?;
+        s.db.meta_set(&blocked,"merge-gate violations: Required executable checks: Waiting for a compatible Unity Editor.")?;
+        s.db.meta_set(&policy,super::super::verification::POLICY)?;
+        let wait=|pin:String| serde_json::json!({
+            "base":destination,"head":destination,"workflow_pin":pin
+        }).to_string();
+        s.cfg.write().unity.allow_batch=false;
+        s.db.meta_set(&pending,&wait(s.phone_pin(&id)?))?;
+        s.recheck_legacy_verification().await?;
+        assert!(s.db.meta_get(&blocked)?.is_some());
+        assert!(s.db.meta_get(&pending)?.is_some());
+
+        // A newly configured verifier cannot resume if the saved workflow inputs changed.
+        s.cfg.write().unity.allow_batch=true;
+        s.cfg.write().unity.version="fixture-runner".into();
+        s.db.meta_set(&pending,&wait("another workflow pin".into()))?;
+        s.recheck_legacy_verification().await?;
+        assert!(s.db.meta_get(&blocked)?.is_some());
+        assert!(s.db.meta_get(&pending)?.is_none());
+
+        // A current, explicitly parked wait is eligible despite the current policy marker.
+        s.db.meta_set(&pending,&wait(s.phone_pin(&id)?))?;
+        s.recheck_legacy_verification().await?;
+        assert!(s.db.meta_get(&blocked)?.is_none());
+        assert!(s.db.meta_get(&pending)?.is_none());
+        assert_eq!(git(dir.path(),&["rev-parse","HEAD"])?,destination);
+        assert_eq!(s.db.tasks(&id)?[0].0.attempts,before[0].0.attempts);
+        s.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn completed_qa_hold_revokes_an_offer_and_survives_rechecking() {
         let (_dir, s, id) = fixture().await;
         let before = s.verified(&id).unwrap();

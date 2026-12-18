@@ -17,6 +17,28 @@ pub(super) fn enable(cmd: &mut tokio::process::Command, dir: &Path) -> bool {
     .env("MAGS_VERIFY_CONTEXT", "1");
     true
 }
+/// A compile receipt without a compiler graph cannot stand in for the
+/// context-aware architecture gate on changed code.
+pub(super) fn required_for_hosted(root: &Path, base: &str, head: &str) -> Result<bool> {
+    use crate::code_health::guardrails::ArchitectureConfig;
+    let Some(config) = ArchitectureConfig::load(root)? else {
+        return Ok(false);
+    };
+    if config.mode != "enforce" { return Ok(false); }
+    let repo = Repository::open(root)?;
+    let after = repo.find_commit(head.parse()?)?.tree()?;
+    if !after.get_path(Path::new(SOURCE)).ok()
+        .and_then(|entry| repo.find_blob(entry.id()).ok())
+        .is_some_and(|blob| blob.content() == TRUSTED)
+    {
+        return Ok(false);
+    }
+    let ancestor = repo.merge_base(base.parse()?, head.parse()?)?;
+    let before = repo.find_commit(ancestor)?.tree()?;
+    let keys = |tree: &git2::Tree<'_>, name| tree.get_name(name).map(|entry| (entry.id(), entry.filemode()));
+    Ok(["Assets", "Packages"].iter().any(|key| keys(&before, key) != keys(&after, key)))
+}
+
 pub(super) fn validate(raw: &str) -> Result<Value> {
     ensure!(
         raw.len() <= 16 * 1024 * 1024,

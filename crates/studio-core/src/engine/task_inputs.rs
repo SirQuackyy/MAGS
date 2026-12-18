@@ -238,6 +238,15 @@ impl Studio {
         Ok(())
     }
 
+    fn dependency_display(&self, edge: &Edge) -> String {
+        let label = edge.label();
+        let title = self.db.idea(&edge.producer).ok().flatten()
+            .map(|idea| idea.title.split_whitespace().collect::<Vec<_>>().join(" "))
+            .unwrap_or_default();
+        let title: String = title.chars().take(100).collect();
+        if title.is_empty() { label } else { format!("{title} · {label}") }
+    }
+
     fn resolve_edge(&self, e: &Edge) -> Result<String> {
         let row = self.db.backlog_item(e.queue)?.context("workflow removed")?;
         ensure!(
@@ -280,7 +289,7 @@ impl Studio {
                 }
                 Err(e) => waits.push(format!(
                     "{} ({})",
-                    edge.label(),
+                    self.dependency_display(edge),
                     e.to_string().chars().take(78).collect::<String>()
                 )),
             }
@@ -403,7 +412,7 @@ impl Studio {
             for edge in edges {
                 let merged: Oid = self
                     .main_merge_commit(&edge.producer)
-                    .with_context(|| format!("Waiting for project merge of {}", edge.label()))?
+                    .with_context(|| format!("Waiting for project merge of {}", self.dependency_display(&edge)))?
                     .parse()?;
                 let input: Oid = pins[&edge.label()].parse()?;
                 ensure!(
@@ -600,7 +609,7 @@ impl Studio {
         }
         let labels = group
             .iter()
-            .map(|e| e.label())
+            .map(|e| self.dependency_display(e))
             .collect::<Vec<_>>()
             .join(", ");
         self.check_task_cycles(id, &bp, &links)?;
@@ -720,7 +729,9 @@ mod tests {
     #[tokio::test]
     async fn wait_for_both_owners_but_only_materialize_the_implementation() -> Result<()> {
         let (_dir, s) = fixture().await;
-        let (qa, a) = add(&s, "Contract owner", &sample())?;
+        let mut producer = sample();
+        producer.title = "Contract owner".into();
+        let (qa, a) = add(&s, "Design the interface", &producer)?;
         let (qb, b) = add(&s, "Implementation owner", &sample())?;
         let mut bp = sample();
         let contract = format!("#{qa}/core");
@@ -729,7 +740,8 @@ mod tests {
         let (_, id) = add(&s, "Compare", &bp)?;
         s.bind_task_links(&id, &bp)?;
         let binary = release(&s, &b, "Owner")?;
-        assert!(s.input_wait(&id, "core").unwrap().contains(&contract));
+        let waiting = s.input_wait(&id, "core").unwrap();
+        assert!(waiting.contains(&format!("Contract owner · {contract}")));
         let revision = release(&s, &a, "Reference")?;
         let pins = s.cross_inputs(&id, "core")?;
         assert_eq!(pins[&contract], revision);

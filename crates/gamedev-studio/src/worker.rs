@@ -375,13 +375,29 @@ pub fn command() -> Result<bool> {
     };
     #[cfg(target_os = "macos")]
     if matches!(action.to_str(), Some("--mags-runner" | "--mags-host" |
-        "--mags-worker" | "--mags-preflight" | "--mags-account-connect" | "--mags-verify-activity")) {
+        "--mags-worker" | "--mags-preflight" | "--mags-account-connect" | "--mags-verify-activity" | "--mags-store-verifier-key")) {
         crate::keychain::unattended()?;
     }
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     if action == "--mags-runner" || action == "--mags-host" {
         ensure!(args.next().is_none());
         return supervise(action == "--mags-runner");
+    }
+    #[cfg(any(target_os="macos", windows))]
+    if action=="--mags-store-verifier-key" {
+        use std::io::{IsTerminal, Read};
+        let root=PathBuf::from(args.next().context("Project required")?).canonicalize()?;
+        let account=args.next().context("Account required")?;
+        let project=args.next().context("Project ID required")?;
+        let feed=args.next().context("Desktop feed required")?;
+        ensure!(args.next().is_none() && !std::io::stdin().is_terminal(),"Use the enrollment pipe");
+        let mut record=zeroize::Zeroizing::new(Vec::new());
+        std::io::stdin().lock().take(41).read_to_end(&mut record)?;
+        SessionHost::install_verifier_key(&root,
+            account.to_str().context("Invalid account")?.parse()?,
+            project.to_str().context("Invalid project")?.parse()?,
+            feed.to_str().context("Invalid desktop feed")?.parse()?,&record)?;
+        return Ok(true);
     }
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     if action == "--mags-account-connect" {

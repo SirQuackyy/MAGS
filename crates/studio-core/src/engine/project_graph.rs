@@ -79,7 +79,13 @@ fn graph(repo: &Repository, f: &Files) -> Result<Graph> {
                 g.issues.insert(format!("Missing or invalid GUID in {p}"));
             }
             let dir = format!("{asset}/");
-            if !f.contains_key(asset)
+            // Git does not keep empty directories. A folder importer can legitimately
+            // be the only surviving entry, including when all children are ignored.
+            let folder = std::str::from_utf8(b.content())?
+                .lines()
+                .any(|line| line.trim_end() == "folderAsset: yes");
+            if !folder
+                && !f.contains_key(asset)
                 && !f
                     .range(dir.clone()..)
                     .next()
@@ -137,10 +143,19 @@ fn graph(repo: &Repository, f: &Files) -> Result<Graph> {
         }
         for m in REF.captures_iter(text) {
             if &m[1] != "0" {
+                // Unity assigns the imported prefab handle separately from the
+                // object IDs serialized in the target file. Still validate its GUID.
+                let imported_prefab = &m[1] == "100100000"
+                    && m.get(2).is_some()
+                    && text[..m.get(0).unwrap().start()].ends_with("m_SourcePrefab: ");
                 g.refs.push((
                     p.clone(),
                     m.get(2).map(|v| v.as_str().to_ascii_lowercase()),
-                    m[1].to_owned(),
+                    if imported_prefab {
+                        String::new()
+                    } else {
+                        m[1].to_owned()
+                    },
                 ));
             }
         }
@@ -192,6 +207,32 @@ pub(super) fn check(root: &Path, base: &str, head: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn allows_only_the_imported_prefab_handle_and_folder_metadata() {
+        let tmp = crate::worktree::tests::init_repo();
+        let r = Repository::open(tmp.path()).unwrap();
+        let guid = "0123456789abcdef0123456789abcdef";
+        let mut files = Files::new();
+        for (path, text) in [
+            ("Assets/Empty.meta", "guid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nfolderAsset: yes".into()),
+            ("Assets/A.prefab.meta", format!("guid: {guid}")),
+            ("Assets/A.prefab", "%YAML 1.1\n--- !u!1 &511\n".into()),
+            ("Assets/B.unity.meta", "guid: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into()),
+            ("Assets/B.unity", format!("%YAML 1.1\n--- !u!1001 &81\n  m_SourcePrefab: {{fileID: 100100000, guid: {guid}, type: 3}}")),
+        ] {
+            files.insert(path.to_owned(), r.blob(text.as_bytes()).unwrap());
+        }
+        assert!(graph(&r, &files).unwrap().issues.is_empty());
+        files.insert("Assets/B.unity".into(),r.blob(format!("%YAML 1.1\n--- !u!1001 &81\n  other: {{fileID: 100100000, guid: {guid}, type: 3}}").as_bytes()).unwrap());
+        files.insert(
+            "Assets/Empty.meta".into(),
+            r.blob(b"guid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap(),
+        );
+        let issues = graph(&r, &files).unwrap().issues;
+        assert!(issues.iter().any(|s| s.contains("Broken fileID 100100000")));
+        assert!(issues.iter().any(|s| s.contains("Orphan importer")));
+    }
+
     #[test]
     fn intact_yaml_can_lose_a_target_even_without_a_text_conflict() {
         let tmp = crate::worktree::tests::init_repo();

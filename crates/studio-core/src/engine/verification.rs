@@ -5,11 +5,17 @@ mod suite;
 mod acceptance;
 mod archive;
 pub(super) use archive::cached_lfs;
+use archive::cached_lfs_with_cache;
 pub(super) use acceptance::{Accepted, WaitingForSignatures};
 #[cfg(test)]
 pub(super) use acceptance::TEST_QA_DATA;
 mod context;
 mod progress;
+mod hosted;
+mod handoff;
+pub(super) use handoff::HostedProof;
+pub use hosted::{candidate_environment, fetch_hosted_candidate, run_hosted_candidate, CandidateEvidence, CandidateLease, HostedCandidate};
+pub use hosted::{HostedSession, VerifierKey, VerifierScope};
 // v5 seals Unity's console evidence at exit. Legacy failures can be
 // checked once on this verifier without re-running the producing tasks.
 pub(super) const POLICY: &str = "unity-verified-v5";
@@ -19,10 +25,17 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::Write,
+    io::{ErrorKind, Write},
     process::Stdio,
 };
 pub(super) use suite::{assess as suite, Assessment};
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct PendingEditor {
+    base: String,
+    head: String,
+    pub(super) workflow_pin: String,
+}
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub(super) struct Run {
@@ -171,6 +184,14 @@ pub(super) fn missing_fixture_on_hold(
 
 
 fn export(root: &Path, head: &str) -> Result<(tempfile::TempDir, BTreeMap<String, String>)> {
+    export_using_cache(root, head, None)
+}
+
+fn export_using_cache(
+    root: &Path,
+    head: &str,
+    lfs_objects: Option<&Path>,
+) -> Result<(tempfile::TempDir, BTreeMap<String, String>)> {
     let repo = Repository::open(root)?;
     let files = project_graph::files(&repo, head, input_roots())?;
     ensure!(
@@ -191,7 +212,7 @@ fn export(root: &Path, head: &str) -> Result<(tempfile::TempDir, BTreeMap<String
         fs::create_dir_all(target.parent().unwrap())?;
         let b = repo.find_blob(oid)?;
         let mut f = fs::File::create_new(&target)?;
-        if let Some((p,sha,size))=cached_lfs(repo.commondir(),b.content(),&path)? {
+        if let Some((p,sha,size))=cached_lfs_with_cache(repo.commondir(),lfs_objects,b.content(),&path)? {
             let file=fs::File::open(p).with_context(||format!("Missing cached LFS content for {path}"))?;
             let copied=std::io::copy(&mut std::io::Read::take(file,size+1), &mut f)?;
             drop(f);
@@ -208,6 +229,35 @@ fn export(root: &Path, head: &str) -> Result<(tempfile::TempDir, BTreeMap<String
     }
     Ok((dir, hashes))
 }
+const GIB: u64 = 1024 * 1024 * 1024;
+
+fn scratch_budget(checkout_bytes: u64) -> u64 {
+    // Checkout plus estimated imports, with headroom for logs and the OS.
+    checkout_bytes.saturating_mul(2).saturating_add(2 * GIB)
+}
+
+fn required_scratch(root: &Path, head: &str) -> Result<u64> {
+    scratch_using_cache(root, head, None)
+}
+
+fn scratch_using_cache(root: &Path, head: &str, lfs_objects: Option<&Path>) -> Result<u64> {
+    let repo = Repository::open(root)?;
+    let odb = repo.odb()?;
+    let mut bytes = 0u64;
+    for (path, oid) in project_graph::files(&repo, head, input_roots())? {
+        let (length, _) = odb.read_header(oid)?;
+        let mut size = length as u64;
+        if length <= 1024 {
+            let blob = repo.find_blob(oid)?;
+            if let Some((_, _, pinned_size)) = cached_lfs_with_cache(repo.commondir(), lfs_objects, blob.content(), &path)? {
+                size = pinned_size;
+            }
+        }
+        bytes = bytes.saturating_add(size);
+    }
+    Ok(scratch_budget(bytes))
+}
+
 fn unchanged(dir: &Path, expected: &BTreeMap<String, String>) -> Result<()> {
     for root in input_roots() {
         let path = dir.join(root);
@@ -368,8 +418,119 @@ fn suite_issue(text: &str) -> Option<String> {
     Some(line.chars().filter(|c| !c.is_control()).take(400).collect())
 }
 
+async fn run_stage(
+    exe: &Path,
+    dir: &Path,
+    hashes: &BTreeMap<String, String>,
+    logs: &Path,
+    stage: &str,
+    compile_summary: String,
+    external: Vec<String>,
+    names: Option<&BTreeSet<String>>,
+    _fixture: bool,
+    active: Option<&(dyn Fn() -> bool + Sync)>,
+) -> Result<(String, String, Option<String>, Vec<String>)> {
+    let stream = logs.join(format!("{stage}.runner.log"));
+    let log = logs.join(format!("{stage}.log"));
+    let xml = logs.join(format!("{stage}.xml"));
+    ensure!(
+        !xml.try_exists()? && !log.try_exists()? && !stream.try_exists()?,
+        "Existing results cannot authorize a new run"
+    );
+    let mut cmd = tokio::process::Command::new(exe);
+    cmd.kill_on_drop(true)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .args(["-batchmode", "-nographics", "-projectPath"])
+        .arg(dir)
+        .arg("-logFile")
+        .arg(&stream);
+    if stage == "Compile" {
+        cmd.arg("-quit");
+    } else {
+        cmd.args(["-runTests", "-testPlatform", stage, "-testResults"])
+            .arg(&xml);
+    }
+    #[cfg(test)]
+    if _fixture {
+        cmd = tokio::process::Command::new(exe);
+        cmd.current_dir(dir)
+            .args(["--exact", "engine::verification::tests::fixture_process"])
+            .env("MAGS_FIXTURE_LOG", &stream)
+            .env("MAGS_FIXTURE_XML", &xml);
+    }
+    let mut child = cmd.spawn()?;
+    let status = tokio::select! {
+        biased;
+        _ = until_inactive(active) => {
+            child.kill().await?;
+            bail!("Hosted verification lease ended");
+        },
+        status = child.wait() => status?,
+    };
+    if !status.success() {
+        let issue = archive::regular(&xml).ok()
+            .and_then(|_| fs::read_to_string(&xml).ok())
+            .as_deref()
+            .and_then(suite_issue)
+            .map(|reason| format!(" {reason}"))
+            .unwrap_or_default();
+        bail!("{stage} failed ({status}).{issue} See {}", stream.display());
+    }
+    archive::regular(&stream)?;
+    let sealed_log=seal_log(&stream,&log)?;
+    let (result, xml, deferred) = if stage == "Compile" {
+        (
+            compile_summary,
+            None,
+            external,
+        )
+    } else {
+        archive::regular(&xml)?;
+        let text = fs::read_to_string(&xml)?;
+        suite::require_passes(&text, names, names.is_none_or(BTreeSet::is_empty))?;
+        let assessed = suite(&text, names).with_context(|| {
+            format!("{stage} verification incomplete. See {}", xml.display())
+        })?;
+        (
+            assessed.summary,
+            Some(crate::phone_assets::digest(&text)),
+            assessed.deferred,
+        )
+    };
+    unchanged(dir, hashes)?;
+    Ok((sealed_log, result, xml, deferred))
+}
+
+async fn until_inactive(active: Option<&(dyn Fn() -> bool + Sync)>) {
+    if let Some(active) = active {
+        while active() {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    } else {
+        std::future::pending::<()>().await;
+    }
+}
+
 impl Studio {
-    fn verification_editor(&self, id: &str) -> Result<PathBuf> {
+    pub(super) fn executable_wait(&self, id: &str) -> Result<Option<PendingEditor>> {
+        self.db.meta_get(&format!("unity-editor-wait:{id}"))?
+            .map(|raw| serde_json::from_str(&raw).map_err(Into::into))
+            .transpose()
+    }
+
+    fn park_executable(&self, id: &str, base: &str, head: &str) -> Result<()> {
+        let pending = PendingEditor {
+            base: base.to_owned(),
+            head: head.to_owned(),
+            workflow_pin: self.phone_pin(id)?,
+        };
+        self.db.meta_set(&format!("unity-editor-wait:{id}"), &serde_json::to_string(&pending)?)
+    }
+
+    pub(super) fn verification_editor(&self, id: &str) -> Result<PathBuf> {
         #[cfg(test)]
         if self.config().unity.version == "fixture-runner" {
             return Ok(std::env::current_exe()?);
@@ -382,6 +543,7 @@ impl Studio {
         }
         let exe =
             UnityBridge::new(&project, self.config().unity.editor_path).launch_executable()?;
+        ensure!(exe.is_file(), "The configured Unity Editor executable is unavailable.");
         if let Some(expected) = self.db.meta_get(&format!("upgrade-editor:{id}"))? {
             ensure!(
                 review::sha256_file(&exe)? == expected,
@@ -542,13 +704,28 @@ impl Studio {
     ) -> Result<Vec<Run>> {
         report.clear();
         let required = self.required_runs(id, task, base, head)?;
+        let wait_key = format!("unity-editor-wait:{id}");
         if required.stages.is_empty() {
+            if task.is_none() { self.db.meta_delete(&wait_key)?; }
             return Ok(vec![]);
         }
         let cfg = self.config().unity;
-        ensure!(cfg.allow_batch,"Required Unity validation is disabled. Enable batch validation to verify this revision.");
-        let exe = self.verification_editor(id)?;
-        let editor = review::sha256_file(&exe)?;
+        if !cfg.allow_batch {
+            if task.is_none() { self.park_executable(id, base, head)?; }
+            bail!("Waiting for Unity verification. Enable batch validation to resume this revision.");
+        }
+        let executable = self.verification_editor(id).and_then(|exe| {
+            let hash = review::sha256_file(&exe)?;
+            Ok((exe, hash))
+        });
+        let (exe, editor) = match executable {
+            Ok(value) => value,
+            Err(error) => {
+                if task.is_none() { self.park_executable(id, base, head)?; }
+                return Err(error.context("Waiting for a compatible Unity Editor to verify this revision"));
+            }
+        };
+        if task.is_none() { self.db.meta_delete(&wait_key)?; }
         let mut runs = vec![];
         let _lease = crate::unity::verification_slot().await?;
         ensure!(
@@ -591,6 +768,7 @@ impl Studio {
                         format!("Rechecked archived Unity evidence for {id} at {head}."),
                     );
                     report.extend(prior.iter().filter_map(super::merge_checks::Stage::finished));
+                    self.db.meta_delete(&format!("unity-scratch-wait:{id}"))?;
                     return Ok(prior);
                 }
             }
@@ -601,7 +779,44 @@ impl Studio {
         };
         let root = self.paths.root.clone();
         let sha = head.to_string();
-        let (dir, hashes) = tokio::task::spawn_blocking(move || export(&root, &sha)).await??;
+        let scratch_key = format!("unity-scratch-wait:{id}");
+        let mut admission = None;
+        if !(cfg!(test) && cfg.version == "fixture-runner") {
+            let estimate_root = root.clone();
+            let estimate_sha = sha.clone();
+            let required_bytes = tokio::task::spawn_blocking(move || required_scratch(&estimate_root, &estimate_sha)).await??;
+            let available = crate::doctor::free_bytes(&std::env::temp_dir()).await
+                .context("Could not read free space on the Unity verification volume")?;
+            admission = Some((required_bytes, available));
+            if available < required_bytes {
+                if task.is_none() {
+                    self.db.meta_set(&scratch_key, &required_bytes.to_string())?;
+                    self.park_executable(id, base, head)?;
+                }
+                bail!(
+                    "Out of storage for Unity verification. Free at least {} MiB on the temporary volume to resume this revision.",
+                    (required_bytes - available).div_ceil(1024 * 1024)
+                );
+            }
+        }
+        if task.is_none() {
+            self.db.meta_delete(&scratch_key)?;
+        }
+        let exported = tokio::task::spawn_blocking(move || export(&root, &sha)).await?;
+        if exported.as_ref().err().is_some_and(|error|
+            error.chain().any(|cause| cause.downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == ErrorKind::StorageFull)))
+        {
+            if task.is_none() {
+                if let Some((estimate, available)) = admission {
+                    let retry_bytes = estimate.max(available.saturating_add(GIB / 4));
+                    self.db.meta_set(&scratch_key, &retry_bytes.to_string())?;
+                    self.park_executable(id, base, head)?;
+                }
+            }
+            bail!("Out of storage while preparing Unity verification. Free more space on the temporary volume to resume this revision.");
+        }
+        let (dir, hashes) = exported?;
         let out = archive::candidate(&self.paths.root, head, true)?;
         let logs = tempfile::Builder::new()
             .prefix("run-")
@@ -828,6 +1043,26 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn scratch_estimate_counts_pinned_large_files() -> Result<()> {
+        let tmp = crate::worktree::tests::init_repo();
+        let root = tmp.path();
+        let repo = Repository::open(root)?;
+        let data = vec![42u8; 4096];
+        let hash = crate::phone_assets::digest(&"*".repeat(data.len()));
+        let storage = repo.commondir().join("lfs/objects").join(&hash[..2]).join(&hash[2..4]);
+        fs::create_dir_all(&storage)?;
+        fs::write(storage.join(&hash), &data)?;
+        let pointer = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{hash}\nsize {}\n", data.len());
+        let (_, actual, size) = cached_lfs(repo.commondir(), pointer.as_bytes(), "Assets/large.bin")?.unwrap();
+        assert_eq!(actual, hash);
+        assert_eq!(scratch_budget(size), 2 * GIB + 8192);
+        fs::write(storage.join(&hash), b"wrong length")?;
+        assert!(cached_lfs(repo.commondir(), pointer.as_bytes(), "Assets/large.bin").is_err());
+        assert_eq!(scratch_budget(u64::MAX), u64::MAX);
+        Ok(())
+    }
+
+    #[test]
     fn verification_exports_only_pinned_test_inputs_and_detects_drift() -> Result<()> {
         let repo = crate::worktree::tests::init_repo();
         let root = repo.path();
@@ -966,12 +1201,21 @@ mod tests {
         let head = crate::worktree::commit_all(dir.path(), "fixture project")?.unwrap();
         let mut cfg = StudioConfig::default();
         cfg.unity.version = "fixture-runner".into();
-        cfg.unity.allow_batch = true;
+        cfg.unity.allow_batch = false;
         let (tx, _) = crate::events::channel();
         let s = Studio::open(dir.path(), cfg, tx).await?;
         let id = s.db.create_idea("test", "test", "feature", None)?;
         assert!(s.verify_tool(&id, &[], &head, &head).is_err());
+        s.worktrees.ensure_integration_branch(&id)?;
+        let error = s.verify_runs(&id, None, &head, &head).await.unwrap_err();
+        assert!(error.to_string().contains("Waiting for Unity verification"));
+        let pending = s.executable_wait(&id)?.context("No persisted Unity wait")?;
+        assert_eq!(pending.base, head);
+        assert_eq!(pending.head, head);
+        assert_eq!(pending.workflow_pin, s.phone_pin(&id)?);
+        s.cfg.write().unity.allow_batch = true;
         let runs = s.verify_runs(&id, None, &head, &head).await?;
+        assert!(s.executable_wait(&id)?.is_none());
         s.verify_tool(&id, &runs, &head, &head)?;
         let cached = s.verify_runs(&id, None, &head, &head).await?;
         assert_eq!(cached[0].archive, runs[0].archive);

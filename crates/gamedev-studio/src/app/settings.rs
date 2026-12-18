@@ -1059,6 +1059,11 @@ impl SessionHost {
         account::companion_grant(root, identity)
     }
     pub(crate) fn identity(root:&std::path::Path)->Option<(String,String)>{account::binding(root)}
+    #[cfg(any(target_os="macos", windows))]
+    pub(crate) fn install_verifier_key(root:&std::path::Path,account:uuid::Uuid,project:uuid::Uuid,
+                                       feed:uuid::Uuid,record:&[u8])->anyhow::Result<()> {
+        account::install_verifier_key(root,account,project,feed,record)
+    }
     pub(crate) fn bound(root:&std::path::Path)->bool{account::has_binding(root)}
     #[cfg(any(target_os="macos",target_os="linux",windows))]
     pub(crate) fn connect(root:&std::path::Path,expected:&str,project:&str)->anyhow::Result<()> {
@@ -1188,6 +1193,7 @@ impl SessionHost {
 #[cfg(any(target_os="macos",target_os="linux",windows))]
 impl SessionHost {
     fn companion(&self,root:&std::path::Path) {
+        use anyhow::Context;
         let Some(studio)=self.backend.engines.get(root).filter(|s|s.paths.root==root && !s.draining()) else{return};
         let Some(expected)=account::binding(root) else{return};
         let Ok(exe)=std::env::current_exe() else{return};
@@ -1239,7 +1245,10 @@ impl SessionHost {
                 let mut report_job:Option<tokio::task::JoinHandle<serde_json::Value>>=None;
                 let mut next_report=std::time::Instant::now();
                 let mut reviews=merge_wire::Reviews::default();
+                let mut next_receipts=std::time::Instant::now();
+                let mut receipt_requests=Vec::new();
                 let mut sync_failures=crate::backend::preferences::Values::new();
+                let mut verifier=studio_core::engine::HostedSession::new(root.clone());
                 let mut lines=BufReader::new(child.stdout.take().unwrap()).lines();
                 loop {
                     let line=tokio::time::timeout(std::time::Duration::from_secs(3),lines.next_line()).await;
@@ -1247,6 +1256,7 @@ impl SessionHost {
                         && !studio_core::config::account_migration_held(&root)
                         && b.engines.get(&root).is_some_and(|v|std::sync::Arc::ptr_eq(&v,&studio)&&!v.draining())
                         && state.lock().unwrap().get(&root).is_some_and(|v|v.owns_adapter(adapter_id,epoch,&expected)));
+                    verifier.configure(&studio.config().unity);
                     let Ok(line)=line else{continue};
                     let Some(line)=line? else{break};
                     if line.starts_with("MAGS_TASK_OWNER") {
@@ -1271,6 +1281,11 @@ impl SessionHost {
                         let mut grant=tokio::task::spawn_blocking(move||account::companion_grant(&folder,&key)).await??;
                         anyhow::ensure!(account::epoch()==epoch && studio.session_ready() && !studio.draining()
                             && state.lock().unwrap().get(&root).is_some_and(|v|v.owns_adapter(adapter_id,epoch,&expected)));
+                        let repository=grant.as_object_mut().and_then(|row|row.remove("repository"))
+                            .context("Missing authorized project repository")?;
+                        verifier.authorize_repository(repository.as_str().context("Invalid authorized project repository")?)?;
+                        #[cfg(any(target_os = "macos", windows))]
+                        verifier.authorize_signer(expected.0.parse()?,expected.1.parse()?,account::read_verifier_key);
                         grant["request"]=serde_json::Value::String(nonce.into());
                         let mut bytes=serde_json::to_vec(&grant)?;
                         bytes.push(b'\n');
@@ -1305,6 +1320,48 @@ impl SessionHost {
                         }
                         continue;
                     }
+                    if let Some(raw)=line.strip_prefix("MAGS_VERIFICATION_STORAGE ") {
+                        if watching && raw.len()<=512 {
+                            if let Ok(value)=serde_json::from_str::<serde_json::Value>(raw) {
+                                if let (Some(job), Some(bytes))=(value["job"].as_str(),value["additionalBytes"].as_u64()) {
+                                    if !job.is_empty() && job.len()<=96 && bytes>0
+                                        && job.bytes().all(|c|c.is_ascii_alphanumeric()||b"_.-".contains(&c)) {
+                                        let mib=bytes.div_ceil(1024*1024);
+                                        b.log(Level::Warn,"verification",format!(
+                                            "Verification for {job} is waiting for storage. Free at least {mib} MiB on this Mac to continue."
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    if let Some(raw) = line.strip_prefix("MAGS_HOSTED_RECEIPT ") {
+                        if watching && raw.len() <= 8192 {
+                            let owner = studio.clone();
+                            let wire = raw.to_owned();
+                            let live = state.clone();
+                            let path = root.clone();
+                            let identity = expected.clone();
+                            if matches!(tokio::task::spawn_blocking(move || owner.record_hosted_verification_if(&wire, || {
+                                account::epoch()==epoch && account::binding(&path).as_ref()==Some(&identity)
+                                    && owner.session_ready() && !owner.draining()
+                                    && !studio_core::config::account_migration_held(&path)
+                                    && live.lock().is_ok_and(|map| map.get(&path)
+                                        .is_some_and(|v| v.owns_adapter(adapter_id,epoch,&identity)))
+                            })).await, Ok(Ok(true))) {
+                                next_receipts = std::time::Instant::now();
+                                b.log(Level::Info, "verification", "Recorded verified Unity evidence for the current workflow.");
+                            }
+                        }
+                        continue;
+                    }
+                    if line.starts_with("MAGS_VERIFICATION_") {
+                        if watching && verifier.handle_message(&line).await.is_err() {
+                            b.log(Level::Warn,"verification","Hosted verification command could not be applied.");
+                        }
+                        continue;
+                    }
                     if let Some(nonce) = line.strip_prefix("MAGS_DESKTOP_REVIEW ") {
                         // Transient, adapter-initiated exchange. Tool arguments must
                         // never become a project file, database entry, or log line.
@@ -1312,6 +1369,19 @@ impl SessionHost {
                             if let Some(pipe) = review_pipe.as_mut() {
                                 let mut response = serde_json::json!({"nonce":nonce, "tool":null});
                                 if let Some(active) = b.engines.get(&root).filter(|s| s.paths.root == root && std::sync::Arc::ptr_eq(s, &studio)) {
+                                    if watching {
+                                        #[cfg(any(target_os = "macos", windows))]
+                                        if let Some(ready)=verifier.status().await {response["verification"]=ready;}
+                                        if std::time::Instant::now() >= next_receipts {
+                                            let owner = active.clone();
+                                            receipt_requests = match tokio::task::spawn_blocking(move || owner.hosted_verification_requests()).await {
+                                                Ok(Ok(requests)) => requests,
+                                                _ => Vec::new(),
+                                            };
+                                            next_receipts = std::time::Instant::now() + std::time::Duration::from_secs(15);
+                                        }
+                                        response["verificationReceipts"] = serde_json::json!(receipt_requests);
+                                    }
                                     response["cloudEdit"]=state.lock().unwrap().get(&root).and_then(|v|v.cloud_edit.clone()).unwrap_or_default();
                                     response["preferences"]=serde_json::json!(crate::backend::preferences::values(&b.config()));
                                     response["settingsFailed"]=serde_json::json!(&sync_failures);
@@ -1440,6 +1510,7 @@ impl SessionHost {
                 if let Some(v)=state.lock().unwrap().get_mut(&root).filter(|v|v.adapter_id==Some(adapter_id)) {
                     v.admission.ended(&studio);
                 }
+                drop(verifier);
                 drop(review_pipe);
                 anyhow::ensure!(tokio::time::timeout(std::time::Duration::from_secs(3),child.wait()).await??.success());
                 Ok(())

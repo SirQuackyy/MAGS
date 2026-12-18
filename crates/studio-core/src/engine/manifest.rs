@@ -803,6 +803,120 @@ mod tests {
     const FILE: &str = "Assets/_Project/Scripts/A.cs";
     const EXTRA: &str = "Assets/_Project/Scripts/Extra.cs";
     #[tokio::test]
+    async fn parked_native_candidate_records_exact_workflow_handoff() -> Result<()> {
+        let dir = init_repo();
+        let settings = dir.path().join("ProjectSettings");
+        fs::create_dir(&settings)?;
+        fs::write(settings.join("ProjectVersion.txt"), "m_EditorVersion: 6000.5.10f1\n")?;
+        commit_all(dir.path(), "Pin Unity project version")?;
+        let (tx, _rx) = crate::events::channel();
+        let mut cfg = StudioConfig::default();
+        cfg.unity.allow_batch = false;
+        let studio = Studio::open(dir.path(), cfg, tx).await?;
+        let id = studio.db.create_idea("Receipt", "Hosted verification", "Full-Feature", None)?;
+        let mut bp = crate::blueprint::tests::sample();
+        bp.assets.clear();
+        bp.test_plan.clear();
+        bp.tasks.truncate(1);
+        bp.tasks[0].contract = blueprint::TaskContract {
+            targets: vec![FILE.into()],
+            required_files: vec![FILE.into()],
+            checks: vec!["changed-files".into()],
+            ..Default::default()
+        };
+        studio.db.set_blueprint(&id, &bp)?;
+        studio.db.set_gate(&id, GateState::Approved)?;
+        let dag = bp.to_dag()?;
+        studio.db.save_tasks(&id, &dag.nodes().cloned().collect::<Vec<_>>(), None)?;
+        studio.worktrees.ensure_integration_branch(&id)?;
+        studio.bind_plan(&id, &bp)?;
+        let mut task = dag.get("core").context("Missing task")?.clone();
+        assert!(studio.db.reserve_task(&id, &task.id)?);
+        task.status = TaskStatus::Running;
+        let checkout = studio.snapshot(&id, &task, &bp, studio.execution_plan(&id)?.unwrap())?;
+        fs::write(checkout.join(FILE), "class Reviewed {}\n")?;
+        commit_all(&checkout, "Reviewed task output")?;
+        studio.seal_delivery(&id, &task, &checkout, "Ready").await?;
+        let base = git(dir.path(), &["rev-parse", "HEAD"])?;
+        studio.clone().merge_queue(&id, false).await;
+
+        let file = dir.path().join(".git/mags-verification").join(format!("{id}.json"));
+        let raw = fs::read_to_string(&file).with_context(|| format!(
+            "No hosted handoff. Merge status: {:?}", studio.db.meta_get(&format!("merge-blocked:{id}"))
+        ))?;
+        let result: Value = serde_json::from_str(&raw)?;
+        let branch = format!("refs/heads/studio/{id}/candidate");
+        assert_eq!(result["source"], branch);
+        assert_eq!(result["destination"]["commit"], base.trim());
+        assert_eq!(result["commit"], git(dir.path(), &["rev-parse", &branch])?.trim());
+        assert_eq!(result["stages"], serde_json::json!(["compile"]));
+        let job = format!("native-{id}");
+        let requests = studio.hosted_verification_requests()?;
+        assert_eq!(requests[0]["job"], job);
+        let mut receipt = serde_json::json!({
+            "job": job, "generation": 2, "candidate": "a".repeat(64),
+            "commit": result["commit"], "base": base.trim(), "tree": result["tree"],
+            "inputDigest": result["inputDigest"], "evidence": "b".repeat(64),
+            "attempt": "c".repeat(64), "source": "unity-native-attestation-v1",
+            "checks": {"compile":{
+                "kind":"unity-compile", "environment":"d".repeat(64),
+                "candidate":"a".repeat(64), "commit":result["commit"],
+                "artifact":"e".repeat(64), "passed":true
+            }}
+        });
+        let mut stale = receipt.clone();
+        stale["inputDigest"] = "f".repeat(64).into();
+        assert!(studio.record_hosted_verification(&stale.to_string()).is_err());
+        stale = receipt.clone();
+        stale["checks"]["compile"]["passed"] = false.into();
+        assert!(studio.record_hosted_verification(&stale.to_string()).is_err());
+        let checks = std::cell::Cell::new(0);
+        assert!(studio.record_hosted_verification_if(&receipt.to_string(), || {
+            checks.set(checks.get()+1);
+            checks.get()==1
+        }).is_err());
+        assert!(studio.db.meta_get(&format!("hosted-verification-receipt:{id}"))?.is_none());
+        let attempts = studio.db.tasks(&id)?.into_iter()
+            .map(|(task, _, _)| (task.id, task.attempts)).collect::<Vec<_>>();
+        assert!(studio.record_hosted_verification(&receipt.to_string())?);
+        assert!(!studio.record_hosted_verification(&receipt.to_string())?);
+        assert!(studio.hosted_verification_requests()?.is_empty());
+        receipt["generation"] = 1.into();
+        assert!(studio.record_hosted_verification(&receipt.to_string()).is_err());
+        assert_eq!(git(dir.path(), &["rev-parse", "HEAD"])?, base);
+        assert!(studio.db.meta_get(&format!("merge-done:{id}"))?.is_none());
+        assert!(studio.can_resume_hosted_wait(&id)?);
+        studio.cfg.write().unity.allow_batch = true;
+        assert!(!studio.can_resume_hosted_wait(&id)?);
+        studio.cfg.write().unity.allow_batch = false;
+
+        let pause = format!("mags-pause:{id}");
+        studio.db.meta_set(&pause, "1")?;
+        assert!(!studio.resume_recorded_hosted_verification().await?);
+        studio.db.meta_delete(&pause)?;
+        assert!(studio.resume_recorded_hosted_verification().await?);
+        let proof = studio.verified(&id)?;
+        assert!(proof.hosted.is_some() && proof.runs.is_empty());
+        assert_eq!(proof.head, result["commit"].as_str().unwrap());
+        assert_eq!(git(dir.path(), &["rev-parse", "HEAD"])?, base);
+        assert!(studio.executable_wait(&id)?.is_none() && !file.exists());
+        assert!(!studio.resume_recorded_hosted_verification().await?);
+        assert_eq!(studio.db.tasks(&id)?.into_iter()
+            .map(|(task, _, _)| (task.id, task.attempts)).collect::<Vec<_>>(), attempts);
+
+        let proof_key = format!("hosted-verification-receipt:{id}");
+        let saved = studio.db.meta_get(&proof_key)?.unwrap();
+        let mut altered: Value = serde_json::from_str(&saved)?;
+        altered["checks"]["compile"]["artifact"] = "9".repeat(64).into();
+        studio.db.meta_set(&proof_key, &altered.to_string())?;
+        assert!(!studio.has_current_proof(&id));
+        studio.db.meta_set(&proof_key, &saved)?;
+        assert!(studio.has_current_proof(&id));
+        studio.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn task_receipts_exclude_unrelated_role_work_and_reject_missing_deliverables(
     ) -> Result<()> {
         let dir = init_repo();

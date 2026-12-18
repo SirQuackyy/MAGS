@@ -324,6 +324,32 @@ impl Studio {
         Ok(row.blueprint.as_ref().is_some_and(owner_review))
     }
 
+    pub(in crate::engine) fn hosted_acceptance(
+        &self,
+        id: &str,
+        inputs: &crate::engine::evidence::Inputs,
+        head: &str,
+        proof: &super::HostedProof,
+        record: bool,
+    ) -> Result<Accepted> {
+        self.verify_hosted_proof(id, inputs, head, proof)?;
+        let required = self.required_runs(id, None, &inputs.base, head)?;
+        let proof_digest = planning::digest(proof)?;
+        let mut checks: Vec<_> = required.stages.iter().map(|stage| json!({
+            "stage": stage, "name": "Hosted Unity verification", "outcome": "passed",
+            "hash": proof_digest
+        })).collect();
+        if self.needs_owner_review(id)? {
+            checks.push(json!({"stage":"owner-review","name":"Review this candidate","outcome":"blocked","hash":head}));
+        }
+        let report = json!({"schema":1,"head":head,"base":inputs.base,"policy":POLICY,
+                            "inputs":inputs.acceptance_scope()?,"checks":checks,"missing":[],"hosted":proof});
+        if record {
+            self.db.meta_set(&format!("qa-acceptance-v1:{id}"), &report.to_string())?;
+        }
+        Ok(Accepted {digest: planning::digest(&report)?, witnesses: vec![], files: vec![], run: None})
+    }
+
     /// Called on publication and again for every subsequent approval. Existing
     /// task proofs remain valid as receipts even if a stricter release gate fails.
     pub(in crate::engine) fn acceptance(

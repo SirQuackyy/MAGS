@@ -17,7 +17,7 @@ pub(super) struct Inputs {
     sources: String,
 }
 impl Inputs {
-    fn acceptance_scope(&self)->Result<String>{
+    pub(super) fn acceptance_scope(&self)->Result<String>{
         // Green advances once after validation. The authorized project target,
         // policy, toolchain and producer receipts must remain identical.
         planning::digest(&(&self.branch, &self.base, &self.policy, &self.tools, &self.sources))
@@ -33,7 +33,15 @@ pub(super) struct Proof {
     pub runs: Vec<verification::Run>,
     #[serde(default)]
     acceptance: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hosted: Option<verification::HostedProof>,
 }
+
+pub(super) enum ExecutableEvidence {
+    Local(Vec<verification::Run>),
+    Hosted(verification::HostedProof),
+}
+
 fn rev(repo: &Repository, branch: &str) -> Result<String> {
     Ok(repo
         .refname_to_id(&format!("refs/heads/{branch}"))?
@@ -263,14 +271,23 @@ impl Studio {
         initial: &Inputs,
         head: &str,
         checks: &[merge_checks::Check],
-        runs: Vec<verification::Run>,
+        evidence: ExecutableEvidence,
     ) -> Result<(i64, String)> {
-        self.verify_tool(id, &runs, &initial.base, head)?;
-        let acceptance=match self.acceptance(id,&runs,&initial.base,head,&initial.acceptance_scope()?,true) {
-            Ok(proof)=>proof,
-            Err(e)=>{
-                self.save_qa_wait(id,initial,head,checks,&runs,&e)?;
-                return Err(e);
+        let (runs, hosted, acceptance) = match evidence {
+            ExecutableEvidence::Local(runs) => {
+                self.verify_tool(id, &runs, &initial.base, head)?;
+                let accepted = match self.acceptance(id,&runs,&initial.base,head,&initial.acceptance_scope()?,true) {
+                    Ok(accepted) => accepted,
+                    Err(error) => {
+                        self.save_qa_wait(id,initial,head,checks,&runs,&error)?;
+                        return Err(error);
+                    }
+                };
+                (runs, None, accepted)
+            }
+            ExecutableEvidence::Hosted(proof) => {
+                let accepted = self.hosted_acceptance(id, initial, head, &proof, true)?;
+                (Vec::new(), Some(proof), accepted)
             }
         };
         let _project = self.write_guard("project")?;
@@ -333,6 +350,7 @@ impl Studio {
             tree: candidate_tree,
             checked,
             runs,
+            hosted,
             checks: checks.to_vec(),
             acceptance: acceptance.digest,
         };
@@ -376,8 +394,13 @@ impl Studio {
                 && merge_checks::complete(&proof.checks),
             "Candidate, inputs, policy, toolchain or destination changed. Recheck the merge."
         );
-        self.verify_tool(id, &proof.runs, &proof.inputs.base, &proof.head)?;
-        let acceptance=self.acceptance(id,&proof.runs,&proof.inputs.base,&proof.head,&proof.inputs.acceptance_scope()?,false)?;
+        let acceptance = if let Some(hosted) = &proof.hosted {
+            ensure!(proof.runs.is_empty(), "Unexpected local runs in hosted verification proof");
+            self.hosted_acceptance(id, &proof.inputs, &proof.head, hosted, false)?
+        } else {
+            self.verify_tool(id, &proof.runs, &proof.inputs.base, &proof.head)?;
+            self.acceptance(id,&proof.runs,&proof.inputs.base,&proof.head,&proof.inputs.acceptance_scope()?,false)?
+        };
         ensure!(
             acceptance.digest == proof.acceptance,
             "QA receipt changed. Recheck this candidate before approval."

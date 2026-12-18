@@ -1016,6 +1016,7 @@ pub(super) fn companion_grant(root: &Path, expected: &(String,String)) -> Result
     let (token, _)=authorize(None,false)?;
     let me=call(&token, "me",None)?;
     check_project(&me,&expected.0,&expected.1)?;
+    let repository=projects(&me)?.into_iter().find(|row|row.id==expected.1).context("unknown project")?.repo;
     let row=me["projects"].as_array().context("projects")?.iter()
         .find(|r| r["projectId"]==expected.1).context("unknown project")?;
     let name=row["workspace"].as_str().context("missing workspace")?;
@@ -1023,7 +1024,52 @@ pub(super) fn companion_grant(root: &Path, expected: &(String,String)) -> Result
     ensure!(me["devices"].as_array().context("devices")?.iter().any(|d|d["current"]==true));
     ensure!(binding(root).as_ref()==Some(expected) && !studio_core::config::account_migration_held(root));
     ensure!(session_epoch == epoch());
-    Ok(json!({"owner":expected.0,"project":expected.1,"workspace":name,"access":token.token}))
+    Ok(json!({"owner":expected.0,"project":expected.1,"workspace":name,"access":token.token,"repository":repository}))
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn verifier_entry(account:Uuid,project:Uuid,feed:Uuid) -> Result<keyring::Entry> {
+    Ok(keyring::Entry::new("studio.mags.verifier.v1",&format!("{account}/{project}/{feed}"))?)
+}
+
+#[cfg(any(target_os = "macos", windows))]
+pub(super) fn read_verifier_key(account:Uuid,project:Uuid,feed:Uuid) -> Option<studio_core::engine::VerifierKey> {
+    let _guard=GUARD.lock().ok()?;
+    #[cfg(target_os = "macos")]
+    let _silent=crate::keychain::SilentAccess::begin().ok()?;
+    let record=zeroize::Zeroizing::new(verifier_entry(account,project,feed).ok()?.get_secret().ok()?);
+    studio_core::engine::VerifierKey::from_record(&record).ok()
+}
+
+#[cfg(any(target_os = "macos", windows))]
+pub(super) fn install_verifier_key(root:&Path,account:Uuid,project:Uuid,feed:Uuid,record:&[u8]) -> Result<()> {
+    let expected=(account.to_string(),project.to_string());
+    let parsed=studio_core::engine::VerifierKey::from_record(record)?;
+    let grant=companion_grant(root,&expected)?;
+    ensure!(grant["owner"].as_str()==Some(expected.0.as_str()));
+    drop(grant);
+    let _guard=GUARD.lock().map_err(|_|anyhow::anyhow!("locked"))?;
+    let enrollment=studio_core::config::studio_config_dir().context("Configuration unavailable")?
+        .join("verifier-key-enrollment.lock");
+    let lock=std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(enrollment)?;
+    lock.lock()?;
+    ensure!(binding(root).as_ref()==Some(&expected) && !studio_core::config::account_migration_held(root),
+            "Project account changed during enrollment");
+    #[cfg(target_os = "macos")]
+    let _silent=crate::keychain::SilentAccess::begin()?;
+    let entry=verifier_entry(account,project,feed)?;
+    match entry.get_secret() {
+        Ok(previous) => {
+            let previous=zeroize::Zeroizing::new(previous);
+            let current=studio_core::engine::VerifierKey::from_record(&previous)?;
+            if previous.as_slice()==record {return Ok(())}
+            ensure!(parsed.revision>current.revision,"Verifier enrollment would reuse a key revision");
+        }
+        Err(keyring::Error::NoEntry) => {}
+        Err(error) => return Err(error.into()),
+    }
+    entry.set_secret(record)?;
+    Ok(())
 }
 fn activity_page_digest(rows: &[Value]) -> Result<String> {
     use std::collections::BTreeMap;

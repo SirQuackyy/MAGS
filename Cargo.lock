@@ -2065,6 +2065,7 @@ dependencies = [
  "ureq",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -6302,6 +6303,7 @@ dependencies = [
  "ureq",
  "uuid",
  "walkdir 3.1.0",
+ "zeroize",
  "zip",
 ]
 

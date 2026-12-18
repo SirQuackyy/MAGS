@@ -120,7 +120,7 @@ impl Studio {
             &expected,
             &pending.head,
             &pending.checks,
-            pending.runs,
+            super::ExecutableEvidence::Local(pending.runs),
         )?;
         self.remember_checks(id, checked, Some(pin), None, pending.checks);
         self.emit(StudioEvent::MergeQueue{idea:id.into(),ok:true,message:

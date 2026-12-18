@@ -67,6 +67,15 @@ pub(in crate::engine) fn cached_lfs<'a>(
     bytes: &'a [u8],
     path: &str,
 ) -> Result<Option<(PathBuf, &'a str, u64)>> {
+    cached_lfs_with_cache(common, None, bytes, path)
+}
+
+pub(super) fn cached_lfs_with_cache<'a>(
+    common: &Path,
+    objects: Option<&Path>,
+    bytes: &'a [u8],
+    path: &str,
+) -> Result<Option<(PathBuf, &'a str, u64)>> {
     const PREFIX: &[u8] = b"version https://git-lfs.github.com/spec/v1";
     if !bytes.starts_with(PREFIX) {
         return Ok(None);
@@ -94,8 +103,14 @@ pub(in crate::engine) fn cached_lfs<'a>(
         .filter(|size| *size < u64::MAX)
         .with_context(|| format!("Invalid LFS size for {path}"))?;
     ensure!(lines.next().is_none(), "Unsupported LFS pointer for {path}");
-    let mut cache = common.to_owned();
-    for part in ["lfs", "objects", &hash[..2], &hash[2..4]] {
+    let mut cache = if let Some(objects) = objects {
+        ensure!(objects.symlink_metadata()?.is_dir() && objects.canonicalize()? == objects,
+                "Missing or unsafe hosted LFS cache");
+        objects.to_owned()
+    } else {
+        directory(&directory(common, "lfs", false)?, "objects", false)?
+    };
+    for part in [&hash[..2], &hash[2..4]] {
         cache = directory(&cache, part, false)
             .with_context(|| format!("Missing or unsafe cached LFS object for {path}"))?;
     }
