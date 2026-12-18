@@ -652,6 +652,11 @@ struct Connections:View {
                 } header:{heading(s.openRequests.count==1 ? "Unconfirmed request":"Unconfirmed requests")}
             }
             if let result {Text(result).foregroundStyle(Color.quiet)}
+            if let project = s.profile?.project, account.owner != nil {
+                NavigationLink { EngineAccuracy(project: project) } label: {
+                    Label("Unity comparisons", systemImage: "chart.xyaxis.line")
+                }
+            }
             NavigationLink("View request history"){RequestHistory()}
             Button("Refresh connections"){Task{await refresh()}}.disabled(checking)
         }.listStyle(.plain).navigationTitle("Connections").navigationBarTitleDisplayMode(.large)
