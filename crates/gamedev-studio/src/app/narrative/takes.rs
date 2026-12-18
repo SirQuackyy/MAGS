@@ -75,9 +75,24 @@ impl StudioApp {
             )
             .flex_shrink_0()
             .tab_index(0)
-            .on_click(cx.listener(move |app, _, _, cx| {
+            .on_click(cx.listener(move |app, _, window, cx| {
                 if app.owns_voice_take(&owner) {
                     app.load_voice_takes(line.clone(), cx);
+                    let visit = app.narrative_ui.voice_take.visit.clone();
+                    cx.on_next_frame(window, move |app, window, cx| {
+                        let current = app.narrative_ui.voice_take.visit.as_ref();
+                        if app.tab == Tab::Narrative
+                            && visit
+                                .as_ref()
+                                .zip(current)
+                                .is_some_and(|(old, now)| Arc::ptr_eq(old, now))
+                        {
+                            if let Some(anchor) = app.nav.sections.anchor("Voice takes") {
+                                anchor.scroll_to(window, cx);
+                                cx.notify();
+                            }
+                        }
+                    });
                 }
             })),
         )
@@ -139,7 +154,6 @@ impl StudioApp {
             .p_2()
             .rounded_md()
             .bg(rgb(PANEL))
-            .child(div().text_sm().child("Recorded voice takes"))
             .child(
                 div()
                     .text_xs()

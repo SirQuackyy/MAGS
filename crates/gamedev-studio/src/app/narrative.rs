@@ -244,7 +244,9 @@ impl StudioApp {
                 .children(here.into_iter().enumerate().map(|(i, f)| finding_row(10_000 + i, f)))
                 .children(sel_lines.into_iter().map(|line| self.dialogue_voice_line(line, cx)));
         }
-        root = root.children(self.voice_take_review(cx));
+        if let Some(takes) = self.voice_take_review(cx) {
+            root = root.child(desk.heading("Voice takes", "Recorded voice takes")).child(takes);
+        }
 
         // findings
         root = root.child(desk.heading("Findings", SharedString::from(format!("FINDINGS ({})", report.findings.len()))));
