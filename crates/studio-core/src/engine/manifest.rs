@@ -1054,15 +1054,20 @@ mod tests {
 
     #[tokio::test]
     async fn clean_read_only_review_adopts_only_a_requested_repair() -> Result<()> {
-        exercise_review_repair(false).await
+        exercise_review_repair(false, false).await
     }
 
     #[tokio::test]
     async fn verified_return_resumes_only_its_cancelled_dependents() -> Result<()> {
-        exercise_review_repair(true).await
+        exercise_review_repair(true, false).await
     }
 
-    async fn exercise_review_repair(adopt: bool) -> Result<()> {
+    #[tokio::test]
+    async fn restart_checks_an_adopted_repair_with_no_tasks_left() -> Result<()> {
+        exercise_review_repair(true, true).await
+    }
+
+    async fn exercise_review_repair(adopt: bool, terminal: bool) -> Result<()> {
         let dir = init_repo();
         let (tx, _rx) = crate::events::channel();
         let s = Studio::open(dir.path(), StudioConfig::default(), tx).await?;
@@ -1089,14 +1094,19 @@ mod tests {
         let mut still_blocked = dependent.clone();
         still_blocked.id = "another-blocker".into();
         still_blocked.deps.push(cancelled.id.clone());
-        bp.tasks.extend([review, dependent, cancelled, still_blocked]);
+        bp.tasks.push(review);
+        if !terminal {
+            bp.tasks.extend([dependent, cancelled, still_blocked]);
+        }
         s.db.set_blueprint(&id, &bp)?;
         s.db.set_gate(&id, GateState::Approved)?;
         let dag = bp.to_dag()?;
         s.db.save_tasks(&id, &dag.nodes().cloned().collect::<Vec<_>>(), None)?;
         s.worktrees.ensure_integration_branch(&id)?;
         s.bind_plan(&id, &bp)?;
-        s.db.set_task_status(&id, "already-cancelled", TaskStatus::Cancelled)?;
+        if !terminal {
+            s.db.set_task_status(&id, "already-cancelled", TaskStatus::Cancelled)?;
+        }
         let plan = s.execution_plan(&id)?.unwrap();
         let mut producer = dag.get("core").unwrap().clone();
         let mut reviewer = dag.get("review-core").unwrap().clone();
@@ -1150,7 +1160,7 @@ mod tests {
         let returns = s.db.meta_prefixed(&format!("repair-return-v1:{repair_id}:"))?;
         assert_eq!(returns.len(), 1, "{:?}", s.db.meta_get(&format!("merge-blocked:{repair_id}"))?);
         let returned: Value = serde_json::from_str(&returns[0].1)?;
-        assert!(returned["heldDependents"]["after-review"].is_i64());
+        assert_eq!(returned["heldDependents"]["after-review"].is_i64(), !terminal);
         assert!(returned["heldDependents"]["already-cancelled"].is_null());
         let parent_receipt: Delivery = serde_json::from_value(returned["parentDeliveries"]["producer"].clone())?;
         let review_receipt: Delivery = serde_json::from_value(returned["parentDeliveries"]["review"].clone())?;
@@ -1163,11 +1173,59 @@ mod tests {
         assert_eq!(s.delivery(&id, "core")?.unwrap().commit, original.commit);
         assert_eq!(s.db.meta_get(&format!("inputs-v1:{id}:review-core"))?, Some(before.clone()));
         assert!(!s.record_verified_repair_return(&repair_id)?);
+        if terminal {
+            let attempts: Vec<_> = s.db.tasks(&id)?.into_iter().map(|(node, _, _)| node.attempts).collect();
+            assert!(s.adopt_verified_repair_return(&repair_id)?);
+            assert!(s.db.meta_get(&format!("repair-adoption-recheck-v1:{id}"))?.is_some());
+            assert!(s.db.meta_get(&format!("merge-done:{id}"))?.is_none());
+            s.shutdown().await;
+            drop(s);
+            let (tx, _rx) = crate::events::channel();
+            let s = Studio::open(dir.path(), StudioConfig::default(), tx).await?;
+            assert_eq!(s.resume_incomplete()?, 1);
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    if let Some(reason) = s.db.meta_get(&format!("merge-blocked:{id}"))? {
+                        anyhow::bail!("Recovered integration was blocked: {reason}");
+                    }
+                    if s.db.meta_get(&format!("merge-done:{id}"))?.is_some() {
+                        return Ok::<(), anyhow::Error>(());
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }).await??;
+            let tasks = s.db.tasks(&id)?;
+            assert_eq!(tasks.len(), 2);
+            assert!(tasks.iter().all(|(node, _, _)| node.status == TaskStatus::Done));
+            assert_eq!(tasks.iter().map(|(node, _, _)| node.attempts).collect::<Vec<_>>(), attempts);
+            s.shutdown().await;
+            return Ok(());
+        }
         if adopt {
             let old_path = implementation.join(FILE);
             let original_attempts = s.load_dag(&id)?.get("core").unwrap().attempts;
-            assert!(s.adopt_verified_repair_return(&repair_id)?);
+            assert_eq!(s.pending_repair_returns()?, vec![(repair_id.clone(), id.clone())]);
+            assert!(s.reserve_execution(&id));
+            let busy = s.executing_reservation(&id);
+            assert!(!s.service_repair_returns()?);
+            assert_eq!(s.pending_repair_returns()?, vec![(repair_id.clone(), id.clone())]);
+            drop(busy);
+            s.db.meta_set(&format!("mags-pause:{id}"), "yes")?;
+            assert!(s.pending_repair_returns()?.is_empty());
+            assert!(!s.service_repair_returns()?);
+            s.shutdown().await;
+            drop(s);
+            let (tx, _rx) = crate::events::channel();
+            let s = Studio::open(dir.path(), StudioConfig::default(), tx).await?;
+            assert!(s.pending_repair_returns()?.is_empty());
+            s.db.meta_delete(&format!("mags-pause:{id}"))?;
+            assert_eq!(s.pending_repair_returns()?, vec![(repair_id.clone(), id.clone())]);
+            s.db.meta_set("account-auto-hold", "yes")?;
+            assert!(!s.service_repair_returns()?);
+            s.db.meta_delete("account-auto-hold")?;
+            assert!(s.service_repair_returns()?);
             assert!(!s.adopt_verified_repair_return(&repair_id)?);
+            assert!(s.pending_repair_returns()?.is_empty());
             let graph = s.load_dag(&id)?;
             assert_eq!(graph.get("review-core").unwrap().status, TaskStatus::Done);
             assert_eq!(graph.get("after-review").unwrap().status, TaskStatus::Pending);

@@ -373,6 +373,11 @@ impl Studio {
         }
         let Ok(policy)=self.can_automate() else { return Ok(()) };
         if crate::config::account_migration_held(&self.paths.root) { return Ok(()); }
+        match self.service_repair_returns() {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(error) => self.log(Level::Warn, "review", format!("Repair adoption: {error:#}")),
+        }
         if self.finish_ready()? { return Ok(()); }
         // Only resume a fully checked, still-pinned candidate held solely for
         // external signatures. The usual merge policy still controls Apply.

@@ -88,22 +88,60 @@ impl Studio {
             Ok(false) => {}
             Err(error) => self.log(Level::Warn, "review", format!("Could not return repair {idea}: {error:#}")),
         }
-        if adopt {
-            let outcome = (|| -> Result<Option<String>> {
-                let Some(raw) = self.db.meta_get(&format!("repair-draft-link:{idea}"))? else { return Ok(None) };
-                let link: Link = serde_json::from_str(&raw)?;
-                Ok(self.adopt_verified_repair_return(idea)?.then_some(link.parent))
-            })();
-            match outcome {
-                Ok(Some(parent)) => {
+        if adopt && self.can_automate().is_ok()
+            && !crate::config::account_migration_held(&self.paths.root)
+        {
+            if let Err(error) = self.service_repair_returns() {
+                self.log(Level::Warn, "review", format!("Repair adoption: {error:#}"));
+            }
+        }
+    }
+
+    /// Use the same durable queue for immediate return and periodic replay.
+    /// The queue only selects work. Adoption re-verifies the proof and every
+    /// status and revision it uses before committing any parent changes.
+    pub(in crate::engine) fn service_repair_returns(self: &Arc<Self>) -> Result<bool> {
+        if self.db.meta_get("account-auto-hold")?.as_deref() == Some("yes") {
+            return Ok(false);
+        }
+        let mut failure = None;
+        for (idea, parent) in self.pending_repair_returns()? {
+            if self.executing.lock().contains(&parent) || self.budget.blocks_idea(&parent) {
+                continue;
+            }
+            match self.adopt_verified_repair_return(&idea) {
+                Ok(true) => {
                     self.log(Level::Info, "review", format!("Adopted verified repair {idea} in {parent}."));
                     self.emit(StudioEvent::BacklogChanged);
                     tokio::spawn(self.clone().execute(parent));
+                    return Ok(true);
                 }
-                Ok(None) => {}
-                Err(error) => self.log(Level::Warn, "review", format!("Repair adoption for {idea}: {error:#}")),
+                Ok(false) => {}
+                Err(error) => {
+                    failure.get_or_insert_with(|| error.context(format!("Repair {idea} for {parent}")));
+                }
             }
         }
+        failure.map_or(Ok(false), Err)
+    }
+
+    pub(in crate::engine) fn pending_repair_returns(&self) -> Result<Vec<(String, String)>> {
+        let prefix = "repair-return-pending-v1:";
+        self.db.with(|db| {
+            let mut stmt = db.prepare(
+                "SELECT substr(q.key,length(?1)+1),q.value FROM meta q
+                 WHERE q.key>=?1 AND q.key<'repair-return-pending-v1;'
+                   AND NOT EXISTS(SELECT 1 FROM dispatch_binding_v2 WHERE mode='strict')
+                   AND NOT EXISTS(SELECT 1 FROM dispatch_journal_v2 WHERE idea=q.value)
+                   AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=q.value AND status='running')
+                   AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN
+                       ('mags-pause:'||q.value,'mags-cancelled:'||q.value,'mags-deleted:'||q.value,
+                        'merge-done:'||q.value,'main-merge:'||q.value,'discarded:'||q.value))
+                 ORDER BY q.key",
+            )?;
+            let rows = stmt.query_map([prefix], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect()
+        })
     }
 
     /// A verified repair is a separate result. Recording the handoff never
@@ -121,6 +159,7 @@ impl Studio {
         let Some(raw_link) = self.db.meta_get(&link_key)? else { return Ok(false) };
         let link: Link = serde_json::from_str(&raw_link)?;
         let adoption = format!("repair-adopted-v1:{idea}");
+        let queued = format!("repair-return-pending-v1:{idea}");
         if self.db.meta_get(&adoption)?.is_some() { return Ok(false); }
         let _parent = if adopt {
             if !self.reserve_execution(&link.parent) { return Ok(false); }
@@ -248,6 +287,9 @@ impl Studio {
             let key = format!("repair-return-v1:{idea}:{digest}");
             let inserted = tx.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?1,?2)",
                 params![key, result.to_string()])?;
+            if review_sequence.is_some() {
+                tx.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?1,?2)", params![queued,link.parent])?;
+            }
             if adopt {
                 // Account-managed completions need an authoritative cloud
                 // adoption receipt. Do not rewrite a closed dispatch locally.
@@ -312,7 +354,13 @@ impl Studio {
                     AND (EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status='pending')
                          OR NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status!='done'))",
                     [&link.parent])?;
+                // Queue the final check durably when there are no successors
+                // left to run. Ordinary restart recovery skips terminal DAGs.
+                tx.execute("INSERT INTO meta(key,value) SELECT 'repair-adoption-recheck-v1:'||?1,?2
+                    WHERE NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status!='done')",
+                    params![link.parent,key])?;
                 tx.execute("INSERT INTO meta(key,value) VALUES(?1,?2)", params![adoption,key])?;
+                tx.execute("DELETE FROM meta WHERE key=?1", [&queued])?;
             }
             tx.commit()?;
             Ok(adopt || inserted == 1)

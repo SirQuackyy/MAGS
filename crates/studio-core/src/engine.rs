@@ -2237,6 +2237,11 @@ impl Studio {
         // Keep the execution reservation until the entire merge settles.
         if done == total && total > 0 {
             self.clone().merge_queue(&idea, true).await;
+            let recorded = ["merge-done", "merge-blocked"].into_iter().any(|key|
+                self.db.meta_get(&format!("{key}:{idea}")).is_ok_and(|value| value.is_some()));
+            if recorded {
+                let _ = self.db.meta_delete(&format!("repair-adoption-recheck-v1:{idea}"));
+            }
             // Keep ownership until the entire repair and recheck have settled.
             // Never sweep pre-existing reviews or restart completed tasks.
             if self.cfg.read().autopilot.auto_resolve_conflicts {
@@ -3301,7 +3306,13 @@ impl Studio {
             if executing.contains(&idea.id) { continue; }
             let tasks = self.db.tasks(&idea.id)?;
             if tasks.iter().all(|(t, _, _)| t.status.is_terminal()) {
-                continue;
+                let repair_recheck = self.db.meta_get(&format!("repair-adoption-recheck-v1:{}", idea.id))?.is_some()
+                    && self.db.meta_get(&format!("merge-done:{}", idea.id))?.is_none()
+                    && self.ensure_open_workflow(&idea.id).is_ok()
+                    && !self.db.manually_paused(&idea.id, None)?;
+                if !repair_recheck {
+                    continue;
+                }
             }
             for (t, _, _) in &tasks {
                 if t.status == TaskStatus::Running {
