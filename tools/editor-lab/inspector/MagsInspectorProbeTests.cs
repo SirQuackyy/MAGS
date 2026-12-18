@@ -97,6 +97,47 @@ public sealed class MagsInspectorProbeTests
     object Actual(string path) => probe.GetField(path).GetValue(target);
 
     [Test]
+    public void ScriptHashPreservesExactHexAndUndoesOnce()
+    {
+        const string path = "contentDigest";
+        const string edited = "89abcdef012345670123456789abcdef";
+        var before = Row(path, out int page);
+        var original = (Hash128)Actual(path);
+        Assert.AreEqual("hash128", (string)before["kind"]);
+        Assert.IsTrue((bool)before["editable"]);
+        Assert.AreEqual(original.ToString(), (string)before["value"]);
+        JObject Change(JToken value)
+        {
+            var request = Request(path, "hash128", value);
+            request["page"] = 0;
+            request["propertyPage"] = page;
+            request["previousHash"] = original.ToString();
+            return request;
+        }
+        var group = Undo.GetCurrentGroup();
+        Reject(() => Apply(Change("89abcdef012345670123456789abcdeg")));
+        Reject(() => Apply(Change(" " + edited)));
+        var unreviewed = Change(edited);
+        unreviewed.Remove("propertyPage");
+        Reject(() => Apply(unreviewed));
+        var staleValue = Change(edited);
+        staleValue["previousHash"] = edited;
+        Reject(() => Apply(staleValue));
+        Assert.AreEqual(group, Undo.GetCurrentGroup());
+        Assert.AreEqual(original, Actual(path));
+        var valid = Change(edited.ToUpperInvariant());
+        Apply(valid);
+        Assert.AreEqual(edited, (string)Row(path)["value"]);
+        Assert.AreEqual(Hash128.Parse(edited), Actual(path));
+        Assert.AreEqual(43, Actual("untouched"));
+        Reject(() => Apply(valid));
+        Undo.PerformUndo();
+        Assert.AreEqual(original, Actual(path));
+        Undo.PerformRedo();
+        Assert.AreEqual(Hash128.Parse(edited), Actual(path));
+    }
+
+    [Test]
     public void NonSequentialEnumChoiceSkipsIntermediateWritesAndUndoesOnce()
     {
         // The inline preview occupies two pages before the editable sibling.

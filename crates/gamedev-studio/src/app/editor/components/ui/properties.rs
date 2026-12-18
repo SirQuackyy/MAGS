@@ -32,6 +32,7 @@ fn can_edit(key: &str, p: &Value) -> bool {
         "string" => value
             .as_str()
             .is_some_and(|s| s.encode_utf16().count() <= 256),
+        "hash128" => value.as_str().is_some_and(field::valid_hash),
         "vector2" => vector(value, 2),
         "vector3" => vector(value, 3),
         "color" => swatch(p).is_some(),

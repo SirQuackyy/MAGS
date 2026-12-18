@@ -120,6 +120,13 @@ fn prepare_field_edit(request: &mut Value, text: &str) -> Result<()> {
         let n = value.as_str().unwrap_or_default().parse::<f64>()?;
         request["numberBits"] = json!(format!("{:016x}", n.to_bits()));
     }
+    if kind == "hash128" {
+        ensure!(
+            request["value"].as_str().is_some_and(valid_hash),
+            "The current hash is unavailable. Refresh Inspector."
+        );
+        request["previousHash"] = request["value"].clone();
+    }
     if request.get("elementEdit").is_some() {
         request["op"] = json!(element::OP);
         request.as_object_mut().unwrap().remove("label");
@@ -128,6 +135,10 @@ fn prepare_field_edit(request: &mut Value, text: &str) -> Result<()> {
     }
     request["value"] = value;
     Ok(())
+}
+
+pub(super) fn valid_hash(text: &str) -> bool {
+    text.len() == 32 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 pub(super) fn parse(kind: &str, text: &str) -> Result<Value> {
@@ -196,6 +207,10 @@ pub(super) fn parse(kind: &str, text: &str) -> Result<Value> {
             Value::Array(values)
         }
         "float" => real(text)?,
+        "hash128" => {
+            ensure!(valid_hash(text), "Enter exactly 32 hexadecimal characters.");
+            json!(text.to_ascii_lowercase())
+        }
         "string" => {
             ensure!(
                 text.encode_utf16().count() <= 256 && !text.contains(['\r', '\n', '\0']),
@@ -785,6 +800,25 @@ fn coordinate_inputs_round_trip_integer_limits_and_reject_unrepresentable_sizes(
     ] {
         assert!(parse(kind, input).is_err(), "{kind} {input}");
     }
+}
+
+#[test]
+fn hash_fields_accept_exact_hex_and_keep_the_reviewed_value() {
+    let canonical = "0123456789abcdef0123456789abcdef";
+    assert_eq!(parse("hash128", &canonical.to_uppercase()).unwrap(), json!(canonical));
+    assert!(parse("hash128", "00000000000000000000000000000000").is_ok());
+    for input in [
+        "0123456789abcdef0123456789abcde",
+        "0123456789abcdef0123456789abcdeg",
+        " 0123456789abcdef0123456789abcdef",
+        "０123456789abcdef0123456789abcdef",
+    ] {
+        assert!(parse("hash128", input).is_err());
+    }
+    let mut draft = json!({"op":"edit","kind":"hash128","value":canonical});
+    prepare_field_edit(&mut draft, "00000000000000000000000000000000").unwrap();
+    assert_eq!(draft["previousHash"], canonical);
+    assert_eq!(draft["op"], "set");
 }
 
 #[test]

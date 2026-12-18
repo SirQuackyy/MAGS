@@ -264,6 +264,15 @@ namespace Studio.AgentBridge
                 !field.IsDefined(typeof(RangeAttribute),false) && !field.IsDefined(typeof(MinAttribute),false);
         }
 
+        internal static bool ScriptHash(SerializedProperty p)
+        {
+            if (p.propertyType!=SerializedPropertyType.Hash128 || p.depth!=0 ||
+                !(p.serializedObject.targetObject is MonoBehaviour)) return false;
+            var field=ScriptField(p);
+            return field?.FieldType==typeof(Hash128) && !field.IsInitOnly &&
+                !field.IsDefined(typeof(RangeAttribute),false) && !field.IsDefined(typeof(MinAttribute),false);
+        }
+
         static void CheckLimits(SerializedProperty p,double value)
         {
             var field=ScriptField(p);
@@ -495,6 +504,16 @@ namespace Studio.AgentBridge
                         throw new CliException("Choose a listed enum option.");
                     p.enumValueIndex=index;
                     break;
+                case "hash128":
+                    var hashText=value?.Type==JTokenType.String ? (string)value : null;
+                    if (!ScriptHash(p) || hashText==null || hashText.Length!=32 ||
+                        hashText.Any(ch=>!(ch>='0' && ch<='9') && !(ch>='a' && ch<='f') && !(ch>='A' && ch<='F')))
+                        throw new CliException("Enter exactly 32 hexadecimal characters.");
+                    var hash=Hash128.Parse(hashText);
+                    if (!string.Equals(hash.ToString(),hashText,StringComparison.OrdinalIgnoreCase))
+                        throw new CliException("Unity could not preserve this hash value.");
+                    p.hash128Value=hash;
+                    break;
                 case "string":
                     if (value?.Type!=JTokenType.String || ((string)value).Length>256 || ((string)value).Contains('\0'))
                         throw new CliException("Enter text up to 256 characters without nulls.");
@@ -647,6 +666,10 @@ namespace Studio.AgentBridge
                 throw new CliException("Field is read-only. Refresh Inspector.");
             if ((string)info["kind"]=="summary" && (args["kind"]?.Type!=JTokenType.String || (string)args["kind"]!=kind))
                 throw new CliException("Field type changed. Refresh Inspector.");
+            if ((kind=="hash128" || (string)args["kind"]=="hash128" || args["previousHash"]!=null) &&
+                (kind!="hash128" || (string)args["kind"]!=kind || args["page"]==null ||
+                    args["propertyPage"]==null || !JToken.DeepEquals(args["previousHash"],info["value"])))
+                throw new CliException("Hash field changed. Refresh Inspector.");
             // Script rotations and ordinary four-float values must never be
             // interchangeable. Match the full reviewed quaternion, even its sign.
             if (kind=="Quaternion" || (string)args["kind"]=="Quaternion" || args["previousRotation"]!=null)

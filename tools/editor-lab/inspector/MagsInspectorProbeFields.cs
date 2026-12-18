@@ -64,4 +64,5 @@ public sealed class MagsInspectorProbeFields : MonoBehaviour
     public Vector4[] weights = { Vector4.zero };
     [Tooltip("Use Unity for attributed collections.")] public int[] specialItems = { 4, 5 };
     [HideInInspector] public int[] secretItems = { 6, 7 };
+    public Hash128 contentDigest = new Hash128(1u, 2u, 3u, 4u);
 }

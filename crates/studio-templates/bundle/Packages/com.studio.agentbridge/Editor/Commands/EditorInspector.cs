@@ -259,7 +259,7 @@ namespace Studio.AgentBridge
                         p.propertyType != SerializedPropertyType.LayerMask || layers == null || layers.Count != 32)
                         return null;
                     break;
-                case "bool": case "int": case "float": case "enum": case "string":
+                case "bool": case "int": case "float": case "enum": case "string": case "hash128":
                 case "vector2": case "vector3": case "vector4": case "color":
                 case "Vector2Int": case "Vector3Int": case "Rect": case "RectInt":
                 case "Bounds": case "BoundsInt": case "Quaternion":
@@ -302,6 +302,11 @@ namespace Studio.AgentBridge
             writer.Write(asset);
             writer.Write(AssetDatabase.GetAssetDependencyHash(asset).ToString());
             writer.Write(field.contentHash.ToString());
+            if (p.propertyType == SerializedPropertyType.Hash128)
+            {
+                writer.Write(p.hash128Value.ToString());
+                writer.Write(field.hash128Value.ToString());
+            }
             // A layer rename does not alter either serialized property.
             // Seal every slot, even unnamed or currently unselected ones.
             if (layers != null)
@@ -735,6 +740,11 @@ namespace Studio.AgentBridge
                     reference = Reference(p.serializedObject.targetObject as Component, obj, missing);
                     value = reference["value"];
                     reason = (string)reference["reason"];
+                    break;
+                case SerializedPropertyType.Hash128:
+                    value = p.hash128Value.ToString();
+                    if (EditorInspectorEdit.ScriptHash(p)) kind = "hash128";
+                    else if (writable) reason = "Edit this hash in Unity.";
                     break;
                 case SerializedPropertyType.ManagedReference:
                     // Report the dynamic type without dereferencing an arbitrary
