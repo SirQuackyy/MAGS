@@ -8,6 +8,7 @@ final class WorkspaceUITests:XCTestCase {
         if name.contains("testAutomaticReconnect") {app.launchArguments.append("--check-reconnect")}
         if name.contains("testLiveList") {app.launchArguments.append("--check-live-list")}
         if name.contains("testQuarantinedTaskReceipt") {app.launchArguments.append("--check-quarantined")}
+        if name.contains("testRepairNeededTaskReceipt") {app.launchArguments.append("--check-repair-needed")}
         if name.contains("testDevlogReceiptRecovery") {app.launchEnvironment["MAGS_TEST_VIDEO_RECEIPT"]="pending"}
         app.launch()
     }
@@ -198,6 +199,12 @@ final class WorkspaceUITests:XCTestCase {
         shot("Recovered cloud video")
     }
     func testQuarantinedTaskReceipt(){
+        checkTaskReceipt(containing:"An operator closed this attempt")
+    }
+    func testRepairNeededTaskReceipt(){
+        checkTaskReceipt(containing:"waits for a verified repair")
+    }
+    private func checkTaskReceipt(containing message:String) {
         button("editor.tab.Runs").tap()
         button("Active").tap()
         labelled("Salvage pickups").tap()
@@ -213,7 +220,7 @@ final class WorkspaceUITests:XCTestCase {
         }
         XCTAssertTrue(check.isHittable)
         check.tap()
-        let receipt=app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "An operator closed this attempt")).firstMatch
+        let receipt=app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", message)).firstMatch
         if !receipt.waitForExistence(timeout:5) { app.swipeUp() }
         XCTAssertTrue(receipt.waitForExistence(timeout:12))
     }

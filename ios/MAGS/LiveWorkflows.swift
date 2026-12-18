@@ -1046,6 +1046,8 @@ struct TaskExecutionCheck: View {
             switch record.state {
             case "outcome-pending":
                 message="A desktop received permission to run this task. The cloud is still waiting for its outcome. Reconnect the original desktop to recover its result."
+            case "repair-needed":
+                message="The check found a problem in the task’s output. The original attempt is saved while MAGS waits for a verified repair."
             case "quarantined":
                 message="An operator closed this attempt after verifying it stopped and reconciling its results and effects. This attempt is closed without a retry."
             case "done": message="The cloud recorded a completion receipt for this task."

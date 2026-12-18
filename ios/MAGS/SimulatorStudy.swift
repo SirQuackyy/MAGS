@@ -161,10 +161,12 @@ enum SimulatorStudy {
                             "stamp":task.updated,"nodes":try JSONSerialization.jsonObject(with:nodes)]
                 }
                 if query?["action"] as? String == "task-execution" {
-                    guard ProcessInfo.processInfo.arguments.contains("--check-quarantined"),
-                          query?["feed"] as? String == mac,query?["idea"] as? String == "salvage",
+                    let arguments=ProcessInfo.processInfo.arguments
+                    let state=arguments.contains("--check-repair-needed") ? "repair-needed" :
+                        arguments.contains("--check-quarantined") ? "quarantined" : nil
+                    guard let state,query?["feed"] as? String == mac,query?["idea"] as? String == "salvage",
                           query?["task"] as? String == "ui" else {throw Issue.disabledPreview}
-                    bytes=Data(#"{"state":"quarantined","attempt":0}"#.utf8)
+                    bytes=try JSONSerialization.data(withJSONObject:["state":state,"attempt":0])
                 } else if let id=query?["run"] as? String {
                     let selected=rows.filter{($0["id"] as? String)==id}
                     let after=query?["after"] as? Int64 ?? 0
