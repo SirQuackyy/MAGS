@@ -184,7 +184,7 @@ namespace Studio.AgentBridge
                 throw new CliException(
                     "no C# compiler is available for eval. Either install the Roslyn scripting DLLs " +
                     "(Microsoft.CodeAnalysis.CSharp.Scripting, see the package README) or make sure the Unity install contains " +
-                    "Data/DotNetSdkRoslyn/csc.dll with Data/NetCoreRuntime/dotnet, or MonoBleedingEdge's csc.exe.");
+                    "a complete DotNetSdk under Resources/Scripting, DotNetSdkRoslyn with NetCoreRuntime, or MonoBleedingEdge's csc.exe.");
             }
             compilerLabel = compiler.Label;
 
@@ -319,6 +319,41 @@ namespace Studio.AgentBridge
             }
         }
 
+        // Unity 6.5 ships the SDK under Resources/Scripting on macOS.
+        // Use the matching host from the same Editor even when PATH contains another SDK.
+        static Compiler BundledSdk(string contents, bool windows)
+        {
+            foreach (string root in new[] {
+                Path.Combine(contents, "Resources", "Scripting"),
+                Path.Combine(contents, "Scripting"),
+                contents
+            })
+            {
+                string home = Path.Combine(root, "DotNetSdk");
+                string host = Path.Combine(home, windows ? "dotnet.exe" : "dotnet");
+                string sdk = Path.Combine(home, "sdk");
+                if (!File.Exists(host) || !Directory.Exists(sdk)) continue;
+                string[] versions;
+                try { versions = Directory.GetDirectories(sdk); }
+                catch (IOException) { continue; }
+                catch (UnauthorizedAccessException) { continue; }
+                Version newest = null;
+                string compiler = null;
+                foreach (string dir in versions)
+                {
+                    if (!Version.TryParse(Path.GetFileName(dir), out var version) ||
+                        (newest != null && version <= newest)) continue;
+                    string file = Path.Combine(dir, "Roslyn", "bincore", "csc.dll");
+                    if (!File.Exists(file)) continue;
+                    newest = version;
+                    compiler = file;
+                }
+                if (compiler != null)
+                    return new Compiler { FileName = host, ArgumentPrefix = Quote(compiler), Label = "csc (Unity SDK " + newest + ")" };
+            }
+            return null;
+        }
+
         static Compiler Locate()
         {
             if (s_located) return s_compiler;
@@ -332,6 +367,9 @@ namespace Studio.AgentBridge
             string dotnet = Path.Combine(contents, "NetCoreRuntime", windows ? "dotnet.exe" : "dotnet");
             if (File.Exists(cscDll) && File.Exists(dotnet))
                 return s_compiler = new Compiler { FileName = dotnet, ArgumentPrefix = Quote(cscDll), Label = "csc (DotNetSdkRoslyn)" };
+
+            var sdk = BundledSdk(contents, windows);
+            if (sdk != null) return s_compiler = sdk;
 
             // Older Editors: Tools/Roslyn/csc.exe (a .NET Framework executable).
             string toolsCsc = Path.Combine(contents, "Tools", "Roslyn", "csc.exe");

@@ -3,6 +3,10 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.10.2]
+
+- Locate the C# compiler in Unity 6.5's bundled SDK for live evaluation on macOS.
+
 ## [0.10.1]
 
 - Report failed test setup and separate the wait for a start callback from test execution and Editor shutdown.

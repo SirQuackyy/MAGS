@@ -22,3 +22,12 @@ python3 tools/unity-check/api_check.py --unity Editor/Data crates/studio-templat
 
 On Windows with Unity installed, point `--unity` at `C:\Program Files\Unity\Hub\Editor\<version>\Editor\Data`.
 CI runs both against 2022.3, 6000.3 and 6000.7 (`.github/workflows/unity-csharp.yml`).
+
+On a Mac with Unity 6.5, run the compiler fallback against the installed Mono and SDK.
+The probe supplies the Editor path and a temporary output folder, then runs the
+bridge's snippet compiler and checks the value returned by its generated assembly.
+It does not launch the Editor or require a project.
+
+```sh
+python3 tools/unity-check/eval_sdk.py /Applications/Unity/Hub/Editor/6000.5.10f1-arm64/Unity.app/Contents
+```

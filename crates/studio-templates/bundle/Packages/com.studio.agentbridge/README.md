@@ -120,7 +120,10 @@ domain.
    project does not already contain) into `Assets/Plugins/Editor/Roslyn/`, with
    the plugin importer limited to the **Editor** platform (NuGetForUnity works
    too). Only add assemblies that are missing; duplicates cause compile errors.
-2. **The compiler bundled with the Editor**: `Data/DotNetSdkRoslyn/csc.dll`
+2. **The compiler bundled with the Editor**. Unity 6.5 on macOS supplies
+   `Resources/Scripting/DotNetSdk/dotnet` and
+   `DotNetSdk/sdk/<version>/Roslyn/bincore/csc.dll`. Other layouts include
+   `Data/DotNetSdkRoslyn/csc.dll`
    run by `Data/NetCoreRuntime/dotnet`, or older `Tools/Roslyn/csc.exe` /
    `MonoBleedingEdge` `csc.exe`. The snippet is wrapped in a static method,
    compiled to `Library/AgentBridge/eval/<id>.dll` (~1–3 s), and loaded
