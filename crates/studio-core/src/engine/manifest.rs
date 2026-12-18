@@ -2,6 +2,8 @@
 //! harness. Workers cannot add dependencies through their final response.
 mod rehearsal;
 mod repair_draft;
+#[cfg(test)]
+pub(super) use repair_draft::draft as review_repair_fixture;
 mod continuity;
 pub(crate) use continuity::{can_reconcile, capture_legacy_cards, check_completion, is_bound};
 pub(super) use continuity::HOLD as PLAN_HOLD;

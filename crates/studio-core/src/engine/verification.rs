@@ -686,6 +686,9 @@ impl Studio {
                 }
             }
             if task.is_none() || qa {
+                let parent = if task.is_none() && followup.is_none() && !qa {
+                    self.inherited_repair_plan(id, bp)?
+                } else { None };
                 for t in &bp.test_plan {
                     if matches!(t.kind.as_str(), "independent-peers" | "console" | "rendering" | "owner-review") {
                         ensure!(!t.name.trim().is_empty(), "Unnamed acceptance check");
@@ -729,6 +732,11 @@ impl Studio {
                     // bindings still require the named case in the XML.
                     if t.full_unity_suite() {
                         required.full_suites.insert(t.kind.clone());
+                    } else if let Some(parent) = parent.as_ref() {
+                        // Run both inherited suite kinds. Record feature scenarios
+                        // against their owner, never as observed NUnit passes.
+                        // Reverification reconstructs this same scope from receipts.
+                        required.external.insert(format!("Parent {parent} · {} · {}", t.kind, t.name));
                     } else {
                         required
                             .names
@@ -1306,6 +1314,77 @@ mod tests {
             }
         }
     }
+    #[tokio::test]
+    async fn automatic_handback_keeps_feature_acceptance_on_the_parent() -> Result<()> {
+        use crate::blueprint::{TaskContract, TestSpec};
+        let dir = crate::worktree::tests::init_repo();
+        let (tx, _rx) = crate::events::channel();
+        let s = Studio::open(dir.path(), StudioConfig::default(), tx).await?;
+        let mut bp = crate::blueprint::tests::sample();
+        bp.assets.clear();
+        bp.tasks.truncate(1);
+        bp.tasks[0].contract = TaskContract {
+            targets: vec!["Assets/_Project/Scripts/A.cs".into()],
+            checks: vec!["edit-mode".into()], ..Default::default()
+        };
+        let mut review = bp.tasks[0].clone();
+        review.id = "review-core".into();
+        review.deps = vec!["core".into()];
+        review.contract = TaskContract { read_only: true, ..Default::default() };
+        let mut next = bp.tasks[0].clone();
+        next.id = "downstream".into();
+        next.deps = vec![review.id.clone()];
+        bp.tasks.extend([review, next]);
+        bp.test_plan = vec![TestSpec {
+            kind: "play-mode".into(), name: "Downstream scenario".into(), asserts: "Must run on parent".into()
+        }];
+        let parent = s.db.create_idea("Feature", "Test", "Full-Feature", None)?;
+        let id = s.db.create_idea("Repair", "Test", "Full-Feature", Some("producer-repair"))?;
+        let mut child = manifest::review_repair_fixture(&bp, "core", "review-core", "geometry")?;
+        assert!(child.test_plan.is_empty());
+        assert_eq!(child.tasks[0].contract, bp.tasks[0].contract);
+        assert_eq!(child.tasks[1].contract, bp.tasks[1].contract);
+        child.test_plan = bp.test_plan.clone(); // bytes saved by the old generator
+        for (key, plan) in [(&parent, &bp), (&id, &child)] {
+            s.db.set_blueprint(key, plan)?;
+            s.db.set_gate(key, GateState::Approved)?;
+            s.worktrees.ensure_integration_branch(key)?;
+            s.bind_plan(key, plan)?;
+        }
+        let base = Repository::open(dir.path())?.head()?.peel_to_commit()?.id().to_string();
+        let request = format!("review-repair-v1:{parent}:review-core:{base}");
+        let evidence = serde_json::json!({"producer":"core","review":"review-core","commit":base,
+            "plan":planning::digest(&bp)?, "finding":"geometry","heldDependents":{"downstream":5}}).to_string();
+        let revision = planning::digest(&child)?;
+        let link = serde_json::json!({"parent":parent,"review":"review-core","producer":"core",
+            "request":request,"commit":base,"blueprint":revision,"evidence":planning::digest(&evidence)?});
+        let approval = format!("repair-return-approval-v1:{id}");
+        s.db.meta_set(&request, &evidence)?;
+        s.db.meta_set(&format!("repair-draft-for:{request}"), &id)?;
+        s.db.meta_set(&format!("repair-draft-link:{id}"), &link.to_string())?;
+        s.db.meta_set(&approval, &format!("automatic:{revision}"))?;
+        let requirements = |key: &str| s.required_runs(key, None, &base, &base);
+        let handoff = requirements(&id)?;
+        assert!(handoff.names.is_empty());
+        assert!(handoff.external.contains(&format!("Parent {parent} · play-mode · Downstream scenario")));
+        assert_eq!(handoff.stages, BTreeSet::from(["compile".into(),"edit-mode".into(),"play-mode".into()]));
+        assert!(requirements(&parent)?.names["play-mode"].contains("Downstream scenario"));
+        assert!(s.require_upstream_merges(&id).is_err());
+        s.db.meta_set(&approval, &format!("manual:{revision}"))?;
+        assert!(requirements(&id)?.names["play-mode"].contains("Downstream scenario"));
+        s.db.meta_set(&approval, &format!("automatic:{revision}"))?;
+        s.db.meta_set(&request, &(evidence.clone() + " "))?;
+        assert!(requirements(&id).is_err());
+        s.db.meta_set(&request, &evidence)?;
+        bp.test_plan.clear();
+        s.db.set_blueprint(&parent, &bp)?;
+        assert!(requirements(&id).is_err());
+        s.db.meta_delete(&format!("repair-draft-link:{id}"))?;
+        assert!(s.require_upstream_merges(&id).is_err());
+        s.shutdown().await;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn required_run_cannot_disappear_or_be_substituted() -> Result<()> {
         let dir = crate::worktree::tests::init_repo();
