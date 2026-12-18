@@ -302,6 +302,7 @@ pub fn staged_preview(root: &Path, shown: &Pending) -> Result<Vec<u8>> {
 #[derive(Debug)]
 pub struct ApprovedFile {
     pub bytes: Vec<u8>,
+    pub sprite_sheet: bool,
     pub older: Option<(Origin, ImportReceipt)>,
     pub newer: Option<(Origin, ImportReceipt)>,
 }
@@ -402,6 +403,20 @@ pub fn preview_revision(
             break;
         }
     }
+    let item = q.db.review_item(shown.id)?.ok_or(ApprovalChanged)?;
+    let sheet = sheet::Sheet::read(&item)?;
+    if let Some(sheet) = &sheet {
+        let files = included_files(&item)?;
+        sheet.verify_companions(&files)?;
+        ensure!(shown.files == files.len() + 1, "The receipt lost a sheet file");
+        let manifest = crate::review_diff::revision_media(
+            root, &shown.commit, &dest.with_file_name(&files[0].name), None, None, LIMIT,
+        )?;
+        ensure!(
+            manifest.len() as u64 == files[0].bytes && digest(&manifest) == files[0].sha256,
+            "The approved manifest failed SHA-256 verification"
+        );
+    }
     drop(q);
     let bytes = crate::review_diff::revision_media(root, &shown.commit, dest, None, None, LIMIT)?;
     ensure!(
@@ -410,6 +425,7 @@ pub fn preview_revision(
     );
     Ok(ApprovedFile {
         bytes,
+        sprite_sheet: sheet.is_some(),
         older,
         newer,
     })

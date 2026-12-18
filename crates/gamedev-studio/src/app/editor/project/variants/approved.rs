@@ -138,8 +138,11 @@ impl StudioApp {
                 .background_executor()
                 .spawn(async move {
                     let file = forge::preview_revision(&root, &displayed.0, &displayed.1, scope)?;
-                    let decoded =
-                        recipe::decode(displayed.0.source.clone(), &file.bytes, true, None)?;
+                    let decoded = if file.sprite_sheet {
+                        recipe::decode_packed_atlas(displayed.0.source.clone(), &file.bytes)?
+                    } else {
+                        recipe::decode(displayed.0.source.clone(), &file.bytes, true, None)?
+                    };
                     forge::recheck_approval(&root, &displayed.0, &displayed.1, scope)?;
                     anyhow::Ok((displayed, decoded, file.older, file.newer))
                 })

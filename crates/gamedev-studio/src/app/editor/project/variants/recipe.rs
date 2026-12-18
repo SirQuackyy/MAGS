@@ -165,13 +165,15 @@ fn tint_glb(source: &[u8], tint: [f32; 3]) -> Result<Vec<u8>> {
 }
 
 fn png(bytes: &[u8]) -> Result<image::RgbaImage> {
-    read_png(bytes, 4096, 96 * 1024 * 1024)
+    read_png(bytes, 4096, 96 * 1024 * 1024, false)
 }
 
-fn read_png(bytes: &[u8], max_side: u32, max_bytes: u64) -> Result<image::RgbaImage> {
-    // APNG and high-bit-depth sources must not silently become single 8-bit frames.
+fn read_png(bytes: &[u8], max_side: u32, max_bytes: u64, sheet: bool) -> Result<image::RgbaImage> {
+    // Local tint recipes require RGB(A) sources. A packed sheet is only decoded
+    // for display, and the packer may use a lossless indexed PNG.
+
     ensure!(
-        bytes.get(24) == Some(&8) && matches!(bytes.get(25), Some(2 | 6)),
+        sheet || (bytes.get(24) == Some(&8) && matches!(bytes.get(25), Some(2 | 6))),
         "Use an 8-bit RGB or RGBA PNG"
     );
     let mut off = 8;
@@ -193,7 +195,7 @@ fn read_png(bytes: &[u8], max_side: u32, max_bytes: u64) -> Result<image::RgbaIm
     reader.limits(limits);
     let decoded = reader.decode()?;
     ensure!(
-        matches!(
+        sheet || matches!(
             decoded.color(),
             image::ColorType::Rgba8 | image::ColorType::Rgb8
         ),
@@ -363,12 +365,17 @@ pub(super) fn build(
             })
         });
     if let Some(p) = pending {
+        if p.is_sprite_sheet() {
+            let atlas = forge::staged_preview(root, p)?;
+            return match original {
+                Ok(bytes) if forge::digest(&bytes) == p.origin.sha256 => {
+                    decode_family(source, &bytes, false, None, false, Some(&atlas))
+                }
+                _ => decode_packed_atlas(source, &atlas),
+            };
+        }
         if let Ok(bytes) = original.as_ref() {
             if forge::digest(bytes) == p.origin.sha256 {
-                if p.is_sprite_sheet() {
-                    let atlas = forge::staged_preview(root, p)?;
-                    return decode_family(source, bytes, false, None, false, Some(&atlas));
-                }
                 if let Ok(set) = decode_family(
                     source.clone(),
                     bytes,
@@ -394,6 +401,10 @@ pub(super) fn decode(
     previous: Option<&[u8]>,
 ) -> Result<Set> {
     decode_family(source, bytes, detached, previous, false, None)
+}
+
+pub(super) fn decode_packed_atlas(source: PathBuf, atlas: &[u8]) -> Result<Set> {
+    decode_family(source, atlas, true, None, false, Some(atlas))
 }
 
 fn decode_family(
@@ -499,7 +510,7 @@ fn decode_family(
         let preview = match kind {
             AssetKind::Sprite => {
                 let pixels = if packed_atlas.is_some() {
-                    read_png(&body, 8192, 320 * 1024 * 1024)?
+                    read_png(&body, 8192, 320 * 1024 * 1024, true)?
                 } else {
                     png(&body)?
                 };
@@ -613,7 +624,7 @@ fn decode_family(
         });
     }
     Ok(Set {
-        packed_sheet: packed_atlas.is_some(),
+        packed_sheet: packed_atlas.is_some() && !detached,
         tiling,
         tile_ready,
         detached,
@@ -709,6 +720,28 @@ mod tests {
                 image::Rgba([1, 2, 3, 255])
             )));
         }
+    }
+
+    #[test]
+    fn packed_atlas_preview_accepts_lossless_indexed_png() {
+        let atlas = [
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68,
+            82, 0, 0, 0, 2, 0, 0, 0, 1, 1, 3, 0, 0, 0, 206,
+            236, 237, 201, 0, 0, 0, 6, 80, 76, 84, 69, 28, 121, 204, 224,
+            51, 60, 107, 204, 97, 56, 0, 0, 0, 2, 116, 82, 78, 83, 128,
+            255, 96, 18, 186, 254, 0, 0, 0, 10, 73, 68, 65, 84, 120, 156,
+            99, 112, 0, 0, 0, 66, 0, 65, 41, 55, 244, 239, 0, 0, 0,
+            0, 73, 69, 78, 68, 174, 66, 96, 130,
+        ];
+        assert!(png(&atlas).is_err());
+        let pixels = read_png(&atlas, 8192, 320 * 1024 * 1024, true).unwrap();
+        assert_eq!(pixels.get_pixel(0, 0).0, [28, 121, 204, 128]);
+        assert_eq!(pixels.get_pixel(1, 0).0, [224, 51, 60, 255]);
+        let preview = decode_packed_atlas("Assets/Beacon.png".into(), &atlas).unwrap();
+        assert!(preview.detached);
+        assert_eq!(preview.takes.len(), 1);
+        assert_eq!(preview.takes[0].sha, forge::digest(&atlas));
+        assert_eq!(std::fs::read(&preview.takes[0].path).unwrap(), atlas);
     }
 
     #[test]
