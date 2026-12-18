@@ -1115,6 +1115,7 @@ mod tests {
         let pointer = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{hash}\nsize {}\n", data.len());
         let (_, actual, size) = cached_lfs(repo.commondir(), pointer.as_bytes(), "Assets/large.bin")?.unwrap();
         assert_eq!(actual, hash);
+        assert_eq!(size, data.len() as u64);
         fs::write(storage.join(&hash), b"wrong length")?;
         assert!(cached_lfs(repo.commondir(), pointer.as_bytes(), "Assets/large.bin").is_err());
         Ok(())

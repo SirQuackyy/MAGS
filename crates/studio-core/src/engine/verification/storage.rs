@@ -28,9 +28,20 @@ pub(crate) fn needed_from_report(text: &str) -> Option<u64> {
 }
 
 pub(crate) fn disk_full(error: &anyhow::Error) -> bool {
-    error.chain().filter_map(|cause| cause.downcast_ref::<std::io::Error>()).any(|io| {
-        io.kind() == std::io::ErrorKind::StorageFull || io.raw_os_error() == Some(if cfg!(windows) { 112 } else { libc::ENOSPC })
-    })
+    #[cfg(unix)]
+    let disk_full_code = Some(libc::ENOSPC);
+    #[cfg(windows)]
+    let disk_full_code = Some(112); // ERROR_DISK_FULL
+    #[cfg(not(any(unix, windows)))]
+    let disk_full_code = None;
+
+    error
+        .chain()
+        .filter_map(|cause| cause.downcast_ref::<std::io::Error>())
+        .any(|io| {
+            io.kind() == std::io::ErrorKind::StorageFull
+                || disk_full_code.is_some_and(|code| io.raw_os_error() == Some(code))
+        })
 }
 
 pub(crate) fn classify_io(error: anyhow::Error, needed: u64) -> anyhow::Error {
@@ -179,6 +190,9 @@ mod tests {
         assert_eq!(fs::read_dir(scratch.path())?.count(), 0);
         assert_eq!(required_space(0, 0), 4 * GIB);
         assert_eq!(required_space(u64::MAX, usize::MAX), u64::MAX);
+        let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
+        let error = classify_io(anyhow::Error::new(full).context("write scratch archive"), 4 * GIB);
+        assert_eq!(error.downcast_ref::<Hold>().map(|hold| hold.needed), Some(4 * GIB));
         Ok(())
     }
 }
