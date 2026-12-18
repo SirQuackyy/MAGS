@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{canvas, fill, point, size, Bounds};
+use gpui::{canvas, fill, point, size, Bounds, RenderImage};
 use sha2::{Digest, Sha256};
 use std::{fs, io::Read};
 use studio_core::{anim2d::SheetDoc, tool_preview::Asset};
@@ -11,6 +11,7 @@ pub(super) struct PackedSheet {
     spec: Anim2dSpec,
     files: [Asset; 2],
     doc: SheetDoc,
+    atlas: Arc<RenderImage>,
     frame: usize,
 }
 
@@ -102,6 +103,13 @@ fn build(root: &Path, source: &Path, spec: Anim2dSpec) -> anyhow::Result<PackedS
         })
     };
     let files = [publish(report.sheet)?, publish(report.json)?];
+    let mut pixels = image::open(root.join(&files[0].relative))?
+        .thumbnail(768, 1024)
+        .into_rgba8();
+    for pixel in pixels.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    let atlas = Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]));
     Ok(PackedSheet {
         _cache: cache,
         visit: Arc::new(()),
@@ -109,6 +117,7 @@ fn build(root: &Path, source: &Path, spec: Anim2dSpec) -> anyhow::Result<PackedS
         spec,
         files,
         doc,
+        atlas,
         frame: 0,
     })
 }
@@ -120,7 +129,7 @@ impl StudioApp {
         spec: Anim2dSpec,
         cx: &mut Context<Self>,
     ) {
-        if self.anim2d_ui.sheet_pending || self.anim2d_ui.busy.is_some() {
+        if self.anim2d_ui.sheet_pending.is_some() || self.anim2d_ui.busy.is_some() {
             return;
         }
         let Some(studio) = self.backend.studio() else {
@@ -128,7 +137,8 @@ impl StudioApp {
         };
         let owner = Arc::downgrade(&studio);
         let root = studio.paths.root.clone();
-        self.anim2d_ui.sheet_pending = true;
+        let name = spec.name.clone();
+        self.anim2d_ui.sheet_pending = Some(name.clone());
         self.anim2d_ui.sheet_error = None;
         self.run_bg(
             "anim2d-sheet",
@@ -138,10 +148,10 @@ impl StudioApp {
                 if !app.backend.studio().is_some_and(|s| owner.ptr_eq(&Arc::downgrade(&s))) {
                     return;
                 }
-                app.anim2d_ui.sheet_pending = false;
+                app.anim2d_ui.sheet_pending = None;
                 match result {
                     Ok(preview) => app.anim2d_ui.packed_sheet = Some(preview),
-                    Err(error) => app.anim2d_ui.sheet_error = Some(error.to_string()),
+                    Err(error) => app.anim2d_ui.sheet_error = Some((name, error.to_string())),
                 }
             },
         );
@@ -153,7 +163,7 @@ impl StudioApp {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let mut card = div().flex().flex_col().gap_2().min_w_0();
-        if self.anim2d_ui.sheet_pending {
+        if self.anim2d_ui.sheet_pending.as_deref() == Some(spec.name.as_str()) {
             card = card.child(
                 div()
                     .text_xs()
@@ -161,7 +171,12 @@ impl StudioApp {
                     .child("Preparing sheet preview…"),
             );
         }
-        if let Some(error) = &self.anim2d_ui.sheet_error {
+        if let Some((_, error)) = self
+            .anim2d_ui
+            .sheet_error
+            .as_ref()
+            .filter(|(name, _)| name == &spec.name)
+        {
             card = card.child(div().text_xs().text_color(rgb(WARN)).child(error.clone()));
         }
         let Some(preview) = self
@@ -178,7 +193,7 @@ impl StudioApp {
         let doc = &preview.doc;
         let index = preview.frame;
         let visit = Arc::downgrade(&preview.visit);
-        let file = preview.root.join(&preview.files[0].relative);
+        let picture = preview.atlas.clone();
         let (width, height) = (doc.width as f32, doc.height as f32);
         let rect = (
             frame.x as f32,
@@ -190,21 +205,40 @@ impl StudioApp {
         let atlas = div()
             .relative()
             .w_full()
-            .h(px(210.))
+            .h(px(170.))
             .bg(rgb(BG))
             .rounded_md()
-            .child(img(file).size_full().object_fit(ObjectFit::Contain))
+            .overflow_hidden()
             .child(
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, window, _| {
                         let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
                         let scale = (w / width).min(h / height);
-                        let left =
-                            f32::from(bounds.origin.x) + (w - width * scale) / 2.0 + rect.0 * scale;
-                        let top = f32::from(bounds.origin.y)
-                            + (h - height * scale) / 2.0
-                            + rect.1 * scale;
+                        if scale <= 0.0 {
+                            return;
+                        }
+                        let origin_x = f32::from(bounds.origin.x) + (w - width * scale) / 2.0;
+                        let origin_y = f32::from(bounds.origin.y) + (h - height * scale) / 2.0;
+                        let image = Bounds::new(
+                            point(px(origin_x), px(origin_y)),
+                            size(px(width * scale), px(height * scale)),
+                        );
+                        if window
+                            .paint_image(
+                                image,
+                                image,
+                                Default::default(),
+                                picture.clone(),
+                                0,
+                                false,
+                            )
+                            .is_err()
+                        {
+                            return;
+                        }
+                        let left = origin_x + rect.0 * scale;
+                        let top = origin_y + rect.1 * scale;
                         let (rw, rh) = (rect.2 * scale, rect.3 * scale);
                         let center = (left + rw * pivot[0], top + rh * (1.0 - pivot[1]));
                         for (x, y, w, h, color) in [
@@ -308,7 +342,6 @@ impl StudioApp {
                 .rounded_md()
                 .p_2()
                 .bg(rgb(PANEL))
-                .child(div().text_sm().child("Sheet preview"))
                 .child(div().text_xs().text_color(rgb(MUTED)).child(summary))
                 .child(atlas)
                 .child(div().text_sm().child(format!(
