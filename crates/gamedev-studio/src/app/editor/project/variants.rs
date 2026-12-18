@@ -1184,13 +1184,16 @@ impl StudioApp {
         if v.history.pending.is_none() && v.history.current.as_ref() == Some(&selected.sha) {
             let epoch = self.forge_epoch();
             let mut status = row().flex_wrap();
-            let text=match &v.unity {
-                Some(check) if epoch.as_ref()==Some(&check.epoch)=>check.note.as_str(),
-                _ if selected.bytes>16*1024*1024=>"Local commit · Verify files over 16 MiB in Unity.",
-                _ if epoch.is_none()=>"Local commit · Unity import unverified. Connect a supported Editor in Edit Mode.",
-                _=>"Local commit · Unity import unverified.",
+            let text=match (&v.unity, &v.history.current_import_measurement) {
+                (Some(check), _) if epoch.as_ref()==Some(&check.epoch)=>check.note.clone(),
+                (_, Some(previous)) => {
+                    format!("Previous Unity measurement · {}", previous.summary)
+                }
+                _ if selected.bytes>16*1024*1024=>"Local commit · Verify files over 16 MiB in Unity.".into(),
+                _ if epoch.is_none()=>"Local commit · Unity import unverified. Connect a supported Editor in Edit Mode.".into(),
+                _=>"Local commit · Unity import unverified.".into(),
             };
-            status = status.child(label(text.to_owned()).text_xs().flex_1());
+            status = status.child(label(text).text_xs().flex_1());
             if let (Some(epoch), Some(receipt)) = (
                 epoch.as_deref().filter(|_| selected.bytes <= 16 * 1024 * 1024),
                 v.history.current_receipt.as_ref().filter(|r| r.sha256 == selected.sha),

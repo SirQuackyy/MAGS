@@ -67,6 +67,7 @@ pub(super) struct Check {
     pub epoch: String,
     pub note: String,
     pub fix: Option<String>,
+    measurement: Option<forge::UnityImportMeasurement>,
 }
 
 fn sprite_fix(path: &Path, reply: &Value) -> Option<String> {
@@ -112,7 +113,7 @@ async fn inspect(
         "Import changed"
     );
     let repair = sprite_fix(path, &result);
-    let note = if repair.is_some() {
+    let mut note = if repair.is_some() {
         "Unity loaded a cubemap. Set one 2D sprite? This edits local import settings.".to_owned()
     } else {
         let mut summary = describe(path, &result)?;
@@ -121,10 +122,18 @@ async fn inspect(
         }
         summary
     };
+    let measurement = match forge::record_unity_import(&root, &receipt, &result, &note) {
+        Ok(record) => record,
+        Err(_) => {
+            note.push_str(" · Measurement not retained");
+            None
+        }
+    };
     Ok(Check {
         epoch,
         note,
         fix: repair,
+        measurement,
     })
 }
 
@@ -226,11 +235,15 @@ impl StudioApp {
                     return;
                 }
                 v.unity = Some(match result {
-                    Ok(Ok(check)) => check,
+                    Ok(Ok(mut check)) => {
+                        v.history.current_import_measurement = check.measurement.take();
+                        check
+                    }
                     _ => Check {
                         epoch,
                         note: "Unity result unverified. Check the Editor and reload.".into(),
                         fix: None,
+                        measurement: None,
                     },
                 });
                 cx.notify();

@@ -7,7 +7,9 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 
 mod sheet;
+mod unity_import;
 pub use sheet::{reviewed_sheet_inputs, stage_sprite_sheet};
+pub use unity_import::{record_unity_import, UnityImportMeasurement};
 
 pub const LIMIT: u64 = 32 * 1024 * 1024;
 const SERIES: &str = "forge";
@@ -79,6 +81,7 @@ pub struct History {
     pub current: Option<String>,
     /// The receipt is branch-specific even when two takes have identical bytes.
     pub current_receipt: Option<ImportReceipt>,
+    pub current_import_measurement: Option<UnityImportMeasurement>,
     pub pending: Option<Pending>,
     pub receipts: Vec<(Origin, ImportReceipt)>,
 }
@@ -521,6 +524,7 @@ pub fn history(root: &Path, source: &Path) -> Result<History> {
                 .is_ok_and(|bytes| digest(&bytes) == r.sha256)
         {
             result.current = Some(r.sha256.clone());
+            result.current_import_measurement = unity_import::read(&q, &r)?;
             result.current_receipt = Some(r);
         }
     }
@@ -784,6 +788,41 @@ mod tests {
     }
     fn send(r: &Path, o: &Origin) -> Result<Pending> {
         stage(r, o, AssetKind::Model, b"copper", &digest(b"copper"))
+    }
+
+    #[test]
+    fn unity_measurement_reopens_only_for_the_verified_asset_and_importer() -> Result<()> {
+        let (tmp, origin) = fixture();
+        let root = tmp.path();
+        let first = approve(root, &send(root, &origin)?)?;
+        let metadata = root.join(format!("{}.meta", first.destination));
+        let original = fs::read(&metadata)?;
+        let mut reply = serde_json::json!({
+            "usable":true,"type":"GameObject","path":first.destination,"sha256":first.sha256,
+            "meshes":3,"uniqueMeshes":2,"importedVertices":5,"importedTriangles":1,
+        });
+        let summary = "Unity loaded GameObject · 3 mesh uses";
+        assert!(record_unity_import(root, &first, &reply, summary)?.is_none());
+        reply["metadata"] = digest(&original).into();
+        let saved = record_unity_import(root, &first, &reply, summary)?.unwrap();
+        let old = history(root, &origin.source)?.current_import_measurement.unwrap();
+        assert_eq!(old.summary, summary);
+        assert_eq!(old.properties["importedTriangles"], 1);
+        assert_eq!(old.recorded_ms, saved.recorded_ms);
+
+        let mut changed = original.clone();
+        changed.extend_from_slice(b"\n");
+        fs::write(&metadata, changed)?;
+        assert!(history(root, &origin.source)?.current_import_measurement.is_none());
+        assert!(record_unity_import(root, &first, &reply, summary).is_err());
+        fs::write(&metadata, original)?;
+        let replacement = stage(root, &origin, AssetKind::Model, b"blue", &digest(b"blue"))?;
+        let second = approve(root, &replacement)?;
+        let now = history(root, &origin.source)?;
+        assert_eq!(now.current_receipt, Some(second));
+        assert!(now.current_import_measurement.is_none());
+        assert!(record_unity_import(root, &first, &reply, summary).is_err());
+        Ok(())
     }
     fn sheet_fixture() -> (tempfile::TempDir, Origin, Vec<u8>, Vec<u8>) {
         let (tmp, mut origin) = fixture();
