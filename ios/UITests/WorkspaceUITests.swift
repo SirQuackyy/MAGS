@@ -259,6 +259,7 @@ final class WorkspaceUITests:XCTestCase {
         button("Connections").tap()
         XCTAssertTrue(app.navigationBars["Connections"].waitForExistence(timeout:12))
         XCTAssertFalse(app.buttons["Approve Mac sign-in"].exists)
+        XCTAssertFalse(app.buttons["Unity comparisons"].exists)
         XCTAssertTrue(app.staticTexts["Mac connections"].exists)
         XCTAssertTrue(app.staticTexts["Cloud files can be up to date while Mac controls are unavailable."].exists)
         shot("Connections")
