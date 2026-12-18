@@ -215,7 +215,7 @@ pub async fn run_hosted_candidate(
     }
     let path = store.to_owned();
     let commit = lease.commit.clone();
-    let (exported, hashes) = tokio::task::spawn_blocking(
+    let (exported, hashes, _) = tokio::task::spawn_blocking(
         move || export_using_cache(&path, &commit, lfs_objects.as_deref())
     ).await??;
     let archive = tempfile::Builder::new().prefix("hosted-run-").tempdir_in(evidence_root)?.keep();

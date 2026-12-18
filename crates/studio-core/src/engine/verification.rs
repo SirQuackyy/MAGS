@@ -191,6 +191,14 @@ pub(super) fn missing_fixture_on_hold(
 
 
 fn export(root: &Path, head: &str) -> Result<(tempfile::TempDir, BTreeMap<String, String>, u64)> {
+    export_using_cache(root, head, None)
+}
+
+fn export_using_cache(
+    root: &Path,
+    head: &str,
+    lfs_objects: Option<&Path>,
+) -> Result<(tempfile::TempDir, BTreeMap<String, String>, u64)> {
     let repo = Repository::open(root)?;
     let files = project_graph::files(&repo, head, input_roots())?;
     ensure!(
@@ -229,7 +237,7 @@ fn export(root: &Path, head: &str) -> Result<(tempfile::TempDir, BTreeMap<String
             let b = repo.find_blob(oid)?;
             let mut f = fs::File::create_new(&target)?;
             if let Some((path_to_content, sha, size)) =
-                cached_lfs(repo.commondir(), b.content(), &path)?
+                cached_lfs_with_cache(repo.commondir(), lfs_objects, b.content(), &path)?
             {
                 let file = fs::File::open(path_to_content)
                     .with_context(|| format!("Missing cached LFS content for {path}"))?;
@@ -249,6 +257,31 @@ fn export(root: &Path, head: &str) -> Result<(tempfile::TempDir, BTreeMap<String
         Ok(hashes)
     })();
     Ok((dir, write_files.map_err(|error| storage::classify_io(error, needed))?, needed))
+}
+
+const GIB: u64 = 1024 * 1024 * 1024;
+
+fn scratch_budget(checkout_bytes: u64) -> u64 {
+    // Checkout plus estimated imports, with headroom for logs and the OS.
+    checkout_bytes.saturating_mul(2).saturating_add(2 * GIB)
+}
+
+fn scratch_using_cache(root: &Path, head: &str, lfs_objects: Option<&Path>) -> Result<u64> {
+    let repo = Repository::open(root)?;
+    let odb = repo.odb()?;
+    let mut bytes = 0u64;
+    for (path, oid) in project_graph::files(&repo, head, input_roots())? {
+        let (length, _) = odb.read_header(oid)?;
+        let mut size = length as u64;
+        if length <= 1024 {
+            let blob = repo.find_blob(oid)?;
+            if let Some((_, _, pinned_size)) = cached_lfs_with_cache(repo.commondir(), lfs_objects, blob.content(), &path)? {
+                size = pinned_size;
+            }
+        }
+        bytes = bytes.saturating_add(size);
+    }
+    Ok(scratch_budget(bytes))
 }
 
 fn unchanged(dir: &Path, expected: &BTreeMap<String, String>) -> Result<()> {
