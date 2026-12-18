@@ -560,8 +560,9 @@ impl StudioApp {
         if !ui.pending.is_empty() && !playing {
             let review = ui.review.clone().filter(|_| ui.pending.iter().any(|row| row.reviewable));
             let head = self.backend.studio().and_then(|studio| self.editor.tweak_play_head(&studio.paths.root).map(str::to_owned));
-            let writable = !ui.deciding && !ui.reading_pending && ui.error.is_none()
-                && review.as_ref().is_none_or(|review| ui.retired_review.as_ref() != Some(review));
+            let settled = !ui.deciding && !ui.reading_pending && ui.error.is_none();
+            let retired = review.as_ref().is_some_and(|review| ui.retired_review.as_ref() == Some(review));
+            let writable = settled && !retired;
             let mut card = div().flex().flex_col().gap_1().p_2().rounded_md().border_1().border_color(rgb(WARN)).child(
                 div().text_sm().text_color(rgb(WARN)).child(format!("Keep changes from Play Mode? ({} captured)", ui.pending.len())),
             );
@@ -583,7 +584,7 @@ impl StudioApp {
                         cx.notify();
                     })))
                 } else {
-                    row.child(chip(if p.is_noop() { "unchanged" } else if can { "waiting" } else { "unavailable" }, MUTED))
+                    row.child(chip(if p.is_noop() { "unchanged" } else if can && retired { "Review expired" } else if can { "waiting" } else { "unavailable" }, MUTED))
                 };
                 let summary = if review.is_some() { p.reviewed_summary() } else { p.summary() };
                 row = row.child(div().flex_1().text_xs().text_color(rgb(if can { TEXT } else { MUTED })).child(summary));
@@ -617,7 +618,7 @@ impl StudioApp {
                 card = card.child(div().text_xs().text_color(rgb(MUTED))
                     .child("Keep writes and saves eligible scene or asset values. Discard restores changed prefab and asset values."));
             }
-            if writable {
+            if settled {
                 let snapshot = ui.review.clone();
                 actions = actions.child(button("tw-discard", "Discard all", ERR)
                     .on_click(cx.listener(move |this, _, _, cx| {
