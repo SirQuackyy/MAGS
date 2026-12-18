@@ -10,7 +10,7 @@ use crate::app::{
     },
     Tab,
 };
-use std::sync::Weak;
+use std::{path::PathBuf, sync::Weak};
 use studio_core::{engine::Studio, tool_preview::Reference, Role};
 
 pub(super) struct Recorded {
