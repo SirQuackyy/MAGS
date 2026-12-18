@@ -304,7 +304,55 @@ impl Form {
         item
     }
 
+    fn preview_control(&self, payload: &Result<String, String>, cx: &mut Context<StudioApp>) -> Div {
+        let bar = row().h(px(28.)).flex_none();
+        let payload = match payload {
+            Err(why) => {
+                return bar.child(
+                    label(format!("Preview unavailable · {why}"))
+                        .truncate()
+                        .id("tool-preview-unavailable")
+                        .tooltip(crate::app::perf::tip(why.clone()))
+                        .text_color(rgb(WARN)),
+                );
+            }
+            Ok(payload) if self.shown.as_ref() == Some(payload) => {
+                return bar.child(label("Inputs previewed"));
+            }
+            Ok(payload) => payload.clone(),
+        };
+        let key = Arc::downgrade(&self.key);
+        bar.child(
+            routes::measure_tool(
+                "form-view",
+                true,
+                button("tool-form-show", "Preview inputs", ACCENT),
+                cx,
+            )
+            .on_click(cx.listener(move |app, _, w, cx| {
+                if Self::current(app, &key)
+                    .is_some_and(|f| f.payload(cx).as_ref() == Ok(&payload))
+                {
+                    if let Some(form) = app.editor.tool_form.as_mut() {
+                        form.combat = combat::inspect(form.scope.tool, &payload);
+                        form.rig = (form.scope.tool == "camera_rig")
+                            .then(|| rig::Report::read(&payload));
+                        form.localization = (form.scope.tool == "unity_localization_tables")
+                            .then(|| localization::Preview::read(&payload));
+                        form.preview_key = Arc::new(());
+                        form.shown = Some(payload.clone());
+                        form.note = "";
+                        form.begin_sound(&payload, cx);
+                    }
+                    w.focus(&app.pane_focus(w), cx);
+                    cx.notify();
+                }
+            })),
+        )
+    }
+
     fn view(&self, app: &StudioApp, spec: &Schema, cx: &mut Context<StudioApp>) -> Div {
+        let payload = self.payload(cx);
         let key = Arc::downgrade(&self.key);
         let mut panel = col()
             .flex_none()
@@ -331,6 +379,7 @@ impl Form {
             .when_some(self.access_role, |panel, role| {
                 panel.child(self.access_panel(role, spec, app, cx))
             })
+            .child(self.preview_control(&payload, cx))
             .child(label(
                 "Only filled fields are included. Leave credentials out.",
             ));
@@ -388,43 +437,11 @@ impl Form {
         {
             panel = panel.child(label("Pagination stays in the signed-in tool."));
         }
-        let payload = match self.payload(cx) {
-            Ok(data) => data,
-            Err(why) => {
-                return panel
-                    .child(label(format!("Preview unavailable · {why}")).text_color(rgb(WARN)))
-            }
-        };
-        let key = Arc::downgrade(&self.key);
+        let Ok(payload) = payload else { return panel };
         if self.shown.as_ref() != Some(&payload) {
-            return panel.child(
-                routes::measure_tool(
-                    "form-view",
-                    true,
-                    button("tool-form-show", "Preview inputs", ACCENT),
-                    cx,
-                )
-                .on_click(cx.listener(move |app, _, w, cx| {
-                    if Self::current(app, &key)
-                        .is_some_and(|f| f.payload(cx).as_ref() == Ok(&payload))
-                    {
-                        if let Some(form) = app.editor.tool_form.as_mut() {
-                            form.combat = combat::inspect(form.scope.tool, &payload);
-                            form.rig = (form.scope.tool == "camera_rig")
-                                .then(|| rig::Report::read(&payload));
-                            form.localization = (form.scope.tool == "unity_localization_tables")
-                                .then(|| localization::Preview::read(&payload));
-                            form.preview_key = Arc::new(());
-                            form.shown = Some(payload.clone());
-                            form.note = "";
-                            form.begin_sound(&payload, cx);
-                        }
-                        w.focus(&app.pane_focus(w), cx);
-                        cx.notify();
-                    }
-                })),
-            );
+            return panel;
         }
+        let key = Arc::downgrade(&self.key);
         let copy = payload.clone();
         let lab = app.editor.lab.is_some();
         let mut actions = row().flex_wrap().gap_1();
