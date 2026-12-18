@@ -92,7 +92,7 @@ class Probe(unittest.TestCase):
         self.assertIn("FlagGroupIsAReviewedCombinationOfNamedBitsAndUndoesOnce", tests)
         self.assertIn("PlainScriptItemRetainsItsRouteAndUndoesExactlyOnce", tests)
         self.assertIn("PrefabArrayEditStaysOnOneInstanceAndPreservesSourceBytes", tests)
-        self.result["passed"] = 19
+        self.result["passed"] = 29
         with self.assertRaises(RuntimeError):
             check.run(self.root, 37)
         self.assertEqual(self.requests.count("run_tests"), 1)
@@ -107,9 +107,9 @@ class Probe(unittest.TestCase):
 
     def test_single_exact_scripts_request_and_shared_ticket(self):
         self.matching_scripts()
-        self.result["passed"] = 31
+        self.result["passed"] = 33
         result = check.run(self.root, 37, scripts=True)
-        self.assertEqual(result["passed"], 31)
+        self.assertEqual(result["passed"], 33)
         self.assertEqual(self.requests, ["ping", "editor_objects", "run_tests", "ping", "editor_objects"])
         self.assertTrue(result["assetsUnchanged"] and result["hierarchyUnchanged"])
         issued = json.loads((self.root / check.RECORD / "issued.json").read_text())
@@ -151,7 +151,7 @@ class Probe(unittest.TestCase):
         result = check.run(self.root, 37)
         self.assertEqual(self.requests, ["ping", "editor_objects", "run_tests", "ping", "editor_objects"])
         self.assertTrue(result["assetsUnchanged"] and result["hierarchyUnchanged"])
-        self.assertEqual(result["passed"], 29)
+        self.assertEqual(result["passed"], 31)
         self.assertNotIn(str(self.root), json.dumps(result))
         with self.assertRaises(RuntimeError):
             check.run(self.root, 37)
