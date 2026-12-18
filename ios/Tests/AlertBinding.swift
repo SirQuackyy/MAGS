@@ -61,21 +61,44 @@ import Foundation
         let nextProject=inbox("one",try Profile.accountProject(UUID().uuidString.lowercased()),device,scope)
         let nextPhone=inbox("one",profile,UUID().uuidString.lowercased(),scope)
         defaults.set(true,forKey:"push.removePending")
-        precondition(!removals.contains(firstInbox) && !removals.contains(otherInbox))
-        removals.set(true,for:firstInbox)
+        defaults.set([AlertRemovalQueue.key(firstInbox)],forKey:"push.removals.v2")
+        precondition(removals.nonce(for:firstInbox)==nil && removals.nonce(for:otherInbox)==nil)
+        removals.enqueue(nonce,for:firstInbox)
         for foreign in [otherInbox,nextWorkspace,nextProject,nextPhone] {
-            precondition(!removals.contains(foreign))
-            removals.set(false,for:foreign)
+            precondition(removals.nonce(for:foreign)==nil)
+            removals.remove(for:foreign)
         }
         let reopened=AlertRemovalQueue(UserDefaults(suiteName:suite)!)
-        precondition(reopened.contains(firstInbox))
-        reopened.set(true,for:otherInbox)
-        reopened.set(false,for:firstInbox)
-        precondition(!removals.contains(firstInbox) && removals.contains(otherInbox))
-        reopened.set(false,for:otherInbox)
-        precondition(!removals.contains(otherInbox))
+        precondition(reopened.nonce(for:firstInbox)==nonce)
+        reopened.enqueue(nonce,for:otherInbox)
+        let nextNonce=UUID().uuidString.lowercased()
+        reopened.enqueue(nextNonce,for:firstInbox)
+        reopened.remove(for:firstInbox,matching:nonce)
+        precondition(removals.nonce(for:firstInbox)==nextNonce)
+        reopened.remove(for:firstInbox,matching:nextNonce)
+        precondition(removals.nonce(for:firstInbox)==nil && removals.nonce(for:otherInbox)==nonce)
+        reopened.remove(for:otherInbox)
+        precondition(removals.nonce(for:otherInbox)==nil)
         let initial=key("one",profile,device,token),other=key("two",profile,device,token)
         let epoch=AlertEnrollment.select(initial,previous:nil)
+        precondition(epoch.removalNonce(for:firstInbox,token:nil)==nil)
+        precondition(epoch.removalNonce(for:firstInbox,token:token)==epoch.nonce)
+        let scoped=AlertEnrollment.select(initial,previous:epoch,inbox:firstInbox)
+        precondition(scoped.removalNonce(for:firstInbox,token:nil)==epoch.nonce)
+        precondition(scoped.removalNonce(for:otherInbox,token:token)==nil)
+        for (signedEnvironment,environment) in [("development","sandbox"),("production","production")] {
+            for state in ["off","replaced"] {
+                var api=Transport(profile:profile,token:"offline-fixture"){req in
+                    let json=try JSONSerialization.jsonObject(with:req.httpBody!) as! [String:String]
+                    precondition(json==["op":"disable-enrollment-v1"+(environment=="production" ? "-production":""),
+                                        "environment":environment,"device":device,"routeNonce":nonce])
+                    return (try JSONSerialization.data(withJSONObject:["state":state,"environment":environment]),
+                            HTTPURLResponse(url:req.url!,statusCode:200,httpVersion:nil,headerFields:nil)!)
+                }
+                api.signedPushEnvironment=signedEnvironment
+                try await api.disableNotificationEnrollment(scope:scope,device:device,routeNonce:nonce)
+            }
+        }
         let saved=try JSONEncoder().encode(epoch)
         precondition(!String(decoding:saved,as:UTF8.self).contains(token))
         let restored=try JSONDecoder().decode(AlertEnrollment.self,from:saved)

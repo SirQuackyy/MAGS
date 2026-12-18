@@ -254,12 +254,18 @@ struct Transport {
         guard receipt.state=="on" else{throw Issue.invalid}
         return receipt.route
     }
+    func disableNotificationEnrollment(scope:String,device:String,routeNonce:String) async throws {
+        guard UUID(uuidString:routeNonce)?.uuidString.lowercased()==routeNonce else{throw Issue.invalid}
+        let receipt=try await notificationReceipt(scope:scope,device:device,op:"disable-enrollment-v1",
+            token:nil,reviews:false,failures:false,completions:false,sound:false,activity:false,routeNonce:routeNonce)
+        guard ["off","replaced"].contains(receipt.state) else{throw Issue.invalid}
+    }
     private func notificationReceipt(scope:String,device:String,op:String,token:String?,reviews:Bool,failures:Bool,
                                      completions:Bool,sound:Bool,activity:Bool,routeNonce:String?) async throws -> (state:String,route:String?) {
         // The push token can only be sent to the pinned account project or
         // the original staging service, never an arbitrary pairing profile.
         let accountProject=profile.project.flatMap { try? Profile.accountProject($0) }
-        guard scope.isRef, UUID(uuidString:device) != nil, ["register","disable","test","status"].contains(op),
+        guard scope.isRef, UUID(uuidString:device) != nil, ["register","disable","test","status","disable-enrollment-v1"].contains(op),
               accountProject==profile || profile.api == "https://mags-private-staging.2521andy.workers.dev" else { throw Issue.invalid }
         let environment:String
         switch signedPushEnvironment {
@@ -272,6 +278,10 @@ struct Transport {
         let operation=environment=="production" ? op+"-production":op
         var fields:[String:Any]=["op":operation,"device":device]
         if accountProject==profile {fields["environment"]=environment}
+        if op=="disable-enrollment-v1" {
+            guard accountProject==profile,let routeNonce else{throw Issue.invalid}
+            fields["routeNonce"]=routeNonce
+        }
         if op=="register" {
             guard let token,token.matches(#"([a-f0-9]{2}){16,128}"#) else { throw Issue.invalid }
             if let routeNonce {
