@@ -597,7 +597,7 @@ impl StudioApp {
             })));
 
         let mut detail = div().flex().flex_col().gap_1().flex_1();
-        if let (Some(e), Some(root)) = (entry.clone(), root.clone()) {
+        if let Some(e) = entry.clone() {
             for p in &e.problems {
                 detail = detail.child(div().text_xs().text_color(rgb(ERR)).child(p.clone()));
             }
