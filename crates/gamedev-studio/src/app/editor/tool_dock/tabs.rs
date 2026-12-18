@@ -587,7 +587,7 @@ pub(in crate::app::editor) fn strip(
         strip = strip.child(drop_on(target, append, true, cx));
     }
     #[cfg(target_os = "macos")]
-    let strip = cross_window::capture(strip, group, cx);
+    let strip = cross_window::capture(strip, group, painted, cx);
     Some(strip.into_any_element())
 }
 

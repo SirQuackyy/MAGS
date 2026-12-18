@@ -182,6 +182,7 @@ fn destination(
 pub(super) fn capture(
     strip: Stateful<Div>,
     group: TabGroup,
+    painted: Rc<PaintedStrip>,
     cx: &Context<StudioApp>,
 ) -> Stateful<Div> {
     let release = cx.listener(move |app, event: &gpui::MouseUpEvent, w, cx| {
@@ -195,7 +196,9 @@ pub(super) fn capture(
             return;
         };
         let source = moving.source.clone();
-        if !source.captured(app, w, cx) {
+        // GPUI retains this handler with the painted frame. Keep the hit
+        // boxes alive until this strip is replaced or its window closes.
+        if painted.window != w.window_handle() || !source.captured(app, w, cx) {
             return;
         }
         // Resolve again on release. A window may have moved or become obscured
