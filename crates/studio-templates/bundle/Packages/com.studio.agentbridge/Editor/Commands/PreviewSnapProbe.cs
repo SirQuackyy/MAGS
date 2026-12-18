@@ -30,6 +30,7 @@ namespace Studio.AgentBridge
         readonly JObject issued;
         readonly string gesture;
         public int Axis => (int)issued["axis"];
+        public bool Writable { get; }
         int remaining=16;
         long last;
 
@@ -37,6 +38,7 @@ namespace Studio.AgentBridge
         {
             issued=(JObject)args.DeepClone();
             gesture=token;
+            Writable=Number(issued["snapEdit"])==1;
             last=floor;
         }
 
@@ -58,7 +60,9 @@ namespace Studio.AgentBridge
         {
             if (args==null || args.Count!=Keys.Length+3 || floor<0 || !Guid.TryParseExact(token,"N",out _) ||
                 !Text(args["action"],5) || (string)args["action"]!="begin" ||
-                Number(args["tool"])!=1 || Number(args["snapProbe"])!=1 ||
+                Number(args["tool"])!=1 ||
+                !(Number(args["snapProbe"])==1 && args["snapEdit"]==null ||
+                  Number(args["snapEdit"])==1 && args["snapProbe"]==null) ||
                 !Token(args["owner"]) || !Token(args["editorEpoch"]) || !Token(args["session"]) ||
                 !Text(args["id"],192) || !((string)args["id"]).StartsWith("GlobalObjectId_",StringComparison.Ordinal) ||
                 !Text(args["scene"],768) || Number(args["revision"])<=0 || Number(args["treeRevision"])<=0 ||
@@ -69,12 +73,17 @@ namespace Studio.AgentBridge
 
         // Burn a well-formed claim before touching geometry, even on a miss
         // or failed freshness check. Never retry a stale sample implicitly.
-        public bool Take(JObject args)
+        public bool Take(JObject args) => TakeSample(args,false);
+
+        public bool TakeRelease(JObject args) => Writable && TakeSample(args,true);
+
+        bool TakeSample(JObject args,bool release)
         {
             bool plan=args?["planMove"]!=null;
             if (remaining<=0 || args==null || args.Count!=Keys.Length+(plan ? 10 : 9) ||
                 (plan && Number(args["planMove"])!=1) ||
-                !Text(args["action"],9) || (string)args["action"]!="snapQuery" ||
+                !Text(args["action"],10) || (string)args["action"]!=(release ? "snapCommit" : "snapQuery") ||
+                (release && !plan) ||
                 !Token(args["gesture"]) || (string)args["gesture"]!=gesture ||
                 !Text(args["kind"],12) || Number(args["sequence"])<=last ||
                 Number(args["capturedMs"])<=0 || Number(args["issuedMs"])<=0 || Number(args["ack"])<0 ||
@@ -86,7 +95,7 @@ namespace Studio.AgentBridge
                 case "targetVertex": case "surface": break;
                 default: return false;
             }
-            remaining--;
+            remaining=release ? 0 : remaining-1;
             last=(long)args["sequence"];
             return true;
         }
@@ -96,8 +105,8 @@ namespace Studio.AgentBridge
     {
         readonly DeliveredSceneFrames delivered=new DeliveredSceneFrames();
 
-        // Only EditorObjects holds this lease, and only for a cancel-only
-        // projected Move. A new socket never inherits the lease or its mesh.
+        // Only EditorObjects holds this lease. A new socket never inherits
+        // the lease, its mesh or its authority to accept a release.
         internal sealed class SnapProbe
         {
             readonly ViewportCommand view;
@@ -106,6 +115,7 @@ namespace Studio.AgentBridge
             readonly PreviewMeshSnap mesh;
             readonly PreviewMeshSnap.MovePlanner planner;
             public long AfterSequence { get; }
+            public bool Writable => ticket.Writable;
             public bool ObserveCamera(Camera camera) => mesh.ObserveCamera(camera);
 
             SnapProbe(ViewportCommand view,PreviewHandleEdit handle,PreviewSnapTicket ticket,PreviewMeshSnap mesh)
@@ -159,7 +169,7 @@ namespace Studio.AgentBridge
 
             public JObject Query(JObject args,GameObject go,long revision,long tree,PreviewHandleEdit current,double expires)
             {
-                try { return VerifiedQuery(args,go,revision,tree,current,expires); }
+                try { return VerifiedQuery(args,go,revision,tree,current,expires,false); }
                 catch
                 {
                     // A failed request between samples also consumes the source.
@@ -168,9 +178,20 @@ namespace Studio.AgentBridge
                 }
             }
 
-            JObject VerifiedQuery(JObject args,GameObject go,long revision,long tree,PreviewHandleEdit current,double expires)
+            public void Commit(JObject args,GameObject go,long revision,long tree,PreviewHandleEdit current,double expires)
             {
-                if (!ReferenceEquals(handle,current) || EditorApplication.timeSinceStartup>=expires || !ticket.Take(args))
+                var reply=VerifiedQuery(args,go,revision,tree,current,expires,true);
+                var candidate=reply["moveCandidate"];
+                if ((string)candidate?["issue"]!="" || !(candidate["value"] is JValue value))
+                    throw new CliException("Snap move refused: "+((string)candidate?["issue"] ?? (string)reply["issue"]));
+                if (!handle.Apply(go.transform,1,ticket.Axis,(float)value,true))
+                    throw new CliException("The Scene Move handle changed before release.");
+            }
+
+            JObject VerifiedQuery(JObject args,GameObject go,long revision,long tree,PreviewHandleEdit current,double expires,bool release)
+            {
+                if (!ReferenceEquals(handle,current) || EditorApplication.timeSinceStartup>=expires ||
+                    !(release ? ticket.TakeRelease(args) : ticket.Take(args)))
                     throw new CliException("Invalid, expired or repeated Move probe.");
                 RequireScope(view,args,go,revision,tree,true);
                 var kind=(string)args["kind"];

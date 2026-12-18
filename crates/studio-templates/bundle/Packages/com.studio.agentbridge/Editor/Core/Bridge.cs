@@ -69,6 +69,10 @@ namespace Studio.AgentBridge
         [ThreadStatic] static JObject s_snapRequest;
         internal static bool DesktopSnapRequest(JObject args) =>
             args!=null && ReferenceEquals(s_snapRequest,args);
+        internal static bool IsSnapRequest(JObject args) => args!=null &&
+            (args["snapProbe"]!=null || args["snapEdit"]!=null ||
+             (args["action"]?.Type==JTokenType.String &&
+                ((string)args["action"]=="snapQuery" || (string)args["action"]=="snapCommit")));
         static double s_lastConsoleFlush = double.MinValue;
 
         /// <summary>True when this Editor answers the mailbox (interactive Editor, or batch mode with -agentbridgeServe).</summary>
@@ -393,7 +397,7 @@ namespace Studio.AgentBridge
                 if (req.Command!="editor_objects" || req.Args?["editorEpoch"]?.Type!=JTokenType.String || (string)req.Args["editorEpoch"]!=Epoch) return false;
                 if (req.Args["action"]?.Type!=JTokenType.String) return false;
                 var action=(string)req.Args["action"];
-                if (action!="status" && !(action=="begin" && req.Args["snapProbe"]==null && req.Args["owner"]?.Type==JTokenType.String && (string)req.Args["owner"]==previewOwner))
+                if (action!="status" && !(action=="begin" && !IsSnapRequest(req.Args) && req.Args["owner"]?.Type==JTokenType.String && (string)req.Args["owner"]==previewOwner))
                     return false;
             }
             CommandEntry entry = CommandRegistry.Find(req.Command);
@@ -556,11 +560,10 @@ namespace Studio.AgentBridge
                 if (req.Command=="editor_objects" && req.Role!="studio" &&
                     ((string)req.Args["action"]=="reviewDelete" || (string)req.Args["action"]=="deleteObject"))
                     throw new CliException("Hierarchy deletion requires the desktop.");
-                if (req.Command=="editor_objects" &&
-                    (req.Args["snapProbe"]!=null || (string)req.Args["action"]=="snapQuery"))
+                if (req.Command=="editor_objects" && IsSnapRequest(req.Args))
                 {
                     if (req.Role!="studio" || exitOnComplete)
-                        throw new CliException("Snap probes require the attached desktop.");
+                        throw new CliException("Scene snapping requires the attached desktop.");
                     s_snapRequest=req.Args;
                 }
                 ret = entry.Invoke(req.Args);

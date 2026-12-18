@@ -53,6 +53,53 @@ public sealed class PreviewSnapProbeTests
 
     object Create() => ticket.GetMethod("Create").Invoke(null,new object[]{begin,Gesture,7L});
     bool Take(object t) => (bool)ticket.GetMethod("Take").Invoke(t,new object[]{sample});
+    bool Release(object t) => (bool)ticket.GetMethod("TakeRelease").Invoke(t,new object[]{sample});
+
+    [TestCase("surface")]
+    [TestCase("targetVertex")]
+    public void ReleaseRequiresWritableBeginAndASeparateFrame(string kind)
+    {
+        var probe=Create();
+        begin.Remove("snapProbe");
+        begin["snapEdit"]=1;
+        var edit=Create();
+        Assert.NotNull(edit);
+        Assert.IsTrue(Take(edit));
+        sample["action"]="snapCommit";
+        sample["kind"]=kind;
+        sample["planMove"]=1;
+        Assert.IsFalse(Take(edit));
+        Assert.IsFalse(Release(edit),"The source frame cannot also be the release");
+        sample["sequence"]=9;
+        Assert.IsFalse(Release(probe),"Read-only probes never commit");
+        Assert.IsTrue(Release(edit));
+        Assert.IsFalse(Release(edit),"The release frame cannot be replayed");
+        sample["sequence"]=10;
+        Assert.IsFalse(Release(edit),"A new frame cannot revive the consumed gesture");
+    }
+
+    [Test]
+    public void ReleaseRefusesAClientPoseOrChangedBinding()
+    {
+        begin.Remove("snapProbe");
+        begin["snapEdit"]=1;
+        var edit=Create();
+        Assert.IsTrue(Take(edit));
+        sample["action"]="snapCommit";
+        sample["sequence"]=9;
+        sample["kind"]="surface";
+        Assert.IsFalse(Release(edit),"A release must request a new verified move calculation");
+        sample["planMove"]=1;
+        sample["position"]=new JArray(1,2,3);
+        Assert.IsFalse(Release(edit));
+        sample.Remove("position");
+        sample["treeRevision"]=3;
+        Assert.IsFalse(Release(edit));
+        sample["treeRevision"]=2;
+        Assert.IsTrue(Release(edit));
+        begin["snapProbe"]=1;
+        Assert.IsNull(Create(),"One begin cannot request both modes");
+    }
 
     [TestCase("snapProbe","0")]
     [TestCase("snapProbe","true")]

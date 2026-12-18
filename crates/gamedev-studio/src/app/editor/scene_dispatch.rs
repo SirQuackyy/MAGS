@@ -19,9 +19,14 @@ pub(super) fn same_project<T>(
     }
 }
 
+pub(super) fn snap_request(args: &Value) -> bool {
+    matches!(args["action"].as_str(), Some("snapQuery" | "snapCommit"))
+        || (args["action"] == "begin" && (args.get("snapProbe").is_some() || args.get("snapEdit").is_some()))
+}
+
 pub(super) fn scoped(op: &Operation) -> bool {
     matches!(op, Operation::BuildOrder(_)) || matches!(op, Operation::Objects(args)
-        if matches!(args["action"].as_str(), Some("select" | "selectGroup" | "editGroupLights" | "editGroupBoolean" | "hierarchyView" | "pick" | "frame" | "handleMode" | "alignToView" | "snapQuery" | "inspect" | "reviewDelete" | "deleteObject"))
+        if snap_request(args) || matches!(args["action"].as_str(), Some("select" | "selectGroup" | "editGroupLights" | "editGroupBoolean" | "hierarchyView" | "pick" | "frame" | "handleMode" | "alignToView" | "inspect" | "reviewDelete" | "deleteObject"))
         || matches!(args["action"].as_str(), Some("begin" | "commit")))
 }
 
@@ -45,15 +50,14 @@ impl SceneFocus {
     pub(super) fn validate(&self, args: &Value, queued: Instant) -> Result<()> {
         // Ordinary Frame can also originate in a detached Hierarchy.
         let align = args["action"] == "alignToView";
-        let probe = args["action"] == "snapQuery"
-            || (args["action"] == "begin" && args.get("snapProbe").is_some());
-        if align || probe {
+        let snap = snap_request(args);
+        if align || snap {
             ensure!(
                 queued.elapsed() <= Duration::from_millis(150),
                 "Scene request expired. Check the displayed camera pose."
             );
         }
-        if align || probe
+        if align || snap
             || args["action"] == "deleteObject"
             || (args["action"] == "frame" && args.get("follow").is_some())
         {
@@ -214,7 +218,8 @@ mod tests {
 
     #[test]
     fn geometry_probes_expire_even_when_the_window_is_reactivated() {
-        for args in [json!({"action":"begin","snapProbe":1}), json!({"action":"snapQuery"})] {
+        for args in [json!({"action":"begin","snapProbe":1}), json!({"action":"snapQuery"}),
+            json!({"action":"begin","snapEdit":1}), json!({"action":"snapCommit"})] {
             let focus = SceneFocus::default();
             let t = Instant::now();
             assert!(focus.validate(&args, t).is_err());

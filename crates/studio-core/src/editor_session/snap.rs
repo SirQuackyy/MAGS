@@ -43,11 +43,20 @@ impl Query {
                     .all(|k| q[*k].as_f64().is_some_and(|v| (0.0..=1.0).contains(&v))),
             "A fresh painted Scene frame and a current Move gesture are required."
         );
-        if let Some(flag) = q.get("planMove") {
+        let release = q["action"] == "snapCommit";
+        if release || q.get("planMove").is_some() {
             ensure!(
-                flag.as_u64() == Some(1)
+                q["planMove"].as_u64() == Some(1)
                     && matches!(q["kind"].as_str(), Some("surface" | "targetVertex")),
                 "Only a destination can request a Move candidate."
+            );
+        }
+        if release {
+            ensure!(
+                ["value", "position", "point", "source", "target", "global"]
+                    .iter()
+                    .all(|field| q.get(*field).is_none()),
+                "Unity must calculate the snap pose."
             );
         }
         let age = q["issuedMs"]
@@ -60,6 +69,20 @@ impl Query {
 
     pub(super) fn verify(&self, v: &Value) -> Result<()> {
         let q = &self.0;
+        if q["action"] == "snapCommit" {
+            ensure!(
+                v["epoch"] == q["editorEpoch"]
+                    && v["selection"]["id"] == q["id"]
+                    && v["selection"]["scene"] == q["scene"]
+                    && v["cameraFollow"]["session"] == q["session"]
+                    && v["snappedSequence"] == q["sequence"]
+                    && v["playing"] == false
+                    && v["revision"].as_u64().zip(q["revision"].as_u64())
+                        .is_some_and(|(actual, before)| actual > before),
+                "Snap unconfirmed. Check the selected object in Unity."
+            );
+            return Ok(());
+        }
         let result = &v["snap"];
         ensure!(
             v["epoch"] == q["editorEpoch"]
@@ -146,6 +169,28 @@ mod tests {
         let q = json!({"editorEpoch":"e","session":token,"gesture":token,"id":"GlobalObjectId_1","scene":"Assets/Pier.unity","revision":1,"treeRevision":2,"sequence":32,"projection":3,"axis":0,"capturedMs":1000,"issuedMs":1100,"ack":0,"kind":"sourceVertex","x":0.0,"y":1.0});
         let v = json!({"epoch":"e","playing":false,"selection":{"id":q["id"],"scene":q["scene"]},"revision":1,"treeRevision":2,"cameraFollow":{"session":token,"ack":0},"snap":{"hit":true,"issue":"","kind":"sourceVertex","sequence":32,"projection":3,"point":[0.1,0.2,-3.0],"triangle":8,"vertex":0}});
         (q, v)
+    }
+
+    #[test]
+    fn snap_release_requires_a_destination_and_confirms_one_exact_frame() {
+        let (mut request, mut reply) = pair();
+        request["action"] = json!("snapCommit");
+        assert!(Query::checked(&request).is_err());
+        request["kind"] = json!("surface");
+        request["planMove"] = json!(1);
+        let ticket = Query::checked(&request).unwrap();
+        request["position"] = json!([1., 2., 3.]);
+        assert!(Query::checked(&request).is_err());
+        assert!(ticket.verify(&reply).is_err());
+        reply["snappedSequence"] = json!(32);
+        assert!(ticket.verify(&reply).is_err());
+        reply["revision"] = json!(2);
+        ticket.verify(&reply).unwrap();
+        for path in ["/epoch", "/selection/id", "/selection/scene", "/cameraFollow/session", "/snappedSequence"] {
+            let mut wrong = reply.clone();
+            *wrong.pointer_mut(path).unwrap() = Value::Null;
+            assert!(ticket.verify(&wrong).is_err(), "{path}");
+        }
     }
 
     #[test]

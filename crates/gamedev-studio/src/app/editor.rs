@@ -485,7 +485,7 @@ async fn work(
                     revision
                 } else { Default::default() };
                 let result=history.observe(op.title(),start,async {match &op {
-                    Operation::Objects(args) if matches!(args["action"].as_str(),Some("pick"|"frame"|"begin"|"handleMode"|"alignToView"|"snapQuery"))=>{
+                    Operation::Objects(args) if scene_dispatch::snap_request(args) || matches!(args["action"].as_str(),Some("pick"|"frame"|"begin"|"handleMode"|"alignToView"))=>{
                         let (generation,camera)=camera_rx.borrow().clone();
                         let mut payload=args.clone();
                         if let Err(error)=validate_camera_target(&mut payload,generation)
@@ -581,8 +581,9 @@ fn validate_camera_target(args: &mut Value, stream: u64) -> Result<()> {
             "Preview reconnected. Follow again on a fresh image."
         );
     }
-    if matches!(args["action"].as_str(), Some("pick" | "handleMode" | "alignToView" | "snapQuery"))
-        || (args["action"] == "begin" && (args.get("stream").is_some() || args.get("projection").is_some() || args.get("snapProbe").is_some()))
+    if scene_dispatch::snap_request(args)
+        || matches!(args["action"].as_str(), Some("pick" | "handleMode" | "alignToView"))
+        || (args["action"] == "begin" && (args.get("stream").is_some() || args.get("projection").is_some()))
         || (args["action"] == "frame" && args.get("follow").is_none() && args.get("stream").is_some())
     {
         ensure!(
@@ -598,7 +599,7 @@ fn validate_camera_target(args: &mut Value, stream: u64) -> Result<()> {
 
 #[test]
 fn handle_modes_and_handle_begins_require_the_current_camera() {
-    for action in ["handleMode", "begin", "alignToView", "snapQuery"] {
+    for action in ["handleMode", "begin", "alignToView", "snapQuery", "snapCommit"] {
         let mut args = json!({"action":action,"projection":91});
         assert!(validate_camera_target(&mut args, 3).is_err());
         args["stream"] = json!(3);
@@ -864,9 +865,10 @@ impl Editor {
             return;
         }
         if self.showing_reference() && matches!(&op, Operation::Objects(args)
-            if matches!(args["action"].as_str(), Some("pick" | "frame" | "handleMode" | "alignToView" | "snapQuery"))
+            if scene_dispatch::snap_request(args)
+                || matches!(args["action"].as_str(), Some("pick" | "frame" | "handleMode" | "alignToView"))
                 || (args["action"] == "begin" && (args.get("stream").is_some()
-                    || args.get("projection").is_some() || args.get("snapProbe").is_some())))
+                    || args.get("projection").is_some())))
         {
             self.message = "Hide the still before using the live Scene.".into();
             return;

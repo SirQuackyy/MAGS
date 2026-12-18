@@ -197,7 +197,11 @@ namespace Studio.AgentBridge
             if (follow!=null) state["cameraFollow"]=follow;
             var handles=ViewportCommand.HandleState(selected==null || lastProtected ? null : Selection.activeGameObject,
                 selected==null || lastProtected ? "" : (string)selected["id"],revision);
-            if (handles!=null) state["handleModes"]=handles;
+            if (handles!=null)
+            {
+                state["handleModes"]=handles;
+                state["snapEdit"]=1;
+            }
 #endif
             return state;
         }
@@ -272,13 +276,13 @@ namespace Studio.AgentBridge
         [CliCommand("editor_objects",AllowWhilePlaying=true)]
         public static object Run(JObject args)
         {
-            if (args["snapProbe"]!=null || (string)args["action"]=="snapQuery")
+            if (Bridge.IsSnapRequest(args))
             {
                 if (!Bridge.DesktopSnapRequest(args) ||
-                    (args["snapProbe"]!=null && (string)args["action"]!="begin"))
+                    ((args["snapProbe"]!=null || args["snapEdit"]!=null) && (string)args["action"]!="begin"))
                     throw new CliException("Invalid desktop snap request.");
 #if !(UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX))
-                throw new CliException("Snap probes require a supported Scene camera.");
+                throw new CliException("Scene snapping requires a supported Scene camera.");
 #endif
             }
             if (Application.isBatchMode || (string)args["editorEpoch"]!=Bridge.Epoch ||
@@ -292,7 +296,7 @@ namespace Studio.AgentBridge
         static object RunReady(JObject args)
         {
             var op=CliArgs.RequireStr(args,"action");
-            bool committing=op=="commit" && gesture!=null && gesture==(string)args["gesture"];
+            bool committing=(op=="commit" || op=="snapCommit") && gesture!=null && gesture==(string)args["gesture"];
             // A concurrent Inspector edit may still be queued for end of frame.
             // Let Unity record it in its original group before reading revision.
             if (committing || op=="hierarchyView") Undo.FlushUndoRecordObjects();
@@ -374,6 +378,18 @@ namespace Studio.AgentBridge
                     throw new CliException("The Move probe is no longer active.");
                 state["snap"]=snapProbe.Query(args,target,revision,treeRevision,PendingHandle,expires);
                 return state;
+            }
+            if (op=="snapCommit")
+            {
+                if (!committing || !target || target!=Selection.activeGameObject || snapProbe==null ||
+                    !snapProbe.Writable || PendingHandle==null)
+                    throw new CliException("The snap edit is no longer active.");
+                try { snapProbe.Commit(args,target,revision,treeRevision,PendingHandle,expires); }
+                finally { ClearGesture(); }
+                revision++;
+                var updated=State();
+                updated["snappedSequence"]=(long)args["sequence"];
+                return updated;
             }
             if (snapProbe!=null && op=="commit")
                 throw new CliException("This Move probe is read-only. Cancel it to finish.");
@@ -698,10 +714,10 @@ namespace Studio.AgentBridge
                     pending=handles.Begin(selected,handles.Projection,CliArgs.Int(args,"tool",-1),CliArgs.Int(args,"axis",-1));
                     if (pending==null) throw new CliException("The Scene handle is unavailable. Refresh selection.");
                 }
-                if (args["snapProbe"]!=null)
+                if (args["snapProbe"]!=null || args["snapEdit"]!=null)
                 {
                     snapProbe=ViewportCommand.SnapProbe.Begin(args,selected,revision,treeRevision,pending,token);
-                    state["snapProbe"]=1;
+                    state[snapProbe.Writable ? "snapEdit" : "snapProbe"]=1;
                     state["snapAfterSequence"]=snapProbe.AfterSequence;
                 }
                 PendingHandle=pending;

@@ -333,6 +333,7 @@ mod tests {
                 "alignToView",
                 "handleMode",
                 "snapQuery",
+                "snapCommit",
                 "begin",
             ] {
                 e.object(action, json!({"stream":7,"sequence":5}));

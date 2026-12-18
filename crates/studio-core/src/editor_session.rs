@@ -206,11 +206,11 @@ impl EditorSession {
             bail!("Editor upgrade required")
         }
         if name == "editor_objects"
-            && matches!(args["action"].as_str(), Some("frame" | "pick" | "begin" | "handleMode" | "alignToView" | "snapQuery"))
+            && matches!(args["action"].as_str(), Some("frame" | "pick" | "begin" | "handleMode" | "alignToView" | "snapQuery" | "snapCommit"))
         {
             args["owner"] = json!(self.stream_owner);
         }
-        let probe = if name == "editor_objects" && args["action"] == "snapQuery" {
+        let probe = if name == "editor_objects" && matches!(args["action"].as_str(), Some("snapQuery" | "snapCommit")) {
             Some(snap::Query::checked(&args)?)
         } else {
             None
