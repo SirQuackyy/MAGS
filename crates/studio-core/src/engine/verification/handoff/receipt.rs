@@ -5,7 +5,7 @@ use std::io::Read;
 const PREFIX: &str = "native-";
 const LEGACY_PREFIX: &str = "native-auto-";
 
-fn workflow_job(job: &str) -> Option<&str> {
+pub(in crate::engine) fn workflow_job(job: &str) -> Option<&str> {
     job.strip_prefix(LEGACY_PREFIX).or_else(|| job.strip_prefix(PREFIX))
 }
 

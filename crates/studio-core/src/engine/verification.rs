@@ -14,7 +14,7 @@ mod context;
 mod progress;
 mod hosted;
 mod handoff;
-pub(super) use handoff::HostedProof;
+pub(super) use handoff::{workflow_job, HostedProof};
 pub use hosted::{candidate_environment, fetch_hosted_candidate, run_hosted_candidate, CandidateEvidence, CandidateLease, HostedCandidate};
 pub use hosted::{HostedSession, VerifierKey, VerifierScope};
 // v5 seals Unity's console evidence at exit. Legacy failures can be
@@ -545,6 +545,7 @@ fn archive_stage_failure(
     fn bounded(path: &Path) -> Result<String> {
         const MAX: u64 = 32 * 1024 * 1024;
         let mut text = String::new();
+        archive::regular(path)?;
         fs::File::open(path)?.take(MAX + 1).read_to_string(&mut text)?;
         ensure!(text.len() as u64 <= MAX, "Unity failure archive is too large");
         Ok(text)

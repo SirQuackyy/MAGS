@@ -1144,7 +1144,6 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
-
     mod live_hosted_fixture;
 
     #[tokio::test]

@@ -104,7 +104,7 @@ impl Studio {
             wire["workflow"] == id
                 && wire["commit"] == plan["commit"]
                 && wire["inputDigest"] == plan["inputDigest"]
-                && result["job"] == format!("native-auto-{id}")
+                && result["job"].as_str().and_then(verification::workflow_job) == Some(id)
                 && wire["generation"].as_u64().is_some_and(|g| g > 0)
                 && result["generation"] == wire["generation"]
                 && plan["stages"]
@@ -379,7 +379,7 @@ mod tests {
         fs::write(&handoff, serde_json::to_vec(&plan)?)?;
         let dir = root.join(".git/mags-isolation");
         fs::create_dir(&dir)?;
-        let job = format!("native-auto-{id}");
+        let job = format!("native-{id}");
         let mut proof = json!({
             "workflow": id, "commit": original, "inputDigest": plan["inputDigest"], "sourceReceipt": "a".repeat(64),
             "generation": 1, "result": {
