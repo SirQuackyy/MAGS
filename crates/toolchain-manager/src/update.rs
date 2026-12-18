@@ -689,6 +689,8 @@ pub struct Applied {
     pub relaunch: PathBuf,
     /// The moved-aside originals (`*.old-<stamp>`), for [`cleanup_previous`].
     pub moved_aside: Vec<PathBuf>,
+    /// Portable files that had no predecessor and must also leave on rollback.
+    added: Vec<PathBuf>,
 }
 
 fn aside_path(p: &Path, stamp: &str) -> PathBuf {
@@ -716,6 +718,11 @@ fn walk_files(root: &Path, rel: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
 /// Windows / Linux: rename each existing file aside and copy the new one in (per file:
 /// copy to `<name>.new-<stamp>` then rename). All-or-nothing.
 pub fn apply_files(payload: &Path, install_dir: &Path, stamp: &str) -> Result<Vec<PathBuf>> {
+    let (backups, _) = swap_files(payload, install_dir, stamp)?;
+    Ok(backups)
+}
+
+fn swap_files(payload: &Path, install_dir: &Path, stamp: &str) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
     let mut files = vec![];
     walk_files(payload, Path::new(""), &mut files)?;
     if files.is_empty() {
@@ -766,7 +773,16 @@ pub fn apply_files(payload: &Path, install_dir: &Path, stamp: &str) -> Result<Ve
         }
         return Err(e.context("update rolled back; the installed version is unchanged"));
     }
-    Ok(done.into_iter().filter_map(|(_, a)| a).collect())
+    let mut backups = Vec::new();
+    let mut added = Vec::new();
+    for (destination, backup) in done {
+        if let Some(backup) = backup {
+            backups.push(backup);
+        } else {
+            added.push(destination);
+        }
+    }
+    Ok((backups, added))
 }
 
 fn copy_tree(src: &Path, dest: &Path) -> Result<()> {
@@ -808,20 +824,53 @@ pub fn apply_bundle(new_app: &Path, app: &Path, stamp: &str) -> Result<PathBuf> 
     Ok(aside)
 }
 
-/// Swap the staged `payload` into the install location.
-pub fn restore_update(applied:&Applied,layout:&InstallLayout,stamp:&str)->Result<()>{
-    // The allowlist is the set moved aside by this invocation, never user input.
-    for backup in applied.moved_aside.iter().rev(){
-        let name=backup.file_name().and_then(|s|s.to_str()).and_then(|s|s.strip_suffix(&format!(".old-{stamp}"))).context("Unexpected backup")?;
-        let original=backup.with_file_name(name);
-        let live=match layout{InstallLayout::MacBundle(_)=>applied.relaunch.clone(),InstallLayout::Dir(_)=>original.clone()};
-        let rejected=aside_path(&live,&format!("rejected-{stamp}"));
-        anyhow::ensure!(!rejected.exists()&&backup.exists(),"Install rollback needs manual review");
-        std::fs::rename(&live,&rejected)?;
-        if let Err(e)=std::fs::rename(backup,&original){
-            let _=std::fs::rename(&rejected,&live);
-            return Err(e.into())
+/// Restore the original installation and quarantine files from the failed update.
+pub fn restore_update(applied: &Applied, layout: &InstallLayout, stamp: &str) -> Result<()> {
+    let suffix = format!(".old-{stamp}");
+    let rejected_stamp = format!("rejected-{stamp}");
+    let mut plan = Vec::new();
+    for backup in &applied.moved_aside {
+        let name = backup.file_name().and_then(|s| s.to_str())
+            .and_then(|s| s.strip_suffix(&suffix)).context("Unexpected backup")?;
+        let original = backup.with_file_name(name);
+        let live = match layout {
+            InstallLayout::MacBundle(_) => applied.relaunch.clone(),
+            InstallLayout::Dir(_) => original.clone(),
+        };
+        plan.push((live, Some((backup.clone(), original))));
+    }
+    plan.extend(applied.added.iter().cloned().map(|path| (path, None)));
+    for (live, backup) in &plan {
+        anyhow::ensure!(
+            live.exists() && backup.as_ref().is_none_or(|(path, _)| path.exists())
+                && std::fs::symlink_metadata(aside_path(live, &rejected_stamp))
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
+            "Install rollback needs manual review at {}", live.display()
+        );
+    }
+    let mut renamed = Vec::new();
+    let restore = (|| -> Result<()> {
+        for (live, backup) in plan {
+            let rejected = aside_path(&live, &rejected_stamp);
+            std::fs::rename(&live, &rejected)?;
+            renamed.push((live, rejected));
+            if let Some((backup, original)) = backup {
+                std::fs::rename(&backup, &original)?;
+                renamed.push((backup, original));
+            }
         }
+        Ok(())
+    })();
+    if let Err(error) = restore {
+        let mut undo_errors = Vec::new();
+        for (from, to) in renamed.into_iter().rev() {
+            if let Err(error) = std::fs::rename(&to, &from) {
+                undo_errors.push(format!("{}: {error}", to.display()));
+            }
+        }
+        anyhow::ensure!(undo_errors.is_empty(),
+            "Install rollback failed ({error}) and needs manual review: {}", undo_errors.join(", "));
+        return Err(error.context("Install rollback could not complete; the pre-rollback files were restored"));
     }
     Ok(())
 }
@@ -829,8 +878,8 @@ pub fn restore_update(applied:&Applied,layout:&InstallLayout,stamp:&str)->Result
 pub fn apply_update(payload: &Path, layout: &InstallLayout, target: UpdateTarget, stamp: &str) -> Result<Applied> {
     match layout {
         InstallLayout::Dir(dir) => {
-            let moved_aside = apply_files(payload, dir, stamp)?;
-            Ok(Applied { relaunch: dir.join(target.main_entry()), moved_aside })
+            let (moved_aside, added) = swap_files(payload, dir, stamp)?;
+            Ok(Applied { relaunch: dir.join(target.main_entry()), moved_aside, added })
         }
         InstallLayout::MacBundle(app) => {
             let aside = apply_bundle(&payload.join(MAC_APP_NAME), app, stamp)?;
@@ -839,21 +888,25 @@ pub fn apply_update(payload: &Path, layout: &InstallLayout, target: UpdateTarget
             let renamed = app.with_file_name(MAC_APP_NAME);
             let legacy = app.file_name().is_some_and(|n| n == LEGACY_MAC_APP_NAME);
             let relaunch = if legacy && !renamed.exists() && std::fs::rename(app, &renamed).is_ok() { renamed } else { app.clone() };
-            Ok(Applied { relaunch, moved_aside: vec![aside] })
+            Ok(Applied { relaunch, moved_aside: vec![aside], added: vec![] })
         }
     }
 }
 
-/// The detached step that waits for process `pid` (this studio) to exit — at most 120 s — and
-/// then starts the updated build: `/bin/sh` on macOS / Linux (`open -n` for the bundle), hidden
+/// Wait up to 120 seconds for this Studio process to exit. Start the updated build
+/// only after the process is gone: `/bin/sh` on macOS / Linux (`open -n` for the bundle), hidden
 /// PowerShell (`Wait-Process` + `Start-Process`) on Windows. Pure, for tests.
 pub fn relaunch_command(applied: &Applied, pid: u32, windows: bool) -> (String, Vec<String>) {
+    relaunch_command_with_wait(applied, pid, windows, 120)
+}
+
+fn relaunch_command_with_wait(applied: &Applied, pid: u32, windows: bool, timeout_secs: u32) -> (String, Vec<String>) {
     let target = &applied.relaunch;
     if windows {
         let q = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', "''"));
         let dir = target.parent().unwrap_or(Path::new("."));
         let script = format!(
-            "Wait-Process -Id {pid} -Timeout 120 -ErrorAction SilentlyContinue; Start-Process -FilePath {} -WorkingDirectory {}",
+            "Wait-Process -Id {pid} -Timeout {timeout_secs} -ErrorAction SilentlyContinue; if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ exit 1 }}; Start-Process -FilePath {} -WorkingDirectory {}",
             q(target),
             q(dir)
         );
@@ -866,7 +919,7 @@ pub fn relaunch_command(applied: &Applied, pid: u32, windows: bool) -> (String, 
         args.push(utf16le_base64(&script));
         return (ps, args);
     }
-    let script = r#"p="$1"; shift; i=0; while kill -0 "$p" 2>/dev/null && [ "$i" -lt 600 ]; do sleep 0.2; i=$((i+1)); done; exec "$@""#;
+    let script = format!(r#"p="$1"; shift; i=0; while kill -0 "$p" 2>/dev/null && [ "$i" -lt {} ]; do sleep 0.2; i=$((i+1)); done; if kill -0 "$p" 2>/dev/null; then exit 1; fi; exec "$@""#, timeout_secs.saturating_mul(5));
     let mut args: Vec<String> = vec!["-c".into(), script.into(), "gamedev-studio-relaunch".into(), pid.to_string()];
     if target.extension().is_some_and(|e| e == "app") {
         args.extend(["/usr/bin/open".to_string(), "-n".into()]);
@@ -1316,6 +1369,43 @@ mod tests {
     }
 
     #[test]
+    fn portable_rollback_quarantines_new_files_and_restores_previous_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let install = tmp.path().join("app");
+        let payload = tmp.path().join("payload");
+        std::fs::create_dir_all(install.join("AccountSync")).unwrap();
+        std::fs::create_dir_all(payload.join("AccountSync")).unwrap();
+        let target = UpdateTarget::LinuxX64;
+        let exe = install.join(target.main_entry());
+        let adapter = install.join("AccountSync").join("entry.mjs");
+        let additional = install.join("AccountSync").join("new-module.mjs");
+        std::fs::write(&exe, b"old-exe").unwrap();
+        std::fs::write(&adapter, b"old-adapter").unwrap();
+        std::fs::write(install.join("user-notes.txt"), b"keep me").unwrap();
+        std::fs::write(payload.join(target.main_entry()), b"new-exe").unwrap();
+        std::fs::write(payload.join("AccountSync").join("entry.mjs"), b"new-adapter").unwrap();
+        std::fs::write(payload.join("AccountSync").join("new-module.mjs"), b"new-module").unwrap();
+        let layout = InstallLayout::Dir(install.clone());
+        let applied = apply_update(&payload, &layout, target, "3").unwrap();
+        assert_eq!(applied.added, [additional.clone()]);
+
+        let quarantine = aside_path(&additional, "rejected-3");
+        std::fs::write(&quarantine, b"existing evidence").unwrap();
+        assert!(restore_update(&applied, &layout, "3").is_err());
+        assert_eq!(std::fs::read(&exe).unwrap(), b"new-exe");
+        assert_eq!(std::fs::read(&adapter).unwrap(), b"new-adapter");
+        assert_eq!(std::fs::read(&quarantine).unwrap(), b"existing evidence");
+        std::fs::remove_file(&quarantine).unwrap();
+
+        restore_update(&applied, &layout, "3").unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old-exe");
+        assert_eq!(std::fs::read(&adapter).unwrap(), b"old-adapter");
+        assert_eq!(std::fs::read(install.join("user-notes.txt")).unwrap(), b"keep me");
+        assert_eq!(std::fs::read(&quarantine).unwrap(), b"new-module");
+        assert!(!additional.exists());
+    }
+
+    #[test]
     fn apply_bundle_swaps_the_app() {
         let tmp = tempfile::tempdir().unwrap();
         let apps = tmp.path().join("Applications");
@@ -1361,19 +1451,19 @@ mod tests {
         assert_eq!(utf16le_base64("a"), "YQA=");
         assert_eq!(utf16le_base64("ab"), "YQBiAA==");
         assert_eq!(utf16le_base64("abc"), "YQBiAGMA");
-        let win = Applied { relaunch: PathBuf::from(r"C:\Users\O'Neil\AppData\Local\gamedev-studio\app\gamedev-studio.exe"), moved_aside: vec![] };
+        let win = Applied { relaunch: PathBuf::from(r"C:\Users\O'Neil\AppData\Local\gamedev-studio\app\gamedev-studio.exe"), moved_aside: vec![], added: vec![] };
         let (prog, args) = relaunch_command(&win, 4242, true);
         assert!(prog.ends_with("powershell.exe"));
         assert_eq!(args[args.len() - 2], "-EncodedCommand");
         let quoted = |p: &Path| p.display().to_string().replace('\'', "''");
         let expected = format!(
-            "Wait-Process -Id 4242 -Timeout 120 -ErrorAction SilentlyContinue; Start-Process -FilePath '{}' -WorkingDirectory '{}'",
+            "Wait-Process -Id 4242 -Timeout 120 -ErrorAction SilentlyContinue; if (Get-Process -Id 4242 -ErrorAction SilentlyContinue) {{ exit 1 }}; Start-Process -FilePath '{}' -WorkingDirectory '{}'",
             quoted(&win.relaunch),
             quoted(win.relaunch.parent().unwrap_or(Path::new(".")))
         );
         assert!(expected.contains("O''Neil"));
         assert_eq!(args.last().unwrap(), &utf16le_base64(&expected));
-        let mac = Applied { relaunch: PathBuf::from("/Applications").join(MAC_APP_NAME), moved_aside: vec![] };
+        let mac = Applied { relaunch: PathBuf::from("/Applications").join(MAC_APP_NAME), moved_aside: vec![], added: vec![] };
         let (prog, args) = relaunch_command(&mac, 7, false);
         assert_eq!(prog, "/bin/sh");
         let app = mac.relaunch.display().to_string(); // backslash separator when this test runs on a Windows host
@@ -1390,7 +1480,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut old = std::process::Command::new("sleep").arg("0.4").spawn().unwrap();
-        let applied = Applied { relaunch: exe, moved_aside: vec![] };
+        let applied = Applied { relaunch: exe, moved_aside: vec![], added: vec![] };
         let (prog, args) = relaunch_command(&applied, old.id(), false);
         let t0 = std::time::Instant::now();
         let waiter = std::thread::spawn(move || std::process::Command::new(prog).args(args).status().unwrap());
@@ -1400,6 +1490,29 @@ mod tests {
         assert!(waiter.join().unwrap().success());
         assert!(t0.elapsed() >= std::time::Duration::from_millis(350));
         assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), "ok");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relaunch_times_out_without_starting_a_second_owner() {
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = tmp.path().join("started");
+        let exe = tmp.path().join("new build");
+        std::fs::write(&exe, format!("#!/bin/sh\necho ok > '{}'\n", marker.display())).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut old = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let applied = Applied { relaunch: exe, moved_aside: vec![], added: vec![] };
+        let (prog, args) = relaunch_command_with_wait(&applied, old.id(), false, 0);
+        let status = std::process::Command::new(prog).args(args).status().unwrap();
+        let old_still_running = old.try_wait().unwrap().is_none();
+        if old_still_running {
+            old.kill().unwrap();
+            old.wait().unwrap();
+        }
+        assert!(old_still_running);
+        assert_eq!(status.code(), Some(1));
+        assert!(!marker.exists());
     }
 
     #[test]
