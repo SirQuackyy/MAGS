@@ -26,7 +26,7 @@ pub(super) fn blocked_reason(message: &str) -> Option<String> {
     None
 }
 
-pub(super) fn requests_producer_repair(message: &str) -> bool {
+pub(super) fn requests_producer_repair(message: &str, producer: &str) -> bool {
     // Older workers were required to use BLOCKED even for a producer defect.
     // Require an explicit marker and finding in the final block. Ordinary
     // tool, permission and owner holds must never issue a repair request.
@@ -40,6 +40,15 @@ pub(super) fn requests_producer_repair(message: &str) -> bool {
             if seen_notes { return false; }
             seen_notes = true;
             finding = value.strip_prefix("NEEDS_REPAIR").is_some_and(|rest| {
+                // Some older reviewers explicitly named the producer. An
+                // unrelated task or a shared prefix is not an instruction.
+                let rest = if let Some(named) = rest.strip_prefix(" for ") {
+                    let Some(suffix) = named.strip_prefix(producer) else { return false };
+                    if !suffix.starts_with([' ', ':', '—', '–']) { return false; }
+                    suffix
+                } else {
+                    rest
+                };
                 rest.trim_start().strip_prefix(['—', '–', '-', ':'])
                     .is_some_and(|reason| !reason.trim().is_empty())
             });
@@ -178,19 +187,23 @@ mod tests {
         assert_eq!(blocked_reason("STATUS: BLOCKED\nSTATUS: DONE"), None);
         assert_eq!(blocked_reason("**Status:** blocked — missing bridge"), Some("missing bridge".into()));
         assert_eq!(blocked_reason("STATUS: BLOCKED\nCHANGED: none\nNOTES: sign in"), Some("sign in".into()));
-        assert!(requests_producer_repair("STATUS: BLOCKED\nSTATUS: NEEDS_REPAIR\nNOTES: hatch overlaps charge"));
-        assert!(!requests_producer_repair("STATUS: NEEDS_REPAIR\nSTATUS: BLOCKED"));
+        assert!(requests_producer_repair("STATUS: BLOCKED\nSTATUS: NEEDS_REPAIR\nNOTES: hatch overlaps charge", "map-cues"));
+        assert!(!requests_producer_repair("STATUS: NEEDS_REPAIR\nSTATUS: BLOCKED", "map-cues"));
         assert_eq!(blocked_reason("STATUS: NEEDS_REPAIR\nNOTES: hatch overlaps charge"), Some("hatch overlaps charge".into()));
     }
 
     #[test]
     fn blocked_handoff_needs_an_explicit_finding_in_the_final_block() {
         let report = "STATUS: BLOCKED\nCHANGED: none\nSUBMITTED: none\nNOTES: NEEDS_REPAIR — unsafe at both braces.\nContacts at steps 17 and 18.";
-        assert!(requests_producer_repair(report));
+        assert!(requests_producer_repair(report, "map-cues"));
+        let named = "STATUS: BLOCKED\nNOTES: NEEDS_REPAIR for map-cues — overlap requires 36 ticks";
+        assert!(requests_producer_repair(named, "map-cues"));
+        assert!(!requests_producer_repair(named, "map"));
+        assert!(!requests_producer_repair(named, "other"));
         let why = blocked_reason(report).unwrap();
         assert_eq!(repair_finding(report, &why), format!("{why}\nContacts at steps 17 and 18."));
         assert_eq!(repair_finding("STATUS: NEEDS_REPAIR", "reason"), "reason");
-        assert!(requests_producer_repair("**Status:** blocked\n**Notes:** NEEDS_REPAIR: contacts"));
+        assert!(requests_producer_repair("**Status:** blocked\n**Notes:** NEEDS_REPAIR: contacts", "map-cues"));
         for message in [
             "NOTES: NEEDS_REPAIR — old\nSTATUS: BLOCKED",
             "STATUS: BLOCKED\nNOTES: NEEDS_REPAIR",
@@ -199,9 +212,9 @@ mod tests {
             "STATUS: BLOCKED\nNOTES: tool missing\nNOTES: NEEDS_REPAIR — old",
             "STATUS: BLOCKED — waiting on owner\nNOTES: NEEDS_REPAIR — old",
             "STATUS: NEEDS_REVIEW\nNOTES: NEEDS_REPAIR — old",
-        ] { assert!(!requests_producer_repair(message), "{message}"); }
-        assert!(!requests_producer_repair(&format!("{report}\nSTATUS: DONE")));
-        assert!(!requests_producer_repair(&format!("{report}\nSTATUS: BLOCKED\nNOTES: owner approval")));
+        ] { assert!(!requests_producer_repair(message, "map-cues"), "{message}"); }
+        assert!(!requests_producer_repair(&format!("{report}\nSTATUS: DONE"), "map-cues"));
+        assert!(!requests_producer_repair(&format!("{report}\nSTATUS: BLOCKED\nNOTES: owner approval"), "map-cues"));
     }
 
     #[test]

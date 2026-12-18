@@ -2584,7 +2584,7 @@ impl Studio {
         let blocked = recovery::blocked_reason(&outcome.final_message);
         if outcome.status==TurnStatus::Completed && !self.budget.blocks_idea(idea) {
             if let Some(reason)=blocked.as_deref() {
-                if let Some(producer) = repair_producer.filter(|_| recovery::requests_producer_repair(&outcome.final_message)) {
+                if let Some(producer) = repair_producer.filter(|p| recovery::requests_producer_repair(&outcome.final_message, p)) {
                     let finding = recovery::repair_finding(&outcome.final_message, reason);
                     if self.record_review_repair(idea, task_id, producer, &finding)? {
                         return Ok(());

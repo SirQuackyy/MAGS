@@ -95,7 +95,19 @@ impl Db {
     }
     pub fn decisions(&self, idea: &str) -> Result<BTreeMap<String, String>> {
         self.with(|c|{
-            let mut stmt=c.prepare("SELECT d.task,d.reason FROM dispatch_status d JOIN tasks t ON t.idea_id=d.idea AND t.task_id=d.task LEFT JOIN dispatch_heartbeat h ON h.idea=d.idea WHERE d.idea=? AND t.status IN ('pending','ready') AND d.at_ms>=t.updated_ms AND max(d.at_ms,coalesce(h.at_ms,0))>?")?;
+            // The incumbent stops renewing offers during a checkpoint drain.
+            // Overlay its actual admission barrier without refreshing a stale
+            // reservation or overwriting more specific prerequisite holds.
+            let mut stmt=c.prepare("WITH barrier AS (
+                SELECT EXISTS(SELECT 1 FROM meta WHERE key='service-drain-v2') AS active
+            )
+            SELECT d.task, CASE WHEN barrier.active AND d.reason GLOB 'Ready · *'
+                THEN 'Waiting for worker handoff · active tasks are finishing' ELSE d.reason END
+            FROM dispatch_status d
+            JOIN tasks t ON t.idea_id=d.idea AND t.task_id=d.task
+            LEFT JOIN dispatch_heartbeat h ON h.idea=d.idea CROSS JOIN barrier
+            WHERE d.idea=? AND t.status IN ('pending','ready') AND d.at_ms>=t.updated_ms
+             AND (max(d.at_ms,coalesce(h.at_ms,0))>? OR (barrier.active AND d.reason GLOB 'Ready · *'))")?;
             let values=stmt.query_map(params![idea,now_ms()-30_000],|r|Ok((r.get(0)?,r.get(1)?)))?.collect();
             values
         })
