@@ -249,3 +249,56 @@ async fn real_hosted_compile_resumes_the_original_native_workflow() -> Result<()
     cleanup?;
     Ok(())
 }
+
+/// Runs the normal native fetch, Unity and signing code for an externally
+/// orchestrated verification fixture. The short-lived signing key stays on
+/// stdin and is never written to the fixture output.
+#[tokio::test]
+#[ignore = "Uses an assigned GitHub verification ref and a real Mac Editor"]
+async fn live_github_candidate_worker() -> Result<()> {
+    use std::io::Read;
+    let editor = PathBuf::from(std::env::var_os("MAGS_LIVE_RECEIPT_EDITOR").context("Missing QA Editor")?);
+    let evidence = PathBuf::from(std::env::var_os("MAGS_LIVE_RECEIPT_EVIDENCE").context("Missing evidence root")?);
+    let mut request = zeroize::Zeroizing::new(Vec::new());
+    std::io::stdin().take(32_769).read_to_end(&mut request)?;
+    ensure!(request.len() <= 32_768, "Oversized fixture request");
+    fs::create_dir_all(&evidence)?;
+    if request.is_empty() {
+        let environment = crate::engine::candidate_environment(&editor)?;
+        let free = crate::doctor::free_bytes(&std::env::temp_dir()).await?;
+        fs::write(evidence.join("worker-readiness.json"), serde_json::to_vec(
+            &json!({"environment": environment, "free": free, "namedTests": true}))?)?;
+        return Ok(());
+    }
+
+    let mut packet: Value = serde_json::from_slice(&request)?;
+    let mut key = zeroize::Zeroizing::new([0u8; 32]);
+    let secret = packet["key"].take();
+    let secret = match secret {
+        Value::String(value) => zeroize::Zeroizing::new(value),
+        _ => bail!("Missing temporary verifier key"),
+    };
+    ensure!(secret.len() == 64 && secret.is_ascii(), "Invalid temporary verifier key");
+    for (index, slot) in key.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&secret[index * 2..index * 2 + 2], 16)?;
+    }
+    let lease: crate::engine::CandidateLease = serde_json::from_value(packet["lease"].clone())?;
+    let deadline = packet["lease"]["deadline"].as_u64().context("Missing lease deadline")?;
+    let scope = crate::engine::VerifierScope {
+        account: serde_json::from_value(packet["account"].clone())?,
+        project: serde_json::from_value(packet["project"].clone())?,
+        worker: serde_json::from_value(packet["worker"].clone())?,
+        job: packet["job"].as_str().context("Missing job ID")?,
+        key_revision: 1,
+    };
+    let repository = packet["repository"].as_str().context("Missing registered repository")?;
+    let active = || SystemTime::now().duration_since(UNIX_EPOCH).is_ok_and(|now| now.as_secs() < deadline);
+    let fetched = crate::engine::fetch_hosted_candidate(repository, &std::env::temp_dir(), &lease, active).await?;
+    let native = crate::engine::run_hosted_candidate(
+        fetched.path(), &editor, &evidence, &lease, true, None, active,
+    ).await?;
+    let result = json!({"report":native.report(&lease)?, "archive":native.archive,
+                        "attestation":native.attest(&lease, &scope, &key)?});
+    fs::write(evidence.join("worker-result.json"), serde_json::to_vec(&result)?)?;
+    Ok(())
+}
