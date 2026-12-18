@@ -50,8 +50,13 @@ pub struct IncludedFile {
 }
 
 pub const IMPORT_FILES: &str = "studioImportFilesV1";
+const EXCLUDE_ALTERNATE_MODELS: &str = "studioExcludeAlternateModelFormats";
 
-fn adjacent(src: &Path) -> Result<Vec<IncludedFile>> {
+fn mesh_file(path: &str) -> bool {
+    matches!(AssetKind::from_path(path), Some(AssetKind::Model | AssetKind::Animation))
+}
+
+fn adjacent(src: &Path, exclude_alternate_models: bool) -> Result<Vec<IncludedFile>> {
     let stem = src.file_stem().and_then(|s| s.to_str()).context("invalid submission name")?;
     let dir = src.parent().context("missing staging directory")?;
     let mut files = Vec::new();
@@ -64,6 +69,9 @@ fn adjacent(src: &Path) -> Result<Vec<IncludedFile>> {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
         if !(name.starts_with(&format!("{stem}.")) || name.starts_with(&format!("{stem}_"))) {
+            continue;
+        }
+        if exclude_alternate_models && path.file_stem() == src.file_stem() && mesh_file(name) {
             continue;
         }
         if matches!(path.extension().and_then(|e| e.to_str()), Some("json" | "png")) && name.contains(".preview") {
@@ -83,6 +91,7 @@ pub(crate) fn submission_report(root: &Path, rel: &str, report: &serde_json::Val
     let mut report = report.clone();
     if let Some(obj) = report.as_object_mut() {
         obj.remove(IMPORT_FILES);
+        obj.remove(EXCLUDE_ALTERNATE_MODELS);
     }
     let (src, _) = resolve_in_root(root, rel)?;
     // Some history-only records have no local source. They cannot be imported without verification.
@@ -90,9 +99,16 @@ pub(crate) fn submission_report(root: &Path, rel: &str, report: &serde_json::Val
         if !src.symlink_metadata()?.is_file() {
             bail!("invalid staged asset");
         }
-        let files = adjacent(&src)?;
-        if !files.is_empty() {
-            report.as_object_mut().context("missing review report")?.insert(IMPORT_FILES.to_owned(), serde_json::to_value(files)?);
+        let exclude_alternate_models = mesh_file(rel);
+        let files = adjacent(&src, exclude_alternate_models)?;
+        if exclude_alternate_models || !files.is_empty() {
+            let report = report.as_object_mut().context("missing review report")?;
+            if exclude_alternate_models {
+                report.insert(EXCLUDE_ALTERNATE_MODELS.to_owned(), serde_json::Value::Bool(true));
+            }
+            if !files.is_empty() {
+                report.insert(IMPORT_FILES.to_owned(), serde_json::to_value(files)?);
+            }
         }
     }
     Ok(report)
@@ -114,7 +130,9 @@ pub fn included_files(item: &ReviewItem) -> Result<Vec<IncludedFile>> {
 pub fn verify_included_files(item: &ReviewItem) -> Result<Vec<IncludedFile>> {
     let (src, _) = resolve_in_root(&item.worktree, &item.path)?;
     let expected = included_files(item)?;
-    if adjacent(&src)? != expected {
+    let exclude_alternate_models =
+        item.auto_report.get(EXCLUDE_ALTERNATE_MODELS) == Some(&serde_json::Value::Bool(true));
+    if adjacent(&src, exclude_alternate_models)? != expected {
         bail!("included files changed or lack review hashes, request a new submission");
     }
     Ok(expected)
@@ -327,6 +345,44 @@ mod tests {
         assert_eq!(crate::worktree::git(wt, &["diff", "--cached", "--name-only"]).unwrap().trim(), "other.txt");
         let committed = crate::worktree::git(wt, &["show", "--pretty=", "--name-only", "HEAD"]).unwrap();
         assert!(committed.contains("lamp.glb") && committed.contains("lamp_emission.png") && !committed.contains("other.txt"));
+    }
+
+    #[test]
+    fn alternate_model_exports_stay_staged_while_companions_import() {
+        let repo = crate::worktree::tests::init_repo();
+        let root = repo.path();
+        let rel = "_Staging/pier/models/lamp.fbx";
+        let primary = root.join(rel);
+        let parent = primary.parent().unwrap();
+        std::fs::create_dir_all(parent).unwrap();
+        for name in ["lamp.fbx", "lamp.glb", "lamp.license.json", "lamp_lod1.fbx"] {
+            std::fs::write(parent.join(name), name.as_bytes()).unwrap();
+        }
+        let db = Db::open(&root.join("review.sqlite")).unwrap();
+        let id = db.insert_review_item(
+            "pier", None, AssetKind::Model, Role::Modeling3d, root, rel,
+            &serde_json::json!({(EXCLUDE_ALTERNATE_MODELS): false}), true, "", &[],
+            &sha256_file(&primary).unwrap(),
+        ).unwrap();
+        let pending = db.review_item(id).unwrap().unwrap();
+        let names = |item: &ReviewItem| -> Vec<String> {
+            verify_included_files(item).unwrap().into_iter().map(|f| f.name).collect()
+        };
+        assert_eq!(names(&pending), ["lamp.license.json", "lamp_lod1.fbx"]);
+
+        let mut legacy = pending.clone();
+        legacy.auto_report = serde_json::json!({(IMPORT_FILES): adjacent(&primary, false).unwrap()});
+        assert_eq!(names(&legacy), ["lamp.glb", "lamp.license.json", "lamp_lod1.fbx"]);
+
+        std::fs::write(parent.join("lamp.glb"), b"changed alternate export").unwrap();
+        assert!(verify_included_files(&legacy).is_err());
+        let (accepted, _) = accept(&db, id).unwrap();
+        let destination = root.join(accepted.destination.unwrap());
+        let destination = destination.parent().unwrap();
+        assert!(!destination.join("lamp.glb").exists());
+        assert_eq!(std::fs::read(parent.join("lamp.glb")).unwrap(), b"changed alternate export");
+        assert!(destination.join("lamp.license.json").is_file());
+        assert!(destination.join("lamp_lod1.fbx").is_file());
     }
 
     #[test]
