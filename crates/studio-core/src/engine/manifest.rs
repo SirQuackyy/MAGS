@@ -1024,7 +1024,7 @@ impl Studio {
 }
 
 #[cfg(test)]
-pub(super) use tests::parked_hosted_workflow;
+pub(super) use tests::{parked_hosted_workflow, parked_hosted_workflow_with_source};
 
 #[cfg(test)]
 mod tests {
@@ -1036,11 +1036,22 @@ mod tests {
     pub(in crate::engine) async fn parked_hosted_workflow(
         dir: &Path, label: &str, edit_mode_test: Option<&str>,
     ) -> Result<(Arc<Studio>, String, Value)> {
+        let reviewed_code = if edit_mode_test.is_some() {
+            "public static class Reviewed { public static int Value() => 42; }\n"
+        } else {
+            "class Reviewed {}\n"
+        };
+        parked_hosted_workflow_with_source(dir, label, edit_mode_test, "Hosted verification", reviewed_code).await
+    }
+
+    pub(in crate::engine) async fn parked_hosted_workflow_with_source(
+        dir: &Path, label: &str, edit_mode_test: Option<&str>, request: &str, reviewed_code: &str,
+    ) -> Result<(Arc<Studio>, String, Value)> {
         let (tx, _rx) = crate::events::channel();
         let mut cfg = StudioConfig::default();
         cfg.unity.allow_batch = false;
         let studio = Studio::open(dir, cfg, tx).await?;
-        let id = studio.db.create_idea(label, "Hosted verification", "Full-Feature", None)?;
+        let id = studio.db.create_idea(label, request, "Full-Feature", None)?;
         let mut bp = crate::blueprint::tests::sample();
         bp.assets.clear();
         bp.test_plan.clear();
@@ -1066,11 +1077,6 @@ mod tests {
         assert!(studio.db.reserve_task(&id, &task.id)?);
         task.status = TaskStatus::Running;
         let checkout = studio.snapshot(&id, &task, &bp, studio.execution_plan(&id)?.unwrap())?;
-        let reviewed_code = if edit_mode_test.is_some() {
-            "public static class Reviewed { public static int Value() => 42; }\n"
-        } else {
-            "class Reviewed {}\n"
-        };
         fs::write(checkout.join(FILE), reviewed_code)?;
         commit_all(&checkout, "Reviewed task output")?;
         studio.seal_delivery(&id, &task, &checkout, "Ready").await?;

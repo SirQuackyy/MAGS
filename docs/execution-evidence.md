@@ -79,3 +79,15 @@ python3 -B -m unittest discover -s tools -p 'test_execution_*.py'
 Replay compares stable plan order, FIFO and critical path with aging. It simulates each completed dependency prefix independently using observed thread spans, which can include waits and retries. Excluded rows and status counts are reported. These are scheduling simulations, not measured production speedups. To test contention use `--fixture` with a JSON object containing `capacity` and `tasks`. Each task specifies `id`, `ms` and optionally `deps`, `claims`, `download_ms`, `import_ms` and `startup_ms`. Claims are acquired as a bundle. For example, two tasks can each claim one unit of `gpu` while a capacity of one serializes them.
 
 The A/B report counts both arms, including incomplete and uncertain outcomes. It separates recorded token totals from unobserved costs. Its latency sample requires an identical pinned base and a recorded PlayMode check. Latency ends at recorded verification and excludes later human approval. It does not certify equivalent game scenarios, test quality or tool access. No private training traces are collected.
+
+## Live provider test for hosted repair
+
+The ignored test `live_provider_draft_is_staged_behind_a_new_verification_gate` uses the real read-only repair proposer on a disposable C# compilation fixture. It makes a provider request through the explicitly supplied signed-in Codex executable. Set `MAGS_LIVE_REPAIR_CODEX` to that executable and, optionally, `MAGS_LIVE_REPAIR_EVIDENCE` to a new directory for the before and after source plus the repair record.
+
+```sh
+cargo test --locked -p studio-core --lib \
+  engine::merge_repair::hosted::tests::live_provider_draft_is_staged_behind_a_new_verification_gate \
+  -- --exact --ignored
+```
+
+The test exercises the native patch materializer, repair staging, and receipt gate. It checks that only the owned implementation path changes, the project branch stays pinned, and old or failing receipts cannot release the repaired candidate. The isolation signal and replacement receipt are fixture data. A real Unity run on exported source is separate evidence and does not supply a production receipt to this test.
