@@ -2,6 +2,8 @@
 //! Results are scoped to an exact commit and retained outside the exported project.
 use super::*;
 mod suite;
+mod hosted;
+pub use hosted::{candidate_environment, run_hosted_candidate, CandidateEvidence, CandidateLease};
 // v5 seals Unity's console evidence at exit. Legacy failures can be
 // checked once on this verifier without re-running the producing tasks.
 pub(super) const POLICY: &str = "unity-verified-v5";
@@ -328,6 +330,99 @@ fn suite_issue(text: &str) -> Option<String> {
     Some(line.chars().filter(|c| !c.is_control()).take(400).collect())
 }
 
+async fn run_stage(
+    exe: &Path,
+    dir: &Path,
+    hashes: &BTreeMap<String, String>,
+    logs: &Path,
+    stage: &str,
+    compile_summary: String,
+    external: Vec<String>,
+    names: Option<&BTreeSet<String>>,
+    _fixture: bool,
+    active: Option<&(dyn Fn() -> bool + Sync)>,
+) -> Result<(String, String, Option<String>, Vec<String>)> {
+    let stream = logs.join(format!("{stage}.runner.log"));
+    let log = logs.join(format!("{stage}.log"));
+    let xml = logs.join(format!("{stage}.xml"));
+    ensure!(
+        !xml.try_exists()? && !log.try_exists()? && !stream.try_exists()?,
+        "Existing results cannot authorize a new run"
+    );
+    let mut cmd = tokio::process::Command::new(exe);
+    cmd.kill_on_drop(true)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .args(["-batchmode", "-nographics", "-projectPath"])
+        .arg(dir)
+        .arg("-logFile")
+        .arg(&stream);
+    if stage == "Compile" {
+        cmd.arg("-quit");
+    } else {
+        cmd.args(["-runTests", "-testPlatform", stage, "-testResults"])
+            .arg(&xml);
+    }
+    #[cfg(test)]
+    if _fixture {
+        cmd = tokio::process::Command::new(exe);
+        cmd.current_dir(dir)
+            .args(["--exact", "engine::verification::tests::fixture_process"])
+            .env("MAGS_FIXTURE_LOG", &stream)
+            .env("MAGS_FIXTURE_XML", &xml);
+    }
+    let mut child = cmd.spawn()?;
+    let status = tokio::select! {
+        biased;
+        _ = until_inactive(active) => {
+            child.kill().await?;
+            bail!("Hosted verification lease ended");
+        },
+        status = child.wait() => status?,
+    };
+    if !status.success() {
+        let issue = fs::read_to_string(&xml)
+            .ok()
+            .as_deref()
+            .and_then(suite_issue)
+            .map(|reason| format!(" {reason}"))
+            .unwrap_or_default();
+        bail!("{stage} failed ({status}).{issue} See {}", stream.display());
+    }
+    let sealed_log=seal_log(&stream,&log)?;
+    let (result, xml, deferred) = if stage == "Compile" {
+        (
+            compile_summary,
+            None,
+            external,
+        )
+    } else {
+        let text = fs::read_to_string(&xml)?;
+        let assessed = suite(&text, names).with_context(|| {
+            format!("{stage} verification incomplete. See {}", xml.display())
+        })?;
+        (
+            assessed.summary,
+            Some(crate::phone_assets::digest(&text)),
+            assessed.deferred,
+        )
+    };
+    unchanged(dir, hashes)?;
+    Ok((sealed_log, result, xml, deferred))
+}
+
+async fn until_inactive(active: Option<&(dyn Fn() -> bool + Sync)>) {
+    if let Some(active) = active {
+        while active() {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    } else {
+        std::future::pending::<()>().await;
+    }
+}
+
 impl Studio {
     pub(super) fn executable_wait(&self, id: &str) -> Result<Option<PendingEditor>> {
         self.db.meta_get(&format!("unity-editor-wait:{id}"))?
@@ -619,66 +714,18 @@ impl Studio {
                 "verification",
                 format!("{id} · {stage} running on {}", &head[..10]),
             );
-            let stream = logs.join(format!("{stage}.runner.log"));
-            let log = logs.join(format!("{stage}.log"));
-            let xml = logs.join(format!("{stage}.xml"));
-            ensure!(
-                !xml.try_exists()? && !log.try_exists()? && !stream.try_exists()?,
-                "Existing results cannot authorize a new run"
-            );
-            let mut cmd = tokio::process::Command::new(&exe);
-            cmd.kill_on_drop(true)
-                .current_dir(dir.path())
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .args(["-batchmode", "-nographics", "-projectPath"])
-                .arg(dir.path())
-                .arg("-logFile")
-                .arg(&stream);
-            if key == "compile" {
-                cmd.arg("-quit");
-            } else {
-                cmd.args(["-runTests", "-testPlatform", stage, "-testResults"])
-                    .arg(&xml);
-            }
-            #[cfg(test)]
-            if cfg.version == "fixture-runner" {
-                cmd = tokio::process::Command::new(&exe);
-                cmd.current_dir(dir.path())
-                    .args(["--exact", "engine::verification::tests::fixture_process"])
-                    .env("MAGS_FIXTURE_LOG", &stream)
-                    .env("MAGS_FIXTURE_XML", &xml);
-            }
-            let status = cmd.status().await?;
-            if !status.success() {
-                let issue = fs::read_to_string(&xml)
-                    .ok()
-                    .as_deref()
-                    .and_then(suite_issue)
-                    .map(|reason| format!(" {reason}"))
-                    .unwrap_or_default();
-                bail!("{stage} failed ({status}).{issue} See {}", stream.display());
-            }
-            let sealed_log=seal_log(&stream,&log)?;
-            let (result, xml, deferred) = if key == "compile" {
-                (
-                    required.compile_summary(),
-                    None,
-                    required.external.iter().cloned().collect::<Vec<_>>(),
-                )
-            } else {
-                let text = fs::read_to_string(&xml)?;
-                let assessed = suite(&text, required.names.get(key)).with_context(|| {
-                    format!("{stage} verification incomplete. See {}", xml.display())
-                })?;
-                (
-                    assessed.summary,
-                    Some(crate::phone_assets::digest(&text)),
-                    assessed.deferred,
-                )
-            };
-            unchanged(dir.path(), &hashes)?;
+            let (sealed_log, result, xml, deferred) = run_stage(
+                &exe,
+                dir.path(),
+                &hashes,
+                &logs,
+                stage,
+                required.compile_summary(),
+                required.external.iter().cloned().collect(),
+                required.names.get(key),
+                cfg!(test) && cfg.version == "fixture-runner",
+                None,
+            ).await?;
             self.log(
                 if deferred.is_empty() {
                     Level::Info

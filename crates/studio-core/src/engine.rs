@@ -51,6 +51,7 @@ mod followup;
 mod slots;
 mod project_graph;
 mod verification;
+pub use verification::{candidate_environment, run_hosted_candidate, CandidateEvidence, CandidateLease};
 mod manifest;
 mod planning;
 mod pause;
