@@ -17,10 +17,13 @@ fn import_measurements(receipt: &ImportReceipt, unity: &forge::ApprovedUnityComp
     let peer = unity.neighbor.as_ref();
     let compared = peer.and_then(|(_, record)| record.as_ref());
     let edition = |r: &ImportReceipt, measurement: Option<&forge::UnityImportMeasurement>| {
-        div().flex_1().min_w_0().child(label(format!("r{} · {}", r.revision, short(&r.commit))).text_xs())
-            .child(label(if measurement.is_some() { "Recorded import" } else { "No saved measurement" }).text_xs())
+        div().flex_1().min_w_0()
+            .child(label(format!("r{} · {}", r.revision, short(&r.commit))).text_xs().line_height(px(16.)))
+            .when(measurement.is_none(), |d| {
+                d.child(label("No saved measurement").text_xs().line_height(px(16.)))
+            })
     };
-    let mut card = div().flex().flex_col().gap_1().pt_2()
+    let mut card = div().flex().flex_col().gap(px(2.)).pt_1()
         .child(label("Unity import measurements").text_xs())
         .child(row().gap_2().child(label("Property").w(px(98.)).flex_none().text_xs()).child(edition(receipt, current))
             .when_some(peer, |r, (revision, measurement)| r.child(edition(revision, measurement.as_ref()))));
@@ -52,11 +55,11 @@ fn import_measurements(receipt: &ImportReceipt, unity: &forge::ApprovedUnityComp
             TEXT
         };
         let cell = |value: Option<String>| {
-            div().flex_1().min_w_0().whitespace_normal().text_xs().text_color(rgb(color))
+            div().flex_1().min_w_0().whitespace_normal().text_xs().line_height(px(16.)).text_color(rgb(color))
                 .child(value.unwrap_or_else(|| "—".to_owned()))
         };
         card = card.child(row().gap_2()
-            .child(label(title).w(px(98.)).flex_none().text_xs())
+            .child(label(title).w(px(98.)).flex_none().text_xs().line_height(px(16.)))
             .child(cell(left))
             .when(peer.is_some(), |r| r.child(cell(right))));
     }
