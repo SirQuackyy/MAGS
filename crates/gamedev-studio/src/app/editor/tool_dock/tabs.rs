@@ -10,8 +10,18 @@ use serde::{Deserializer, Serializer};
 #[cfg(target_os = "macos")]
 pub(super) mod cross_window;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(in crate::app::editor) struct Tabs([Option<Tab>; 6]);
+// Every fixed destination except Home can be pinned. Agent lanes remain
+// transient and are outside the fixed router inventory.
+const TAB_CAPACITY: usize = nav::ALL.len() - 1;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::app::editor) struct Tabs([Option<Tab>; TAB_CAPACITY]);
+
+impl Default for Tabs {
+    fn default() -> Self {
+        Self([None; TAB_CAPACITY])
+    }
+}
 
 impl Tabs {
     pub(in crate::app::editor) fn iter(&self) -> impl Iterator<Item = Tab> + '_ {
@@ -452,8 +462,10 @@ pub(in crate::app::editor) fn strip(
     if tabs.is_empty() && !offer_move {
         return None;
     }
-    let mut strip = shell::strip()
+    let mut row = shell::row()
         .id(group.drop_id())
+        .flex_1()
+        .min_w_0()
         .track_scroll(group.scroll(&e.dock))
         .overflow_x_scroll();
     #[cfg(target_os = "macos")]
@@ -477,7 +489,7 @@ pub(in crate::app::editor) fn strip(
         let visit = Arc::downgrade(&e.dock.visit_token);
         let remove = visit.clone();
         let id = nav::meta(tab).id;
-        strip = strip.child(
+        row = row.child(
             shell::row()
                 .flex_none()
                 .gap_0()
@@ -568,6 +580,7 @@ pub(in crate::app::editor) fn strip(
                 ),
         );
     }
+    let mut strip = shell::strip().id("dock-tab-strip").child(row);
     if offer_move {
         let label = format!("Drop in {}", group.label());
         let target = div()
@@ -850,7 +863,7 @@ mod tests {
     }
 
     #[test]
-    fn cross_dock_move_inserts_atomically_and_respects_capacity() {
+    fn cross_dock_move_preserves_tabs_in_a_populated_destination() {
         let mut original = Placement::default();
         original.tabs.set(Tab::Lighting, true);
         original.tabs.set(Tab::Materials, true);
@@ -858,12 +871,12 @@ mod tests {
             assert!(original.context_tabs.set(tab, true));
         }
         let insert = DropTarget { group: TabGroup::Context, index: Some(1) };
-        assert!(insert.apply(original, Tab::Lighting, TabGroup::Tool).is_none());
-        original.context_tabs.set(Tab::Chat, false);
         let (moved, index) = insert.apply(original, Tab::Lighting, TabGroup::Tool).unwrap();
         assert_eq!(index, 1);
         assert!(moved.tabs.iter().eq([Tab::Materials]));
-        assert!(moved.context_tabs.iter().take(2).eq([Tab::Vfx, Tab::Lighting]));
+        assert!(moved.context_tabs.iter().eq([
+            Tab::Vfx, Tab::Lighting, Tab::Tools, Tab::Workflows, Tab::Workspace, Tab::Review, Tab::Chat,
+        ]));
         assert!(original.tabs.has(Tab::Lighting));
         assert!(moved.valid());
         assert!(!moved.can_keep_tab(Tab::Lighting));
@@ -1136,22 +1149,22 @@ mod tests {
             .iter()
             .copied()
             .filter(|t| *t != Tab::Home)
-            .take(7)
             .collect();
-        for &t in &pages[..6] {
+        for &t in &pages {
             assert!(tabs.set(t, true));
             assert!(!tabs.set(t, true));
         }
-        assert!(!tabs.set(pages[6], true));
         assert!(tabs.set(pages[2], false));
         assert!(!tabs.set(pages[2], false));
-        assert!(tabs.set(pages[6], true));
+        assert!(tabs.set(pages[2], true));
         assert_eq!(
             tabs.iter().collect::<Vec<_>>(),
             pages
-                .into_iter()
+                .iter()
+                .copied()
                 .enumerate()
                 .filter_map(|(i, t)| (i != 2).then_some(t))
+                .chain([pages[2]])
                 .collect::<Vec<_>>()
         );
         let old = serde_json::to_string(&Placement::default()).unwrap();

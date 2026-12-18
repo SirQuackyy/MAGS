@@ -857,6 +857,25 @@ impl StudioApp {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn complete_tool_inventory_survives_a_full_named_shelf() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("named.json");
+        let mut prefs = Layouts::default();
+        for tab in crate::app::nav::ALL.iter().copied().filter(|&tab| tab != Tab::Home) {
+            assert!(prefs.tools[0].tabs.set(tab, true));
+        }
+        let original = Shelf::load(&path).unwrap();
+        let mut full = original.clone();
+        for index in 0..MAX_SAVES {
+            let name = format!("{}-{index:02}", "🎮".repeat(37));
+            full.rows.push(Snapshot::new(name, prefs).with_active_tool(Tab::Lighting));
+        }
+        original.commit(&path, &full).unwrap();
+        assert_eq!(Shelf::load(&path).unwrap().rows, full.rows);
+    }
+
     #[test]
     fn named_layouts_preserve_other_modes_and_never_rewrite_a_stale_shelf() {
         let d = tempfile::tempdir().unwrap();

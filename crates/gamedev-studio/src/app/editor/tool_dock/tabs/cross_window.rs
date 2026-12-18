@@ -20,7 +20,7 @@ pub(super) struct Destination {
     target: DropTarget,
 }
 
-const APPEND: usize = 6;
+const APPEND: usize = TAB_CAPACITY;
 
 pub(super) struct PaintedStrip {
     window: AnyWindowHandle,
@@ -44,7 +44,7 @@ impl PaintedStrip {
             layout: e.layouts,
             visit: Arc::downgrade(&e.dock.visit_token),
             accepts_tabs,
-            hits: Default::default(),
+            hits: std::array::from_fn(|_| Cell::new(None)),
         });
         e.dock.tab_drop_strips.0.borrow_mut()[group as usize] = Rc::downgrade(&strip);
         strip
