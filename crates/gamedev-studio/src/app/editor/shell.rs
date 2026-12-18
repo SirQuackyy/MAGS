@@ -1,5 +1,5 @@
 pub(super) mod snap;
-use super::tool_dock::{ContextTab, splits::{Branch, Pane}, tabs::TabGroup};
+use super::tool_dock::{ContextTab, splits::Pane, tabs::TabGroup};
 use super::*;
 use crate::app::nav;
 use gpui::{Div, FontWeight, MouseDownEvent, MouseMoveEvent};
@@ -331,18 +331,16 @@ impl StudioApp {
         let custom = placement.topology
             .filter(|_| docked && !reviewing && width >= 800. && height >= 600.)
             .and_then(|topology| {
-                let root = topology.view(tool_row.is_some())?;
+                let root = topology.view(tool_row.is_some())?.fit(width - rail, height - 64.)?;
                 let sizes = root.sizes(width - rail, height - 64.);
-                if !Branch::fits(&sizes) {
-                    return None;
-                }
                 let draft = self.editor.dock.split_resize.as_ref()
                     .filter(|_| self.editor.resizing == Some(5))
                     .and_then(|drag| drag.draft(&self.editor, w))
                     .and_then(|tree| tree.view(tool_row.is_some()))
-                    .and_then(|draft| {
+                    .and_then(|draft| draft.fit(width - rail, height - 64.))
+                    .map(|draft| {
                         let sizes = draft.sizes(width - rail, height - 64.);
-                        Branch::fits(&sizes).then_some((draft, sizes))
+                        (draft, sizes)
                     });
                 Some(draft.unwrap_or((root, sizes)))
             });
@@ -2243,9 +2241,9 @@ impl StudioApp {
                         let draft = e.dock.split_resize.take()
                             .filter(|_| w.is_window_active() && e.windows.main == Some(w.window_handle()))
                             .and_then(|drag| drag.draft(e, w))
-                            .filter(|draft| draft.view(e.tool_row_visible(s.tab)).is_some_and(|root| {
-                                Branch::fits(&root.sizes(width - rail, height - 64.))
-                            }));
+                            .filter(|draft| draft.view(e.tool_row_visible(s.tab))
+                                .and_then(|root| root.fit(width - rail, height - 64.))
+                                .is_some());
                         if let Some(draft) = draft {
                             e.layouts.tools[e.mode as usize].topology = Some(draft);
                             e.save_layout();

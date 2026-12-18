@@ -260,9 +260,47 @@ impl Branch {
         )
     }
 
-    pub(in crate::app::editor) fn fits(sizes: &[Option<(f32, f32)>; 4]) -> bool {
-        sizes[Pane::Scene as usize].is_some_and(|(w, h)| w >= 160. && h >= 130.)
-            && sizes.iter().flatten().all(|&(w, h)| w >= 112. && h >= 90.)
+    fn minimum(&self) -> (f32, f32) {
+        match self {
+            Self::Leaf(Pane::Scene) => (220., 165.),
+            Self::Leaf(Pane::Tool) => (260., 180.),
+            Self::Leaf(Pane::Context) => (208., 140.),
+            Self::Leaf(Pane::Lower) => (260., 146.),
+            Self::Split { vertical, children, .. } => {
+                let (aw, ah) = children[0].minimum();
+                let (bw, bh) = children[1].minimum();
+                if *vertical { (aw.max(bw), ah + bh + 5.) } else { (aw + bw + 5., ah.max(bh)) }
+            }
+        }
+    }
+
+    /// Fit the render tree to the window without rewriting the user's ratios.
+    pub(in crate::app::editor) fn fit(self, width: f32, height: f32) -> Option<Self> {
+        let (min_w, min_h) = self.minimum();
+        if width < min_w || height < min_h {
+            return None;
+        }
+        let Self::Split { vertical, first, index, children } = self else {
+            return Some(self);
+        };
+        let [a, b] = *children;
+        let (aw, ah) = a.minimum();
+        let (bw, bh) = b.minimum();
+        let (axis, left, right) = if vertical { (height, ah, bh) } else { (width, aw, bw) };
+        let low = ((left / axis) * 100.).ceil() as u8;
+        let high = (((axis - right - 5.) / axis) * 100.).floor() as u8;
+        if low > high {
+            return None;
+        }
+        let effective = first.clamp(low, high);
+        let seam = axis * (f32::from(effective) / 100.);
+        let rest = axis - seam - 5.;
+        let children = if vertical {
+            [a.fit(width, seam)?, b.fit(width, rest)?]
+        } else {
+            [a.fit(seam, height)?, b.fit(rest, height)?]
+        };
+        Some(Self::Split { vertical, first: effective, index, children: Box::new(children) })
     }
 
     pub(in crate::app::editor) fn render(
@@ -313,6 +351,7 @@ impl Branch {
                         let start = if vertical { ev.position.y } else { ev.position.x };
                         e.dock.split_resize = Some(Resize {
                             mode: e.mode, topology, draft: topology, vertical, index, span, start,
+                            shown_first: first,
                             visit: std::sync::Arc::downgrade(&e.dock.visit_token),
                             viewport: w.viewport_size(),
                             focus,
@@ -339,6 +378,7 @@ pub(in crate::app::editor) struct Resize {
     focus: gpui::FocusHandle,
     vertical: bool,
     index: usize,
+    shown_first: u8,
     span: Pixels,
     start: Pixels,
 }
@@ -355,10 +395,9 @@ impl Resize {
         if self.span < px(1.) {
             return;
         }
-        let Node::Split { first, .. } = self.topology.0[self.index] else { return };
         let at = if self.vertical { position.y } else { position.x };
         let change = f32::from(at - self.start) / f32::from(self.span);
-        let first = (f32::from(first) + change * 100.).round().clamp(15., 85.) as u8;
+        let first = (f32::from(self.shown_first) + change * 100.).round().clamp(15., 85.) as u8;
         self.draft = self.topology.resized(self.index, first);
     }
 }
@@ -403,6 +442,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_pane_drop_rebalances_the_view_to_keep_tools_usable() {
+        let baseline = Placement { below: true, ..Placement::default() };
+        let topology = Topology::automatic(baseline, 0.25, false)
+            .move_pane(Pane::Tool, Pane::Context, Edge::Left).unwrap();
+        let preserved = serde_json::to_vec(&topology).unwrap();
+        let fitted = topology.view(false).unwrap().fit(1060., 780.).unwrap();
+        let rects = fitted.rectangles(1060., 780.);
+        assert!(rects[Pane::Tool as usize].unwrap()[2] >= 260.);
+        assert!(rects[Pane::Context as usize].unwrap()[2] >= 208.);
+        assert!(rects[Pane::Scene as usize].unwrap()[2] >= 220.);
+        assert!(topology.view(false).unwrap().fit(670., 780.).is_none());
+        assert_eq!(serde_json::to_vec(&topology).unwrap(), preserved);
     }
 
     #[test]
