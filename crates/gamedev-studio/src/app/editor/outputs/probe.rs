@@ -382,6 +382,7 @@ mod tests {
         b.reset();
         b.reference = Some(image());
         b.loaded = Some(Loaded {
+            archive: None,
             recorded_media: None,
             comparison: None,
             path: "image.png".into(),

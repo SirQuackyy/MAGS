@@ -336,7 +336,7 @@ impl Browser {
                     );
             if self.report.checking {
                 actions = actions.child(label("Rechecking the file…"));
-            } else if self.error.is_none() && !self.confirm && self.pending.is_none() {
+            } else if data.archive.is_none() && self.error.is_none() && !self.confirm && self.pending.is_none() {
                 let title = if cfg!(target_os = "macos") {
                     "Show in Finder"
                 } else {

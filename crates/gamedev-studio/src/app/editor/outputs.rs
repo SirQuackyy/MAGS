@@ -275,7 +275,10 @@ struct Photo {
     name: String,
     alpha: bool,
 }
+const RECORDED_MEDIA_UNAVAILABLE: &str = "Recorded media preview unavailable · check the media and included files";
+
 struct Loaded {
+    archive: Option<tempfile::TempDir>,
     recorded_media: Option<versions::Media>,
     comparison: Option<comparison::Comparison>,
     path: PathBuf,
@@ -300,7 +303,7 @@ fn inspect_active(item: &Item, active: impl Fn() -> bool) -> Result<Loaded> {
         Ok(media) => data.recorded_media = media,
         Err(_) => {
             ensure!(active(), "Selection changed");
-            data.caption = Some("Recorded media preview unavailable · check the media and included files".into());
+            data.caption = Some(RECORDED_MEDIA_UNAVAILABLE.into());
         }
     }
     Ok(data)
@@ -398,6 +401,7 @@ fn decode_bounded(item: &Item, active: impl Fn() -> bool, limit_mib: u64) -> Res
         }
     }
     let mut result = Loaded {
+        archive: None,
         recorded_media: None,
         comparison: None,
         path,
@@ -1056,6 +1060,9 @@ impl StudioApp {
         let previous_plan = b.chosen.as_ref().filter(|previous|previous.same_submission(&it))
             .and_then(|_|b.loaded.as_ref()?.comparison.as_ref())
             .filter(|c|c.impact_first).map(|c|c.plan.clone());
+        let receipt = it.id().and_then(|id| b.receipts.get(&id)).cloned();
+        let follow_archive = b.loaded.as_ref().is_some_and(|loaded| loaded.archive.is_some())
+            && b.chosen.as_ref().is_some_and(|before| before.id() == it.id() && before.rel != it.rel);
         b.release(cx);
         b.reset();
         if b.reference.is_none() {
@@ -1072,7 +1079,9 @@ impl StudioApp {
             let worker = current.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { file_report::inspect_selection(&input, || worker.strong_count() > 0) })
+                .spawn(async move {
+                    receipts::inspect_selection(&input, receipt.as_ref(), follow_archive, || worker.strong_count() > 0)
+                })
                 .await;
             let _ = this.update(cx, |s, cx| {
                 if !scope.reviewing(s) {
@@ -2065,6 +2074,9 @@ impl StudioApp {
                             ));
                         }
                     }
+                }
+                if l.archive.is_some() {
+                    info = info.child(label("Preview from the recorded import commit"));
                 }
                 if let Some(c) = &l.caption {
                     info = info.child(label(c.clone()))

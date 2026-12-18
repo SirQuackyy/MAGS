@@ -38,6 +38,26 @@ impl ImportReceipt {
         Ok(Some(r))
     }
 
+    pub fn verify_commit(&self, item: &ReviewItem) -> Result<()> {
+        ensure!(self.matches(item), "Receipt does not match this revision");
+        ensure!(
+            self.destination == destination_for(item.kind, &item.idea_id, &item.path)?,
+            "Invalid import destination"
+        );
+        let root = crate::guard::dunce_canonical(&item.worktree);
+        let repo = git2::Repository::open(&root)?;
+        ensure!(
+            repo.workdir().is_some_and(|path| crate::guard::dunce_canonical(path) == root),
+            "The role checkout is unavailable"
+        );
+        let commit = repo.find_commit(git2::Oid::from_str(&self.commit)?)?;
+        ensure!(
+            commit.parent_count() == 1 && commit.parent_id(0)?.to_string() == self.parent,
+            "The import parent does not match its receipt"
+        );
+        Ok(())
+    }
+
     pub fn matches(&self, item: &ReviewItem) -> bool {
         item.status == ReviewStatus::Imported
             && self.id == item.id
