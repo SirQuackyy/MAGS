@@ -2,7 +2,7 @@
 
 **14–17 December 2026 · engine-redesign · local development**
 
-The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 128 locally verified and 47 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
+The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 129 locally verified and 46 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
 
 The reference is the graphite and cobalt design. Keep Studio as the default layout inside the flagged editor and preserve the current shell until parity. Place the user’s current work in the center. Put navigation and inputs on the left, properties and decisions on the right, and related files, diagnostics or timing underneath. Use the same project, selection and revision when moving between them.
 
@@ -16,9 +16,9 @@ The table counts each action group once. A group can need several platform or de
 | Home, workflows, Merge and Quick Edit | M10, M11, M13 | 14 of 17 | 3 | 82% |
 | Workspace, conflicts, cloud and Companion | M17, M18, M19, M20, M21 | 19 of 26 | 7 | 73% |
 | Baseline, Unity connection, Scene transport and Play | M00, M01, M02, M03, M04 | 9 of 15 | 6 | 60% |
-| Editor state, layouts, authoring, keyboard and QA | M05, M05K, M06, M07, M08, M08K, M09, M09K | 29 of 46 | 17 | 63% |
+| Editor state, layouts, authoring, keyboard and QA | M05, M05K, M06, M07, M08, M08K, M09, M09K | 30 of 46 | 16 | 65% |
 | Build Profiles, acceptance and rollout | M22, M23, M24 | 9 of 14 | 5 | 64% |
-| **Total** | **28 milestones** | **128 of 175** | **47** | **73.1%** |
+| **Total** | **28 milestones** | **129 of 175** | **46** | **73.7%** |
 
 ## Phone and desktop
 
@@ -247,7 +247,7 @@ Studio, Playtest and Review support resizing and restore. Three groups detach, r
 - [x] Remove a saved layout through an explicit confirmation. Check keyboard selection, cancellation, restart and layout-only Undo in the Mac fixture.
 - [ ] Support arbitrary tabs, splits, edge and center drop targets and separate Scene and Game windows.
 - [x] Save named copies of Studio, Playtest or Review geometry, tool placement and floating bounds. Reopen by keyboard, rename, reject duplicate names, reset and undo a picker change independently of Unity Undo.
-- [ ] Complete migration and keyboard moves across arbitrary pane groups. Test changed external files and actual process termination during each disk write.
+- [x] Migrate saved layouts, move tabs by keyboard across the supported pane groups and preserve state across changed external files and interrupted writes.
 - [ ] Check per-project recovery of all preferences at 1×, mixed DPI and physical display loss.
 
 A locally signed test copy restored a real floating pane after restart and redocked it by keyboard. The layout lock now releases explicitly on normal completion, recovery and early return. This preserves the stale-window check while another process starts.
@@ -305,6 +305,8 @@ Manage Layouts can split an eligible tab into one of four extra dock groups. A s
 The real preference writer passed process-termination recovery for both preset layouts and named layouts containing custom dock trees, floating bounds and active tool IDs. The macOS fixture killed 48 writer subprocesses across first save, update and repair. Each reopened primary and backup was checked independently and a subsequent save succeeded. See pass100/layout-durability-p13/verified.json. The wider migration acceptance remains open.
 
 On macOS, a pinned tab can move between the main workspace and a detached dock. The destination highlights while the pointer is held over its tab strip. Native input moved Materials into Dock 1 alongside Lighting and VFX, rejected a release over the workspace body, reopened Materials in the same bounds and order, and moved it back to the main Tool dock. Moving the last tab out closed the empty dock and removed its saved placement. The primary and backup stayed byte-identical on cancellation. See pass100/cross-window-p14h/verified.json, reopened-detached.png and returned-main.png. A separate native drag moved VFX from Dock 1 into Dock 2 beside Cutscenes while Lighting stayed active. Mixed-DPI monitors and cross-window input on Windows and Linux still need verification.
+
+The larger-dock build accepted Lighting as the eighth tab and placed it seventh with the keyboard. The same saved layout reopened byte for byte in a fresh process. The latest cross-panel pointer replay also passed late-release rejection, cold reopen and named restore. Process tests terminated the actual layout writers at 48 publication points covering first save, update and repair across both stores. Native input separately verified stale backup rejection and two private project scopes. See pass100/layout-sweep-p38/verified.json and pass100/full-dock-p38/seventh-preview.png.
 
 Synthetic monitor checks now cover a floating pane straddling two displays, stable equal overlaps, disconnected displays and an offscreen title bar. Reordering the reported displays does not change the chosen bounds. A physical mixed-DPI check remains open.
 
