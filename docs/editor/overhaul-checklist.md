@@ -225,6 +225,8 @@ Menus, command search, tooltips and editor input use a shared registry. Text his
 
 - [x] Search by command or current shortcut, use mouse and keyboard filters, keep a marked input separate and discard a pending swap.
 - [x] Edit shortcut drafts, swap conflicting bindings, protect Undo, discard, save, restart and reset. Import supported Unity rows and list individual skipped rows without changing the source profile.
+A native Mac replay opened the command palette with Cmd+K and clicked over an underlying Music layer action. The open palette absorbed the click and the selected stem stayed the same after Escape. A filtered palette result also remained clickable. See pass100/music-dock-p16/verified.json.
+
 - [ ] Exercise actual IMEs, non-US layouts, reserved chords, modal precedence and a second focused window on each OS.
 
 The AZ native tab cycle and direct panel keys passed. A conflicting test for remapped panel keys failed on AZ. BA checks both inherited and explicit bindings, duplicate assignments and cancellation. Native verification of BA remains open.
@@ -678,6 +680,8 @@ The material preview shows its attached Editor's cached compiler messages beside
 The attached Timeline rerun passed 121 EditMode cases. The new tests cover references from a closed scene, a prefab and hidden fields in loaded scenes, plus replacement rollback. The original scene rows and asset hashes matched. See the ledger for earlier failures and the one legacy Input Manager warning.
 
 The attached Timeline suite passed 102 EditMode cases after matching both fixture controllers’ blend lengths. A separate fixed-camera URP lighting comparison left the scene clean. The first Apply and Restore trial left the lab dirty after Undo. The fixed version restored the exact serialized Light and Transform and returned to clean in a new clone. An attached Timeline voice change invalidated a stale draft. Refresh, Undo, Redo and one Save aligned the voice and line at 875 ms while preserving the 300 ms marker. See pass100/animation101/test102, pass100/north102/exercise and pass100/read-cue-e/verified.json.
+
+The Music dock shows the original selected stem and its waveform beside an active tool. Native macOS input selected Bed.wav from the cue, opened that exact file in read-only Review, then returned to Materials and the same stem with Escape. The second stem retained its own waveform. The existing Inspector and direct Music entry points also opened the selected source paused. See pass100/music-dock-p16/verified.json.
 
 A docked or detached Cutscenes panel can load a saved storyboard, browse its shots and show the exact saved cut while Materials stays active. The native macOS replay selected Beacon at 2.417 seconds, matched the rendered board to the saved still, reached the missing-still state and returned to Beacon. The full Timeline opened on the selected shot. A change to the saved script invalidated the old click and refreshed the preview before any seek. See pass100/storyboard-dock-p15/verified.json. The preview uses saved media with a labeled saved Scene.
 
