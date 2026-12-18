@@ -9,6 +9,27 @@ struct Side {
     bytes: u64,
 }
 
+fn link_labels(
+    current: Option<&BTreeMap<String, IncludedFile>>,
+    proposed: &BTreeMap<String, IncludedFile>,
+) -> BTreeMap<String, &'static str> {
+    let mut linked = BTreeMap::new();
+    if let Some(current) = current {
+        for name in current.keys() {
+            linked.insert(name.clone(), "Linked by Current");
+        }
+    }
+    for name in proposed.keys() {
+        let label = match current {
+            Some(current) if current.contains_key(name) => "Linked by both versions",
+            Some(_) => "Linked by Proposed",
+            None => "Linked by Proposed · Current unverified",
+        };
+        linked.insert(name.clone(), label);
+    }
+    linked
+}
+
 fn collect(
     item: &Item,
     main: &ImportChange,
@@ -104,6 +125,7 @@ pub(super) fn prepare(
     )?;
     let mut warning = None;
     let mut note = None;
+    let mut linked = link_labels(main.current.is_none().then_some(&BTreeMap::new()), &new.linked);
     let size = |n| comparison::impact::size(u128::from(n));
     if let Some(old) = &main.current {
         match collect(
@@ -127,6 +149,7 @@ pub(super) fn prepare(
                     ));
                 }
                 return Ok(Media {
+                    linked: link_labels(Some(&before.linked), &new.linked),
                     pair: Some(Pair {
                         _dir: dir,
                         current: before.path,
@@ -138,7 +161,9 @@ pub(super) fn prepare(
                     ..Default::default()
                 });
             }
-            Ok(_) => {}
+            Ok(before) => {
+                linked = link_labels(Some(&before.linked), &new.linked);
+            }
             Err(_) => {
                 ensure!(active(), "Selection changed");
                 warning = Some(
@@ -155,6 +180,7 @@ pub(super) fn prepare(
         ));
     }
     Ok(Media {
+        linked,
         single: Some((dir, new.path)),
         note,
         warning,

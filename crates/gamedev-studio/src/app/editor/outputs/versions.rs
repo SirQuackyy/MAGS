@@ -11,6 +11,7 @@ mod model;
 pub(super) struct Media {
     pub(super) pair: Option<Pair>,
     single: Option<(tempfile::TempDir, PathBuf)>,
+    linked: std::collections::BTreeMap<String, &'static str>,
     pub(super) note: Option<String>,
     pub(super) warning: Option<&'static str>,
 }
@@ -47,6 +48,10 @@ impl Media {
             .as_ref()
             .map(|p| p.path(false))
             .or_else(|| self.single.as_ref().map(|(_, path)| path.as_path()))
+    }
+
+    pub(super) fn link_label(&self, name: &str) -> Option<&'static str> {
+        self.linked.get(name).copied()
     }
 }
 

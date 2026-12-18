@@ -2088,6 +2088,7 @@ impl StudioApp {
                     for i in order {
                         let file = &l.included[i];
                         let compared = changes.get(i);
+                        let link = comparison.and_then(|c| c.media.link_label(&file.name));
                         let action = compared.map_or("Inspect", |v| v.action());
                         let change = compared.map(comparison::impact::difference).unwrap_or_default();
                         let visit = Arc::downgrade(&b.decision_visit);
@@ -2111,6 +2112,7 @@ impl StudioApp {
                                     comparison::impact::size(u128::from(file.bytes)),
                                     file.sha256.chars().take(12).collect::<String>()
                                 )))
+                                .when_some(link, |row, link| row.child(label(link)))
                                 .on_click(OutputScope::click(&scope, cx, move |s, _, cx| {
                                     let b = &s.editor.outputs;
                                     if visit.ptr_eq(&Arc::downgrade(&b.decision_visit)) && b.pending.is_none() && !b.confirm {

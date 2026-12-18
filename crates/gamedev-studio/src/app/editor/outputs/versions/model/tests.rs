@@ -72,6 +72,8 @@ fn same_document_with_different_buffers_previews_both_measured_shapes() {
     assert!(media.note.as_ref().unwrap().contains("1 → 1 linked"));
     let pair = media.pair.as_ref().unwrap();
     assert!(pair.linked_only);
+    assert_eq!(media.link_label("arch data.bin"), Some("Linked by both versions"));
+    assert_eq!(media.link_label("unreviewed.png"), None);
     let path = pair.path(false).to_owned();
     fs::write(l.item.root.join("Staged/arch data.bin"), vec![0; 36]).unwrap();
     fs::remove_file(l.item.root.join("Assets/arch data.bin")).unwrap();
@@ -90,11 +92,13 @@ fn missing_destination_shows_only_verified_proposed_and_never_borrows_its_buffer
     l.rows[1].current = None;
     let media = l.media();
     assert!(media.pair.is_none() && media.warning.is_some());
+    assert_eq!(media.link_label("arch data.bin"), Some("Linked by Proposed · Current unverified"));
     let scene = studio_mesh::load_scene(media.proposed().unwrap()).unwrap();
     assert_eq!(scene.meshes[0].positions[1][0], 2.);
     l.rows[0].current = None;
     let new = l.media();
     assert!(new.proposed().is_some() && new.warning.is_none() && new.pair.is_none());
+    assert_eq!(new.link_label("arch data.bin"), Some("Linked by Proposed"));
 }
 
 #[test]
