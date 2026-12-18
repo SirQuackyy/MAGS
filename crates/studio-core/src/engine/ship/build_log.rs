@@ -16,7 +16,9 @@ use std::{
     time::Instant,
 };
 
-const HASH_LIMIT: u64 = 128 * 1024 * 1024;
+// Keep verification work bounded while covering normal standalone bundles.
+// Both the original digest and later checks run on background workers.
+const HASH_LIMIT: u64 = 1024 * 1024 * 1024;
 const ENTRY_LIMIT: usize = 16_384;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -394,7 +396,14 @@ pub fn inspect(studio: &Studio, target: BuildTarget) -> Result<Option<(Receipt, 
     let evidence = if row.outcome == Outcome::Succeeded {
         let (current, measured) = match resolve(studio, &row) {
             Ok((output, project)) => {
-                let measured = footprint(&output, HASH_LIMIT).ok();
+                // A historical size-only receipt has no digest to compare.
+                // The larger budget only applies to builds that captured one.
+                let limit = if row.output.as_ref().is_some_and(|build| build.sha256.is_some()) {
+                    HASH_LIMIT
+                } else {
+                    0
+                };
+                let measured = footprint(&output, limit).ok();
                 ensure!(resolve(studio, &row)? == (output, project.clone()));
                 (source(&project), measured)
             }

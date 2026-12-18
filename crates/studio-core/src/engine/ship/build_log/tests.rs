@@ -222,6 +222,45 @@ async fn checked_studio_receipt_requires_recorded_path_and_exact_bytes() -> Resu
 }
 
 #[tokio::test]
+async fn large_player_fingerprints_detect_equal_size_changes_and_keep_size_only_receipts() -> Result<()> {
+    use std::io::{Seek, SeekFrom, Write};
+
+    let dir = repository()?;
+    let root = dir.path().canonicalize()?;
+    let (tx, _rx) = crate::events::channel();
+    let studio = Studio::open(&root, crate::config::StudioConfig::default(), tx).await?;
+    let output = studio.webgl_build_dir();
+    fs::create_dir_all(&output)?;
+    fs::write(output.join("index.html"), "game")?;
+    let data = fs::File::create(output.join("data.bin"))?;
+    let old_limit = 128 * 1024 * 1024;
+    data.set_len(old_limit + 1)?;
+    studio.db.meta_set("build-out:webgl", output.to_str().unwrap())?;
+
+    let mut attempt = begin(&studio.db);
+    attempt.dispatched(Some(&root));
+    attempt.unity_report(&report(&output), &output);
+    attempt.finish(&studio, Some(&output));
+    let (row, match_status) = inspect(&studio, BuildTarget::Webgl)?.unwrap();
+    assert_eq!(match_status, Evidence::Matched);
+    assert!(row.output.as_ref().unwrap().sha256.is_some());
+
+    let mut data = data;
+    data.seek(SeekFrom::Start(old_limit))?;
+    data.write_all(b"x")?;
+    let (_, changed) = inspect(&studio, BuildTarget::Webgl)?.unwrap();
+    assert_eq!(changed, Evidence::Changed);
+
+    let mut legacy = row;
+    legacy.output.as_mut().unwrap().sha256 = None;
+    studio.db.meta_set(&legacy.key(), &serde_json::to_string(&legacy)?)?;
+    let (_, status) = inspect(&studio, BuildTarget::Webgl)?.unwrap();
+    assert_eq!(status, Evidence::TooLarge);
+    studio.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn integration_is_compared_with_its_own_checkout_even_after_main_advances() -> Result<()> {
     let dir = repository()?;
     let root = dir.path().canonicalize()?;

@@ -45,7 +45,7 @@ fn explanation(e: Evidence) -> &'static str {
             "Output unavailable, replaced or linked. Recheck the selected destination."
         }
         Evidence::Changed => "Output bytes or file list changed after the build.",
-        Evidence::TooLarge => "Size only. Output exceeds the 128 MiB verification limit.",
+        Evidence::TooLarge => "Size only. This build receipt has no output digest.",
         Evidence::UnverifiedSource => "Source revision could not be verified.",
         Evidence::SourceChanged => "The source revision or checkout changed.",
         Evidence::Dirty => "Local changes at build or check time. Git cannot identify all inputs.",
