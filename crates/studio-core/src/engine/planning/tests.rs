@@ -590,3 +590,32 @@ async fn exact_checkout_uses_reviewed_commit_and_never_publishes_an_unmerged_bas
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn branch_retry_stays_enrolled_until_an_independent_worker_can_start() -> Result<()> {
+    use crate::autopilot::{idea_outcome, Outcome};
+    use crate::db::BacklogStatus;
+    let (_dir, s) = fixture().await;
+    let (row, id) = card(&s, "CODE-1 — two failures", sample());
+    s.db.set_gate(&id, GateState::Approved)?;
+    let mut nodes = sample().to_dag()?.nodes().cloned().collect::<Vec<_>>();
+    for n in &mut nodes {
+        n.status = if n.deps.is_empty() { TaskStatus::Failed } else { TaskStatus::Cancelled };
+    }
+    s.db.upsert_tasks(&id, &nodes)?;
+    s.db.backlog_set_status(row, BacklogStatus::Failed, None, Some("two failures"))?;
+    let p = s.db.branch_retry_plan(&id, "core")?.unwrap();
+    assert_eq!(p.tasks, ["core"]);
+    assert_eq!(s.db.retry_failed_branch(&id, "core", "ticket", &p.revision, None)?, 1);
+    assert_eq!(s.db.backlog_item(row)?.unwrap().status, BacklogStatus::Running);
+    let mut actual = s.db.tasks(&id)?.into_iter().map(|r| r.0).collect::<Vec<_>>();
+    assert_eq!(idea_outcome(GateState::Approved, &actual, false, false), Outcome::InProgress);
+    assert!(s.can_reattach(&id, &actual)?);
+    s.db.meta_set(&format!("mags-pause:{id}/core"), "1")?;
+    assert!(!s.can_reattach(&id, &actual)?);
+    actual.iter_mut().find(|n| n.id=="core").unwrap().status = TaskStatus::Done;
+    assert!(matches!(idea_outcome(GateState::Approved, &actual, false, false), Outcome::Failed(_)));
+    actual.iter_mut().find(|n| n.id=="wire").unwrap().status = TaskStatus::Pending;
+    assert!(matches!(idea_outcome(GateState::Approved, &actual, false, false), Outcome::Failed(_)));
+    Ok(())
+}

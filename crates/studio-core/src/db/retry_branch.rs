@@ -15,7 +15,8 @@ fn plan(c: &Connection, idea: &str, root: &str) -> Result<Option<BranchRetry>> {
         "SELECT EXISTS(SELECT 1 FROM ideas WHERE id=?1 AND gate='approved')
        AND NOT EXISTS(SELECT 1 FROM backlog WHERE idea_id=?1 AND status!='failed')
        AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('mags-deleted:'||?1,'mags-cancelled:'||?1,
-          'mags-pause:'||?1,'discarded:'||?1,'merge-blocked:'||?1,'mags-drain:'||?1)
+          'mags-pause:'||?1,'discarded:'||?1,'merge-blocked:'||?1,'mags-drain:'||?1,
+          'main-merge-undone:'||?1,'merge-done:'||?1,'merge-recheck:'||?1)
           OR instr(key,'mags-pause:'||?1||'/')=1)",
         [idea],
         |r| r.get::<_, bool>(0),

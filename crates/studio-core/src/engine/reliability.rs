@@ -5,7 +5,9 @@ use std::sync::atomic::Ordering;
 impl Studio {
     pub(super) fn can_reattach(&self, id: &str, nodes: &[crate::dag::TaskNode]) -> Result<bool> {
         if !nodes.iter().any(|t| matches!(t.status,TaskStatus::Ready|TaskStatus::Pending))
-            || nodes.iter().any(|t| matches!(t.status,TaskStatus::Running|TaskStatus::Failed|TaskStatus::Cancelled))
+            // Failed siblings cannot supply dependencies. ready_workers
+            // below still admits an independent pending branch.
+            || nodes.iter().any(|t| t.status==TaskStatus::Running)
             || self.running.lock().iter().any(|(i,_)|i == id)
             || self.executing.lock().contains(id)
             || self.can_automate().is_err() || self.capacity_waiting()
