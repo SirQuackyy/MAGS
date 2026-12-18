@@ -2612,6 +2612,11 @@ fn review_fixture(path: &Path) -> Result<ReviewItem> {
     let rel = "_Staging/pier/models/Lantern.glb";
     let db = Db::open_in_memory()?;
     let sha = sha256_file(&path.join(rel))?;
+    let report = if path.join(".mags-linked-model").is_file() {
+        json!({"path":rel,"audit":{"budget":{"maxTris":3000},"triangles":384}})
+    } else {
+        json!({})
+    };
     let id = db.insert_review_item(
         "pier",
         Some("lamp"),
@@ -2619,7 +2624,7 @@ fn review_fixture(path: &Path) -> Result<ReviewItem> {
         Role::Modeling3d,
         path,
         rel,
-        &json!({}),
+        &report,
         false,
         "Read-only sample. Inspect the included files before import.",
         &[],
@@ -2721,7 +2726,7 @@ impl StudioApp {
                         println!("MAGS_VARIANT before={step} pair={} current={} kind={kind} value={value:.2} setting={setting:.2} offline={}", b.loaded.as_ref().and_then(|l|l.comparison.as_ref()).is_some_and(|c|c.media.pair.is_some()), b.media_current,s.editor.lab.is_some());
                         if linked {
                             if let Some(change) = b.loaded.as_ref().and_then(|l| l.comparison.as_ref()) {
-                                println!("MAGS_MODEL_IMPACT {step} {:?} {:?}", change.media.link_label("Lantern.bin"), change.media.geometry_label());
+                                println!("MAGS_MODEL_IMPACT {step} {:?} {:?} {:?}", change.media.link_label("Lantern.bin"), change.media.geometry_label(), change.budget_label());
                             }
                         }
                     }

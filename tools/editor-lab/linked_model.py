@@ -54,8 +54,9 @@ def expected_impact(files):
                          f"Source vertices · {vertices} → {vertices}",
                          f"Meshes · {len(primitives)} → {len(primitives)}"], ensure_ascii=False)
     link = 'Some("Linked by both versions")'
-    return [f"MAGS_MODEL_IMPACT {step} {link} {('None' if i < 3 else 'Some('+impact+')')}"
-            for i, step in enumerate(STEPS[1:-1])]
+    budget = f'Some("Triangle limit 3000 · {3000-triangles} under → {3000-triangles} under")'
+    return [f"MAGS_MODEL_IMPACT {step} {link} {data}"
+            for step, data in zip(STEPS[1:-1], ["None None"]*3 + [f"Some({impact}) {budget}"]*2)]
 
 
 def verify(log, files):

@@ -47,7 +47,7 @@ class LinkedModel(unittest.TestCase):
                             ("MAGS_LINKED orbit", "MAGS_LINKED zoom"), ("setting=1", "setting=0"),
                             ("before=finish tab=Home", "before=finish tab=Review"),
                             ("offline=true", "offline=false"), ("Linked by both", "Linked by one"),
-                            ("Triangles ·", "Vertices ·"),
+                            ("Triangles ·", "Vertices ·"), ("Triangle limit 3000", "Triangle limit 4000"),
                             (sha(files[CURRENT+"Lantern.bin"]), "e"*64)]:
             with self.subTest(source=source), self.assertRaises(ValueError):
                 verify(log.replace(source, bad), files)

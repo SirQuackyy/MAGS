@@ -76,6 +76,23 @@ impl Media {
             format!("Meshes · {} → {}", current.meshes, proposed.meshes),
         ])
     }
+
+    pub(super) fn triangle_budget_label(&self, limit: u64, audited_proposed: u64) -> Option<String> {
+        let [Some(current), Some(proposed)] = self.geometry else { return None };
+        if proposed.triangles as u64 != audited_proposed {
+            return None;
+        }
+        let margin = |triangles: usize| match limit.checked_sub(triangles as u64) {
+            Some(0) => "at limit".to_owned(),
+            Some(n) => format!("{n} under"),
+            None => format!("{} over", triangles as u64 - limit),
+        };
+        Some(format!(
+            "Triangle limit {limit} · {} → {}",
+            margin(current.triangles),
+            margin(proposed.triangles),
+        ))
+    }
 }
 
 fn copy_verified(
@@ -265,6 +282,17 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn triangle_budget_requires_both_decoded_models_and_a_matching_audit_count() {
+        let geometry = |triangles| Some(ModelGeometry { triangles, meshes: 1, vertices: 100 });
+        let mut media = Media { geometry: [geometry(350), geometry(280)], ..Default::default() };
+        assert_eq!(media.triangle_budget_label(300, 280).as_deref(), Some("Triangle limit 300 · 50 over → 20 under"));
+        assert_eq!(media.triangle_budget_label(280, 280).as_deref(), Some("Triangle limit 280 · 70 over → at limit"));
+        assert_eq!(media.triangle_budget_label(300, 279), None);
+        media.geometry[0] = None;
+        assert_eq!(media.triangle_budget_label(300, 280), None);
+    }
     fn sample() -> (tempfile::TempDir, Item, ImportChange) {
         let d = tempfile::tempdir().unwrap();
         let root = d.path().canonicalize().unwrap();

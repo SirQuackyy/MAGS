@@ -9,6 +9,7 @@ pub(super) struct Comparison {
     pub(super) impact_first: bool,
     pub(super) plan: ImportPlan,
     selected: usize,
+    triangle_budget: Option<(u64, u64)>,
     pub(super) current: Option<Photo>,
     pub(super) texture: Option<texture_impact::Report>,
     pub(super) media: versions::Media,
@@ -77,6 +78,9 @@ impl Comparison {
             texture,
             plan,
             selected,
+            triangle_budget: (selected == 0)
+                .then(|| recorded_triangle_budget(&r.auto_report, &r.path))
+                .flatten(),
             current,
             media,
         }))
@@ -84,6 +88,11 @@ impl Comparison {
 
     pub(super) fn selected(&self) -> &ImportChange {
         &self.plan.files[self.selected]
+    }
+
+    pub(super) fn budget_label(&self) -> Option<String> {
+        let (limit, audited_proposed) = self.triangle_budget?;
+        self.media.triangle_budget_label(limit, audited_proposed)
     }
 
     fn importer(&self) -> Option<Div> {
@@ -173,6 +182,9 @@ impl Comparison {
         if let Some(rows) = self.media.geometry_label() {
             panel = panel
                 .child(label("Source geometry · Current → Proposed"))
+                .when_some(self.budget_label(), |d, budget| {
+                    d.child(div().text_color(rgb(0x96bbff)).child(budget))
+                })
                 .children(rows.map(|value| div().child(value)));
         }
         if let Some(why) = self.media.warning {
@@ -191,11 +203,31 @@ impl Comparison {
     }
 }
 
+fn recorded_triangle_budget(report: &serde_json::Value, staged_path: &str) -> Option<(u64, u64)> {
+    if report.get("path")?.as_str()? != staged_path {
+        return None;
+    }
+    let audit = report.get("audit")?;
+    Some((
+        audit.get("budget")?.get("maxTris")?.as_u64()?,
+        audit.get("triangles")?.as_u64()?,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
     use studio_core::{db::Db, review::sha256_file};
+
+    #[test]
+    fn triangle_limit_is_only_taken_from_the_matching_submission_audit() {
+        let mut audit = json!({"path":"_Staging/lamp.glb","audit":{"budget":{"maxTris":2000},"triangles":1250}});
+        assert_eq!(recorded_triangle_budget(&audit, "_Staging/lamp.glb"), Some((2000, 1250)));
+        assert_eq!(recorded_triangle_budget(&audit, "_Staging/lamp2.glb"), None);
+        audit["audit"]["budget"]["maxTris"] = serde_json::Value::Null;
+        assert_eq!(recorded_triangle_budget(&audit, "_Staging/lamp.glb"), None);
+    }
     #[test]
     fn staged_companion_compares_the_role_destination_and_never_a_same_named_project_file() {
         let d = tempfile::tempdir().unwrap();
