@@ -1298,7 +1298,11 @@ impl Studio {
             let commit=worktree::git(root,&args)?.trim().to_owned();
             let check=self.verified(idea)?;
             anyhow::ensure!(check.head==proof.head && check.inputs==proof.inputs && check.checked==proof.checked,"Merge verification changed");
-            evidence::advance(root,&proof.inputs.branch,&proof.inputs.base,&commit)?;
+            if automatic {
+                evidence::advance_project(root, &proof.inputs.branch, &proof.inputs.base, &commit)?;
+            } else {
+                evidence::advance(root,&proof.inputs.branch,&proof.inputs.base,&commit)?;
+            }
             Ok(MainMerge::Merged{commit})
         })();
         let (ok, message, commit) = match r {

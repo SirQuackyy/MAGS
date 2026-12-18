@@ -411,7 +411,7 @@ impl Studio {
             let nodes = tasks.into_iter().map(|(node,_,_)| node).collect::<Vec<_>>();
             // Sync constantly changes Studio reports and activity files. Apply
             // the same staged/overlap checks here and under the writer lock.
-            let clean = gitops::preserve_worktree(&self.paths.root,proof.inputs.base.parse()?,proof.head.parse()?).is_ok();
+            let clean = evidence::project_ready(&self.paths.root, proof.inputs.base.parse()?, proof.head.parse()?).is_ok();
             if !autopilot::should_auto_merge(&nodes,&policy,clean)
                 || !self.reserve_execution(&id) { continue; }
             let _slot = self.executing_reservation(&id);
