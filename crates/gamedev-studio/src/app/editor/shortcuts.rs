@@ -1229,6 +1229,13 @@ impl StudioApp {
         if e.drag.is_some() && cmd != Command::Cancel {
             return;
         }
+        if e.mesh_snap.owns_input() {
+            if cmd == Command::Cancel {
+                e.cancel_mesh_snap();
+                cx.notify();
+            }
+            return;
+        }
         if self.tab == Tab::Cutscenes && !e.legacy && !e.dock.scene_focus
             && !self.palette_open && !e.capture && e.drag.is_none()
             && self.cutscene_ui.transport_trim_armed()

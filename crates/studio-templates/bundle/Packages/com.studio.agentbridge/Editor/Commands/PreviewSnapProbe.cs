@@ -209,7 +209,10 @@ namespace Studio.AgentBridge
                     result["triangle"]=hit.Triangle;
                     if (hit.Vertex>=0) result["vertex"]=hit.Vertex;
                 }
-                var candidate=planner.Report(hit,kind,(long)args["sequence"],args["planMove"]!=null);
+                long sequence=(long)args["sequence"];
+                bool requested=args["planMove"]!=null;
+                var candidate=Writable && requested && !release ? planner.Review(hit,kind,sequence) :
+                    planner.Report(hit,kind,sequence,requested);
                 if (candidate!=null) result["moveCandidate"]=candidate;
                 return result;
             }

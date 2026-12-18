@@ -119,6 +119,7 @@ impl StudioApp {
             }),
             cx.on_blur(&self.focus, w, move |app, w, cx| {
                 app.editor.release_movement();
+                app.editor.cancel_mesh_snap();
                 let tool_canceled = app.editor.dock.cancel_main_drag_from(w.window_handle());
                 if app.editor.cancel_split_resize() || tool_canceled {
                     cx.notify();

@@ -1163,7 +1163,7 @@ impl StudioApp {
                 }
         };
         let modes = e.state.get("handleModes").is_some() && (1..=3).contains(&e.tool);
-        let two_rows = modes && scene_width < 525.;
+        let two_rows = modes && scene_width < if e.mesh_snap_capable() { 640. } else { 525. };
         let mode_buttons = modes.then(|| {
             row()
                 .flex_none()
@@ -1180,6 +1180,7 @@ impl StudioApp {
                     Command::HandleGlobal,
                 ))
                 .child(snap::control(e, self.backend.studio().as_ref(), cx))
+                .children(mesh_snap::toolbar(e, cx))
         });
         let mut tools = strip();
         for (i, (id, icon)) in [
@@ -1283,7 +1284,7 @@ impl StudioApp {
                 "Legacy AgentBridge   ·   Read-only hierarchy   ·   Use Still or open Unity",
             ));
         }
-        let tools = col().flex_none().child(tools).children(second);
+        let tools = col().flex_none().child(tools).children(second).children(mesh_snap::strip(e, cx));
         let mut viewport = col()
             .relative()
             .flex_1()
@@ -1348,9 +1349,11 @@ impl StudioApp {
                 None
             };
             let activity = e.activity.clone();
+            let snapping = e.mesh_snap.owns_input();
+            let snap_marks = mesh_snap::markers(e);
             viewport = viewport
-                .when(nav_active, |d|camera::surface(d,stream,cx))
-                .when(live && !playing && e.modern && !e.showing_reference(), |d| {
+                .when(nav_active && !snapping, |d|camera::surface(d,stream,cx))
+                .when(live && !playing && !snapping && e.modern && !e.showing_reference(), |d| {
                     d.cursor_pointer().on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |app, event: &MouseDownEvent, w, cx| {
@@ -1410,6 +1413,7 @@ impl StudioApp {
                             camera_bounds.set(Some(bounds));
                             if let Some(shape)=outline { shape.paint(bounds,window); }
                             if let Some(overlay)=gizmo { overlay.paint(bounds,window); }
+                            snap_marks.paint(bounds,window);
                             if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
                                 aligned_image.set(view);
                                 activity.mark(None);
@@ -1442,7 +1446,8 @@ impl StudioApp {
                     )
                     .absolute()
                     .size_full(),
-                );
+                )
+                .when(live && snapping, |d| mesh_snap::surface(d,cx));
             let kind = if !live {
                 "Stale camera"
             } else if e.drag.is_some() {

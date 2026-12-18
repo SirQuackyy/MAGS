@@ -107,6 +107,7 @@ impl Editor {
     pub(super) fn main_focus_lost(&mut self, inspector_detached: bool) {
         self.dock.moving = None;
         self.vertex_held = false;
+        self.cancel_mesh_snap();
         if !inspector_detached || self.drag.as_ref().is_some_and(|d| d.handle.is_some()) {
             self.finish(false);
         }

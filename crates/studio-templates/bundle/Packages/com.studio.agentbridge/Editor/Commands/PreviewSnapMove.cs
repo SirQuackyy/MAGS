@@ -55,7 +55,7 @@ namespace Studio.AgentBridge
             }
         }
 
-        // One planner per cancel-only Move. The axis and coordinate space
+        // One planner per Move. The axis and coordinate space
         // are fixed at begin. The client cannot supply either hit or a pose.
         public sealed class MovePlanner
         {
@@ -80,11 +80,17 @@ namespace Studio.AgentBridge
 
             // Always consume the prior source, including for a miss or a
             // legacy target query. Only a new verified vertex can replace it.
-            public JObject Report(Hit hit, string kind, long sequence, bool requested)
+            public JObject Report(Hit hit, string kind, long sequence, bool requested) =>
+                ReportCore(hit,kind,sequence,requested,false);
+
+            public JObject Review(Hit hit, string kind, long sequence) =>
+                ReportCore(hit,kind,sequence,true,true);
+
+            JObject ReportCore(Hit hit, string kind, long sequence, bool requested, bool keepSource)
             {
                 var from = source;
                 var prior = sourceSequence;
-                Clear();
+                if (!keepSource) Clear();
                 if (kind == "sourceVertex")
                 {
                     if (!requested && sequence > 0 && mesh.Issue == "" && hit.Issue == "" &&

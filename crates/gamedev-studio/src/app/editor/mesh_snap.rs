@@ -1,0 +1,507 @@
+//! A saved-object Move review against the Scene paint and Unity's mesh.
+use super::*;
+use gpui::{ClickEvent, Div, PathBuilder};
+
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+enum Destination {
+    #[default]
+    Surface,
+    Vertex,
+}
+
+impl Destination {
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Surface => "surface",
+            Self::Vertex => "targetVertex",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Step {
+    Beginning,
+    Source,
+    ReadingSource,
+    Target,
+    ReadingTarget,
+    Review,
+    Applying,
+}
+
+struct Gesture {
+    scope: Value,
+    stream: u64,
+    projection: u64,
+    began: Instant,
+    token: Option<String>,
+    sequence: u64,
+    step: Step,
+    source: Option<(f32, f32)>,
+    target: Option<(f32, f32)>,
+    pose: Option<[f64; 3]>,
+    cancelled: bool,
+}
+
+pub(super) struct MeshSnap {
+    shown: bool,
+    destination: Destination,
+    axis: usize,
+    gesture: Option<Gesture>,
+}
+
+impl Default for MeshSnap {
+    fn default() -> Self {
+        Self {
+            shown: false,
+            destination: Destination::Surface,
+            axis: 1,
+            gesture: None,
+        }
+    }
+}
+
+impl MeshSnap {
+    pub(super) fn owns_input(&self) -> bool {
+        self.gesture.is_some()
+    }
+
+    fn marks(&self) -> Marks {
+        let Some(g) = &self.gesture else {
+            return Marks::default();
+        };
+        Marks {
+            source: matches!(
+                g.step,
+                Step::Target | Step::ReadingTarget | Step::Review | Step::Applying
+            )
+            .then_some(g.source)
+            .flatten(),
+            target: g.pose.and(g.target),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Marks {
+    source: Option<(f32, f32)>,
+    target: Option<(f32, f32)>,
+}
+
+impl Marks {
+    pub(super) fn paint(self, bounds: Bounds<Pixels>, window: &mut Window) {
+        let [x, y, w, h] = shell::image_rect(bounds);
+        for (mark, color) in [(self.source, 0x5b9cff), (self.target, 0x77e5b0)] {
+            let Some((u, v)) = mark else { continue };
+            let (mx, my) = (x + u * w, y + v * h);
+            let mut path = PathBuilder::stroke(px(2.));
+            path.move_to(gpui::point(px(mx), px(my - 6.)));
+            for (dx, dy) in [(6., 0.), (0., 6.), (-6., 0.), (0., -6.)] {
+                path.line_to(gpui::point(px(mx + dx), px(my + dy)));
+            }
+            if let Ok(shape) = path.build() {
+                window.paint_path(shape, rgb(color));
+            }
+        }
+    }
+}
+
+impl Editor {
+    pub(super) fn mesh_snap_capable(&self) -> bool {
+        self.state["snapEdit"] == 1 && self.tool == 1 && self.connected && !self.legacy
+    }
+
+    fn mesh_snap_start(&mut self) {
+        if !self.mesh_snap_capable() || self.mesh_snap.owns_input() {
+            return;
+        }
+        let Ok(view) = self.align_request(now()) else {
+            self.message = "Select one saved object and wait for a fresh Scene frame.".into();
+            return;
+        };
+        let scope = json!({
+            "id": self.state["selection"]["id"],
+            "scene": self.state["selection"]["scene"],
+            "session": self.state["cameraFollow"]["session"],
+            "treeRevision": self.state["treeRevision"],
+            "revision": self.state["revision"],
+            "projection": view.projection,
+            "stream": view.stream,
+            "axis": self.mesh_snap.axis,
+        });
+        let mut args = scope.clone();
+        args["snapEdit"] = json!(1);
+        args["tool"] = json!(1);
+        self.object("begin", args);
+        if self.busy {
+            self.mesh_snap.gesture = Some(Gesture {
+                scope,
+                stream: view.stream,
+                projection: view.projection,
+                began: Instant::now(),
+                token: None,
+                sequence: view.sequence,
+                step: Step::Beginning,
+                source: None,
+                target: None,
+                pose: None,
+                cancelled: false,
+            });
+        }
+    }
+
+    pub(super) fn cancel_mesh_snap(&mut self) {
+        let Some(g) = self.mesh_snap.gesture.as_mut() else {
+            return;
+        };
+        if g.step == Step::Applying {
+            return;
+        }
+        if self.busy {
+            g.cancelled = true;
+        } else if let Some(g) = self.mesh_snap.gesture.take() {
+            if let Some(token) = g.token {
+                self.object("cancel", json!({ "gesture": token }));
+            }
+        }
+    }
+
+    pub(super) fn refresh_mesh_snap(&mut self) {
+        if self.mesh_snap.gesture.as_ref().is_some_and(|g| {
+            g.step != Step::Applying
+                && (g.began.elapsed() >= Duration::from_secs(12)
+                    || self.state["revision"] != g.scope["revision"]
+                    || self.state["treeRevision"] != g.scope["treeRevision"]
+                    || self.state["cameraFollow"]["session"] != g.scope["session"])
+        }) {
+            self.cancel_mesh_snap();
+            self.message = "Snap expired or selection changed. Start again.".into();
+        }
+    }
+
+    fn mesh_snap_sample(&mut self, point: (f32, f32), release: bool) {
+        let Some(g) = self.mesh_snap.gesture.as_ref() else {
+            return;
+        };
+        let (action, kind, step) = match (g.step, release) {
+            (Step::Source, false) => ("snapQuery", "sourceVertex", Step::ReadingSource),
+            (Step::Target | Step::Review, false) => (
+                "snapQuery",
+                self.mesh_snap.destination.kind(),
+                Step::ReadingTarget,
+            ),
+            (Step::Review, true) => (
+                "snapCommit",
+                self.mesh_snap.destination.kind(),
+                Step::Applying,
+            ),
+            _ => return,
+        };
+        if !self.mesh_snap_capable()
+            || g.began.elapsed() >= Duration::from_secs(12)
+            || self.state["revision"] != g.scope["revision"]
+            || self.state["treeRevision"] != g.scope["treeRevision"]
+            || self.state["cameraFollow"]["session"] != g.scope["session"]
+            || self.state["selection"]["id"] != g.scope["id"]
+        {
+            self.cancel_mesh_snap();
+            self.message = "Snap expired or selection changed. Start again.".into();
+            return;
+        }
+        let at = now();
+        let Ok(view) = self.align_request(at) else {
+            self.message = "Wait for a fresh Scene frame.".into();
+            return;
+        };
+        if view.projection != g.projection || view.stream != g.stream {
+            self.cancel_mesh_snap();
+            self.message = "Scene camera changed. Start a fresh snap.".into();
+            return;
+        }
+        if view.sequence <= g.sequence {
+            self.message = "Wait for the next painted frame before sampling again.".into();
+            return;
+        }
+        let Some(token) = g.token.as_deref() else {
+            return;
+        };
+        let mut args = g.scope.clone();
+        args["gesture"] = json!(token);
+        args["kind"] = json!(kind);
+        args["sequence"] = json!(view.sequence);
+        args["capturedMs"] = json!(view.captured);
+        args["issuedMs"] = json!(at);
+        args["ack"] = json!(view.ack);
+        args["x"] = json!(point.0);
+        args["y"] = json!(point.1);
+        if kind != "sourceVertex" {
+            args["planMove"] = json!(1);
+        }
+        self.object(action, args);
+        if self.busy {
+            let g = self.mesh_snap.gesture.as_mut().unwrap();
+            g.step = step;
+            g.sequence = view.sequence;
+            if step == Step::ReadingSource {
+                g.source = Some(point);
+            } else if step == Step::ReadingTarget {
+                g.target = Some(point);
+                g.pose = None;
+            }
+        }
+    }
+
+    pub(super) fn mesh_snap_receipt(&mut self, args: &Value, result: Option<&Value>) {
+        let Some(g) = self.mesh_snap.gesture.as_mut() else {
+            return;
+        };
+        let matches = match g.step {
+            Step::Beginning => args["action"] == "begin" && args["snapEdit"] == 1,
+            Step::ReadingSource | Step::ReadingTarget => args["action"] == "snapQuery",
+            Step::Applying => args["action"] == "snapCommit",
+            _ => false,
+        };
+        if !matches {
+            return;
+        }
+        let Some(v) = result else {
+            if g.step == Step::Applying {
+                self.mesh_snap.gesture = None;
+            } else {
+                self.cancel_mesh_snap();
+            }
+            return;
+        };
+        if g.step == Step::Beginning {
+            g.token = v["gesture"].as_str().map(str::to_owned);
+            g.step = Step::Source;
+            if v["snapEdit"] != 1 || g.token.is_none() {
+                self.cancel_mesh_snap();
+                self.message =
+                    "Compatible snap lease unavailable. Open in Unity to snap this object.".into();
+                return;
+            }
+            g.sequence = v["snapAfterSequence"].as_u64().unwrap_or(g.sequence);
+        }
+        if g.cancelled {
+            self.cancel_mesh_snap();
+            return;
+        }
+        match g.step {
+            Step::ReadingSource => {
+                g.step = if v["snap"]["hit"] == true {
+                    Step::Target
+                } else {
+                    Step::Source
+                };
+            }
+            Step::ReadingTarget => {
+                let candidate = &v["snap"]["moveCandidate"];
+                g.pose = (candidate["issue"] == "")
+                    .then(|| {
+                        Some([
+                            candidate["position"][0].as_f64()?,
+                            candidate["position"][1].as_f64()?,
+                            candidate["position"][2].as_f64()?,
+                        ])
+                    })
+                    .flatten();
+                g.step = if g.pose.is_some() {
+                    Step::Review
+                } else {
+                    Step::Target
+                };
+                if let Some(issue) = candidate["issue"]
+                    .as_str()
+                    .filter(|issue| !issue.is_empty())
+                {
+                    self.message = match issue {
+                        "offAxis" => "Target is outside the selected axis.",
+                        "miss" => "No supported surface or vertex at that point.",
+                        "unchanged" => "The source is already at that target.",
+                        _ => "Unity could not verify that target.",
+                    }
+                    .into();
+                }
+            }
+            Step::Applying => {
+                self.mesh_snap.gesture = None;
+                self.message = "Snap applied · Undo in Unity or MAGS".into();
+            }
+            _ => {}
+        }
+    }
+}
+
+fn button(id: &'static str, name: &'static str, selected: bool) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .px_2()
+        .py_1()
+        .rounded_sm()
+        .cursor_pointer()
+        .when(selected, |d| d.bg(rgb(0x2858c9)))
+        .hover(|d| d.bg(rgb(0x404858)))
+        .child(name)
+}
+
+fn available(app: &StudioApp, w: &Window) -> bool {
+    w.is_window_active()
+        && app.editor.windows.main == Some(w.window_handle())
+        && app.editor_visible()
+        && app.editor_unobstructed()
+        && app.editor.mesh_snap_capable()
+}
+
+pub(super) fn toolbar(e: &Editor, cx: &mut Context<StudioApp>) -> Option<gpui::Stateful<Div>> {
+    if !e.mesh_snap_capable() {
+        return None;
+    }
+    Some(
+        button("mesh-snap", "Mesh Snap", e.mesh_snap.shown).on_click(cx.listener(
+            |app, _, w, cx| {
+                if available(app, w) {
+                    if app.editor.mesh_snap.shown {
+                        app.editor.cancel_mesh_snap();
+                    }
+                    app.editor.mesh_snap.shown = !app.editor.mesh_snap.shown;
+                    cx.notify();
+                }
+            },
+        )),
+    )
+}
+
+pub(super) fn strip(e: &Editor, cx: &mut Context<StudioApp>) -> Option<Div> {
+    let snap = &e.mesh_snap;
+    if !snap.shown || !e.mesh_snap_capable() {
+        return None;
+    }
+    let row = shell::strip();
+    if let Some(g) = &snap.gesture {
+        let message = match g.step {
+            Step::Beginning | Step::ReadingSource | Step::ReadingTarget => {
+                "Checking in Unity".to_owned()
+            }
+            Step::Source => "Click a vertex on the selected mesh".to_owned(),
+            Step::Target => match snap.destination {
+                Destination::Surface => "Click a target surface to preview the move".to_owned(),
+                Destination::Vertex => "Click a target vertex to preview the move".to_owned(),
+            },
+            Step::Review => {
+                let [x, y, z] = g.pose.unwrap();
+                format!("Preview local position · X {x:.3} · Y {y:.3} · Z {z:.3}")
+            }
+            Step::Applying => "Awaiting Unity snap receipt".to_owned(),
+        };
+        return Some(
+            row.child(shell::label(message).flex_1().truncate())
+                .when(g.step == Step::Review, |row| {
+                    row.child(
+                        button("mesh-snap-apply", "Apply", true).on_click(cx.listener(
+                            |app, _, w, cx| {
+                                if !available(app, w) {
+                                    return;
+                                }
+                                if let Some(target) =
+                                    app.editor.mesh_snap.gesture.as_ref().and_then(|g| g.target)
+                                {
+                                    app.editor.mesh_snap_sample(target, true);
+                                    cx.notify();
+                                }
+                            },
+                        )),
+                    )
+                })
+                .when(g.step != Step::Applying, |row| {
+                    row.child(
+                        button("mesh-snap-cancel", "Cancel", false).on_click(cx.listener(
+                            |app, _, _, cx| {
+                                app.editor.cancel_mesh_snap();
+                                cx.notify();
+                            },
+                        )),
+                    )
+                }),
+        );
+    }
+    Some(
+        row.children(
+            [
+                ("mesh-surface", "Surface", Destination::Surface),
+                ("mesh-vertex", "Vertex", Destination::Vertex),
+            ]
+            .map(|(id, name, mode)| {
+                button(id, name, snap.destination == mode).on_click(cx.listener(
+                    move |app, _, w, cx| {
+                        if available(app, w) && !app.editor.mesh_snap.owns_input() {
+                            app.editor.mesh_snap.destination = mode;
+                            cx.notify();
+                        }
+                    },
+                ))
+            }),
+        )
+        .children(
+            [("mesh-x", "X"), ("mesh-y", "Y"), ("mesh-z", "Z")]
+                .into_iter()
+                .enumerate()
+                .map(|(axis, (id, name))| {
+                    button(id, name, snap.axis == axis).on_click(cx.listener(
+                        move |app, _, w, cx| {
+                            if available(app, w) && !app.editor.mesh_snap.owns_input() {
+                                app.editor.mesh_snap.axis = axis;
+                                cx.notify();
+                            }
+                        },
+                    ))
+                }),
+        )
+        .child(div().flex_1())
+        .child(
+            button("mesh-snap-start", "Start", true).on_click(cx.listener(|app, _, w, cx| {
+                if available(app, w) {
+                    w.focus(&app.pane_focus(w), cx);
+                    app.editor.dock.select_scene();
+                    app.editor.panel = Panel::Scene;
+                    app.editor.mesh_snap_start();
+                    cx.notify();
+                }
+            })),
+        ),
+    )
+}
+
+pub(super) fn surface(d: Div, cx: &mut Context<StudioApp>) -> Div {
+    d.child(
+        div()
+            .id("mesh-snap-canvas")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .cursor_pointer()
+            .on_click(cx.listener(|app, event: &ClickEvent, w, cx| {
+                let ClickEvent::Mouse(click) = event else {
+                    return;
+                };
+                if !available(app, w) || !app.editor.mesh_snap.owns_input() {
+                    return;
+                }
+                let Some(bounds) = app.editor.camera_bounds.get() else {
+                    return;
+                };
+                if shell::pick_point(bounds, click.down.position).is_none() {
+                    return;
+                }
+                if let Some(p) = shell::pick_point(bounds, click.up.position) {
+                    app.editor.mesh_snap_sample(p, false);
+                    cx.notify();
+                }
+            })),
+    )
+}
+
+pub(super) fn markers(e: &Editor) -> Marks {
+    e.mesh_snap.marks()
+}

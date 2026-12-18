@@ -12,6 +12,7 @@ mod connection_history;
 mod draft_context;
 use studio_core::editor_session::diagnostics::History;
 mod align;
+mod mesh_snap;
 pub(in crate::app) mod build_profile;
 mod camera;
 mod cached_still;
@@ -686,6 +687,7 @@ pub(super) struct Editor {
     tree_revision: Value,
     follow_motion: Option<(u64, u64)>,
     align_paint: std::rc::Rc<std::cell::Cell<Option<align::PaintedView>>>,
+    mesh_snap: mesh_snap::MeshSnap,
     last_scene_motion: Option<(u64, u64)>,
     #[cfg(debug_assertions)]
     lab_align_revision: Option<u64>,
@@ -859,6 +861,12 @@ impl Editor {
             return;
         }
         if self.busy || !self.connected {
+            return;
+        }
+        if self.mesh_snap.owns_input() && !matches!(&op, Operation::Objects(args)
+            if scene_dispatch::snap_request(args) || args["action"] == "cancel")
+        {
+            self.message = "Apply or cancel the mesh snap first.".into();
             return;
         }
         if matches!(op, Operation::Still) && !self.can_capture_still() {
@@ -1092,6 +1100,7 @@ impl Editor {
                     let stale = self.modern && self.tree_revision != v["treeRevision"];
                     if self.modern {
                         self.state = v;
+                        self.refresh_mesh_snap();
                     } else {
                         self.state["playing"] = v["playing"].clone();
                         self.state["paused"] = v["paused"].clone();
@@ -1171,6 +1180,7 @@ impl Editor {
                 self.connected = false;
                 self.busy = false;
                 self.drag = None;
+                self.mesh_snap = Default::default();
                 self.message = self.with_save_notice(s);
             }
             Reply::Measured(op, result, start, revision) => {
@@ -1250,6 +1260,9 @@ impl Editor {
                         self.drag = None;
                         if self.message.contains("timed out") {
                             self.connected = false;
+                            self.mesh_snap = Default::default();
+                        } else if let Operation::Objects(args) = &op {
+                            self.mesh_snap_receipt(args, None);
                         }
                         return;
                     }
@@ -1257,6 +1270,7 @@ impl Editor {
                 match op {
                     Operation::BuildOrder(_) => unreachable!("handled by the profile receipt"),
                     Operation::Objects(args) => {
+                        self.mesh_snap_receipt(&args, Some(&v));
                         if args["action"] == "snapshot" {
                             self.rows = v["rows"].as_array().cloned().unwrap_or_default();
                             self.tree.rebuild(&self.rows, v["limited"] == true);
