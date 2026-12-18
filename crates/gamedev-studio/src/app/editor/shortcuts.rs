@@ -1605,22 +1605,36 @@ impl StudioApp {
             Command::Panel(_) | Command::Console | Command::Playtests | Page(_) | Command::BuildProfiles | Command::BuildPreview
         ) {
             let e = &self.editor;
-            let destination = if matches!(cmd, Page(_) | Command::BuildProfiles | Command::BuildPreview) {
+            let route = match cmd {
+                Page(tab) if self.tab == tab => Some(tab),
+                _ => None,
+            };
+            let group = if let Some(tab) = route {
+                Group::tool(e.layouts.tools[e.mode as usize].tab_group(tab))
+            } else if matches!(cmd, Page(_) | Command::BuildProfiles | Command::BuildPreview) {
                 None
             } else {
                 Group::of(e.panel)
-                    .and_then(|g| e.windows.panes[g as usize].as_ref())
-                    .filter(|p| p.mode == e.mode)
             };
+            let destination = group.and_then(|g| e.windows.panes[g as usize].as_ref())
+                .filter(|p| p.mode == e.mode);
             let target = destination
                 .map(|p| (p.handle, p.focus.clone()))
                 .or_else(|| e.windows.main.map(|h| (h, self.focus.clone())));
             if let Some((h, f)) = target {
+                let owner = cx.weak_entity();
                 cx.defer(move |cx| {
-                    let _ = h.update(cx, |_, w, cx| {
-                        w.activate_window();
-                        w.focus(&f, cx);
-                    });
+                    let current = owner.update(cx, |s, _| {
+                        route.is_none_or(|tab| s.tab == tab)
+                            && (s.editor.windows.main == Some(h)
+                                || group.is_some_and(|g| s.editor.owns_pane(g, h)))
+                    }).unwrap_or(false);
+                    if current {
+                        let _ = h.update(cx, |_, w, cx| {
+                            w.activate_window();
+                            w.focus(&f, cx);
+                        });
+                    }
                 });
             }
         }
