@@ -198,7 +198,7 @@ pub(super) fn capture(
         let source = moving.source.clone();
         // GPUI retains this handler with the painted frame. Keep the hit
         // boxes alive until this strip is replaced or its window closes.
-        if painted.window != w.window_handle() || !source.captured(app, w, cx) {
+        if painted.window != Window::window_handle(w) || !source.captured(app, w, cx) {
             return;
         }
         // Resolve again on release. A window may have moved or become obscured
