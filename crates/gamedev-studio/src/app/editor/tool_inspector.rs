@@ -170,7 +170,7 @@ impl StudioApp {
     // A project switch can race a tool finishing. Never show a path from a
     // different root or follow a relative traversal into another project.
     fn panel_outputs(&self, source: PanelOutput) -> Vec<PathBuf> {
-        let Some(root) = self.editor.link.as_ref().map(|link| &link.root) else {
+        let Some(root) = self.output_root() else {
             return vec![];
         };
         let mut files = vec![];
@@ -191,7 +191,7 @@ impl StudioApp {
             PanelOutput::Vfx => files.extend(self.vfx_ui.preview_files()),
         }
         files.retain(|p| {
-            p.strip_prefix(root).ok().is_some_and(|r| {
+            p.strip_prefix(&root).ok().is_some_and(|r| {
                 !r.as_os_str().is_empty()
                     && r.components()
                         .all(|part| matches!(part, std::path::Component::Normal(_)))
@@ -312,65 +312,70 @@ impl StudioApp {
             );
         }
         let linked = music.as_ref().is_some_and(|s| s.focus.is_some());
-        contents = contents.child(routes::measure_tool(
-            "inspect-output",
-            tab == Tab::Music,
-            div()
-                .id("panel-inspect-files")
-                .px_2()
-                .py_1()
-                .rounded_sm()
-                .flex_none()
-                .bg(rgb(if !linked && files.is_empty() {
-                    0x343e50
-                } else {
-                    0x2858c9
-                }))
-                .cursor_pointer()
-                .hover(|d| d.bg(rgb(0x3769d7)))
-                .child(if linked {
-                    "Inspect source audio  ↗".to_owned()
-                } else if let Some(source) = source.filter(|_| !files.is_empty()) {
-                    format!("Inspect {} {}  ↗", files.len(), source.label())
-                } else {
-                    "Browse project previews  ↗".to_owned()
-                })
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    if app.tab != tab
-                        || !output_scope.as_ref().is_some_and(|scope| scope.current(app))
-                        || app.editor.tool_detail != active_tool
-                    {
-                        return;
-                    }
-                    if tab == Tab::Music {
-                        let current = origin
-                            .as_deref()
-                            .and_then(|root| app.music_ui.review_sources(root));
-                        if current != music
-                            || app.music_ui.confirm.is_some()
-                            || app.music_ui.editing.is_some()
-                        {
-                            return;
-                        }
-                        if let Some(sources) = current.filter(|s| s.focus.is_some()) {
-                            app.inspect_music_source(&sources, cx);
-                            return;
-                        }
-                        app.music_stop();
-                    }
-                    if let Some(source) = source.filter(|_| !files.is_empty()) {
-                        if app.panel_outputs(source) == files
-                            && (source != PanelOutput::Material
-                                || selected == app.current_material_channel())
-                        {
-                            app.inspect_tool_files_at(files.clone(), selected, source.label(), cx)
-                        }
+        if let Some(output_scope) = output_scope {
+            let preview_label = if linked {
+                "Inspect source audio  ↗".to_owned()
+            } else if let Some(source) = source.filter(|_| !files.is_empty()) {
+                format!("Inspect {} {}  ↗", files.len(), source.label())
+            } else {
+                "Browse project previews  ↗".to_owned()
+            };
+            contents = contents.child(routes::measure_tool(
+                "inspect-output",
+                tab == Tab::Music,
+                div()
+                    .id("panel-inspect-files")
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .flex_none()
+                    .bg(rgb(if !linked && files.is_empty() {
+                        0x343e50
                     } else {
-                        app.show_outputs(None, cx)
-                    }
-                })),
-            cx,
-        ));
+                        0x2858c9
+                    }))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(0x3769d7)))
+                    .child(preview_label)
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if app.tab != tab
+                            || !output_scope.current(app)
+                            || app.editor.tool_detail != active_tool
+                        {
+                            return;
+                        }
+                        if tab == Tab::Music {
+                            let current = origin
+                                .as_deref()
+                                .and_then(|root| app.music_ui.review_sources(root));
+                            if current != music
+                                || app.music_ui.confirm.is_some()
+                                || app.music_ui.editing.is_some()
+                            {
+                                return;
+                            }
+                            if let Some(sources) = current.filter(|s| s.focus.is_some()) {
+                                app.inspect_music_source(&sources, cx);
+                                return;
+                            }
+                            app.music_stop();
+                        }
+                        if let Some(source) = source.filter(|_| !files.is_empty()) {
+                            if app.panel_outputs(source) == files
+                                && (source != PanelOutput::Material
+                                    || selected == app.current_material_channel())
+                            {
+                                app.inspect_tool_files_at(files.clone(), selected, source.label(), cx)
+                            }
+                        } else {
+                            app.show_outputs(None, cx)
+                        }
+                    })),
+                cx,
+            ));
+        } else {
+            contents = contents.child(label("Open a project to browse previews.").flex_none());
+        }
         contents = contents.child(label("Tool inputs and roles").flex_none());
         for (i, id) in route.tools.split_ascii_whitespace().enumerate() {
             let active = detail.is_some_and(|s| s.id == id);
