@@ -178,22 +178,8 @@ fn signed_editor(exe: &Path) -> bool {
     valid
 }
 
-// Independent worktrees have separate project locks but compete for the same
-// physical memory. Share a kernel lock across the Studio and its MCP processes.
-async fn batch_slot(path: &Path, wait: Duration) -> Result<std::fs::File> {
-    let f = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(path)?;
-    let start = Instant::now();
-    loop {
-        match f.try_lock() {
-            Ok(()) => return Ok(f),
-            Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < wait => {
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-            Err(std::fs::TryLockError::WouldBlock) => bail!("Unity batch queue busy after {wait:?}. Another verification is running. No second Editor was started."),
-            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
-        }
-    }
-}
+mod batch_queue;
+use batch_queue::slot as batch_slot;
 
 pub(crate) async fn verification_slot()->Result<std::fs::File>{
     let dir=crate::config::studio_data_dir().unwrap_or_else(std::env::temp_dir);
@@ -203,12 +189,7 @@ pub(crate) async fn verification_slot()->Result<std::fs::File>{
 pub(crate) fn batch_available() -> Result<bool> {
     let dir=crate::config::studio_data_dir().unwrap_or_else(std::env::temp_dir);
     std::fs::create_dir_all(&dir)?;
-    let file=std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join("unity-batch.lock"))?;
-    match file.try_lock() {
-        Ok(())=>Ok(true),
-        Err(std::fs::TryLockError::WouldBlock)=>Ok(false),
-        Err(std::fs::TryLockError::Error(e))=>Err(e.into()),
-    }
+    batch_queue::available(&dir.join("unity-batch.lock"))
 }
 
 mod verification;
@@ -432,8 +413,13 @@ impl UnityBridge {
         std::fs::create_dir_all(&dir)?;
         let lock_dir = crate::config::studio_data_dir().unwrap_or_else(std::env::temp_dir);
         std::fs::create_dir_all(&lock_dir)?;
-        let _slot = batch_slot(&lock_dir.join("unity-batch.lock"), Duration::from_secs(300)).await?;
         let read_check = matches!(command, "compile" | "console") && nographics && env.is_empty() && extra_args.is_empty();
+        let wait = if read_check || (command == "run_tests" && env.is_empty() && extra_args.is_empty()) {
+            batch_queue::wait_budget(opts.timeout)
+        } else {
+            Duration::from_secs(300)
+        };
+        let _slot = batch_slot(&lock_dir.join("unity-batch.lock"), wait).await?;
         let budget = opts.timeout + Duration::from_secs(600);
         let mut first_kill = None;
         let mut recovered_reload = false;
