@@ -211,7 +211,9 @@ def prepare(out, still):
     return root
 
 
-def launch(args, binary, out, root, phase):
+def launch(args, binary, out, root, phase, *, preserve_shelf=False):
+    shelf = root/PREFS/"editor-named-layouts.json"
+    shelf_before = digest(shelf) if preserve_shelf and shelf.is_file() else None
     prefs = str(root/"Library/Preferences")
     env = dict(PATH=os.defpath, HOME=str(out), XDG_CONFIG_HOME=prefs, APPDATA=prefs,
                LANG="en_US.UTF-8", MAGS_EDITOR="1", MAGS_EDITOR_LAB=str(root),
@@ -246,8 +248,12 @@ def launch(args, binary, out, root, phase):
                  if line.startswith("MAGS_DOCK_FOCUS ")]
         verify_focus(rows, probe)
     saved = verify(rows, phase.startswith("reopen"), phase.endswith("narrow"))
+    shelf_unchanged = (
+        shelf.is_file() and digest(shelf) == shelf_before if shelf_before is not None
+        else not os.path.lexists(shelf)
+    )
     need((root/ACTIVE).stat().st_size < 16384 and json.loads((root/ACTIVE).read_bytes()) == saved
-         and not os.path.lexists(root/PREFS/"editor-named-layouts.json"), "Final layout or shelf mismatch")
+         and shelf_unchanged, "Final layout or shelf mismatch")
     return rows
 
 
