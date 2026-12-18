@@ -13,10 +13,12 @@ use studio_core::narrative::voice::{self, VoicePlan};
 use studio_core::narrative::{self, characters, NarrativeReport};
 
 mod line_ids;
+mod takes;
 
 #[derive(Default)]
 pub struct NarrativeUi {
     ids: line_ids::State,
+    voice_take: takes::State,
     report: Option<NarrativeReport>,
     loaded: bool,
     scanning: bool,
@@ -240,16 +242,9 @@ impl StudioApp {
             root = root
                 .child(div().text_xs().text_color(rgb(ACCENT)).child(format!("{sel}: {} finding(s), {} line(s)", here.len(), sel_lines.len())))
                 .children(here.into_iter().enumerate().map(|(i, f)| finding_row(10_000 + i, f)))
-                .children(sel_lines.into_iter().map(|l| {
-                    div().text_xs().text_color(rgb(if l.kind == LineKind::Choice { ACCENT } else { TEXT })).truncate().child(format!(
-                        "{}{}{}{}",
-                        if l.kind == LineKind::Choice { "▸ " } else { "" },
-                        l.speaker.as_ref().map(|s| format!("{s}: ")).unwrap_or_default(),
-                        l.text,
-                        l.id.as_ref().map(|i| format!("   #id:{i}")).unwrap_or_else(|| "   (no id)".into())
-                    ))
-                }));
+                .children(sel_lines.into_iter().map(|line| self.dialogue_voice_line(line, cx)));
         }
+        root = root.children(self.voice_take_review(cx));
 
         // findings
         root = root.child(desk.heading("Findings", SharedString::from(format!("FINDINGS ({})", report.findings.len()))));

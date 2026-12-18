@@ -23,6 +23,7 @@ impl StudioApp {
             _ => false,
         };
         if !same {
+            self.narrative_ui.voice_take = Default::default();
             self.narrative_ui.ids = State {
                 owner,
                 ..Default::default()
@@ -86,8 +87,13 @@ impl StudioApp {
                         state.file = 0;
                         state.line = 0;
                         if let Some(count) = applied {
-                            state.notice =
-                                Some((format!("Added {count} reviewed line ID(s)."), true));
+                            state.notice = Some((
+                                format!(
+                                    "Added {count} reviewed line ID{}.",
+                                    if count == 1 { "" } else { "s" }
+                                ),
+                                true,
+                            ));
                             app.narrative_ui.loaded = false;
                         }
                     }
@@ -272,7 +278,11 @@ impl StudioApp {
                 div().flex().flex_wrap().gap_1().child(close).child(
                     button(
                         "nv-apply-reviewed-ids",
-                        format!("Apply {} IDs to this file", file.lines.len()),
+                        format!(
+                            "Apply {} ID{} to this file",
+                            file.lines.len(),
+                            if file.lines.len() == 1 { "" } else { "s" }
+                        ),
                         ACCENT,
                     )
                     .tab_index(0)
