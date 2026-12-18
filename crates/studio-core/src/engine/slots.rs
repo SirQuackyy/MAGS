@@ -330,6 +330,13 @@ mod tests {
         assert_eq!(s.active_features()?, 0);
         s.db.with(|c| c.execute("UPDATE resource_wait SET ready_ms=0", []))?;
         assert_eq!(s.active_features()?, 1);
+        s.db.with(|c| c.execute("UPDATE resource_wait SET resource='desktop checkpoint storage'", []))?;
+        s.storage.fixture(crate::coordination::load::storage::State::Low("project", 1024));
+        assert!(!s.worker_resource_available("desktop checkpoint storage", 0)?);
+        assert_eq!(s.active_features()?, 0);
+        s.storage.fixture(crate::coordination::load::storage::State::Ready);
+        assert_eq!(s.active_features()?, 1);
+
         s.shutdown().await;
         Ok(())
     }

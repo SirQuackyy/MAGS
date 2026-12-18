@@ -101,9 +101,21 @@ pub fn idea_outcome(gate: GateState, tasks: &[TaskNode], merge_done: bool, execu
             if tasks.is_empty() {
                 return Outcome::InProgress;
             }
-            let failed: Vec<&str> = tasks.iter().filter(|t| matches!(t.status, TaskStatus::Failed | TaskStatus::Cancelled)).map(|t| t.id.as_str()).collect();
-            if !failed.is_empty() && !tasks.iter().any(|t| t.status == TaskStatus::Running) && !executing {
-                return Outcome::Failed(format!("task(s) failed: {}", failed.join(", ")));
+            let failed: Vec<&str> = tasks.iter().filter(|t| t.status == TaskStatus::Failed)
+                .map(|t| t.id.as_str()).collect();
+            let cancelled = tasks.iter().filter(|t| t.status == TaskStatus::Cancelled).count();
+            if !tasks.iter().any(|t| t.status == TaskStatus::Running) && !executing {
+                if !failed.is_empty() {
+                    let suffix = if cancelled > 0 {
+                        format!(" · cancelled: {cancelled}")
+                    } else {
+                        String::new()
+                    };
+                    return Outcome::Failed(format!("task(s) failed: {}{suffix}", failed.join(", ")));
+                }
+                if cancelled > 0 {
+                    return Outcome::Failed(format!("Tasks cancelled: {cancelled}"));
+                }
             }
             if tasks.iter().all(|t| t.status == TaskStatus::Done) {
                 if merge_done {
@@ -463,7 +475,7 @@ mod tests {
         assert_eq!(idea_outcome(Approved, &done, false, true), Outcome::InProgress, "merge queue still running");
         assert!(matches!(idea_outcome(Approved, &done, false, false), Outcome::Failed(_)));
         let failed = vec![node("a", Role::UnitySystems, TaskStatus::Failed), node("b", Role::QaTelemetry, TaskStatus::Cancelled)];
-        assert!(matches!(idea_outcome(Approved, &failed, false, false), Outcome::Failed(m) if m.contains("a, b")));
+        assert!(matches!(idea_outcome(Approved, &failed, false, false), Outcome::Failed(m) if m == "task(s) failed: a · cancelled: 1"));
         let review = vec![node("m", Role::Modeling3d, TaskStatus::AwaitingReview), node("w", Role::UnitySystems, TaskStatus::Pending)];
         assert!(matches!(idea_outcome(Approved, &review, false, true), Outcome::NeedsHuman(_)));
     }

@@ -840,6 +840,7 @@ impl Studio {
                         method: format!("⇠ {method}"),
                         raw: params.to_string().into(),
                     },
+                    ServerEvent::TextProgressDropped { .. } => continue,
                     ServerEvent::Stderr(line) => StudioEvent::log(Level::Debug, "codex", line),
                     ServerEvent::Exited(code) => StudioEvent::log(Level::Error, "codex", format!("app-server exited ({code:?})")),
                 };
@@ -2210,7 +2211,8 @@ impl Studio {
                     let stopped_before_agent = !entered_turn && match &joined {
                         Ok(Ok(())) => true,
                         Ok(Err(e)) => e.downcast_ref::<manifest::DispatchHold>().is_some()
-                            || e.downcast_ref::<task_inputs::InputChanged>().is_some(),
+                            || e.downcast_ref::<task_inputs::InputChanged>().is_some()
+                            || resource_wait::local_disk_full(e),
                         Err(_) => false,
                     };
                     let result=match joined {
@@ -2220,6 +2222,9 @@ impl Studio {
                         Ok(Err(e)) if e.downcast_ref::<task_inputs::InputChanged>().is_some()
                             || e.downcast_ref::<manifest::DispatchHold>().is_some()=>{
                             worker.park_changed_input(&current,&t,&e.to_string())
+                        }
+                        Ok(Err(e)) if !entered_turn && resource_wait::local_disk_full(&e) => {
+                            worker.handle_failure(&current,&t,&format!("harness error: local checkpoint storage exhausted: {e:#}"),"").await
                         }
                         Ok(Err(e))=>worker.handle_failure(&current,&t,&format!("harness error: {e:#}"),"").await,
                         Err(_)=>return, // the lease parks only unfinished work
