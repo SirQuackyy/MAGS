@@ -38,6 +38,8 @@ use tokio::sync::{watch, Notify, Semaphore};
 
 /// Multi-target builds, publishing and GitHub issue sync (the Ship tab).
 pub mod ship;
+#[cfg(test)]
+mod asset_dispatch_tests;
 mod budget_enforce;
 mod recovery;
 mod resource_wait;
