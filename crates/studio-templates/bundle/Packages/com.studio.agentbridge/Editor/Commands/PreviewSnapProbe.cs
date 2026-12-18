@@ -211,8 +211,8 @@ namespace Studio.AgentBridge
                 }
                 long sequence=(long)args["sequence"];
                 bool requested=args["planMove"]!=null;
-                var candidate=Writable && requested && !release ? planner.Review(hit,kind,sequence) :
-                    planner.Report(hit,kind,sequence,requested);
+                var candidate=release ? planner.Release(hit,kind,sequence) :
+                    Writable && requested ? planner.Review(hit,kind,sequence) : planner.Report(hit,kind,sequence,requested);
                 if (candidate!=null) result["moveCandidate"]=candidate;
                 return result;
             }

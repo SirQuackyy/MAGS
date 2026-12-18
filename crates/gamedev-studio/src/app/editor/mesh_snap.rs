@@ -39,6 +39,7 @@ struct Gesture {
     step: Step,
     source: Option<(f32, f32)>,
     target: Option<(f32, f32)>,
+    contact: Option<(f32, f32)>,
     pose: Option<[f64; 3]>,
     cancelled: bool,
 }
@@ -77,7 +78,7 @@ impl MeshSnap {
             )
             .then_some(g.source)
             .flatten(),
-            target: g.pose.and(g.target),
+            target: g.pose.and(g.contact.or(g.target)),
         }
     }
 }
@@ -144,6 +145,7 @@ impl Editor {
                 step: Step::Beginning,
                 source: None,
                 target: None,
+                contact: None,
                 pose: None,
                 cancelled: false,
             });
@@ -246,6 +248,7 @@ impl Editor {
                 g.source = Some(point);
             } else if step == Step::ReadingTarget {
                 g.target = Some(point);
+                g.contact = None;
                 g.pose = None;
             }
         }
@@ -297,6 +300,9 @@ impl Editor {
             }
             Step::ReadingTarget => {
                 let candidate = &v["snap"]["moveCandidate"];
+                g.contact = candidate
+                    .get("contact")
+                    .and_then(|uv| Some((uv[0].as_f64()? as f32, uv[1].as_f64()? as f32)));
                 g.pose = (candidate["issue"] == "")
                     .then(|| {
                         Some([

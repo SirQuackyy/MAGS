@@ -148,9 +148,19 @@ impl Query {
                                     .all(|x| x.as_f64().is_some_and(|v| (v as f32).is_finite()))),
                         "Unity returned an invalid Move candidate."
                     );
+                    if let Some(contact) = plan.get("contact") {
+                        ensure!(
+                            q["kind"] == "surface" && contact.as_array().is_some_and(|uv| {
+                                uv.len() == 2 && uv.iter().all(|v| v.as_f64()
+                                    .is_some_and(|n| (0.0..=1.0).contains(&n)))
+                            }),
+                            "Unity returned an invalid surface contact."
+                        );
+                    }
                 } else {
                     ensure!(
-                        plan.get("value").is_none() && plan.get("position").is_none(),
+                        plan.get("value").is_none() && plan.get("position").is_none()
+                            && plan.get("contact").is_none(),
                         "Refused Move carried an unexpected transform."
                     );
                 }

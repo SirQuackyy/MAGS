@@ -607,6 +607,45 @@ public sealed class PreviewMeshSnapTests
     }
 
     [Test]
+    public void SurfaceReviewUsesTheVisibleFaceAndKeepsTheVerifiedSourceUntilRelease()
+    {
+        target.transform.position=new Vector3(.8f,.5f,3);
+        var captured=Capture();
+        var planner=Planner(captured);
+        var from=UV(Apex(source));
+        var at=UV(new Vector3(.86f,.43f,3));
+        Assert.IsNull(SamplePlan(planner,captured,"sourceVertex",10,from));
+        RefusedPlan(SamplePlan(planner,captured,"surface",11,at,true),"offAxis",10);
+        Assert.IsNull(SamplePlan(planner,captured,"sourceVertex",12,from));
+        var face=Probe(captured,"Surface",at);
+        var review=(JObject)planner.GetType().GetMethod("Review").Invoke(planner,new[]{face,"surface",(object)13L});
+        Assert.AreEqual("",(string)review["issue"]);
+        Assert.AreEqual(1.66f,(float)review["value"],.00001f);
+        Assert.AreEqual(12L,(long)review["sourceSequence"]);
+        Assert.AreEqual(UV(new Vector3(.86f,.5f,3)).y,(float)review["contact"][1],.00001f);
+        var release=Probe(captured,"Surface",at);
+        var committed=(JObject)planner.GetType().GetMethod("Release").Invoke(planner,new[]{release,"surface",(object)14L});
+        Assert.IsTrue(JToken.DeepEquals(review,committed));
+        Assert.AreEqual(Vector3.zero,root.transform.position,"Planning cannot write a Transform");
+        RefusedPlan(SamplePlan(planner,captured,"surface",15,at,true),"sourceRequired");
+    }
+
+    [TestCase(false,"offAxis")]
+    [TestCase(true,"occluded")]
+    public void AxisContactRefusesAnotherPlaneOrAnOccludingRenderer(bool obscured,string issue)
+    {
+        target.transform.position=new Vector3(.8f,.5f,obscured ? 3 : 5);
+        if (obscured) Face("Contact occluder",new Vector3(.8f,.5f,2)).transform.localScale=Vector3.one*.14f;
+        var captured=Capture();
+        var planner=Planner(captured);
+        Assert.IsNull(SamplePlan(planner,captured,"sourceVertex",10,UV(Apex(source))));
+        var face=Probe(captured,"Surface",UV(new Vector3(.8f,.35f,target.transform.position.z)));
+        Assert.AreEqual("",Field<string>(face,"Issue"));
+        var review=(JObject)planner.GetType().GetMethod("Review").Invoke(planner,new[]{face,"surface",(object)11L});
+        RefusedPlan(review,issue,10);
+    }
+
+    [Test]
     public void RepeatedQueriesPreserveSelectionSceneStateAndTransform()
     {
         var selection = Selection.activeObject;
