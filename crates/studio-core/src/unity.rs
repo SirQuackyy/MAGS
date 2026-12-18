@@ -192,6 +192,7 @@ pub(crate) fn batch_available() -> Result<bool> {
     batch_queue::available(&dir.join("unity-batch.lock"))
 }
 
+mod shutdown;
 mod verification;
 mod workers;
 pub(crate) mod prewarm;
@@ -454,7 +455,7 @@ impl UnityBridge {
             let pid = child.id().unwrap_or(0);
             let verification = (read_check || command == "run_tests") && env.is_empty() && extra_args.is_empty();
             let status = if verification {
-                match verification::wait(&mut child,&log_path,&resp_path).await? {
+                match verification::wait(&mut child, &log_path, &resp_path, &id, true).await? {
                     Some(status) => status,
                     None if !recovered_reload && !resp_path.exists() => {
                         recovered_reload=true;
@@ -465,7 +466,16 @@ impl UnityBridge {
                     None => bail!("MAGS stalled Unity reload. Verification incomplete. See {}",log_path.display()),
                 }
             } else {
-                match tokio::time::timeout(budget, child.wait()).await {
+                let replay = command == "input_replay" && nographics && env.is_empty() && extra_args.is_empty();
+                let wait = async {
+                    if replay {
+                        verification::wait(&mut child, &log_path, &resp_path, &id, false)
+                            .await?.context("Unity input replay interrupted")
+                    } else {
+                        Ok(child.wait().await?)
+                    }
+                };
+                match tokio::time::timeout(budget, wait).await {
                     Ok(r)=>r?,
                     Err(_)=>{
                         let _=child.kill().await;

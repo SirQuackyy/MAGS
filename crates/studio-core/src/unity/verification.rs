@@ -1,4 +1,4 @@
-//! Managed headless checks only. A long import, compilation or test run
+//! Managed headless checks and input replay. A long import, compilation or test run
 //! does not by itself indicate failure. Recover a known assembly reload
 //! hang only when its exact last message and file timestamps stay fixed.
 use super::*;
@@ -53,13 +53,23 @@ pub(super) async fn wait(
     child: &mut tokio::process::Child,
     log: &Path,
     response: &Path,
+    id: &str,
+    allow_reload: bool,
 ) -> Result<Option<ExitStatus>> {
     let mut observed = Observation::default();
+    let mut shutdown = shutdown::Shutdown::default();
     loop {
         tokio::select! {
             status=child.wait()=>return Ok(Some(status?)),
             _=tokio::time::sleep(Duration::from_secs(15))=>{
-                if !observed.stuck(log,Instant::now()) || response.try_exists()? {continue}
+                if shutdown.stalled(log, response, id, Instant::now()) {
+                    if let Some(status) = child.try_wait()? {return Ok(Some(status))}
+                    if !shutdown.stalled(log, response, id, Instant::now()) {continue}
+                    let pid = child.id().unwrap_or_default();
+                    child.kill().await?;
+                    bail!("Unity stalled in Mono shutdown after writing a reply (pid {pid}). Verification incomplete. No replay. See {} and {}", log.display(), response.display());
+                }
+                if !allow_reload || !observed.stuck(log,Instant::now()) || response.try_exists()? {continue}
                 if let Some(status)=child.try_wait()? {return Ok(Some(status))}
                 // Recheck the same process handle, receipt and log before recovery.
                 if !observed.stuck(log,Instant::now()) || response.try_exists()? {continue}
