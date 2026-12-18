@@ -1513,6 +1513,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retry_after_interrupted_editor_reuses_saved_output_only() -> Result<()> {
+        let dir = init_repo();
+        fs::create_dir_all(dir.path().join("ProjectSettings"))?;
+        fs::write(dir.path().join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.0.0f1")?;
+        commit_all(dir.path(), "fixture project")?;
+        let (tx, _rx) = crate::events::channel();
+        let mut cfg = StudioConfig::default();
+        cfg.unity.version = "fixture-runner".into();
+        cfg.unity.allow_batch = false;
+        let s = Studio::open(dir.path(), cfg, tx).await?;
+        let id = s.db.create_idea("Receipt", "Snapshot", "Full-Feature", None)?;
+        let mut bp = crate::blueprint::tests::sample();
+        bp.assets.clear();
+        bp.test_plan.clear();
+        bp.tasks.truncate(1);
+        bp.tasks[0].contract = blueprint::TaskContract {
+            targets: vec![FILE.into()],
+            required_files: vec![FILE.into()],
+            checks: vec!["changed-files".into(), "compile".into()],
+            ..Default::default()
+        };
+        s.db.set_blueprint(&id, &bp)?;
+        s.db.set_gate(&id, GateState::Approved)?;
+        let dag = bp.to_dag()?;
+        s.db.save_tasks(&id, &dag.nodes().cloned().collect::<Vec<_>>(), None)?;
+        s.worktrees.ensure_integration_branch(&id)?;
+        s.bind_plan(&id, &bp)?;
+        let mut node = dag.get("core").unwrap().clone();
+        assert!(s.db.reserve_task(&id, &node.id)?);
+        node.status = TaskStatus::Running;
+        let wt = s.snapshot(&id, &node, &bp, s.execution_plan(&id)?.unwrap())?;
+        fs::write(wt.join(FILE), "class Declared {}\n")?;
+        let commit = commit_all(&wt, "delivered before interruption")?.unwrap();
+        let key = format!("saved-verification-v1:{id}:core");
+        let error = s.finish_or_wait_for_verification(&id, &node, &wt, "Ready").await.unwrap_err();
+        assert!(matches!(error.downcast_ref::<verification::Interrupted>(), Some(verification::Interrupted::BatchDisabled)));
+        let saved = s.db.meta_get(&key)?.context("Lost saved verification")?;
+        s.handle_interrupted_check(&id, "core", &error).await?;
+        let (failed, _, report) = s.db.tasks(&id)?.remove(0);
+        assert_eq!(failed.status, TaskStatus::Failed);
+        assert!(report.unwrap().contains("resumes verification at the saved commit"));
+        assert!(s.delivery(&id, "core")?.is_none());
+        assert_eq!(s.db.retry_failed_tasks(&id)?, 1);
+        assert!(s.db.reserve_task(&id, "core")?);
+        s.cfg.write().unity.allow_batch = true;
+        fs::write(wt.join(FILE), "altered")?;
+        assert!(s.resume_saved_verification(&id, &node).await.is_err());
+        assert_eq!(s.db.meta_get(&key)?, Some(saved));
+        fs::write(wt.join(FILE), "class Declared {}\n")?;
+        assert_eq!(s.resume_saved_verification(&id, &node).await?, Some(TaskStatus::Done));
+        assert_eq!(s.delivery(&id, "core")?.unwrap().commit, commit);
+        assert!(s.db.meta_get(&key)?.is_none());
+        s.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn task_receipts_exclude_unrelated_role_work_and_reject_missing_deliverables(
     ) -> Result<()> {
         let dir = init_repo();

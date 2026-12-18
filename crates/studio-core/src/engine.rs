@@ -2234,6 +2234,8 @@ impl Studio {
                         Ok(Err(e)) if !entered_turn && resource_wait::local_disk_full(&e) => {
                             worker.handle_failure(&current,&t,&format!("harness error: local checkpoint storage exhausted: {e:#}"),"").await
                         }
+                        Ok(Err(e)) if e.downcast_ref::<verification::Interrupted>().is_some() =>
+                            worker.handle_interrupted_check(&current, &t, &e).await,
                         Ok(Err(e))=>worker.handle_failure(&current,&t,&format!("harness error: {e:#}"),"").await,
                         Err(_)=>return, // the lease parks only unfinished work
                     };

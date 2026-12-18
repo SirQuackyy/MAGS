@@ -138,12 +138,26 @@ impl Studio {
         Ok(plan)
     }
 
+    pub(super) async fn handle_interrupted_check(
+        &self, idea: &str, task: &str, error: &anyhow::Error,
+    ) -> Result<()> {
+        let saved = error.downcast_ref::<verification::Interrupted>().is_some()
+            && self.db.meta_get(&format!("saved-verification-v1:{idea}:{task}"))?.is_some();
+        self.diagnose_failure(idea, task, &format!("harness error: {error:#}"), "", saved).await
+    }
+
     pub(super) async fn handle_failure(
         &self,
         idea: &str,
         task: &str,
         why: &str,
         report: &str,
+    ) -> Result<()> {
+        self.diagnose_failure(idea, task, why, report, false).await
+    }
+
+    async fn diagnose_failure(
+        &self, idea: &str, task: &str, why: &str, report: &str, interrupted_check: bool,
     ) -> Result<()> {
         let active = || -> Result<bool> {
             Ok(!self
@@ -211,7 +225,16 @@ impl Studio {
                 needs_input: true,
             };
         }
-        let allow_agent = !input_conflict && !self.draining() && resource.is_none()
+        if interrupted_check {
+            source = "Unity verification interrupted";
+            advice = Advice {
+                cause: "Unity could not finish verification. The producer commit and its input receipt are saved.".into(),
+                repair: "Resolve the reported Editor or scratch path problem, then select Retry failed tasks.".into(),
+                verify: "MAGS will recheck the saved checkout and run its required verification before releasing dependent work.".into(),
+                needs_input: true,
+            };
+        }
+        let allow_agent = !interrupted_check && !input_conflict && !self.draining() && resource.is_none()
             && !protected(&reason)
             && !self.budget.blocks_idea(idea)
             && !matches!(
@@ -265,6 +288,8 @@ impl Studio {
             "MAGS will try the proposed fix in this task and verify it."
         } else if journal {
             "Review the conflicting notes on the owning Mac. Retry failed tasks resumes this step and its dependents."
+        } else if interrupted_check {
+            "Retry failed tasks resumes verification at the saved commit."
         } else if human {
             "Resolve the required decision or permission, then approve a retry."
         } else if !policy.enabled || policy.stop_on_failure {

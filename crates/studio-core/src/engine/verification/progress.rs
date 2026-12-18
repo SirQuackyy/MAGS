@@ -5,12 +5,12 @@ use std::process::ExitStatus;
 use std::time::{Duration, Instant};
 
 impl Studio {
-    fn check_verification_request(&self, id: &str, task: Option<&str>) -> Result<()> {
+    pub(super) fn check_verification_request(&self, id: &str, task: Option<&str>) -> Result<()> {
         ensure!(
             !self.shutting_down.load(std::sync::atomic::Ordering::Acquire)
                 && !self.db.manually_paused(id, task)?
                 && self.db.meta_get(&format!("mags-cancelled:{id}"))?.is_none(),
-            "Verification paused or cancelled"
+            Interrupted::Paused
         );
         Ok(())
     }
