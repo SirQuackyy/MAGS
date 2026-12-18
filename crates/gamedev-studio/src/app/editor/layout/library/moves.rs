@@ -808,6 +808,37 @@ impl StudioApp {
 mod tests {
     use super::*;
     #[test]
+    fn named_layout_keeps_three_groups_and_the_lower_tool_across_a_fold() {
+        let mut prefs = Layouts::default();
+        prefs.tools[0].tabs.set(Tab::Lighting, true);
+        prefs.tools[0].tabs.set(Tab::Cutscenes, true);
+        prefs.tools[0].context_tabs.set(Tab::Materials, true);
+        let to = Move::TransferTab(Tab::Lighting, TabGroup::Lower);
+        assert!(!Move::choices(prefs, Tab::Lighting, false).contains(&to));
+
+        prefs.tool_assets = true;
+        let targets = Move::choices(prefs, Tab::Lighting, false);
+        assert!(targets.contains(&to));
+        assert!(targets.contains(&Move::TransferTab(Tab::Lighting, TabGroup::Context)));
+        let placed = to.preview(prefs, None);
+        assert_eq!(placed.current(), prefs.current());
+
+        let named = Snapshot::new("Three docks".into(), placed).with_active_tool(Tab::Lighting);
+        let bytes = serde_json::to_vec(&named).unwrap();
+        let reopened: Snapshot = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(reopened.active_tool(), Some(Tab::Lighting));
+        let mut restored = Layouts::default();
+        reopened.apply(&mut restored);
+        assert_eq!(restored, placed);
+
+        let folded = Move::ToolAssets(false).preview(restored, None);
+        assert_eq!(folded.tools, restored.tools);
+        let return_to_tool = Move::TransferTab(Tab::Lighting, TabGroup::Tool);
+        assert!(Move::choices(folded, Tab::Lighting, false).contains(&return_to_tool));
+        assert!(return_to_tool.preview(folded, None).tools[0].lower_tabs.is_empty());
+    }
+
+    #[test]
     fn cross_dock_choice_previews_both_groups_and_undoes_the_transfer() {
         let mut original = Layouts::default();
         original.tools[0].tabs.set(Tab::Lighting, true);

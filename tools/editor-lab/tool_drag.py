@@ -217,6 +217,8 @@ def launch(args, binary, out, root, phase):
                MAGS_TOOL_DRAG_HOLD=str(args.hold_seconds), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
     if phase == "tabs-pair":
         env["MAGS_EDITOR_START"] = "materials"
+    if phase.startswith("tabs-lower"):
+        env["MAGS_LAYOUT_PHASE"] = "tools-reopen"
     log = out/f"{phase}.log"
     with log.open("x") as stream:
         app = subprocess.Popen([binary], cwd=out, env=env, stdout=stream, stderr=subprocess.STDOUT)
