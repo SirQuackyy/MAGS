@@ -2,7 +2,7 @@
 
 **14–17 December 2026 · engine-redesign · local development**
 
-The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 124 locally verified and 51 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
+The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 125 locally verified and 50 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
 
 The reference is the graphite and cobalt design. Keep Studio as the default layout inside the flagged editor and preserve the current shell until parity. Place the user’s current work in the center. Put navigation and inputs on the left, properties and decisions on the right, and related files, diagnostics or timing underneath. Use the same project, selection and revision when moving between them.
 
@@ -14,11 +14,11 @@ The table counts each action group once. A group can need several platform or de
 | --- | --- | ---: | ---: | ---: |
 | Asset review, tools, Project and Timeline | M12, M14, M15, M16 | 48 of 57 | 9 | 84% |
 | Home, workflows, Merge and Quick Edit | M10, M11, M13 | 14 of 17 | 3 | 82% |
-| Workspace, conflicts, cloud and Companion | M17, M18, M19, M20, M21 | 18 of 26 | 8 | 69% |
+| Workspace, conflicts, cloud and Companion | M17, M18, M19, M20, M21 | 19 of 26 | 7 | 73% |
 | Baseline, Unity connection, Scene transport and Play | M00, M01, M02, M03, M04 | 9 of 15 | 6 | 60% |
 | Editor state, layouts, authoring, keyboard and QA | M05, M05K, M06, M07, M08, M08K, M09, M09K | 26 of 46 | 20 | 57% |
 | Build Profiles, acceptance and rollout | M22, M23, M24 | 9 of 14 | 5 | 64% |
-| **Total** | **28 milestones** | **124 of 175** | **51** | **70.9%** |
+| **Total** | **28 milestones** | **125 of 175** | **50** | **71.4%** |
 
 ## Phone and desktop
 
@@ -775,7 +775,7 @@ The docked Workspace shows first-parent commits, staged and working changes, con
 - [x] Display a separate LFS cache receipt after a verified one-object transfer. Preserve the selected pointer across review and confirmation. Invalidate the action on row change.
 - [x] Open the exact Project pointer on a later Workspace page. Reject a wrong digest, size, missing index entry and conflicting stages before a separately confirmed local transfer.
 - [ ] Complete archive and accepted digest inspection in Workspace and verify device, service and job reports on a paired project.
-- [ ] Show source and freshness of each fact. Verify local-only, unpaired, stale, behind and disconnected combinations across projects.
+- [x] Show source and freshness of each fact. Verify local-only, unpaired, stale, behind and disconnected combinations across projects. Native verification used two real local Git projects and a credential-free adapter fixture. See pass100/workspace-freshness-p23/verified.json.
 
 The desktop distinguished contradictory device and job reports in a synthetic Workspace peer. The isolated local Git impact and sync input checks also passed. These runs do not establish live cloud access.
 
