@@ -2,6 +2,15 @@
 //! Results are scoped to an exact commit and retained outside the exported project.
 use super::*;
 mod suite;
+mod acceptance;
+mod archive;
+pub(super) use archive::cached_lfs;
+use archive::cached_lfs_with_cache;
+pub(super) use acceptance::{Accepted, WaitingForSignatures};
+#[cfg(test)]
+pub(super) use acceptance::TEST_QA_DATA;
+mod context;
+mod progress;
 mod hosted;
 mod handoff;
 pub(super) use handoff::HostedProof;
@@ -16,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::{ErrorKind, Read, Write},
+    io::{ErrorKind, Write},
     process::Stdio,
 };
 pub(super) use suite::{assess as suite, Assessment};
@@ -36,6 +45,8 @@ pub(super) struct Run {
     archive: String,
     log: String,
     xml: Option<String>,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    context: Option<String>,
     pub(super) result: String,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub(super) deferred: usize,
@@ -67,10 +78,34 @@ fn is_zero(n: &usize) -> bool {
 #[derive(Default)]
 struct Required {
     external: BTreeSet<String>,
+    attested: BTreeSet<(String, String)>,
     stages: BTreeSet<String>,
     names: BTreeMap<String, BTreeSet<String>>,
+    full_suites: BTreeSet<String>,
 }
 impl Required {
+    fn checked_stages(&self, runs: &[Run]) -> Result<Vec<(&'static str, &'static str)>> {
+        let stages = [
+            ("compile", "Compile"),
+            ("edit-mode", "EditMode"),
+            ("play-mode", "PlayMode"),
+        ]
+        .into_iter()
+        .filter(|(key, _)| self.stages.contains(*key))
+        .collect::<Vec<_>>();
+        for (index, (_, name)) in stages.iter().enumerate() {
+            ensure!(
+                runs.get(index).is_some_and(|run| run.stage == *name),
+                "Missing or out-of-order {name} evidence. Recheck the merge."
+            );
+        }
+        ensure!(
+            runs.len() == stages.len(),
+            "Unexpected executable check. Recheck the merge."
+        );
+        Ok(stages)
+    }
+
     fn compile_summary(&self) -> String {
         if self.external.is_empty() {
             "Passed".into()
@@ -91,8 +126,68 @@ impl Required {
 // assets. Select them from the same commit and audit the same roots after
 // every stage. Never copy a local replay over the candidate's version.
 fn input_roots() -> impl Iterator<Item = &'static str> {
-    project_graph::UNITY_ROOTS.into_iter().chain(["Tests"])
+    project_graph::UNITY_ROOTS.into_iter().chain(["Design", "Tests"])
 }
+
+// Exporting a Git tree cannot reveal a *missing* required file. Check the
+// declared fixtures even on legacy workflows without task delivery receipts.
+// Do not infer paths from test names or natural-language QA summaries.
+fn check_fixtures(repo: &Repository, tree: &git2::Tree<'_>, bp: &FeatureBlueprint) -> Result<()> {
+    for task in &bp.tasks {
+        for path in &task.contract.required_files {
+            let Some((root, _)) = path.split_once('/') else {
+                continue;
+            };
+            if !input_roots().any(|r| r == root)
+                || (root != "Design" && !path.split('/').any(|part| part == "Tests"))
+            {
+                continue;
+            }
+            let entry = tree.get_path(Path::new(path)).with_context(|| {
+                format!("Missing required test fixture {path} for task {}", task.id)
+            })?;
+            ensure!(
+                matches!(entry.filemode(), 0o100644 | 0o100755),
+                "Expected a regular test fixture at {path}"
+            );
+            let blob = repo.find_blob(entry.id())?;
+            ensure!(
+                !blob.content().is_empty()
+                    && !matches!(
+                        cached_lfs(repo.commondir(), blob.content(), path)?,
+                        Some((_, _, 0))
+                    ),
+                "Empty required test fixture {path}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Missing approval evidence always blocks publication. Independently check
+/// the pinned candidate for missing test inputs, so restoring the plan does
+/// not leave the next known blocker hidden. Never run code or use worktree
+/// files as evidence while the approval is unresolved.
+pub(super) fn missing_fixture_on_hold(
+    studio: &Studio,
+    idea: &str,
+    candidate: &worktree::WorktreeInfo,
+) -> Option<String> {
+    let bp = studio.db.idea(idea).ok()??.blueprint?;
+    let head = super::evidence::clean_candidate(candidate).ok()?;
+    studio.prepare_private(idea, candidate).ok()?;
+    let repo = Repository::open(&studio.paths.root).ok()?;
+    let tree = repo.find_commit(head.parse().ok()?).ok()?.tree().ok()?;
+    let error = check_fixtures(&repo, &tree, &bp).err()?;
+    if error.downcast_ref::<git2::Error>()?.code() != git2::ErrorCode::NotFound
+        || super::evidence::clean_candidate(candidate).ok()? != head
+    {
+        return None;
+    }
+    let detail = error.to_string();
+    detail.starts_with("Missing required test fixture ").then_some(detail)
+}
+
 
 fn export(root: &Path, head: &str) -> Result<(tempfile::TempDir, BTreeMap<String, String>)> {
     export_using_cache(root, head, None)
@@ -123,15 +218,15 @@ fn export_using_cache(
         fs::create_dir_all(target.parent().unwrap())?;
         let b = repo.find_blob(oid)?;
         let mut f = fs::File::create_new(&target)?;
-        if let Some((sha, source, size)) = cached_lfs(&repo, &path, b.content(), lfs_objects)? {
-            let copied = std::io::copy(&mut fs::File::open(source)?.take(size), &mut f)?;
-            ensure!(copied == size, "LFS input changed size for {path}");
+        if let Some((p,sha,size))=cached_lfs_with_cache(repo.commondir(),lfs_objects,b.content(),&path)? {
+            let file=fs::File::open(p).with_context(||format!("Missing cached LFS content for {path}"))?;
+            let copied=std::io::copy(&mut std::io::Read::take(file,size+1), &mut f)?;
             drop(f);
             ensure!(
-                review::sha256_file(&target)? == sha,
+                copied==size && review::sha256_file(&target)? == sha,
                 "Wrong LFS bytes for {path}"
             );
-            hashes.insert(path, sha);
+            hashes.insert(path, sha.to_owned());
         } else {
             f.write_all(b.content())?;
             drop(f);
@@ -140,29 +235,6 @@ fn export_using_cache(
     }
     Ok((dir, hashes))
 }
-fn cached_lfs(
-    repo: &Repository, path: &str, blob: &[u8], lfs_objects: Option<&Path>,
-) -> Result<Option<(String, PathBuf, u64)>> {
-    if !blob.starts_with(b"version https://git-lfs.github.com/spec/v1\n") {
-        return Ok(None);
-    }
-    let pointer = std::str::from_utf8(blob)?;
-    let sha = pointer.lines()
-        .find_map(|line| line.strip_prefix("oid sha256:"))
-        .filter(|hash| hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit()))
-        .with_context(|| format!("Invalid LFS hash for {path}"))?;
-    let size = pointer.lines()
-        .find_map(|line| line.strip_prefix("size "))
-        .and_then(|value| value.parse::<u64>().ok())
-        .with_context(|| format!("Invalid LFS size for {path}"))?;
-    let objects = lfs_objects.map(Path::to_owned).unwrap_or_else(|| repo.commondir().join("lfs/objects"));
-    let source = objects.join(&sha[..2]).join(&sha[2..4]).join(sha);
-    let metadata = fs::symlink_metadata(&source)
-        .with_context(|| format!("Missing cached LFS content for {path}"))?;
-    ensure!(metadata.is_file() && metadata.len() == size, "Wrong cached LFS size for {path}");
-    Ok(Some((sha.to_owned(), source, size)))
-}
-
 const GIB: u64 = 1024 * 1024 * 1024;
 
 fn scratch_budget(checkout_bytes: u64) -> u64 {
@@ -183,7 +255,7 @@ fn scratch_using_cache(root: &Path, head: &str, lfs_objects: Option<&Path>) -> R
         let mut size = length as u64;
         if length <= 1024 {
             let blob = repo.find_blob(oid)?;
-            if let Some((_, _, pinned_size)) = cached_lfs(&repo, &path, blob.content(), lfs_objects)? {
+            if let Some((_, _, pinned_size)) = cached_lfs_with_cache(repo.commondir(), lfs_objects, blob.content(), &path)? {
                 size = pinned_size;
             }
         }
@@ -411,14 +483,15 @@ async fn run_stage(
                 return Err(recorded.into());
             }
         }
-        let issue = fs::read_to_string(&xml)
-            .ok()
+        let issue = archive::regular(&xml).ok()
+            .and_then(|_| fs::read_to_string(&xml).ok())
             .as_deref()
             .and_then(suite_issue)
             .map(|reason| format!(" {reason}"))
             .unwrap_or_default();
         bail!("{stage} failed ({status}).{issue} See {}", stream.display());
     }
+    archive::regular(&stream)?;
     let sealed_log=seal_log(&stream,&log)?;
     let (result, xml, deferred) = if stage == "Compile" {
         (
@@ -427,7 +500,9 @@ async fn run_stage(
             external,
         )
     } else {
+        archive::regular(&xml)?;
         let text = fs::read_to_string(&xml)?;
+        suite::require_passes(&text, names, names.is_none_or(BTreeSet::is_empty))?;
         let assessed = suite(&text, names).with_context(|| {
             format!("{stage} verification incomplete. See {}", xml.display())
         })?;
@@ -529,11 +604,26 @@ impl Studio {
             for spec in bp.tasks.iter().filter(|t| task.is_none_or(|k| k == t.id)) {
                 qa |= spec.role == Role::QaTelemetry;
                 for c in &spec.contract.checks {
-                    required.add(c)?;
+                    match c.as_str() {
+                        "owner-review" => continue,
+                        "independent-peers" | "console" | "rendering" => {
+                            required.attested.insert((c.clone(), spec.id.clone()));
+                            required.add("compile")?;
+                        }
+                        _ => required.add(c)?,
+                    }
                 }
             }
             if task.is_none() || qa {
                 for t in &bp.test_plan {
+                    if matches!(t.kind.as_str(), "independent-peers" | "console" | "rendering" | "owner-review") {
+                        ensure!(!t.name.trim().is_empty(), "Unnamed acceptance check");
+                        if t.kind != "owner-review" {
+                            required.attested.insert((t.kind.clone(), t.name.clone()));
+                            required.add("compile")?;
+                        }
+                        continue;
+                    }
                     // These blueprint scenarios have no direct NUnit binding.
                     // Keep them visible without pretending a batch run executed them.
                     if matches!(t.kind.as_str(), "input-replay" | "profiler") {
@@ -566,10 +656,12 @@ impl Studio {
                     }
                     // Built-in upgrades request full suites; other explicit
                     // bindings still require the named case in the XML.
-                    if !matches!(
+                    if matches!(
                         (t.kind.as_str(), t.name.as_str()),
                         ("edit-mode", "EditMode tests") | ("play-mode", "PlayMode tests")
                     ) {
+                        required.full_suites.insert(t.kind.clone());
+                    } else {
                         required
                             .names
                             .entry(t.kind.clone())
@@ -595,11 +687,24 @@ impl Studio {
             }
         }
         if task.is_none() || qa {
-            let project = Repository::open(&self.paths.root)?
-                .find_commit(head.parse()?)?
-                .tree()?
-                .get_path(Path::new("ProjectSettings/ProjectVersion.txt"))
-                .is_ok();
+            let repo = Repository::open(&self.paths.root)?;
+            let tree = repo.find_commit(head.parse()?)?.tree()?;
+            if task.is_none() {
+                if let Some(bp) = bp.as_ref() {
+                    check_fixtures(&repo, &tree, bp)?;
+                }
+            }
+            let version = Path::new("ProjectSettings/ProjectVersion.txt");
+            let project = tree.get_path(version).is_ok();
+            if !project && base != head {
+                ensure!(
+                    repo.find_commit(base.parse()?)?
+                        .tree()?
+                        .get_path(version)
+                        .is_err(),
+                    "Missing Unity input ProjectSettings/ProjectVersion.txt in the candidate"
+                );
+            }
             if project {
                 required.add("compile")?;
                 if qa
@@ -623,6 +728,16 @@ impl Studio {
         base: &str,
         head: &str,
     ) -> Result<Vec<Run>> {
+        self.verify_runs_reporting(id,task,base,head,&mut Vec::new()).await
+    }
+
+    // Safe summary for the paired phone. Never forward local logs, test names,
+    // absolute paths or diagnostics. Only completed stages can report success.
+    pub(super) async fn verify_runs_reporting(
+        &self, id:&str, task:Option<&str>, base:&str, head:&str,
+        report:&mut Vec<super::merge_checks::Stage>,
+    ) -> Result<Vec<Run>> {
+        report.clear();
         let required = self.required_runs(id, task, base, head)?;
         let wait_key = format!("unity-editor-wait:{id}");
         if required.stages.is_empty() {
@@ -687,6 +802,7 @@ impl Studio {
                         "verification",
                         format!("Rechecked archived Unity evidence for {id} at {head}."),
                     );
+                    report.extend(prior.iter().filter_map(super::merge_checks::Stage::finished));
                     self.db.meta_delete(&format!("unity-scratch-wait:{id}"))?;
                     return Ok(prior);
                 }
@@ -710,6 +826,7 @@ impl Studio {
             if available < required_bytes {
                 if task.is_none() {
                     self.db.meta_set(&scratch_key, &required_bytes.to_string())?;
+                    self.park_executable(id, base, head)?;
                 }
                 bail!(
                     "Out of storage for Unity verification. Free at least {} MiB on the temporary volume to resume this revision.",
@@ -729,13 +846,13 @@ impl Studio {
                 if let Some((estimate, available)) = admission {
                     let retry_bytes = estimate.max(available.saturating_add(GIB / 4));
                     self.db.meta_set(&scratch_key, &retry_bytes.to_string())?;
+                    self.park_executable(id, base, head)?;
                 }
             }
             bail!("Out of storage while preparing Unity verification. Free more space on the temporary volume to resume this revision.");
         }
         let (dir, hashes) = exported?;
-        let out = self.paths.studio_dir().join("verification").join(head);
-        fs::create_dir_all(&out)?;
+        let out = archive::candidate(&self.paths.root, head, true)?;
         let logs = tempfile::Builder::new()
             .prefix("run-")
             .tempdir_in(out)?
@@ -748,6 +865,7 @@ impl Studio {
             if !required.stages.contains(key) {
                 continue;
             }
+            report.push(super::merge_checks::Stage::waiting(stage));
             ensure!(
                 !self
                     .shutting_down
@@ -765,18 +883,83 @@ impl Studio {
                 "verification",
                 format!("{id} · {stage} running on {}", &head[..10]),
             );
-            let (sealed_log, result, xml, deferred) = run_stage(
-                &exe,
-                dir.path(),
-                &hashes,
-                &logs,
-                stage,
-                required.compile_summary(),
-                required.external.iter().cloned().collect(),
-                required.names.get(key),
-                cfg!(test) && cfg.version == "fixture-runner",
-                None,
-            ).await?;
+            let stream = logs.join(format!("{stage}.runner.log"));
+            let log = logs.join(format!("{stage}.log"));
+            let xml = logs.join(format!("{stage}.xml"));
+            ensure!(
+                !xml.try_exists()? && !log.try_exists()? && !stream.try_exists()?,
+                "Existing results cannot authorize a new run"
+            );
+            let mut cmd = tokio::process::Command::new(&exe);
+            cmd.kill_on_drop(true)
+                .current_dir(dir.path())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .args(["-batchmode", "-nographics", "-projectPath"])
+                .arg(dir.path())
+                .arg("-logFile")
+                .arg(&stream);
+            let capture=key=="compile" && context::enable(&mut cmd,dir.path());
+            if key == "compile" {
+                cmd.arg("-quit");
+            } else {
+                cmd.args(["-runTests", "-testPlatform", stage, "-testResults"])
+                    .arg(&xml);
+            }
+            #[cfg(test)]
+            if cfg.version == "fixture-runner" {
+                cmd = tokio::process::Command::new(&exe);
+                cmd.current_dir(dir.path())
+                    .args(["--exact", "engine::verification::tests::fixture_process"])
+                    .env("MAGS_FIXTURE_LOG", &stream)
+                    .env("MAGS_FIXTURE_XML", &xml);
+            }
+            let mut child=cmd.spawn()?;
+            let status=self.await_unity_stage(&mut child,&stream,id,stage).await?;
+            if !status.success() {
+                let issue = archive::regular(&xml).ok()
+                    .and_then(|_| fs::read_to_string(&xml).ok())
+                    .as_deref()
+                    .and_then(suite_issue)
+                    .map(|reason| format!(" {reason}"))
+                    .unwrap_or_default();
+                bail!("{stage} failed ({status}).{issue} See {}", stream.display());
+            }
+            archive::regular(&stream)?;
+            let sealed_log=seal_log(&stream,&log)?;
+            let (result, xml, deferred) = if key == "compile" {
+                (
+                    required.compile_summary(),
+                    None,
+                    required.external.iter().cloned().collect::<Vec<_>>(),
+                )
+            } else {
+                archive::regular(&xml)?;
+                let text = fs::read_to_string(&xml)?;
+                let assessed = suite(&text, required.names.get(key)).with_context(|| {
+                    format!("{stage} verification incomplete. See {}", xml.display())
+                })?;
+                (
+                    assessed.summary,
+                    Some(crate::phone_assets::digest(&text)),
+                    assessed.deferred,
+                )
+            };
+            unchanged(dir.path(), &hashes)?;
+            let compiler_context = if capture {
+                let (hash,graph)=context::capture(dir.path(),&logs)?;
+                if task.is_none(){
+                    if let Some(report)=crate::code_health::guardrails::gate::check_context(&self.paths.root,base,head,&graph)? {
+                        self.db.meta_set(&format!("architecture-context:{id}"),&serde_json::to_string(&report)?)?;
+                        if report.inconclusive_symbols>0{
+                            self.log(Level::Warn,"architecture",format!("{id} · {} symbol checks inconclusive. The original findings remain in effect.",report.inconclusive_symbols));
+                        }
+                        ensure!(report.blocking.is_empty(),"Unity target context revealed an architecture violation. {}",report.summary());
+                    }
+                }
+                Some(hash)
+            } else {None};
             self.log(
                 if deferred.is_empty() {
                     Level::Info
@@ -811,8 +994,11 @@ impl Studio {
                     .context("Invalid verification directory")?
                     .to_owned(),
                 log: sealed_log,
+                context: compiler_context,
                 xml,
             });
+            report.pop();
+            report.extend(runs.last().and_then(super::merge_checks::Stage::finished));
         }
         if let Some(key) = key {
             self.verify_tool(id, &runs, base, head)?;
@@ -822,20 +1008,7 @@ impl Studio {
     }
     pub(super) fn verify_tool(&self, id: &str, runs: &[Run], base: &str, head: &str) -> Result<()> {
         let required = self.required_runs(id, None, base, head)?;
-        let ordered = [
-            ("compile", "Compile"),
-            ("edit-mode", "EditMode"),
-            ("play-mode", "PlayMode"),
-        ];
-        let stages = ordered
-            .into_iter()
-            .filter(|(key, _)| required.stages.contains(*key));
-        ensure!(
-            runs.iter()
-                .map(|r| r.stage.as_str())
-                .eq(stages.clone().map(|(_, name)| name)),
-            "Missing or unexpected executable check. Recheck the merge."
-        );
+        let stages = required.checked_stages(runs)?;
         if runs.is_empty() {
             return Ok(());
         }
@@ -844,25 +1017,21 @@ impl Studio {
             ensure!(
                 run.head == head
                     && run.editor == hash
-                    && run.archive == runs[0].archive
-                    && run.archive.starts_with("run-")
-                    && run
-                        .archive
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || c == b'-'),
+                    && run.archive == runs[0].archive,
                 "Evidence belongs to another editor, revision or verification run"
             );
-            let dir = self
-                .paths
-                .studio_dir()
-                .join("verification")
-                .join(head)
-                .join(&run.archive);
+            let dir = archive::run(&self.paths.root, head, &run.archive)?;
             let log = dir.join(format!("{name}.log"));
+            archive::regular(&log)?;
             ensure!(
                 review::sha256_file(&log).is_ok_and(|h| h == run.log),
                 "Missing or changed {name} log. Recheck the merge."
             );
+            if let Some(expected)=&run.context {
+                archive::regular(&dir.join("CompilerContext.json"))?;
+                ensure!(key=="compile" && review::sha256_file(&dir.join("CompilerContext.json")).is_ok_and(|h|h==*expected),
+                    "Missing or changed Unity compiler context");
+            }
             if key == "compile" {
                 ensure!(
                     run.result == required.compile_summary()
@@ -872,6 +1041,7 @@ impl Studio {
                 );
             } else {
                 let xml = dir.join(format!("{name}.xml"));
+                archive::regular(&xml)?;
                 let text = fs::read_to_string(&xml)
                     .with_context(|| format!("Missing {name} results. Recheck the merge."))?;
                 let assessed = suite(&text, required.names.get(key))?;
@@ -918,11 +1088,11 @@ mod tests {
         fs::create_dir_all(&storage)?;
         fs::write(storage.join(&hash), &data)?;
         let pointer = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{hash}\nsize {}\n", data.len());
-        let (actual, _, size) = cached_lfs(&repo, "Assets/large.bin", pointer.as_bytes(), None)?.unwrap();
+        let (_, actual, size) = cached_lfs(repo.commondir(), pointer.as_bytes(), "Assets/large.bin")?.unwrap();
         assert_eq!(actual, hash);
         assert_eq!(scratch_budget(size), 2 * GIB + 8192);
         fs::write(storage.join(&hash), b"wrong length")?;
-        assert!(cached_lfs(&repo, "Assets/large.bin", pointer.as_bytes(), None).is_err());
+        assert!(cached_lfs(repo.commondir(), pointer.as_bytes(), "Assets/large.bin").is_err());
         assert_eq!(scratch_budget(u64::MAX), u64::MAX);
         Ok(())
     }
@@ -932,12 +1102,14 @@ mod tests {
         let repo = crate::worktree::tests::init_repo();
         let root = repo.path();
         const REPLAY: &str = "Tests/Replays/session/replay.json";
+        const DEFINITION: &str = "Design/levels/boss/definition.json";
         for (path, contents) in [
             (
                 "ProjectSettings/ProjectVersion.txt",
                 "m_EditorVersion: 6000.0.0f1",
             ),
             (REPLAY, "pinned"),
+            (DEFINITION, r#"{"version":1}"#),
             ("Tests/Fixtures/expected.bin", "fixture"),
             ("Docs/private.txt", "not a test input"),
         ] {
@@ -949,12 +1121,15 @@ mod tests {
         fs::write(root.join(REPLAY), "newer commit")?;
         crate::worktree::commit_all(root, "advance branch")?;
         fs::write(root.join(REPLAY), "local edit")?;
+        fs::write(root.join(DEFINITION), r#"{"version":2}"#)?;
         fs::write(root.join("Tests/local.json"), "untracked")?;
 
         let (dir, hashes) = export(root, &head)?;
         let copy = dir.path();
         let replay = copy.join(REPLAY);
         assert_eq!(fs::read(&replay)?, b"pinned");
+        let definition = copy.join(DEFINITION);
+        assert_eq!(fs::read_to_string(&definition)?, r#"{"version":1}"#);
         assert_eq!(
             fs::read(copy.join("Tests/Fixtures/expected.bin"))?,
             b"fixture"
@@ -962,6 +1137,9 @@ mod tests {
         assert!(!copy.join("Tests/local.json").exists());
         assert!(!copy.join("Docs").exists());
         unchanged(copy, &hashes)?;
+        fs::write(&definition, r#"{"version":3}"#)?;
+        assert!(unchanged(copy, &hashes).is_err());
+        fs::write(&definition, r#"{"version":1}"#)?;
 
         let extra = copy.join("Tests/Replays/extra.json");
         fs::write(&extra, "untracked")?;
@@ -1102,6 +1280,119 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn final_gate_binds_declared_fixtures_full_suite_and_missing_peers() -> Result<()> {
+        use crate::blueprint::{quick_edit_blueprint, TestSpec};
+        use crate::worktree::commit_all;
+        use serde_json::Value;
+
+        let dir = crate::worktree::tests::init_repo();
+        let version = dir.path().join("ProjectSettings/ProjectVersion.txt");
+        let peer = dir.path().join("Tests/Peer.txt");
+        fs::create_dir_all(version.parent().unwrap())?;
+        fs::create_dir_all(peer.parent().unwrap())?;
+        fs::write(&version, "version")?;
+        let base = commit_all(dir.path(), "missing declared fixture")?.unwrap();
+        fs::write(&peer, "")?;
+        let empty = commit_all(dir.path(), "empty declared fixture")?.unwrap();
+        fs::write(&peer, "independent observer required")?;
+        let head = commit_all(dir.path(), "pinned fixture")?.unwrap();
+        fs::remove_file(&version)?;
+        let removed = commit_all(dir.path(), "lost Unity version")?.unwrap();
+        let mut cfg = StudioConfig::default();
+        cfg.unity.version = "fixture-runner".into();
+        cfg.unity.allow_batch = true;
+        let (tx, _) = crate::events::channel();
+        let studio = Studio::open(dir.path(), cfg, tx).await?;
+        let id = studio.db.create_idea("test", "test", "feature", None)?;
+        let mut bp = quick_edit_blueprint("QA result: PASS");
+        bp.tasks[0].role = Role::QaTelemetry;
+        bp.tasks[0].id = "qa".into();
+        bp.tasks[0].contract.required_files = vec!["Tests/Peer.txt".into()];
+        bp.tasks[0].contract.checks = vec!["independent-peers".into()];
+        for name in ["Fixture", "PlayMode tests"] {
+            bp.test_plan.push(TestSpec {
+                kind: "play-mode".into(),
+                name: name.into(),
+                asserts: "all pass".into(),
+            });
+        }
+        studio.db.set_blueprint(&id, &bp)?;
+        for invalid in [&base, &empty] {
+            let error = studio
+                .verify_runs(&id, None, &base, invalid)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("Tests/Peer.txt"), "{error:#}");
+        }
+        let issue = studio
+            .verify_runs(&id, None, &base, &removed)
+            .await
+            .unwrap_err();
+        assert!(issue.to_string().contains("ProjectVersion.txt"));
+        let runs = studio.verify_runs(&id, None, &base, &head).await?;
+        assert_eq!(runs.len(), 3);
+        let review = |runs: &[Run]| studio.acceptance(&id, runs, &base, &head, "fixture", true);
+        assert!(review(&runs[..2])
+            .unwrap_err()
+            .to_string()
+            .contains("PlayMode"));
+        let trust = tempfile::tempdir()?;
+        fs::create_dir(trust.path().join("qa"))?;
+        fs::write(trust.path().join("qa/trust-v1.json"), "{}")?;
+        let previous = TEST_QA_DATA.with(|d| d.replace(Some(trust.path().to_path_buf())));
+        let rejected = review(&runs).unwrap_err();
+        let arrived = studio.signed_qa_arrived(&id, &head, &runs, "fixture");
+        TEST_QA_DATA.with(|d| d.replace(previous));
+        assert!(!rejected.is::<WaitingForSignatures>());
+        let key = format!("qa-acceptance-v1:{id}");
+        let report: Value = serde_json::from_str(&studio.db.meta_get(&key)?.unwrap())?;
+        assert_eq!(report["head"], head);
+        assert_eq!(report["checks"][2]["outcome"], "skipped");
+        assert_eq!(report["checks"][3]["stage"], "independent-peers");
+        assert_eq!(report["checks"][3]["outcome"], "blocked");
+        assert!(report["missing"][0].as_str().unwrap().contains("Peer"));
+        assert!(report["missing"][1]
+            .as_str()
+            .unwrap()
+            .contains("host evidence"));
+        assert!(!arrived?);
+        // A narrower plan can retain an unrelated deferral. It still must
+        // prove the exact named method, never a stale name or a status string.
+        bp.tasks[0].contract.checks.clear();
+        bp.test_plan.pop();
+        studio.db.set_blueprint(&id, &bp)?;
+        studio.verify_tool(&id, &runs, &base, &head)?;
+        review(&runs)?.recheck(dir.path())?;
+
+        // Even if the archived digest and declared counts agree with the
+        // replacement XML, two records of one test are not two executions.
+        let mut duplicate = runs.clone();
+        let staged = duplicate.iter_mut().find(|run| run.stage == "EditMode").unwrap();
+        let evidence = archive::run(dir.path(), &head, &staged.archive)?.join("EditMode.xml");
+        let original = fs::read_to_string(&evidence)?;
+        let repeated = original
+            .replace(r#"passed="1" total="1""#, r#"passed="2" total="2""#)
+            .replace("</test-run>", r#"<test-case result="Passed" name="Fixture"/></test-run>"#);
+        fs::write(&evidence, &repeated)?;
+        staged.result = "2 passed".into();
+        staged.xml = Some(crate::phone_assets::digest(&repeated));
+        assert!(studio.verify_tool(&id, &duplicate, &base, &head)
+            .unwrap_err().to_string().contains("Duplicate Unity test"));
+        assert!(review(&duplicate).unwrap_err().to_string().contains("Duplicate Unity test"));
+        fs::write(&evidence, original)?;
+        review(&runs)?.recheck(dir.path())?;
+        bp.test_plan[0].name = "MissingFixtureCase".into();
+        studio.db.set_blueprint(&id, &bp)?;
+        assert!(studio
+            .verify_tool(&id, &runs, &base, &head)
+            .unwrap_err()
+            .to_string()
+            .contains("MissingFixtureCase"));
+        studio.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn task_and_final_rechecks_keep_external_tests_visible_and_bound() -> Result<()> {
         use crate::blueprint::{quick_edit_blueprint, TestSpec};
         let dir = crate::worktree::tests::init_repo();
@@ -1143,6 +1434,8 @@ mod tests {
                 [2, 0, 1]
             );
             assert_eq!(set[2].result, "1 passed · 1 deferred");
+            let rejected=s.acceptance(&id,set,&head,&head,"fixture",true).unwrap_err().to_string();
+            assert!(rejected.contains("Peer") && rejected.contains("Skipped"),"{rejected}");
         }
         let cached = s.verify_runs(&id, None, &head, &head).await?;
         assert_eq!(cached[0].archive, runs[0].archive);

@@ -161,6 +161,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("aws-accounts.md", "MAGS sign-in, GitHub projects and provider keys"),
     ("agentbridge-protocol.md", "Unity bridge protocol"),
     ("agent-tool-parity.md", "Agent tool parity"),
+    ("automatic-integration.md", "Automatic integration, workflow recovery and retry limits"),
     ("merge-recovery.md", "Recover a blocked merge, compare files and review agent proposals"),
     ("devlog-video.md", "Film a workflow and watch on your phone"),
     ("SHIPPING.md", "Shipping: builds, WebGL preview, publishing, GitHub sync"),

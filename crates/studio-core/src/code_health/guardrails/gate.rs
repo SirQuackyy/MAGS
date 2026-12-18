@@ -16,6 +16,7 @@ use std::path::Path;
 pub struct ArchGateResult {
     pub mode: String,
     pub checked_files: usize,
+    pub inconclusive_symbols: usize,
     pub introduced: Vec<Violation>,
     pub blocking: Vec<Violation>,
 }
@@ -74,7 +75,16 @@ pub fn check_with(cfg: &ArchitectureConfig, worktree: &Path, base: &str) -> Resu
 }
 
 fn check_refs(cfg: &ArchitectureConfig, root: &Path, base: &str, candidate: &str) -> Result<ArchGateResult> {
-    let mut res = ArchGateResult { mode: cfg.mode.clone(), checked_files: 0, introduced: vec![], blocking: vec![] };
+    check_refs_with_context(cfg,root,base,candidate,None)
+}
+/// Re-evaluate after the compiler exported target definitions. This second
+/// check cannot waive a blocking result from the original cross-target gate.
+pub(crate) fn check_context(root:&Path,base:&str,head:&str,context:&serde_json::Value)->Result<Option<ArchGateResult>>{
+    let Some(cfg)=ArchitectureConfig::load(root)? else { return Ok(None) };
+    Ok(Some(check_refs_with_context(&cfg,root,base,head,Some(context))?))
+}
+fn check_refs_with_context(cfg:&ArchitectureConfig, root:&Path, base:&str, candidate:&str, compiler:Option<&serde_json::Value>)->Result<ArchGateResult>{
+    let mut res = ArchGateResult { mode: cfg.mode.clone(), checked_files: 0, inconclusive_symbols: 0, introduced: vec![], blocking: vec![] };
     if cfg.mode == "off" {
         return Ok(res);
     }
@@ -101,8 +111,9 @@ fn check_refs(cfg: &ArchitectureConfig, root: &Path, base: &str, candidate: &str
     if before == after {
         return Ok(res);
     }
-    let old = before.check(cfg).context("checking base architecture snapshot")?;
-    let new = after.check(cfg).context("checking candidate architecture snapshot")?;
+    let (old,_) = before.check(cfg,None).context("checking base architecture snapshot")?;
+    let (new,unknown) = after.check(cfg,compiler).context("checking candidate architecture snapshot")?;
+    res.inconclusive_symbols=unknown;
     res.checked_files = after.scripts.len() + after.defs.keys().filter(|path| path.starts_with("Assets/")).count();
     res.introduced = introduced(&old, &new);
     res.blocking = res.introduced.iter().filter(|v| v.action == Action::Block).cloned().collect();
@@ -163,7 +174,7 @@ impl SnapshotFiles {
         Ok(())
     }
 
-    fn check(&self, cfg: &ArchitectureConfig) -> Result<Vec<Violation>> {
+    fn check(&self, cfg:&ArchitectureConfig,compiler:Option<&serde_json::Value>) -> Result<(Vec<Violation>,usize)> {
         let scripts: Vec<_> = self.scripts.iter().map(|(path, src)| CsFile { path: path.clone(), src: src.clone() }).collect();
         let mut defs: Vec<AsmdefEntry> = Vec::new();
         let mut guid_to_name = HashMap::new();
@@ -196,15 +207,17 @@ impl SnapshotFiles {
         for (path, raw) in &self.defs {
             violations.extend(check_asmdef(path, raw, &model, cfg));
         }
-        self.refine(&mut violations,&owners,&references);
-        Ok(violations)
+        let mut unknown=0;
+        self.refine(&mut violations,&owners,&references,compiler,&mut unknown);
+        Ok((violations,unknown))
     }
 
     // The sidecar can discharge only a same-type local member at an exact
     // source position. Every other rule and every ambiguous result survives.
-    fn refine(&self,violations:&mut Vec<Violation>,owners:&[(String,String)],references:&BTreeMap<String,Vec<String>>) {
+    fn refine(&self,violations:&mut Vec<Violation>,owners:&[(String,String)],references:&BTreeMap<String,Vec<String>>,compiler:Option<&serde_json::Value>,unknown:&mut usize) {
         use std::{io::Write,process::Stdio};
         let candidates=violations.iter().enumerate().filter(|(_,v)| v.rule=="layer-dependency"&&self.scripts.contains_key(&v.file)).collect::<Vec<_>>();
+        *unknown=candidates.len();
         if candidates.is_empty()||candidates.len()>1024{return}
         let Ok(exe)=std::env::current_exe() else{return};
         let Some(dir)=exe.parent() else{return};
@@ -225,7 +238,7 @@ impl SnapshotFiles {
         let files=assemblies.keys().map(|p|(*p,&self.scripts[*p])).collect::<BTreeMap<_,_>>();
         if files.values().map(|s|s.len()).sum::<usize>()>24*1024*1024{return}
         let cases=candidates.iter().map(|(_,v)|serde_json::json!({"File":v.file,"Line":v.line,"Symbol":v.symbol})).collect::<Vec<_>>();
-        let Ok(input)=serde_json::to_vec(&serde_json::json!({"Sources":files,"Findings":cases,"Assemblies":assemblies,"References":references})) else{return};
+        let Ok(input)=serde_json::to_vec(&serde_json::json!({"Sources":files,"Findings":cases,"Assemblies":assemblies,"References":references,"Context":compiler,"Detailed":true})) else{return};
         let Ok(mut child)=studio_proc::std_command("dotnet").arg(&helper).current_dir(dir)
             .env_remove("DOTNET_STARTUP_HOOKS").env_remove("DOTNET_ADDITIONAL_DEPS")
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else{return};
@@ -241,8 +254,14 @@ impl SnapshotFiles {
         }
         if !matches!(writer.join(),Ok(Ok(()))){return}
         let Ok(out)=child.wait_with_output() else{return};
-        if !out.status.success()||out.stdout.len()>8192{return}
-        let Ok(found)=serde_json::from_slice::<Vec<usize>>(&out.stdout) else{return};
+        if !out.status.success()||out.stdout.len()>16384{return}
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all="PascalCase",deny_unknown_fields)]
+        struct Verdict { verified:Vec<usize>,inconclusive:Vec<usize> }
+        let Ok(verdict)=serde_json::from_slice::<Verdict>(&out.stdout) else{return};
+        let found=verdict.verified;
+        if verdict.inconclusive.iter().any(|i| *i>=candidates.len() || found.contains(i)){return}
+        *unknown=verdict.inconclusive.len();
         if found.iter().any(|i|*i>=candidates.len()){return}
         let mut remove=found.into_iter().map(|i|candidates[i].0).collect::<Vec<_>>();
         remove.sort_unstable();remove.dedup();

@@ -2,7 +2,12 @@
 use super::*;
 use std::io::Read;
 
-const PREFIX: &str = "native-auto-";
+const PREFIX: &str = "native-";
+const LEGACY_PREFIX: &str = "native-auto-";
+
+fn workflow_job(job: &str) -> Option<&str> {
+    job.strip_prefix(LEGACY_PREFIX).or_else(|| job.strip_prefix(PREFIX))
+}
 
 /// Reference to a confirmed receipt saved by the originating desktop.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -150,6 +155,18 @@ impl Studio {
         inputs: &crate::engine::evidence::Inputs,
     ) -> Result<()> {
         let required = self.required_runs(id, None, &receipt.base, &receipt.commit)?;
+        ensure!(
+            required.attested.is_empty(),
+            "Required QA evidence missing. Independent signatures need their own verified archives."
+        );
+        ensure!(
+            !super::super::context::required_for_hosted(
+                &self.paths.root,
+                &receipt.base,
+                &receipt.commit,
+            )?,
+            "Required QA evidence missing. The architecture gate needs the Unity compiler graph."
+        );
         let current_input = planning::digest(&(
             POLICY,
             &inputs,
@@ -206,7 +223,7 @@ impl Studio {
         let Some(receipt) = self.read_hosted_receipt(id)? else {
             return Ok(None);
         };
-        if receipt.job != format!("{PREFIX}{id}")
+        if workflow_job(&receipt.job) != Some(id)
             || receipt.commit != head
             || receipt.base != inputs.base
         {
@@ -244,7 +261,7 @@ impl Studio {
         let repo = Repository::open(&self.paths.root)?;
         let commit = repo.find_commit(head.parse()?)?;
         ensure!(
-            receipt.job == format!("{PREFIX}{id}")
+            workflow_job(&receipt.job) == Some(id)
                 && receipt.commit == head
                 && receipt.base == inputs.base
                 && receipt.tree == commit.tree_id().to_string()
@@ -323,12 +340,14 @@ impl Studio {
 
     /// Call only for a coordinator response on the authenticated account adapter pipe.
     pub fn record_hosted_verification(&self, wire: &str) -> Result<bool> {
-        ensure!(wire.len() <= 8192, "Oversized hosted receipt");
+        self.record_hosted_verification_if(wire, || true)
+    }
+
+    pub fn record_hosted_verification_if(&self, wire: &str, current: impl Fn() -> bool) -> Result<bool> {
+        ensure!(wire.len() <= 8192 && current(), "Hosted receipt scope changed");
+
         let receipt: Receipt = serde_json::from_str(wire)?;
-        let id = receipt
-            .job
-            .strip_prefix(PREFIX)
-            .context("Invalid hosted workflow job")?;
+        let id = workflow_job(&receipt.job).context("Invalid hosted workflow job")?;
         // Serialize acceptance with native merge checks and scope the action to
         // an already parked, locally audited candidate.
         self.hosted_handoff_path(id)?;
@@ -373,6 +392,7 @@ impl Studio {
                 "Stale hosted verification generation"
             );
         }
+        ensure!(current(), "Hosted receipt scope changed");
         self.db.meta_set(&key, &serde_json::to_string(&receipt)?)?;
         self.wake.notify_waiters();
         Ok(true)

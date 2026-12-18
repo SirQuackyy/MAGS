@@ -27,6 +27,23 @@ struct StudioLedger: Codable {
             if op.hasPrefix("pause-") {data["defer"]=true}
             return data
         }
+        // A timer, reconnect or lost acknowledgement only gets a receipt
+        // lookup. Only a deliberate action can submit the saved mutation.
+        func outbound(_ target:String,explicitSubmission:Bool=false) -> [String:Any] {
+            if explicitSubmission && state=="pending" {return body(target)}
+            return ["op":"inspect","target":target,"requestId":id]
+        }
+        func confirmedState(_ reply:[String:Any],scope:Scope) throws -> String {
+            guard reply["projectId"] as? String==scope.project,reply["target"] as? String==scope.target,
+                  let proof=reply["request"] as? [String:Any],proof["id"] as? String==id,
+                  proof["op"] as? String==op,
+                  let state=proof["state"] as? String,
+                  ["waiting","started","stale","failed","expired"].contains(state) else{throw Failure.invalid}
+            if let idea {
+                guard proof["idea"] as? String==idea,proof["stamp"] as? String==stamp else{throw Failure.invalid}
+            }
+            return state
+        }
     }
     let scope:Scope
     private(set) var cursor=0
@@ -245,7 +262,10 @@ import SwiftUI
     @Published private(set) var workspace:Studio?
     @Published var owner:String?
     private var renewal:Task<Credential,Error>?
-    private var sessionID=UUID()
+    private var intents=CompanionIntents()
+    @Published private var sessionID=UUID() {didSet {intents=CompanionIntents()}}
+    // Local lifetime only. Re-signing in as the same owner retires private views.
+    var recoverySession:UUID {sessionID}
     var hasSession:Bool {KeyStore.load(slot) != nil}
     @Published var busy=false
     @Published var notice:String?
@@ -258,8 +278,9 @@ import SwiftUI
     @Published var localDevices = [[String:String]]()
     @Published private(set) var runners=[AccountRunner]()
     @Published private(set) var runnerCheck:Date?
-    private var studioDevice:String?
+    @Published private(set) var studioDevice:String?
     private var recoveringStudio=false
+    private var submittingStudio=Set<String>()
     private func studioScope(_ project:String,_ subject:String,_ target:String) throws -> StudioLedger.Scope {
         guard owner==subject,KeyStore.load(slot)?.subject==subject,let device=studioDevice else {throw Issue.account}
         return try StudioLedger.Scope(subject,device,project,target)
@@ -269,7 +290,8 @@ import SwiftUI
         let scope=try studioScope(project,subject,target)
         let folder=try StudioLedger.directory()
         let after=try StudioLedger.open(scope,at:folder).cursor
-        let data=try await projectRequest(project,subject,"studio",["op":"inspect","target":target,"after":after])
+        let trace=CompanionTrace()
+        let data=try await projectRequest(project,subject,"studio",["op":"inspect","target":target,"after":after],trace:trace)
         guard data["online"] as? Bool==true,let first=data["runs"] as? [[String:Any]],
               data["complete"] as? Bool != false else {throw Issue.stale}
         let modern=data["protocol"] as? Int==2
@@ -282,7 +304,7 @@ import SwiftUI
             var items=first
             if page>0 {
                 guard let id=data["snapshot"] as? String else {throw Issue.invalid}
-                let more=try await projectRequest(project,subject,"studio",["op":"page","target":target,"snapshot":id,"page":page])
+                let more=try await projectRequest(project,subject,"studio",["op":"page","target":target,"snapshot":id,"page":page],trace:trace)
                 guard more["snapshot"] as? String==id,more["page"] as? Int==page,
                       let runs=more["runs"] as? [[String:Any]] else {throw Issue.stale}
                 items=runs
@@ -304,7 +326,7 @@ import SwiftUI
                     guard let self,self.sessionID==generation else{return}
                     do {
                         let ack=try await self.projectRequest(project,subject,"studio",
-                                ["op":"ack","target":target,"cursor":cursor])
+                                ["op":"ack","target":target,"cursor":cursor],trace:trace)
                         guard self.sessionID==generation,try self.studioScope(project,subject,target)==scope,
                               let delivered=ack["delivered"] as? Int,delivered>=cursor else{return}
                         var disk=try StudioLedger.open(scope,at:folder)
@@ -316,14 +338,14 @@ import SwiftUI
         }
         return (data,rows)
     }
-    private func postIntent(_ item:StudioLedger.Intent,_ scope:StudioLedger.Scope,_ folder:URL) async throws -> String {
+    private func postIntent(_ item:StudioLedger.Intent,_ scope:StudioLedger.Scope,_ folder:URL,
+                            explicitSubmission:Bool=false) async throws -> String {
         guard try studioScope(scope.project,scope.owner,scope.target)==scope else {throw Issue.account}
-        let body:[String:Any]=item.state=="pending" ? item.body(scope.target)
-            : ["op":"inspect","target":scope.target,"requestId":item.id]
-        let reply=try await projectRequest(scope.project,scope.owner,"studio",body)
-        guard try studioScope(scope.project,scope.owner,scope.target)==scope,
-              let proof=reply["request"] as? [String:Any],proof["id"] as? String==item.id,
-              let state=proof["state"] as? String else {throw Issue.stale}
+        let body=item.outbound(scope.target,explicitSubmission:explicitSubmission)
+        let trace=intents.trace(item.id,scope:scope.project,target:scope.target)
+        let reply=try await projectRequest(scope.project,scope.owner,"studio",body,trace:trace)
+        guard try studioScope(scope.project,scope.owner,scope.target)==scope else {throw Issue.account}
+        let state=try item.confirmedState(reply,scope:scope)
         var db=try StudioLedger.open(scope,at:folder)
         try db.accept(item.id,state)
         try db.save(at:folder)
@@ -334,10 +356,15 @@ import SwiftUI
         let folder=try StudioLedger.directory()
         let view=try await projectRequest(project,subject,"studio",["op":"inspect","target":target])
         guard try studioScope(project,subject,target)==scope,
+              view["target"] as? String==target,
               let revision=view["revision"] as? Int,view["online"] as? Bool==true ||
               (op.hasPrefix("pause-") && view["snapshot"] as? String != nil) else {throw Issue.stale}
         var ledger=try StudioLedger.open(scope,at:folder)
         let intent=try ledger.enqueue(op,revision,run)
+        // Two visible views can resolve the same pending ticket while the
+        // first sender is suspended. A second tap cannot start another send.
+        guard submittingStudio.insert(intent.id).inserted else {throw Issue.busy}
+        defer {submittingStudio.remove(intent.id)}
         try ledger.save(at:folder)
         for i in 0..<30 {
             try Task.checkCancellation()
@@ -347,16 +374,17 @@ import SwiftUI
             if current.state=="started" {return}
             guard current.waiting else {throw Issue.stale}
             do {
-                let state=try await postIntent(current,scope,folder)
+                let state=try await postIntent(current,scope,folder,explicitSubmission:i==0)
                 if state=="started" {return}
                 guard state=="waiting" else {throw Issue.stale}
                 if view["online"] as? Bool != true {throw Issue.busy}
-            } catch Issue.conflict {
+            } catch let conflict as ActionConflict {
+                guard try studioScope(project,subject,target)==scope,conflict.rejected==intent.id else{throw Issue.account}
                 disk=try StudioLedger.open(scope,at:folder)
                 try disk.accept(intent.id,"stale");try disk.save(at:folder)
-                throw Issue.conflict
+                throw conflict
             } catch is URLError where i<2 {
-                // A dropped acknowledgement can only retry this saved request.
+                // Look up the original receipt even if the first reply never arrived.
             }
             try await Task.sleep(for:.seconds(2))
         }
@@ -381,10 +409,7 @@ import SwiftUI
                     else if state != "waiting" {notice="A saved workflow change was not applied. Check the latest desktop status."}
                 } catch Issue.conflict {
                     guard generation==sessionID else{return}
-                    if var current=try? StudioLedger.open(scope,at:folder) {
-                        try? current.accept(item.id,"stale");try? current.save(at:folder)
-                    }
-                    notice="A desktop workflow changed. Review it before trying again."
+                    notice="A saved desktop change is unconfirmed. Refresh desktop status before deciding again."
                 } catch {continue}
             }
         }
@@ -429,18 +454,15 @@ import SwiftUI
     @Published var revisions=[String:Int]()
     @Published var connected=Set<String>()
     private var pending:(String,String)?
-    static func request(_ path:String,token:String,method:String="GET",body:[String:Any]?=nil) async throws -> [String:Any] {
-        let url=URL(string:profile.api+path)!
-        var req=URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:20)
-        req.setValue("Bearer "+token,forHTTPHeaderField:"Authorization")
-        req.httpMethod=method
-        if let body {
-            req.setValue("application/json",forHTTPHeaderField:"Content-Type")
-            req.httpBody=try JSONSerialization.data(withJSONObject:body)
-        }
+    static func request(_ path:String,token:String,method:String="GET",body:[String:Any]?=nil,
+                        trace:CompanionTrace=CompanionTrace()) async throws -> [String:Any] {
+        let req=try Transport.accountRequest(path,token:token,method:method,body:body,trace:trace)
         let (data,response)=try await NoRedirect.session.data(for:req)
-        guard let res=response as? HTTPURLResponse,res.url==url else{throw Issue.invalid}
-        if res.statusCode==409 {throw Issue.conflict}
+        guard let res=response as? HTTPURLResponse,res.url==req.url else{throw Issue.invalid}
+        if res.statusCode==409 {
+            if method=="POST",let conflict=ActionConflict.studio(data,path:path,body:body) {throw conflict}
+            throw Issue.conflict
+        }
         if res.statusCode==401 {throw Issue.account}
         guard res.statusCode==200 else{throw Issue.server(res.statusCode)}
         guard data.count<2_000_000,let json=try JSONSerialization.jsonObject(with:data) as? [String:Any] else{throw Issue.invalid}
@@ -452,6 +474,7 @@ import SwiftUI
         defer {busy=false}
         do {try await operation()}
         catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {}
+        catch let conflict as ActionConflict {notice=conflict.message}
         catch Issue.conflict {notice="A newer change was saved. Refresh and review it before trying again."}
         catch let error as Issue {notice=error.localizedDescription}
         catch {notice="Couldn’t sync your account. Check your connection or sign in again."}
@@ -661,13 +684,21 @@ import SwiftUI
         _ = try await Self.request("/models/"+mode,token:token(),method:"POST",body:["revision":revision,"model":model])
         try await refresh()
     }
-    func projectRequest(_ id:String,_ subject:String,_ endpoint:String,_ body:[String:Any]?=nil) async throws -> [String:Any] {
+    func projectRequest(_ id:String,_ subject:String,_ endpoint:String,_ body:[String:Any]?=nil,
+                        trace:CompanionTrace=CompanionTrace()) async throws -> [String:Any] {
         let generation=sessionID
         guard owner==subject, UUID(uuidString:id)?.uuidString.lowercased()==id,
               projects.contains(where:{$0["projectId"]==id}) else {throw Issue.account}
         let access=try await token()
         guard generation==sessionID,owner==subject,KeyStore.load(slot)?.subject==subject else{throw Issue.account}
-        let data=try await Self.request("/projects/"+id+"/"+endpoint, token:access,method:body==nil ? "GET":"POST",body:body)
+        let data:[String:Any]
+        do {
+            data=try await Self.request("/projects/"+id+"/"+endpoint, token:access,method:body==nil ? "GET":"POST",body:body,trace:trace)
+        } catch let conflict as ActionConflict {
+            guard !Task.isCancelled,generation==sessionID,owner==subject,KeyStore.load(slot)?.subject==subject,
+                  projects.contains(where:{$0["projectId"]==id}) else {throw Issue.account}
+            throw conflict
+        }
         guard generation==sessionID,owner==subject,KeyStore.load(slot)?.subject==subject else{throw Issue.account}
         if endpoint=="studio" {
             guard data["projectId"] as? String==id else{throw Issue.stale}
@@ -678,7 +709,8 @@ import SwiftUI
     func create(_ name:String) async throws {
         if pending?.0 != name {pending=(name,UUID().uuidString.lowercased())}
         guard let pending else{return}
-        _ = try await Self.request("/projects",token:token(),method:"POST",body:["name":name,"requestId":pending.1])
+        _ = try await Self.request("/projects",token:token(),method:"POST",body:["name":name,"requestId":pending.1],
+                                   trace:intents.trace(pending.1,scope:"create"))
         self.pending=nil
         try await refresh()
     }
@@ -735,7 +767,7 @@ struct AccountRunner:Decodable,Identifiable {
         return owners[0].name
     }
     static func pending(_ runners:[Self],devices:[DesktopDevice],project:String)->[Self] {
-        let active=Set(devices.filter(\.online).map(\.feed))
+        let active=Set(devices.filter(\.connected).map(\.feed))
         guard !active.isEmpty else {return runners}
         // Only show a second account row alongside live feeds if the server
         // can positively identify a different copy of this project.

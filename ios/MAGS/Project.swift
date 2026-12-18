@@ -808,7 +808,7 @@ struct WorkflowRecord: Decodable {
 extension WorkflowRecord {
     var needsReview:Bool { canClose || ["awaiting-approval","awaiting-asset-review","ready-for-review","merge-needs-review"].contains(gate) }
 }
-// A review can be visible while its Mac is asleep, busy, or unable to share
+// A review can be visible while its desktop is asleep, busy, or unable to share
 // complete details. Count those separately from decisions available here.
 struct ReviewSummary:Equatable {
     private(set) var phone=0
@@ -818,7 +818,7 @@ struct ReviewSummary:Equatable {
 
     init(jobs:[Job],devices:[DesktopDevice],index:ReviewIndex?) {
         phone=jobs.count
-        for device in devices where device.online {
+        for device in devices where device.connected {
             let restricted=(device.tool?.local==true ? 1:0)+(device.assets?.local ?? 0)+(device.merges?.local ?? 0)
             mac+=restricted
             let available=device.pendingReviews-restricted-device.hiddenMergeCount(in:index)
@@ -862,16 +862,392 @@ struct ReviewIndex {
         } == true
     }
 }
+// Recovery is status, never permission to start, retry or pick up a task.
+// Only reviewed desktop phrases can appear in the compact feed. A diagnostic
+// with extra text (for example, a local path) is not a public status.
+struct TaskRecovery: Equatable {
+    let title:String
+    let message:String
+    static let registrationPending="Approved · waiting to register with the service. Reconnect the original desktop and verify project access."
+    static let registrationReview="Workflow registration needs review. Check the original desktop’s approval and project history."
+    var isRegistration:Bool {message==Self.registrationPending || message==Self.registrationReview}
+    init?(_ reason:String?) {
+        guard let reason,reason.utf8.count<=260 else {return nil}
+        switch reason {
+        case Self.registrationPending:title="Approved · waiting for registration"
+        case Self.registrationReview:title="Registration needs review"
+        case "Waiting for task registration. Verify the approved workflow on the original desktop.":
+            title="Waiting for registration"
+        case "A start was already accepted. Check the original desktop for progress.":
+            title="Start already accepted"
+        case "The service recorded completion. Sync the original result before continuing.",
+             "The service recorded cancellation. Sync the original workflow before continuing.",
+             "This task already finished or was cancelled. Its saved result is preserved.":
+            title="Waiting for sync"
+        case "Task history differs. Restore the original project journal and check its saved results.",
+             "Cannot verify the saved task admission. Restore the original project journal.",
+             "Could not verify the task journal. Check storage and reconnect before starting.":
+            title="Check task history"
+        case "The previous request was checked. A new start still needs approval.",
+             "The old request was blocked. A new start still needs approval.":
+            title="Waiting for authorization"
+        case "The previous start is unresolved. Check the original desktop and any provider receipts.",
+             "The last start may have executed. Check its activity and provider receipts before retrying.":
+            title="Start unconfirmed"
+        case "Checking the previous start with the service. No new attempt will run yet.",
+             "The service declined this start. Checking controls and the previous attempt.",
+             "The task changed. Checking the latest workflow and owner decisions.",
+             "Start was not confirmed. Waiting for the desktop receipt.",
+             "Waiting for the latest phone controls · automatic retry":
+            title="Checking task start"
+        case "Waiting for the service to confirm the previous task result.":
+            title="Confirming task result"
+        case "Project transfer in progress. Sending saved results only.":
+            title="Transferring project"
+        case "Cannot verify workflow admission · reconnect the original project account",
+             "Reconnect the original project account before starting this task.",
+             "Workflow authorization unavailable · reconnecting automatically",
+             "Desktop dispatch not authorized · verify the project connection",
+             "Waiting for a verified desktop control connection",
+             "Waiting for desktop reconnection":
+            title="Waiting for connection"
+        case "Low disk space · free at least 2 GiB for checkpoints":
+            title="Low disk space"
+        case "Checking disk space for checkpoints · automatic retry":
+            title="Checking disk space"
+        case "Cannot read free disk space · check the project drive and permissions · automatic retry",
+             "Disk check timed out · reconnect the project drive · automatic retry":
+            title="Check desktop storage"
+        default:return nil
+        }
+        message=reason
+    }
+
+    static func standard(_ value:String?,deps:[String]?) -> String? {
+        guard let text=value,text.utf8.count<=260 else { return nil }
+        switch text {
+        case "Waiting for Codex usage to reset","Waiting for agent access","Waiting for budget approval",
+             "Waiting for the previous checkpoint to finish","Agent capacity recovering · automatic retry",
+             "Waiting for shared file access","Waiting for asset review",
+             "Waiting for updated prerequisite. Review the saved input revisions before continuing",
+             "Paused by owner","Ready · waiting for an agent","Ready · reserving an agent",
+             "Ready · waiting for an execution slot","Ready · next workflow turn reserved when current tasks finish":
+            return text
+        default:break
+        }
+        let forms=[
+            #"Ready · waiting for (?:(?:Verification|3D|Audio|Art and UI|Implementation|Planning) capacity|a workflow slot) · limit [0-9]{1,6}"#,
+            #"Ready · waiting for an agent · [0-9]{1,6} slots(?: under reduced capacity)?"#,
+            #"Agent capacity recovering · next check [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} UTC"#,
+            #"Waiting for #[0-9]{1,19}(?:/[a-zA-Z0-9_-]{1,128}| \(project merge\))(?:, #[0-9]{1,19}/[a-zA-Z0-9_-]{1,128})*"#,
+            #"Waiting for (?:agent file capacity|Unity verification slot|Unity verification recovery|agent connection) · automatic retry"#,
+        ]
+        if forms.contains(where:{text.matches($0)}) {return text}
+        if let deps,text.hasPrefix("Waiting for "),
+           String(text.dropFirst(12)).components(separatedBy:", ").allSatisfy({$0.matches("[a-zA-Z0-9_-]{1,128}") && deps.contains($0)}) {
+            return text
+        }
+        return nil
+    }
+}
+
+// "mac-" is a historical storage key for all desktop platforms. Only a
+// canonical feed identifies a desktop. Other publishers stay read-only.
+enum WorkflowSource:Equatable {
+    case cloud,desktop(String),unknown
+
+    init(_ source:String) {
+        if source=="cloud" {self = .cloud;return}
+        guard source.hasPrefix("mac-"),source.utf8.count==40 else {self = .unknown;return}
+        let id=String(source.dropFirst(4))
+        self = Self.isFeed(id) ? .desktop(id):.unknown
+    }
+    static func isID(_ id:String)->Bool {
+        id.utf8.count==36 && UUID(uuidString:id)?.uuidString.lowercased()==id
+    }
+    static func isFeed(_ id:String)->Bool {
+        // The all-zero feed addresses account settings, never a desktop.
+        id != "00000000-0000-0000-0000-000000000000" && isID(id)
+    }
+    static func key(for feed:String)->String { "mac-"+feed }
+    var feed:String? {
+        if case .desktop(let feed)=self {return feed}
+        return nil
+    }
+}
+
+// A malformed descriptor is distinct from an absent, legacy descriptor.
+// Isolate it to its publisher so the rest of a mixed board can still load.
+enum WorkflowSourceInfo:Decodable,Equatable {
+    case cloud,desktop(Desktop),invalid
+    struct Desktop:Decodable,Equatable {
+        let platform,installation,feed,session,name:String
+        let capabilities:[String]
+
+        fileprivate var valid:Bool {
+            let allowed=["activity","desktop-first","handoff","pause","review","steps"]
+            return ["macos","windows","linux","unknown"].contains(platform) &&
+                installation.isDigest && WorkflowSource.isFeed(feed) && WorkflowSource.isID(session) &&
+                WorkflowSourceInfo.validName(name) && capabilities.first=="activity" &&
+                capabilities.count<=allowed.count && capabilities==allowed.filter(capabilities.contains)
+        }
+        var platformName:String {
+            switch platform {
+            case "macos":return "macOS"
+            case "windows":return "Windows"
+            case "linux":return "Linux"
+            default:return "Desktop"
+            }
+        }
+        var displayName:String {
+            let short=String(installation.prefix(4))+"-"+String(feed.suffix(4))
+            return name+" · "+platformName+" · "+short.uppercased()
+        }
+    }
+
+    private struct Key:CodingKey {
+        let stringValue:String
+        var intValue:Int? { nil }
+        init(stringValue:String) {self.stringValue=stringValue}
+        init?(intValue:Int) {return nil}
+    }
+    init(from decoder:Decoder)throws {
+        self = (try? Self.parse(decoder)) ?? .invalid
+    }
+    private static func parse(_ decoder:Decoder)throws->Self {
+        let c=try decoder.container(keyedBy:Key.self)
+        let keys=Set(c.allKeys.map(\.stringValue))
+        guard try c.decode(Int.self,forKey:Key(stringValue:"v"))==1 else{return .invalid}
+        switch try c.decode(String.self,forKey:Key(stringValue:"kind")) {
+        case "cloud" where keys==["v","kind"]:return .cloud
+        case "desktop" where keys==["v","kind","platform","installation","feed","session","name","capabilities"]:
+            let value=try Desktop(from:decoder)
+            return value.valid ? .desktop(value):.invalid
+        default:return .invalid
+        }
+    }
+    // Match the producer's UTF-16 limit, JS trim and unsafe display characters.
+    static func validName(_ name:String)->Bool {
+        guard (1...80).contains(name.utf16.count),
+              let first=name.unicodeScalars.first,let last=name.unicodeScalars.last else{return false}
+        func space(_ scalar:Unicode.Scalar)->Bool {
+            switch scalar.value {
+            case 0x20,0xa0,0x1680,0x2000...0x200a,0x202f,0x205f,0x3000,0xfeff:return true
+            default:return false
+            }
+        }
+        guard !space(first),!space(last) else{return false}
+        return !name.unicodeScalars.contains { scalar in
+            switch scalar.value {
+            case 0...31,127...159,0x61c,0x200e...0x200f,0x2028...0x202e,0x2066...0x2069:return true
+            default:return false
+            }
+        }
+    }
+    func desktop(for feed:String,session:String?)->Desktop? {
+        guard case .desktop(let info)=self,info.feed==feed,info.session==session else{return nil}
+        return info
+    }
+    static func legacyName(_ label:String?,feed:String)->String {
+        let title=label.flatMap{validName($0) ? $0:nil} ?? "Desktop"
+        return title+" · "+String(feed.prefix(4)+feed.suffix(4)).uppercased()
+    }
+}
+
+extension KeyedDecodingContainer {
+    // Only omission qualifies for legacy handling. A present null fails closed.
+    func decodeIfPresent(_ type:WorkflowSourceInfo.Type,forKey key:Key)throws->WorkflowSourceInfo? {
+        guard contains(key) else{return nil}
+        return (try? decode(type,forKey:key)) ?? .invalid
+    }
+}
+
+// A task detail and its cursor belong to one publisher, even when a new
+// machine reproduces an identical run ID, timestamp and desktop session.
+// A label or a capability change alone does not replace that publisher.
+struct DetailPublisher:Equatable {
+    let source:String
+    let session,installation,platform:String?
+    init?(source:String,session:String?,info:WorkflowSourceInfo?) {
+        self.source=source
+        self.session=session
+        switch WorkflowSource(source) {
+        case .unknown:return nil
+        case .cloud:
+            guard session==nil,info==nil || info == .cloud else{return nil}
+            installation=nil;platform=nil
+        case .desktop(let feed):
+            guard session.map(WorkflowSource.isID) != false else{return nil}
+            if let info {
+                guard let value=info.desktop(for:feed,session:session) else{return nil}
+                installation=value.installation;platform=value.platform
+            } else {installation=nil;platform=nil}
+        }
+    }
+    func verifies(info:WorkflowSourceInfo?,session echoed:String?)->Bool {
+        guard echoed==nil || echoed==session else{return false}
+        return DetailPublisher(source:source,session:session,info:info)==self
+    }
+    func sameInstallation(as old:Self)->Bool {
+        source==old.source && installation != nil && installation==old.installation && platform==old.platform
+    }
+}
+
+struct LiveDetailContext:Equatable {
+    let account:UUID
+    let scope,run:String
+    let publisher:DetailPublisher
+    let epoch:UUID?
+    var foreground:UUID? = nil
+}
+
+// The checkpoint file carries a feed and a content hash, but no machine ID.
+// Once a feed is reassigned, keep its old bytes available as history only.
+// A new session on a verified installation may reuse the existing file.
+struct DesktopDetailBindings {
+    private var publishers=[String:DetailPublisher]()
+    private var epochs=[String:UUID]()
+    private var mismatched=Set<String>()
+    private var retired=[String:String]()
+    private var knownFiles=[String:String]()
+
+    mutating func observe(_ devices:[DesktopDevice],index:LiveIndex?,files:[Entry]) {
+        let peers=Dictionary(devices.map{($0.feed,$0)},uniquingKeysWith:{first,_ in first})
+        let rows=Dictionary((index?.sources ?? []).compactMap { row -> (String,LiveIndex.Source)? in
+            guard let feed=WorkflowSource(row.source).feed else{return nil}
+            return (feed,row)
+        },uniquingKeysWith:{first,_ in first})
+        let digests=Self.digests(files)
+        for feed in Set(peers.keys).union(rows.keys) {
+            let key=WorkflowSource.key(for:feed),peer=peers[feed],row=rows[feed]
+            let conflict=peer?.sourceValid==false || row?.origin == .unknown ||
+                peer.map{$0.online && row?.matches($0)==false}==true
+            if conflict {
+                if mismatched.insert(feed).inserted {epochs[feed]=UUID()}
+                continue
+            }
+            if mismatched.remove(feed) != nil {epochs[feed]=UUID()}
+            let current:DetailPublisher?
+            if let row {
+                current=DetailPublisher(source:key,session:row.session,info:row.sourceInfo)
+            } else if let peer,peer.connected {
+                current=DetailPublisher(source:key,session:peer.session,info:peer.sourceInfo)
+            } else {continue}
+            guard let current else{continue}
+            if let old=publishers[feed],old != current {
+                epochs[feed]=UUID()
+                if !current.sameInstallation(as:old),let hash=knownFiles[feed] ?? digests[feed] {retired[feed]=hash}
+            }
+            publishers[feed]=current
+            if let digest=digests[feed] {knownFiles[feed]=digest}
+        }
+    }
+    private static func digests(_ entries:[Entry])->[String:String] {
+        var result=[String:String]()
+        for entry in entries {
+            if let feed=DesktopActivity.feedID(from:entry.path),let hash=entry.blob?.h {result[feed]=hash}
+        }
+        return result
+    }
+    func detached(_ entries:[Entry])->Set<String> {
+        guard !retired.isEmpty else{return mismatched}
+        let hashes=Self.digests(entries)
+        return mismatched.union(retired.compactMap{feed,digest in hashes[feed]==digest ? feed:nil})
+    }
+    func context(_ row:LiveRun,account:UUID,scope:String)->LiveDetailContext? {
+        guard row.id.hasPrefix(row.source+"/") else{return nil}
+        let feed=row.origin.feed
+        if let feed,mismatched.contains(feed) {return nil}
+        guard let owner=feed.flatMap({publishers[$0]}) ?? DetailPublisher(source:row.source,session:nil,info:nil) else{return nil}
+        return LiveDetailContext(account:account,scope:scope,run:row.id,publisher:owner,epoch:feed.flatMap{epochs[$0]})
+    }
+}
+
 struct LiveNode: Codable, Identifiable {
     let id,title,role,status:String
     let deps:[String]
     let summary:String?
+    var waitReason:String? = nil
+    var manualPause:Bool? = nil
+    var recovery:TaskRecovery? {
+        guard manualPause != true,["pending","ready"].contains(status) else{return nil}
+        return TaskRecovery(waitReason)
+    }
+    var displayStatus:String {
+        if manualPause==true && ["ready","pending"].contains(status) {return "Paused"}
+        return recovery?.title ?? status.replacingOccurrences(of:"_",with:" ").capitalized
+    }
 }
 struct LiveRun: Decodable, Identifiable {
     let id,title,state,source:String
     let stamp:Int64
-    let nodes:[LiveNode]?
+    var nodes:[LiveNode]?
+    var waitReason:String? = nil
+    var hasWaitProjection=false
+    var origin:WorkflowSource { WorkflowSource(source) }
     var active:Bool { ["running","checking merge"].contains(state.lowercased()) }
+    var pauseLabel:String? {
+        switch state.lowercased() {
+        case "pausing":return "Pausing"
+        case "paused":return "Paused"
+        default:return nil
+        }
+    }
+    func honoringPause(_ saved:DesktopActivity.Run?)->Self {
+        guard let saved,saved.manualPause==true,saved.updated>=stamp,acceptsRecovery,
+              id==source+"/"+saved.id else {return self}
+        return LiveRun(id:id,title:title,state:saved.baseStateLabel.lowercased(),
+                       source:source,stamp:saved.updated,nodes:saved.liveNodes)
+    }
+    var acceptsRecovery:Bool {
+        origin.feed != nil && ["approved","pending","ready","queued","running",
+            "waiting for registration","registration needs review",
+            "waiting for an agent","waiting for dependencies","waiting for codex"].contains(state.lowercased())
+    }
+    // The compact inventory can arrive before any task detail, or retain
+    // only this state when a large workflow is outside the detail window.
+    var registrationHold:TaskRecovery? {
+        guard origin.feed != nil,id.hasPrefix(source+"/idea-") else{return nil}
+        switch state.lowercased() {
+        case "waiting for registration":return TaskRecovery(TaskRecovery.registrationPending)
+        case "registration needs review":return TaskRecovery(TaskRecovery.registrationReview)
+        default:return nil
+        }
+    }
+    var recovery:TaskRecovery? {
+        guard acceptsRecovery else {return nil}
+        if let registrationHold {return registrationHold}
+        if hasWaitProjection || waitReason != nil {return TaskRecovery(waitReason)}
+        return nodes?.lazy.compactMap(\.recovery).first
+    }
+    func visibleNodes(_ rows:[LiveNode])->[LiveNode] {
+        // A compact status update has no task id. Never attach a new hold to
+        // an old task by guessing. Keep graph structure until details arrive.
+        if acceptsRecovery {
+            if !hasWaitProjection {return rows}
+            if let waitReason,rows.contains(where:{$0.recovery?.message==waitReason}) {return rows}
+        }
+        return Self.withoutHolds(rows)
+    }
+    static func withoutHolds(_ rows:[LiveNode])->[LiveNode] {
+        return rows.map {node in
+            var result=node
+            result.waitReason=nil
+            return result
+        }
+    }
+}
+
+extension LiveRun {
+    private enum CodingKeys: String,CodingKey { case id,title,state,source,stamp,nodes,waitReason }
+    init(from decoder:Decoder)throws {
+        let c=try decoder.container(keyedBy:CodingKeys.self)
+        self.init(id:try c.decode(String.self,forKey:.id),title:try c.decode(String.self,forKey:.title),
+            state:try c.decode(String.self,forKey:.state),source:try c.decode(String.self,forKey:.source),
+            stamp:try c.decode(Int64.self,forKey:.stamp),nodes:try c.decodeIfPresent([LiveNode].self,forKey:.nodes),
+            waitReason:TaskRecovery(try? c.decode(String.self,forKey:.waitReason))?.message,
+            hasWaitProjection:c.contains(.waitReason))
+    }
 }
 
 // A list page carries its own observed time and full source totals. A legacy
@@ -882,6 +1258,47 @@ struct LiveIndex: Decodable {
         let running,total:Int
         let observed:Int64?
         let session:String?
+        var sourceInfo:WorkflowSourceInfo? = nil
+
+        private var desktop:WorkflowSourceInfo.Desktop? {
+            guard let feed=WorkflowSource(source).feed else{return nil}
+            return sourceInfo?.desktop(for:feed,session:session)
+        }
+        var origin:WorkflowSource {
+            let key=WorkflowSource(source)
+            guard let sourceInfo else{return key}
+            switch key {
+            case .desktop:return desktop != nil ? key:.unknown
+            case .cloud:return sourceInfo == .cloud ? key:.unknown
+            case .unknown:return .unknown
+            }
+        }
+        var platformName:String {
+            switch origin {
+            case .desktop:return desktop?.platformName ?? "Desktop"
+            case .cloud:return "Cloud"
+            case .unknown:return "Unknown source"
+            }
+        }
+        var capabilities:[String] {desktop?.capabilities ?? []}
+        var name:String {
+            switch origin {
+            case .desktop(let feed):return desktop?.displayName ?? WorkflowSourceInfo.legacyName(nil,feed:feed)
+            case .cloud:return "Cloud"
+            case .unknown:return "Unknown source"
+            }
+        }
+        func matches(_ device:DesktopDevice)->Bool {
+            guard let session,WorkflowSource.isID(session),device.sourceValid,device.session==session,
+                  origin.feed==device.feed,sourceInfo==device.sourceInfo else{return false}
+            // String equality normalizes Unicode. The heartbeat label is a
+            // verbatim protocol value, including its original encoding.
+            return desktop?.name.utf8.elementsEqual(device.label.utf8) ?? true
+        }
+        fileprivate func fresh(at server:Int64,elapsed:TimeInterval)->Bool {
+            guard let observed,observed>0,observed<=server,elapsed>=0 else{return false}
+            return Double(server-observed)/1000+elapsed<75
+        }
     }
     struct Cursor: Codable,Equatable {
         let scope,revision,id:String
@@ -926,16 +1343,96 @@ struct LiveIndex: Decodable {
         return page
     }
 
+    func origin(_ source:String)->WorkflowSource {
+        guard let sources else{return WorkflowSource(source)}
+        return sources.first{$0.source==source}?.origin ?? .unknown
+    }
+
+    // Only matched rows can update a desktop checkpoint. The live board keeps
+    // its original history while either half of a new heartbeat is in flight.
+    func currentDesktopRuns(devices:[DesktopDevice],candidates:[LiveRun]?=nil)->[LiveRun] {
+        guard Set(devices.map(\.feed)).count==devices.count else{return []}
+        let rows=candidates ?? runs
+        let peers=Dictionary(uniqueKeysWithValues:devices.map{($0.feed,$0)})
+        guard let sources else {
+            // Older pages provide no session or installation proof. Retain
+            // their historical fallback only for legacy desktop identities.
+            return rows.filter { row in
+                guard let feed=row.origin.feed else{return false}
+                guard let peer=peers[feed] else{return true}
+                return peer.sourceValid && peer.sourceInfo==nil
+            }
+        }
+        guard let observed else{return []}
+        let eligible=Set(sources.compactMap { row -> String? in
+            guard let feed=row.origin.feed,let peer=peers[feed],peer.connected,
+                  row.matches(peer),row.fresh(at:observed,elapsed:0) else{return nil}
+            return row.source
+        })
+        return rows.filter{eligible.contains($0.source)}
+    }
+
     func active(devices:[DesktopDevice],elapsed:TimeInterval) -> Int? {
-        guard let observed,let sources,elapsed>=0,elapsed<75 else{return nil}
+        guard let observed,let sources,elapsed>=0,elapsed<75,
+              Set(devices.map(\.feed)).count==devices.count,
+              Set(sources.map(\.source)).count==sources.count,
+              sources.allSatisfy({$0.origin != .unknown}) else{return nil}
         let inventory=Dictionary(uniqueKeysWithValues:sources.map{($0.source,$0)})
         var count=0
         for device in devices where device.online {
-            guard let session=device.session,let row=inventory["mac-"+device.feed],row.session==session,
-                  let at=row.observed,at>0,at<=observed,Double(observed-at)/1000+elapsed<75 else{return nil}
+            guard let row=inventory[WorkflowSource.key(for:device.feed)],row.matches(device),
+                  row.fresh(at:observed,elapsed:elapsed) else{return nil}
             count+=row.running
         }
         return count
+    }
+}
+
+// Only the first page is conditional. The proof covers this workspace's
+// complete front page, including source heartbeats and desktop sessions.
+// A cursor revision alone cannot establish that those values are unchanged.
+struct LiveBoardRead {
+    let page:LiveIndex
+    let token:String?
+    let checked:Date
+    let unchanged:Bool
+
+    private struct Unchanged:Decodable {
+        let unchanged:Bool
+        let scope,boardToken:String
+        let observed:Int64
+    }
+    static func decode(_ raw:[String:Any],scope:String,requested:Date,token:String?,
+                       prior:LiveIndex?,checked:Date?)throws -> Self {
+        guard scope.isRef,raw["scope"]==nil || raw["scope"] as? String==scope else {throw Issue.stale}
+        if raw["unchanged"] != nil {
+            guard Set(raw.keys)==["unchanged","scope","boardToken","observed"],
+                  let token,token.isDigest,let prior,let checked,let at=prior.observed,
+                  prior.sources != nil,prior.revision != nil,requested>=checked else {throw Issue.stale}
+            let receipt=try JSONDecoder().decode(Unchanged.self,from:JSONSerialization.data(withJSONObject:raw))
+            guard receipt.unchanged,receipt.scope==scope,receipt.boardToken==token,
+                  receipt.observed>=at else {throw Issue.stale}
+            let page=LiveIndex(runs:prior.runs,total:prior.total,sources:prior.sources,revision:prior.revision,
+                               observed:receipt.observed,hasMore:prior.hasMore,reset:prior.reset,next:prior.next)
+            // If the service clock stalls or a response is delayed, time spent
+            // on the phone still counts against the original 75s source lease.
+            let renewed=min(requested,checked.addingTimeInterval(Double(receipt.observed-at)/1000))
+            return Self(page:page,token:token,checked:renewed,unchanged:true)
+        }
+        let page=try LiveIndex.parse(raw,scope:scope)
+        let next=raw["boardToken"] as? String
+        guard raw["boardToken"]==nil || (next?.isDigest==true && page.observed != nil &&
+              page.sources != nil && page.revision != nil) else {throw Issue.invalid}
+        return Self(page:page,token:next,checked:requested,unchanged:false)
+    }
+    func needsPresence(_ devices:[DesktopDevice]) -> Bool {
+        let known=Dictionary(devices.map{(WorkflowSource.key(for:$0.feed),$0)},uniquingKeysWith:{first,_ in first})
+        return (page.sources ?? []).contains { source in
+            guard WorkflowSource(source.source).feed != nil,let observed=page.observed,
+                  source.fresh(at:observed,elapsed:0) else{return false}
+            guard let device=known[source.source] else{return true}
+            return !device.connected || !source.matches(device)
+        }
     }
 }
 
@@ -950,35 +1447,62 @@ struct DesktopProgress: Identifiable {
         rows.filter{$0.running && online.contains($0.feed)}.count
     }
     static func rows(_ desktop:[DesktopActivity],live:[LiveRun]) -> [DesktopProgress] {
-        let removed=Set(desktop.flatMap { device in (device.removed ?? []).map { "mac-"+device.feed+"/"+$0 } })
+        let removed=Set(desktop.flatMap { device in (device.removed ?? []).map { WorkflowSource.key(for:device.feed)+"/"+$0 } })
         var byID=[String:DesktopProgress]()
-        for device in desktop {
-            let source="mac-"+device.feed
+        for device in desktop where WorkflowSource.isFeed(device.feed) {
+            let source=WorkflowSource.key(for:device.feed)
             for run in device.items {
                 let id=source+"/"+run.id
-                let status=run.failed ? "failed" : run.manualPause != true && run.usageRetryAt == nil && run.tasks.contains{$0.status=="running"} ? "running" : run.stateLabel.lowercased()
-                let nodes=run.tasks.map{ LiveNode(id:$0.id,title:$0.title,role:$0.role,status:$0.status,deps:$0.deps ?? [],summary:$0.summary) }
-                let row=LiveRun(id:id,title:run.displayTitle,state:status,source:source,stamp:run.updated,nodes:nodes)
+                let status=run.baseStateLabel.lowercased()
+                let row=LiveRun(id:id,title:run.displayTitle,state:status,source:source,stamp:run.updated,nodes:run.liveNodes)
                 byID[id]=DesktopProgress(feed:device.feed,row:row)
             }
         }
         for row in live {
-            guard !removed.contains(row.id),row.source.hasPrefix("mac-"),row.id.hasPrefix(row.source+"/"),
+            guard !removed.contains(row.id),let feed=row.origin.feed,row.id.hasPrefix(row.source+"/"),
                   row.id.count>row.source.count+1, row.stamp>0 else {continue}
-            let feed=String(row.source.dropFirst(4))
-            guard UUID(uuidString:feed)?.uuidString.lowercased()==feed else {continue}
             if let prior=byID[row.id] {
                 // Merge checks can change independently of the latest task
                 // timestamp. The fresh typed status wins a tie on that channel.
                 let mergeTransition=["checking merge","merge blocked","ready to merge","merged","reverted","discarded"].contains(row.state)
-                if prior.row.stamp>row.stamp || (prior.row.stamp==row.stamp && !mergeTransition) {continue}
+                if prior.row.stamp>row.stamp {continue}
+                if prior.row.stamp==row.stamp && !mergeTransition {
+                    if row.active,prior.row.recovery?.isRegistration==true {
+                        // A real worker start can share the approval millisecond.
+                        var started=row
+                        started.nodes=LiveRun.withoutHolds(row.nodes ?? prior.row.nodes ?? [])
+                        byID[row.id]=DesktopProgress(feed:feed,row:started)
+                        continue
+                    }
+                    if row.pauseLabel != nil && prior.row.acceptsRecovery {
+                        // A pause-only heartbeat can share the last task stamp.
+                        var held=row
+                        held.nodes=LiveRun.withoutHolds(row.nodes ?? prior.row.nodes ?? [])
+                        byID[row.id]=DesktopProgress(feed:feed,row:held)
+                        continue
+                    }
+                    // Dispatch holds change without a task timestamp change.
+                    // Missing on legacy / not-yet-synced pages is not a clear.
+                    guard prior.row.acceptsRecovery,row.acceptsRecovery,
+                        row.hasWaitProjection || row.recovery != nil else {continue}
+                    var combined=prior.row
+                    combined.hasWaitProjection=true
+                    combined.waitReason=row.recovery?.message
+                    if let nodes=row.nodes,!nodes.isEmpty {
+                        combined.nodes=combined.visibleNodes(nodes)
+                    } else if let nodes=prior.row.nodes {
+                        combined.nodes=combined.visibleNodes(nodes)
+                    }
+                    byID[row.id]=DesktopProgress(feed:feed,row:combined)
+                    continue
+                }
                 // A recorded merge is final even if an old running sample was replayed.
                 if prior.row.state=="merged" && row.active {continue}
                 // A list update omits task details. Preserve the last graph
-                // until the detail response for this same Mac and run arrives.
+                // until the detail response for this same desktop and run arrives.
                 if row.nodes?.isEmpty != false {
-                    let merged=LiveRun(id:row.id,title:row.title,state:row.state,source:row.source,
-                                       stamp:row.stamp,nodes:prior.row.nodes)
+                    var merged=row
+                    merged.nodes=prior.row.nodes.map(LiveRun.withoutHolds)
                     byID[row.id]=DesktopProgress(feed:feed,row:merged)
                     continue
                 }
@@ -1018,35 +1542,52 @@ struct DesktopActivity: Decodable, Identifiable {
         let updated: Int64
         let revision: String?
         let review: String?
-        let tasks: [Step]
+        var tasks: [Step]
         var activity:Activity? = nil
         var mergeState: String? = nil
         var mergeCommit: String? = nil
         var originalTitle: String? = nil
         var planningFailure: String? = nil
-        var mergeBlocker: String? = nil
-        var mergeBlockerMessage: String? {
-            switch mergeBlocker {
-            case "verification-disk-space":return "Unity ran out of space while preparing verification. Free storage on the Mac, then recheck the merge."
-            case "verification-compile":return "The Unity compile check failed. Open the verification log on the Mac, then recheck."
-            case "verification-edit-mode":return "Unity EditMode verification failed. Review the test results on the Mac, then recheck."
-            case "verification-play-mode":return "Unity PlayMode verification failed. Review the test results on the Mac, then recheck."
-            default:return nil
-            }
-        }
         var unconfirmedRequests: Int? = nil
         var usageRetryAt: Int64? = nil
         var retryingPlan: Bool? = nil
         var transitions:[Transition]? = nil
-        var capacityWait: Bool { tasks.contains { $0.waitReason?.hasPrefix("Ready ·") == true } }
+        var capacityWait: Bool { tasks.contains { $0.publicWait?.hasPrefix("Ready ·") == true } }
+        var recovery:TaskRecovery? {
+            guard gate=="approved",manualPause != true,!failed else {return nil}
+            return tasks.lazy.compactMap(\.recovery).first
+        }
+        // Applies to display only. It cannot change a task state or its
+        // authority, approval, attempt, revision, or action eligibility.
+        func displaying(_ live:LiveRun?,feed:String) -> (run:Self,hold:TaskRecovery?) {
+            guard let live,live.origin.feed==feed,live.id==live.source+"/"+id,
+                  live.stamp>=updated,gate=="approved",manualPause != true,!failed,!allDone,
+                  live.hasWaitProjection || live.registrationHold != nil || live.pauseLabel != nil || live.stamp>updated ||
+                  (live.active && recovery?.isRegistration==true) else {return (self,recovery)}
+            var copy=self
+            if live.stamp>updated || live.recovery != recovery {
+                for i in tasks.indices where tasks[i].recovery != nil {
+                    copy.tasks[i].waitReason=nil
+                }
+            }
+            return (copy,live.recovery)
+        }
+        var liveNodes:[LiveNode] {
+            tasks.map{task in
+                LiveNode(id:task.id,title:task.title,role:task.role,status:task.status,deps:task.deps ?? [],summary:task.summary,
+                         waitReason:manualPause==true ? nil:task.recovery?.message,
+                         manualPause:manualPause==true || task.manualPause==true || task.pausing==true)
+            }
+        }
         var queueExplanation: String? {
+            if let recovery {return recovery.message}
             if let at=usageRetryAt, manualPause != true, !failed, gate != "cancelled" {
                 let next=Date(timeIntervalSince1970:Double(at)/1000).formatted(date:.abbreviated,time:.shortened)
                 return "MAGS will resume automatically when Codex usage resets. Retry scheduled for " + next + "."
             }
             guard gate=="approved",manualPause != true,!failed,!allDone,!tasks.contains(where:{$0.status=="running"}) else {return nil}
             let rows=tasks.filter { ["ready","pending"].contains($0.status) && $0.manualPause != true }
-            let reasons = rows.compactMap(\.waitReason)
+            let reasons = rows.compactMap(\.publicWait)
             return reasons.first(where: { $0.hasPrefix("Ready ·") })
                 ?? reasons.first(where: { $0.hasPrefix("Waiting for #") })
                 ?? reasons.first
@@ -1076,6 +1617,13 @@ struct DesktopActivity: Decodable, Identifiable {
         }
         var failed: Bool { gate=="planning-failed" || tasks.contains { $0.status=="failed" } }
         var stateLabel: String {
+            let status=baseStateLabel
+            if let recovery,["Queued","Waiting for an agent","Waiting for dependencies","Waiting for Codex"].contains(status){
+                return recovery.title
+            }
+            return status
+        }
+        var baseStateLabel: String {
             if gate=="cancelled" {return "Cancelled"}
             if manualPause==true { return tasks.contains(where:{$0.pausing==true}) ? "Pausing" : "Paused" }
             if activity?.v==2,gate=="awaiting-approval",activity?.phase=="dependency" { return "Waiting for dependencies" }
@@ -1100,7 +1648,7 @@ struct DesktopActivity: Decodable, Identifiable {
             if tasks.contains(where:{$0.status=="awaiting-review"}) {return "Review assets"}
             if gate=="approved" && tasks.contains(where:{["pending","ready"].contains($0.status)}) {
                 if capacityWait { return "Waiting for an agent" }
-                if queueExplanation?.hasPrefix("Waiting for #") == true { return "Waiting for dependencies" }
+                if tasks.contains(where:{$0.publicWait?.hasPrefix("Waiting for #") == true}) {return "Waiting for dependencies"}
                 return "Queued"
             }
             return gate.replacingOccurrences(of:"-",with:" ").capitalized
@@ -1124,13 +1672,21 @@ struct DesktopActivity: Decodable, Identifiable {
         }
         var execution: Execution? = nil
         var waitReason:String? = nil
+        var recovery:TaskRecovery? {
+            guard manualPause != true,pausing != true,["pending","ready"].contains(status) else{return nil}
+            return TaskRecovery(waitReason)
+        }
+        var publicWait:String? {
+            guard manualPause != true,pausing != true,["running","pending","ready"].contains(status) else{return nil}
+            return TaskRecovery.standard(waitReason,deps:deps)
+        }
     }
     static func feedID(from path:String) -> String? {
         let parts=path.split(separator:"/",omittingEmptySubsequences:false)
         guard parts.count==4, parts.prefix(3).elementsEqual(["Docs","Studio","Desktop"]),
               parts[3].hasSuffix(".json") else { return nil }
         let id=String(parts[3].dropLast(5))
-        return UUID(uuidString:id)?.uuidString.lowercased()==id ? id : nil
+        return WorkflowSource.isFeed(id) ? id:nil
     }
 }
 
@@ -1228,7 +1784,8 @@ struct MergeCheck:Decodable,Identifiable {
         var suggestion:String {
             switch self {
             case .tasks:return "Compare local edits with the completed task branches."
-            case .integration,.conflicts:return "Resolve the conflicting changes in the task branches and check the integration again."
+            case .integration:return "A check on the combined branches failed. Review the reported issue before checking again."
+            case .conflicts:return "Resolve the conflicting changes in the task branches and check the integration again."
             case .plugins:return "Review failing project plugins on the paired desktop, then run checks again."
             case .rules:return "Check which role owns the changed files and whether save data needs a migration."
             case .codeHealth,.architecture:return "Review new code violations with the task owner before checking again."
@@ -1286,7 +1843,10 @@ struct MergeSnapshot:Decodable,Identifiable {
     let rows:[MergeCheck]
     let restriction:String?
     var reviewIssue:String? {
-        if state == .stale {return "The project or integration changed after these checks. Recheck the merge on the owning desktop."}
+        if state == .stale {return "A branch changed after QA. Refresh to load the replacement review. Only checks for the new commits can be approved."}
+        if state == .blocked,firstBlock?.gate == .revisions {
+            return "The desktop couldn’t verify the current commits. Rebuild the candidate and check its revisions before approval."
+        }
         guard let restriction else{return nil}
         switch restriction {
         case "diverged":return "The project changed while tasks were running. Integrate the current project branch and run checks again. Completed tasks stay done."
@@ -1302,6 +1862,16 @@ struct MergeSnapshot:Decodable,Identifiable {
         case "paused":return "Resume the run or clear the blocking check to continue."
         default:return "This change includes restricted content or an unsupported Git operation. Review the files on the owning desktop."
         }
+    }
+    var firstBlock:MergeCheck? {
+        rows.first{$0.gate == .revisions && $0.state == .blocked} ?? rows.first{$0.state == .blocked}
+    }
+    // Reports can invalidate a conflicting offer but can never authorize a
+    // merge. An older report cannot veto a freshly checked replacement.
+    func conflicts(with review:MacMerge.Detail,captured:Int64)->Bool {
+        guard id==review.id else{return true}
+        guard (checked ?? captured)>=review.checked else{return false}
+        return state != .ready || restriction != nil || base != review.base || head != review.head
     }
     func valid(at captured:Int64)->Bool {
         guard id.matches("[a-zA-Z0-9_-]{1,128}"),MergeCheck.valid(rows,ready:state == .ready),
@@ -1338,13 +1908,13 @@ extension DesktopActivity.Run {
         guard showsMergeChecks else{return false}
         if mergeBlocked {return true}
         guard mergeState=="ready to merge",mergeOffer(on:device,feed:feed)==nil else{return false}
-        // A restricted offer contributes to the Mac count already. Only the
+        // A restricted offer contributes to the desktop count already. Only the
         // aggregate is shared, so it cannot be tied to an individual workflow.
-        return device?.online != true || device?.merges?.local==0 || device?.merges==nil
+        return device?.connected != true || device?.merges?.local==0 || device?.merges==nil
     }
     func mergeOffer(on device:DesktopDevice?,feed:String)->MacMerge? {
         guard showsMergeChecks,!mergeBlocked,manualPause != true,let device,device.feed==feed,
-              device.online,device.session != nil,device.supportsReview,let offers=device.merges,offers.valid else{return nil}
+              device.connected,device.session != nil,device.supportsReview,let offers=device.merges,offers.valid else{return nil}
         return offers.items.first{$0.id==id}
     }
 }
@@ -1489,6 +2059,13 @@ struct Pickup:Decodable {
         if let id {return UUID(uuidString:id)?.uuidString.lowercased()==id && commitref?.isRef==true && input?.isDigest==true}
         return input==nil && commitref==nil
     }
+    /// The service can accept a return while the receiving desktop is offline.
+    func verifyReturn(_ data:Data) throws {
+        struct Receipt:Decodable {let returned:Bool,attempt:String,id:String}
+        let receipt=try JSONDecoder().decode(Receipt.self,from:data)
+        guard valid, let id, receipt.returned, receipt.id==id,
+              receipt.attempt==attempt else {throw Issue.stale}
+    }
     func prompt(_ run:DesktopActivity.Run,_ task:DesktopActivity.Step) throws -> String {
         guard valid,run.gate=="approved",task.attempt==attempt,["running","paused"].contains(task.status),
               run.tasks.contains(where:{$0.id==task.id && $0.attempt==attempt}),let deps=task.deps,
@@ -1507,6 +2084,8 @@ struct Pickup:Decodable {
 }
 
 struct DesktopDevice: Decodable, Identifiable {
+    var phoneIntake:String? = nil
+    var supportsPhoneIntake:Bool { connected && phoneIntake=="v1" }
     var messageVersion:Int? = nil
     var pauseVersion:Int? = nil
     var stepContractVersion:Int? = nil
@@ -1534,7 +2113,7 @@ struct DesktopDevice: Decodable, Identifiable {
     var merges:Merges? = nil
     var assets:Assets? = nil
     func reviewOffers(in index:ReviewIndex?)->[MacMerge] {
-        guard online,supportsReview,session != nil,let merges,merges.valid else{return []}
+        guard connected,supportsReview,session != nil,let merges,merges.valid else{return []}
         let runs=index?.desktop.first{$0.feed==feed}?.items ?? []
         return merges.items.filter { offer in
             guard let run=runs.first(where:{$0.id==offer.id}) else{return true}
@@ -1545,7 +2124,7 @@ struct DesktopDevice: Decodable, Identifiable {
         (merges?.items.count ?? 0)-reviewOffers(in:index).count
     }
     var pendingReviews:Int {
-        guard online else{return 0}
+        guard connected else{return 0}
         let art=(assets?.items.count ?? 0)+(assets?.local ?? 0)
         let ready=(merges?.items.count ?? 0)+(merges?.local ?? 0)
         return art+ready+(tool==nil ? 0:1)
@@ -1559,11 +2138,11 @@ struct DesktopDevice: Decodable, Identifiable {
                   body.utf8.count<=12500,Data(body.utf8).digest==digest else { return false }
             return true
         }
-        var title:String { body?.split(separator:"\n").first.map(String.init) ?? "Check this request on the Mac" }
+        var title:String { body?.split(separator:"\n").first.map(String.init) ?? "Check this request on the desktop" }
     }
     let reviewVersion:Int?
     let tool:ToolPrompt?
-    var supportsReview:Bool { reviewVersion==2 }
+    var supportsReview:Bool { sourceValid && reviewVersion==2 }
 
     struct Receipt: Decodable, Identifiable {
         let id,op,state:String
@@ -1585,6 +2164,7 @@ struct DesktopDevice: Decodable, Identifiable {
             case "cancel-workflow":return "Cancel workflow"
             case "delete-workflow":return "Delete workflow"
             case "repair-plan":return "Agent review"
+            case "repair-choose":return "Prepare file choices"
             case "repair-apply":return "Apply recovery plan"
             case "repair-dismiss":return "Dismiss recovery plan"
             case "repair-inspect":return "Compare task files"
@@ -1615,6 +2195,7 @@ struct DesktopDevice: Decodable, Identifiable {
             switch state {
             case "queued": return "Sent · waiting for the desktop to confirm"
             case "started":
+                if op=="approve" {return "Desktop approved the plan. Check Workflows for registration and task progress."}
                 if verified == true {return op=="merge" ? "Merged · desktop verified the saved commit." : "\(action) · verified by the desktop."}
                 if RepairOffer.ops.contains(op){return "Desktop accepted the request. Open the run for the result."}
                 switch op {
@@ -1649,6 +2230,7 @@ struct DesktopDevice: Decodable, Identifiable {
     let age:Int
     let last:Receipt?
     var recent:[Receipt]? = nil
+    var sourceInfo:WorkflowSourceInfo? = nil
     var history:[Receipt] { recent ?? last.map { [$0] } ?? [] }
     var validHistory:Bool {
         guard history.count<=8,history.allSatisfy(\.valid),Set(history.map(\.id)).count==history.count else { return false }
@@ -1658,8 +2240,231 @@ struct DesktopDevice: Decodable, Identifiable {
         history.first { $0.id==ticket.id && $0.op==ticket.op } ?? ticket
     }
     var id:String { feed }
-    var ready:Bool { online && session != nil && last?.state != "queued" }
-    var name:String { label+" · "+String(feed.prefix(4)).uppercased() }
+    private var desktop:WorkflowSourceInfo.Desktop? {
+        guard let info=sourceInfo?.desktop(for:feed,session:session),
+              info.name.utf8.elementsEqual(label.utf8) else{return nil}
+        return info
+    }
+    var sourceValid:Bool {
+        WorkflowSource.isFeed(feed) && (session.map(WorkflowSource.isID) ?? !online) &&
+            (sourceInfo==nil || desktop != nil)
+    }
+    var connected:Bool { online && sourceValid }
+    var ready:Bool { connected && session != nil && last?.state != "queued" }
+    var platformName:String {sourceValid ? (desktop?.platformName ?? "Desktop"):"Unknown source"}
+    // Display only. Existing session, receipt and feature-version checks
+    // remain authoritative, even when a descriptor claims extra support.
+    var capabilities:[String] {desktop?.capabilities ?? []}
+    var name:String {
+        guard sourceValid else{return "Unknown source"}
+        return desktop?.displayName ?? WorkflowSourceInfo.legacyName(label,feed:feed)
+    }
+}
+
+// A phone can retry this exact prompt after a lost response. Preparation
+// reserves a ticket. Only explicit confirmation can queue the brief.
+struct PhoneWorkflowBrief:Codable,Equatable {
+    let route:DesktopControlIntent.Route
+    let intent,prompt:String
+
+    init(route:DesktopControlIntent.Route,id:UUID,prompt:String) throws {
+        self.route=route
+        self.intent=id.uuidString.lowercased()
+        self.prompt=prompt
+        guard valid else{throw Issue.invalid}
+    }
+    var valid:Bool {
+        route.valid && WorkflowSource.isID(intent) && !prompt.contains("\0") &&
+            !prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && prompt.utf8.count<=8192
+    }
+    var digest:String { Data(prompt.utf8).digest }
+    var prepareBody:[String:String] {
+        ["op":"prepare-phone-start-v1","session":route.session,"intent":intent,"promptDigest":digest]
+    }
+    struct Prepared:Codable,Equatable {
+        let prepared:Bool
+        let policy,intent,ticket,promptDigest,scope,feed,session:String
+        let generation,confirmBy:Int64
+
+        private static let fields:Set<String>=[
+            "prepared","policy","intent","ticket","promptDigest","scope","feed","session","generation","confirmBy"
+        ]
+        func matches(_ brief:PhoneWorkflowBrief) ->Bool {
+            prepared && policy.isDigest && WorkflowSource.isID(ticket) && intent==brief.intent &&
+                promptDigest==brief.digest && scope==brief.route.scope && feed==brief.route.feed &&
+                session==brief.route.session && (1...9_007_199_254_740_991).contains(generation) &&
+                (1...32_503_680_000).contains(confirmBy)
+        }
+        static func verify(_ bytes:Data, brief:PhoneWorkflowBrief) throws ->Self {
+            let result:Self=try PhoneWorkflowBrief.read(bytes,fields:fields)
+            guard result.matches(brief) else{throw Issue.stale}
+            return result
+        }
+        func confirmBody(_ brief:PhoneWorkflowBrief) throws ->[String:Any] {
+            guard matches(brief) else{throw Issue.stale}
+            return ["op":"confirm-phone-start-v1","session":session,"intent":intent,"promptDigest":promptDigest,
+                    "policy":policy,"generation":generation,"ticket":ticket,"prompt":brief.prompt]
+        }
+    }
+    struct Confirmed:Codable,Equatable {
+        let confirmed:Bool
+        let policy,intent,ticket,scope,feed,session:String
+        let generation,deliverBy:Int64
+
+        private static let fields:Set<String>=[
+            "confirmed","policy","intent","ticket","scope","feed","session","generation","deliverBy"
+        ]
+        func matches(_ prepared:Prepared) ->Bool {
+            confirmed && policy==prepared.policy && intent==prepared.intent && ticket==prepared.ticket &&
+                scope==prepared.scope && feed==prepared.feed && session==prepared.session &&
+                generation==prepared.generation && (1...32_503_680_000).contains(deliverBy)
+        }
+        static func verify(_ bytes:Data,prepared:Prepared) throws ->Self {
+            let result:Self=try PhoneWorkflowBrief.read(bytes,fields:fields)
+            guard result.matches(prepared) else{throw Issue.stale}
+            return result
+        }
+    }
+    enum Stage:String,Codable {
+        case unverified,prepared,queued,delivered,registered
+        case confirmationExpired="confirmation-expired"
+        case deliveryExpired="delivery-expired"
+        case planningUnverified="planning-unverified"
+        case planningClaimed="planning-claimed"
+
+        var description:String {
+            switch self {
+            case .unverified: return "The service hasn’t verified this brief yet."
+            case .prepared: return "The brief is prepared. Send it to queue planning."
+            case .queued: return "Queued on the service. Waiting for the selected desktop."
+            case .delivered: return "The desktop received the brief. Waiting for it to claim planning."
+            case .planningClaimed: return "The desktop claimed planning. Check Workflows for the blueprint."
+            case .registered: return "Workflow registered. Open Workflows to see tasks and progress."
+            case .confirmationExpired: return "The brief’s confirmation window expired."
+            case .deliveryExpired: return "The desktop didn’t receive the brief before the delivery window expired."
+            case .planningUnverified: return "The desktop received the brief, but its planning claim hasn’t been verified."
+            }
+        }
+        var terminal:Bool { self == .registered || self == .confirmationExpired || self == .deliveryExpired }
+        var canStartAnother:Bool {terminal || self == .planningClaimed}
+        var progress:Int {
+            switch self {
+            case .unverified: return 0
+            case .prepared: return 1
+            case .confirmationExpired: return 2
+            case .queued: return 3
+            case .deliveryExpired: return 4
+            case .delivered: return 5
+            case .planningUnverified: return 6
+            case .planningClaimed: return 7
+            case .registered: return 8
+            }
+        }
+    }
+
+    struct Status:Codable,Equatable {
+        let state:Stage
+        let scope,feed,session,intent,promptDigest:String
+        let ticket,policy,idea:String?
+        let generation,confirmBy,deliverBy:Int64?
+        var prepared:Prepared? {
+            guard let ticket,let policy,let generation,let confirmBy else{return nil}
+            return Prepared(prepared:true,policy:policy,intent:intent,ticket:ticket,promptDigest:promptDigest,
+                scope:scope,feed:feed,session:session,generation:generation,confirmBy:confirmBy)
+        }
+        var confirmed:Confirmed? {
+            guard let ticket,let policy,let generation,let deliverBy else{return nil}
+            return Confirmed(confirmed:true,policy:policy,intent:intent,ticket:ticket,scope:scope,
+                feed:feed,session:session,generation:generation,deliverBy:deliverBy)
+        }
+        func matches(_ brief:PhoneWorkflowBrief)->Bool {
+            scope==brief.route.scope && feed==brief.route.feed && session==brief.route.session &&
+                intent==brief.intent && promptDigest==brief.digest
+        }
+        static func verify(_ bytes:Data,brief:PhoneWorkflowBrief) throws ->Self {
+            guard bytes.count<=2048 else{throw Issue.invalid}
+            let result=try JSONDecoder().decode(Self.self,from:bytes)
+            guard result.matches(brief) else{throw Issue.stale}
+            var fields:Set<String>=["state","scope","feed","session","intent","promptDigest"]
+            if result.state != .unverified {
+                guard result.prepared?.matches(brief)==true else{throw Issue.invalid}
+                fields.formUnion(["ticket","policy","generation","confirmBy"])
+            }
+            if ![.unverified,.prepared,.confirmationExpired].contains(result.state) {
+                guard let deliverBy=result.deliverBy,(1...32_503_680_000).contains(deliverBy)
+                    else{throw Issue.invalid}
+                fields.insert("deliverBy")
+            }
+            if [.registered,.planningClaimed].contains(result.state) {
+                guard let ticket=result.ticket,let idea=result.idea,
+                      idea.matches("idea-[0-9]{4,16}-n"+ticket.replacingOccurrences(of:"-",with:""))
+                    else{throw Issue.invalid}
+                fields.insert("idea")
+            }
+            return try PhoneWorkflowBrief.read(bytes,fields:fields)
+        }
+    }
+
+    var statusBody:[String:String] {
+        ["op":"phone-start-status-v1","session":route.session,"intent":intent,"promptDigest":digest]
+    }
+
+    private static func read<T:Decodable>(_ bytes:Data,fields:Set<String>) throws ->T {
+        guard !bytes.isEmpty,bytes.count<=2048,
+              let object=try JSONSerialization.jsonObject(with:bytes) as? [String:Any],
+              Set(object.keys)==fields else{throw Issue.invalid}
+        return try JSONDecoder().decode(T.self,from:bytes)
+    }
+}
+
+struct PhoneWorkflowStart:Codable,Equatable {
+    let brief:PhoneWorkflowBrief
+    var prepared:PhoneWorkflowBrief.Prepared?
+    var confirmed:PhoneWorkflowBrief.Confirmed?
+    var observed:PhoneWorkflowBrief.Status?
+    var valid:Bool {
+        brief.valid && (prepared?.matches(brief) ?? true) &&
+            (confirmed.map { receipt in prepared.map { receipt.matches($0) } ?? false } ?? true) &&
+            (observed.map { status in
+                status.matches(brief) && (status.prepared.map { $0==prepared } ?? true) &&
+                    (status.confirmed.map { $0==confirmed } ?? true)
+            } ?? true)
+    }
+    var receipt:DesktopDevice.Receipt? {
+        confirmed.map { DesktopDevice.Receipt(id:$0.ticket,op:"start",state:"queued") }
+    }
+}
+
+struct PhoneWorkflowStore {
+    let journal:Journal
+    let owner,project,scope,feed,phone:String
+    private var url:URL {
+        let key=Data([owner,project,scope,feed,phone].joined(separator:"\u{0}").utf8).digest
+        return journal.file.appendingPathExtension("phone-workflow."+key)
+    }
+    private func bound(_ value:PhoneWorkflowStart)->Bool {
+        let route=value.brief.route
+        return value.valid && route.owner==owner && route.project==project &&
+            route.scope==scope && route.feed==feed && route.phone==phone
+    }
+    func read()throws ->PhoneWorkflowStart? {
+        let data:Data
+        do {data=try Data(contentsOf:url)}
+        catch CocoaError.fileReadNoSuchFile {return nil}
+        guard data.count<=65536 else{throw Issue.invalid}
+        let value=try JSONDecoder().decode(PhoneWorkflowStart.self,from:data)
+        guard bound(value) else{throw Issue.stale}
+        return value
+    }
+    func replace(_ expected:PhoneWorkflowStart?,with value:PhoneWorkflowStart) throws {
+        guard bound(value),try read()==expected else{throw Issue.stale}
+        let data=try JSONEncoder().encode(value)
+        #if os(iOS)
+        try data.write(to:url,options:[.atomic,.completeFileProtection])
+        #else
+        try data.write(to:url,options:[.atomic])
+        #endif
+    }
 }
 
 struct DesktopCard:Decodable {
@@ -1775,7 +2580,7 @@ struct DesktopReport:Decodable,Identifiable {
         struct Conflict:Decodable{let branch:String;let files:[String];let stale:Bool}
     }
     static func decode(_ data:Data,feed:String,now:Date=Date())throws->Self{
-        guard data.count<=1500000,UUID(uuidString:feed)?.uuidString.lowercased()==feed else{throw Issue.invalid}
+        guard data.count<=1500000,WorkflowSource.isFeed(feed) else{throw Issue.invalid}
         let value=try JSONDecoder().decode(Self.self,from:data)
         let payload=Data((",\"reports\":").utf8)
         guard value.v==1,value.reports.v==1,value.feed==feed,value.digest.isDigest,
@@ -1929,8 +2734,8 @@ struct WorkspaceLibraryItem:Identifiable {
     }
 }
 
-// Preserve an uncertain submission across navigation and restarts. Only an
-// explicit stale rejection releases it. Expiry alone cannot prove non-execution.
+// Preserve an uncertain submission across navigation and restarts. Only a
+// stale receipt or a bound rejection releases it. Expiry cannot prove absence.
 // Store opaque request IDs, never a plan, diff, note or account credential.
 struct DecisionIdentity {
     let scope,feed,idea,kind,digest:String
@@ -1939,7 +2744,7 @@ struct DecisionIdentity {
         "decision."+Data([scope,feed,idea,kind,digest].joined(separator:"\u{0}").utf8).digest
     }
     func receipt(in device:DesktopDevice?)->DesktopDevice.Receipt? {
-        guard let device,device.feed==feed,device.validHistory,let stored=defaults.string(forKey:key) else{return nil}
+        guard let device,device.sourceValid,device.feed==feed,device.validHistory,let stored=defaults.string(forKey:key) else{return nil}
         return device.history.first{$0.valid && $0.id+"/"+$0.op==stored}
     }
     func pending(on device:DesktopDevice?)->Bool {
@@ -1953,6 +2758,96 @@ struct DecisionIdentity {
               !pending(on:device) else{return false}
         defaults.set(id.uuidString.lowercased()+"/"+action.rawValue,forKey:key)
         return true
+    }
+    @MainActor func releaseRejected(_ id:UUID,action:DesktopDecision) {
+        guard defaults.string(forKey:key)==id.uuidString.lowercased()+"/"+action.rawValue else{return}
+        defaults.removeObject(forKey:key)
+    }
+}
+
+// A saved desktop action lives beside this account/project's journal. Its
+// route and exact body are immutable. A reboot or login never resubmits it.
+struct DesktopControlIntent:Codable,Equatable {
+    struct Route:Codable,Equatable {
+        let owner,project,phone,scope,feed,session:String
+        var valid:Bool {
+            scope.isRef && WorkflowSource.isFeed(feed) && [owner,project,phone,session].allSatisfy(WorkflowSource.isID)
+        }
+    }
+    let route:Route
+    let body:[String:String]
+    var valid:Bool {
+        guard route.valid,let op=body["op"],DesktopDevice.workflowOps.contains(op),
+              let id=body["id"],UUID(uuidString:id)?.uuidString.lowercased()==id,
+              body["session"]==route.session,body["digest"]?.isDigest==true,
+              body["idea"]?.matches("[a-zA-Z0-9_-]{1,128}")==true else{return false}
+        let needsTask=op.hasSuffix("-task")
+        guard Set(body.keys)==(needsTask ? ["op","id","session","digest","idea","task"]:["op","id","session","digest","idea"]) else{return false}
+        return !needsTask || body["task"]?.matches("[a-zA-Z0-9_-]{1,128}")==true
+    }
+    func matches(_ device:DesktopDevice,scope:String,project:String,phone:String,owner:String)->Bool {
+        valid && device.sourceValid && route.owner==owner && route.project==project && route.phone==phone &&
+            route.scope==scope && route.feed==device.feed && route.session==device.session
+    }
+    func canSend(_ device:DesktopDevice,run:DesktopActivity.Run,task:String?)->Bool {
+        valid && device.ready && device.feed==route.feed && device.session==route.session && device.pauseVersion==1 &&
+            run.id==body["idea"] && run.controlRevision==body["digest"] && task==body["task"] &&
+            (task==nil || run.tasks.contains(where:{$0.id==task}))
+    }
+    static func make(_ op:String,route:Route,run:DesktopActivity.Run,task:String?,device:DesktopDevice)throws -> Self {
+        guard let hash=run.controlRevision else{throw Issue.stale}
+        var fields=["op":op,"id":UUID().uuidString.lowercased(),"session":route.session,"idea":run.id,"digest":hash]
+        fields["task"]=task
+        let result=Self(route:route,body:fields)
+        guard result.canSend(device,run:run,task:task) else{throw Issue.stale}
+        return result
+    }
+    enum Lookup {case absent,found(DesktopDevice.Receipt)}
+    func check(_ data:Data,allowAbsent:Bool)throws -> Lookup {
+        let result=try JSONDecoder().decode(DesktopDevice.Receipt.self,from:data)
+        guard result.id==body["id"],result.op==body["op"] else{throw Issue.stale}
+        if result.state=="absent" && allowAbsent {
+            guard let raw=try JSONSerialization.jsonObject(with:data) as? [String:Any],
+                  Set(raw.keys)==["id","op","state"] else{throw Issue.invalid}
+            return .absent
+        }
+        guard result.valid else{throw Issue.invalid}
+        return .found(result)
+    }
+}
+
+struct DesktopControlStore {
+    let journal:Journal
+    let owner,project,scope,feed,idea:String
+    let task:String?
+    private var url:URL {
+        let hash=Data([owner,project,scope,feed,idea,task ?? ""].joined(separator:"\u{0}").utf8).digest
+        return journal.file.appendingPathExtension("control."+hash)
+    }
+    private func bound(_ value:DesktopControlIntent)->Bool {
+        value.valid && value.route.owner==owner && value.route.project==project &&
+        value.route.scope==scope && value.route.feed==feed && value.body["idea"]==idea && value.body["task"]==task
+    }
+    func read()throws -> DesktopControlIntent? {
+        let bytes:Data
+        do {bytes=try Data(contentsOf:url)}
+        catch CocoaError.fileReadNoSuchFile {return nil}
+        guard bytes.count<=8192 else{throw Issue.invalid}
+        let value=try JSONDecoder().decode(DesktopControlIntent.self,from:bytes)
+        guard bound(value) else{throw Issue.stale}
+        return value
+    }
+    func reserve(_ value:DesktopControlIntent)throws {
+        guard bound(value),try read()==nil else{throw Issue.stale}
+        #if os(iOS)
+        try JSONEncoder().encode(value).write(to:url,options:[.atomic,.completeFileProtection])
+        #else
+        try JSONEncoder().encode(value).write(to:url,options:.atomic)
+        #endif
+    }
+    func clear(_ value:DesktopControlIntent)throws {
+        guard bound(value),try read()==value else{throw Issue.stale}
+        try FileManager.default.removeItem(at:url)
     }
 }
 
@@ -2020,7 +2915,7 @@ struct StudioPanel:Identifiable {
 // DesktopDecision.merge, even after recovery produces a new merge offer.
 struct RepairOffer:Decodable,Equatable,Identifiable {
     let id,digest,stage:String
-    static let ops=["repair-inspect","repair-prepare","repair-plan","repair-apply","repair-recheck","repair-dismiss","repair-consult"]
+    static let ops=["repair-inspect","repair-prepare","repair-plan","repair-choose","repair-apply","repair-recheck","repair-dismiss","repair-consult"]
     var busy:Bool {["working","checking"].contains(stage)}
     var inboxLabel:String {
         switch stage {
@@ -2045,7 +2940,7 @@ struct RepairOffer:Decodable,Equatable,Identifiable {
               value.snapshot.isEmpty || value.snapshot.isDigest,value.backup?.isRef != false,
               value.role.isEmpty || value.role.matches("[a-zA-Z0-9_-]{1,128}"),
               value.files.count<=256,Set(value.files.map(\.path)).count==value.files.count,
-              value.files.allSatisfy({$0.valid}),value.validDraft,
+              value.files.allSatisfy({$0.valid}),value.validDraft,value.validSelection,
               stage != "review" || (value.snapshot.isDigest && !value.files.isEmpty && (value.agent=="patch" || value.reason=="edits" && ["archive","owner"].contains(value.agent) ||
               (value.reason=="conflict" && value.agent=="resolve" && !value.task.isEmpty &&
                value.choices.count==value.files.count && value.choices.allSatisfy{["task","role"].contains($0)})))
@@ -2068,11 +2963,50 @@ struct RepairDetail:Decodable {
             }
         }
         let summary,question,parent,incoming,payload:String
+        let userSelection:Bool?
         let dialogue:[String]
         let rows:[Row]
     }
     let draft:DraftReview?
     let composer:Bool?
+    let sideSelection:Bool?
+    let wholeFiles:[Int]?
+    var validSelection:Bool {
+        if let wholeFiles {
+            guard wholeFiles.count<=files.count,Set(wholeFiles).count==wholeFiles.count,
+                  wholeFiles.allSatisfy({files.indices.contains($0)}) else{return false}
+            if let draft,wholeFiles.contains(where:{draft.rows.indices.contains($0) && draft.rows[$0].choice=="combined"}) {return false}
+        }
+        guard sideSelection==true else{return true}
+        return stage=="inspected" && reason=="conflict" && agent != "desktop" && draft==nil && batch==nil &&
+            snapshot.isDigest && (1...256).contains(files.count) && files.enumerated().allSatisfy { index,file in
+                file.change=="conflict" && file.local != file.committed &&
+                (wholeFiles?.contains(index) != true || (file.local != nil && file.committed != nil))
+            }
+    }
+    var canChooseSides:Bool {sideSelection==true && validSelection}
+    func selection(_ picks:[Int:String])->String? {
+        guard canChooseSides,picks.count==files.count else{return nil}
+        var prompt=""
+        for i in files.indices {
+            guard let side=picks[i],side=="L" || side=="T" else{return nil}
+            prompt+=side
+        }
+        return prompt
+    }
+    func canSubmit(_ prompt:String)->Bool {
+        canChooseSides && prompt.utf8.count==files.count && prompt.utf8.allSatisfy{$0==76 || $0==84}
+    }
+    func wholeFile(_ index:Int)->Bool {
+        guard files.indices.contains(index) else{return false}
+        // Only a display hint on earlier desktops. An extension is never
+        // sufficient to enable a file choice, an edit or an approval.
+        if let wholeFiles {return wholeFiles.contains(index)}
+        let suffix=(files[index].path as NSString).pathExtension.lowercased()
+        return ["unity","prefab","asset","mat","anim","controller","meta","png","jpg","jpeg","tga","wav",
+                "ogg","mp3","fbx","glb","ttf","otf","bmp","tif","tiff","psd","exr","webp","aif",
+                "aiff","flac","m4a","obj","blend","gltf"].contains(suffix)
+    }
     let validation:[String]?
     struct TaskBatch:Decodable {let tasks:[[String]]}
     let batch:TaskBatch?
@@ -2080,6 +3014,8 @@ struct RepairDetail:Decodable {
         guard let draft else{return agent != "patch" && agent != "question"}
         guard composer==true,["patch","question"].contains(agent),["edits","conflict"].contains(reason),
               !task.isEmpty,draft.parent.isRef,draft.incoming.isRef,!draft.summary.isEmpty,draft.dialogue.count<=10 else{return false}
+        if draft.userSelection==true && (agent != "patch" || stage != "review" || reason != "conflict" ||
+            draft.rows.contains(where:{$0.choice=="combined"})) {return false}
         if agent=="question" {return stage=="manual" && !draft.question.isEmpty && draft.payload.isEmpty && draft.rows.isEmpty}
         return draft.payload.isDigest && draft.question.isEmpty && draft.rows.count==files.count &&
             draft.rows.enumerated().allSatisfy{i,row in
@@ -2095,11 +3031,14 @@ struct RepairDetail:Decodable {
         return (different==1 ? "1 differs":"\(different) differ")+" · "+(matches==1 ? "1 matches":"\(matches) match")
     }
     var approvalTitle:String {
+        if draft?.userSelection==true {return "Apply choices and recheck"}
         if agent=="patch" {return "Accept edits and recheck"}
         return agent=="resolve" ? "Apply choices and recheck":"Back up edits and recheck"
     }
     var integrationConflict:Bool {reason=="conflict" && role=="integration"}
-    var missingConflictDetails:Bool {reason=="conflict" && stage=="inspected" && files.isEmpty}
+    var missingConflictDetails:Bool {
+        reason=="conflict" && files.isEmpty && ["inspected","manual","remaining","failed","interrupted"].contains(stage)
+    }
     var approvalDetail:String {
         if agent=="patch" && integrationConflict {
             return "Only the integration branch will change. MAGS keeps the original role commits and runs the merge checks again. Applying to your project is a separate step."
@@ -2113,6 +3052,11 @@ struct RepairDetail:Decodable {
         let path,change:String
         let local,committed:String?
         var id:String {path}
+        func sideLabel(local useLocal:Bool)->String {
+            let name=useLocal ? "Local":"Task"
+            guard let object=useLocal ? local:committed else{return name+" · Delete file"}
+            return name+" · "+String(object.prefix(8))
+        }
         var valid:Bool {
             !path.isEmpty && path.utf8.count<=300 && !path.hasPrefix("/") && !path.contains("\\") &&
             !path.contains(":") && !path.components(separatedBy:"/").contains("..") &&
@@ -2139,25 +3083,38 @@ struct RepairDetail:Decodable {
     let files:[File]
     let advice:[String]
     var different:Int {files.filter{$0.change != "same"}.count}
+    // The desktop reports missing QA inputs, plugin failures and enforced
+    // rules as checks, even when the workflow's broad state is "merge blocked".
+    // Only a conflict or local-edit report can offer file operations.
+    var checksOnly:Bool {reason != "conflict" && reason != "edits"}
+    var diagnostic:String? {
+        guard checksOnly else{return nil}
+        return validation?.first{!$0.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty} ?? explanation
+    }
+    var showsRepairOptions:Bool {!checksOnly}
     var primaryAction:String {
-        if agent=="desktop" {return files.isEmpty ? "repair-recheck":"files"}
+        if checksOnly {return "repair-recheck"}
         if stage=="review" {return "review"}
+        if canChooseSides {return "choose"}
+        if missingConflictDetails {return "repair-inspect"}
+        if agent=="desktop" {return files.isEmpty ? "repair-recheck":"files"}
         if agent=="question" {return "answer"}
         if agent=="manual" && !files.isEmpty {return composer==true ? "repair-plan":"files"}
-        if missingConflictDetails {return "repair-inspect"}
-        if agent=="recheck" || (files.isEmpty && (stage=="inspected" || (stage=="remaining" && reason=="rules"))) {return "repair-recheck"}
+        if agent=="recheck" || (stage=="inspected" && files.isEmpty) {return "repair-recheck"}
         if ["blocked","interrupted","failed","remaining"].contains(stage) || (files.isEmpty && stage != "inspected") {return "repair-inspect"}
         return "repair-plan"
     }
     var explanation:String{
-        if agent=="desktop" {return "The desktop preserved both versions. Resolve the issue below before rechecking."}
-        if integrationConflict && task=="project-base" {return "The current project and the completed run changed the same files. The agent prepares a combined version in the integration checkout."}
+        if missingConflictDetails {return "There are no current file choices. Refresh the branch status before rechecking. Completed tasks stay saved."}
+        if !checksOnly && agent=="desktop" {return "Both versions are saved. Resolve the reported issue on the owning desktop before rechecking."}
+        if integrationConflict && task=="project-base" {return "The current project and the completed workflow changed the same files. The agent prepares a combined version in the integration checkout."}
         switch reason{
         case "edits":return "Local edits in "+(role.isEmpty ? "the workspace":role)+" need review before merging."
         case "conflict" where integrationConflict:return "The task merges are saved. Review where the completed roles disagree before applying the combined changes."
         case "conflict":return "Task branches changed the same files. Review the differences before continuing."
         case "plugins":return "A project plugin failed. Check its output on the owning desktop."
-        case "rules":return "Project rules stopped integration. Review the desktop log for the affected files."
+        case "rules":return "A required project check failed. Review its findings on the owning desktop before checking again."
+        case "qa":return "Review the failed QA check on the owning desktop and restore any missing test inputs."
         default:return "The merge queue stopped. Review the desktop log for the cause."
         }
     }

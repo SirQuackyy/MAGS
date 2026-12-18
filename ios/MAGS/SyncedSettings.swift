@@ -12,7 +12,7 @@ struct SyncedSettings: View {
         let version:Int
     }
     init(initial:String="") { _selected=State(initialValue:initial) }
-    private var feed:String { selected.isEmpty ? (studio.devices.first?.feed ?? PreferencePage.cloud) : selected }
+    private var feed:String { selected.isEmpty ? (studio.devices.first(where: \.sourceValid)?.feed ?? PreferencePage.cloud) : selected }
     private var cloud:Bool { feed==PreferencePage.cloud }
     private var device:DesktopDevice? { studio.devices.first{$0.feed==feed} }
     private var name:String { cloud ? "Cloud" : device?.name ?? "Desktop · "+String(feed.prefix(4)).uppercased() }
@@ -26,10 +26,10 @@ struct SyncedSettings: View {
         if local>0 {return studio.settingsDelayed ? "Saved on iPhone · Retrying" : "Saving \(local) change\(local==1 ? "" : "s")…"}
         if studio.settingsDelayed {return "Last known settings · Reconnecting"}
         if problem {return "Review changed settings"}
-        if pending>0 {return device?.online==true ? "Applying on desktop…" : "Saved in cloud · Waiting for desktop"}
+        if pending>0 {return device?.connected==true ? "Applying on desktop…" : "Saved in cloud · Waiting for desktop"}
         if !refreshed {return "Checking for changes…"}
         if page?.fields.isEmpty != false {return "Waiting for settings"}
-        if !cloud && device?.online != true {return "Offline · Last synced settings"}
+        if !cloud && device?.connected != true {return "Offline · Last synced settings"}
         return cloud ? "Cloud settings saved" : "Synced with desktop"
     }
     var body:some View {
@@ -37,8 +37,8 @@ struct SyncedSettings: View {
             Section {
                 Menu {
                     Button {selected=PreferencePage.cloud} label:{Label("Cloud",systemImage:cloud ? "checkmark":"cloud")}
-                    ForEach(studio.devices) { d in
-                        Button {selected=d.feed} label:{Label(d.name+(d.online ? "" : " · Offline"),systemImage:d.feed==feed ? "checkmark":"desktopcomputer")}
+                    ForEach(studio.devices.filter(\.sourceValid)) { d in
+                        Button {selected=d.feed} label:{Label(d.name+(d.connected ? "" : " · Offline"),systemImage:d.feed==feed ? "checkmark":"desktopcomputer")}
                     }
                 } label:{
                     HStack(spacing:12) {
@@ -47,7 +47,7 @@ struct SyncedSettings: View {
                             Text(name).font(.headline).foregroundStyle(.primary)
                             HStack(spacing:6){
                                 if local>0 || (!refreshed && !studio.settingsDelayed) {ProgressView().controlSize(.mini)}
-                                else {Circle().fill(problem || studio.settingsDelayed ? .orange : pending>0 || (!cloud && device?.online != true) ? Color.secondary : Color.signal).frame(width:7,height:7)}
+                                else {Circle().fill(problem || studio.settingsDelayed ? .orange : pending>0 || (!cloud && device?.connected != true) ? Color.secondary : Color.signal).frame(width:7,height:7)}
                                 Text(status).font(.caption).foregroundStyle(.secondary)
                             }
                         }
@@ -138,7 +138,7 @@ struct SyncedSettings: View {
     @ViewBuilder private func detail(_ key:String,_ row:PreferencePage.Field)->some View {
         let id=feed+"/"+key
         if studio.preferences.outbox[id] != nil { Text("Saving from iPhone…").font(.caption).foregroundStyle(.secondary) }
-        else if row.pending != nil {Text(device?.online==true ? "Waiting for confirmation":"Queued for reconnect").font(.caption).foregroundStyle(Color.linkBlue)}
+        else if row.pending != nil {Text(device?.connected==true ? "Waiting for confirmation":"Queued for reconnect").font(.caption).foregroundStyle(Color.linkBlue)}
         else if row.issue != nil || studio.preferences.conflicts.contains(id) {
             Text(row.issue=="save" ? "Desktop couldn’t save. Check its settings and try again." : "Changed on another device. The current value is shown. Edit again to replace it.")
                 .font(.caption).foregroundStyle(.orange)

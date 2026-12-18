@@ -1,6 +1,8 @@
 //! Agent-authored repairs are data. Only the engine can choose paths, build
 //! the candidate, check its tree, or advance the role branch after approval.
 mod asset_choices;
+mod sides;
+pub(super) use sides::valid_sides;
 mod batch;
 use super::*;
 pub(super) use asset_choices::whole_only;
@@ -9,6 +11,8 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Draft {
+    #[serde(rename = "userSelection", default, skip_serializing_if = "super::is_false")]
+    pub user_selection: bool,
     pub summary: String,
     pub question: String,
     pub dialogue: Vec<String>,
@@ -184,6 +188,12 @@ fn difference(path: &Path, old: &Version, new: &Version) -> Result<String> {
     Ok(text)
 }
 impl Pair {
+    fn role_folder(&self, project:&Path)->Result<String> {
+        let folder=self.root.strip_prefix(project)?.to_str().context("Invalid repair checkout")?;
+        ensure!(!folder.is_empty() && self.root.starts_with(project.join(worktree::WORKTREES_DIR)),
+            "Repair checkout is outside managed worktrees");
+        Ok(folder.replace('\\',"/"))
+    }
     fn allows(&self, path: &str, idea: &str) -> bool {
         self.owners.iter().any(|role| eligible(path, *role, idea))
     }
@@ -496,6 +506,7 @@ impl Studio {
         }
         v.task = pair.task;
         v.draft = Some(Draft {
+            user_selection: false,
             summary: answer.summary,
             question: answer.question,
             dialogue,
@@ -523,6 +534,11 @@ impl Studio {
         if v.reason!="conflict"||v.qa{return None}
         let key=Self::resolution_key(v,p).ok()?;
         let payload=self.db.meta_get(&key).ok()??;
+        // A caller can hold the previous view across a changed upstream
+        // receipt. Recompute the strict inputs before recreating any draft.
+        let current=self.scan_repair(&v.id).ok()?;
+        if current.snapshot!=v.snapshot {return None;}
+        self.check_expansion(v,&current).ok()?;
         if payload.len()!=64||!payload.bytes().all(|b|b.is_ascii_hexdigit()){return None;}
         let raw=self.db.meta_get(&format!("repair-payload:{}:{payload}",v.id)).ok()??;
         if digest(&raw)!=payload{return None;}
@@ -576,7 +592,7 @@ impl Studio {
             .map(|(n, _, _)| json!({"id":n.id,"name":n.title,"depends":n.deps}))
             .collect::<Vec<_>>();
         let context = json!({"workflow":idea.title,"request":idea.prompt.chars().take(4000).collect::<String>(),"constraints":idea.constraints,"tasks":tasks,
-            "role":v.role,"roleFolder":format!("worktrees/{}-{}",v.role,v.id),"parent":pair.parent,"nextTask":pair.task,"incoming":pair.incoming,
+            "role":v.role,"roleFolder":pair.role_folder(&self.paths.root)?,"parent":pair.parent,"nextTask":pair.task,"incoming":pair.incoming,
             "batch":v.batch,"reason":v.reason,"verification":v.validation,"qaFailed":v.qa,"files":files,"dialogue":dialogue,"previous":prior_draft});
         let schema = json!({"type":"object","additionalProperties":false,"required":["summary","question","files"],"properties":{
             "summary":{"type":"string"},"question":{"type":"string"},"files":{"type":"array","items":{"type":"object","additionalProperties":false,
@@ -611,6 +627,12 @@ impl Studio {
         let mut session = self.new_session(spec).await?;
         let control = self.ctl(self.sink(role, None, Some(label.into())));
         for attempt in 0..=2 {
+            // Provisioning and schema retries can outlive the original review.
+            // Recheck before each provider turn, not just after it returns.
+            if automatic {self.auto_allowed(&v.id)?;}
+            let now=self.scan_repair(&v.id)?;
+            ensure!(now.snapshot==v.snapshot,"Review changed before agent dispatch");
+            self.check_expansion(v,&now)?;
             let outcome = session
                 .drive(&prompt, Some(schema.clone()), &control)
                 .await?;
@@ -831,12 +853,8 @@ impl Studio {
         // The accepted backup has changed the status of the checkout. Bind
         // the original file set to the current task, role and project refs.
         let pins = || -> Result<()> {
-            let value = digest(&serde_json::to_string(&(
-                &plan.binding,
-                self.phone_pin(idea)?,
-                self.reviewed_heads(idea)?,
-                plan.original_files(),
-            ))?);
+            ensure!(plan.id == idea, "Repair belongs to a different workflow");
+            let value = self.repair_snapshot(&plan, &self.reviewed_heads(idea)?)?;
             ensure!(
                 plan.snapshot == value,
                 "Project or task branches changed during review"
@@ -1027,6 +1045,14 @@ mod tests {
         s.executing.lock().insert(id.clone());
         assert!(s.authorize_auto(&plan).is_err());
         s.cfg.write().autopilot.auto_resolve_conflicts = true;
+        // Changing consent invalidates the old proposal. It cannot be
+        // applied automatically without rechecking the current policy.
+        let mut current = s.scan_repair(&id).unwrap();
+        assert_ne!(current.snapshot, plan.snapshot);
+        assert!(s.clone().perform_repair(&plan, "repair-apply", None, "", true).await.is_err());
+        s.materialize(&mut current, decision(false), vec![]).unwrap();
+        s.save_repair(&current).unwrap();
+        let mut plan = current;
         s.authorize_auto(&plan).unwrap();
         std::fs::create_dir_all(s.paths.root.join("ProjectSettings")).unwrap();
         assert!(s.authorize_auto(&plan).is_err());
@@ -1172,12 +1198,17 @@ mod tests {
         s.materialize(&mut plan, answer, vec![]).unwrap();
         s.save_repair(&plan).unwrap();
         let pair=s.draft_pair(&plan).unwrap();
+        assert_eq!(pair.role_folder(&s.paths.root).unwrap(),format!("worktrees/candidate-{id}"));
         let key=Studio::resolution_key(&plan,&pair).unwrap();
         assert!(s.replay_resolution(&plan,&pair).is_none());
         s.db.meta_set(&key,&plan.draft.as_ref().unwrap().payload).unwrap();
         assert_eq!(s.replay_resolution(&plan,&pair).unwrap().draft.unwrap().rows,plan.draft.as_ref().unwrap().rows);
         let mut stale=plan.clone();stale.snapshot.push('1');
         assert!(s.replay_resolution(&stale,&pair).is_none());
+        let dependency=format!("cross-input-v1:{id}/move");
+        s.db.meta_set(&dependency,r#"{"other":"new receipt"}"#).unwrap();
+        assert!(s.replay_resolution(&plan,&pair).is_none());
+        s.db.meta_delete(&dependency).unwrap();
         s.recover_empty_inspections();
         assert_eq!(s.repair_view(&id).unwrap().digest(), plan.digest());
         let mut forged = plan.clone();

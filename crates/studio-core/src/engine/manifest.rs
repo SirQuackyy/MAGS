@@ -1,6 +1,14 @@
 //! Approved plans and exact delivery receipts. Metadata is local to the
 //! harness. Workers cannot add dependencies through their final response.
 mod rehearsal;
+mod repair_draft;
+mod continuity;
+pub(crate) use continuity::{can_reconcile, capture_legacy_cards, check_completion, is_bound};
+pub(super) use continuity::HOLD as PLAN_HOLD;
+mod dispatch_context;
+pub(super) use dispatch_context::{DispatchHold, Frozen};
+mod overlap;
+mod typed;
 use super::*;
 use crate::{dag::TaskNode, db::ReviewItem};
 use anyhow::ensure;
@@ -20,6 +28,7 @@ enum Fallback {
     },
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Plan {
     base: String,
     revision: String,
@@ -171,6 +180,24 @@ fn fallback(repo: &Repository, plan: &Plan, id: &str) -> Result<Value> {
     }
 }
 impl Studio {
+    pub(super) fn task_doc_checkout(&self, idea: &str, node: &TaskNode) -> bool {
+        use crate::coordination::admission::{approved_doc_checkout, needs_doc_checkout};
+        if node.role != Role::Orchestrator {
+            return false;
+        }
+        if matches!(self.execution_plan(idea), Ok(Some(_))) {
+            if let Ok(Some(row)) = self.db.idea(idea) {
+                if let Some(spec) = row.blueprint.as_ref()
+                    .and_then(|bp| bp.tasks.iter().find(|task| task.id == node.id))
+                {
+                    return !spec.contract.read_only
+                        && (approved_doc_checkout(node, &spec.contract) || needs_doc_checkout(node));
+                }
+            }
+        }
+        needs_doc_checkout(node)
+    }
+
     pub(super) fn bind_plan(&self, id: &str, bp: &FeatureBlueprint) -> Result<()> {
         let repo = Repository::open(&self.paths.root)?;
         let original =
@@ -208,15 +235,10 @@ impl Studio {
             );
             fallback(&repo, &plan, asset)?;
         }
-        self.db
-            .meta_set(&format!("plan-v1:{id}"), &serde_json::to_string(&plan)?)
+        continuity::bind(self, id, plan)
     }
     pub(super) fn execution_plan(&self, id: &str) -> Result<Option<Plan>> {
-        Ok(self
-            .db
-            .meta_get(&format!("plan-v1:{id}"))?
-            .map(|v| serde_json::from_str(&v))
-            .transpose()?)
+        continuity::read(self, id)
     }
     pub(super) fn latest_assets(&self, id: &str) -> Result<BTreeMap<String, ReviewItem>> {
         Ok(self
@@ -299,7 +321,7 @@ impl Studio {
                 );
             }
             if node.role.needs_worktree()
-                || crate::coordination::admission::needs_doc_checkout(&node)
+                || self.task_doc_checkout(id, &node)
             {
                 declared
                     .entry(node.role)
@@ -339,7 +361,7 @@ impl Studio {
                 .delivery(id, &node.id)?
                 .context("Missing verified delivery")?;
             if node.role.needs_worktree()
-                || crate::coordination::admission::needs_doc_checkout(&node)
+                || self.task_doc_checkout(id, &node)
             {
                 ensure!(
                     d.commit == head || repo.graph_descendant_of(rev, d.commit.parse()?)?,
@@ -347,6 +369,9 @@ impl Studio {
                     node.id
                 );
             }
+            self.db.with(|c| Ok(continuity::check_input(c,id,&node.id,&d.input)))??;
+            d.input.scope.verify_methods(&self.db,id,&node.id)?;
+            typed::verify(&repo, d.input.snapshot.parse()?, rev, d.input.scope.typed_outputs())?;
             for p in &d.input.scope.required_files {
                 blob(&repo, rev, p)?;
             }
@@ -449,22 +474,18 @@ impl Studio {
         Ok(Some(lines))
     }
 
-    pub(super) fn handoff(&self, id: &str, task: &str) -> Result<String> {
-        let d = self.delivery(id, task)?.context("No verified handoff")?;
-        let paths = d.changes.iter().take(32).collect::<BTreeMap<_, _>>();
-        Ok(serde_json::to_string(
-            &json!({"task":task,"pinnedCommit":d.commit,"tree":d.tree,
-            "changedObjects":paths,"totalPaths":d.changes.len(),"assets":d.assets,"actualRuns":d.runs}),
-        )?)
+    #[cfg(test)]
+    fn snapshot(&self, id: &str, n: &TaskNode, bp: &FeatureBlueprint, plan: Plan) -> Result<PathBuf> {
+        self.prepare_dispatch(id, n, bp, plan).map(|(path, _)| path)
     }
 
-    pub(super) fn snapshot(
+    pub(super) fn prepare_dispatch(
         &self,
         id: &str,
         n: &TaskNode,
         bp: &FeatureBlueprint,
         plan: Plan,
-    ) -> Result<PathBuf> {
+    ) -> Result<(PathBuf, Frozen)> {
         ensure!(
             planning::digest(bp)? == plan.revision,
             "Blueprint changed since approval. Revalidate the plan."
@@ -480,29 +501,35 @@ impl Studio {
         ensure!(
             original.deps == n.deps
                 && original.role == n.role
+                && original.title == n.title
+                && original.detail == n.detail
                 && original.consumes_assets == n.consumes_assets,
-            "Task edges or capabilities changed since approval"
+            "Task definition changed since approval. Revalidate this task before resuming."
         );
         let external=self.source_pins(id,&n.id)?;
         let mut predecessors = external.clone();
         let mut assets = BTreeMap::new();
+        let mut handoffs = Vec::with_capacity(n.deps.len());
         for dep in &n.deps {
-            ensure!(
-                self.load_dag(id)?
-                    .get(dep)
-                    .is_some_and(|d| d.status == TaskStatus::Done)
-                    && !self.db.manually_paused(id, Some(dep))?,
-                "Prerequisite {dep} is not complete"
-            );
-            let out = self
-                .delivery(id, dep)?
+            if !self.db.with(|tx| dispatch_context::ready(tx, id, dep))? {
+                return Err(DispatchHold(dep.clone()).into());
+            }
+            let out = self.delivery(id, dep)?
                 .with_context(|| format!("Missing immutable output from {dep}"))?;
-            predecessors.insert(dep.clone(), out.commit);
-            for (a, r) in out.assets {
-                if n.consumes_assets.contains(&a) {
-                    assets.insert(a, r);
+            let producer = approved.get(dep).context("Missing approved producer")?;
+            let spec = bp.tasks.iter().find(|t| t.id==*dep).context("Missing producer contract")?;
+            ensure!(out.input.role == producer.role && out.input.scope == spec.contract
+                    && out.input.outputs == spec.produces_assets && out.input.plan == plan,
+                "Producer {dep} changed its task contract. Revalidate its saved delivery.");
+            predecessors.insert(dep.clone(), out.commit.clone());
+            for (a, r) in &out.assets {
+                if n.consumes_assets.contains(a) {
+                    ensure!(spec.produces_assets.contains(a) && !assets.contains_key(a),
+                        "Input {a} needs one approved producer. Revalidate {dep}.");
+                    assets.insert(a.clone(), r.clone());
                 }
             }
+            handoffs.push((producer.clone(), out));
         }
         ensure!(
             n.consumes_assets.iter().all(|a| assets.contains_key(a)),
@@ -510,11 +537,9 @@ impl Studio {
         );
         let isolated = bp.tasks.len() > 1 || !n.role.needs_worktree();
         let key = format!("inputs-v1:{id}:{}", n.id);
-        let old: Option<Input> = self
-            .db
-            .meta_get(&key)?
-            .map(|s| serde_json::from_str(&s))
-            .transpose()?;
+        let previous = self.db.meta_get(&key)?;
+        let old: Option<Input> = previous.as_deref().map(serde_json::from_str)
+            .transpose().context("The saved task input is unreadable. Preserve this checkout and restore its input receipt.")?;
         let info = if isolated {
             let info = self
                 .worktrees
@@ -534,16 +559,68 @@ impl Studio {
             "Unexpected task checkout"
         );
         let start = r.head()?.peel_to_commit()?.id();
+        let mut refreshed_review = false;
         let snapshot = if let Some(prior) = old {
+            let pin: Oid = prior.snapshot.parse()
+                .context("Invalid saved task snapshot. Restore the original input receipt before resuming.")?;
+            let pinned = r.find_commit(pin)
+                .context("The saved task snapshot is unavailable. Restore the task checkout before resuming.")?;
             ensure!(
-                plan == prior.plan
-                    && predecessors == prior.predecessors
-                    && assets == prior.assets
-                    && (start.to_string() == prior.snapshot
-                        || r.graph_descendant_of(start, prior.snapshot.parse()?)?),
+                prior.task == n.id && prior.role == n.role
+                    && prior.scope == spec.contract && prior.outputs == spec.produces_assets
+                    && plan == prior.plan
+                    && assets == prior.assets,
                 "Inputs changed. Preserve this checkout and replan the affected task."
             );
-            prior.snapshot
+            let pin = if predecessors != prior.predecessors {
+                let producer = super::recovery::review_producer(bp, &n.id)
+                    .filter(|_| prior.predecessors.len() == 1 && predecessors.len() == 1
+                        && assets.is_empty() && prior.outputs.is_empty())
+                    .context("Inputs changed. Preserve this checkout and replan the affected task.")?;
+                let old_tip = prior.predecessors.get(producer).context("Missing reviewed predecessor")?;
+                let new_tip = predecessors.get(producer).context("Missing repaired predecessor")?;
+                let repair = self.db.meta_get(&format!("review-repair-v1:{id}:{}:{old_tip}", n.id))?
+                    .context("No repair request for the previously reviewed revision")?;
+                let repair: serde_json::Value = serde_json::from_str(&repair)?;
+                let old_commit = r.find_commit(old_tip.parse()?)?;
+                let new_commit = r.find_commit(new_tip.parse()?)?;
+                ensure!(
+                    repair["review"] == n.id && repair["producer"] == producer
+                        && repair["commit"] == *old_tip && repair["plan"] == plan.revision
+                        && repair["tree"] == old_commit.tree_id().to_string()
+                        && pinned.tree_id() == old_commit.tree_id()
+                        && r.graph_descendant_of(new_commit.id(), old_commit.id())?,
+                    "Replacement output is not a descendant of the requested repair"
+                );
+                let signature = new_commit.committer();
+                // Deterministic so a crash after moving Git but before committing
+                // the receipt can retry the exact same compare-and-swap.
+                let revised = r.commit(None, &signature, &signature,
+                    &format!("Review repaired input {producer} for {}", n.id),
+                    &new_commit.tree()?, &[&pinned, &new_commit])?;
+                ensure!(
+                    (start == pin || start == revised)
+                        && git(&wt, &["status", "--porcelain", "--untracked-files=all"])?.is_empty(),
+                    "Reviewer checkout changed. Save its files before checking the repair."
+                );
+                if start != revised {
+                    super::evidence::advance(&wt, &info.branch, &pin.to_string(), &revised.to_string())?;
+                }
+                refreshed_review = true;
+                revised
+            } else {
+                ensure!(
+                    start == pin || r.graph_descendant_of(start, pin)?,
+                    "Inputs changed. Preserve this checkout and replan the affected task."
+                );
+                pin
+            };
+            for source in std::iter::once(&plan.base).chain(predecessors.values()) {
+                let source = source.parse()?;
+                ensure!(source == pin || r.graph_descendant_of(pin, source)?,
+                    "The saved task snapshot no longer contains every approved input. Restore the original snapshot before resuming.");
+            }
+            pin.to_string()
         } else {
             ensure!(
                 start.to_string() == plan.base
@@ -613,8 +690,104 @@ impl Studio {
             scope: spec.contract.clone(),
             outputs: spec.produces_assets.clone(),
         };
-        self.db.meta_set(&key, &serde_json::to_string(&input)?)?;
-        Ok(wt)
+        let frozen = Frozen::capture(self, id, n, input, previous, refreshed_review, handoffs, &r, info.branch)?;
+        Ok((wt, frozen))
+    }
+
+    /// Record the exact edit request from a read-only review. This is evidence,
+    /// not authorization to reopen a completed producer or reuse an approval.
+    pub(super) fn record_review_repair(&self, id: &str, review: &str, producer: &str, reason: &str) -> Result<bool> {
+        if self.db.manually_paused(id, None)? || self.db.manually_paused(id, Some(review))? {
+            return Ok(false);
+        }
+        let input_key = format!("inputs-v1:{id}:{review}");
+        let Some(raw) = self.db.meta_get(&input_key)? else { return Ok(false) };
+        let input: Input = serde_json::from_str(&raw)?;
+        let Some(delivery) = self.delivery(id, producer)? else { return Ok(false) };
+        if !input.scope.read_only || input.task != review || input.plan != delivery.input.plan
+            || input.predecessors.get(producer) != Some(&delivery.commit)
+        {
+            return Ok(false);
+        }
+        let scrub = crate::doctor::Redactor::from_env(
+            self.secret_env.lock().iter().map(|(_, value)| value.clone()).collect::<Vec<_>>(),
+        );
+        let finding: String = scrub.redact(reason).chars().take(1500).collect();
+        let key = format!("review-repair-v1:{id}:{review}:{}", delivery.commit);
+        let mut row = serde_json::json!({
+            "review": review, "producer": producer, "commit": delivery.commit,
+            "tree": delivery.tree, "plan": input.plan.revision, "finding": finding,
+        });
+        let summary = format!("Producer repair requested for {producer} at {}.\n\n{finding}", delivery.commit);
+        let recorded = self.db.with_durable_transaction(|tx| {
+            let changed = tx.execute(
+                "UPDATE tasks SET status='failed',summary=?3,updated_ms=?4
+                 WHERE idea_id=?1 AND task_id=?2 AND status='running'
+                 AND EXISTS(SELECT 1 FROM ideas WHERE id=?1 AND gate='approved')
+                 AND EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND task_id=?5 AND status='done')
+                 AND EXISTS(SELECT 1 FROM meta WHERE key=?6 AND value=?7)
+                 AND EXISTS(SELECT 1 FROM meta WHERE key='output-v1:'||?1||':'||?5
+                    AND json_extract(value,'$.commit')=?8 AND json_extract(value,'$.tree')=?9)
+                 AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN
+                    ('mags-cancelled:'||?1,'mags-deleted:'||?1,'mags-pause:'||?1,
+                     'mags-pause:'||?1||'/'||?2))",
+                rusqlite::params![id, review, summary, crate::db::now_ms(), producer,
+                    input_key, raw, delivery.commit, delivery.tree],
+            )?;
+            if changed == 0 {
+                return Ok(None);
+            }
+            // Cancel only through unstarted nodes. The transition sequence
+            // proves which cancellations belong to this repair rather than
+            // a manual cancellation or another failed prerequisite.
+            let children = {
+                let mut update = tx.prepare(
+                    "WITH RECURSIVE affected(id) AS (
+                        SELECT ?2
+                        UNION
+                        SELECT t.task_id FROM tasks t, json_each(t.deps) d JOIN affected a ON a.id=d.value
+                        WHERE t.idea_id=?1 AND t.status IN ('pending','ready') AND t.attempts=0
+                          AND NOT EXISTS(SELECT 1 FROM meta WHERE key='mags-pause:'||?1||'/'||t.task_id)
+                     )
+                     UPDATE tasks SET status='cancelled',updated_ms=?3
+                     WHERE idea_id=?1 AND task_id IN(SELECT id FROM affected WHERE id<>?2)
+                       AND status IN ('pending','ready') AND attempts=0
+                     RETURNING task_id")?;
+                let rows = update.query_map(rusqlite::params![id, review, crate::db::now_ms()], |r| r.get::<_, String>(0))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            let mut held = BTreeMap::new();
+            for task in &children {
+                let sequence: i64 = tx.query_row(
+                    "SELECT seq FROM workflow_events WHERE idea=?1 AND task=?2 AND kind='task' AND state='cancelled' ORDER BY seq DESC LIMIT 1",
+                    rusqlite::params![id, task], |r| r.get(0))?;
+                held.insert(task.clone(), sequence);
+            }
+            row["heldDependents"] = serde_json::json!(held);
+            let review_sequence: i64 = tx.query_row(
+                "SELECT seq FROM workflow_events WHERE idea=?1 AND task=?2 AND kind='task' AND state='failed' ORDER BY seq DESC LIMIT 1",
+                rusqlite::params![id, review], |r| r.get(0))?;
+            row["reviewFailureSequence"] = serde_json::json!(review_sequence);
+            let repair = row.to_string();
+            let inserted = tx.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?1,?2)",
+                rusqlite::params![key, repair])?;
+            if inserted != 0 {
+                tx.execute("INSERT INTO meta(key,value) VALUES(?1,?2)",
+                    rusqlite::params![format!("repair-draft-queued-v1:{key}"), id])?;
+            }
+            crate::db::durable::terminal(tx, id, review, "repair-needed", &summary, Some(&repair))?;
+            Ok(Some(children))
+        })?;
+        let Some(children) = recorded else { return Ok(false) };
+        self.emit(StudioEvent::Task { idea: id.into(), task: review.into(), status: TaskStatus::Failed });
+        for child in children {
+            self.emit(StudioEvent::Task { idea: id.into(), task: child, status: TaskStatus::Cancelled });
+        }
+        self.log(Level::Warn, "review", format!("{id}/{review}: {summary}"));
+        if let Err(error) = self.stage_review_repair_draft(id, &key, &row) {
+            self.log(Level::Warn, "review", format!("Saved the finding. Repair draft unavailable: {error:#}"));
+        }
+        Ok(true)
     }
 
     pub(super) async fn seal_delivery(
@@ -624,9 +797,9 @@ impl Studio {
         wt: &Path,
         summary: &str,
     ) -> Result<()> {
-        if self.execution_plan(id)?.is_none() {
+        let Some(plan) = self.execution_plan(id)? else {
             return self.db.finish_delivery(id, &n.id, n.status, summary, None);
-        }
+        };
         let expected = git(wt, &["rev-parse", "HEAD"])?.trim().to_owned();
         let input: Input = serde_json::from_str(
             &self
@@ -634,6 +807,8 @@ impl Studio {
                 .meta_get(&format!("inputs-v1:{id}:{}", n.id))?
                 .context("Missing task input receipt")?,
         )?;
+        ensure!(input.plan == plan, continuity::HOLD);
+        self.db.with(|c| Ok(continuity::check_input(c,id,&n.id,&input)))??;
         let runs = self.verify_runs(id, Some(&n.id), &input.snapshot, &expected).await?;
         let r = Repository::open(wt)?;
         let head = r.head()?.peel_to_commit()?;
@@ -708,7 +883,7 @@ impl Studio {
                 .and_then(Path::to_str)
                 .context("Unverifiable task path")?;
             ensure!(
-                (n.role.needs_worktree() || crate::coordination::admission::needs_doc_checkout(n))
+                (n.role.needs_worktree() || self.task_doc_checkout(id, n))
                     && forge::gate_allows(&guard, id, &paths, path)
                     && (input.scope.allows(path)
                         || (delta.old_file().id().is_zero() && folder_meta(path))
@@ -736,6 +911,8 @@ impl Studio {
             );
         }
         ensure!(!input.scope.read_only || (changes.is_empty() && assets.is_empty()), "Read-only handoff review changed its inputs");
+        input.scope.verify_methods(&self.db,id,&n.id)?;
+        typed::verify(&r, base.id(), head.id(), input.scope.typed_outputs())?;
         for path in &input.scope.required_files {
             blob(&r, head.id(), path)?;
         }
@@ -746,8 +923,9 @@ impl Studio {
             == Some(&input.plan.base);
         if input.scope.checks.iter().any(|c| c == "changed-files")
             || !prepared
+                && !input.scope.read_only
                 && (n.role.needs_worktree()
-                    || crate::coordination::admission::needs_doc_checkout(n))
+                    || self.task_doc_checkout(id, n))
                 && n.role != Role::QaTelemetry
                 && assets.is_empty()
                 && runs.is_empty()
@@ -899,7 +1077,7 @@ mod tests {
         assert_eq!(delivery["tip"]["commit"], git(dir.path(), &["rev-parse", pin])?.trim());
         let base = git(dir.path(), &["rev-parse", "HEAD"])?;
         let file = dir.path().join(".git/mags-verification").join(format!("{id}.json"));
-        let job = format!("native-auto-{id}");
+        let job = format!("native-{id}");
         let requests = studio.hosted_verification_requests()?;
         assert_eq!(requests[0]["job"], job);
         let mut receipt = serde_json::json!({
@@ -919,6 +1097,14 @@ mod tests {
         stale = receipt.clone();
         stale["checks"]["compile"]["passed"] = false.into();
         assert!(studio.record_hosted_verification(&stale.to_string()).is_err());
+        let checks = std::cell::Cell::new(0);
+        assert!(studio.record_hosted_verification_if(&receipt.to_string(), || {
+            checks.set(checks.get()+1);
+            checks.get()==1
+        }).is_err());
+        assert!(studio.db.meta_get(&format!("hosted-verification-receipt:{id}"))?.is_none());
+        let attempts = studio.db.tasks(&id)?.into_iter()
+            .map(|(task, _, _)| (task.id, task.attempts)).collect::<Vec<_>>();
         assert!(studio.record_hosted_verification(&receipt.to_string())?);
         assert!(!studio.record_hosted_verification(&receipt.to_string())?);
         assert!(studio.hosted_verification_requests()?.is_empty());
@@ -942,6 +1128,8 @@ mod tests {
         assert_eq!(git(dir.path(), &["rev-parse", "HEAD"])?, base);
         assert!(studio.executable_wait(&id)?.is_none() && !file.exists());
         assert!(!studio.resume_recorded_hosted_verification().await?);
+        assert_eq!(studio.db.tasks(&id)?.into_iter()
+            .map(|(task, _, _)| (task.id, task.attempts)).collect::<Vec<_>>(), attempts);
 
         let proof_key = format!("hosted-verification-receipt:{id}");
         let saved = studio.db.meta_get(&proof_key)?.unwrap();
@@ -958,6 +1146,313 @@ mod tests {
     #[cfg(target_os = "macos")]
 
     mod live_hosted_fixture;
+
+    #[tokio::test]
+    async fn clean_read_only_review_adopts_only_a_requested_repair() -> Result<()> {
+        exercise_review_repair(false, false, false).await
+    }
+
+    #[tokio::test]
+    async fn verified_return_resumes_only_its_cancelled_dependents() -> Result<()> {
+        exercise_review_repair(true, false, false).await
+    }
+
+    #[tokio::test]
+    async fn restart_checks_an_adopted_repair_with_no_tasks_left() -> Result<()> {
+        exercise_review_repair(true, true, false).await
+    }
+
+    #[tokio::test]
+    async fn cloud_repair_adoption_replays_a_lost_receipt_without_restarting_the_review() -> Result<()> {
+        exercise_review_repair(true, false, true).await
+    }
+
+    const REPAIR_ACCOUNT: &str = "11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+
+    fn claim_repair_fixture(s: &Studio, idea: &str, task: &str, cloud: bool) -> Result<bool> {
+        if !cloud {
+            return s.db.reserve_task(idea, task);
+        }
+        let view = s.db.scheduler_view(idea)?;
+        let mut claim = DispatchIntent {
+            id: uuid::Uuid::new_v4().to_string(), idea: idea.into(), task: task.into(),
+            attempt: view.dag.get(task).unwrap().attempts, durable: None,
+            version: crate::db::durable::version_digest(&view.version), stamp: s.db.dispatch_stamp(idea)?,
+        };
+        s.db.prepare_durable_dispatch(&mut claim, REPAIR_ACCOUNT)?;
+        s.db.reserve_authorized(idea, task, &view.version, &claim.stamp, &claim.id, REPAIR_ACCOUNT, claim.attempt, || true)
+    }
+
+    async fn exercise_review_repair(adopt: bool, terminal: bool, cloud: bool) -> Result<()> {
+        let dir = init_repo();
+        let (tx, _rx) = crate::events::channel();
+        let s = Studio::open(dir.path(), StudioConfig::default(), tx).await?;
+        let id = s.db.create_idea("Repair", "Snapshot", "Full-Feature", None)?;
+        let mut bp = crate::blueprint::tests::sample();
+        bp.assets.clear();
+        bp.test_plan.clear();
+        bp.tasks.truncate(1);
+        bp.tasks[0].contract = blueprint::TaskContract {
+            targets: vec![FILE.into()],
+            required_files: vec![FILE.into()],
+            checks: vec!["changed-files".into()],
+            ..Default::default()
+        };
+        let mut review = bp.tasks[0].clone();
+        review.id = "review-core".into();
+        review.deps = vec!["core".into()];
+        review.contract = blueprint::TaskContract { read_only: true, ..Default::default() };
+        let mut dependent = bp.tasks[0].clone();
+        dependent.id = "after-review".into();
+        dependent.deps = vec![review.id.clone()];
+        let mut cancelled = dependent.clone();
+        cancelled.id = "already-cancelled".into();
+        let mut still_blocked = dependent.clone();
+        still_blocked.id = "another-blocker".into();
+        still_blocked.deps.push(cancelled.id.clone());
+        bp.tasks.push(review);
+        if !terminal {
+            bp.tasks.extend([dependent, cancelled, still_blocked]);
+        }
+        s.db.set_blueprint(&id, &bp)?;
+        s.db.set_gate(&id, GateState::Approved)?;
+        let dag = bp.to_dag()?;
+        s.db.save_tasks(&id, &dag.nodes().cloned().collect::<Vec<_>>(), None)?;
+        s.worktrees.ensure_integration_branch(&id)?;
+        s.bind_plan(&id, &bp)?;
+        if !terminal {
+            s.db.set_task_status(&id, "already-cancelled", TaskStatus::Cancelled)?;
+        }
+        if cloud {
+            let path = crate::config::account_binding_path(dir.path()).context("Missing fixture binding path")?;
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(path, REPAIR_ACCOUNT)?;
+            let (account, project) = REPAIR_ACCOUNT.split_once('/').unwrap();
+            s.enroll_durable_dispatch_authorizer(account, project)?;
+            s.set_session_ready(true);
+            s.set_dispatch_authorizer(Some(Arc::new(|_| Box::pin(async { Ok(()) }))));
+            s.db.cache_registration_policy(REPAIR_ACCOUNT, Some(&crate::engine::cloud_dispatch::RegistrationPolicy {
+                policy: "a".repeat(64), binding: "b".repeat(64), scope: "c".repeat(40),
+                sources: vec!["desktop".into()], approvals: vec!["reviewed".into()],
+                max_tasks: 2, expires: crate::db::now_ms()/1000+3600,
+            }))?;
+        }
+        let plan = s.execution_plan(&id)?.unwrap();
+        let mut producer = dag.get("core").unwrap().clone();
+        let mut reviewer = dag.get("review-core").unwrap().clone();
+        producer.status = TaskStatus::Running;
+        reviewer.status = TaskStatus::Running;
+        assert!(claim_repair_fixture(&s, &id, "core", cloud)?);
+        let implementation = s.snapshot(&id, &producer, &bp, plan.clone())?;
+        fs::write(implementation.join(FILE), "class Initial {}\n")?;
+        commit_all(&implementation, "initial delivery")?;
+        s.seal_delivery(&id, &producer, &implementation, "Initial delivery").await?;
+
+        assert!(claim_repair_fixture(&s, &id, "review-core", cloud)?);
+        let checkout = s.snapshot(&id, &reviewer, &bp, plan.clone())?;
+        let before = s.db.meta_get(&format!("inputs-v1:{id}:review-core"))?.unwrap();
+        if !adopt {
+            s.db.meta_set("account-auto-hold", "yes")?;
+        }
+        assert!(s.record_review_repair(&id, "review-core", "core", "Fix the demonstrated failure")?);
+        let original = s.delivery(&id, "core")?.unwrap();
+        let request = format!("review-repair-v1:{id}:review-core:{}", original.commit);
+        if !adopt {
+            assert!(s.db.meta_get(&format!("repair-draft-for:{request}"))?.is_none());
+            s.db.meta_delete("account-auto-hold")?;
+            s.stage_pending_review_repairs()?;
+        }
+        let repair_id = s.db.meta_get(&format!("repair-draft-for:{request}"))?.unwrap();
+        assert!(s.db.meta_get(&format!("repair-draft-queued-v1:{request}"))?.is_none());
+        assert_ne!(repair_id, id);
+        let repair_row = s.db.idea(&repair_id)?.unwrap();
+        assert_eq!(repair_row.gate, GateState::AwaitingApproval);
+        let repair_card = repair_row.blueprint.unwrap();
+        assert!(s.seed_review_repair(&repair_id, true, &repair_card).is_err());
+        assert!(s.seed_review_repair(&repair_id, false, &repair_card)?);
+        assert_eq!(
+            Repository::open(dir.path())?.refname_to_id(&format!("refs/heads/{}", worktree::integration_branch(&repair_id)))?.to_string(),
+            original.commit
+        );
+        assert!(s.require_upstream_merges(&repair_id).is_err());
+        assert!(s.db.tasks(&repair_id)?.is_empty());
+        assert!(s.record_verified_repair_return(&repair_id).is_err());
+        let repair_dag = repair_card.to_dag()?;
+        s.bind_plan(&repair_id, &repair_card)?;
+        let revision = planning::digest(&repair_card)?;
+        let approval = format!("desktop-approved:{repair_id}:{revision}");
+        s.db.save_tasks(&repair_id, &repair_dag.nodes().cloned().collect::<Vec<_>>(),
+            Some((&approval, &revision)))?;
+        if cloud {
+            let request = s.db.pending_registration(&repair_id)?.context("Missing cloud repair registration")?;
+            let generation = s.db.registration_generation(&repair_id)?.unwrap();
+            assert!(s.db.confirm_registration(REPAIR_ACCOUNT, &request, &generation)?);
+        }
+        let repair_plan = s.execution_plan(&repair_id)?.unwrap();
+        for task in ["core", "review-core"] {
+            let mut node = repair_dag.get(task).unwrap().clone();
+            assert!(claim_repair_fixture(&s, &repair_id, task, cloud)?);
+            node.status = TaskStatus::Running;
+            let wt = s.snapshot(&repair_id, &node, &repair_card, repair_plan.clone())?;
+            if task == "core" {
+                fs::write(wt.join(FILE), "class LinkedRepair {}\n")?;
+                commit_all(&wt, "verified linked repair")?;
+            }
+            s.seal_delivery(&repair_id, &node, &wt, "Reviewed linked work").await?;
+        }
+        s.clone().merge_queue(&repair_id, false).await;
+        let returns = s.db.meta_prefixed(&format!("repair-return-v1:{repair_id}:"))?;
+        assert_eq!(returns.len(), 1, "{:?}", s.db.meta_get(&format!("merge-blocked:{repair_id}"))?);
+        let returned: Value = serde_json::from_str(&returns[0].1)?;
+        assert_eq!(returned["heldDependents"]["after-review"].is_i64(), !terminal);
+        assert!(returned["heldDependents"]["already-cancelled"].is_null());
+        let parent_receipt: Delivery = serde_json::from_value(returned["parentDeliveries"]["producer"].clone())?;
+        let review_receipt: Delivery = serde_json::from_value(returned["parentDeliveries"]["review"].clone())?;
+        assert_eq!(parent_receipt.input.plan, plan);
+        assert_eq!(parent_receipt.input.snapshot, original.input.snapshot);
+        assert_eq!(parent_receipt.input.predecessors, original.input.predecessors);
+        assert!(parent_receipt.changes.contains_key(FILE));
+        assert_eq!(review_receipt.input.predecessors.get("core"), Some(&parent_receipt.commit));
+        assert_eq!(review_receipt.tree, parent_receipt.tree);
+        assert_eq!(s.delivery(&id, "core")?.unwrap().commit, original.commit);
+        assert_eq!(s.db.meta_get(&format!("inputs-v1:{id}:review-core"))?, Some(before.clone()));
+        assert!(!s.record_verified_repair_return(&repair_id)?);
+        if cloud {
+            assert!(!s.adopt_verified_repair_return(&repair_id)?);
+            assert!(s.db.meta_get(&format!("repair-cloud-outbox-v1:{repair_id}"))?.is_none());
+            let settlements = s.db.pending_durable_settlements(REPAIR_ACCOUNT, 8)?;
+            assert_eq!(settlements.len(), 4);
+            for receipt in &settlements {
+                assert!(s.db.acknowledge_durable_settlement(receipt, REPAIR_ACCOUNT)?);
+            }
+            let attempts = Arc::new(Mutex::new(Vec::new()));
+            let seen = attempts.clone();
+            let adopter: Arc<ReviewRepairAdopter> = Arc::new(move |request| {
+                let mut entries = seen.lock();
+                entries.push(request);
+                let first = entries.len() == 1;
+                Box::pin(async move {
+                    if first { Err(DispatchError::Unavailable) } else { Ok("d".repeat(64)) }
+                })
+            });
+            s.set_review_repair_adopter(adopter.clone());
+            assert!(!s.service_cloud_repair_returns().await?);
+            assert_eq!(s.load_dag(&id)?.get("review-core").unwrap().status, TaskStatus::Failed);
+            assert_eq!(s.load_dag(&id)?.get("after-review").unwrap().status, TaskStatus::Cancelled);
+            let outbox_key = format!("repair-cloud-outbox-v1:{repair_id}");
+            let outbox = s.db.meta_get(&outbox_key)?.context("Missing saved repair request")?;
+            s.shutdown().await;
+            drop(s);
+            let (tx, _rx) = crate::events::channel();
+            let s = Studio::open(dir.path(), StudioConfig::default(), tx).await?;
+            s.set_session_ready(true);
+            s.set_dispatch_authorizer(Some(Arc::new(|_| Box::pin(async { Ok(()) }))));
+            s.set_review_repair_adopter(adopter);
+            assert_eq!(s.db.meta_get(&outbox_key)?.as_ref(), Some(&outbox));
+            s.service_integrations().await?;
+            let graph = s.load_dag(&id)?;
+            assert_eq!(graph.get("review-core").unwrap().status, TaskStatus::Done);
+            assert_eq!(graph.get("review-core").unwrap().attempts, 0);
+            assert_eq!(graph.get("after-review").unwrap().status, TaskStatus::Pending);
+            assert_eq!(graph.get("another-blocker").unwrap().status, TaskStatus::Cancelled);
+            assert!(!s.service_cloud_repair_returns().await?);
+            let observed = attempts.lock().clone();
+            assert_eq!(observed.len(), 2);
+            assert_eq!(observed[0], observed[1]);
+            let receipt: Value = serde_json::from_str(&s.db.meta_get(&format!("repair-cloud-receipt-v1:{repair_id}"))?.unwrap())?;
+            assert_eq!(receipt["receipt"], "d".repeat(64));
+            assert_eq!(receipt["outbox_digest"], crate::phone_assets::digest(&outbox));
+            assert!(s.db.pending_durable_settlements(REPAIR_ACCOUNT, 8)?.is_empty());
+            s.shutdown().await;
+            return Ok(());
+        }
+        if terminal {
+            let attempts: Vec<_> = s.db.tasks(&id)?.into_iter().map(|(node, _, _)| node.attempts).collect();
+            assert!(s.adopt_verified_repair_return(&repair_id)?);
+            assert!(s.db.meta_get(&format!("repair-adoption-recheck-v1:{id}"))?.is_some());
+            assert!(s.db.meta_get(&format!("merge-done:{id}"))?.is_none());
+            s.shutdown().await;
+            drop(s);
+            let (tx, _rx) = crate::events::channel();
+            let s = Studio::open(dir.path(), StudioConfig::default(), tx).await?;
+            assert_eq!(s.resume_incomplete()?, 1);
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    if let Some(reason) = s.db.meta_get(&format!("merge-blocked:{id}"))? {
+                        anyhow::bail!("Recovered integration was blocked: {reason}");
+                    }
+                    if s.db.meta_get(&format!("merge-done:{id}"))?.is_some() {
+                        return Ok::<(), anyhow::Error>(());
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }).await??;
+            let tasks = s.db.tasks(&id)?;
+            assert_eq!(tasks.len(), 2);
+            assert!(tasks.iter().all(|(node, _, _)| node.status == TaskStatus::Done));
+            assert_eq!(tasks.iter().map(|(node, _, _)| node.attempts).collect::<Vec<_>>(), attempts);
+            s.shutdown().await;
+            return Ok(());
+        }
+        if adopt {
+            let old_path = implementation.join(FILE);
+            let original_attempts = s.load_dag(&id)?.get("core").unwrap().attempts;
+            assert_eq!(s.pending_repair_returns()?, vec![(repair_id.clone(), id.clone())]);
+            assert!(s.reserve_execution(&id));
+            let busy = s.executing_reservation(&id);
+            assert!(!s.service_repair_returns()?);
+            assert_eq!(s.pending_repair_returns()?, vec![(repair_id.clone(), id.clone())]);
+            drop(busy);
+            s.db.meta_set(&format!("mags-pause:{id}"), "yes")?;
+            assert!(s.pending_repair_returns()?.is_empty());
+            assert!(!s.service_repair_returns()?);
+            s.shutdown().await;
+            drop(s);
+            let (tx, _rx) = crate::events::channel();
+            let s = Studio::open(dir.path(), StudioConfig::default(), tx).await?;
+            assert!(s.pending_repair_returns()?.is_empty());
+            s.db.meta_delete(&format!("mags-pause:{id}"))?;
+            assert_eq!(s.pending_repair_returns()?, vec![(repair_id.clone(), id.clone())]);
+            s.db.meta_set("account-auto-hold", "yes")?;
+            assert!(!s.service_repair_returns()?);
+            s.db.meta_delete("account-auto-hold")?;
+            assert!(s.service_repair_returns()?);
+            assert!(!s.adopt_verified_repair_return(&repair_id)?);
+            assert!(s.pending_repair_returns()?.is_empty());
+            let graph = s.load_dag(&id)?;
+            assert_eq!(graph.get("review-core").unwrap().status, TaskStatus::Done);
+            assert_eq!(graph.get("after-review").unwrap().status, TaskStatus::Pending);
+            assert_eq!(graph.get("already-cancelled").unwrap().status, TaskStatus::Cancelled);
+            assert_eq!(graph.get("another-blocker").unwrap().status, TaskStatus::Cancelled);
+            assert_eq!(graph.get("core").unwrap().attempts, original_attempts);
+            assert_eq!(fs::read_to_string(old_path)?, "class Initial {}\n");
+            let adopted = s.delivery(&id, "core")?.unwrap();
+            assert_eq!(adopted.commit, parent_receipt.commit);
+            let output = s.db.meta_get(&format!("repair-prior-output-v1:{repair_id}:core"))?.unwrap();
+            assert_eq!(serde_json::from_str::<Delivery>(&output)?.commit, original.commit);
+            let task = graph.get("after-review").unwrap();
+            let work = s.snapshot(&id, task, &bp, plan)?;
+            assert_eq!(fs::read_to_string(work.join(FILE))?, "class LinkedRepair {}\n");
+            s.shutdown().await;
+            return Ok(());
+        }
+        // Simulate an authorized producer repair. The reviewer must keep its
+        // original pin until the repaired producer has delivered again.
+        s.db.set_task_status(&id, "core", TaskStatus::Pending)?;
+        assert!(s.db.reserve_task(&id, "core")?);
+        fs::write(implementation.join(FILE), "class Repaired {}\n")?;
+        commit_all(&implementation, "repair delivery")?;
+        s.seal_delivery(&id, &producer, &implementation, "Repaired delivery").await?;
+        s.db.set_task_status(&id, "review-core", TaskStatus::Pending)?;
+        assert!(s.db.reserve_task(&id, "review-core")?);
+        assert_eq!(s.snapshot(&id, &reviewer, &bp, plan)?, checkout);
+        assert_eq!(fs::read_to_string(checkout.join(FILE))?, "class Repaired {}\n");
+        let history = format!("review-input-history-v1:{id}:review-core:{}", planning::digest(&before)?);
+        assert_eq!(s.db.meta_get(&history)?, Some(before));
+        s.seal_delivery(&id, &reviewer, &checkout, "Rechecked and passed").await?;
+        s.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn task_receipts_exclude_unrelated_role_work_and_reject_missing_deliverables(

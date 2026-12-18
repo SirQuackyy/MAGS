@@ -98,6 +98,7 @@ impl FeatureBlueprint {
                     continue;
                 }
                 if other.deps.contains(&t.id)
+                    || other.contract.inputs.iter().any(|v|!v.optional && v.producer==t.id)
                     || other
                         .consumes_assets
                         .iter()

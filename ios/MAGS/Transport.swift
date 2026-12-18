@@ -1,5 +1,49 @@
 import Foundation
-import CryptoKit
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+// Diagnostic context only. Each logical action gets an opaque random trace,
+// each HTTP attempt a new parent span. Sampling is decided by the service.
+struct CompanionTrace:Sendable {
+    private let traceID:String
+    init() {
+        traceID=Self.word()+Self.word()
+    }
+    private static func word()->String {
+        let hex=String(UInt64.random(in:1...UInt64.max),radix:16)
+        return String(repeating:"0",count:16-hex.count)+hex
+    }
+    func attach(to request:inout URLRequest,accountAPI:String) {
+        guard let url=request.url,url.scheme=="https",url.user==nil,url.password==nil,
+              url.absoluteString.hasPrefix(accountAPI+"/"),
+              request.value(forHTTPHeaderField:"Authorization")?.hasPrefix("Bearer ")==true,
+              url.path=="/projects" || url.path.hasPrefix("/projects/") || url.path.hasPrefix("/v1/projects/") else{return}
+        request.setValue("00-"+traceID+"-"+Self.word()+"-00",forHTTPHeaderField:"traceparent")
+    }
+}
+
+// A session owns this small cache. Keys are used only for local equality,
+// never as header values or log fields. Eviction never affects idempotency.
+final class CompanionIntents:@unchecked Sendable {
+    private struct Key:Hashable {
+        let scope,target:String
+        let id:UUID
+    }
+    private let lock=NSLock()
+    private var entries=[(Key,CompanionTrace)]()
+    func trace(_ id:String,scope:String,target:String="")->CompanionTrace {
+        guard let uuid=UUID(uuidString:id) else{return CompanionTrace()}
+        let key=Key(scope:scope,target:target,id:uuid)
+        lock.lock()
+        defer {lock.unlock()}
+        if let previous=entries.last(where:{$0.0==key}) {return previous.1}
+        let next=CompanionTrace()
+        if entries.count==64 {entries.removeFirst()}
+        entries.append((key,next))
+        return next
+    }
+}
 
 final class NoRedirect:NSObject,URLSessionTaskDelegate,@unchecked Sendable {
     func urlSession(_ session:URLSession, task:URLSessionTask, willPerformHTTPRedirection response:HTTPURLResponse,
@@ -7,6 +51,106 @@ final class NoRedirect:NSObject,URLSessionTaskDelegate,@unchecked Sendable {
         completionHandler(nil)
     }
     static let session = URLSession(configuration:.ephemeral,delegate:NoRedirect(),delegateQueue:nil)
+}
+
+#if !MAGS_TRACE_TEST
+import CryptoKit
+
+// A conflict explains why this exact mutation lost. It never authorizes a
+// retry, identifies a person or counts as a receipt for the rejected request.
+// Construct display copy locally, never from a server error or device name.
+struct ActionConflict: LocalizedError {
+    let project,desktop,rejected,operation:String
+    let scope:String?
+    let message:String
+    var errorDescription:String? {message}
+
+    private struct Winner:Decodable {
+        let id,op,state:String
+        let created:Int64?
+        let revision:String?
+    }
+    private struct Envelope:Decodable {
+        let v:Int
+        let projectId,requestId:String
+        let scope,feed,target,error:String?
+        let revision:Int?
+        let winner:Winner?
+    }
+    private static func uuid(_ id:String)->Bool {
+        UUID(uuidString:id)?.uuidString.lowercased()==id
+    }
+    private static func envelope(_ data:Data,allowed:Set<String>) -> Envelope? {
+        guard data.count<=4096,
+              let raw=try? JSONSerialization.jsonObject(with:data) as? [String:Any],
+              Set(raw.keys).isSubset(of:allowed.union(["v","error","projectId","requestId","winner"])),
+              let reply=try? JSONDecoder().decode(Envelope.self,from:data),
+              reply.v==1,
+              uuid(reply.projectId),uuid(reply.requestId) else{return nil}
+        if let w=reply.winner {
+            guard uuid(w.id),w.id != reply.requestId,
+                  let fields=raw["winner"] as? [String:Any],
+                  Set(fields.keys).isSubset(of:["id","op","state","revision","created"]),
+                  fields["revision"]==nil || w.revision != nil,
+                  fields["created"]==nil || w.created != nil else{return nil}
+        } else if raw["winner"] != nil {return nil}
+        return reply
+    }
+
+    static func desktop(_ data:Data,profile:Profile,path:String,body:Data?) -> Self? {
+        guard let project=profile.project,(try? Profile.accountProject(project))==profile,
+              let reply=envelope(data,allowed:["scope","feed"]),reply.projectId==project,
+              let scope=reply.scope,scope.isRef,let feed=reply.feed,uuid(feed),
+              path=="desktop-requests/"+scope+"/"+feed,
+              let body,let input=try? JSONDecoder().decode([String:String].self,from:body),
+              input["id"]==reply.requestId,let op=input["op"],let w=reply.winner else{return nil}
+        let name="Desktop "+feed.prefix(4).uppercased()
+        let summary:String
+        if op=="retry" {
+            guard reply.error=="revision already requested",w.op=="retry",w.created==nil,
+                  let hash=w.revision,hash.isDigest,hash==input["revision"] else{return nil}
+            let status:String
+            switch w.state {
+            case "queued":status="already queued a retry"
+            case "started":status="already started a retry"
+            case "stale":status="marked the earlier retry as out of date"
+            default:return nil
+            }
+            summary="\(name) \(status) for revision \(hash.prefix(12)). Refresh the workflow before deciding again."
+        } else {
+            let action=DesktopDevice.Receipt(id:w.id,op:w.op,state:w.state,created:w.created)
+            guard reply.error=="a request is pending",w.state=="queued",action.valid,w.created != nil,
+                  let session=input["session"],uuid(session),
+                  DesktopDevice.Receipt(id:reply.requestId,op:op,state:"queued").valid,
+                  w.op=="start" ? w.revision==nil : w.revision?.isDigest==true else{return nil}
+            let revision=w.revision.map{" for revision \($0.prefix(12))"} ?? ""
+            summary="\(name) already has “\(action.action)” queued\(revision). Refresh Recent requests before deciding again."
+        }
+        return Self(project:project,desktop:feed,rejected:reply.requestId,operation:op,scope:scope,message:summary)
+    }
+
+    static func studio(_ data:Data,path:String,body:[String:Any]?) -> Self? {
+        let labels=["pause-auto":"Pause auto mode","resume-auto":"Resume auto mode",
+                    "pause-workflow":"Pause workflow","resume-workflow":"Resume workflow"]
+        guard let reply=envelope(data,allowed:["target","revision"]),
+              path=="/projects/"+reply.projectId+"/studio",let target=reply.target,uuid(target),
+              let body,body["target"] as? String==target,body["requestId"] as? String==reply.requestId,
+              let op=body["op"] as? String,labels[op] != nil,
+              let prior=body["revision"] as? Int,prior>=0,
+              let revision=reply.revision,revision>=prior,revision<=9_007_199_254_740_991 else{return nil}
+        let name="Desktop "+target.prefix(4).uppercased()
+        let detail:String
+        if let w=reply.winner {
+            guard let label=labels[w.op],w.op.hasSuffix("-auto")==op.hasSuffix("-auto"),
+                  w.created==nil,w.revision==nil,["waiting","started"].contains(w.state) else{return nil}
+            detail=(w.state=="waiting" ? "queued":"started")+" “\(label)”"
+        } else {
+            guard revision>prior else{return nil}
+            detail="changed"
+        }
+        return Self(project:reply.projectId,desktop:target,rejected:reply.requestId,operation:op,scope:nil,
+                    message:"\(name) \(detail). Current revision \(revision). Refresh the desktop status before deciding again.")
+    }
 }
 
 // Suppress repeated requests across the foreground monitors during a verified
@@ -27,15 +171,39 @@ private actor DailyLimit {
 }
 struct Transport {
     private struct CommandConflict: Decodable { let error: String }
+    static func accountRequest(_ path:String,token:String,method:String,body:[String:Any]?,
+                               trace:CompanionTrace) throws -> URLRequest {
+        let origin=Profile.awsAccount.api
+        guard let url=URL(string:origin+path) else{throw Issue.invalid}
+        var req=URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:20)
+        req.setValue("Bearer "+token,forHTTPHeaderField:"Authorization")
+        req.httpMethod=method
+        if let body {
+            req.setValue("application/json",forHTTPHeaderField:"Content-Type")
+            req.httpBody=try JSONSerialization.data(withJSONObject:body)
+        }
+        trace.attach(to:&req,accountAPI:origin)
+        return req
+    }
     let profile:Profile
     let token:String
+    var intents=CompanionIntents()
+    #if COMPANION_TEST
+    var signedPushEnvironment:String?="development"
+    #else
+    private var signedPushEnvironment:String? {
+        Bundle.main.object(forInfoDictionaryKey:"MAGSAPNSEnvironment") as? String
+    }
+    #endif
     var send:(URLRequest) async throws -> (Data,URLResponse) = { try await NoRedirect.session.data(for:$0) }
-    private func request(_ path:String, body:Data? = nil, method:String = "GET", binary:Bool = false,isDecision:Bool = false) async throws -> Data {
+    private func request(_ path:String, body:Data? = nil, method:String = "GET", binary:Bool = false,
+                         isDecision:Bool = false,trace:CompanionTrace=CompanionTrace()) async throws -> Data {
         _ = try profile.checked()
         guard !token.isEmpty, let url=URL(string:profile.api+"/v1/projects/"+profile.projectID+"/"+path) else { throw Issue.invalid }
         var req=URLRequest(url:url, cachePolicy:.reloadIgnoringLocalCacheData, timeoutInterval:30)
         req.httpMethod=method
         req.setValue("Bearer "+token,forHTTPHeaderField:"Authorization")
+        trace.attach(to:&req,accountAPI:Profile.awsAccount.api)
         if let body {
             req.httpBody=body
             req.setValue(binary ? "application/octet-stream" : "application/json",forHTTPHeaderField:"Content-Type")
@@ -55,6 +223,9 @@ struct Transport {
             throw Issue.dailyLimit
         }
         if res.statusCode==409 {
+            if method=="POST",let problem=ActionConflict.desktop(data,profile:profile,path:path,body:body) {
+                throw problem
+            }
             // The Worker replays an exact command receipt before validating
             // revisions. Only its explicit stale-job rejection can be parked.
             // A generic 409 may be a command-ID or checkpoint conflict.
@@ -72,13 +243,41 @@ struct Transport {
     }
     func notificationSettings(scope:String,device:String,op:String,token:String?=nil,
                               reviews:Bool=true,failures:Bool=true,completions:Bool=true,sound:Bool=true,activity:Bool=true) async throws -> String {
+        try await notificationReceipt(scope:scope,device:device,op:op,token:token,reviews:reviews,failures:failures,
+                                      completions:completions,sound:sound,activity:activity,routeNonce:nil).state
+    }
+    func notificationRegistration(scope:String,device:String,token:String,routeNonce:String,
+                                  reviews:Bool=true,failures:Bool=true,completions:Bool=true,sound:Bool=true,activity:Bool=true) async throws -> String? {
+        guard UUID(uuidString:routeNonce)?.uuidString.lowercased()==routeNonce else { throw Issue.invalid }
+        let receipt=try await notificationReceipt(scope:scope,device:device,op:"register",token:token,reviews:reviews,failures:failures,
+                                                  completions:completions,sound:sound,activity:activity,routeNonce:routeNonce)
+        guard receipt.state=="on" else{throw Issue.invalid}
+        return receipt.route
+    }
+    private func notificationReceipt(scope:String,device:String,op:String,token:String?,reviews:Bool,failures:Bool,
+                                     completions:Bool,sound:Bool,activity:Bool,routeNonce:String?) async throws -> (state:String,route:String?) {
+        // The push token can only be sent to the pinned account project or
+        // the original staging service, never an arbitrary pairing profile.
+        let accountProject=profile.project.flatMap { try? Profile.accountProject($0) }
         guard scope.isRef, UUID(uuidString:device) != nil, ["register","disable","test","status"].contains(op),
-              (profile.api == "https://mags-private-staging.2521andy.workers.dev" ||
-               (profile.api == Profile.awsAccount.api && profile.origin == Profile.awsAccount.origin &&
-                profile.clientId == Profile.awsAccount.clientId && UUID(uuidString:profile.projectID) != nil)) else { throw Issue.invalid }
-        var fields:[String:Any]=["op":op,"device":device]
+              accountProject==profile || profile.api == "https://mags-private-staging.2521andy.workers.dev" else { throw Issue.invalid }
+        let environment:String
+        switch signedPushEnvironment {
+        case "development":environment="sandbox"
+        case "production" where accountProject==profile:environment="production"
+        default:throw Issue.invalid
+        }
+        // A legacy server ignores new fields. A distinct operation keeps
+        // production requests from touching an old sandbox installation.
+        let operation=environment=="production" ? op+"-production":op
+        var fields:[String:Any]=["op":operation,"device":device]
+        if accountProject==profile {fields["environment"]=environment}
         if op=="register" {
             guard let token,token.matches(#"([a-f0-9]{2}){16,128}"#) else { throw Issue.invalid }
+            if let routeNonce {
+                guard accountProject==profile else {throw Issue.invalid}
+                fields["routeNonce"]=routeNonce
+            }
             fields["token"]=token
             fields["reviews"]=reviews
             fields["failures"]=failures
@@ -87,8 +286,17 @@ struct Transport {
             fields["activity"]=activity
         }
         let reply=try await request("notifications/"+scope,body:try JSONSerialization.data(withJSONObject:fields),method:"POST")
-        guard let state=(try JSONSerialization.jsonObject(with:reply) as? [String:String])?["state"] else { throw Issue.invalid }
-        return state
+        guard let receipt=try JSONSerialization.jsonObject(with:reply) as? [String:String],
+              let state=receipt["state"],receipt["environment"]==environment ||
+              (environment=="sandbox" && receipt["environment"]==nil) else {throw Issue.invalid}
+        if receipt["routeNonce"] != nil || receipt["alertRoute"] != nil {
+            guard let routeNonce,receipt["routeNonce"]==routeNonce,receipt["environment"]==environment,
+                  let route=receipt["alertRoute"],route.isDigest else{throw Issue.invalid}
+            return (state,route)
+        }
+        // A legacy server can still deliver generic alerts. It cannot
+        // establish authority to open a specific screen from the payload.
+        return (state,nil)
     }
     func events(after:Int64) async throws -> [Event] {
         let data=try await request("events?after=\(after)")
@@ -110,21 +318,22 @@ struct Transport {
         guard data.count<=4194304,data.digest==hash else { throw Issue.invalid }
         return data
     }
-    private func upload(_ data:Data,to scope:String) async throws {
+    private func upload(_ data:Data,to scope:String,trace:CompanionTrace=CompanionTrace()) async throws {
         guard scope.isRef,!data.isEmpty,data.count<=4194304 else { throw Issue.oversized }
-        let receipt=try await request("objects/"+scope+"/"+data.digest,body:data,method:"PUT",binary:true)
+        let receipt=try await request("objects/"+scope+"/"+data.digest,body:data,method:"PUT",binary:true,trace:trace)
         struct Receipt:Decodable { let digest:String }
         guard try JSONDecoder().decode(Receipt.self,from:receipt).digest==data.digest else { throw Issue.invalid }
     }
     func deliver(_ draft:Draft) async throws {
         guard profile.permits(draft) else { throw Issue.disabledPreview }
         let command=draft.command
+        let trace=intents.trace(command.id,scope:profile.projectID)
         if let bytes=draft.payload {
             guard let commit=command.commit,command.input==bytes.digest else { throw Issue.invalid }
-            try await upload(bytes,to:commit)
+            try await upload(bytes,to:commit,trace:trace)
         }
         let isDecision=command.revision != nil && (command.type=="approve" || command.type=="cancel")
-        let data=try await request("commands",body:JSONEncoder().encode(command),method:"POST",isDecision:isDecision)
+        let data=try await request("commands",body:JSONEncoder().encode(command),method:"POST",isDecision:isDecision,trace:trace)
         let event=try JSONDecoder().decode(Event.self,from:data)
         guard event.job.id==command.job,event.type==command.type,event.seq>0,event.job.valid else { throw Issue.invalid }
     }
@@ -346,12 +555,17 @@ extension Transport {
         return try JSONDecoder().decode(SharedBacklog.self, from: await contents(entry, in: space)).checked()
     }
     func retryDesktop(_ run: DesktopActivity.Run, feed:String, in space:Workspace) async throws -> String {
-        guard run.canRetry, let revision=run.revision, UUID(uuidString:feed)?.uuidString.lowercased()==feed,
+        guard space.scope.isRef,run.canRetry, let revision=run.revision, UUID(uuidString:feed)?.uuidString.lowercased()==feed,
               run.id.isLabel || run.id.matches("[A-Za-z0-9_-]{1,128}") else { throw Issue.stale }
-        let payload=["op":"retry","id":UUID().uuidString.lowercased(),"idea":run.id,"revision":revision]
-        let bytes=try await request("desktop-requests/"+space.scope+"/"+feed,body:try JSONEncoder().encode(payload),method:"POST")
-        let response=try JSONDecoder().decode([String:String].self,from:bytes)
-        guard let state=response["state"],["queued","started","stale"].contains(state) else { throw Issue.invalid }
+        let id=UUID().uuidString.lowercased()
+        let payload=["op":"retry","id":id,"idea":run.id,"revision":revision]
+        let trace=intents.trace(id,scope:space.scope,target:feed)
+        let bytes=try await request("desktop-requests/"+space.scope+"/"+feed,body:try JSONEncoder().encode(payload),method:"POST",trace:trace)
+        struct Reply:Decodable {let id,state:String;let op:String?}
+        let response=try JSONDecoder().decode(Reply.self,from:bytes)
+        let state=response.state
+        guard response.id==payload["id"],response.op==nil || response.op=="retry",
+              ["queued","started","stale"].contains(state) else { throw Issue.invalid }
         if state=="stale" { throw Issue.stale }
         return state
     }
@@ -403,17 +617,22 @@ extension Transport {
         var all=[DesktopDevice](),cursor=""
         repeat {
         try Task.checkCancellation()
-        let body=try JSONEncoder().encode(["op":"devices","afterFeed":cursor,"messageVersion":"v1","pauseVersion":"v1","assetReviews":"v1","mergeReviews":"v1","repairs":"v1","handoff":"v1","phone":CompanionIdentity.installation])
+        var query=["op":"devices","afterFeed":cursor,"messageVersion":"v1","pauseVersion":"v1","assetReviews":"v1","mergeReviews":"v1",
+            "repairs":"v1","repairChoices":"v1","handoff":"v1","phone":CompanionIdentity.installation]
+        if profile.api==Profile.awsAccount.api {query["phoneIntake"]="v1"}
+        let body=try JSONEncoder().encode(query)
         let data=try await request("desktop-requests/"+space.scope+"/00000000-0000-0000-0000-000000000000",body:body,method:"POST")
         let page=try JSONDecoder().decode(ListReply.self,from:data)
         let rows=page.devices
         guard rows.count<=32, Set(rows.map(\.feed)).count==rows.count,
               rows.allSatisfy({ d in UUID(uuidString:d.feed)?.uuidString.lowercased()==d.feed &&
                   (d.pickups ?? []).allSatisfy(\.valid) && !d.label.isEmpty && d.label.count<=80 && d.age>=0 && d.validHistory &&
-                  (d.repairs==nil || (d.online && d.supportsReview && (d.repairs?.count ?? 0)<=24 && d.repairs?.allSatisfy({$0.valid})==true && Set((d.repairs ?? []).map{$0.id}).count==d.repairs?.count)) &&
-                  (d.merges==nil || (d.online && d.supportsReview && d.merges?.valid==true)) &&
-                  (d.assets==nil || (d.online && d.supportsReview && d.assets?.valid==true)) &&
-                  (d.tool==nil || (d.online && d.supportsReview && d.tool?.valid==true)) &&
+                  // Keep otherwise valid presence rows so a broken identity cannot
+                  // hide other devices. Action checks still require supportsReview.
+                  (d.repairs==nil || (d.online && d.reviewVersion==2 && (d.repairs?.count ?? 0)<=24 && d.repairs?.allSatisfy({$0.valid})==true && Set((d.repairs ?? []).map{$0.id}).count==d.repairs?.count)) &&
+                  (d.merges==nil || (d.online && d.reviewVersion==2 && d.merges?.valid==true)) &&
+                  (d.assets==nil || (d.online && d.reviewVersion==2 && d.assets?.valid==true)) &&
+                  (d.tool==nil || (d.online && d.reviewVersion==2 && d.tool?.valid==true)) &&
                   (!d.online || (d.age<=75 && d.session.flatMap { UUID(uuidString:$0) } != nil)) })
         else { throw Issue.invalid }
         all.append(contentsOf:rows)
@@ -422,7 +641,57 @@ extension Transport {
         cursor=next
         } while true
         guard Set(all.map(\.feed)).count==all.count else{throw Issue.invalid}
-        return all.sorted{a,b in a.online != b.online ? a.online : a.age<b.age}
+        return all.sorted{a,b in a.connected != b.connected ? a.connected : a.age<b.age}
+    }
+
+    // Status never enters the mutation route. An unsupported status API,
+    // a mismatched receipt or a generic 409 is not proof of absence.
+    func workflowStatus(_ intent:DesktopControlIntent,route:DesktopControlIntent.Route) async throws -> DesktopControlIntent.Lookup {
+        guard intent.valid,intent.route==route,profile.projectID==route.project,let id=intent.body["id"] else{throw Issue.stale}
+        let path="desktop-requests/"+route.scope+"/"+route.feed
+        let bytes=try JSONSerialization.data(withJSONObject:["op":"run-status","request":intent.body])
+        let trace=intents.trace(id,scope:route.scope,target:route.feed)
+        let data=try await request(path,body:bytes,method:"POST",trace:trace)
+        return try intent.check(data,allowAbsent:true)
+    }
+    func controlWorkflow(_ intent:DesktopControlIntent,route:DesktopControlIntent.Route,run:DesktopActivity.Run,
+                         task:String?,device:DesktopDevice) async throws -> DesktopDevice.Receipt {
+        guard intent.route==route,profile.projectID==route.project,intent.canSend(device,run:run,task:task),
+              let id=intent.body["id"] else{throw Issue.stale}
+        let trace=intents.trace(id,scope:route.scope,target:route.feed)
+        let data=try await request("desktop-requests/"+route.scope+"/"+route.feed,body:JSONEncoder().encode(intent.body),method:"POST",trace:trace)
+        guard case .found(let receipt)=try intent.check(data,allowAbsent:false) else{throw Issue.invalid}
+        return receipt
+    }
+
+    func preparePhoneWorkflow(_ brief:PhoneWorkflowBrief) async throws ->PhoneWorkflowBrief.Prepared {
+        guard brief.valid,profile.api==Profile.awsAccount.api,profile.projectID==brief.route.project
+            else{throw Issue.stale}
+        let route=brief.route
+        let trace=intents.trace(brief.intent,scope:route.scope,target:route.feed)
+        let data=try await request("desktop-requests/"+route.scope+"/"+route.feed,
+            body:JSONEncoder().encode(brief.prepareBody),method:"POST",trace:trace)
+        return try PhoneWorkflowBrief.Prepared.verify(data,brief:brief)
+    }
+
+    func confirmPhoneWorkflow(_ brief:PhoneWorkflowBrief,prepared:PhoneWorkflowBrief.Prepared) async throws ->PhoneWorkflowBrief.Confirmed {
+        guard brief.valid,profile.api==Profile.awsAccount.api,profile.projectID==brief.route.project
+            else{throw Issue.stale}
+        let route=brief.route
+        let trace=intents.trace(brief.intent,scope:route.scope,target:route.feed)
+        let body=try JSONSerialization.data(withJSONObject:prepared.confirmBody(brief))
+        let data=try await request("desktop-requests/"+route.scope+"/"+route.feed,body:body,method:"POST",trace:trace)
+        return try PhoneWorkflowBrief.Confirmed.verify(data,prepared:prepared)
+    }
+
+    func phoneWorkflowStatus(_ brief:PhoneWorkflowBrief) async throws ->PhoneWorkflowBrief.Status {
+        guard brief.valid,profile.api==Profile.awsAccount.api,profile.projectID==brief.route.project
+            else{throw Issue.stale}
+        let route=brief.route
+        let trace=intents.trace(brief.intent,scope:route.scope,target:route.feed)
+        let data=try await request("desktop-requests/"+route.scope+"/"+route.feed,
+            body:JSONEncoder().encode(brief.statusBody),method:"POST",trace:trace)
+        return try PhoneWorkflowBrief.Status.verify(data,brief:brief)
     }
 
     func reviewComments(scope:String,feed:String,revision:String,change:String,adding:String?=nil,id:UUID?=nil) async throws -> [ChangeComment] {
@@ -455,19 +724,6 @@ extension Transport {
         let receipt=try JSONDecoder().decode(DesktopDevice.Receipt.self,from:data)
         guard receipt.valid,receipt.id==payload["id"],receipt.op=="message-task" else {throw Issue.invalid}
         return receipt
-    }
-
-    func controlWorkflow(_ op:String,run:DesktopActivity.Run,task:String?,device:DesktopDevice,in space:Workspace) async throws -> DesktopDevice.Receipt {
-        guard DesktopDevice.workflowOps.contains(op),space.scope.isRef,device.ready,device.pauseVersion==1,
-              let session=device.session,UUID(uuidString:session) != nil,UUID(uuidString:device.feed) != nil,
-              let hash=run.controlRevision,hash.isDigest,op.hasSuffix("-task")==((task != nil)),
-              task==nil || run.tasks.contains(where:{$0.id==task}) else {throw Issue.stale}
-        var body=["op":op,"id":UUID().uuidString.lowercased(),"session":session,"idea":run.id,"digest":hash]
-        body["task"]=task
-        let data=try await request("desktop-requests/"+space.scope+"/"+device.feed,body:JSONEncoder().encode(body),method:"POST")
-        let r=try JSONDecoder().decode(DesktopDevice.Receipt.self,from:data)
-        guard r.valid,r.id==body["id"],r.op==op else {throw Issue.invalid}
-        return r
     }
 
     func runOnDesktop(_ device: DesktopDevice,in space:Workspace,id:UUID,prompt:String?=nil,source:Job?=nil,
@@ -520,7 +776,8 @@ extension Transport {
             payload["op"]="start"
             payload["prompt"]=text
         } else { throw Issue.invalid }
-        let data=try await request("desktop-requests/"+space.scope+"/"+device.feed,body:try JSONEncoder().encode(payload),method:"POST")
+        let trace=intents.trace(id.uuidString,scope:space.scope,target:device.feed)
+        let data=try await request("desktop-requests/"+space.scope+"/"+device.feed,body:try JSONEncoder().encode(payload),method:"POST",trace:trace)
         let receipt=try JSONDecoder().decode(DesktopDevice.Receipt.self,from:data)
         guard receipt.id==payload["id"],receipt.op==payload["op"],["queued","started","failed","expired","stale"].contains(receipt.state)
             else { throw Issue.invalid }
@@ -596,9 +853,10 @@ extension Transport {
         let text=try offer.prompt(run,task)
         let draft=try ProjectTool(role:"studio",tool:"codex").draft(input:text,space:space,commit:profile.commit)
         guard let data=draft.payload,profile.permits(draft) else{throw Issue.invalid}
-        try await upload(data,to:profile.commit)
+        let trace=intents.trace(draft.id,scope:space.scope,target:feed)
+        try await upload(data,to:profile.commit,trace:trace)
         let body=["op":"pickup","id":draft.id,"attempt":offer.attempt,"commitref":profile.commit,"input":data.digest]
-        let reply=try await request("desktop-requests/"+space.scope+"/"+feed,body:JSONEncoder().encode(body),method:"POST")
+        let reply=try await request("desktop-requests/"+space.scope+"/"+feed,body:JSONEncoder().encode(body),method:"POST",trace:trace)
         let receipt=try JSONDecoder().decode(Pickup.self,from:reply)
         guard receipt.attempt==offer.attempt,receipt.valid,let job=receipt.job else{throw Issue.invalid}
         return job
@@ -607,7 +865,9 @@ extension Transport {
         guard offer.valid,let id=offer.id,job.id==offer.job,job.projectScope==space.scope,
               ["failed","done","cancelled"].contains(job.state),job.recovery?.pending != true,UUID(uuidString:feed) != nil else {throw Issue.stale}
         let body=["op":"return-pickup","attempt":offer.attempt,"id":id]
-        _=try await request("desktop-requests/"+space.scope+"/"+feed,body:JSONEncoder().encode(body),method:"POST")
+        let trace=intents.trace(id,scope:space.scope,target:"return/"+feed)
+        let receipt=try await request("desktop-requests/"+space.scope+"/"+feed,body:JSONEncoder().encode(body),method:"POST",trace:trace)
+        try offer.verifyReturn(receipt)
     }
 }
 
@@ -770,12 +1030,21 @@ extension Transport {
         let id=ticket.uuidString.lowercased()
         var payload=["op":op,"id":id,"idea":offer.id,"session":session,"digest":offer.digest]
         if op=="repair-consult"{payload["origin"]=owner.feed}
-        if !feedback.isEmpty {
+        if op=="repair-choose" {
+            guard offer.stage=="inspected",owner.session==target.session,target.repairs?.contains(offer)==true,
+                  (1...256).contains(feedback.utf8.count),feedback.utf8.allSatisfy({$0==76 || $0==84}) else{throw Issue.invalid}
+            // Re-verify the immutable comparison on the mutation path. Neither
+            // filenames nor a generic repair offer authorize side selection.
+            let detail=try offer.verified(await object(space.scope,offer.digest))
+            guard detail.canSubmit(feedback) else{throw Issue.stale}
+            payload["prompt"]=feedback
+        } else if !feedback.isEmpty {
             guard op=="repair-plan",feedback.utf8.count<=4000,!feedback.contains("\0"),
                   !feedback.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{throw Issue.invalid}
             payload["prompt"]=feedback
         }
-        let bytes=try await request("desktop-requests/"+space.scope+"/"+target.feed,body:JSONEncoder().encode(payload),method:"POST")
+        let trace=intents.trace(id,scope:space.scope,target:target.feed)
+        let bytes=try await request("desktop-requests/"+space.scope+"/"+target.feed,body:JSONEncoder().encode(payload),method:"POST",trace:trace)
         let receipt=try JSONDecoder().decode(DesktopDevice.Receipt.self,from:bytes)
         guard receipt.valid,receipt.op==op,receipt.id==id else{throw Issue.invalid}
         return receipt
@@ -835,3 +1104,4 @@ extension Transport {
         return result.mapValues {Array($0.reversed())}
     }
 }
+#endif

@@ -31,6 +31,11 @@ def check(binary, compact, wide=False, mode="solo"):
         env.update(MAGS_CHECK_MODULES=mode, HOME=home, XDG_CONFIG_HOME=home, XDG_DATA_HOME=home, CODEX_HOME=home)
         if sys.platform.startswith("linux"):
             env["GPUI_HEADLESS"] = "1"
+        # On a locked Mac, the compositor can stop sending frames partway
+        # through a test. Explicit drawing uses the same layout and paint
+        # callbacks but must be reported separately from normal frame delivery.
+        if sys.platform == "darwin" and os.environ.get("MAGS_CHECK_DRAW") == "1":
+            env["MAGS_CHECK_DRAW"] = "1"
         if compact:
             env["MAGS_CHECK_COMPACT"] = "1"
         if wide:
@@ -53,6 +58,8 @@ if __name__ == "__main__":
     exe = Path(sys.argv[1]).resolve(strict=True)
     if exe.is_dir():
         exe /= "Contents/MacOS/gamedev-studio"
+    if sys.platform == "darwin" and os.environ.get("MAGS_CHECK_DRAW") == "1":
+        print("Explicit GPUI drawing enabled. Native frame delivery is untested.")
     for mode in ("solo", "workflow"):
         for compact, wide in ((False, False), (True, False), (False, True)):
             check(exe, compact, wide, mode)

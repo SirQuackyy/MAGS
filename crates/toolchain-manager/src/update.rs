@@ -11,8 +11,8 @@
 //! * [`apply_update`] — swaps the new files in. A running executable can be **renamed** on
 //!   Windows (NTFS), macOS and Linux, so every replaced file (or the whole `.app` bundle) is
 //!   moved aside to `<name>.old-<stamp>` and the new copy put in its place; any failure rolls
-//!   everything back. No helper process is needed: the caller relaunches the new executable
-//!   after the old process has shut down, and [`cleanup_previous`] deletes the leftovers.
+//!   everything back. The startup watchdog launches the candidate after the old process
+//!   exits and can restore the previous version after an unacknowledged startup exits.
 //!
 //! HTTP goes through the system `curl` (like the toolchain installers): HTTPS only, also for
 //! redirects, and the host that finally served each download must be on [`DOWNLOAD_HOSTS`].
@@ -28,6 +28,8 @@ use std::process::Stdio;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
+pub mod recovery;
+
 /// Default release source (Settings → Updates → repository).
 pub const DEFAULT_UPDATE_REPO: &str = "SirQuackyy/MAGS";
 /// Checksum file every release must carry (`sha256sum` format: `<hex>  <file name>`).
@@ -37,6 +39,8 @@ pub const CHECKSUMS_ASSET: &str = "SHA256SUMS";
 pub const DOWNLOAD_HOSTS: &[&str] = &["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"];
 /// The automatic check runs at most once per this interval.
 pub const CHECK_INTERVAL_MS: u64 = 24 * 60 * 60 * 1000;
+pub const WINDOW_PROBE_ARG: &str = "--mags-update-window-probe";
+pub const WINDOW_PROBE_READY: &str = "MAGS_UPDATE_WINDOW_READY_V1";
 const API_HOST: &str = "api.github.com";
 const USER_AGENT: &str = "gamedev-studio-updater";
 const MAX_RELEASE_JSON_BYTES: u64 = 4 << 20;
@@ -175,7 +179,7 @@ impl UpdateTarget {
 
 /// Bundle name produced by `tools/macos/bundle.sh`.
 pub const MAC_APP_NAME: &str = "MAGS.app";
-/// The bundle's name before the MAGS rename (dev installs): updated in place, then renamed.
+/// The original application name, still used by some installed supervisors.
 pub const LEGACY_MAC_APP_NAME: &str = "GameDev Agent Studio.app";
 
 // ------------------------------------------------------------------ release JSON
@@ -634,7 +638,7 @@ pub fn stage_update(archive: &Path, target: UpdateTarget, staging: &Path) -> Res
     #[cfg(unix)]
     if target != UpdateTarget::MacosArm64 {
         use std::os::unix::fs::PermissionsExt;
-        for exe in ["gamedev-studio", "gamedev-studio-mcp"] {
+        for exe in ["gamedev-studio", "gamedev-studio-mcp", "mags-node"] {
             let p = root.join(exe);
             if p.is_file() {
                 std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755))?;
@@ -647,7 +651,7 @@ pub fn stage_update(archive: &Path, target: UpdateTarget, staging: &Path) -> Res
 // ------------------------------------------------------------------ install location
 
 /// What gets replaced.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InstallLayout {
     /// Windows / Linux: the folder holding `gamedev-studio(.exe)`; payload files replace theirs.
     Dir(PathBuf),
@@ -683,12 +687,14 @@ pub fn install_layout(current_exe: &Path, target: UpdateTarget) -> Result<Instal
 // ------------------------------------------------------------------ apply
 
 /// Result of [`apply_update`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Applied {
     /// What to start after this process exits ([`relaunch`]).
     pub relaunch: PathBuf,
     /// The moved-aside originals (`*.old-<stamp>`), for [`cleanup_previous`].
     pub moved_aside: Vec<PathBuf>,
+    /// Portable files that had no predecessor and must also leave on rollback.
+    added: Vec<PathBuf>,
 }
 
 fn aside_path(p: &Path, stamp: &str) -> PathBuf {
@@ -716,6 +722,11 @@ fn walk_files(root: &Path, rel: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
 /// Windows / Linux: rename each existing file aside and copy the new one in (per file:
 /// copy to `<name>.new-<stamp>` then rename). All-or-nothing.
 pub fn apply_files(payload: &Path, install_dir: &Path, stamp: &str) -> Result<Vec<PathBuf>> {
+    let (backups, _) = swap_files(payload, install_dir, stamp)?;
+    Ok(backups)
+}
+
+fn swap_files(payload: &Path, install_dir: &Path, stamp: &str) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
     let mut files = vec![];
     walk_files(payload, Path::new(""), &mut files)?;
     if files.is_empty() {
@@ -766,62 +777,140 @@ pub fn apply_files(payload: &Path, install_dir: &Path, stamp: &str) -> Result<Ve
         }
         return Err(e.context("update rolled back; the installed version is unchanged"));
     }
-    Ok(done.into_iter().filter_map(|(_, a)| a).collect())
+    let mut backups = Vec::new();
+    let mut added = Vec::new();
+    for (destination, backup) in done {
+        if let Some(backup) = backup {
+            backups.push(backup);
+        } else {
+            added.push(destination);
+        }
+    }
+    Ok((backups, added))
 }
 
-fn copy_tree(src: &Path, dest: &Path) -> Result<()> {
-    std::fs::create_dir_all(dest)?;
-    for e in std::fs::read_dir(src)? {
-        let e = e?;
-        let ft = e.file_type()?;
-        let (s, d) = (e.path(), dest.join(e.file_name()));
-        if ft.is_dir() {
-            copy_tree(&s, &d)?;
-        } else if ft.is_symlink() {
-            bail!("refusing link {}", s.display());
-        } else {
-            std::fs::copy(&s, &d)?;
-        }
+#[cfg(target_os = "macos")]
+fn rename_bundle(from: &Path, to: &Path, flags: libc::c_uint) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let from = CString::new(from.as_os_str().as_bytes()).map_err(std::io::Error::other)?;
+    let to = CString::new(to.as_os_str().as_bytes()).map_err(std::io::Error::other)?;
+    // Both strings remain valid until the synchronous filesystem operation returns.
+    if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), flags) } != 0 {
+        return Err(std::io::Error::last_os_error());
     }
     Ok(())
 }
 
-/// macOS: move the old bundle aside, put the new one in its place (rename; copy across volumes).
-pub fn apply_bundle(new_app: &Path, app: &Path, stamp: &str) -> Result<PathBuf> {
-    if !new_app.is_dir() {
-        bail!("staged bundle {} is missing", new_app.display());
+/// Keep the registered application path available throughout the update.
+#[cfg(target_os = "macos")]
+fn apply_bundle(new_app: &Path, app: &Path, stamp: &str) -> Result<PathBuf> {
+    for bundle in [new_app, app] {
+        anyhow::ensure!(bundle.symlink_metadata()?.is_dir(),
+            "Expected an application bundle at {}", bundle.display());
     }
     let aside = aside_path(app, stamp);
-    if aside.exists() {
-        std::fs::remove_dir_all(&aside)?;
-    }
-    std::fs::rename(app, &aside).with_context(|| {
-        format!("moving {} aside (no write access to its folder? move the app to ~/Applications or reinstall)", app.display())
-    })?;
-    if std::fs::rename(new_app, app).is_err() {
-        if let Err(e) = copy_tree(new_app, app) {
-            let _ = std::fs::remove_dir_all(app);
-            let _ = std::fs::rename(&aside, app);
-            return Err(e.context("update rolled back; the installed version is unchanged"));
+    let moved = match rename_bundle(new_app, &aside, libc::RENAME_EXCL) {
+        Ok(()) => true,
+        Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
+            // Prepare on the destination volume while the incumbent path still
+            // points to the old application. ditto preserves the signed bundle.
+            std::fs::create_dir(&aside)?;
+            let result = (|| -> Result<()> {
+                let copied = studio_proc::std_command("/usr/bin/ditto")
+                    .args([new_app, aside.as_path()]).status()?;
+                anyhow::ensure!(copied.success(), "Could not stage the application on the install volume");
+                let verified = studio_proc::std_command("/usr/bin/codesign")
+                    .args(["--verify", "--deep", "--strict"]).arg(&aside).status()?;
+                anyhow::ensure!(verified.success(), "Copied application failed signature verification");
+                Ok(())
+            })();
+            if let Err(error) = result {
+                std::fs::remove_dir_all(&aside).with_context(|| format!("{error:#}; removing incomplete bundle"))?;
+                return Err(error);
+            }
+            false
         }
+        Err(error) => return Err(error).context("Preparing the candidate beside the installed app"),
+    };
+    if let Err(error) = rename_bundle(app, &aside, libc::RENAME_SWAP) {
+        let cleanup = if moved {
+            rename_bundle(&aside, new_app, libc::RENAME_EXCL)
+        } else {
+            std::fs::remove_dir_all(&aside)
+        };
+        cleanup.with_context(|| format!("Atomic swap failed ({error}); candidate retained at {}", aside.display()))?;
+        return Err(error).context("Atomic swap failed; the installed application is still in place");
     }
     Ok(aside)
 }
 
-/// Swap the staged `payload` into the install location.
-pub fn restore_update(applied:&Applied,layout:&InstallLayout,stamp:&str)->Result<()>{
-    // The allowlist is the set moved aside by this invocation, never user input.
-    for backup in applied.moved_aside.iter().rev(){
-        let name=backup.file_name().and_then(|s|s.to_str()).and_then(|s|s.strip_suffix(&format!(".old-{stamp}"))).context("Unexpected backup")?;
-        let original=backup.with_file_name(name);
-        let live=match layout{InstallLayout::MacBundle(_)=>applied.relaunch.clone(),InstallLayout::Dir(_)=>original.clone()};
-        let rejected=aside_path(&live,&format!("rejected-{stamp}"));
-        anyhow::ensure!(!rejected.exists()&&backup.exists(),"Install rollback needs manual review");
-        std::fs::rename(&live,&rejected)?;
-        if let Err(e)=std::fs::rename(backup,&original){
-            let _=std::fs::rename(&rejected,&live);
-            return Err(e.into())
+#[cfg(target_os = "macos")]
+fn restore_bundle(applied: &Applied, app: &Path, stamp: &str) -> Result<()> {
+    let backup = aside_path(app, stamp);
+    anyhow::ensure!(applied.relaunch == app && applied.moved_aside == [backup.clone()]
+        && applied.added.is_empty() && app.symlink_metadata()?.is_dir()
+        && backup.symlink_metadata()?.is_dir(), "Invalid macOS rollback bundle");
+    let rejected = aside_path(app, &format!("rejected-{stamp}"));
+    anyhow::ensure!(
+        std::fs::symlink_metadata(&rejected).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
+        "A rejected update already exists at {}", rejected.display());
+    rename_bundle(app, &backup, libc::RENAME_SWAP).context("Restoring the previous macOS application")?;
+    rename_bundle(&backup, &rejected, libc::RENAME_EXCL)
+        .with_context(|| format!("Previous application restored; rejected update remains at {}", backup.display()))?;
+    Ok(())
+}
+
+/// Restore the original installation and quarantine files from the failed update.
+pub fn restore_update(applied: &Applied, layout: &InstallLayout, stamp: &str) -> Result<()> {
+    if let InstallLayout::MacBundle(_app) = layout {
+        #[cfg(target_os = "macos")]
+        return restore_bundle(applied, _app, stamp);
+        #[cfg(not(target_os = "macos"))]
+        bail!("macOS bundles must be restored on macOS");
+    }
+    let suffix = format!(".old-{stamp}");
+    let rejected_stamp = format!("rejected-{stamp}");
+    let mut plan = Vec::new();
+    for backup in &applied.moved_aside {
+        let name = backup.file_name().and_then(|s| s.to_str())
+            .and_then(|s| s.strip_suffix(&suffix)).context("Unexpected backup")?;
+        let original = backup.with_file_name(name);
+        plan.push((original.clone(), Some((backup.clone(), original))));
+    }
+    plan.extend(applied.added.iter().cloned().map(|path| (path, None)));
+    for (live, backup) in &plan {
+        anyhow::ensure!(
+            live.exists() && backup.as_ref().is_none_or(|(path, _)| path.exists())
+                && std::fs::symlink_metadata(aside_path(live, &rejected_stamp))
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
+            "Install rollback needs manual review at {}", live.display()
+        );
+    }
+    let mut renamed = Vec::new();
+    let restore = (|| -> Result<()> {
+        for (live, backup) in plan {
+            let rejected = aside_path(&live, &rejected_stamp);
+            std::fs::rename(&live, &rejected)?;
+            renamed.push((live, rejected));
+            if let Some((backup, original)) = backup {
+                std::fs::rename(&backup, &original)?;
+                renamed.push((backup, original));
+            }
         }
+        Ok(())
+    })();
+    if let Err(error) = restore {
+        let mut undo_errors = Vec::new();
+        for (from, to) in renamed.into_iter().rev() {
+            if let Err(error) = std::fs::rename(&to, &from) {
+                undo_errors.push(format!("{}: {error}", to.display()));
+            }
+        }
+        anyhow::ensure!(undo_errors.is_empty(),
+            "Install rollback failed ({error}) and needs manual review: {}", undo_errors.join(", "));
+        return Err(error.context("Install rollback could not complete; the pre-rollback files were restored"));
     }
     Ok(())
 }
@@ -829,31 +918,35 @@ pub fn restore_update(applied:&Applied,layout:&InstallLayout,stamp:&str)->Result
 pub fn apply_update(payload: &Path, layout: &InstallLayout, target: UpdateTarget, stamp: &str) -> Result<Applied> {
     match layout {
         InstallLayout::Dir(dir) => {
-            let moved_aside = apply_files(payload, dir, stamp)?;
-            Ok(Applied { relaunch: dir.join(target.main_entry()), moved_aside })
+            let (moved_aside, added) = swap_files(payload, dir, stamp)?;
+            Ok(Applied { relaunch: dir.join(target.main_entry()), moved_aside, added })
         }
+        #[cfg(target_os = "macos")]
         InstallLayout::MacBundle(app) => {
             let aside = apply_bundle(&payload.join(MAC_APP_NAME), app, stamp)?;
-            // an install from before the MAGS rename: give the updated bundle its new name
-            // (only when nothing already uses that name — then the old path keeps working)
-            let renamed = app.with_file_name(MAC_APP_NAME);
-            let legacy = app.file_name().is_some_and(|n| n == LEGACY_MAC_APP_NAME);
-            let relaunch = if legacy && !renamed.exists() && std::fs::rename(app, &renamed).is_ok() { renamed } else { app.clone() };
-            Ok(Applied { relaunch, moved_aside: vec![aside] })
+            // Supervisors and shortcuts keep using the registered path, including
+            // installations that still have the original application name.
+            Ok(Applied { relaunch: app.clone(), moved_aside: vec![aside], added: vec![] })
         }
+        #[cfg(not(target_os = "macos"))]
+        InstallLayout::MacBundle(_) => bail!("macOS bundles must be updated on macOS"),
     }
 }
 
-/// The detached step that waits for process `pid` (this studio) to exit — at most 120 s — and
-/// then starts the updated build: `/bin/sh` on macOS / Linux (`open -n` for the bundle), hidden
+/// Wait up to 120 seconds for this Studio process to exit. Start the updated build
+/// only after the process is gone: `/bin/sh` on macOS / Linux (`open -n` for the bundle), hidden
 /// PowerShell (`Wait-Process` + `Start-Process`) on Windows. Pure, for tests.
 pub fn relaunch_command(applied: &Applied, pid: u32, windows: bool) -> (String, Vec<String>) {
+    relaunch_command_with_wait(applied, pid, windows, 120)
+}
+
+fn relaunch_command_with_wait(applied: &Applied, pid: u32, windows: bool, timeout_secs: u32) -> (String, Vec<String>) {
     let target = &applied.relaunch;
     if windows {
         let q = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', "''"));
         let dir = target.parent().unwrap_or(Path::new("."));
         let script = format!(
-            "Wait-Process -Id {pid} -Timeout 120 -ErrorAction SilentlyContinue; Start-Process -FilePath {} -WorkingDirectory {}",
+            "Wait-Process -Id {pid} -Timeout {timeout_secs} -ErrorAction SilentlyContinue; if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ exit 1 }}; Start-Process -FilePath {} -WorkingDirectory {}",
             q(target),
             q(dir)
         );
@@ -866,7 +959,7 @@ pub fn relaunch_command(applied: &Applied, pid: u32, windows: bool) -> (String, 
         args.push(utf16le_base64(&script));
         return (ps, args);
     }
-    let script = r#"p="$1"; shift; i=0; while kill -0 "$p" 2>/dev/null && [ "$i" -lt 600 ]; do sleep 0.2; i=$((i+1)); done; exec "$@""#;
+    let script = format!(r#"p="$1"; shift; i=0; while kill -0 "$p" 2>/dev/null && [ "$i" -lt {} ]; do sleep 0.2; i=$((i+1)); done; if kill -0 "$p" 2>/dev/null; then exit 1; fi; exec "$@""#, timeout_secs.saturating_mul(5));
     let mut args: Vec<String> = vec!["-c".into(), script.into(), "gamedev-studio-relaunch".into(), pid.to_string()];
     if target.extension().is_some_and(|e| e == "app") {
         args.extend(["/usr/bin/open".to_string(), "-n".into()]);
@@ -903,6 +996,42 @@ pub fn relaunch(applied: &Applied) -> Result<()> {
     Ok(())
 }
 
+/// Run only the staged binary's isolated native-window check before asking the
+/// incumbent to drain. A successful result requires both the proof and a clean exit.
+pub async fn probe_update_window(executable: &Path) -> Result<()> {
+    probe_update_window_with_timeout(executable, std::time::Duration::from_secs(60)).await
+}
+
+async fn probe_update_window_with_timeout(executable: &Path, timeout: std::time::Duration) -> Result<()> {
+    use tokio::io::AsyncReadExt;
+
+    let mut command = studio_proc::tokio_command(executable);
+    command.arg(WINDOW_PROBE_ARG)
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .env_clear().kill_on_drop(true);
+    for key in [
+        "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
+        "SYSTEMROOT", "WINDIR", "LANG", "LC_ALL",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    let mut child = command.spawn().context("Could not start the updated desktop window check")?;
+    let stdout = child.stdout.take().context("Updated desktop window check closed its output")?;
+    let (status, proof) = tokio::time::timeout(timeout, async {
+        let mut proof = Vec::new();
+        stdout.take(1024).read_to_end(&mut proof).await?;
+        Ok::<_, std::io::Error>((child.wait().await?, proof))
+    }).await.context("Updated desktop window check timed out. The current desktop remains in control")??;
+    anyhow::ensure!(
+        status.success()
+            && std::str::from_utf8(&proof).is_ok_and(|value| value.trim() == WINDOW_PROBE_READY),
+        "Updated desktop could not open and draw a native window. The current desktop remains in control."
+    );
+    Ok(())
+}
+
 // ------------------------------------------------------------------ bookkeeping
 
 /// `<updates_dir>/state.json`: last automatic check and the moved-aside files still to delete.
@@ -912,11 +1041,31 @@ pub struct UpdateState {
     pub last_check_ms: u64,
     pub latest_seen: Option<String>,
     pub pending_cleanup: Vec<PathBuf>,
+    pub pending_startup: Option<PendingStartup>,
+    pub last_recovery: Option<String>,
+}
+
+/// The backup remains available until this executable starts and verifies these projects.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingStartup {
+    #[serde(default)]
+    pub generation: String,
+    pub executable_sha256: String,
+    /// True for a project that must retain its Companion connection.
+    pub projects: BTreeMap<PathBuf, bool>,
 }
 
 impl UpdateState {
     pub fn load(updates_dir: &Path) -> Self {
-        std::fs::read_to_string(updates_dir.join("state.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        Self::load_checked(updates_dir).unwrap_or_default()
+    }
+
+    pub fn load_checked(updates_dir: &Path) -> Result<Self> {
+        match std::fs::read_to_string(updates_dir.join("state.json")) {
+            Ok(state) => Ok(serde_json::from_str(&state)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error.into()),
+        }
     }
 
     pub fn save(&self, updates_dir: &Path) -> Result<()> {
@@ -927,12 +1076,24 @@ impl UpdateState {
     pub fn check_due(&self, now_ms: u64) -> bool {
         now_ms.saturating_sub(self.last_check_ms) >= CHECK_INTERVAL_MS || self.last_check_ms > now_ms
     }
+
+    /// Consume only the exact verification record observed before probing projects.
+    pub fn acknowledge_startup(&mut self, observed: &PendingStartup) -> bool {
+        if self.pending_startup.as_ref() != Some(observed) {
+            return false;
+        }
+        self.pending_startup = None;
+        true
+    }
 }
 
 /// Delete moved-aside originals recorded in `state.pending_cleanup` (only `*.old-<digits>`
 /// paths; files still in use — Windows, the old process just exiting — stay for next time).
 /// Returns how many were removed.
 pub fn cleanup_previous(state: &mut UpdateState) -> usize {
+    if state.pending_startup.is_some() {
+        return 0;
+    }
     let mut removed = 0;
     state.pending_cleanup.retain(|p| {
         let ours = p.file_name().and_then(|n| n.to_str()).and_then(|n| n.rsplit_once(".old-")).is_some_and(|(_, s)| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
@@ -1316,6 +1477,75 @@ mod tests {
     }
 
     #[test]
+    fn portable_rollback_quarantines_new_files_and_restores_previous_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let install = tmp.path().join("app");
+        let payload = tmp.path().join("payload");
+        std::fs::create_dir_all(install.join("AccountSync")).unwrap();
+        std::fs::create_dir_all(payload.join("AccountSync")).unwrap();
+        let target = UpdateTarget::LinuxX64;
+        let exe = install.join(target.main_entry());
+        let adapter = install.join("AccountSync").join("entry.mjs");
+        let additional = install.join("AccountSync").join("new-module.mjs");
+        std::fs::write(&exe, b"old-exe").unwrap();
+        std::fs::write(&adapter, b"old-adapter").unwrap();
+        std::fs::write(install.join("user-notes.txt"), b"keep me").unwrap();
+        std::fs::write(payload.join(target.main_entry()), b"new-exe").unwrap();
+        std::fs::write(payload.join("AccountSync").join("entry.mjs"), b"new-adapter").unwrap();
+        std::fs::write(payload.join("AccountSync").join("new-module.mjs"), b"new-module").unwrap();
+        let layout = InstallLayout::Dir(install.clone());
+        let applied = apply_update(&payload, &layout, target, "3").unwrap();
+        assert_eq!(applied.added, [additional.clone()]);
+
+        let quarantine = aside_path(&additional, "rejected-3");
+        std::fs::write(&quarantine, b"existing evidence").unwrap();
+        assert!(restore_update(&applied, &layout, "3").is_err());
+        assert_eq!(std::fs::read(&exe).unwrap(), b"new-exe");
+        assert_eq!(std::fs::read(&adapter).unwrap(), b"new-adapter");
+        assert_eq!(std::fs::read(&quarantine).unwrap(), b"existing evidence");
+        std::fs::remove_file(&quarantine).unwrap();
+
+        restore_update(&applied, &layout, "3").unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old-exe");
+        assert_eq!(std::fs::read(&adapter).unwrap(), b"old-adapter");
+        assert_eq!(std::fs::read(install.join("user-notes.txt")).unwrap(), b"keep me");
+        assert_eq!(std::fs::read(&quarantine).unwrap(), b"new-module");
+        assert!(!additional.exists());
+    }
+
+    #[test]
+    fn cleanup_requires_acknowledging_the_exact_pending_startup_after_restart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let previous = tmp.path().join("MAGS.app.old-4");
+        std::fs::create_dir(&previous).unwrap();
+        std::fs::write(previous.join("checkpoint"), b"previous package").unwrap();
+        let pending = PendingStartup {
+            generation: "1".into(),
+            executable_sha256: "8".repeat(64),
+            projects: BTreeMap::from([(tmp.path().join("Project"), true)]),
+        };
+        let state = UpdateState {
+            pending_cleanup: vec![previous.clone()],
+            pending_startup: Some(pending.clone()),
+            ..Default::default()
+        };
+        state.save(tmp.path()).unwrap();
+        let mut reopened = UpdateState::load(tmp.path());
+        assert_eq!(reopened, state);
+        assert_eq!(cleanup_previous(&mut reopened), 0);
+        assert!(previous.exists());
+
+        let mut stale = pending.clone();
+        stale.projects.clear();
+        assert!(!reopened.acknowledge_startup(&stale));
+        assert_eq!(cleanup_previous(&mut reopened), 0);
+        assert!(reopened.acknowledge_startup(&pending));
+        assert_eq!(cleanup_previous(&mut reopened), 1);
+        assert!(!previous.exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn apply_bundle_swaps_the_app() {
         let tmp = tempfile::tempdir().unwrap();
         let apps = tmp.path().join("Applications");
@@ -1335,8 +1565,51 @@ mod tests {
         assert!(!aside.exists() && app.exists());
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
-    fn legacy_bundle_name_is_updated_then_renamed() {
+    fn application_path_remains_readable_during_concurrent_swaps() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tmp.path().join(MAC_APP_NAME);
+        let payload = tmp.path().join("payload");
+        let executable = Path::new("Contents/MacOS/gamedev-studio");
+        std::fs::create_dir_all(app.join(executable).parent().unwrap()).unwrap();
+        std::fs::write(app.join(executable), b"original").unwrap();
+        let (started, reading) = std::sync::mpsc::sync_channel(0);
+        let (stop, stopping) = std::sync::mpsc::channel();
+        let watched = app.join(executable);
+        let observer = std::thread::spawn(move || {
+            let mut reads = 0;
+            loop {
+                let bytes = std::fs::read(&watched).unwrap();
+                assert!(bytes == b"original" || bytes == b"candidate");
+                if reads == 0 {
+                    started.send(()).unwrap();
+                }
+                reads += 1;
+                if !matches!(stopping.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
+                    return reads;
+                }
+            }
+        });
+        reading.recv().unwrap();
+        let layout = InstallLayout::MacBundle(app.clone());
+        for generation in 0..24 {
+            let stamp = generation.to_string();
+            let staged = payload.join(MAC_APP_NAME).join(executable);
+            std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+            std::fs::write(staged, b"candidate").unwrap();
+            let applied = apply_update(&payload, &layout, UpdateTarget::MacosArm64, &stamp).unwrap();
+            assert_eq!(std::fs::read(app.join(executable)).unwrap(), b"candidate");
+            restore_update(&applied, &layout, &stamp).unwrap();
+            assert_eq!(std::fs::read(app.join(executable)).unwrap(), b"original");
+        }
+        stop.send(()).unwrap();
+        assert!(observer.join().unwrap() > 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn legacy_bundle_name_survives_update_and_rollback() {
         let tmp = tempfile::tempdir().unwrap();
         let apps = tmp.path().join("Applications");
         let old = apps.join(LEGACY_MAC_APP_NAME);
@@ -1346,14 +1619,13 @@ mod tests {
         std::fs::create_dir_all(payload.join(MAC_APP_NAME).join("Contents/MacOS")).unwrap();
         std::fs::write(payload.join(MAC_APP_NAME).join("Contents/MacOS/gamedev-studio"), b"new").unwrap();
         let applied = apply_update(&payload, &InstallLayout::MacBundle(old.clone()), UpdateTarget::MacosArm64, "7").unwrap();
-        let new = apps.join(MAC_APP_NAME);
-        assert_eq!(applied.relaunch, new);
-        assert_eq!(std::fs::read(new.join("Contents/MacOS/gamedev-studio")).unwrap(), b"new");
-        assert!(!old.exists(), "the old name is gone");
+        assert_eq!(applied.relaunch, old);
+        assert_eq!(std::fs::read(old.join("Contents/MacOS/gamedev-studio")).unwrap(), b"new");
         assert_eq!(applied.moved_aside, vec![apps.join(format!("{LEGACY_MAC_APP_NAME}.old-7"))]);
         restore_update(&applied,&InstallLayout::MacBundle(old.clone()),"7").unwrap();
         assert_eq!(std::fs::read(old.join("Contents/MacOS/gamedev-studio")).unwrap(),b"old");
-        assert!(!new.exists());
+        let rejected = aside_path(&old, "rejected-7");
+        assert_eq!(std::fs::read(rejected.join("Contents/MacOS/gamedev-studio")).unwrap(), b"new");
     }
 
     #[test]
@@ -1361,19 +1633,19 @@ mod tests {
         assert_eq!(utf16le_base64("a"), "YQA=");
         assert_eq!(utf16le_base64("ab"), "YQBiAA==");
         assert_eq!(utf16le_base64("abc"), "YQBiAGMA");
-        let win = Applied { relaunch: PathBuf::from(r"C:\Users\O'Neil\AppData\Local\gamedev-studio\app\gamedev-studio.exe"), moved_aside: vec![] };
+        let win = Applied { relaunch: PathBuf::from(r"C:\Users\O'Neil\AppData\Local\gamedev-studio\app\gamedev-studio.exe"), moved_aside: vec![], added: vec![] };
         let (prog, args) = relaunch_command(&win, 4242, true);
         assert!(prog.ends_with("powershell.exe"));
         assert_eq!(args[args.len() - 2], "-EncodedCommand");
         let quoted = |p: &Path| p.display().to_string().replace('\'', "''");
         let expected = format!(
-            "Wait-Process -Id 4242 -Timeout 120 -ErrorAction SilentlyContinue; Start-Process -FilePath '{}' -WorkingDirectory '{}'",
+            "Wait-Process -Id 4242 -Timeout 120 -ErrorAction SilentlyContinue; if (Get-Process -Id 4242 -ErrorAction SilentlyContinue) {{ exit 1 }}; Start-Process -FilePath '{}' -WorkingDirectory '{}'",
             quoted(&win.relaunch),
             quoted(win.relaunch.parent().unwrap_or(Path::new(".")))
         );
         assert!(expected.contains("O''Neil"));
         assert_eq!(args.last().unwrap(), &utf16le_base64(&expected));
-        let mac = Applied { relaunch: PathBuf::from("/Applications").join(MAC_APP_NAME), moved_aside: vec![] };
+        let mac = Applied { relaunch: PathBuf::from("/Applications").join(MAC_APP_NAME), moved_aside: vec![], added: vec![] };
         let (prog, args) = relaunch_command(&mac, 7, false);
         assert_eq!(prog, "/bin/sh");
         let app = mac.relaunch.display().to_string(); // backslash separator when this test runs on a Windows host
@@ -1390,7 +1662,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut old = std::process::Command::new("sleep").arg("0.4").spawn().unwrap();
-        let applied = Applied { relaunch: exe, moved_aside: vec![] };
+        let applied = Applied { relaunch: exe, moved_aside: vec![], added: vec![] };
         let (prog, args) = relaunch_command(&applied, old.id(), false);
         let t0 = std::time::Instant::now();
         let waiter = std::thread::spawn(move || std::process::Command::new(prog).args(args).status().unwrap());
@@ -1400,6 +1672,54 @@ mod tests {
         assert!(waiter.join().unwrap().success());
         assert!(t0.elapsed() >= std::time::Duration::from_millis(350));
         assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), "ok");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relaunch_times_out_without_starting_a_second_owner() {
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = tmp.path().join("started");
+        let exe = tmp.path().join("new build");
+        std::fs::write(&exe, format!("#!/bin/sh\necho ok > '{}'\n", marker.display())).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut old = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let applied = Applied { relaunch: exe, moved_aside: vec![], added: vec![] };
+        let (prog, args) = relaunch_command_with_wait(&applied, old.id(), false, 0);
+        let status = std::process::Command::new(prog).args(args).status().unwrap();
+        let old_still_running = old.try_wait().unwrap().is_none();
+        if old_still_running {
+            old.kill().unwrap();
+            old.wait().unwrap();
+        }
+        assert!(old_still_running);
+        assert_eq!(status.code(), Some(1));
+        assert!(!marker.exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn staged_window_requires_a_proof_clean_exit_and_a_bounded_wait() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let binary = tmp.path().join("staged executable");
+        let fixture = |script: &str| {
+            std::fs::write(&binary, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        fixture(&format!("[ \"$1\" = '{WINDOW_PROBE_ARG}' ] || exit 2\nprintf '%s\\n' '{WINDOW_PROBE_READY}'"));
+        assert!(probe_update_window(&binary).await.is_ok());
+        for invalid in [
+            "printf 'opened a window\n'",
+            "printf 'MAGS_UPDATE_WINDOW_READY_V1\n'; exit 1",
+        ] {
+            fixture(invalid);
+            assert!(probe_update_window(&binary).await.is_err());
+        }
+        fixture("exec /bin/sleep 30");
+        let result = probe_update_window_with_timeout(&binary, std::time::Duration::from_millis(40)).await;
+        assert!(result.unwrap_err().to_string().contains("timed out"));
     }
 
     #[test]

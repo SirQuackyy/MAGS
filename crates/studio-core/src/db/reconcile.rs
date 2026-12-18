@@ -10,6 +10,21 @@ fn hash(raw: &str) -> String {
         .map(|b| format!("{b:02x}"))
         .collect()
 }
+
+fn same_project_root(root: &Path, canonical: &Path) -> bool {
+    if root == canonical {
+        return true;
+    }
+    #[cfg(windows)]
+    if matches!(canonical.components().next(), Some(std::path::Component::Prefix(prefix))
+        if matches!(prefix.kind(), std::path::Prefix::VerbatimDisk(_)))
+    {
+        return canonical.as_os_str().as_encoded_bytes().strip_prefix(br"\\?\")
+            == Some(root.as_os_str().as_encoded_bytes());
+    }
+    false
+}
+
 #[derive(Debug)]
 pub struct Reconciliation {
     pub revision: String,
@@ -27,6 +42,9 @@ impl Db {
             AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('plan-v1:'||?1,'main-merge:'||?1,'mags-deleted:'||?1,'mags-pause:'||?1,'discarded:'||?1,'mags-cancelled:'||?1)
               OR instr(key,'output-v1:'||?1||':')=1 OR instr(key,'effect-v1:'||?1||':')=1 OR instr(key,'mags-pause:'||?1||'/')=1)",
             [id],|r|r.get::<_,String>(0)).optional())? else{return Ok(None)};
+        if !self.with(|c|crate::engine::manifest::can_reconcile(c,id))? {
+            return Ok(None);
+        }
         let mut bp: FeatureBlueprint = serde_json::from_str(&raw)?;
         let old = bp.clone();
         bp.resolve_staged_reviews()?;
@@ -92,6 +110,7 @@ impl Db {
         ensure!(revision == plan.revision, "Review changed. Refresh the proposal.");
         let mut c = self.conn.lock();
         let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        ensure!(crate::engine::manifest::can_reconcile(&tx,id)?, "A bound plan cannot be reassigned as legacy");
         ensure!(tx.execute("UPDATE ideas SET blueprint=?3,updated_ms=?4 WHERE id=?1 AND blueprint=?2 AND gate='approved'
            AND EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status='failed')
            AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status NOT IN ('done','cancelled','failed'))
@@ -118,6 +137,39 @@ impl Db {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Admission and automatic recovery must verify the same local document.
+    /// Compare canonical paths in OS form, including Windows' verbatim prefix.
+    /// The engine may remove that prefix for drive paths only, never for UNC.
+    pub fn read_owner_document(root: &Path, document: &str) -> Result<String> {
+        use std::io::Read;
+        use std::path::Component;
+
+        const LIMIT: u64 = 1_048_576;
+        let canonical_root = root.canonicalize()?;
+        ensure!(root.is_absolute() && same_project_root(root, &canonical_root), "Project path changed");
+        let relative = Path::new(document);
+        ensure!(
+            document.len() < 512
+                && !document.chars().any(char::is_control)
+                && relative.extension().is_some_and(|s| s == "md")
+                && (!cfg!(windows) || !document.contains(':')),
+            "Provide a relative Markdown decision record"
+        );
+        let mut path = canonical_root;
+        for part in relative.components() {
+            let Component::Normal(name) = part else {
+                anyhow::bail!("Provide a relative Markdown decision record");
+            };
+            path.push(name);
+            ensure!(!path.symlink_metadata()?.is_symlink(), "Linked owner document");
+        }
+        ensure!(path.canonicalize()? == path && path.symlink_metadata()?.is_file(), "Invalid owner document");
+        let mut text = String::new();
+        std::fs::File::open(&path)?.take(LIMIT + 1).read_to_string(&mut text)?;
+        ensure!((text.len() as u64) <= LIMIT, "Oversized owner document");
+        Ok(text)
     }
 
     /// Used by the trusted owner tool. Imported evidence is scoped to the
@@ -190,15 +242,12 @@ impl Db {
         let Some((task, revision, reference, doc, sha, card)) = pending else {
             return Ok(false);
         };
-        let path = root.join(&doc);
-        if hash(&card) != revision
-            || !path.starts_with(root)
-            || path.canonicalize().ok().as_ref() != Some(&path)
-            || !path.metadata().is_ok_and(|m| m.is_file() && m.len() <= 1_048_576)
-        {
+        if hash(&card) != revision {
             return Ok(false);
         }
-        let text = std::fs::read_to_string(path)?;
+        let Ok(text) = Self::read_owner_document(root, &doc) else {
+            return Ok(false);
+        };
         if hash(&text) != sha || !text.contains(&reference) {
             return Ok(false);
         }
@@ -289,6 +338,66 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn verbatim_drive_matches_only_its_engine_root_and_unc_stays_exact() {
+        let canonical = Path::new(r"\\?\D:\game A");
+        assert!(same_project_root(Path::new(r"D:\game A"), canonical));
+        assert!(!same_project_root(Path::new(r"E:\game A"), canonical));
+        let share = Path::new(r"\\?\UNC\server\share\game A");
+        assert!(same_project_root(share, share));
+        assert!(!same_project_root(Path::new(r"UNC\server\share\game A"), share));
+        assert!(!same_project_root(Path::new(r"\\?\UNC\other\share\game A"), share));
+    }
+
+    #[test]
+    fn owner_decision_uses_one_checked_path_for_import_and_release() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = crate::config::ProjectPaths::new(tmp.path()).root;
+        std::fs::create_dir(root.join("Docs"))?;
+        let doc = "Docs/owner decision.md";
+        let text = "Approve fixture scope RR-12\r\n";
+        std::fs::write(root.join(doc), text)?;
+        assert_eq!(Db::read_owner_document(&root, doc)?, text);
+        assert!(Db::read_owner_document(&root, "Docs/../Docs/owner decision.md").is_err());
+        assert!(Db::read_owner_document(&root, root.join(doc).to_str().unwrap()).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("Docs"), root.join("Shortcut"))?;
+            assert!(Db::read_owner_document(&root, "Shortcut/owner decision.md").is_err());
+            std::os::unix::fs::symlink(root.join(doc), root.join("alias.md"))?;
+            assert!(Db::read_owner_document(&root, "alias.md").is_err());
+        }
+        #[cfg(windows)]
+        {
+            junction::create(root.join("Docs"), root.join("Shortcut"))?;
+            assert!(Db::read_owner_document(&root, "Shortcut/owner decision.md").is_err());
+            junction::delete(root.join("Shortcut"))?;
+        }
+        let db = Db::open_in_memory()?;
+        db.with(|c| c.execute_batch("
+            INSERT INTO ideas(id,seq,title,prompt,kind,gate,blueprint,created_ms,updated_ms)
+                VALUES('idea',1,'Fixture','','feature','approved','{}',1,1);
+            INSERT INTO tasks(idea_id,task_id,role,title,detail,deps,consumes,status,attempts,updated_ms)
+                VALUES('idea','done','programmer','Done','','[]','[]','done',1,1),
+                      ('idea','owner','programmer','Owner','','[\"done\"]','[]','failed',2,1);
+            INSERT INTO backlog(id,position,prompt,status,idea_id,created_ms)
+                VALUES(1,1,'','failed','idea',1);
+        "))?;
+        db.record_document("idea", "owner", &hash("{}"), "RR-12", doc, &hash(text))?;
+        std::fs::write(root.join(doc), "RR-12 edited")?;
+        assert!(!db.release_document(&root, "idea", 1)?);
+        std::fs::write(root.join(doc), text)?;
+        assert!(db.release_document(&root, "idea", 1)?);
+        assert!(!db.release_document(&root, "idea", 1)?);
+        let state = db.with(|c| c.query_row(
+            "SELECT status,attempts FROM tasks WHERE idea_id='idea' AND task_id='done'", [],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        ))?;
+        assert_eq!(state, ("done".into(), 1));
+        Ok(())
+    }
+
     #[test]
     fn owner_recovery_only_releases_unstarted_ready_descendants() -> Result<()> {
         let db=Db::open_in_memory()?;

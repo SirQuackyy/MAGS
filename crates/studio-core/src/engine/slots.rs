@@ -90,13 +90,32 @@ impl Drop for Worker {
     }
 }
 impl Studio {
+    /// The current project's disk admission warning. Running workers and
+    /// owner holds do not change when a reading fails or recovers.
+    pub fn storage_notice(&self) -> Option<String> {
+        self.storage.state().detail()
+    }
+
+    pub(super) async fn refresh_storage(&self) {
+        if self.storage.refresh(self.paths.clone()).await {
+            self.wake.notify_waiters();
+            self.emit(StudioEvent::BacklogChanged);
+            if let Some(detail) = self.storage_notice() {
+                self.log(Level::Warn, "storage", detail);
+            } else {
+                self.log(Level::Info, "storage", "Disk space verified. Checking queued tasks.");
+            }
+        }
+    }
+
     /// Critics and workers compete on the same FIFO semaphore. Polling
     /// try_acquire alone lets a stream of new reviews jump past ready work.
     pub(super) async fn wait_worker(
         &self,
         id: &str,
         task: &str,
-    ) -> Result<Option<tokio::sync::OwnedSemaphorePermit>> {
+        shape: &str,
+    ) -> Result<Option<(tokio::sync::OwnedSemaphorePermit,crate::db::scheduler::Version)>> {
         let permit = self.parallel.clone().acquire_owned();
         tokio::pin!(permit);
         loop {
@@ -105,7 +124,8 @@ impl Studio {
                 _=self.wake.notified()=>None,
                 _=tokio::time::sleep(Duration::from_secs(2))=>None,
             };
-            if self
+            let view = if ready.is_some() { Some(self.db.scheduler_view(id)?) } else { None };
+            if !self.session_ready() || self.storage.blocked() || self
                 .shutting_down
                 .load(std::sync::atomic::Ordering::Acquire)
                 || self.draining()
@@ -120,9 +140,11 @@ impl Studio {
             {
                 return Ok(None);
             }
-            if let Some(lease) = ready {
-                let dag = self.load_dag(id)?;
-                let (satisfied, _) = self.satisfied_assets(id)?;
+            if let (Some(lease), Some(view)) = (ready,view) {
+                // A structurally changed node must be offered to admission
+                // again with current resource claims, even if its ID survived.
+                if view.version.shape != shape || view.held || view.cancelled || !view.approved { return Ok(None); }
+                let satisfied = self.scheduler_assets(id, &view)?;
                 let running = self
                     .running
                     .lock()
@@ -130,12 +152,8 @@ impl Studio {
                     .filter(|(idea, _)| idea == id)
                     .map(|(_, key)| key.clone())
                     .collect();
-                if dag
-                    .ready_workers(&satisfied, &running)
-                    .iter()
-                    .any(|key| key == task)
-                {
-                    return Ok(Some(lease));
+                if view.dag.ready_worker(task,&satisfied,&running) {
+                    return Ok(Some((lease,view.version)));
                 }
                 return Ok(None);
             }
@@ -182,6 +200,108 @@ impl Studio {
 mod tests {
     use super::*;
     use crate::worktree::tests::init_repo;
+    #[test]
+    fn scheduler_claim_fences_idle_sessions_on_wake_and_clock_rollback() {
+        let state=AdmissionSession::Verified(120_000);
+        assert!(state.current(120_000));
+        assert!(state.current(209_999));
+        for now in [119_999,210_000,i64::MAX] { assert!(!state.current(now)); }
+        assert!(!AdmissionSession::Disconnected.current(120_001));
+        assert!(AdmissionSession::Local.current(i64::MAX));
+    }
+
+    #[tokio::test]
+    async fn scheduler_disconnection_and_low_disk_park_only_new_claims() -> Result<()> {
+        let dir = init_repo();
+        let (tx, _) = crate::events::channel();
+        let s = Studio::open(dir.path(), StudioConfig::default(), tx).await?;
+        let id=s.db.create_idea("gate","fixture","feature",None)?;
+        s.db.set_gate(&id,GateState::Approved)?;
+        let mut n=blueprint::quick_edit_blueprint("edit").to_dag()?.nodes().next().unwrap().clone();
+        n.deps.clear();
+        s.db.upsert_tasks(&id,&[n.clone()])?;
+        let view=s.db.scheduler_view(&id)?;
+        let try_claim=||s.wait_worker(&id,&n.id,&view.version.shape);
+        s.set_session_ready(false);
+        assert!(try_claim().await?.is_none());
+        s.set_session_ready(true);
+        s.storage.fixture(crate::coordination::load::storage::State::Low("project", 1024));
+        assert!(try_claim().await?.is_none());
+        s.storage.fixture(crate::coordination::load::storage::State::Ready);
+        s.use_local_session();
+        let (permit,current)=try_claim().await?.expect("verified opportunity");
+        s.db.meta_set(&format!("mags-pause:{id}/{}",n.id),"1")?;
+        assert!(!s.db.reserve_version(&id,&n.id,&current)?);
+        drop(permit);
+        let after=s.db.tasks(&id)?;
+        assert_eq!(after[0].0.status,n.status);
+        assert_eq!(after[0].0.attempts,n.attempts);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn storage_holds_are_project_local_and_clear_without_retrying_work() -> Result<()> {
+        use crate::coordination::load::storage::State;
+        let one = init_repo();
+        let two = init_repo();
+        let (tx, _) = crate::events::channel();
+        let s = Studio::open(one.path(), StudioConfig::default(), tx.clone()).await?;
+        let other = Studio::open(two.path(), StudioConfig::default(), tx).await?;
+        let seed = |studio: &Studio| -> Result<String> {
+            let id = studio.db.create_idea("storage", "fixture", "feature", None)?;
+            studio.db.set_gate(&id, GateState::Approved)?;
+            let mut n = blueprint::quick_edit_blueprint("edit")
+                .to_dag()?.nodes().next().unwrap().clone();
+            n.id = "candidate".into();
+            n.deps.clear();
+            studio.db.upsert_tasks(&id, &[n])?;
+            Ok(id)
+        };
+        let id = seed(&s)?;
+        let unrelated = seed(&other)?;
+        let running = seed(&s)?;
+        let done = seed(&s)?;
+        assert!(s.db.reserve_task(&running, "candidate")?);
+        assert!(s.db.reserve_task(&done, "candidate")?);
+        s.db.finish_task(&done, "candidate", TaskStatus::Done, "retained output")?;
+        let view = s.db.scheduler_view(&id)?;
+        let offer = || s.dispatch_order(
+            &id, &view.dag, vec!["candidate".into()], &BTreeSet::new(), false,
+        );
+        assert_eq!(offer(), ["candidate"]);
+        let (slot, version, proof) = s.authorized_worker(&id, "candidate", &view.version.shape)
+            .await?.context("initial admission")?;
+        s.storage.fixture(State::Slow);
+        assert!(!s.claim_dispatch(&id, "candidate", &version, proof)?);
+        drop(slot);
+        let backlog_id = s.db.backlog_add("queued", &[], &[], 1)?;
+        for state in [State::Checking, State::Unavailable("project"), State::Slow,
+                      State::Low("project", 1024)] {
+            s.storage.fixture(state);
+            assert!(s.storage_notice().is_some());
+            assert!(offer().is_empty());
+            assert_eq!(s.db.decisions(&id)?["candidate"], state.reason().unwrap());
+            assert!(s.wait_worker(&id, "candidate", &view.version.shape).await?.is_none());
+            s.launch_backlog_item(s.db.backlog_item(backlog_id)?.unwrap(), true)?;
+            assert_eq!(s.db.backlog_item(backlog_id)?.unwrap().status, BacklogStatus::Queued);
+            assert_eq!(s.db.tasks(&running)?[0].0.status, TaskStatus::Running);
+            assert_eq!(s.db.tasks(&done)?[0].0.status, TaskStatus::Done);
+            assert_eq!(s.db.tasks(&done)?[0].2.as_deref(), Some("retained output"));
+            assert_eq!(s.db.tasks(&id)?[0].0.attempts, 0);
+            assert!(!s.db.manually_paused(&id, None)?);
+        }
+        let other_view = other.db.scheduler_view(&unrelated)?;
+        assert!(other.wait_worker(&unrelated, "candidate", &other_view.version.shape).await?.is_some());
+        s.storage.fixture(State::Ready);
+        assert!(s.storage_notice().is_none());
+        assert_eq!(offer(), ["candidate"]);
+        assert!(!s.db.decisions(&id)?["candidate"].contains("disk"));
+        assert!(s.wait_worker(&id, "candidate", &view.version.shape).await?.is_some());
+        s.shutdown().await;
+        other.shutdown().await;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn asset_holds_and_resource_backoff_yield_the_workflow_slot() -> Result<()> {
         let dir = init_repo();
@@ -210,6 +330,13 @@ mod tests {
         assert_eq!(s.active_features()?, 0);
         s.db.with(|c| c.execute("UPDATE resource_wait SET ready_ms=0", []))?;
         assert_eq!(s.active_features()?, 1);
+        s.db.with(|c| c.execute("UPDATE resource_wait SET resource='desktop checkpoint storage'", []))?;
+        s.storage.fixture(crate::coordination::load::storage::State::Low("project", 1024));
+        assert!(!s.worker_resource_available("desktop checkpoint storage", 0)?);
+        assert_eq!(s.active_features()?, 0);
+        s.storage.fixture(crate::coordination::load::storage::State::Ready);
+        assert_eq!(s.active_features()?, 1);
+
         s.shutdown().await;
         Ok(())
     }

@@ -6,6 +6,8 @@ BIN="${1:?bin dir}"
 OUT="${2:?output dir}"
 APP="$OUT/MAGS.app"
 VERSION="$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$(dirname "$0")/../../Cargo.toml" | head -1)"
+BUILD="${MAGS_BUILD_NUMBER:-${VERSION:-0.1.0}}"
+[[ "$BUILD" =~ ^[0-9]+([.][0-9]+){0,2}$ ]] || { echo "Invalid build number" >&2; exit 2; }
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 if [[ -d "$BIN/semantic" ]]; then cp -R "$BIN/semantic" "$APP/Contents/Resources/"; fi
@@ -27,7 +29,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>MAGSAccountRunner</key><true/>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${VERSION:-0.1.0}</string>
-  <key>CFBundleVersion</key><string>${VERSION:-0.1.0}</string>
+  <key>CFBundleVersion</key><string>${BUILD}</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSMicrophoneUsageDescription</key><string>Voice Quick Edit records your voice while you hold the push-to-talk key and turns it into a prompt.</string>
@@ -52,6 +54,7 @@ codesign --force --deep --sign - "$APP"
 bash "$ROOT/tools/macos/sign-local.sh" "$APP"
 codesign --verify --deep --strict "$APP"
 python3 "$ROOT/tools/macos/check_tools.py" "$APP/Contents/MacOS/gamedev-studio-mcp"
+python3 "$ROOT/tools/macos/check_preflight.py" "$APP/Contents/MacOS/gamedev-studio"
 # The hosted Mac can be a VM without Metal. Distinguish that condition
 # from a startup, layout or paint failure on a graphics-capable runner.
 if [[ "${GITHUB_ACTIONS:-}" == true ]]; then

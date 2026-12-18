@@ -7,6 +7,8 @@ use git2::{Delta, FileMode, Repository, RepositoryState};
 use serde::Serialize;
 use std::path::Path;
 
+mod publication;
+
 const LIMIT: usize = 1500000;
 
 #[derive(Serialize)]
@@ -26,6 +28,8 @@ struct FileChange {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Offer {
+    #[serde(skip)]
+    acceptance: verification::Accepted,
     id: String,
     title: String,
     branch: String,
@@ -42,7 +46,7 @@ struct Offer {
 
 fn encode(plan: &Offer) -> Result<String> {
     let body = serde_json::to_string(plan)?;
-    ensure!(body.len() <= LIMIT, "Review a large change on the Mac");
+    ensure!(body.len() <= LIMIT, "Review a large change on the desktop");
     Ok(body)
 }
 
@@ -57,14 +61,14 @@ fn branch_head(repo: &Repository, idea: &str) -> Result<String> {
 fn clean(root: &Path, repo: &Repository, base: git2::Oid, head: git2::Oid) -> Result<()> {
     ensure!(
         repo.state() == RepositoryState::Clean && !repo.is_bare() && !repo.is_worktree(),
-        "Finish the current Git operation on Mac"
+        "Finish the current Git operation on the desktop"
     );
     // Users who configured merge checks must keep their normal local hook flow.
-    for name in ["pre-merge-commit", "prepare-commit-msg", "commit-msg"] {
+    for name in ["pre-merge-commit", "prepare-commit-msg", "commit-msg", "reference-transaction"] {
         let hook = git(root, &["rev-parse", "--git-path", &format!("hooks/{name}")])?;
         ensure!(
             !root.join(hook.trim()).exists(),
-            "Run configured Git hooks on Mac"
+            "Run configured Git hooks on the desktop"
         );
     }
     gitops::preserve_worktree(root, base, head)
@@ -103,7 +107,7 @@ fn changes(
             Delta::Added => "added",
             Delta::Deleted => "deleted",
             Delta::Modified => "modified",
-            _ => bail!("Resolve special changes on Mac"),
+            _ => bail!("Resolve special changes on the desktop"),
         };
         let file = if d.status() == Delta::Deleted {
             d.old_file()
@@ -131,7 +135,7 @@ fn changes(
         for side in [d.old_file(), d.new_file()] {
             ensure!(
                 matches!(side.mode(), FileMode::Unreadable | FileMode::Blob),
-                "Links, executable files and submodules require the Mac"
+                "Review links, executable files and submodules on the desktop"
             );
         }
         if d.status() == Delta::Added {
@@ -185,7 +189,7 @@ fn changes(
             Some(mut patch) if !patch.delta().flags().is_binary() => {
                 let (_, plus, minus) = patch.line_stats()?;
                 let bytes = patch.to_buf()?;
-                ensure!(bytes.len() <= budget, "Review large changes on Mac");
+                ensure!(bytes.len() <= budget, "Review large changes on the desktop");
                 budget -= bytes.len();
                 (
                     Some({
@@ -261,7 +265,7 @@ impl Studio {
                             .ok()
                             .flatten()
                             .is_some()
-                        && self.executing.lock().insert(id.clone())
+                        && self.reserve_execution(&id)
                     {
                         let _slot=self.executing_reservation(&id);
                         self.clone().resolve_new_block(&id).await;
@@ -328,7 +332,7 @@ impl Studio {
 
     fn merge_offer(&self, idea: &str) -> Result<Offer> {
         self.require_upstream_merges(idea)?;
-        self.verified(idea)?;
+        let (proof, acceptance)=self.verified_with_receipts(idea)?;
         ensure!(
             !idea.is_empty()
                 && idea.len() <= 128
@@ -398,6 +402,9 @@ impl Studio {
             })
             .collect();
         let (branch, base, head): (String, String, String) = serde_json::from_str(&pin)?;
+        ensure!(proof.checked.to_string()==checked && proof.head==head
+            && proof.inputs.base==base && proof.inputs.branch==branch,
+            "Branches changed since the checks");
         ensure!(
             !branch.starts_with("studio/") && branch.len() <= 180,
             "Use the game branch"
@@ -407,7 +414,7 @@ impl Studio {
         let (b, h) = (git2::Oid::from_str(&base)?, git2::Oid::from_str(&head)?);
         ensure!(
             repo.graph_descendant_of(h, b)?,
-            "Resolve diverged branches on Mac"
+            "Resolve diverged branches on the desktop"
         );
         clean(root, &repo, b, h)?;
         let (files, notices) = changes(root, &repo, b, h)?;
@@ -427,6 +434,7 @@ impl Studio {
             "Invalid title"
         );
         Ok(Offer {
+            acceptance,
             id: idea.to_owned(),
             title,
             branch,
@@ -445,17 +453,17 @@ impl Studio {
     pub(super) fn merge_restriction(&self, idea: &str) -> Option<&'static str> {
         let err = self.merge_offer(idea).and_then(|p| encode(&p)).err()?;
         Some(match err.to_string().as_str() {
-            "Resolve diverged branches on Mac" => "diverged",
+            "Resolve diverged branches on the desktop" => "diverged",
             "Branches changed since the checks" => "changed",
             "Staged changes" => "staged",
             "Overlapping local edits" => "overlap",
             "An untracked or ignored file is in the way" => "untracked",
             "Team approval required" => "team",
             "Resolve pending reviews first" => "reviews",
-            "Run configured Git hooks on Mac" => "hooks",
-            "Finish the current Git operation on Mac" => "operation",
-            "Review large changes on Mac"
-            | "Review a large change on the Mac"
+            "Run configured Git hooks on the desktop" => "hooks",
+            "Finish the current Git operation on the desktop" => "operation",
+            "Review large changes on the desktop"
+            | "Review a large change on the desktop"
             | "No changes or too many files" => "size",
             "Workflow blocked or paused" => "paused",
             _ => "restricted",
@@ -501,7 +509,8 @@ impl Studio {
         if self.db.meta_get(ticket)?.is_some() {
             return Ok(());
         }
-        let _write=self.write_guard("project")?;
+        let _write=self.checked_project_write()?;
+        if self.db.meta_get(ticket)?.is_some() { return Ok(()); }
         let plan = match self.merge_offer(idea) {
             Ok(plan)
                 if encode(&plan).is_ok_and(|v| crate::phone_assets::digest(&v) == expected) =>
@@ -514,62 +523,24 @@ impl Studio {
             }
         };
         self.team_merge_check(idea)?;
-        let root = &self.paths.root;
-        let title = plan.title.clone();
-        let message = format!("Merge {title} ({idea}) from MAGS");
-        let record = self
-            .db
-            .commit_phone_merge(idea, &title, plan.checked, ticket, || {
-                // Construct a two-parent commit with exactly the reviewed tree.
-                // Git may only fast-forward to that commit. It cannot auto-resolve
-                // a changed base, include the index, or overwrite an ignored file.
-                let repo = Repository::open(root)?;
-                let tree = repo
-                    .find_commit(git2::Oid::from_str(&plan.head)?)?
-                    .tree_id()
-                    .to_string();
-                let mut args = gitops::identity_args(root);
-                args.extend([
-                    "commit-tree",
-                    &tree,
-                    "-p",
-                    &plan.base,
-                    "-p",
-                    &plan.head,
-                    "-m",
-                    &message,
-                ]);
-                let prepared = git(root, &args)?.trim().to_owned();
-                let commit = repo.find_commit(git2::Oid::from_str(&prepared)?)?;
-                ensure!(
-                    commit.tree_id().to_string() == tree
-                        && commit.parent_count() == 2
-                        && commit.parent_id(0)?.to_string() == plan.base
-                        && commit.parent_id(1)?.to_string() == plan.head,
-                    "Unexpected merge commit"
-                );
-                clean(
-                    root,
-                    &repo,
-                    git2::Oid::from_str(&plan.base)?,
-                    git2::Oid::from_str(&plan.head)?,
-                )?;
-                let branch = repo.head()?;
-                ensure!(
-                    branch.is_branch()
-                        && branch.shorthand()? == plan.branch
-                        && branch.peel_to_commit()?.id().to_string() == plan.base
-                        && branch_head(&repo, idea)? == plan.head,
-                    "Review changed branches"
-                );
-                super::evidence::advance(root,&plan.branch,&plan.base,&prepared)?;
-                Ok(prepared)
-            })?;
-        if let Some(commit) = record {
+        let Some(intent)=self.prepare_phone_merge(&plan,expected,ticket)? else{return Ok(())};
+        let published=match self.apply_phone_publication(&intent) {
+            Ok(applied)=>applied,
+            Err(error)=>{
+                // An interrupted ref commit may have taken effect. Reconcile
+                // under the same project lock before reporting a failure.
+                self.reconcile_phone_locked().context("Inspect the interrupted phone merge. Local edits were preserved.")?;
+                if self.db.meta_get(ticket)?.as_deref()!=Some("started") {return Err(error);}
+                true
+            }
+        };
+        if published {
+            let title=plan.title;
+            let commit=intent.commit;
             self.docs_on_merge(idea,&title,&commit);
             self.toast(
                 "Merged from Companion",
-                &format!("{title} — use Undo merge on this Mac to revert it."),
+                &format!("{title} — use Undo merge on this desktop to revert it."),
             );
             let message = format!("merged into your branch ({})", &commit[..8]);
             self.log(Level::Info, "git", format!("{idea}: {message}"));
@@ -591,19 +562,314 @@ mod tests {
     use crate::dag::TaskNode;
     use crate::worktree::{commit_all, tests::init_repo};
     use std::fs;
+    const REMOVED: &str = "Assets/_Project/Scripts/Removed.cs";
     const SCRIPT: &str = "Assets/_Project/Scripts/A.cs";
     const EXTRA: &str = "Assets/_Project/Scripts/Orchard.cs";
 
     async fn fixture() -> (tempfile::TempDir, Arc<Studio>, String) {
+        fixture_with_qa(false).await
+    }
+
+    async fn interrupted(at: &'static str) -> Result<(tempfile::TempDir, crate::db::publication::Intent)> {
+        let (dir, s, id) = fixture_variant(false,at=="deletion").await;
+        let at=if at=="deletion" {"checkout"} else {at};
+        let plan = s.merge_offer(&id)?;
+        let expected = crate::phone_assets::digest(&encode(&plan)?);
+        let ticket = "mags-desktop-run:interrupted";
+        {
+            let _guard=s.write_guard("project")?;
+            let p=s.prepare_phone_merge(&plan, &expected, ticket)?.context("not staged")?;
+            if at!="intent" {
+                publication::STOP.set(Some(at));
+                let result=s.apply_phone_publication(&p);
+                publication::STOP.set(None);
+                assert_eq!(result.unwrap_err().to_string(),format!("interrupted after {at}"));
+            }
+        }
+        let pending = s.db.phone_publication()?.context("journal lost across rollback")?;
+        assert!(s.db.meta_get(ticket)?.is_none());
+        assert!(s.main_merge_commit(&id).is_none());
+        s.shutdown().await;
+        drop(s);
+        Ok((dir,pending))
+    }
+
+    async fn reopen(root: &Path) -> Result<Arc<Studio>> {
+        let (tx, _) = crate::events::channel();
+        let mut config=StudioConfig::default();
+        config.harness.notifications=false;
+        Studio::open(root,config,tx).await
+    }
+
+    #[tokio::test]
+    async fn publication_before_ref_recovers_checkout_without_reusing_approval() -> Result<()> {
+        for boundary in ["intent","checkout"] {
+            let (dir,p)=interrupted(boundary).await?;
+            let root=dir.path();
+            assert_eq!(git(root,&["rev-parse","HEAD"])?.trim(),p.base);
+            assert_eq!(root.join(EXTRA).exists(),boundary=="checkout");
+            let ignored=fs::read_to_string(root.join(".gitignore"))?+"# unrelated user edit\n";
+            fs::write(root.join(".gitignore"),&ignored)?;
+            let s=reopen(root).await?;
+            assert!(s.db.phone_publication()?.is_none());
+            assert_eq!(s.db.meta_get(&p.ticket)?.as_deref(),Some("stale"));
+            assert!(s.main_merge_commit(&p.idea).is_none());
+            assert_eq!(git(root,&["rev-parse","HEAD"])?.trim(),p.base);
+            assert_eq!(fs::read_to_string(root.join(SCRIPT))?,"class A {}\n");
+            assert_eq!(fs::read_to_string(root.join(".gitignore"))?,ignored);
+            assert!(!root.join(EXTRA).exists());
+            assert!(git(root,&["diff","--cached","--name-only"])?.is_empty());
+            s.approve_phone_merge(&p.idea,&p.offer,&p.ticket)?;
+            assert!(s.main_merge_commit(&p.idea).is_none());
+            assert_eq!(s.db.tasks(&p.idea)?[0].0.status,TaskStatus::Done);
+            assert!(crate::models::auto_merge_blocked(&s.db,&p.idea));
+            assert!(s.apply_to_main(&p.idea,true).unwrap_err().to_string().contains("Review and approve"));
+            let fresh=crate::phone_assets::digest(&encode(&s.merge_offer(&p.idea)?)?);
+            s.approve_phone_merge(&p.idea,&fresh,"mags-desktop-run:reviewed-again")?;
+            assert_eq!(s.db.meta_get("mags-desktop-run:reviewed-again")?.as_deref(),Some("started"));
+            assert_eq!(s.db.meta_get(&p.ticket)?.as_deref(),Some("stale"));
+            s.shutdown().await;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn publication_after_ref_repairs_only_the_receipt_and_ticket() -> Result<()> {
+        let (dir,p)=interrupted("ref").await?;
+        let root=dir.path();
+        assert_eq!(git(root,&["rev-parse","HEAD"])?.trim(),p.commit);
+        fs::write(root.join(SCRIPT),"user changes after the approved merge")?;
+        git(root,&["add",SCRIPT])?;
+        let staged=git(root,&["diff","--cached"])?;
+        let s=reopen(root).await?;
+        assert!(s.db.phone_publication()?.is_none());
+        s.db.fail_phone_publication(&p.ticket)?;
+        assert_eq!(s.main_merge_commit(&p.idea).as_deref(),Some(p.commit.as_str()));
+        assert_eq!(s.db.meta_get(&p.ticket)?.as_deref(),Some("started"));
+        s.recover_phone_publication()?;
+        s.approve_phone_merge(&p.idea,&p.offer,&p.ticket)?;
+        assert_eq!(git(root,&["rev-parse","HEAD"])?.trim(),p.commit);
+        assert_eq!(git(root,&["diff","--cached"])?,staged);
+        assert_eq!(fs::read_to_string(root.join(SCRIPT))?,"user changes after the approved merge");
+        s.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn publication_preserves_intervening_edits_and_requires_review_on_ambiguous_state() -> Result<()> {
+        let (dir,p)=interrupted("checkout").await?;
+        let root=dir.path();
+        fs::write(root.join(EXTRA),"user edited the added file")?;
+        let staged=git(root,&["diff","--cached"])?;
+        let s=reopen(root).await?;
+        assert!(s.db.phone_publication()?.is_some());
+        s.db.fail_phone_publication(&p.ticket)?;
+        assert!(s.db.meta_get(&p.ticket)?.is_none());
+        assert!(s.recover_phone_publication().is_err());
+        assert!(s.save_point(Some("must not include a pending merge")).is_err());
+        assert!(s.merge_to_main(&p.idea).is_err());
+        assert_eq!(git(root,&["diff","--cached"])?,staged);
+        assert_eq!(fs::read_to_string(root.join(EXTRA))?,"user edited the added file");
+        assert_eq!(git(root,&["rev-parse","HEAD"])?.trim(),p.base);
+        git(root,&["add",EXTRA])?;
+        let edited=git(root,&["diff","--cached"])?;
+        assert!(s.recover_phone_publication().is_err());
+        assert_eq!(git(root,&["diff","--cached"])?,edited);
+        assert_eq!(s.db.tasks(&p.idea)?[0].0.status,TaskStatus::Done);
+        s.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn publication_protects_late_ignored_files_on_desktop_and_phone_approval() -> Result<()> {
+        use crate::engine::evidence::BEFORE_INSTALL;
+        for phone in [false,true] {
+            let (dir,s,id)=fixture().await;
+            let root=dir.path();
+            let plan=s.merge_offer(&id)?;
+            let hash=crate::phone_assets::digest(&encode(&plan)?);
+            fs::write(root.join(".git/info/exclude"),format!("/{EXTRA}\n"))?;
+            BEFORE_INSTALL.set(Some(|root|fs::write(root.join(EXTRA),"new local ignored bytes").unwrap()));
+            if phone {
+                assert!(s.approve_phone_merge(&id,&hash,"mags-desktop-run:late-file").is_err());
+            } else {
+                assert!(s.merge_to_main(&id).is_err());
+            }
+            assert!(BEFORE_INSTALL.take().is_none());
+            assert_eq!(git(root,&["check-ignore","--no-index",EXTRA])?.trim(),EXTRA);
+            assert_eq!(fs::read_to_string(root.join(EXTRA))?,"new local ignored bytes");
+            assert_eq!(fs::read_to_string(root.join(SCRIPT))?,"class A {}\n");
+            assert_eq!(git(root,&["rev-parse","HEAD"])?.trim(),plan.base);
+            assert!(git(root,&["diff","--cached","--name-only"])?.is_empty());
+            assert!(s.main_merge_commit(&id).is_none());
+            s.shutdown().await;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn publication_rollback_refuses_an_ignored_file_created_after_the_final_preflight() -> Result<()> {
+        use crate::engine::evidence::BEFORE_INSTALL;
+        let (dir,p)=interrupted("deletion").await?;
+        let root=dir.path();
+        let staged=git(root,&["diff","--cached"])?;
+        fs::write(root.join(".git/info/exclude"),format!("/{REMOVED}\n"))?;
+        BEFORE_INSTALL.set(Some(|root|fs::write(root.join(REMOVED),"ignored file arrived during recovery").unwrap()));
+        let s=reopen(root).await?;
+        assert!(BEFORE_INSTALL.take().is_none());
+        assert!(s.db.phone_publication()?.is_some());
+        assert!(s.db.meta_get(&p.ticket)?.is_none());
+        assert_eq!(git(root,&["rev-parse","HEAD"])?.trim(),p.base);
+        assert_eq!(git(root,&["diff","--cached"])?,staged);
+        assert_eq!(fs::read_to_string(root.join(REMOVED))?,"ignored file arrived during recovery");
+        assert_eq!(fs::read_to_string(root.join(EXTRA))?,"class Orchard {}\n");
+        s.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn publication_does_not_overwrite_an_ignored_replacement_for_a_deleted_file() -> Result<()> {
+        let (dir,p)=interrupted("deletion").await?;
+        let root=dir.path();
+        assert!(!root.join(REMOVED).exists());
+        fs::write(root.join(".git/info/exclude"),format!("/{REMOVED}\n"))?;
+        fs::write(root.join(REMOVED),"local ignored work")?;
+        assert_eq!(git(root,&["check-ignore","--no-index",REMOVED])?.trim(),REMOVED);
+        let staged=git(root,&["diff","--cached"])?;
+        let s=reopen(root).await?;
+        assert!(s.recover_phone_publication().is_err());
+        assert_eq!(git(root,&["diff","--cached"])?,staged);
+        assert_eq!(fs::read_to_string(root.join(REMOVED))?,"local ignored work");
+        assert_eq!(git(root,&["rev-parse","HEAD"])?.trim(),p.base);
+        s.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn publication_preserves_staged_files_when_the_branch_moved_away_and_back() -> Result<()> {
+        let (dir,p)=interrupted("checkout").await?;
+        let root=dir.path();
+        let name=format!("refs/heads/{}",p.branch);
+        git(root,&["update-ref",&name,&p.commit,&p.base])?;
+        git(root,&["update-ref",&name,&p.base,&p.commit])?;
+        let staged=git(root,&["diff","--cached"])?;
+        let s=reopen(root).await?;
+        assert!(s.db.phone_publication()?.is_some());
+        assert!(s.recover_phone_publication().is_err());
+        assert_eq!(git(root,&["diff","--cached"])?,staged);
+        assert_eq!(git(root,&["rev-parse","HEAD"])?.trim(),p.base);
+        assert!(root.join(EXTRA).exists());
+        s.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn publication_final_transaction_rejects_late_changes_and_cold_replay() -> Result<()> {
+        let (dir, s, id) = fixture().await;
+        let peer = rusqlite::Connection::open(s.db.path())?;
+        // A separate writer wins *after* the last offer and team review.
+        // Neither the check timestamp nor verified-v1 changes in this race.
+        for (n, key) in [
+            format!("plan-v1:{id}"),
+            format!("plan-copy-v2:{id}"),
+            format!("inputs-v1:{id}:review"),
+            format!("output-v1:{id}:review"),
+            format!("team-pr:{id}"),
+            format!("cross-input-v1:{id}/review"),
+            String::new(),
+        ].into_iter().enumerate() {
+            let plan = s.merge_offer(&id)?;
+            let expected = crate::phone_assets::digest(&encode(&plan)?);
+            let ticket = format!("mags-desktop-run:late-change-{n}");
+            let mut p = s.prepare_phone_merge(&plan, &expected, &ticket)?.unwrap();
+            assert_eq!(encode(&s.merge_offer(&id)?)?, encode(&plan)?);
+            s.team_merge_check(&id)?;
+            if key.is_empty() {
+                p = s.db.phone_publication()?.unwrap();
+                assert!(p.live.is_none());
+            } else {
+                peer.execute("INSERT INTO meta(key,value) VALUES(?1,'changed')", [&key])?;
+            }
+            assert!(!s.db.finish_phone_publication(&p, false, || {
+                panic!("stale evidence must be rejected before touching Git")
+            })?);
+            assert_eq!(s.db.meta_get(&ticket)?.as_deref(), Some("stale"));
+            assert!(s.db.phone_publication()?.is_none());
+            assert!(s.main_merge_commit(&id).is_none());
+            assert_eq!(git(dir.path(), &["rev-parse", "HEAD"])?.trim(), plan.base);
+            assert!(!dir.path().join(EXTRA).exists());
+            if !key.is_empty() {
+                peer.execute("DELETE FROM meta WHERE key=?1", [&key])?;
+            }
+        }
+        assert_eq!(s.db.tasks(&id)?[0].0.status, TaskStatus::Done);
+        s.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn publication_ignores_unrelated_receipts_while_retaining_the_checked_offer() -> Result<()> {
+        let (dir, s, id) = fixture().await;
+        let plan = s.merge_offer(&id)?;
+        let expected = crate::phone_assets::digest(&encode(&plan)?);
+        let p = s.prepare_phone_merge(&plan, &expected, "mags-desktop-run:parallel")?.unwrap();
+        s.db.meta_set(&format!("output-v1:{id}-other:review"), "unrelated")?;
+        assert!(s.apply_phone_publication(&p)?);
+        assert_eq!(git(dir.path(), &["rev-parse", "HEAD"])?.trim(), p.commit);
+        assert_eq!(s.db.meta_get(&p.ticket)?.as_deref(), Some("started"));
+        s.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn publication_rejects_replaced_evidence_symbolic_destinations_and_changed_branch() -> Result<()> {
+        let (dir,s,id)=fixture().await;
+        let root=dir.path();
+        let plan=s.merge_offer(&id)?;
+        let hash=crate::phone_assets::digest(&encode(&plan)?);
+        let p=s.prepare_phone_merge(&plan,&hash,"mags-desktop-run:guard")?.unwrap();
+        s.db.meta_set(&format!("verified-v1:{id}"),"{}")?;
+        assert!(s.apply_phone_publication(&p).is_err());
+        assert_eq!(git(root,&["rev-parse","HEAD"])?.trim(),plan.base);
+        git(root,&["branch","other",&plan.base])?;
+        git(root,&["symbolic-ref","HEAD","refs/heads/other"])?;
+        assert!(s.recover_phone_publication().is_err());
+        git(root,&["symbolic-ref","refs/heads/main","refs/heads/other"])?;
+        assert!(s.recover_phone_publication().is_err());
+        assert!(s.db.meta_get(&p.ticket)?.is_none());
+        assert!(s.main_merge_commit(&id).is_none());
+        assert_eq!(git(root,&["rev-parse","HEAD"])?.trim(),plan.base);
+        assert!(!root.join(EXTRA).exists());
+        s.shutdown().await;
+        Ok(())
+    }
+
+    async fn fixture_with_qa(signed: bool) -> (tempfile::TempDir, Arc<Studio>, String) {
+        fixture_variant(signed,false).await
+    }
+
+    async fn fixture_variant(signed: bool, deletion: bool) -> (tempfile::TempDir, Arc<Studio>, String) {
         let dir = init_repo();
+        if deletion { fs::write(dir.path().join(REMOVED),"class Removed {}").unwrap(); }
         fs::write(
             dir.path().join(".gitignore"),
             "/worktrees/\n/.gamedev-studio/\n/Library/\n/_Staging/\n",
         )
         .unwrap();
+        let mut config=StudioConfig::default();
+        config.harness.notifications=false;
+        if signed {
+            fs::create_dir_all(dir.path().join("ProjectSettings")).unwrap();
+            fs::write(dir.path().join("ProjectSettings/ProjectVersion.txt"),"m_EditorVersion: 6000.0.0f1").unwrap();
+            fs::write(dir.path().join(format!("{SCRIPT}.meta")),"guid: 77b15aa6f0504e78be5905dc868af666\n").unwrap();
+            config.unity.version="fixture-runner".into();
+            config.autopilot.enabled=true;
+            config.autopilot.auto_merge_to_main=false;
+            config.autopilot.stop_on_failure=false;
+        }
         commit_all(dir.path(), "ignore local state").unwrap();
         let (tx, _rx) = crate::events::channel();
-        let studio = Studio::open(dir.path(), StudioConfig::default(), tx)
+        let studio = Studio::open(dir.path(), config, tx)
             .await
             .unwrap();
         let id = studio
@@ -615,6 +881,14 @@ mod tests {
                 None,
             )
             .unwrap();
+        if signed {
+            let mut bp=crate::blueprint::quick_edit_blueprint("Collect ten pears");
+            bp.tasks[0].id="review".into();
+            bp.tasks[0].role=Role::QaTelemetry;
+            bp.tasks[0].contract.checks=vec!["console".into(),"owner-review".into()];
+            bp.activated_agents=vec![Role::QaTelemetry];
+            studio.db.set_blueprint(&id,&bp).unwrap();
+        }
         studio.db.set_gate(&id, GateState::Approved).unwrap();
         let task = TaskNode {
             id: "review".into(),
@@ -629,12 +903,15 @@ mod tests {
         studio.db.save_tasks(&id, &[task], None).unwrap();
         studio.worktrees.ensure(Role::QaTelemetry,&id).unwrap();
         let wt = studio.worktrees.ensure_integration(&id).unwrap();
+        if deletion { fs::remove_file(wt.path.join(REMOVED)).unwrap(); }
         fs::write(
             wt.path.join(SCRIPT),
             "class A { public const int Goal = 10; }\n",
         )
         .unwrap();
-        fs::write(wt.path.join(EXTRA), "class Orchard {}\n").unwrap();
+        if !signed {
+            fs::write(wt.path.join(EXTRA), "class Orchard {}\n").unwrap();
+        }
         commit_all(&wt.path, "ten pears").unwrap();
         studio.clone().merge_queue(&id,false).await;
         // The offer can display a legacy report without any diagnostic rows,
@@ -643,6 +920,75 @@ mod tests {
         (dir, studio, id)
     }
 
+
+    #[tokio::test]
+    async fn delayed_signed_qa_resumes_the_exact_candidate_without_replaying_work() -> Result<()> {
+        use ring::{rand::SystemRandom,signature::{Ed25519KeyPair, KeyPair}};
+        use serde_json::{json,Value};
+        let data=tempfile::tempdir()?;
+        // Test-local trust. Never write to the actual machine's QA keys.
+        verification::TEST_QA_DATA.with(|d| d.replace(Some(data.path().to_path_buf())));
+        let (dir,s,id)=fixture_with_qa(true).await;
+        let wait=format!("qa-wait-v1:{id}");
+        let pending:Value=serde_json::from_str(&s.db.meta_get(&wait)?.with_context(||format!(
+            "Expected an offline QA wait, got {:?}",s.db.meta_get(&format!("merge-blocked:{id}"))))?)?;
+        let head=pending["head"].as_str().unwrap();
+        let run=pending["runs"][0]["archive"].as_str().unwrap();
+        let archive=s.paths.studio_dir().join("verification").join(head);
+        let folder=archive.join(run).join("acceptance");
+        let challenge=fs::read_dir(&folder)?.next().unwrap()?.path();
+        let key=crate::phone_assets::digest(&fs::read_to_string(&challenge)?);
+        let base=git(dir.path(),&["rev-parse","HEAD"])?;
+        let tasks=s.db.tasks(&id)?;
+        assert!(!s.resume_signed_qa(&id)?);
+        assert!(s.merge_offer(&id).is_err());
+        let pair=Ed25519KeyPair::from_pkcs8(
+            Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap().as_ref()).unwrap();
+        let hex=|bytes:&[u8]|bytes.iter().map(|b|format!("{b:02x}")).collect::<String>();
+        let pk=hex(pair.public_key().as_ref());
+        let body=serde_json::to_vec(&json!({"role":"console","challenge":key,"instance":"vm1",
+            "session":"session","outcome":"passed","assertions":25,"failures":0,"skipped":0,"inconclusive":0}))?;
+        let seal=pair.sign(&[b"MAGS-QA-v1\0".as_slice(),&body].concat());
+        fs::write(folder.join(format!("{key}.console.evidence.json")),&body)?;
+        fs::write(folder.join(format!("{key}.console.signature.json")),
+            serde_json::to_vec(&json!({"publicKey":pk,"signature":hex(seal.as_ref())}))?)?;
+        assert!(!s.resume_signed_qa(&id)?);
+        fs::create_dir(data.path().join("qa"))?;
+        let trust=data.path().join("qa/trust-v1.json");
+        fs::write(&trust,serde_json::to_vec(&json!({"console":[pk]}))?)?;
+        let pause=format!("mags-pause:{id}");
+        s.db.meta_set(&pause,"1")?;
+        assert!(!s.resume_signed_qa(&id)?);
+        s.db.meta_delete(&pause)?;
+        s.cfg.write().autopilot.auto_merge_to_main=true;
+        assert!(!s.resume_signed_qa(&id)?,"A changed policy must invalidate the waiting proof");
+        s.cfg.write().autopilot.auto_merge_to_main=false;
+        s.service_integrations().await?;
+        let proof=s.verified(&id)?;
+        assert_eq!(proof.head,head);
+        assert_eq!(serde_json::to_value(&proof.runs)?,pending["runs"]);
+        assert_eq!(fs::read_dir(archive)?.count(),1);
+        assert_eq!(s.db.tasks(&id)?[0].0.attempts,tasks[0].0.attempts);
+        assert!(s.db.meta_get(&wait)?.is_none());
+        assert!(!s.resume_signed_qa(&id)?);
+        assert!(!s.qa_allows_automatic_merge(&id));
+        let offer=s.merge_offer(&id)?;
+        let expected=crate::phone_assets::digest(&encode(&offer)?);
+        let log=folder.parent().unwrap().join("Compile.log");
+        let original=fs::read(&log)?;
+        fs::write(&log,"a different compile")?;
+        assert!(offer.acceptance.recheck(dir.path()).is_err());
+        fs::write(&log,original)?;
+        offer.acceptance.recheck(dir.path())?;
+        fs::write(&trust,b"{}")?;
+        assert!(offer.acceptance.recheck(dir.path()).is_err());
+        s.approve_phone_merge(&id,&expected,"qa-revoked")?;
+        assert_eq!(git(dir.path(),&["rev-parse","HEAD"])?,base);
+        assert_eq!(s.db.meta_get("qa-revoked")?.as_deref(),Some("stale"));
+        s.shutdown().await;
+        verification::TEST_QA_DATA.with(|d| d.replace(None));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn integration_poll_finishes_once_after_transient_holds_clear() {

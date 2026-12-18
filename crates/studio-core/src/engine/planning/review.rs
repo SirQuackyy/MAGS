@@ -36,7 +36,9 @@ impl Progress {
 }
 impl Studio {
     pub(in crate::engine) fn enroll_direct(&self, id: &str) -> Result<()> {
-        if self.can_automate().is_ok_and(|p| p.auto_approve_blueprints) {
+        // Record the owner's automation policy now even if the first disk
+        // reading is pending. Actual approval still uses can_automate().
+        if self.can_continue_automation().is_ok_and(|p| p.auto_approve_blueprints) {
             self.db.meta_set(&format!("auto-plan:{id}"), "enabled")?;
         }
         Ok(())
@@ -96,6 +98,7 @@ impl Studio {
         let this = self.clone();
         let id = row.id.clone();
         let class = router::classify(&row.prompt, &[]);
+        let Some(_claim) = self.draining.enter() else { return };
         if !self.autopilot.lock().revising.insert(id.clone()){return;}
         let key=id.clone();let owner=self.clone();
         let slot=crate::engine::slots::on_exit(move||{
@@ -258,7 +261,7 @@ impl Studio {
                     session = Some(self.new_session(spec).await?);
                 }
                 let prompt=format!("{}\n{context}\nPreserve the requested scope, prerequisite IDs, verification obligations and constraints. Resolve actionable feedback in the plan. Do not relabel, remove tests or move requirements to bypass a gate.",blueprint::drafting_prompt(&row.prompt,c.kind,&suggested,&row.constraints,previous.as_ref()));
-                match crate::codex::agent::with_capacity(permit,self.draft(session.as_mut().unwrap(), &prompt, &ctl)).await {
+                match crate::codex::agent::with_capacity(permit,self.draft(session.as_mut().unwrap(), &prompt, &row.prompt, &ctl)).await {
                     Ok(bp) => bp,
                     Err(e) if best.is_some() => {
                         self.log(Level::Warn, "blueprint", format!("Revision stopped: {e:#}"));

@@ -1,4 +1,67 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+// Also runnable on a Foundation-only host without CryptoKit or UIKit:
+// swiftc -D MAGS_TRACE_TEST MAGS/Transport.swift Tests/Contract.swift -o trace-test
+private func traceWire() {
+    let base="https://account.invalid",id=UUID().uuidString.lowercased()
+    let first=CompanionIntents(),second=CompanionIntents()
+    func request(_ url:String,auth:Bool=true) -> URLRequest {
+        var row=URLRequest(url:URL(string:url)!)
+        if auth {row.setValue("Bearer fixture",forHTTPHeaderField:"Authorization")}
+        return row
+    }
+    func fields(_ value:CompanionTrace)->[Substring] {
+        var req=request(base+"/projects/demo/studio")
+        value.attach(to:&req,accountAPI:base)
+        let parts=req.value(forHTTPHeaderField:"traceparent")!.split(separator:"-")
+        precondition(parts.count==4 && parts[0]=="00" && parts[3]=="00")
+        precondition(parts[1].count==32 && parts[2].count==16)
+        for part in [parts[1],parts[2]] {
+            precondition(part.allSatisfy{"0123456789abcdef".contains($0)} && part.contains(where:{$0 != "0"}))
+        }
+        precondition(req.value(forHTTPHeaderField:"baggage")==nil && req.value(forHTTPHeaderField:"tracestate")==nil)
+        precondition(req.value(forHTTPHeaderField:"Authorization")=="Bearer fixture")
+        return parts
+    }
+    let trace=first.trace(id,scope:"project",target:"a"),parts=fields(trace)
+    let retried=fields(first.trace(id,scope:"project",target:"a"))
+    precondition(parts[1]==retried[1] && parts[2] != retried[2])
+    precondition(parts[1] != id.replacingOccurrences(of:"-",with:""))
+    for separate in [first.trace(id,scope:"project",target:"b"),first.trace(id,scope:"other",target:"a"),
+                     second.trace(id,scope:"project",target:"a"),CompanionTrace()] {
+        precondition(parts[1] != fields(separate)[1])
+    }
+    for _ in 0..<64 {_=first.trace(UUID().uuidString,scope:"project")}
+    precondition(parts[1] != fields(first.trace(id,scope:"project",target:"a"))[1])
+    for var outside in [request(base+"/oauth2/token"),request(base+"/credentials/test"),request(base+"/me"),
+                        request(base+"/projects/demo/jobs",auth:false),request("http://account.invalid/projects/x"),
+                        request(base+".invalid/projects/x"),request(base+"@other.invalid/projects/x"),
+                        request("https://provider.invalid/v1/projects/x")] {
+        trace.attach(to:&outside,accountAPI:base)
+        precondition(outside.value(forHTTPHeaderField:"traceparent")==nil)
+    }
+    // Invoke the production delegate on an unstarted task. No connection.
+    var outbound=request(base+"/projects/demo/repository")
+    trace.attach(to:&outbound,accountAPI:base)
+    let session=URLSession(configuration:.ephemeral)
+    let task=session.dataTask(with:outbound)
+    let redirect=HTTPURLResponse(url:outbound.url!,statusCode:307,httpVersion:nil,
+                                 headerFields:["Location":"https://provider.invalid/upload"])!
+    var followed=true
+    NoRedirect().urlSession(session,task:task,willPerformHTTPRedirection:redirect,
+                            newRequest:request("https://provider.invalid/upload")) {followed=$0 != nil}
+    precondition(!followed)
+    session.invalidateAndCancel()
+    print("PASS • W3C first-hop format, retry spans, isolated sessions, bounded retention and redirect refusal")
+}
+#if MAGS_TRACE_TEST
+@main struct TraceContract {
+    static func main() {traceWire()}
+}
+#else
 
 func check(_ condition:@autoclosure () throws -> Bool,_ message:String = #function) rethrows {
     if try !condition() {fatalError(message)}
@@ -8,6 +71,9 @@ func rejects(_ block:() throws -> Void) {
 }
 @main struct Contract {
     static func main() async throws {
+        traceWire()
+        try await authenticatedTraces()
+        try await actionConflicts()
         let aws = Profile.awsAccount
         try check(aws.checked() == aws)
         rejects { _ = try Profile(api: aws.api, origin: aws.origin, clientId: "untrusted", commit: aws.commit).checked() }
@@ -399,6 +465,14 @@ func rejects(_ block:() throws -> Void) {
             check(!Pickup(attempt:token,id:screen,commitref:nil,input:nil).valid)
             let accepted=Pickup(attempt:token,id:session,commitref:commit,input:token)
             check(accepted.valid && accepted.job=="cloud-"+session)
+            let returned:[String:Any]=["returned":true,"attempt":token,"id":session]
+            try accepted.verifyReturn(JSONSerialization.data(withJSONObject:returned))
+            try accepted.verifyReturn(JSONSerialization.data(withJSONObject:returned.merging(["duplicate":true]){$1}))
+            for bad:[String:Any] in [["returned":false],["attempt":stale.attempt],["id":screen],["returned":1]] {
+                rejects{try accepted.verifyReturn(JSONSerialization.data(withJSONObject:returned.merging(bad){$1}))}
+            }
+            rejects{try accepted.verifyReturn(JSONSerialization.data(withJSONObject:["returned":true]))}
+            rejects{try offer.verifyReturn(JSONSerialization.data(withJSONObject:returned))}
             print("PASS • interrupted pickup requires the exact attempt, verified dependencies and a complete claim receipt")
         }
         do {
@@ -576,6 +650,11 @@ func rejects(_ block:() throws -> Void) {
             check(decision.reserve(ticket,action:.merge,on:devices[0]))
             let reopened=DecisionIdentity(scope:space.scope,feed:screen,idea:merge.id,kind:"merge",digest:merge.digest,defaults:UserDefaults(suiteName:suite)!)
             check(reopened.pending(on:nil) && !reopened.reserve(UUID(),action:.merge,on:devices[0]))
+            reopened.releaseRejected(UUID(),action:.merge)
+            reopened.releaseRejected(ticket,action:.approve)
+            check(reopened.pending(on:nil))
+            reopened.releaseRejected(ticket,action:.merge)
+            check(!reopened.pending(on:nil) && reopened.reserve(ticket,action:.merge,on:devices[0]))
             let changed=DecisionIdentity(scope:space.scope,feed:screen,idea:merge.id,kind:"merge",digest:Data("changed".utf8).digest,defaults:prefs)
             check(!changed.pending(on:devices[0]))
             let plan=DecisionIdentity(scope:space.scope,feed:screen,idea:merge.id,kind:"plan",digest:merge.digest,defaults:prefs)
@@ -662,3 +741,200 @@ func rejects(_ block:() throws -> Void) {
         print("PASS • profile, input limits, durable replay, feed ordering, approvals, files, conflicts and digest checks")
     }
 }
+
+extension Contract {
+    static func actionConflicts() async throws {
+        func id()->String {UUID().uuidString.lowercased()}
+        func encode(_ object:Any)throws->Data {try JSONSerialization.data(withJSONObject:object)}
+        let project=try Profile.accountProject(id()),feed=id(),session=id(),target=id(),ticket=UUID()
+        let rejected=ticket.uuidString.lowercased(),other=id(),scope=String(repeating:"a",count:40)
+        let digest=String(repeating:"b",count:64)
+        let space=Workspace(scope:scope,head:Pointer(revision:2,digest:digest),
+                            manifest:Manifest(v:1,revision:2,parent:"",files:[]))
+        let device=DesktopDevice(reviewVersion:2,tool:nil,feed:feed,label:"Test",session:session,online:true,age:1,last:nil)
+        let path="desktop-requests/"+scope+"/"+feed
+        let command=["op":"start","id":rejected,"session":session,"prompt":"test"]
+        let body=try encode(command)
+        let winner:[String:Any]=["id":other,"op":"pause-task","state":"queued","revision":digest,"created":12345]
+        let conflict:[String:Any]=["v":1,"projectId":project.projectID,"scope":scope,"feed":feed,"requestId":rejected,
+                                   "winner":winner,"error":"a request is pending"]
+        var sends=0
+        func delivery(_ value:[String:Any]?) -> Transport {
+            Transport(profile:project,token:"offline") { request in
+                sends+=1
+                precondition(request.url?.path=="/v1/projects/"+project.projectID+"/"+path && request.httpMethod=="POST")
+                let sent=try JSONDecoder().decode([String:String].self,from:request.httpBody!)
+                precondition(sent==command)
+                guard let value else {throw URLError(.networkConnectionLost)}
+                return (try encode(value),HTTPURLResponse(url:request.url!,statusCode:409,httpVersion:nil,headerFields:nil)!)
+            }
+        }
+        do {
+            _=try await delivery(conflict).runOnDesktop(device,in:space,id:ticket,prompt:"test")
+            preconditionFailure("competing action accepted")
+        } catch let e as ActionConflict {
+            precondition(e.message.contains("Pause task") && e.message.contains(digest.prefix(12)))
+            precondition(e.message.contains("Refresh") && e.rejected==rejected && e.operation=="start")
+            precondition(!e.message.contains(other) && !e.message.contains("a request is pending"))
+        }
+        do {
+            _=try await delivery(nil).runOnDesktop(device,in:space,id:ticket,prompt:"test")
+            preconditionFailure("lost response confirmed")
+        } catch is URLError {}
+        precondition(sends==2)
+        let badRoutes:[(String,Any)]=[("projectId",id()),("scope",String(repeating:"0",count:40)),("feed",id()),
+                                      ("v",2),("v",true),("requestId",id()),("error","/private/raw/error"),
+                                      ("winner",NSNull()),("unreviewed",true)]
+        for (key,bad) in badRoutes {
+            var altered=conflict;altered[key]=bad
+            do {
+                _=try await delivery(altered).runOnDesktop(device,in:space,id:ticket,prompt:"test")
+                preconditionFailure("unexpected accepted response")
+            } catch Issue.conflict {}
+        }
+        let badWinners:[(String,Any)]=[("id",rejected),("id","invalid"),("op","private/branch"),("state","started"),
+                                       ("revision",digest+"\n"),("revision",NSNull()),("created",-1),("label","secret")]
+        for (key,bad) in badWinners {
+            var row=winner;row[key]=bad
+            var altered=conflict;altered["winner"]=row
+            let bytes=try encode(altered)
+            precondition(ActionConflict.desktop(bytes,profile:project,path:path,body:body)==nil)
+        }
+        let valid=try encode(conflict)
+        let legacy=try encode(["error":"a request is pending","winner":winner])
+        precondition(ActionConflict.desktop(legacy,profile:project,path:path,body:body)==nil)
+        let status=try encode(["op":"run-status","request":command])
+        precondition(ActionConflict.desktop(valid,profile:project,path:path,body:status)==nil)
+        precondition(ActionConflict.desktop(valid,profile:project,path:"commands",body:body)==nil)
+        precondition(ActionConflict.desktop(valid,profile:project,path:path+"/other",body:body)==nil)
+        precondition(ActionConflict.desktop(valid+Data(repeating:32,count:4096),profile:project,path:path,body:body)==nil)
+        var retry=conflict
+        retry["error"]="revision already requested"
+        retry["winner"]=["op":"retry","id":other,"state":"started","revision":digest]
+        let same=try encode(["op":"retry","id":rejected,"idea":"demo","revision":digest])
+        let mismatch=try encode(["op":"retry","id":rejected,"idea":"demo","revision":String(repeating:"c",count:64)])
+        let retryData=try encode(retry)
+        precondition(ActionConflict.desktop(retryData,profile:project,path:path,body:same)?.message.contains("already started a retry")==true)
+        precondition(ActionConflict.desktop(retryData,profile:project,path:path,body:mismatch)==nil)
+
+        let route="/projects/"+project.projectID+"/studio"
+        let change:[String:Any]=["op":"pause-auto","revision":3,"requestId":rejected,"target":target]
+        let head:[String:Any]=["v":1,"projectId":project.projectID,"target":target,"requestId":rejected,
+                               "revision":4,"error":"private provider output"]
+        let newer=try encode(head)
+        let result=ActionConflict.studio(newer,path:route,body:change)
+        precondition(result?.message.contains("revision 4")==true && result?.message.contains("private")==false)
+        var withWinner=head
+        withWinner["winner"]=["id":other,"op":"resume-auto","state":"waiting"]
+        let queued=try encode(withWinner)
+        precondition(ActionConflict.studio(queued,path:route,body:change)?.message.contains("Resume auto mode")==true)
+        precondition(ActionConflict.studio(queued,path:route+"/jobs",body:change)==nil)
+        let badHeads:[(String,Any)]=[("target",id()),("projectId",id()),("v",7),("requestId",id()),("revision",2),("revision",true),
+                                     ("winner",["op":"pause-auto","id":rejected,"state":"waiting"]),
+                                     ("winner",["op":"pause-workflow","id":other,"state":"waiting"]),
+                                     ("winner",["op":"unknown","id":other,"state":"started"])]
+        for (key,bad) in badHeads {
+            var altered=withWinner;altered[key]=bad
+            let bytes=try encode(altered)
+            precondition(ActionConflict.studio(bytes,path:route,body:change)==nil)
+        }
+        print("PASS • scoped desktop and Studio conflicts, revision display, privacy and no silent resubmission")
+        if let file=ProcessInfo.processInfo.environment["MAGS_TEST_CONFLICT_WIRE"] {
+            try conflictWire(Data(contentsOf:URL(fileURLWithPath:file)))
+        }
+    }
+    // Optional array of sanitized handler fixtures from both account services.
+    static func conflictWire(_ data:Data) throws {
+        let rows=try JSONSerialization.jsonObject(with:data) as! [[String:Any]]
+        var studio=false,desktop=false
+        for row in rows {
+            let path=row["path"] as! String,request=row["request"] as! [String:Any]
+            let reply=row["reply"] as! [String:Any]
+            let bytes=try JSONSerialization.data(withJSONObject:reply)
+            let conflict:ActionConflict?
+            if path.hasPrefix("/v1/projects/") {
+                let project=try Profile.accountProject(reply["projectId"] as! String)
+                let prefix="/v1/projects/"+project.projectID+"/"
+                precondition(path.hasPrefix(prefix))
+                let body=try JSONSerialization.data(withJSONObject:request)
+                conflict=ActionConflict.desktop(bytes,profile:project,path:String(path.dropFirst(prefix.count)),body:body)
+                desktop=true
+            } else {
+                conflict=ActionConflict.studio(bytes,path:path,body:request)
+                studio=true
+            }
+            guard let conflict else {preconditionFailure("unrecognized scoped conflict fixture")}
+            precondition(conflict.message.contains("Refresh") && conflict.operation==request["op"] as? String)
+            if let revision=reply["revision"] as? Int {precondition(conflict.message.contains("revision \(revision)"))}
+            if let win=reply["winner"] as? [String:Any],let digest=win["revision"] as? String {
+                precondition(conflict.message.contains(digest.prefix(12)))
+            }
+        }
+        precondition(studio && desktop)
+        print("PASS • \(rows.count) real account handler conflict replies across both paths")
+    }
+
+    static func authenticatedTraces() async throws {
+        let project=try Profile.accountProject(UUID().uuidString.lowercased())
+        let prefix="/projects/"+project.projectID+"/",trace=CompanionTrace()
+        var parents=Set<String>(),spans=Set<String>()
+        let body:[String:Any]=["op":"inspect","target":"fixture"]
+        for path in ["studio","jobs","jobs/demo/status","jobs/demo/repair","jobs/demo/offer","repository"] {
+            let read=path.hasSuffix("/status")
+            let req=try Transport.accountRequest(prefix+path,token:"fixture",method:read ? "GET":"POST",body:read ? nil:body,trace:trace)
+            let parts=req.value(forHTTPHeaderField:"traceparent")!.split(separator:"-")
+            parents.insert(String(parts[1]));spans.insert(String(parts[2]))
+            precondition(req.value(forHTTPHeaderField:"Authorization")=="Bearer fixture")
+            if read {precondition(req.httpBody==nil)}
+            else {
+                let saved=try JSONSerialization.jsonObject(with:req.httpBody!) as! [String:String]
+                precondition(saved==["op":"inspect","target":"fixture"])
+            }
+        }
+        precondition(parents.count==1 && spans.count==6)
+        let draft=try Draft.preview(commit:project.commit,width:32,height:32,seed:1,dress:false)
+        let intents=CompanionIntents()
+        var uploaded=0,submitted=0,roots=[String](),allSpans=Set<String>()
+        func client()->Transport {
+            Transport(profile:project,token:"fixture",intents:intents) {req in
+                let url=req.url!,parts=req.value(forHTTPHeaderField:"traceparent")!.split(separator:"-")
+                roots.append(String(parts[1]))
+                precondition(allSpans.insert(String(parts[2])).inserted)
+                let reply:Data
+                if url.path.contains("/objects/") {
+                    uploaded+=1
+                    precondition(req.httpBody==draft.payload)
+                    reply=try JSONSerialization.data(withJSONObject:["digest":draft.payload!.digest])
+                }else if url.path.hasSuffix("/commands") {
+                    submitted+=1
+                    let saved=try JSONSerialization.jsonObject(with:req.httpBody!) as! NSDictionary
+                    let expected=try JSONSerialization.jsonObject(with:JSONEncoder().encode(draft.command)) as! NSDictionary
+                    precondition(saved==expected)
+                    if submitted==1 {throw URLError(.networkConnectionLost)}
+                    let job=Job(id:draft.command.job,state:"queued",commit:project.commit,input:draft.command.input!,
+                                revision:1,index:0,plan:draft.command.plan!,outputs:[])
+                    reply=try JSONEncoder().encode(Event(seq:1,type:"submit",job:job))
+                }else{
+                    precondition(url.path.contains("/repository/"))
+                    reply=Data("{}".utf8)
+                }
+                return (reply,HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
+            }
+        }
+        do {try await client().deliver(draft);preconditionFailure("Missing dropped reply")} catch is URLError {}
+        try await client().deliver(draft)
+        precondition(uploaded==2 && submitted==2 && roots.count==4 && Set(roots).count==1)
+        _=try await client().repository(scope:project.commit,query:["action":"info"])
+        _=try await client().repository(scope:project.commit,query:["action":"live","after":0])
+        precondition(Set(roots).count==3 && allSpans.count==6)
+        let external=Profile(api:"https://mags-test.example.workers.dev",origin:"https://test.auth.us-east-1.amazoncognito.com",
+                             clientId:"abcde123",commit:project.commit)
+        let other=Transport(profile:external,token:"fixture") {req in
+            precondition(req.value(forHTTPHeaderField:"traceparent")==nil)
+            return (Data("{}".utf8),HTTPURLResponse(url:req.url!,statusCode:200,httpVersion:nil,headerFields:nil)!)
+        }
+        _=try await other.repository(scope:project.commit,query:["action":"info"])
+        print("PASS • authenticated account jobs, Studio and repository requests preserve command bytes and retry identity")
+    }
+}
+#endif

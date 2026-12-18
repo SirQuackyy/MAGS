@@ -20,14 +20,22 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential pkg-config \
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev \
             libfontconfig-dev libfreetype-dev
+      - name: Test portable package validation against disposable fixtures
+        run: python tools/portable/test_companion.py
+      - name: Verify desktop build features and Windows check isolation
+        run: python3 tools/ci/test_desktop_builds.py
       - name: Toolchain (rust-toolchain.toml)
         run: rustup toolchain install && rustup show
       - uses: Swatinem/rust-cache@v2
+      - name: Explore host transfers and compare dependency graphs
+        env:
+          PROPTEST_CASES: 1024
+        run: cargo test --locked --manifest-path tools/scheduler-checks/Cargo.toml
       - name: Test
         shell: bash
         run: |
           set -o pipefail
-          cargo test --workspace --no-fail-fast 2>&1 | tee test.log || { python3 tools/ci/annotate_cargo.py test.log; exit 1; }
+          cargo test --locked --workspace --no-fail-fast --features gamedev-studio/linux-desktop 2>&1 | tee test.log || { python3 tools/ci/annotate_cargo.py test.log; exit 1; }
       - name: Verify pinned Sculta installation and stdio MCP
         timeout-minutes: 5
         run: cargo test --locked -p toolchain-manager --test sculta_live -- --ignored
@@ -35,7 +43,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo build --release -p gamedev-studio -p studio-mcp --features gamedev-studio/linux-desktop 2>&1 | tee build.log || { python3 tools/ci/annotate_cargo.py build.log; exit 1; }
+          cargo build --locked --release -p gamedev-studio -p studio-mcp --features gamedev-studio/linux-desktop 2>&1 | tee build.log || { python3 tools/ci/annotate_cargo.py build.log; exit 1; }
       - name: Package gamedev-studio-linux-x64.tar.gz
         run: |
           bash tools/linux/package.sh target/release dist
@@ -48,6 +56,8 @@ jobs:
             bash "$RUNNER_TEMP/smoke/gamedev-studio-linux-x64/install.sh" --no-launch
           test -x "$RUNNER_TEMP/smoke/data/gamedev-studio/app/gamedev-studio"
           grep -q '^Exec="' "$RUNNER_TEMP/smoke/data/applications/gamedev-studio.desktop"
+      - name: Exercise the installed supervisor, preflight and standby cancellation
+        run: python3 tools/portable/smoke.py "$RUNNER_TEMP/smoke/data/gamedev-studio/app" --offline
       - name: Test both installed binaries and the glibc baseline
         run: bash tools/linux/check-runtime.sh "$RUNNER_TEMP/smoke/data/gamedev-studio/app"
       - name: Check the live Blender MCP proxy in a disposable display

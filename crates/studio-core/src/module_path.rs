@@ -1,5 +1,7 @@
 //! Carry a selected module path through the existing request/backlog pipeline.
 //! These hints cannot grant permissions or authorize a manual step.
+mod steps;
+pub use steps::{parse,tool_manifest,validate_steps,Intent,Step,MANIFEST};
 pub const PREFIX: &str = "Studio workflow • ";
 pub const STEPS: &str = "\nRequested Studio modules:\n";
 pub const MANUAL: &str = "user step: ";
@@ -16,6 +18,7 @@ pub fn review<'a>(
     let Some((_, list)) = prompt.rsplit_once(STEPS) else {
         return vec![];
     };
+    let structured=list.contains(MANIFEST);
     let tasks: Vec<_> = tasks.collect();
     let mut warnings = vec![];
     let mut previous: Option<(&str, Vec<&str>)> = None;
@@ -28,6 +31,10 @@ pub fn review<'a>(
         };
         if let Some(action) = hint.strip_prefix(MANUAL) {
             warnings.push(format!("Manual step • {name}: {action}"));
+            continue;
+        }
+        if structured && !tasks.is_empty() {
+            // v1 binds unique IDs to the approved graph in validate_steps.
             continue;
         }
         let tag = format!("[{name}]").to_lowercase();

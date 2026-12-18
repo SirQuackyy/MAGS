@@ -21,7 +21,10 @@ fn unit(v: &mut Vector) {
 fn cosine(a: &Vector, b: &Vector) -> i32 {
     (a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>() * 10000.).round() as i32
 }
-// Hierarchical navigable small world graph. Search wide only at level zero.
+// Keep the former approximate path available for reproducible comparisons only.
+// The production window is bounded to 512. Rebuilding this graph per query was
+// more expensive than exact scoring and could miss a true top-eight result.
+#[cfg(test)]
 // Keep the top layer sparse and cap the number of outgoing links per node.
 #[derive(Default)]
 struct Network {
@@ -29,6 +32,7 @@ struct Network {
     links: Vec<Vec<Vec<usize>>>,
     entry: usize,
 }
+#[cfg(test)]
 impl Network {
     fn beam(&self, q: &Vector, entry: usize, level: usize, ef: usize) -> Vec<(i32, usize)> {
         let first = (cosine(q, &self.vectors[entry]), entry);
@@ -96,34 +100,47 @@ impl Network {
         self.beam(q, at, 0, 32)
     }
 }
-pub(super) fn semantic(q: &HashSet<String>, sets: &[HashSet<String>]) -> Vec<(usize, usize)> {
-    if sets.len() < 3 {
-        return vec![];
-    }
-    let mut terms = HashMap::<&str, (usize, Vector)>::new();
-    for (i, doc) in sets.iter().enumerate() {
-        // A sparse signed random vector for each document. Words sharing
-        // multiple contexts become close even if they are spelled differently.
-        for key in doc {
-            let (count, v) = terms.entry(key).or_insert((0, [0.; D]));
-            *count += 1;
-            for j in 0..8 {
-                let h = hash(&(i, j));
-                v[(h as usize) % D] += if h >> 63 == 0 { 1. } else { -1. }
+/// The complete representation is immutable after build. Document positions and
+/// corpus frequencies both affect the weights, so a single insertion invalidates
+/// every vector. A deterministic limit also bounds adversarial vocabularies.
+#[derive(Default)]
+pub(super) struct Encoder {
+    terms: HashMap<String, (usize, Vector)>,
+    vectors: Vec<Vector>,
+}
+impl Encoder {
+    pub(super) fn build(sets: &[HashSet<String>]) -> Self {
+        if sets.len() < 3 {
+            return Self::default();
+        }
+        let mut out = Self::default();
+        for (i, doc) in sets.iter().enumerate() {
+            let basis = (0..8).map(|j| hash(&(i, j))).collect::<Vec<_>>();
+            for key in doc.iter().collect::<BTreeSet<_>>() {
+                if out.terms.len() >= 32768 && !out.terms.contains_key(key) {
+                    continue;
+                }
+                let (count, v) = out.terms.entry(key.clone()).or_insert((0, [0.; D]));
+                *count += 1;
+                for &h in &basis {
+                    v[(h as usize) % D] += if h >> 63 == 0 { 1. } else { -1. }
+                }
             }
         }
-    }
-    for (count, v) in terms.values_mut() {
-        unit(v);
-        let weight = ((sets.len() + 1) as f32 / (*count + 1) as f32).ln();
-        for x in v {
-            *x *= weight
+        for (count, v) in out.terms.values_mut() {
+            unit(v);
+            let weight = ((sets.len() + 1) as f32 / (*count + 1) as f32).ln();
+            for x in v {
+                *x *= weight;
+            }
         }
+        out.vectors = sets.iter().map(|doc| out.encode(doc)).collect();
+        out
     }
-    let encode = |doc: &HashSet<String>| {
+    fn encode(&self, doc: &HashSet<String>) -> Vector {
         let mut v = [0.; D];
         for key in doc.iter().collect::<BTreeSet<_>>() {
-            if let Some((_, data)) = terms.get(key.as_str()) {
+            if let Some((_, data)) = self.terms.get(key.as_str()) {
                 for (x, y) in v.iter_mut().zip(data) {
                     *x += y;
                 }
@@ -131,17 +148,21 @@ pub(super) fn semantic(q: &HashSet<String>, sets: &[HashSet<String>]) -> Vec<(us
         }
         unit(&mut v);
         v
-    };
-    let mut net = Network::default();
-    for doc in sets {
-        net.insert(encode(doc))
     }
-    net.search(&encode(q))
-        .into_iter()
-        .filter(|(s, _)| *s >= 3400)
-        .take(8)
-        .map(|(s, i)| (s as usize, i))
-        .collect()
+    pub(super) fn search(&self, q: &HashSet<String>) -> Vec<(usize, usize)> {
+        let needle = self.encode(q);
+        let mut top = BinaryHeap::with_capacity(9);
+        for (i, v) in self.vectors.iter().enumerate() {
+            let score = cosine(&needle, v);
+            if score >= 3400 {
+                top.push(Reverse((score as usize, i)));
+                if top.len() > 8 {
+                    top.pop();
+                }
+            }
+        }
+        top.into_sorted_vec().into_iter().map(|hit| hit.0).collect()
+    }
 }
 // MinHash banding limits comparisons. Confirm every hit with the actual
 // bigram Jaccard score so a hash collision cannot identify a duplicate.
@@ -208,6 +229,82 @@ mod tests {
         }
         assert_eq!(n.search(&n.vectors[35])[0].1, 35);
         assert!(n.links[n.entry].len() > 1);
+    }
+    fn corpus(size: usize) -> Vec<HashSet<String>> {
+        (0..size)
+            .map(|i| {
+                (0..35)
+                    .map(|j| format!("module-{}", (i * 41 + j * 7) % 313))
+                    .chain([format!("system-{i}")])
+                    .collect()
+            })
+            .collect()
+    }
+    #[test]
+    fn exact_matches_full_scan_and_stable_tie_order() {
+        for size in [0, 2, 3, 32, 128, 512] {
+            let sets = corpus(size);
+            let encoder = Encoder::build(&sets);
+            for q in sets.iter().step_by(11) {
+                let query = encoder.encode(q);
+                let mut expected = encoder
+                    .vectors
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, v)| {
+                        let score = cosine(&query, v);
+                        (score >= 3400).then_some((score as usize, i))
+                    })
+                    .collect::<Vec<_>>();
+                expected.sort_unstable_by(|a, b| b.cmp(a));
+                expected.truncate(8);
+                assert_eq!(encoder.search(q), expected);
+            }
+        }
+    }
+    #[test]
+    #[ignore = "isolated synthetic timing comparison, run with --ignored --nocapture"]
+    fn retrieval_benchmark() {
+        for size in [32, 72, 128, 256, 512] {
+            let sets = corpus(size);
+            let start = std::time::Instant::now();
+            let encoder = Encoder::build(&sets);
+            let build = start.elapsed();
+            let mut graph = Network::default();
+            let start = std::time::Instant::now();
+            for &v in &encoder.vectors {
+                graph.insert(v);
+            }
+            let graph_build = start.elapsed();
+            let start = std::time::Instant::now();
+            let exact = sets
+                .iter()
+                .take(32)
+                .map(|q| encoder.search(q))
+                .collect::<Vec<_>>();
+            let exact_time = start.elapsed();
+            let start = std::time::Instant::now();
+            let approx = sets
+                .iter()
+                .take(32)
+                .map(|q| {
+                    graph
+                        .search(&encoder.encode(q))
+                        .into_iter()
+                        .filter(|(s, _)| *s >= 3400)
+                        .take(8)
+                        .map(|(s, i)| (s as usize, i))
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>();
+            let approx_time = start.elapsed();
+            let matched = exact
+                .iter()
+                .zip(&approx)
+                .map(|(a, b)| a.iter().filter(|hit| b.contains(hit)).count())
+                .sum::<usize>();
+            println!("n={size} encode={build:?} graph_build={graph_build:?} exact32={exact_time:?} graph32={approx_time:?} recall={matched}/{}",exact.iter().map(Vec::len).sum::<usize>());
+        }
     }
     #[test]
     fn similar_wording_is_advisory() {

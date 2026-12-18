@@ -1,17 +1,18 @@
 //! Settings → Updates: the (at most daily) startup check, "Check now", and "Install update"
-//! (download + `SHA256SUMS` verification + rename-aside swap, then a detached step relaunches
-//! the new build once this process has exited). See `toolchain_manager::update`.
+//! (download, verify and install, then hand off to the restart watchdog).
+//! See `toolchain_manager::update`.
 //!
 //! State lives in a process-wide static so the UI can render it without new `Backend` fields;
 //! every change also emits a log event, which re-renders the window.
 
 use super::Backend;
 use anyhow::{bail, Context, Result};
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use studio_core::events::Level;
-use toolchain_manager::update::{self as up, AvailableUpdate, CheckOutcome, UpdateState, UpdateTarget, Version};
+use toolchain_manager::update::{self as up, AvailableUpdate, CheckOutcome, PendingStartup, UpdateState, UpdateTarget, Version};
 
 #[derive(Clone, Default)]
 pub struct UpdateUi {
@@ -28,6 +29,12 @@ pub struct UpdateUi {
 }
 
 static UI: OnceLock<Mutex<UpdateUi>> = OnceLock::new();
+// The watchdog waits for this writer to close on process exit.
+static RESTART_HANDOFF: OnceLock<std::process::ChildStdin> = OnceLock::new();
+
+pub fn startup_plan() -> Option<PendingStartup> {
+    UpdateState::load(&updates_dir().ok()?).pending_startup
+}
 
 fn ui() -> std::sync::MutexGuard<'static, UpdateUi> {
     UI.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
@@ -54,6 +61,48 @@ fn target() -> Result<UpdateTarget> {
     UpdateTarget::current().context("no published build for this platform; build from source instead")
 }
 
+async fn verify_update_projects(executable: &Path, projects: &BTreeMap<PathBuf, bool>) -> Result<()> {
+    for (root, require_adapter) in projects {
+        let result = tokio::time::timeout(
+            Duration::from_secs(60),
+            studio_proc::tokio_command(executable).arg("--mags-preflight").arg(root)
+                .kill_on_drop(true).output(),
+        ).await??;
+        if !result.status.success() || !crate::worker::accepts_probe(&result.stdout, root, *require_adapter) {
+            bail!("Updated desktop could not verify the local project and Companion connection.")
+        }
+    }
+    Ok(())
+}
+
+async fn pending_executable(pending: &PendingStartup) -> Result<PathBuf> {
+    let executable = std::env::current_exe().context("locating the running executable")?;
+    let verify_path = executable.clone();
+    let hash = tokio::task::spawn_blocking(move || toolchain_manager::sha256_file(&verify_path)).await??;
+    anyhow::ensure!(hash == pending.executable_sha256, "a different desktop executable opened");
+    Ok(executable)
+}
+
+async fn verify_started_update(backend: &Backend, dir: &Path, pending: PendingStartup) -> Result<Option<PendingStartup>> {
+    let executable = pending_executable(&pending).await?;
+    let mut retry = Duration::from_secs(15);
+    loop {
+        if UpdateState::load_checked(dir)?.pending_startup.as_ref() != Some(&pending) {
+            return Ok(None);
+        }
+        match verify_update_projects(&executable, &pending.projects).await {
+            Ok(()) => return Ok(Some(pending)),
+            Err(error) => {
+                backend.log(Level::Warn, "updates", format!(
+                    "The desktop opened. Previous version retained while Companion verification retries: {error:#}"
+                ));
+                tokio::time::sleep(retry).await;
+                retry = (retry * 2).min(Duration::from_secs(120));
+            }
+        }
+    }
+}
+
 fn describe(o: &CheckOutcome) -> (Level, String) {
     match o {
         CheckOutcome::UpToDate { latest } => (Level::Info, format!("up to date (latest release {latest})")),
@@ -70,16 +119,34 @@ impl Backend {
         self.studio().map(|s| s.running_count()).unwrap_or(0)
     }
 
-    /// Startup: delete what the previous update moved aside, then check if enabled and due.
-    pub fn updates_on_startup(self: &Arc<Self>) {
+    /// Called after the main window opens. Keep rollback files until startup checks pass.
+    pub fn updates_on_startup(self: &Arc<Self>, pending: Option<PendingStartup>) {
         let this = self.clone();
         self.rt.spawn(async move {
             // let the previous (just exiting) process release its files first
             tokio::time::sleep(Duration::from_secs(10)).await;
-            let state = tokio::task::spawn_blocking(|| -> Result<UpdateState> {
-                let dir = updates_dir()?;
-                let mut st = UpdateState::load(&dir);
-                if !st.pending_cleanup.is_empty() {
+            let Ok(dir) = updates_dir() else { return };
+            let verified = if let Some(pending) = pending {
+                match verify_started_update(&this, &dir, pending).await {
+                    Ok(verified) => verified,
+                    Err(error) => {
+                        this.log(Level::Warn, "updates",
+                            format!("Previous desktop kept for recovery. Startup verification could not complete: {error:#}"));
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let state = tokio::task::spawn_blocking(move || -> Result<UpdateState> {
+                let _guard = up::recovery::state_lock(&dir)?;
+                let mut st = UpdateState::load_checked(&dir)?;
+                let confirmed = verified.as_ref().is_some_and(|pending| st.acknowledge_startup(pending));
+                if confirmed {
+                    // Make the acknowledgement durable before destroying its rollback files.
+                    st.save(&dir)?;
+                }
+                if st.pending_startup.is_none() && !st.pending_cleanup.is_empty() {
                     let n = up::cleanup_previous(&mut st);
                     up::prune_downloads(&dir, None);
                     st.save(&dir)?;
@@ -90,11 +157,32 @@ impl Backend {
             .await;
             let Ok(Ok(st)) = state else { return };
             ui().last_check_ms = st.last_check_ms;
+            if let Some(message) = &st.last_recovery {
+                ui().error = Some(message.clone());
+                this.log(Level::Warn, "updates", message.clone());
+            }
             let cfg = this.config().updates;
             if cfg.check_on_startup && st.check_due(up::now_ms()) {
                 this.check_updates(cfg.repo);
             }
         });
+    }
+
+    fn update_projects(&self, require_companion: bool) -> BTreeMap<PathBuf, bool> {
+        let mut projects = BTreeMap::new();
+        let mut include = |root: PathBuf| {
+            let bound = require_companion && crate::app::SessionHost::bound(&root);
+            projects.insert(root, bound);
+        };
+        for (root, _, _, _) in self.engines.loaded() {
+            include(root);
+        }
+        for project in self.config().projects {
+            if crate::worker::pulse(&project.path).is_some() || crate::worker::background_enabled(&project.path) {
+                include(studio_core::config::ProjectPaths::new(&project.path).root);
+            }
+        }
+        projects
     }
 
     /// Ask GitHub for the latest stable release of `repo` (no-op while a check/install runs).
@@ -114,7 +202,8 @@ impl Backend {
                 up::validate_repo(&r)?;
                 let dir = updates_dir()?;
                 let out = up::fetch_latest(&r, &current_version(), target()?, &dir)?;
-                let mut st = UpdateState::load(&dir);
+                let _guard = up::recovery::state_lock(&dir)?;
+                let mut st = UpdateState::load_checked(&dir)?;
                 st.last_check_ms = up::now_ms();
                 st.latest_seen = match &out {
                     CheckOutcome::Available(a) => Some(a.version.clone()),
@@ -204,28 +293,52 @@ impl Backend {
             check_update_identity(installed, &candidate)?;
         }
         if candidate.is_dir(){candidate=candidate.join("Contents/MacOS/gamedev-studio")}
-        for (root,_,_,_) in self.engines.loaded(){
-            let result=tokio::time::timeout(Duration::from_secs(60),studio_proc::tokio_command(&candidate)
-              .arg("--mags-preflight").arg(root).kill_on_drop(true).output()).await??;
-            if !result.status.success(){bail!("Updated desktop failed its standby check. Current sessions are unchanged.")}
-        }
+        let adapter_installed=crate::worker::companion_paths(&exe).is_ok();
+        let projects = self.update_projects(adapter_installed);
+        verify_update_projects(&candidate, &projects).await?;
+        ui().installing = Some("Checking the updated desktop window…".into());
+        up::probe_update_window(&candidate).await?;
+        let hash_path = candidate.clone();
+        let executable_sha256 = tokio::task::spawn_blocking(move || toolchain_manager::sha256_file(&hash_path)).await??;
         let _=force;
         ui().installing=Some("Waiting for workers, planning and validation to checkpoint…".into());
         let drain=crate::worker::Drain::wait(self).await?;
+        ui().installing = Some("Rechecking the updated desktop before handing over…".into());
+        verify_update_projects(&candidate, &projects).await?;
+        anyhow::ensure!(drain.still_drained(self) && self.update_projects(adapter_installed) == projects,
+            "Open projects or Companion connections changed during update. The desktop is resuming.");
         ui().installing = Some(format!("Installing {}…", update.version));
         let version = update.version.clone();
         tokio::task::spawn_blocking(move || -> Result<()> {
             let dir = updates_dir()?;
+            let _guard = up::recovery::state_lock(&dir)?;
+            anyhow::ensure!(toolchain_manager::sha256_file(&candidate)? == executable_sha256,
+                "The staged executable changed after verification. The desktop is resuming.");
             let stamp = up::now_ms().to_string();
+            let startup = PendingStartup { generation: stamp.clone(), executable_sha256, projects };
+            let previous = UpdateState::load_checked(&dir)?;
+            anyhow::ensure!(previous.pending_startup.is_none() && RESTART_HANDOFF.get().is_none(),
+                "A desktop update is already awaiting startup confirmation");
+            let original_sha256 = toolchain_manager::sha256_file(&exe)?;
+            let watchdog = up::recovery::start(&exe, &dir)?;
             let applied = up::apply_update(&payload, &layout, t, &stamp)?;
-            let restart=(|| -> Result<()> {
-                let mut st=UpdateState::load(&dir);
+            let restart = (|| -> Result<()> {
+                let mut st = previous.clone();
                 st.pending_cleanup.extend(applied.moved_aside.iter().cloned());
+                st.pending_startup = Some(startup.clone());
+                st.last_recovery = None;
                 st.save(&dir)?;
-                up::relaunch(&applied)
+                let plan = up::recovery::LaunchPlan {
+                    applied: applied.clone(), layout: layout.clone(), startup, original_sha256,
+                };
+                let handoff = up::recovery::arm(watchdog, &plan)?;
+                RESTART_HANDOFF.set(handoff)
+                    .map_err(|_| anyhow::anyhow!("A desktop restart is already pending"))?;
+                Ok(())
             })();
             if let Err(error)=restart {
                 up::restore_update(&applied,&layout,&stamp)?;
+                previous.save(&dir).context("Original app restored. Could not reset the update record")?;
                 return Err(error.context("Could not launch update. Original installation restored."))
             }
             Ok(())

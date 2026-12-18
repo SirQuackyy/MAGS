@@ -136,8 +136,8 @@ struct AgentHome: View {
                 desktopPlans
                 HStack {
                     Button { editor.sheet = .desktops } label: {
-                        let online=studio.devices.filter(\.online)
-                        Label(studio.deviceError ? "Status unavailable" : studio.deviceCheck==nil ? "Checking Mac…" : online.isEmpty ? (account.onlineRunners.isEmpty ? "No Mac online" : "Check local copy") : online.count==1 ? "Mac connected" : "\(online.count) Macs online",systemImage:"desktopcomputer")
+                        let online=studio.devices.filter(\.connected)
+                        Label(studio.deviceError ? "Status unavailable" : studio.deviceCheck==nil ? "Checking desktop…" : online.isEmpty ? (account.onlineRunners.isEmpty ? "No desktop online" : "Check local copy") : online.count==1 ? online[0].name+" connected" : "\(online.count) desktops online",systemImage:"desktopcomputer")
                             .foregroundStyle(online.isEmpty ? Color.quiet : .signal)
                     }
                     Spacer()
@@ -172,14 +172,14 @@ struct AgentHome: View {
                     NavigationLink {
                         List {
                             if let plan=run.plan { DesktopReview(run:run,plan:plan,feed:feed.feed,scope:base.scope) }
-                            else { Label("Open this blueprint on the Mac to review it.",systemImage:"desktopcomputer") }
+                            else { Label("Open this blueprint on the desktop to review it.",systemImage:"desktopcomputer") }
                         }.navigationTitle(run.displayTitle).navigationBarTitleDisplayMode(.inline)
                     } label: {
                         VStack(alignment:.leading,spacing:10) {
                             StageLabel(title:studio.desktopName(feed.feed)+" · "+run.stateLabel,tone:.orange)
                             Text(run.displayTitle).font(.headline)
                             if let plan=run.plan { Text(plan.card.summary).lineLimit(3).foregroundStyle(Color.quiet) }
-                            Label(run.plan == nil ? "Review on Mac" : "Review blueprint",systemImage:"square.stack.3d.up").foregroundStyle(Color.linkBlue)
+                            Label(run.plan == nil ? "Review on desktop" : "Review blueprint",systemImage:"square.stack.3d.up").foregroundStyle(Color.linkBlue)
                         }.frame(maxWidth:.infinity,alignment:.leading).padding(14).background(Color.panel,in:RoundedRectangle(cornerRadius:10))
                     }.buttonStyle(.plain)
                 }
@@ -304,7 +304,7 @@ struct AgentHome: View {
             }.background(Color.panel,in:RoundedRectangle(cornerRadius:10))
             .overlay(RoundedRectangle(cornerRadius:10).stroke(Color.edge))
             if hasMac && device?.ready != true {
-                Text("This Mac is busy or offline. Reconnect or choose Cloud.").font(.caption).foregroundStyle(.orange)
+                Text("This desktop is busy or offline. Reconnect or choose Cloud.").font(.caption).foregroundStyle(.orange)
             }
         }.disabled(editor.sending).padding(.horizontal,13).padding(.bottom,10)
         .background(Color.chrome).overlay(alignment:.top){Divider()}
@@ -314,7 +314,7 @@ struct AgentHome: View {
             Button { editor.feed=nil } label: { Label("Cloud worker",systemImage:"icloud") }
             ForEach(studio.devices.filter(\.online)) { mac in
                 Button {editor.feed=mac.feed;editor.planning=true} label: {
-                    Label(mac.name+(mac.ready ? "" : mac.online ? " · Busy":" · Offline"),systemImage:"desktopcomputer")
+                    Label(mac.name+(mac.ready ? "" : !mac.sourceValid ? " · Unavailable" : mac.connected ? " · Busy":" · Offline"),systemImage:"desktopcomputer")
                 }.disabled(!mac.ready)
             }
             ForEach(AccountRunner.pending(account.onlineRunners,devices:studio.devices,project:studio.profile?.projectID ?? "")) {machine in
@@ -326,16 +326,16 @@ struct AgentHome: View {
         } label: {
             HStack(spacing:5) {
                 Image(systemName:hasMac ? "desktopcomputer":"icloud")
-                Text(editor.feed.map{studio.shortDeviceName($0)} ?? "Cloud").lineLimit(1).truncationMode(.middle)
+                Text(hasMac ? device?.name ?? "Desktop":"Cloud").lineLimit(1).truncationMode(.middle)
                 Image(systemName:"chevron.down").font(.caption2)
-            }.padding(.horizontal,9).padding(.vertical,6).foregroundStyle(Color.quiet)
-                .frame(maxWidth:creating ? 240:136,minHeight:44,alignment:.trailing)
-        }.accessibilityLabel("Run on \(hasMac ? device?.name ?? "unavailable Mac" : "Cloud")")
+            }.padding(.horizontal,9).padding(.vertical,6).foregroundStyle(.white)
+                .background(Color.panel,in:RoundedRectangle(cornerRadius:7)).frame(maxWidth:136,minHeight:38,alignment:.trailing)
+        }.accessibilityLabel("Run on \(hasMac ? device?.name ?? "unavailable desktop" : "Cloud")")
     }
     private func prepare() {
         guard !editor.sending,let base=studio.space,let profile=studio.profile else {return}
-        guard !hasMac || device?.ready==true else {editor.deliveryError="The selected Mac is unavailable.";return}
-        guard !PreviousTask.decision(editor.draft) else {editor.deliveryError="Open Inbox to review a run.";return}
+        guard !hasMac || device?.ready==true else {editor.deliveryError="The selected desktop is unavailable.";return}
+        guard !PreviousTask.decision(editor.draft) else {editor.deliveryError="Open Review to decide on a workflow.";return}
         do {
             pending=try AgentRequest(id:editor.macTicket,workspace:base,profile:profile,mac:device,planning:editor.planning,text:editor.draft,context:editor.attachment)
             writing=false
@@ -346,17 +346,19 @@ struct AgentHome: View {
     @MainActor private func send(_ request:AgentRequest) async {
         defer {editor.sending=false}
         do {
-            let api=try await studio.client()
             if let mac=request.mac {
                 try request.check(studio.space,profile:studio.profile,devices:studio.devices)
-                do {try studio.remember(request,on:mac)}
-                catch Issue.conflict {editor.deliveryError="This request already has a ticket. Check its receipt before sending again.";return}
-                catch {editor.deliveryError="Couldn’t save a local ticket. Nothing was sent.";return}
-                let receipt=try await api.runOnDesktop(mac,in:request.workspace,id:request.id,prompt:request.prompt)
+                if !mac.supportsPhoneIntake {
+                    do {try studio.remember(request,on:mac)}
+                    catch Issue.conflict {editor.deliveryError="This request already has a ticket. Check its receipt before sending again.";return}
+                    catch {editor.deliveryError="Couldn’t save a local ticket. Nothing was sent.";return}
+                }
+                let receipt=try await studio.sendDesktopBrief(request.prompt,id:request.id,device:mac,in:request.workspace)
                 guard studio.space?.scope==request.workspace.scope,studio.profile==request.profile else {return}
                 studio.reconcileRequests(studio.devices,explicit:(mac.feed,receipt))
                 editor.receipt=receipt;editor.receiptFeed=mac.feed;editor.lastID=nil
             } else {
+                let api=try await studio.client()
                 let catalog=try await api.catalog()
                 guard catalog.contains(where:{$0.codex}) else {throw Issue.invalid}
                 try request.check(studio.space,profile:studio.profile,devices:studio.devices)
@@ -370,8 +372,12 @@ struct AgentHome: View {
             editor.macTicket=UUID()
             if creating && editor.sheet == .newWork { editor.sheet = .requests }
             if request.mac != nil {await studio.pollDesktops()}
-        } catch Issue.stale {editor.deliveryError="The workspace, file or Mac session changed. Check the latest version before sending."}
-          catch {editor.deliveryError=request.mac == nil ? error.localizedDescription : "Delivery is unconfirmed. Check Mac requests before retrying the same brief."}
+        } catch let conflict as ActionConflict {
+            guard let mac=request.mac,studio.profile==request.profile else{return}
+            editor.deliveryError=studio.conflictMessage(conflict,feed:mac.feed,ticket:request.id)
+        } catch Issue.stale {editor.deliveryError="The workspace, file or desktop session changed. Check the latest version before sending."}
+          catch Issue.busy {editor.deliveryError="A brief is saved for this desktop. Open its New desktop workflow screen to retry the same brief."}
+          catch {editor.deliveryError=request.mac == nil ? error.localizedDescription : "Delivery is unconfirmed. Check desktop requests before retrying the same brief."}
     }
 }
 
@@ -400,7 +406,7 @@ private struct AgentConfirmation: View {
                 }
             }
             conflict=entries;issue=nil
-        }catch{issue="Couldn’t verify this Mac and its other runs. Refresh before sending."}
+        }catch{issue="Couldn’t verify this desktop and its other workflows. Refresh before sending."}
         checking=false
     }
     private func pauseFirst() async {
@@ -412,9 +418,14 @@ private struct AgentConfirmation: View {
                 for run in row.runs {try await row.change(account,"pause-workflow",run)}
             }
             await check()
+        } catch let problem as ActionConflict {
+            if conflict.contains(where:{$0.owner==account.owner && $0.project==problem.project && $0.target==problem.desktop}) {
+                issue=account.title(problem.project)+" · "+problem.message
+            }
         } catch Issue.busy {issue="Pause is queued. Waiting for a desktop receipt. Check again before starting."}
-          catch Issue.conflict {issue="A run changed on the desktop. Check again before pausing it."}
-          catch {issue="Pause wasn’t confirmed for every run. Nothing new was sent. Refresh to check which ones paused."}
+          catch Issue.busy {issue="Pause is queued. Waiting for a desktop receipt. Check again before starting."}
+          catch Issue.conflict {issue="A workflow changed on the desktop. Check again before pausing it."}
+          catch {issue="Pause wasn’t confirmed for every workflow. Nothing new was sent. Refresh to check which ones paused."}
     }
 
     let request: AgentRequest
@@ -459,8 +470,8 @@ private struct AgentConfirmation: View {
                                 Text(account.title(group.project)+(group.auto ? " · Auto mode":"")).font(.subheadline.bold())
                                 ForEach(group.runs.indices,id:\.self){n in Text(group.runs[n]["title"] as? String ?? "Running task").font(.callout)}
                             }
-                            Text("Running together shares this Mac’s resources. You can pause the listed work before starting.").font(.callout)
-                            Button(pendingChanges ? "Waiting for this Mac…" : "Pause other work first"){Task{await pauseFirst()}}
+                            Text("Running together shares this desktop’s resources. You can pause the listed work before starting.").font(.callout)
+                            Button(pendingChanges ? "Waiting for this desktop…" : "Pause other work first"){Task{await pauseFirst()}}
                                 .disabled(pendingChanges || checking || issue != nil)
                         }.padding().background(Color.orange.opacity(0.1),in:RoundedRectangle(cornerRadius:12))
                     }
@@ -584,7 +595,9 @@ struct AutomationHold:View {
                     do{
                         try await RunnerConflict(project:project,owner:owner,target:machine,auto:false,runs:[]).change(account,"resume-auto")
                         paused=false;message=nil;try? await account.loadRunners()
-                    }catch{message="Couldn’t resume auto mode. Refresh connections."}
+                    } catch let problem as ActionConflict {
+                        if account.owner==owner,problem.project==project,problem.desktop==machine {message=problem.message}
+                    } catch {message="Couldn’t resume auto mode. Refresh connections."}
                 }}.disabled(progress)
             }
             if let message {Text(message).font(.caption)}

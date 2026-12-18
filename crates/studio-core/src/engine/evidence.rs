@@ -1,5 +1,6 @@
 //! Portable merge evidence. A UI timestamp is never authorization to apply.
 use super::*;
+mod recovery;
 use anyhow::ensure;
 use git2::{Oid, Repository, RepositoryState};
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,13 @@ pub(super) struct Inputs {
     tools: String,
     sources: String,
 }
+impl Inputs {
+    pub(super) fn acceptance_scope(&self)->Result<String>{
+        // Green advances once after validation. The authorized project target,
+        // policy, toolchain and producer receipts must remain identical.
+        planning::digest(&(&self.branch, &self.base, &self.policy, &self.tools, &self.sources))
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Proof {
     pub inputs: Inputs,
@@ -23,6 +31,8 @@ pub(super) struct Proof {
     pub checked: i64,
     pub checks: Vec<merge_checks::Check>,
     pub runs: Vec<verification::Run>,
+    #[serde(default)]
+    acceptance: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hosted: Option<verification::HostedProof>,
 }
@@ -44,7 +54,7 @@ fn file_hash(root: &Path, p: &str) -> Result<Option<String>> {
         true => Ok(Some(review::sha256_file(&file)?)),
     }
 }
-fn clean_candidate(c: &WorktreeInfo) -> Result<String> {
+pub(super) fn clean_candidate(c: &WorktreeInfo) -> Result<String> {
     let repo = Repository::open(&c.path)?;
     ensure!(
         repo.is_worktree()
@@ -263,14 +273,21 @@ impl Studio {
         checks: &[merge_checks::Check],
         evidence: ExecutableEvidence,
     ) -> Result<(i64, String)> {
-        let (runs, hosted) = match evidence {
+        let (runs, hosted, acceptance) = match evidence {
             ExecutableEvidence::Local(runs) => {
                 self.verify_tool(id, &runs, &initial.base, head)?;
-                (runs, None)
+                let accepted = match self.acceptance(id,&runs,&initial.base,head,&initial.acceptance_scope()?,true) {
+                    Ok(accepted) => accepted,
+                    Err(error) => {
+                        self.save_qa_wait(id,initial,head,checks,&runs,&error)?;
+                        return Err(error);
+                    }
+                };
+                (runs, None, accepted)
             }
             ExecutableEvidence::Hosted(proof) => {
-                self.verify_hosted_proof(id, initial, head, &proof)?;
-                (Vec::new(), Some(proof))
+                let accepted = self.hosted_acceptance(id, initial, head, &proof, true)?;
+                (Vec::new(), Some(proof), accepted)
             }
         };
         let _project = self.write_guard("project")?;
@@ -291,6 +308,7 @@ impl Studio {
             "Required checks did not finish"
         );
         self.verify_outputs_in_tree(id, head)?;
+        acceptance.recheck(root)?;
         let path = self.worktrees.path_for(&format!("integration-{id}"));
         if initial.green != head {
             if path.join(".git").exists() {
@@ -334,6 +352,7 @@ impl Studio {
             runs,
             hosted,
             checks: checks.to_vec(),
+            acceptance: acceptance.digest,
         };
         self.db.record_merge_checks(
             id,
@@ -348,6 +367,9 @@ impl Studio {
         self.verified(id).is_ok()
     }
     pub(super) fn verified(&self, id: &str) -> Result<Proof> {
+        self.verified_with_receipts(id).map(|(proof, _)|proof)
+    }
+    pub(super) fn verified_with_receipts(&self, id:&str) -> Result<(Proof, verification::Accepted)> {
         self.ensure_open_workflow(id)?;
         ensure!(
             self.db
@@ -372,13 +394,18 @@ impl Studio {
                 && merge_checks::complete(&proof.checks),
             "Candidate, inputs, policy, toolchain or destination changed. Recheck the merge."
         );
-        if let Some(hosted) = &proof.hosted {
+        let acceptance = if let Some(hosted) = &proof.hosted {
             ensure!(proof.runs.is_empty(), "Unexpected local runs in hosted verification proof");
-            self.verify_hosted_proof(id, &proof.inputs, &proof.head, hosted)?;
+            self.hosted_acceptance(id, &proof.inputs, &proof.head, hosted, false)?
         } else {
             self.verify_tool(id, &proof.runs, &proof.inputs.base, &proof.head)?;
-        }
-        Ok(proof)
+            self.acceptance(id,&proof.runs,&proof.inputs.base,&proof.head,&proof.inputs.acceptance_scope()?,false)?
+        };
+        ensure!(
+            acceptance.digest == proof.acceptance,
+            "QA receipt changed. Recheck this candidate before approval."
+        );
+        Ok((proof,acceptance))
     }
 }
 
@@ -398,41 +425,13 @@ pub(super) fn advance(root: &Path, branch: &str, old: &str, new: &str) -> Result
             && (from == to || repo.graph_descendant_of(to, from)?),
         "Destination changed. Recheck the candidate."
     );
-    // Editors may restore the original bytes with a new mtime. read-tree
-    // refuses stale stat data even then. Refresh metadata only, without
-    // staging content. The checks below still reject staged and overlapping
-    // edits and read-tree rechecks for races while taking the index lock.
-    git(root, &["update-index", "-q", "--refresh"])?;
-    gitops::preserve_worktree(root, from, to)?;
-    // read-tree can replace ignored files. Do not allow an added path to
-    // displace any existing object, including a dangling symlink.
-    for p in git(
-        root,
-        &[
-            "diff",
-            "--name-only",
-            "--diff-filter=A",
-            "--no-renames",
-            "-z",
-            old,
-            new,
-        ],
-    )?
-    .split_terminator('\0')
-    {
-        ensure!(
-            !p.contains('\u{fffd}')
-                && std::fs::symlink_metadata(root.join(p))
-                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
-            "Local or ignored file at {p} would be overwritten"
-        );
-    }
+    check_checkout(root,old,new)?;
     let sig = git2::Signature::now("MAGS", "studio@localhost")?;
     tx.set_target(&name, to, Some(&sig), "MAGS verified candidate")?;
-    git(root, &["read-tree", "-m", "-u", old, new])?;
+    checkout(root, old, new)?;
     if let Err(e) = tx.commit() {
         if repo.refname_to_id(&name)? == from {
-            git(root, &["read-tree", "-m", "-u", new, old])?;
+            checkout(root, new, old)?;
         }
         return Err(e.into());
     }
@@ -441,4 +440,128 @@ pub(super) fn advance(root: &Path, branch: &str, old: &str, new: &str) -> Result
         "Project moved during apply"
     );
     Ok(())
+}
+
+pub(super) fn check_checkout(root: &Path, old: &str, new: &str) -> Result<()> {
+    let from: Oid = old.parse()?;
+    let to: Oid = new.parse()?;
+    // Editors may restore the original bytes with a new mtime. read-tree
+    // refuses stale stat data even then. Refresh metadata only, without
+    // staging content. The checks below still reject staged and overlapping
+    // edits and read-tree rechecks for races while taking the index lock.
+    git(root, &["update-index", "-q", "--refresh"])?;
+    gitops::preserve_worktree(root, from, to)?;
+    for p in additions(root, old, new)?.split_terminator('\0') {
+        ensure!(
+            !p.contains('\u{fffd}')
+                && std::fs::symlink_metadata(root.join(p))
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
+            "Local or ignored file at {p} would be overwritten"
+        );
+    }
+    Ok(())
+}
+
+fn additions(root: &Path, old: &str, new: &str) -> Result<String> {
+    let paths = git(root, &["diff-tree", "-r", "--no-commit-id", "--name-only",
+        "--no-renames", "--diff-filter=A", "-z", old, new, "--"])?;
+    ensure!(!paths.contains('\u{fffd}'), "Invalid Git path");
+    Ok(paths)
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static BEFORE_INSTALL: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+}
+
+/// A preflight check alone is insufficient. Git's two-tree checkout can
+/// replace an ignored file created while another path is being verified.
+/// Never let the worktree-writing command see an added path. Materialize
+/// additions privately and install them with atomic no-replace links.
+pub(super) fn checkout(root: &Path, old: &str, new: &str) -> Result<()> {
+    // An index-only installation (including a previous interrupted merge)
+    // has no stat cache. Refresh it without staging any worktree contents.
+    git(root, &["update-index", "-q", "--refresh"])?;
+    ensure!(git(root,&["diff-index", "--cached", "--no-renames", "--ignore-submodules=none",
+        "--name-only", "-z", old, "--"])?.is_empty(), "The staged checkout changed. Review the index first.");
+    let paths = additions(root, old, new)?;
+    if paths.is_empty() {
+        git(root, &["read-tree", "-m", "-u", old, new])?;
+        return Ok(());
+    }
+    let repo = Repository::open(root)?;
+    let private = tempfile::Builder::new().prefix("mags-checkout-").tempdir_in(repo.path())?;
+    let files = private.path().join("files");
+    std::fs::create_dir(&files)?;
+    let index = private.path().join("incoming");
+    let tree = repo.find_commit(new.parse()?)?.tree()?;
+    let mut unique = HashSet::new();
+    for name in paths.split_terminator('\0') {
+        let path = Path::new(name);
+        ensure!(path.components().all(|c| matches!(c,std::path::Component::Normal(_)))
+            && !name.contains('\\') && unique.insert(name.to_lowercase())
+            && matches!(tree.get_path(path)?.filemode(), 0o100644 | 0o100755),
+            "Special or aliased additions require desktop review");
+    }
+    let prefix = format!("--prefix={}/",files.to_str().context("Invalid staging path")?.replace(std::path::MAIN_SEPARATOR,"/"));
+    private_index(root, &index, &["read-tree",new], "")?;
+    private_index(root, &index, &["checkout-index", &prefix, "-z", "--stdin"], &paths)?;
+    private_index(root, &index, &["update-index", "--force-remove", "-z", "--stdin"], &paths)?;
+    let tracked = private_index(root, &index, &["write-tree"], "")?;
+    let tracked = tracked.trim();
+    ensure!(tracked.parse::<Oid>().is_ok() && additions(root,old,tracked)?.is_empty(),
+        "Cannot isolate newly created paths");
+    git(root,&["read-tree","-n","-m","-u",old,tracked])?;
+    for name in paths.split_terminator('\0') {
+        ensure!(files.join(name).symlink_metadata()?.is_file(), "Missing staged checkout file");
+        let destination=root.join(name);
+        ensure!(destination.symlink_metadata().is_err_and(|e|e.kind()==std::io::ErrorKind::NotFound),
+            "Local or ignored file at {name} would be overwritten");
+        for dir in Path::new(name).ancestors().skip(1).filter(|d| !d.as_os_str().is_empty()) {
+            if let Ok(m)=root.join(dir).symlink_metadata(){
+                ensure!(m.is_dir()&&!m.is_symlink(),"A checkout parent changed");
+            }
+        }
+    }
+    let output=private.path().join("checked");
+    let output=format!("--index-output={}",output.to_str().context("Invalid staging path")?);
+    #[cfg(test)]
+    if let Some(race)=BEFORE_INSTALL.take() {race(root);}
+    for name in paths.split_terminator('\0') {
+        let destination=root.join(name);
+        let mut parent=root.to_owned();
+        for part in Path::new(name).parent().context("Missing checkout parent")?.components(){
+            parent.push(part);
+            match std::fs::create_dir(&parent) {
+                Err(e) if e.kind()!=std::io::ErrorKind::AlreadyExists=>return Err(e).context(PARTIAL_CHECKOUT),
+                _=>{}
+            }
+            let m=parent.symlink_metadata().context(PARTIAL_CHECKOUT)?;
+            ensure!(m.is_dir()&&!m.is_symlink(), PARTIAL_CHECKOUT);
+        }
+        // Never fall back to copy, rename-overwrite, or removing a file on
+        // error. A concurrent editor may already own it. Keep the real
+        // index unchanged until every file and tracked update succeeds.
+        std::fs::hard_link(files.join(name),destination)
+            .with_context(||format!("Could not create {name} without replacing an existing file. Check for a local copy and hard-link support. {PARTIAL_CHECKOUT}"))?;
+    }
+    git(root,&["read-tree",&output,"-m","-u",old,tracked]).context(PARTIAL_CHECKOUT)?;
+    git(root,&["read-tree","-m","-i",old,new]).context(PARTIAL_CHECKOUT)?;
+    Ok(())
+}
+
+const PARTIAL_CHECKOUT:&str="Git stopped before staging the complete change. Inspect unstaged and newly created files on the desktop before retrying. Existing local files were preserved.";
+
+fn private_index(root:&Path,index:&Path,args:&[&str],input:&str)->Result<String>{
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child=studio_proc::std_command(studio_proc::Tool::Git.default_program())
+        .current_dir(root).env("GIT_INDEX_FILE",index)
+        .args(["-c","core.splitIndex=false","-c","core.sparseCheckout=false"])
+        .args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .spawn().context("Starting a private checkout")?;
+    let sent=child.stdin.take().context("Missing private Git input")?.write_all(input.as_bytes());
+    let out=child.wait_with_output()?;
+    ensure!(out.status.success()&&sent.is_ok(),"Could not prepare added files. Check Git filters and available disk space, then recheck.");
+    Ok(String::from_utf8(out.stdout)?)
 }

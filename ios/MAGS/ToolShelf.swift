@@ -422,7 +422,7 @@ private struct PanelPlan:View {
                     } label:{Label("Review in composer",systemImage:"arrow.right.circle")}
                         .disabled(brief==nil || editor.sending)
                 }
-            } footer:{Text("Choose a paired Mac or a supported cloud worker in the composer. Nothing is sent until you confirm there.")}
+            } footer:{Text("Choose a paired desktop or a supported cloud worker in the composer. Nothing is sent until you confirm there.")}
         }.navigationTitle("Plan work").navigationBarTitleDisplayMode(.inline)
             .onAppear{if initialHead==nil,studio.space?.scope==scope{initialHead=studio.space?.head}}
             .scrollContentBackground(.hidden).background(Color.ink)

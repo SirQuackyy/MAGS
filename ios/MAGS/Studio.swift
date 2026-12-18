@@ -1,6 +1,87 @@
 import Foundation
 import SwiftUI
 
+// A webhook timestamp or a desktop's file stamp cannot reliably time a
+// phone view. Bound each observed change by the previous verified poll's
+// start and the board's SwiftUI callback on the same monotonic clock.
+struct BoardTiming {
+    struct Summary:Equatable {
+        let count,p95,p99:Int
+    }
+    private var samples=[Int]()
+    private var baseline:ContinuousClock.Instant?
+    private var pending:ContinuousClock.Instant?
+    mutating func interrupt() {baseline=nil;pending=nil}
+    mutating func received(start:ContinuousClock.Instant,changed:Bool) {
+        if changed {pending=pending ?? baseline}
+        baseline=start
+    }
+    mutating func displayed(at time:ContinuousClock.Instant = .now) {
+        guard let start=pending else{return}
+        pending=nil
+        guard time>=start else{return}
+        let delta=start.duration(to:time).components
+        let milliseconds=Int(delta.seconds)*1000+Int((delta.attoseconds+999_999_999_999_999)/1_000_000_000_000_000)
+        if samples.count==256 {samples.removeFirst()}
+        samples.append(milliseconds)
+    }
+    var summary:Summary? {
+        guard !samples.isEmpty else{return nil}
+        let ordered=samples.sorted()
+        func percentile(_ p:Int)->Int {ordered[(ordered.count*p+99)/100-1]}
+        return Summary(count:ordered.count,p95:percentile(95),p99:percentile(99))
+    }
+}
+
+// Shared by pull-to-refresh, foreground monitors and APNs invalidations.
+// Hints arriving during a request cause one trailing read. A cancelled flight
+// can finish after a new workspace or foreground session has already loaded.
+@MainActor private final class ForegroundRead {
+    enum Trigger {case manual,monitor,hint}
+    private var flight:(id:UUID,task:Task<Void,Never>)?
+    private var fetching=false
+    private var pending=false
+    private var started:ContinuousClock.Instant?
+    private var backoff:Duration = .zero
+    func reset() {
+        flight?.task.cancel()
+        flight=nil;started=nil;pending=false;fetching=false;backoff = .zero
+    }
+    func remaining(_ cadence:Duration)->Duration {
+        guard let started else{return .zero}
+        return max(.zero,max(backoff,cadence)-started.duration(to:.now))
+    }
+    func run(_ trigger:Trigger,minimum:Duration,load:@escaping @MainActor () async -> Duration) async {
+        guard !Task.isCancelled else{return}
+        if let flight {
+            if trigger == .hint && fetching {pending=true}
+            await flight.task.value
+            return
+        }
+        // Do not trap an explicit refresh behind a monitor waiting out an
+        // outage. The monitor will wake again when the cooldown has passed.
+        if trigger != .manual,remaining(.zero) > .zero {return}
+        let id=UUID()
+        let task=Task { @MainActor in
+            defer {if flight?.id==id {flight=nil}}
+            var urgent=trigger == .manual
+            repeat {
+                if !urgent {
+                    do {try await Task.sleep(for:remaining(minimum))} catch {return}
+                }
+                guard !Task.isCancelled,flight?.id==id else{return}
+                urgent=false;pending=false;fetching=true;started = .now
+                let cooldown=await load()
+                guard !Task.isCancelled,flight?.id==id else{return}
+                fetching=false;backoff=cooldown
+                if cooldown > .zero {started = .now;pending=false}
+            } while pending
+        }
+        flight=(id,task)
+        await task.value
+    }
+}
+
 @MainActor final class Studio:ObservableObject {
     @Published var profile:Profile?
     @Published var paired=false
@@ -12,6 +93,7 @@ import SwiftUI
             if oldValue?.scope != space?.scope {
                 activatePreferences()
                 suspendDesktops()
+                detailBindings=DesktopDetailBindings()
                 historyLoad?.cancel(); historyLoad=nil; histories=[:]; delayedHistory=[]; historyDepth=[:]; verifiedWindows=[:]
                 indexLoad?.cancel(); indexLoad=nil; reviewIndex=nil; reviewError=nil; indexGeneration=UUID()
             }
@@ -79,57 +161,83 @@ import SwiftUI
     }
     private var indexLoad:Task<ReviewIndex,Error>?
     private var loadingEntries:[Entry]=[]
+    private var detailBindings=DesktopDetailBindings()
+    func detailContext(_ row:LiveRun)->LiveDetailContext? {
+        guard paired,let scope=space?.scope,
+              var context=detailBindings.context(row,account:generation,scope:scope) else{return nil}
+        context.foreground=foregroundEpoch
+        return context
+    }
+    func detachedCheckpoint(_ row:LiveRun)->Bool {
+        guard let feed=row.origin.feed,let current=reviewIndex else{return false}
+        return detailBindings.detached(current.entries).contains(feed)
+    }
+    private func currentReviews(_ index:ReviewIndex)->ReviewIndex {
+        let blocked=detailBindings.detached(index.entries)
+        guard !blocked.isEmpty else{return index}
+        return ReviewIndex(scope:index.scope,entries:index.entries,cloud:index.cloud,
+                           desktop:index.desktop.filter{!blocked.contains($0.feed)})
+    }
+    var earlierDesktopHistory:[DesktopActivity] {
+        guard let current=space,let reviewIndex,reviewIndex.matches(current) else{return []}
+        let blocked=detailBindings.detached(reviewIndex.entries)
+        return reviewIndex.desktop.filter{blocked.contains($0.feed)}
+    }
     var verifiedReviews:ReviewIndex? {
         guard let current=space,let reviewIndex,reviewIndex.matches(current) else { return nil }
-        return reviewIndex
+        return currentReviews(reviewIndex)
     }
     var reviewSummary:ReviewSummary { ReviewSummary(jobs:ready,devices:devices,index:verifiedReviews) }
     var reviewCount:Int { reviewSummary.total }
-    @Published private(set) var liveDesktop:[LiveRun]?
+    // The activity page and device presence can arrive in either order.
+    // Derive this join from both current values, including after a process
+    // replacement with an unchanged activity token.
+    private(set) var liveDesktop:[LiveRun]?
+    private func matchLiveDesktops() {
+        detailBindings.observe(devices,index:liveIndex,files:reviewIndex?.entries ?? [])
+        liveDesktop=liveIndex?.currentDesktopRuns(devices:devices)
+    }
     @Published private(set) var liveDelayed=false
     @Published private(set) var liveFailure:String?
     @Published private(set) var liveChecked:Date?
-    @Published private(set) var liveIndex:LiveIndex?
-    private var liveProbe=UUID()
+    @Published private(set) var liveIndex:LiveIndex? {didSet{matchLiveDesktops()}}
+    private let boardRead=ForegroundRead(),presenceRead=ForegroundRead()
+    private var liveToken:String?
+    private var boardTiming=BoardTiming()
+    var foregroundTiming:BoardTiming.Summary? {boardTiming.summary}
+    func boardDisplayed(_ revision:String?) {
+        guard revision != nil,revision==liveIndex?.revision,!liveDelayed else{return}
+        boardTiming.displayed()
+    }
+    func interruptBoardTiming() {boardTiming.interrupt()}
+    @Published private(set) var foregroundEpoch=UUID()
+    private var needsDeviceCheck=false
+    private var liveFailures=0
+    @Published private(set) var activityHint=UUID()
     var desktopProgress:[DesktopProgress] {
         DesktopProgress.rows(verifiedReviews?.desktop ?? [],live:liveDesktop ?? [])
     }
     var runningDesktops:[DesktopProgress] { desktopProgress.filter(\.running) }
     var cloudRunning:Int { jobs.filter{$0.state=="running"}.count }
-    var onlineFeeds:Set<String> {Set(devices.filter(\.online).map(\.id))}
-    // The original activity API returns rows without a session or a complete
-    // running count. Bind each successful read to the Mac sessions that were
-    // online when the request started. Keep exact totals on the newer API.
-    private var polledSessions:[String:String]=[:]
-    private var onlineSessions:[String:String] {
-        var sessions=[String:String]()
-        for device in devices where device.online {
-            sessions[device.feed]=device.session
-        }
-        return sessions
-    }
-    func receivesUpdates(from feed:String)->Bool {
-        guard !deviceError,!liveDelayed,let page=liveIndex,let checked=liveChecked,
-              let deviceCheck,let device=devices.first(where:{$0.feed==feed && $0.online}),
-              let session=device.session else{return false}
-        let age=Date().timeIntervalSince(deviceCheck)
-        let elapsed=Date().timeIntervalSince(checked)
-        guard age>=0,age+Double(device.age)<75,(0..<75).contains(elapsed) else{return false}
-        if page.sources != nil {return page.active(devices:[device],elapsed:elapsed) != nil}
-        return polledSessions[feed]==session && page.runs.contains{$0.source=="mac-"+feed}
-    }
-    var hasMacUpdates:Bool {onlineFeeds.contains{receivesUpdates(from:$0)}}
-    func hasUpdate(for item:DesktopProgress)->Bool {
-        guard receivesUpdates(from:item.feed) else{return false}
-        if liveIndex?.sources != nil {return true}
-        return liveDesktop?.contains{$0.id==item.id && $0.source==item.row.source && $0.active==item.running}==true
-    }
+    var onlineFeeds:Set<String> {Set(devices.filter(\.connected).map(\.id))}
     var confirmedDesktopCount:Int? {
-        guard !liveDelayed,!deviceError,let liveChecked,let deviceCheck,let liveIndex,
-              (0..<75).contains(Date().timeIntervalSince(deviceCheck)),
-              let active=liveIndex.active(devices:devices,elapsed:Date().timeIntervalSince(liveChecked)) else{return nil}
+        guard !liveDelayed,!deviceError,let liveChecked,let deviceCheck,let liveIndex else{return nil}
+        // A connected desktop may have reported 74 seconds ago. A phone
+        // refresh does not grant that desktop another full presence lease.
+        let now=Date(),elapsed=now.timeIntervalSince(deviceCheck)
+        guard (0..<75).contains(elapsed),
+              devices.allSatisfy({!$0.online || ($0.age>=0 && Double($0.age)+elapsed<75)}),
+              let active=liveIndex.active(devices:devices,elapsed:now.timeIntervalSince(liveChecked)) else{return nil}
         // A newer checkpoint may already contain a transition absent from
         // the live snapshot. Avoid an exact zero until the channels converge.
+        let known=Set(devices.map(\.feed))
+        for source in liveIndex.sources ?? [] where source.running>0 {
+            switch source.origin {
+            case .unknown:return nil
+            case .desktop(let feed):guard known.contains(feed) else{return nil}
+            case .cloud:break
+            }
+        }
         if DesktopProgress.activeCount(runningDesktops,online:onlineFeeds)>active {return nil}
         return active
     }
@@ -141,43 +249,100 @@ import SwiftUI
         return String(value)+(confirmedDesktopCount==nil ? "+":"")
     }
     func desktopName(_ id:String)->String {
-        devices.first{$0.id==id}?.name ?? "Desktop · "+String(id.prefix(4)).uppercased()
+        guard WorkflowSource.isFeed(id) else{return "Unknown source"}
+        return devices.first{$0.id==id}?.name ?? WorkflowSourceInfo.legacyName(nil,feed:id)
     }
     func originName(_ source:String)->String {
-        source.hasPrefix("mac-") ? desktopName(String(source.dropFirst(4))) : "Cloud"
-    }
-    func pollWorkflows() async {
-        guard let scope=space?.scope else { return }
-        let probe=UUID()
-        liveProbe=probe
-        let sessions=onlineSessions
-        do {
-            let raw=try await client().repository(scope:scope,query:["action":"live","after":0])
-            let page=try LiveIndex.parse(raw,scope:scope)
-            guard !Task.isCancelled,liveProbe==probe,space?.scope==scope else {return}
-            polledSessions=sessions
-            liveDesktop=page.runs.filter{$0.source.hasPrefix("mac-")}
-            liveIndex=page
-            liveChecked=Date()
-            liveDelayed=false
-            liveFailure=nil
-        } catch {
-            if !Task.isCancelled,liveProbe==probe,space?.scope==scope {
-                liveDelayed=true
-                switch error {
-                case Issue.account, Issue.server(401): liveFailure="Sign in to refresh desktop status"
-                case Issue.server(403): liveFailure="Desktop access unavailable"
-                default: liveFailure="Desktop sync unavailable"
-                }
-                reportLimit(error)
+        let entry=liveIndex?.sources?.first{$0.source==source}
+        switch entry?.origin ?? WorkflowSource(source) {
+        case .cloud:return "Cloud"
+        case .unknown:return "Unknown source"
+        case .desktop(let feed):
+            // Never relabel an older session with the replacement's identity.
+            if let entry,let device=devices.first(where:{$0.feed==feed}),entry.matches(device) {
+                return device.name
             }
+            return entry?.name ?? desktopName(feed)
         }
     }
-    func monitorWorkflows() async {
-        while !Task.isCancelled && space != nil {
-            await pollWorkflows()
-            let seconds=liveDelayed ? 30 : (runningDesktops.isEmpty ? 12 : 5)
-            do {try await Task.sleep(for:.seconds(seconds))} catch {return}
+    func pollWorkflows() async {await readWorkflows(.manual)}
+    private func readWorkflows(_ trigger:ForegroundRead.Trigger) async {
+        guard let scope=space?.scope else{return}
+        let account=generation
+        await boardRead.run(trigger,minimum:.milliseconds(1250)) { [weak self] in
+            guard let self,self.generation==account,self.space?.scope==scope else{return .zero}
+            return await self.fetchWorkflows(scope:scope,account:account)
+        }
+    }
+    private func fetchWorkflows(scope:String,account:UUID) async -> Duration {
+        let requested=Date(),token=liveToken,start=ContinuousClock.now
+        do {
+            var query:[String:Any]=["action":"live","after":0]
+            if let token {query["ifBoardToken"]=token}
+            let raw=try await client().repository(scope:scope,query:query)
+            guard !Task.isCancelled,generation==account,space?.scope==scope else{return .zero}
+            let result=try LiveBoardRead.decode(raw,scope:scope,requested:requested,token:token,prior:liveIndex,checked:liveChecked)
+            if let revision=result.page.revision {
+                boardTiming.received(start:start,changed:liveIndex?.revision != revision)
+            } else {boardTiming.interrupt()}
+            liveToken=result.token
+            liveFailures=0
+            liveIndex=result.page
+            liveChecked=result.checked
+            if liveDelayed {liveDelayed=false;liveFailure=nil}
+            // The new desktop may have come online moments after a presence
+            // read. Keep that check due across unchanged board receipts.
+            if !result.unchanged {needsDeviceCheck=result.needsPresence(devices)}
+            if needsDeviceCheck,presenceRead.remaining(.seconds(3)) == .zero {
+                needsDeviceCheck=false
+                if result.needsPresence(devices) {await readDesktops(.monitor)}
+            }
+            return .zero
+        } catch {
+            guard !Task.isCancelled,generation==account,space?.scope==scope else{return .zero}
+            boardTiming.interrupt()
+            liveDelayed=true
+            liveFailures=min(4,liveFailures+1)
+            let delay:Duration
+            switch error {
+            case Issue.account,Issue.server(401):
+                liveFailure="Sign in to refresh desktop status";delay = .seconds(30)
+            case Issue.server(403):
+                liveFailure="Desktop access unavailable";delay = .seconds(30)
+            case Issue.server(429),Issue.dailyLimit:
+                liveFailure=error.localizedDescription;delay = .seconds(60)
+            default:
+                // Reset an unusable proof so a reconnect can get a full page.
+                if !(error is URLError) {liveToken=nil}
+                liveFailure="Desktop sync unavailable";delay = .seconds(min(30,2 << liveFailures))
+            }
+            reportLimit(error)
+            return delay
+        }
+    }
+    func workflowCadence(focused:Bool)->Duration {
+        if liveDelayed {return .zero} // The shared reader enforces the failure backoff.
+        if liveToken==nil {return .seconds(runningDesktops.isEmpty ? 20:10)}
+        if focused {return .milliseconds(1500)}
+        return .seconds(runningDesktops.isEmpty ? 15:4)
+    }
+    func monitorWorkflows(focused:Bool) async {
+        guard let scope=space?.scope else{return}
+        let account=generation,epoch=foregroundEpoch
+        while !Task.isCancelled && space?.scope==scope && generation==account && foregroundEpoch==epoch {
+            await readWorkflows(.monitor)
+            guard epoch==foregroundEpoch else{return}
+            do {try await Task.sleep(for:boardRead.remaining(workflowCadence(focused:focused)))} catch {return}
+        }
+    }
+    func receivedActivity(scope:String,kind:String) async {
+        guard !Task.isCancelled,scope==space?.scope else{return}
+        let account=generation,epoch=foregroundEpoch
+        activityHint=UUID()
+        await readWorkflows(.hint)
+        guard !Task.isCancelled,account==generation,foregroundEpoch==epoch,scope==space?.scope else{return}
+        if ["macOnline","macOffline","interrupted","toDesktop","returned"].contains(kind) {
+            await readDesktops(.hint)
         }
     }
     func suspendDesktops() {
@@ -185,23 +350,31 @@ import SwiftUI
         repairLoads.removeAll()
         repairCache.removeAll()
         repairRequests.removeAll()
-        liveProbe=UUID()
-        polledSessions=[:]
-        liveDesktop=nil
+        foregroundEpoch=UUID()
+        boardTiming=BoardTiming()
+        needsDeviceCheck=false
+        boardRead.reset()
+        presenceRead.reset()
+        liveToken=nil
+        liveFailures=0
         liveIndex=nil
         liveChecked=nil
         liveFailure=nil
         liveDelayed=false
-        deviceProbe=UUID()
         devices=[]
         deviceCheck=nil
         deviceError=false
     }
     func reviews(in base:Workspace) async throws -> ReviewIndex {
         guard let space,base.scope==space.scope,base.head==space.head else { throw Issue.stale }
-        if let prior=reviewIndex,prior.matches(base) { if !delayedHistory.isEmpty { refreshHistory(prior,base,indexGeneration) }; return prior }
+        if let prior=reviewIndex,prior.matches(base) { if !delayedHistory.isEmpty { refreshHistory(prior,base,indexGeneration) }; return currentReviews(prior) }
         let entries=ReviewIndex.sources(base)
-        if let task=indexLoad,loadingEntries==entries { return try await task.value }
+        if let task=indexLoad,loadingEntries==entries {
+            let stamp=indexGeneration
+            let result=try await task.value
+            guard stamp==indexGeneration,self.space.map(result.matches)==true else{throw Issue.stale}
+            return currentReviews(result)
+        }
         indexLoad?.cancel()
         let stamp=UUID()
         indexGeneration=stamp;loadingEntries=entries
@@ -220,8 +393,9 @@ import SwiftUI
             let result=try await task.value
             guard indexGeneration==stamp,let current=self.space,result.matches(current) else { throw Issue.stale }
             reviewIndex=result;reviewError=nil
+            matchLiveDesktops()
             refreshHistory(result,current,stamp)
-            return result
+            return currentReviews(result)
         } catch {
             if indexGeneration==stamp { reviewError="Some run details couldn’t be loaded. Pull down to retry." }
             throw error
@@ -231,12 +405,38 @@ import SwiftUI
         guard let current=space else { return }
         _ = try? await reviews(in:current)
     }
+    func refreshMerge(scope:String) async {
+        guard !Task.isCancelled,space?.scope==scope else{return}
+        let epoch=foregroundEpoch
+        async let desktops:Void=pollDesktops()
+        async let board:Void=pollWorkflows()
+        await sync()
+        guard !Task.isCancelled,foregroundEpoch==epoch,space?.scope==scope else{return}
+        await refreshReviewIndex()
+        _=await (desktops,board)
+    }
+    func mergeReportFile(scope:String,feed:String)->Entry? {
+        guard space?.scope==scope else{return nil}
+        return space?.visible.first{$0.path=="Docs/Studio/Reports/"+feed+".json"}
+    }
+    func mergeEvidence(scope:String,feed:String,idea:String) async throws -> (snapshot:MergeSnapshot,captured:Int64)? {
+        guard let base=space,base.scope==scope else{throw Issue.stale}
+        guard let file=mergeReportFile(scope:scope,feed:feed) else{return nil}
+        let epoch=foregroundEpoch
+        guard let length=file.blob?.size,(1...1500000).contains(length) else{throw Issue.invalid}
+        let link=try await client()
+        let report=try DesktopReport.decode(try await link.contents(file,in:base),feed:feed)
+        try Task.checkCancellation()
+        guard epoch==foregroundEpoch,mergeReportFile(scope:scope,feed:feed)==file else{throw Issue.stale}
+        guard let snapshot=report.reports.project?.mergeChecks?.first(where:{$0.id==idea}) else{return nil}
+        return (snapshot,report.captured)
+    }
     // Immutable, verified previews can be reused while the same session still offers them.
     private var repairCache:[String:RepairDetail]=[:]
     private var repairLoads:[String:(id:UUID,task:Task<RepairDetail,Error>)]=[:]
     func repairDetail(_ offer:RepairOffer,feed:String,scope:String,session:String) async throws->RepairDetail {
         func live()->Bool {
-            space?.scope==scope && devices.contains{$0.feed==feed && $0.online && $0.session==session && $0.repairs?.contains(offer)==true}
+            space?.scope==scope && devices.contains{$0.feed==feed && $0.connected && $0.session==session && $0.repairs?.contains(offer)==true}
         }
         guard live(),offer.valid else {throw Issue.stale}
         let key=[scope,feed,session,offer.id,offer.stage,offer.digest].joined(separator:"/")
@@ -269,6 +469,7 @@ import SwiftUI
             case "repair-inspect":return "Comparing files…"
             case "repair-plan":return "Agent preparing a draft…"
             case "repair-prepare":return "Preparing a backup…"
+            case "repair-choose":return "Preparing a draft of your file choices…"
             case "repair-apply":return "Applying changes and checking the merge…"
             case "repair-recheck":return "Checking completed branches…"
             case "repair-consult":return "Waiting for a second opinion…"
@@ -277,6 +478,14 @@ import SwiftUI
         }
     }
     @Published private(set) var repairRequests:[String:RepairRequest]=[:]
+    // A fresh Studio is created for each selection. Don't let an old
+    // workspace's delayed reply appear under a newly selected device.
+    func conflictMessage(_ conflict:ActionConflict,feed:String,ticket:UUID?=nil)->String? {
+        guard !Task.isCancelled,paired,profile?.project==conflict.project,let scope=space?.scope,
+              conflict.scope==scope,conflict.desktop==feed,
+              ticket==nil || ticket?.uuidString.lowercased()==conflict.rejected else{return nil}
+        return conflict.message
+    }
     func sendRepair(_ op:String,offer:RepairOffer,owner:DesktopDevice,target:DesktopDevice,base:Workspace,feedback:String=""){
         let key=owner.feed+"/"+offer.id
         guard space?.scope==base.scope,let session=owner.session,repairRequests[key]?.pending != true else{return}
@@ -286,7 +495,11 @@ import SwiftUI
         Task {
             @MainActor func active()->Bool {space?.scope==base.scope && repairRequests[key]?.id==id}
             do{
-                let reply=try await client().requestRepair(op,offer:offer,owner:owner,target:target,in:base,ticket:id,feedback:feedback)
+                let api=try await client()
+                guard active(),let host=devices.first(where:{$0.feed==owner.feed && $0.session==session}),
+                      let dest=devices.first(where:{$0.feed==target.feed && $0.session==target.session}),
+                      host.repairs?.contains(offer)==true else{throw Issue.stale}
+                let reply=try await api.requestRepair(op,offer:offer,owner:host,target:dest,in:base,ticket:id,feedback:feedback)
                 guard active() else{return}
                 repairRequests[key]?.receipt=reply
                 for pass in 0..<110 {
@@ -294,8 +507,8 @@ import SwiftUI
                     await pollDesktops()
                     guard active() else{return}
                     if !deviceError {
-                        guard let host=devices.first(where:{$0.feed==owner.feed}),host.session==session,host.online,
-                              let dest=devices.first(where:{$0.feed==target.feed}),dest.online,dest.session==target.session
+                        guard let host=devices.first(where:{$0.feed==owner.feed}),host.session==session,host.connected,
+                              let dest=devices.first(where:{$0.feed==target.feed}),dest.connected,dest.session==target.session
                         else {throw Issue.stale}
                         let ack=dest.confirmed(repairRequests[key]?.receipt ?? reply)
                         if !["queued","started"].contains(ack.state) {
@@ -316,11 +529,22 @@ import SwiftUI
                 }
                 if active(){repairRequests[key]?.error="Still waiting for a result. Refresh before trying again."}
             }catch{
-                if active(){repairRequests[key]?.error="Couldn’t confirm the result. Refresh before sending another request."}
+                guard active() else{return}
+                switch error {
+                case let conflict as ActionConflict:
+                    repairRequests[key]?.error=conflictMessage(conflict,feed:target.feed,ticket:id)
+                        ?? "The desktop changed. Refresh the comparison."
+                case Issue.server(let code) where op=="repair-choose" && [400,404,422].contains(code):
+                    repairRequests[key]?.error="File choices aren’t available on this connection. Refresh or open the owning desktop. No draft was confirmed."
+                case Issue.stale,Issue.conflict:
+                    repairRequests[key]?.error="The desktop, comparison or branch changed. Refresh to review the latest version."
+                default:
+                    repairRequests[key]?.error="Couldn’t confirm the result. Check Recent requests before sending another request."
+                }
             }
         }
     }
-    @Published var devices:[DesktopDevice]=[]
+    @Published var devices:[DesktopDevice]=[] {didSet{matchLiveDesktops()}}
     @Published var deviceCheck:Date?
     @Published var deviceError=false
     @Published private(set) var limitMessage:String?
@@ -328,40 +552,43 @@ import SwiftUI
         if case Issue.dailyLimit=error { limitMessage=error.localizedDescription }
         if case Issue.server(429)=error { limitMessage=error.localizedDescription }
     }
-    private var deviceProbe=UUID()
-    func pollDesktops() async {
-        guard let base=space else { return }
-        let stamp=UUID()
-        deviceProbe=stamp
-        do {
-            let rows=try await client().desktops(in:base)
-            guard !Task.isCancelled,deviceProbe==stamp,space?.scope==base.scope else { return }
-            let previous=onlineSessions
-            devices=rows
-            reconcileRequests(rows)
-            deviceCheck=Date()
-            deviceError=false
-            if paired && !onlineSessions.isEmpty && previous != onlineSessions {
-                await pollWorkflows()
+    func pollDesktops() async {await readDesktops(.manual)}
+    private func readDesktops(_ trigger:ForegroundRead.Trigger) async {
+        guard let base=space else{return}
+        let account=generation
+        await presenceRead.run(trigger,minimum:.seconds(2)) { [weak self] in
+            guard let self,self.generation==account,self.space?.scope==base.scope else{return .zero}
+            let requested=Date()
+            do {
+                let rows=try await self.client().desktops(in:base)
+                guard !Task.isCancelled,self.generation==account,self.space?.scope==base.scope else{return .zero}
+                self.devices=rows
+                self.deviceCheck=requested
+                self.deviceError=false
+                return .zero
+            } catch {
+                guard !Task.isCancelled,self.generation==account,self.space?.scope==base.scope else{return .zero}
+                self.devices=[]
+                self.deviceCheck=nil
+                self.deviceError=true
+                self.reportLimit(error)
+                switch error {
+                case Issue.server(429),Issue.dailyLimit:return .seconds(60)
+                default:return .seconds(30)
+                }
             }
-        } catch {
-            guard !Task.isCancelled,deviceProbe==stamp,space?.scope==base.scope else { return }
-            devices=[]
-            deviceCheck=nil
-            deviceError=true
-            reportLimit(error)
         }
     }
-    func monitorDesktops() async {
-        var misses=0
-        while !Task.isCancelled && space != nil {
-            await pollDesktops()
-            let waiting=deviceError || (!devices.isEmpty && !devices.contains(where: \.online))
-            misses=waiting ? min(misses+1,4) : 0
-            let urgent=devices.contains{$0.online && ($0.last?.state=="queued" || $0.tool != nil || $0.repairs?.contains(where: \.busy)==true)}
-            let seconds=urgent ? 3 : (waiting ? [0,3,6,12,24][misses] : 18)
-            do { try await Task.sleep(for:.seconds(seconds)) }
-            catch { return }
+    func monitorDesktops(focused:Bool=false) async {
+        let epoch=foregroundEpoch
+        while !Task.isCancelled && space != nil && foregroundEpoch==epoch {
+            await readDesktops(.monitor)
+            guard foregroundEpoch==epoch else{return}
+            let pending=devices.contains{$0.last?.state=="queued" || $0.tool != nil || $0.repairs?.contains(where: \.busy)==true}
+            let reconnecting=focused && !devices.contains(where: \.connected)
+            let delay=deviceError ? 30 : (pending || reconnecting ? 3 : focused ? 12 : 18)
+            do {try await Task.sleep(for:.seconds(delay))}
+            catch {return}
         }
     }
     @Published var snapshot=Snapshot()
@@ -483,6 +710,113 @@ import SwiftUI
         try DeliveryLedger(journal).save(next)
         requests=next
     }
+
+    func controlStore(owner:String,feed:String,idea:String,task:String?)->DesktopControlStore? {
+        guard paired,let journal,let scope=space?.scope,let project=profile?.project,
+              credentials?.subject==owner else{return nil}
+        return DesktopControlStore(journal:journal,owner:owner,project:project,scope:scope,feed:feed,idea:idea,task:task)
+    }
+    private var phoneWorkflowFlights=Set<String>()
+    private func phoneWorkflowStore(feed:String)->PhoneWorkflowStore? {
+        guard paired,let journal,let owner=credentials?.subject,
+              let profile,profile.api==Profile.awsAccount.api,let project=profile.project,
+              let scope=space?.scope else{return nil}
+        return PhoneWorkflowStore(journal:journal,owner:owner,project:project,scope:scope,
+            feed:feed,phone:CompanionIdentity.installation)
+    }
+    func savedPhoneWorkflow(feed:String) throws ->PhoneWorkflowStart? {
+        try phoneWorkflowStore(feed:feed)?.read()
+    }
+    func checkPhoneWorkflow(feed:String,intent:String) async throws ->PhoneWorkflowBrief.Status {
+        guard let store=phoneWorkflowStore(feed:feed),let start=try store.read(),start.brief.intent==intent
+            else{throw Issue.stale}
+        let clock=generation
+        let api=try await client()
+        guard generation==clock,space?.scope==store.scope else{throw Issue.stale}
+        let status=try await api.phoneWorkflowStatus(start.brief)
+        guard generation==clock,space?.scope==store.scope,let current=try store.read(),current.brief==start.brief
+            else{throw Issue.stale}
+        if let previous=current.observed,status.state.progress<previous.state.progress {throw Issue.stale}
+        if let prepared=current.prepared,let observed=status.prepared,prepared != observed {throw Issue.stale}
+        if let confirmed=current.confirmed,let observed=status.confirmed,confirmed != observed {throw Issue.stale}
+        // A monitoring read can reconcile a lost response, but never sends or
+        // confirms another brief. Avoid changing the journal during a send.
+        if !phoneWorkflowFlights.contains(feed) {
+            var next=current
+            if next.prepared==nil {next.prepared=status.prepared}
+            if next.confirmed==nil {next.confirmed=status.confirmed}
+            if status.state != .unverified {next.observed=status}
+            if next != current {try store.replace(current,with:next)}
+        }
+        return status
+    }
+    func sendDesktopBrief(_ prompt:String,id:UUID,device:DesktopDevice,in base:Workspace,
+                          replacingIntent:String?=nil) async throws ->DesktopDevice.Receipt {
+        guard let profile,space?.scope==base.scope,space?.head==base.head,device.ready,let session=device.session
+            else{throw Issue.stale}
+        let clock=generation
+        let feed=device.feed
+        guard phoneWorkflowFlights.insert(feed).inserted else{throw Issue.busy}
+        defer {phoneWorkflowFlights.remove(feed)}
+        let text=prompt.trimmingCharacters(in:.whitespacesAndNewlines)
+        let store=phoneWorkflowStore(feed:feed)
+        let previous=try store?.read()
+        func live(_ requiresPhone:Bool) throws {
+            guard generation==clock,self.profile==profile,space?.scope==base.scope,space?.head==base.head,
+                  devices.contains(where:{$0.feed==feed && $0.session==session && $0.ready &&
+                      (!requiresPhone || $0.supportsPhoneIntake)}) else{throw Issue.stale}
+        }
+        if let previous,previous.brief.prompt==text,let receipt=previous.receipt,
+           replacingIntent != previous.brief.intent {
+            return receipt
+        }
+        if !device.supportsPhoneIntake && (previous==nil || previous?.confirmed != nil) {
+            let api=try await client()
+            try live(false)
+            return try await api.runOnDesktop(device,in:base,id:id,prompt:text)
+        }
+        guard let store else{throw Issue.account}
+        let route=DesktopControlIntent.Route(owner:store.owner,project:store.project,phone:store.phone,
+            scope:base.scope,feed:feed,session:session)
+        var start:PhoneWorkflowStart
+        if let previous,previous.confirmed==nil,previous.brief.route==route,
+           previous.brief.prompt==text,replacingIntent != previous.brief.intent {
+            start=previous
+        } else {
+            if let previous,previous.prepared != nil {
+                let replacing=replacingIntent==previous.brief.intent
+                if previous.confirmed==nil || replacing {
+                    guard replacing else{throw Issue.busy}
+                    let status=try await checkPhoneWorkflow(feed:feed,intent:previous.brief.intent)
+                    guard status.state.canStartAnother else{throw Issue.busy}
+                    try live(true)
+                }
+            }
+            let brief=try PhoneWorkflowBrief(route:route,id:id,prompt:text)
+            start=PhoneWorkflowStart(brief:brief)
+            try store.replace(previous,with:start)
+        }
+        let api=try await client()
+        try live(true)
+        if start.prepared==nil {
+            let evidence=try await api.preparePhoneWorkflow(start.brief)
+            try live(true)
+            var next=start
+            next.prepared=evidence
+            try store.replace(start,with:next)
+            start=next
+        }
+        guard let prepared=start.prepared else{throw Issue.invalid}
+        try Task.checkCancellation()
+        let evidence=try await api.confirmPhoneWorkflow(start.brief,prepared:prepared)
+        // The response may arrive after a navigation or account switch. It
+        // only updates the original account's protected journal, by equality.
+        var complete=start
+        complete.confirmed=evidence
+        try store.replace(start,with:complete)
+        guard let receipt=complete.receipt else{throw Issue.invalid}
+        return receipt
+    }
     func deviceInbox(_ scope:String)->DeviceInbox? {
         journal.map{DeviceInbox($0,scope,device:CompanionIdentity.installation)}
     }
@@ -498,6 +832,7 @@ import SwiftUI
     private var credentials:Credential?
     private var timer:Task<Void,Never>?
     private var generation=UUID()
+    private var intents=CompanionIntents()
 
 
     #if COMPANION_TEST
@@ -574,12 +909,14 @@ import SwiftUI
     func disconnect() {
         monitor(false)
         generation=UUID()
+        intents=CompanionIntents()
         accountToken=nil
         paired=false
         settingsWriter?.cancel()
-        historyLoad?.cancel()
-        indexLoad?.cancel()
+        historyLoad?.cancel();historyLoad=nil;histories=[:];delayedHistory=[];historyDepth=[:];verifiedWindows=[:]
+        indexLoad?.cancel();indexLoad=nil;reviewIndex=nil;reviewError=nil;indexGeneration=UUID()
         suspendDesktops()
+        detailBindings=DesktopDetailBindings()
     }
     private func activate(_ p:Profile,_ grant:Credential) throws {
         var dir=try FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:true)
@@ -661,7 +998,7 @@ import SwiftUI
         guard paired,let p=profile,let accountToken else {throw Issue.account}
         let token=try await accountToken()
         guard paired,id==generation else { throw Issue.account }
-        return Transport(profile:p,token:token)
+        return Transport(profile:p,token:token,intents:intents)
     }
     @Published private(set) var preferences=PreferenceCache()
     @Published private(set) var settingsDelayed=false
@@ -887,17 +1224,11 @@ extension Studio {
         let list=[SimulatorStudy.run(),SimulatorStudy.run(plan:true),SimulatorStudy.readyToMerge()]
         let activity=DesktopActivity(v:1,feed:mac,items:list)
         result.reviewIndex=ReviewIndex(scope:SimulatorStudy.space.scope,entries:[],cloud:[],desktop:[activity])
-        let waitingForMerge=ProcessInfo.processInfo.arguments.contains("--check-waiting-merge")
-        let offers=waitingForMerge ? []:[SimulatorStudy.mergeOffer]
-        result.devices=[DesktopDevice(messageVersion:1,pauseVersion:1,merges:.init(items:offers,local:0),assets:.init(items:[SimulatorStudy.asset],local:0),reviewVersion:2,tool:nil,feed:mac,label:"Studio Mac",session:session,online:true,age:1,last:nil)]
+        result.devices=[DesktopDevice(messageVersion:1,pauseVersion:1,merges:.init(items:[SimulatorStudy.mergeOffer],local:0),assets:.init(items:[SimulatorStudy.asset],local:0),reviewVersion:2,tool:nil,feed:mac,label:"Studio Mac",session:session,online:true,age:1,last:nil)]
         result.last=Date();result.deviceCheck=Date();result.liveChecked=Date()
         result.liveDesktop=result.desktopProgress.map(\.row)
         let source=LiveIndex.Source(source:"mac-"+mac,running:1,total:3,observed:SimulatorStudy.time,session:session)
         result.liveIndex=LiveIndex(runs:result.liveDesktop ?? [],total:3,sources:[source],revision:nil,observed:SimulatorStudy.time,hasMore:false,reset:false,next:nil)
-        if ProcessInfo.processInfo.arguments.contains("--check-live-list") {
-            result.liveIndex=LiveIndex(runs:result.liveDesktop ?? [],total:nil,sources:nil,revision:nil,observed:nil,hasMore:nil,reset:nil,next:nil)
-            result.polledSessions=result.onlineSessions
-        }
         return result
     }
 }

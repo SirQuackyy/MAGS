@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 impl Db {
     pub(crate) fn enqueue_group(&self, items: &[BacklogProposal]) -> Result<Vec<i64>> {
         let mut conn = self.conn.lock();
+        durable::sync_writes(&conn)?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut pos: i64 =
             tx.query_row("SELECT COALESCE(MAX(position),0) FROM backlog", [], |r| {
@@ -64,6 +65,7 @@ impl Db {
                     params![format!("\n\nDepends on: {list}"), id],
                 )?;
             }
+            registration::queue(&tx, "gdd", *id)?;
             deps.insert(*id, parents);
         }
         while !deps.is_empty() {

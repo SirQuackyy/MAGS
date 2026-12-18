@@ -58,6 +58,14 @@ if (-not (Have 'cargo')) { throw 'cargo not found after installing Rust — open
 Step "Building (release) in $repo"
 Push-Location $repo
 try {
+  $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
+  $release = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath((Join-Path $target 'release'))
+  $adapter = Join-Path $release 'AccountSync'
+  $node = Join-Path $release 'mags-node.exe'
+  if ($env:MAGS_COMPANION_DIGEST -or (Test-Path $adapter) -or (Test-Path $node)) {
+    & python tools/portable/companion.py verify $release
+    if ($LASTEXITCODE -ne 0) { throw "The staged adapter is incomplete or does not match MAGS_COMPANION_DIGEST." }
+  }
   # rust-toolchain.toml pins the compiler; rustup >= 1.28 installs it only on request.
   & rustup toolchain install
   if ($LASTEXITCODE -ne 0) { throw "rustup could not install the pinned toolchain ($LASTEXITCODE)" }
@@ -68,7 +76,12 @@ try {
 Step "Installing to $dest"
 New-Item -ItemType Directory -Force -Path $dest | Out-Null
 foreach ($exe in 'gamedev-studio.exe', 'gamedev-studio-mcp.exe') {
-  Copy-Item (Join-Path $repo "target\release\$exe") (Join-Path $dest $exe) -Force
+  Copy-Item (Join-Path $release $exe) (Join-Path $dest $exe) -Force
+}
+if ((Test-Path $adapter) -or (Test-Path $node)) {
+  if (!(Test-Path (Join-Path $adapter 'manifest.json')) -or !(Test-Path $node)) { throw 'Incomplete MAGS Companion package.' }
+  Copy-Item $node -Destination $dest -Force
+  Copy-Item $adapter -Destination $dest -Recurse -Force
 }
 Copy-Item (Join-Path $repo 'README.md') $dest -Force
 Copy-Item (Join-Path $repo 'docs\SETUP.md') $dest -Force -ErrorAction SilentlyContinue

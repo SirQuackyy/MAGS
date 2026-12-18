@@ -216,6 +216,12 @@ struct EditorTabs: View {
                         Image(systemName:tab.symbol).symbolVariant(selected ? .fill : .none)
                             .font(.system(size:21,weight:.medium)).frame(height:24)
                             .overlay(alignment:.topTrailing) {
+                                if tab == .workflows && s.runningTotal > 0 {
+                                    Text(s.runningBadge)
+                                        .font(.system(size:10,weight:.bold)).monospacedDigit()
+                                        .foregroundStyle(Color.chrome).frame(minWidth:16,minHeight:16)
+                                        .padding(.horizontal,1).background(s.confirmedDesktopCount==nil ? Color.orange:Color.signal,in:Capsule()).offset(x:13,y:-5)
+                                }
                                 if tab == .review && s.reviewSummary.phone > 0 && !selected {
                                     Text(s.reviewSummary.phone > 99 ? "99+" : String(s.reviewSummary.phone))
                                         .font(.system(size:10,weight:.bold)).monospacedDigit()

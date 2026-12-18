@@ -1,0 +1,268 @@
+name: Private native candidates (preflight only)
+run-name: Private native preflight b${{ inputs.build }} at ${{ github.sha }}
+
+# No deployment credentials, release keys, public publishing or auto-trigger. The
+# cross-repository token is read-only and confined to the input-verification job.
+on:
+  workflow_dispatch:
+    inputs:
+      client_sha:
+        description: Exact 40-character commit at the protected MAGS main ref
+        required: true
+        type: string
+      build:
+        description: Checked-in integer build number shared with MAGS Companion
+        required: true
+        type: string
+      infra_sha:
+        description: Exact protected MAGS-Infra main commit of private-components
+        required: true
+        type: string
+      components_run_id:
+        description: Successful manual run ID for MAGS-Private-Components
+        required: true
+        type: string
+      components_sha256:
+        description: Independently reviewed SHA-256 of components.json (lowercase)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CLIENT_SHA: ${{ inputs.client_sha }}
+  BUILD: ${{ inputs.build }}
+  INFRA_SHA: ${{ inputs.infra_sha }}
+  COMPONENTS_RUN_ID: ${{ inputs.components_run_id }}
+  COMPONENTS_SHA256: ${{ inputs.components_sha256 }}
+
+jobs:
+  inputs:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'SirQuackyy/MAGS' && github.event.repository.private == true && github.ref == 'refs/heads/main' && github.ref_protected
+    environment: private-release
+    outputs:
+      staged: ${{ steps.staged.outputs.artifact-id }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Require the exact dispatch commit
+        run: test "$GITHUB_SHA" = "$CLIENT_SHA"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Validate source, build and digest before accessing private inputs
+        run: python3 tools/ci/private_native.py check
+      - name: Verify completed producer run, repository and source
+        env:
+          GH_TOKEN: ${{ secrets.MAGS_COMPONENTS_READ_TOKEN }}
+        run: |
+          test -n "$GH_TOKEN"
+          python3 tools/ci/private_native.py producer
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: MAGS-Private-Components
+          path: components
+          repository: SirQuackyy/MAGS-Infra
+          run-id: ${{ inputs.components_run_id }}
+          github-token: ${{ secrets.MAGS_COMPONENTS_READ_TOKEN }}
+      - name: Verify pinned archive hashes and independent GitHub attestations
+        env:
+          GH_TOKEN: ${{ secrets.MAGS_COMPONENTS_READ_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/ci/private_native.py components
+          for name in components.json MAGS-AccountSync.zip MAGS-Node-Sidecars.zip; do
+            gh attestation verify "components/$name" --bundle "components/$name.jsonl" \
+              -R SirQuackyy/MAGS-Infra --source-digest "$INFRA_SHA" --source-ref refs/heads/main \
+              --signer-workflow SirQuackyy/MAGS-Infra/.github/workflows/private-components.yml \
+              --signer-digest "$INFRA_SHA" --predicate-type https://slsa.dev/provenance/v1 \
+              --deny-self-hosted-runners
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: staged
+        with:
+          name: MAGS-Native-Inputs-${{ github.run_attempt }}
+          path: |
+            components/components.json
+            components/MAGS-Companion-darwin-arm64.zip
+            components/MAGS-Companion-win-x64.zip
+            components/MAGS-Companion-linux-x64.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
+
+  native:
+    needs: inputs
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {role: macOS, runner: macos-15}
+          - {role: Windows, runner: windows-2025}
+          - {role: Linux, runner: ubuntu-24.04}
+          - {role: iOS, runner: macos-15}
+    runs-on: ${{ matrix.runner }}
+    env:
+      ROLE: ${{ matrix.role }}
+      CARGO_INCREMENTAL: "0"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require exactly one verified staging artifact ID
+        env:
+          STAGED: ${{ needs.inputs.outputs.staged }}
+        run: '[[ "$STAGED" =~ ^[1-9][0-9]*$ ]]'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.inputs.outputs.staged }}
+          merge-multiple: true
+          path: components
+      - name: Recheck source and component hashes on this runner
+        run: |
+          if [[ "$ROLE" == Windows ]]; then
+            python tools/ci/private_native.py stage
+          else
+            python3 tools/ci/private_native.py stage
+          fi
+      - if: matrix.role == 'Linux'
+        name: Install Linux desktop build dependencies on the disposable runner
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev \
+            libxcb1-dev libfontconfig-dev libfreetype-dev libsecret-tools
+      - if: matrix.role != 'iOS'
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '8.0.418'
+      - name: Build development package and exercise the native preflight
+        run: bash tools/ci/private_native.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: MAGS-Native-Development-${{ github.run_attempt }}-${{ matrix.role }}
+          path: native/
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
+
+  provenance:
+    # No checkout, no repository scripts, no artifact execution and no cross-repo token.
+    needs: native
+    environment: private-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {role: macOS, ext: zip}
+          - {role: Windows, ext: zip}
+          - {role: Linux, ext: tar.gz}
+          - {role: iOS, ext: ipa}
+    env:
+      ROLE: ${{ matrix.role }}
+      EXT: ${{ matrix.ext }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: MAGS-Native-Development-${{ github.run_attempt }}-${{ matrix.role }}
+          path: native
+      - name: Bind the exact bytes to one development handoff before attesting
+        run: |
+          python3 -I - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          env = os.environ
+          role, build = env["ROLE"], env["BUILD"]
+          name = f"MAGS-{role}-b{build}.{env['EXT']}"
+          root = Path("native") / role
+          if set(Path("native").iterdir()) != {root} or {p.name for p in root.iterdir()} != {
+              name, "artifact.json", role+".preflight.json", role+".pins.json"
+          } or any(p.is_symlink() or not p.is_file() for p in root.iterdir()):
+              raise SystemExit("Unexpected contents in development artifact")
+          with (root / name).open("rb") as f:
+              digest = hashlib.file_digest(f, "sha256").hexdigest()
+          read = lambda filename: json.loads((root / filename).read_bytes())
+          if read("artifact.json") != {
+              "name": name, "build": int(build), "source": env["GITHUB_SHA"], "sha256": digest,
+              "protocols": [1,2], "attestation": role+".jsonl", "check": role+".check.json"
+          } or read(role+".preflight.json") != {
+              "role": role, "build": int(build), "sha256": digest, "inventory": "passed",
+              "qualification": "preflight-only", "production": False
+          }:
+              raise SystemExit("Mismatched package descriptor or preflight")
+          pins = read(role+".pins.json")
+          if (pins["source"], pins["componentsSource"], pins["componentsRun"], pins["componentsSha256"]) != (
+              env["GITHUB_SHA"], env["INFRA_SHA"], env["COMPONENTS_RUN_ID"], env["COMPONENTS_SHA256"]
+          ):
+              raise SystemExit("Wrong private input pins")
+          PY
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        id: provenance
+        with:
+          subject-path: native/${{ matrix.role }}/MAGS-${{ matrix.role }}-b${{ inputs.build }}.${{ matrix.ext }}
+          create-storage-record: false
+      - name: Retain the corresponding provenance bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        run: |
+          test -s "$BUNDLE"
+          gh attestation verify "native/$ROLE/MAGS-$ROLE-b$BUILD.$EXT" --bundle "$BUNDLE" \
+            -R "$GITHUB_REPOSITORY" --source-digest "$GITHUB_SHA" --source-ref refs/heads/main \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/private-native.yml" \
+            --signer-digest "$GITHUB_SHA" --predicate-type https://slsa.dev/provenance/v1 \
+            --deny-self-hosted-runners
+          cp -- "$BUNDLE" "native/$ROLE/$ROLE.jsonl"
+          # Internal cross-job pins remain in the intermediate development artifact.
+          mv -- "native/$ROLE/$ROLE.pins.json" "$RUNNER_TEMP/"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: MAGS-Native-Attested-${{ github.run_attempt }}-${{ matrix.role }}
+          path: native/
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
+
+  handoff:
+    needs: provenance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: MAGS-Native-Attested-${{ github.run_attempt }}-*
+          merge-multiple: true
+          path: native
+      - name: Require each role and exclude production claims
+        run: |
+          set -euo pipefail
+          for role in macOS Windows Linux iOS; do
+            test -s "native/$role/artifact.json"
+            test -s "native/$role/$role.jsonl"
+            test -s "native/$role/$role.preflight.json"
+            test ! -e "native/$role/$role.check.json"
+          done
+          echo 'Development only. Desktop smoke and iOS simulator checks passed. No production signing, physical iPhone qualification, installation on user devices or publication.' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: MAGS-Private-Native
+          path: native/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

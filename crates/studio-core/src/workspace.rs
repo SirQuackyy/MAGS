@@ -378,7 +378,9 @@ pub fn project_status(entry: &ProjectEntry, loaded: Option<(&Studio, bool, i64)>
             Some(&s.db)
         }
         None if db_path.is_file() => {
-            opened = Db::open(&db_path).ok();
+            // A second UI may be reading a supervised host's project. Opening a
+            // status card must never migrate, initialize or write its database.
+            opened = Db::open_read_only(&db_path).ok();
             opened.as_ref()
         }
         None => None,

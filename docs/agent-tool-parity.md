@@ -36,6 +36,13 @@ Status: **covered** (a tool existed), **added** (new in this pass), **human-only
 | Crashes tab — crash/log import, multiplayer launcher | app/crashes | `crash_list`, `backlog` | covered | importing files from the user's machine is human-only |
 | Levels tab — level generator | app/levels | `level_generate`, `unity_level_build` | covered |  |
 | Lighting tab — lighting moods/probes/bake | app/lighting | `lighting_presets`, `lighting_apply`, `lighting_probes`, `lighting_bake`, `lighting_snapshot` | covered |  |
+| Project automation status | `project_auto_active`, `project_auto_enabled` | — | n/a | The scheduler checks both project policy and the current session before starting work. |
+| Bind one-use task start authorization | `requires_dispatch_authorizer`, `enroll_dispatch_authorizer`, `set_dispatch_authorizer`, `unlink_dispatch_authorizer` (cloud_dispatch.rs) | — | n/a | The desktop host enforces the verified project binding and service decision. Agents cannot enroll, unbind or issue a grant. |
+| Bind durable task admission | `requires_durable_dispatch_authorizer`, `enroll_durable_dispatch_authorizer` (durable_dispatch.rs) | — | n/a | The desktop host checks the verified project and account. Only an authorized handoff can enable this policy. |
+| Confirm saved task results | `set_settlement_authorizer` (cloud_dispatch.rs), `flush_dispatch_settlements` (durable_dispatch.rs) | — | n/a | The verified incumbent can send saved receipts during a hold. Agents cannot request a grant or change the recorded outcome. |
+| Desktop session state | `session_ready`, `set_session_ready`, `use_local_session` | — | n/a | The host controls the signed-in session and local operation. |
+| Project storage status | `storage_notice` (slots.rs) | — | n/a | The desktop displays why new tasks are waiting for disk space or a fresh reading. The host rechecks automatically. |
+| Integration recovery status | `rechecking_integration` | — | n/a | The desktop shows when it is rechecking a completed candidate. |
 | Workflow dependency inspector | `simulate_workflow` (engine/dispatch.rs) | — | n/a | Read-only schedule estimate based on the current graph and measured history |
 | Terrain tab — terrain builder | app/terrain | `terrain_generate`, `terrain_build`, `prop_scatter` | covered |  |
 | EnemyAi tab — behaviour trees + debugger | app/enemyai | `ai_tree_check`, `ai_tree_build`, `ai_debug` | covered |  |
@@ -116,6 +123,8 @@ Status: **covered** (a tool existed), **added** (new in this pass), **human-only
 | Tier-1 approve/edit/reject · Tier-2 accept/reject | `decide_gate` (engine.rs) | — | human-only | human gates |
 | discard / undo merge / merge into project / rewind / save point | `discard` (engine.rs) | — | human-only | destructive or commits on the user's branch |
 | prompt box / add to backlog | `enqueue` (engine.rs) | `backlog` | added | kind feature/quick/bug; runs through the normal gates |
+| New request from desktop | `enqueue_manual` (engine.rs) | — | human-only | Records the origin of a request entered in the desktop UI. The backlog tool cannot claim this origin. |
+| Connect the workflow registration service | `set_workflow_registrar` (workflow_registration.rs) | — | n/a | The desktop host installs the registrar after checking the account and project policy. |
 | Retry failed tasks | `retry_failed` (engine.rs) | — | human-only | Resume failed tasks and blocked descendants after repairs |
 | Review tool calls | `pending_tool` (engine.rs) | — | human-only | Authorize one invocation or decline it |
 | Project tool confirmation preferences | `auto_accept_tools`, `set_auto_accept_tools` (engine.rs) | — | human-only | Only the user can enable or revoke automatic MCP confirmations for this project |
@@ -361,6 +370,7 @@ Status: **covered** (a tool existed), **added** (new in this pass), **human-only
 | 2D animation: pack & import | `anim2d_import` (anim2d.rs) | `spritesheet_import` | covered |  |
 | 2D animation: rig | `anim2d_rig` (anim2d.rs) | `rig2d_setup` | covered |  |
 | Inspect merge repair | `repair_view` (merge_repair.rs) | — | n/a | Local review state for the desktop. |
+| Refresh merge checks for the selected desktop | `companion_merge_project` (companion_reports.rs) | — | n/a | The desktop refreshes bounded diagnostics for its paired devices. A report cannot approve a merge. |
 | Publish merge repair reports to paired devices | `phone_repairs` (merge_repair.rs) | — | n/a | Restricted projections of local review state. |
 | Act on a verified merge repair | `repair_command` (merge_repair.rs) | — | human-only | Requires a current review and an authorized user action or a configured automatic policy. |
 | Queue selected blueprint proposals | `enqueue_proposals` (planning.rs) | — | human-only | The selected set must contain its required proposals. |

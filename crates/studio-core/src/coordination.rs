@@ -11,56 +11,8 @@ pub(crate) mod load;
 pub mod store;
 #[cfg(test)]
 mod tests;
-pub type Edges = BTreeMap<String, Vec<String>>;
-
-/// Iterative Kosaraju. Report only cycle members, never downstream consumers.
-pub fn cycles(edges: &Edges) -> Vec<Vec<String>> {
-    let mut reverse = Edges::new();
-    for (k, ds) in edges {
-        for d in ds {
-            reverse.entry(d.clone()).or_default().push(k.clone());
-        }
-    }
-    let mut seen = HashSet::new();
-    let mut order = Vec::new();
-    for k in edges.keys() {
-        let mut stack = vec![(k, false)];
-        while let Some((id, exit)) = stack.pop() {
-            if exit {
-                order.push(id);
-                continue;
-            }
-            if !seen.insert(id) {
-                continue;
-            }
-            stack.push((id, true));
-            if let Some(ds) = edges.get(id) {
-                stack.extend(ds.iter().map(|d| (d, false)));
-            }
-        }
-    }
-    let mut found = vec![];
-    let mut visited = HashSet::new();
-    for id in order.into_iter().rev() {
-        let mut part = vec![];
-        let mut stack = vec![id];
-        while let Some(k) = stack.pop() {
-            if !visited.insert(k) {
-                continue;
-            }
-            part.push(k.clone());
-            if let Some(ds) = reverse.get(k) {
-                stack.extend(ds);
-            }
-        }
-        if part.len() > 1 || edges.get(id).is_some_and(|ds| ds.contains(id)) {
-            part.sort();
-            found.push(part);
-        }
-    }
-    found.sort();
-    found
-}
+mod cycles;
+pub use cycles::{cycles, Edges};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "kebab-case")]

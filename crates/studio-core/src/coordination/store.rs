@@ -18,6 +18,15 @@ pub(crate) fn migrate(c: &Connection) -> Result<()> {
     }
     Ok(())
 }
+pub(crate) fn history(c:&Connection) -> rusqlite::Result<BTreeMap<String,Vec<u64>>> {
+
+    let mut history:BTreeMap<String,Vec<u64>>=BTreeMap::new();
+    let mut stmt=c.prepare("SELECT role,elapsed FROM worker_samples WHERE elapsed BETWEEN 1000 AND 86400000 ORDER BY seq DESC LIMIT 1024")?;
+    for row in stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)? as u64)))?{
+        let (role,ms)=row?;history.entry(role).or_default().push(ms);
+    }
+    Ok(history)
+}
 impl Db {
     pub fn record_memory(
         &self,
@@ -82,33 +91,49 @@ impl Db {
         })
     }
     pub fn timing_history(&self) -> Result<BTreeMap<String, Vec<u64>>> {
-        self.with(|c|{
-            let mut history:BTreeMap<String,Vec<u64>>=BTreeMap::new();
-            let mut stmt=c.prepare("SELECT role,elapsed FROM worker_samples WHERE elapsed BETWEEN 1000 AND 86400000 ORDER BY seq DESC LIMIT 1024")?;
-            for row in stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)? as u64)))?{
-                let (role,ms)=row?;history.entry(role).or_default().push(ms);
-            }
-            Ok(history)
-        })
+        self.with(history)
     }
     pub fn decisions(&self, idea: &str) -> Result<BTreeMap<String, String>> {
         self.with(|c|{
-            let mut stmt=c.prepare("SELECT d.task,d.reason FROM dispatch_status d JOIN tasks t ON t.idea_id=d.idea AND t.task_id=d.task WHERE d.idea=? AND t.status IN ('pending','ready') AND d.at_ms>=t.updated_ms AND d.at_ms>?")?;
+            let mut stmt=c.prepare("SELECT d.task,d.reason FROM dispatch_status d JOIN tasks t ON t.idea_id=d.idea AND t.task_id=d.task LEFT JOIN dispatch_heartbeat h ON h.idea=d.idea WHERE d.idea=? AND t.status IN ('pending','ready') AND d.at_ms>=t.updated_ms AND max(d.at_ms,coalesce(h.at_ms,0))>?")?;
             let values=stmt.query_map(params![idea,now_ms()-30_000],|r|Ok((r.get(0)?,r.get(1)?)))?.collect();
             values
         })
     }
     pub fn explain_dispatch(&self, idea: &str, reasons: &BTreeMap<String, String>) -> Result<bool> {
-        self.with(|c|{
+        self.with(|c| {
             let tx=c.unchecked_transaction()?;
+            let at=now_ms();
             let mut changed=false;
-            for (id,reason) in reasons{
-                let at=now_ms();
-                changed |= tx.execute("INSERT INTO dispatch_status(idea,task,reason,at_ms) SELECT ?1,?2,?3,?4 WHERE EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND task_id=?2 AND status IN ('ready','pending'))
-                   ON CONFLICT(idea,task) DO UPDATE SET reason=excluded.reason,at_ms=excluded.at_ms WHERE dispatch_status.reason!=excluded.reason OR dispatch_status.at_ms<?4-15000",
-                   params![idea,id,reason,at])?>0;
+            // Read once. Rewriting the same explanation for every pending
+            // task used to dominate WAL traffic on quiet projects.
+            {
+                let mut q=tx.prepare_cached("SELECT t.task_id,d.reason,d.at_ms,t.updated_ms
+                    FROM tasks t LEFT JOIN dispatch_status d ON d.idea=t.idea_id AND d.task=t.task_id
+                    WHERE t.idea_id=? AND t.status IN ('ready','pending')")?;
+                let mut write=tx.prepare_cached("INSERT INTO dispatch_status(idea,task,reason,at_ms) VALUES(?1,?2,?3,?4)
+                    ON CONFLICT(idea,task) DO UPDATE SET reason=excluded.reason,at_ms=excluded.at_ms")?;
+                let mut rows=q.query([idea])?;
+                let mut updates=Vec::new();
+                while let Some(r)=rows.next()? {
+                    let id=r.get::<_, String>(0)?;
+                    let Some(reason)=reasons.get(&id) else { continue };
+                    let prior=r.get::<_,Option<String>>(1)?;
+                    let stamp=r.get::<_,Option<i64>>(2)?.unwrap_or(0);
+                    if prior.as_ref()!=Some(reason) || stamp<r.get::<_,i64>(3)? || stamp>at {
+                        updates.push((id,reason));
+                    }
+                }
+                drop(rows);
+                for (id,reason) in updates {
+                    changed |= write.execute(params![idea,id,reason,at])? > 0;
+                }
             }
-            tx.commit()?;Ok(changed)
+            tx.execute("INSERT INTO dispatch_heartbeat(idea,at_ms) VALUES(?1,?2) ON CONFLICT(idea)
+                DO UPDATE SET at_ms=excluded.at_ms WHERE dispatch_heartbeat.at_ms<?2-15000 OR dispatch_heartbeat.at_ms>?2",
+                params![idea,at])?;
+            tx.commit()?;
+            Ok(changed)
         })
     }
     pub fn publish_note(&self, idea: &str, task: &str, note: &str) -> Result<()> {

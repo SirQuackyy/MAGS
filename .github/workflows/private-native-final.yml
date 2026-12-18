@@ -1,0 +1,313 @@
+name: Private native final origin import
+run-name: Attended native import b${{ inputs.build }} at ${{ github.sha }}
+
+# This manually approved workflow verifies an external signing return. It
+# does not rebuild, re-sign, deploy, release or install the returned packages.
+on:
+  workflow_dispatch:
+    inputs:
+      client_sha:
+        description: Full client commit at protected main
+        required: true
+        type: string
+      build:
+        description: Integer build in the reviewed client source
+        required: true
+        type: string
+      preflight_run:
+        description: Successful private-native.yml development run
+        required: true
+        type: string
+      return_run:
+        description: Successful protected attended return run
+        required: true
+        type: string
+      origin_sha256:
+        description: Independently approved digest of the signed origin.json
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  CLIENT_SHA: ${{ inputs.client_sha }}
+  BUILD: ${{ inputs.build }}
+  PREFLIGHT_RUN: ${{ inputs.preflight_run }}
+  RETURN_RUN: ${{ inputs.return_run }}
+  ORIGIN_SHA256: ${{ inputs.origin_sha256 }}
+
+jobs:
+  guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require the private protected source ref before requesting review
+        env:
+          ALLOWED: >-
+            ${{ github.event_name == 'workflow_dispatch' && github.repository == 'SirQuackyy/MAGS'
+            && github.event.repository.private == true && github.ref == 'refs/heads/main'
+            && github.ref_protected && github.sha == inputs.client_sha }}
+        run: test "$ALLOWED" = true
+
+  lineage:
+    needs: guard
+    environment: mags-native-final
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      actions: read
+      attestations: read
+      contents: read
+    outputs:
+      plan: ${{ steps.approval.outputs.plan }}
+    env:
+      RETURN_WORKFLOW: ${{ vars.MAGS_RETURN_WORKFLOW }}
+      APPROVED_ORIGIN_SHA256: ${{ vars.MAGS_APPROVED_ORIGIN_SHA256 }}
+      ORIGIN_KEY_SHA256: ${{ vars.MAGS_ORIGIN_KEY_SHA256 }}
+      RELEASE_KEY_SHA256: ${{ vars.MAGS_RELEASE_KEY_SHA256 }}
+      DEVICE_KEY_SHA256: ${{ vars.MAGS_DEVICE_KEY_SHA256 }}
+      APPLE_TEAM: ${{ vars.MAGS_APPLE_TEAM }}
+      WINDOWS_PUBLISHER_SHA256: ${{ vars.MAGS_WINDOWS_PUBLISHER_SHA256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Validate the source, build and both completed manual runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tools/ci/private_final.py runs
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: MAGS-Private-Native
+          run-id: ${{ inputs.preflight_run }}
+          github-token: ${{ github.token }}
+          path: original
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: MAGS-Native-Signed-Return
+          run-id: ${{ inputs.return_run }}
+          github-token: ${{ github.token }}
+          path: returned
+      - name: Verify signed origin, all original SLSA subjects and returned hashes
+        id: approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tools/ci/private_final.py admit
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: MAGS-Final-Inputs-${{ github.run_attempt }}-macOS
+          path: staged/macOS/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: MAGS-Final-Inputs-${{ github.run_attempt }}-Windows
+          path: staged/Windows/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: MAGS-Final-Inputs-${{ github.run_attempt }}-Linux
+          path: staged/Linux/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: MAGS-Final-Inputs-${{ github.run_attempt }}-iOS
+          path: staged/iOS/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  native:
+    needs: lineage
+    environment: mags-native-final
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {role: macOS, runner: macos-15}
+          - {role: iOS, runner: macos-15}
+          - {role: Windows, runner: windows-2025}
+          - {role: Linux, runner: ubuntu-24.04}
+    runs-on: ${{ matrix.runner }}
+    env:
+      RETURN_WORKFLOW: ${{ vars.MAGS_RETURN_WORKFLOW }}
+      APPROVED_ORIGIN_SHA256: ${{ vars.MAGS_APPROVED_ORIGIN_SHA256 }}
+      ORIGIN_KEY_SHA256: ${{ vars.MAGS_ORIGIN_KEY_SHA256 }}
+      RELEASE_KEY_SHA256: ${{ vars.MAGS_RELEASE_KEY_SHA256 }}
+      DEVICE_KEY_SHA256: ${{ vars.MAGS_DEVICE_KEY_SHA256 }}
+      APPLE_TEAM: ${{ vars.MAGS_APPLE_TEAM }}
+      WINDOWS_PUBLISHER_SHA256: ${{ vars.MAGS_WINDOWS_PUBLISHER_SHA256 }}
+      ROLE: ${{ matrix.role }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: MAGS-Final-Inputs-${{ github.run_attempt }}-${{ matrix.role }}
+          path: input
+      - name: Recheck immutable return, native platform signature and smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$ROLE" == Windows ]]; then
+            python -B tools/ci/private_final.py qualify
+          else
+            python3 -B tools/ci/private_final.py qualify
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: MAGS-Final-Checked-${{ github.run_attempt }}-${{ matrix.role }}
+          path: checked/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  provenance:
+    # No checkout, package execution, credential imports or repository scripts.
+    # Attestation identifies this verification/import, not the build or signing lab.
+    needs: [lineage, native]
+    environment: mags-native-final
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: MAGS-Final-Checked-${{ github.run_attempt }}-*
+          merge-multiple: false
+          path: isolated
+      - name: Require the four independent native results against the approved hashes
+        env:
+          PLAN: ${{ needs.lineage.outputs.plan }}
+          CURRENT_APPROVAL: ${{ vars.MAGS_APPROVED_ORIGIN_SHA256 }}
+        run: |
+          python3 -I - <<'PYCODE'
+          import hashlib, json, os, shutil, time
+          from pathlib import Path
+
+          env = os.environ
+          plan = json.loads(env["PLAN"])
+          roles = {"macOS":"zip","Windows":"zip","Linux":"tar.gz","iOS":"ipa"}
+          build = int(env["BUILD"])
+          if (plan["source"] != env["GITHUB_SHA"] or plan["build"] != build
+              or int(time.time()) >= plan["expiresAt"] or set(plan["hashes"]) != set(roles)
+              or env["CURRENT_APPROVAL"] != env["ORIGIN_SHA256"]):
+              raise SystemExit("Approval expired or changed")
+          prefix = "MAGS-Final-Checked-" + env["GITHUB_RUN_ATTEMPT"] + "-"
+          def exact(path, entries):
+              if path.is_symlink() or {p.name for p in path.iterdir()} != set(entries):
+                  raise SystemExit("Unexpected native verification contents")
+          def json_matches(path, expected):
+              if path.stat().st_size > 8192:
+                  raise SystemExit("Oversized result")
+              compact = lambda d: json.dumps(d, sort_keys=True, separators=(",",":"))
+              if compact(json.loads(path.read_bytes())) != compact(expected):
+                  raise SystemExit("Native evidence mismatch")
+          root = Path("isolated")
+          exact(root, {prefix + r for r in roles})
+          Path("native-checks").mkdir()
+          for role, ext in roles.items():
+              sha = plan["hashes"][role]
+              stage = root / (prefix + role)
+              exact(stage, {"native", "native-checks"})
+              exact(stage / "native", {role})
+              name = f"MAGS-{role}-b{build}.{ext}"
+              folder = stage / "native" / role
+              exact(folder, {"artifact.json", name})
+              report = role + ".check.json"
+              exact(stage / "native-checks", {report})
+              if any(p.is_symlink() for p in stage.rglob("*")):
+                  raise SystemExit("Unexpected link")
+              json_matches(folder / "artifact.json", {"name":name, "build":build,
+                  "source":env["GITHUB_SHA"], "sha256":sha, "protocols":[1,2],
+                  "attestation":role+".jsonl", "check":report})
+              json_matches(stage / "native-checks" / report, {"role":role,
+                  "build":build, "sha256":sha, "smoke":"passed", "signature":"passed"})
+              with (folder / name).open("rb") as stream:
+                  if hashlib.file_digest(stream, "sha256").hexdigest() != sha:
+                      raise SystemExit("Returned archive differs from independent origin")
+              shutil.copytree(folder, Path("native") / role)
+              shutil.copyfile(stage / "native-checks" / report, Path("native-checks") / report)
+          PYCODE
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        id: attest_macos
+        with:
+          subject-path: native/macOS/MAGS-macOS-b${{ inputs.build }}.zip
+          create-storage-record: false
+      - name: Preserve macOS import provenance
+        env:
+          BUNDLE: ${{ steps.attest_macos.outputs.bundle-path }}
+        run: |
+          test -s "$BUNDLE"
+          cp -- "$BUNDLE" native/macOS/macOS.jsonl
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        id: attest_ios
+        with:
+          subject-path: native/iOS/MAGS-iOS-b${{ inputs.build }}.ipa
+          create-storage-record: false
+      - name: Preserve iOS import provenance
+        env:
+          BUNDLE: ${{ steps.attest_ios.outputs.bundle-path }}
+        run: |
+          test -s "$BUNDLE"
+          cp -- "$BUNDLE" native/iOS/iOS.jsonl
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        id: attest_windows
+        with:
+          subject-path: native/Windows/MAGS-Windows-b${{ inputs.build }}.zip
+          create-storage-record: false
+      - name: Preserve Windows import provenance
+        env:
+          BUNDLE: ${{ steps.attest_windows.outputs.bundle-path }}
+        run: |
+          test -s "$BUNDLE"
+          cp -- "$BUNDLE" native/Windows/Windows.jsonl
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        id: attest_linux
+        with:
+          subject-path: native/Linux/MAGS-Linux-b${{ inputs.build }}.tar.gz
+          create-storage-record: false
+      - name: Preserve Linux import provenance
+        env:
+          BUNDLE: ${{ steps.attest_linux.outputs.bundle-path }}
+        run: |
+          test -s "$BUNDLE"
+          cp -- "$BUNDLE" native/Linux/Linux.jsonl
+      - name: Refuse expired or withdrawn approval before handoff
+        env:
+          PLAN: ${{ needs.lineage.outputs.plan }}
+          CURRENT_APPROVAL: ${{ vars.MAGS_APPROVED_ORIGIN_SHA256 }}
+        run: |
+          python3 -I - <<'PYCODE'
+          import json, os, time
+          if (os.environ["CURRENT_APPROVAL"] != os.environ["ORIGIN_SHA256"] or
+              int(time.time()) >= json.loads(os.environ["PLAN"])["expiresAt"]):
+              raise SystemExit("Origin approval unavailable")
+          PYCODE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: MAGS-Private-Native-Final
+          path: native/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: MAGS-Private-Native-Checks
+          path: native-checks/
+          if-no-files-found: error
+          retention-days: 7

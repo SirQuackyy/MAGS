@@ -59,11 +59,10 @@ pub(crate) fn assigned(c: &rusqlite::Connection, item: &ReviewItem) -> rusqlite:
         .file_name()
         .and_then(|v| v.to_str())
         .unwrap_or("");
-    let bound: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM meta WHERE key='plan-v1:'||?1)",
-        [idea],
-        |r| r.get(0),
-    )?;
+    // A damaged plan cannot turn a task-owned review into a role-wide one.
+    let Ok(bound) = crate::engine::manifest::is_bound(c, idea) else {
+        return Ok(false);
+    };
     let legacy = name == format!("{role}-{idea}");
     if !bound && legacy {
         return Ok(true);
@@ -547,7 +546,15 @@ mod tests {
             c.execute("INSERT INTO tasks(idea_id,task_id,role,title,detail,deps,consumes,status,updated_ms) VALUES (?1,'build',?2,'','','[]','[]','awaiting-review',1)",rusqlite::params![IDEA,role.dir()])?;
             Ok(())
         })?;
-        db.meta_set(&format!("plan-v1:{IDEA}"), "{}")?;
+        let mut card = crate::blueprint::quick_edit_blueprint("Basket");
+        card.tasks[0].role = role;
+        card.tasks[0].id = "build".into();
+        card.tasks[0].produces_assets = vec!["basket".into()];
+        let raw = serde_json::to_string(&card)?;
+        db.with(|c| c.execute("INSERT INTO ideas(id,seq,title,prompt,kind,gate,blueprint,created_ms,updated_ms)
+            VALUES(?1,31,'Basket','Basket','Full-Feature','approved',?2,1,1)", rusqlite::params![IDEA,raw]))?;
+        let plan = serde_json::json!({"base":"a".repeat(40),"revision":digest(&raw),"fallbacks":{}}).to_string();
+        db.meta_set(&format!("plan-v1:{IDEA}"), &plan)?;
         let key = format!("inputs-v1:{IDEA}:build");
         let write = |a: &str| {
             db.meta_set(
@@ -560,6 +567,10 @@ mod tests {
         db.meta_set(&format!("task-tree:{IDEA}:build"), &info.name)?;
         let items = pending(dir.path(), &db);
         let hash = digest(items["items"][0]["body"].as_str().context("No offer")?);
+        db.meta_delete(&format!("plan-v1:{IDEA}"))?;
+        assert!(db.phone_asset_decision(dir.path(), id, &hash, "unbound", &ReviewDecision::Accept)?.is_none());
+        assert!(!wt.join(DEST).exists());
+        db.meta_set(&format!("plan-v1:{IDEA}"), &plan)?;
         write("other")?;
         assert!(db
             .phone_asset_decision(dir.path(), id, &hash, "wrong", &ReviewDecision::Accept)?

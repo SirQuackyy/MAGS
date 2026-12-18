@@ -194,7 +194,7 @@ struct MacAssetReview: View {
     private var device:DesktopDevice? {
         studio.space?.scope==scope ? studio.devices.first(where:{$0.id==feed && $0.session==session}) : nil
     }
-    private var current:Bool { device?.online==true && device?.assets?.items.contains(asset)==true }
+    private var current:Bool { device?.connected==true && device?.assets?.items.contains(asset)==true }
     private var enabled:Bool { current && device?.ready==true && !sending && receipt==nil }
     private var validNote:Bool { !feedback.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && feedback.utf8.count<=4000 }
     private var total:Int { detail.files.reduce(0) { $0+$1.size } }

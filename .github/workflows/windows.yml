@@ -14,6 +14,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Test portable package validation against disposable fixtures
+        run: python tools/portable/test_companion.py
       - name: Toolchain (rust-toolchain.toml)
         run: rustup toolchain install && rustup show
       - uses: Swatinem/rust-cache@v2
@@ -21,7 +23,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo test --workspace --no-fail-fast 2>&1 | tee test.log || { python tools/ci/annotate_cargo.py test.log; exit 1; }
+          cargo test --locked --workspace --no-fail-fast 2>&1 | tee test.log || { python tools/ci/annotate_cargo.py test.log; exit 1; }
       - name: Verify pinned Sculta installation and stdio MCP
         timeout-minutes: 5
         run: cargo test --locked -p toolchain-manager --test sculta_live -- --ignored
@@ -29,14 +31,10 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo build --release -p gamedev-studio -p studio-mcp 2>&1 | tee build.log || { python tools/ci/annotate_cargo.py build.log; exit 1; }
-      - name: Package
+          cargo build --locked --release -p gamedev-studio -p studio-mcp 2>&1 | tee build.log || { python tools/ci/annotate_cargo.py build.log; exit 1; }
+      - name: Package and exercise the source-only Windows host
         shell: pwsh
-        run: |
-          $out = "gamedev-studio-windows-x64"
-          New-Item -ItemType Directory -Force $out | Out-Null
-          Copy-Item target/release/gamedev-studio.exe, target/release/gamedev-studio-mcp.exe, README.md, LICENSE, NOTICE, docs/SETUP.md $out
-          Compress-Archive -Path $out/* -DestinationPath "$out.zip" -Force
+        run: ./tools/portable/package-windows.ps1 -Offline
       - uses: actions/upload-artifact@v4
         with:
           name: gamedev-studio-windows-x64

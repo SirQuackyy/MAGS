@@ -17,6 +17,7 @@ pub mod music;
 pub mod voice_dub;
 pub mod systems;
 pub mod workspace;
+pub(crate) mod reconnect;
 
 use anyhow::{bail, Context, Result};
 use std::future::Future;
@@ -52,9 +53,11 @@ pub struct Backend {
     admin: tokio::sync::Mutex<Option<Arc<CodexAppServer>>>,
     /// One engine per open project (multi-project workspace); `studio` mirrors the active one.
     pub engines: studio_core::workspace::Engines,
+    pub(crate) sessions: crate::app::SessionPool,
     /// The workspace daily cap paused every project (so it is announced once).
     pub workspace_capped: std::sync::atomic::AtomicBool,
     open_generation: std::sync::atomic::AtomicU64,
+    restore_cancelled: std::sync::atomic::AtomicBool,
 }
 
 impl Backend {
@@ -69,8 +72,10 @@ impl Backend {
         let backend = Arc::new(Self {
             rt,
             engines,
+            sessions: Default::default(),
             workspace_capped: Default::default(),
             open_generation: Default::default(),
+            restore_cancelled: Default::default(),
             tx,
             rx,
             studio: Mutex::new(None),
@@ -83,6 +88,7 @@ impl Backend {
             admin: Default::default(),
         });
         backend.start_workspace_monitor();
+        crate::app::SessionPool::start(&backend);
         Ok(backend)
     }
 
@@ -323,8 +329,30 @@ impl Backend {
 
     // -------------------------------------------------------------- project
 
+    /// Only the remembered, bound foreground project can retry at launch.
+    pub(crate) fn restore_project(self: &Arc<Self>, root: &Path) {
+        if !crate::app::SessionHost::bound(root) {
+            self.open_project(root);
+            return;
+        }
+        let Some(binding) = crate::app::SessionHost::identity(root) else {
+            self.log(Level::Warn, "project", "The saved folder connection is unavailable. Verify the account and folder in Projects.");
+            return;
+        };
+        self.begin_open(root, Some(reconnect::SavedProject { binding, epoch: crate::app::account_epoch() }));
+    }
+
+    pub(crate) fn cancel_restore(&self) {
+        self.restore_cancelled.store(true, std::sync::atomic::Ordering::Release);
+    }
+
     /// Open (and remember) a project; starts the engine for it.
     pub fn open_project(self: &Arc<Self>, root: &Path) {
+        self.cancel_restore();
+        self.begin_open(root, None);
+    }
+
+    fn begin_open(self: &Arc<Self>, root: &Path, restore: Option<reconnect::SavedProject>) {
         use std::sync::atomic::Ordering;
         let this = self.clone();
         let root = studio_core::config::ProjectPaths::new(root).root;
@@ -336,41 +364,99 @@ impl Backend {
             // Wait outside Engines::activate so opening a different project can supersede
             // this request without closing or pausing the current workspace.
             let mut announced = false;
+            let unattended=std::env::args_os().any(|s|s=="--mags-worker");
+            let pinned=restore.as_ref().map(|pin| pin.binding.clone())
+                .or_else(||crate::app::SessionHost::identity(&root));
+            let requested = || this.open_generation.load(Ordering::Acquire) == generation
+                && restore.as_ref().is_none_or(|pin| pin.requested(
+                    this.restore_cancelled.load(Ordering::Acquire), crate::app::account_epoch()
+                ));
+            let current = || requested() && restore.as_ref().is_none_or(|pin| pin.matches(
+                &root, crate::app::SessionHost::identity(&root), studio_core::config::account_migration_held(&root)
+            ));
+            let mut takeover=None;
+            let mut owner_wait = crate::worker::OwnerWait::default();
             let lease = loop {
-                if this.open_generation.load(Ordering::Acquire) != generation { return Ok(()); }
+                if !current() {
+                    if requested() {
+                        this.log(Level::Warn, "project", "The saved folder is unavailable or its connection changed. Verify it in Projects.");
+                    }
+                    return Ok(());
+                }
+                if restore.is_some() {
+                    let Some(lease) = reconnect::acquire(&root, current, || {
+                        let path = root.clone();
+                        async move {
+                            tokio::task::spawn_blocking(move || crate::app::verify_saved_project(&path)).await?
+                        }
+                    }, |backoff, seconds| {
+                        this.log(Level::Warn, "project", format!("Saved project is offline. Retrying in {seconds}s."));
+                        async move {
+                            while requested() && !backoff.due(std::time::SystemTime::now()) {
+                                tokio::time::sleep(Duration::from_secs(1)).await;
+                            }
+                        }
+                    }).await? else {
+                        if current() {
+                            this.log(Level::Info, "project", "Another session owns the saved project. Follow it from Workspace.");
+                        }
+                        return Ok(());
+                    };
+                    break Some(lease);
+                }
                 if this.engines.get(&root).is_some() { break None; }
                 if let Some(lease) = studio_core::engine::ProjectLease::try_acquire(&root)? {
                     break Some(lease);
                 }
                 if !announced {
-                    if !std::env::args_os().any(|s|s=="--mags-worker") {
-                        let _=crate::worker::request_return(&root);
-                    }
-                    this.log(Level::Info, "project", format!(
-                        "Another MAGS session is running {}. Waiting for it to release the project. Other projects are available.",
-                        root.display()
-                    ));
+                    this.log(Level::Info,"project","Another session owns this project. Verifying this window before requesting a checkpoint.");
                     announced = true;
-                    // A second desktop may validate its own account but never open
-                    // another scheduler's database or launch the retired pairing agent.
-                    if crate::app::SessionHost::bound(&root) {
+                    if !unattended {
                         let path=root.clone();
-                        if matches!(tokio::task::spawn_blocking(move||crate::app::SessionHost::preflight(&path)).await,Ok(Ok(()))) {
-                            tracing::info!("Build 68 authenticated standby for PID {}",std::process::id());
-                        }
+                        tokio::time::timeout(Duration::from_secs(45),tokio::task::spawn_blocking(move||{
+                            crate::worker::verify_store(&path)?;
+                            crate::app::SessionHost::preflight(&path)
+                        })).await???;
+                        crate::worker::probe_companion(&root).await?;
+                        if this.open_generation.load(Ordering::Acquire)!=generation {return Ok(())}
+                        anyhow::ensure!(crate::app::SessionHost::identity(&root)==pinned,"Project binding changed. The current host remains in control.");
+                    }
+                }
+                // A freshly acquired owner can take a moment to publish its
+                // identity. Wait for that marker instead of losing a request.
+                if !unattended && takeover.is_none() {
+                    anyhow::ensure!(crate::app::SessionHost::identity(&root)==pinned,"Project binding changed during transfer.");
+                    takeover=crate::worker::request_verified_return(&root)?;
+                }
+                if !unattended {
+                    // A second foreground window and older clients may have
+                    // no transfer endpoint. Stop waiting, never break a lease.
+                    let acknowledged = takeover.is_some()
+                        && crate::worker::pulse(&root).is_some_and(|host| host.draining);
+                    if !owner_wait.observe(acknowledged, std::time::SystemTime::now()) {
+                        bail!("Another MAGS session holds this project. This window stopped waiting. Use the other window or retry from Workspace after it finishes. You can open another project now.");
                     }
                 }
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                if let Some(request)=takeover.as_ref() {
+                    if !request.renew(std::time::SystemTime::now())? {
+                        // The previous owner changed or this process slept.
+                        // Drop the stale intent before rechecking any new owner.
+                        takeover=None;
+                        announced=false;
+                    }
+                }
             };
-            if crate::app::SessionHost::bound(&root) {
+            if restore.is_none() && crate::app::SessionHost::bound(&root) {
                 let path=root.clone();
                 tokio::task::spawn_blocking(move||crate::app::SessionHost::preflight(&path)).await?
                     .map_err(|_|anyhow::anyhow!("Sign in with the account connected to this folder, then open it from Projects."))?;
                 if this.open_generation.load(Ordering::Acquire)!=generation{return Ok(())}
             }
-            let unattended = std::env::args_os().any(|s|s=="--mags-worker");
+            drop(takeover);
+            anyhow::ensure!(crate::app::SessionHost::identity(&root)==pinned,"Project changed while waiting for control.");
             let status = this.scan(Some(&root));
-            if this.open_generation.load(Ordering::Acquire) != generation { return Ok(()); }
+            if !current() {return Ok(())}
             // A background worker must not rewrite the UI's selected project,
             // recent folders, or the settings another process just saved.
             if !unattended { this.auto_configure(&status, Some(&root)); }
@@ -387,6 +473,7 @@ impl Backend {
                 ws.background = studio_core::workspace::BackgroundPolicy::KeepRunning;
             }
             let (open_root, open_cfg) = (root.clone(), cfg.clone());
+            if !current() {return Ok(())}
             let (studio, sw) = this.engines.activate(&root, ws.background, ws.max_background, move |tx| async move {
                 match lease {
                     Some(lease) => Studio::open_owned(lease, open_cfg, tx).await,
@@ -395,6 +482,7 @@ impl Backend {
             }).await?;
             // A provider Keychain prompt may stay open indefinitely. Publish the
             // engine before looking up tool secrets so paired sync can start.
+            if !sw.reused && pinned.is_some() {studio.set_session_ready(false);}
             *this.studio.lock().unwrap() = Some(studio.clone());
             let _ = this.tx.try_send(StudioEvent::SetupChanged);
             let resumed = if sw.reused {

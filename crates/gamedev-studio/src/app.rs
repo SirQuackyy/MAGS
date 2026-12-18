@@ -66,9 +66,8 @@ mod dubbing;
 mod items;
 mod progression;
 mod settings;
-#[cfg(target_os = "macos")]
-
-pub(crate) use settings::SessionHost;
+pub(crate) use settings::{SessionHost, SessionPool, account_epoch};
+pub(crate) use settings::account::{transient as transient_account_error, verify as verify_saved_project};
 mod soak;
 mod timeline;
 mod tutorial;
@@ -95,6 +94,7 @@ mod devlog;
 mod scene_merge;
 mod music;
 mod nav;
+mod repair_selection;
 mod path;
 mod desk;
 mod search;
@@ -336,7 +336,7 @@ impl StudioApp {
         let game_ci = game_ci::GameCiUi::new(cx);
         let licenses = licenses::LicensesUi::new(cx);
         let release_ui = release::ReleaseUi::new(cx);
-        let settings = settings::SettingsForm::new(&backend.config(), cx);
+        let settings = settings::SettingsForm::new(&backend.config(), &backend.sessions, !check, cx);
         let budget_ui = budget::BudgetUi::new(&backend.config().budget, cx);
         let models_ui = models::ModelsUi::new(cx);
         let timeline_ui = timeline::TimelineUi::new(cx);
@@ -464,7 +464,7 @@ impl StudioApp {
             if this.update(cx, |app, cx| {
                 // A network transition or wake need not produce an engine event.
                 app.account_tick(cx);
-                if app.model.paused_until_ms.is_some() { cx.notify() }
+                if app.model.paused_until_ms.is_some() || app.tab==Tab::Workspace { cx.notify() }
             }).is_err() {
                 break;
             }
@@ -472,9 +472,15 @@ impl StudioApp {
 
         let first_run = backend.config().projects.is_empty();
         let ui_prefs = backend.config().ui;
+        let mut monitoring=false;
         if !check {
-            if let Some(last) = backend.config().last_project {
-                backend.open_project(&last);
+            let cfg=backend.config();
+            if cfg.projects.iter().any(|project|crate::worker::background_enabled(&project.path)) {
+                if let Err(e)=crate::worker::start_supervisor(){ backend.log(studio_core::events::Level::Warn,"background",e.to_string()); }
+            }
+            if let Some(last)=cfg.last_project {
+                monitoring=crate::worker::pulse(&last).is_some();
+                if !monitoring {backend.restore_project(&last);}
             }
             backend.refresh_codex();
         }
@@ -492,7 +498,7 @@ impl StudioApp {
             filter: Filter::All,
             filtered: vec![],
             filtered_len_at: usize::MAX,
-            tab: Tab::Home,
+            tab: if monitoring { Tab::Workspace } else {Tab::Home},
             review: vec![],
             selected_review: None,
             preview,

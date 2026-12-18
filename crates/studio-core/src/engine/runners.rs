@@ -675,6 +675,7 @@ impl Studio {
                     ServerEvent::Request { method, params, .. } => {
                         StudioEvent::Rpc { ts: crate::db::now_ms(), thread_id: params.get("threadId").and_then(Value::as_str).map(str::to_owned), method: format!("⇠ {method}"), raw: params.to_string().into() }
                     }
+                    ServerEvent::TextProgressDropped { .. } => continue,
                     ServerEvent::Stderr(line) => StudioEvent::log(Level::Debug, src.clone(), line),
                     ServerEvent::Exited(code) => StudioEvent::log(Level::Error, src.clone(), format!("remote app-server exited ({code:?})")),
                 };

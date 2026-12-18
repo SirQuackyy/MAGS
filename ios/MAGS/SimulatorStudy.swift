@@ -100,13 +100,19 @@ enum SimulatorStudy {
     }
     static let profile=try! Profile.accountProject("5d6f2c91-1883-4ab5-97c7-69f799843049")
     static let tree=try! JSONEncoder().encode(Manifest(v:1,revision:3,parent:"",files:[staged]))
-    private static let reconnectStart=Date()
+    private static let reconnectClock=NSLock()
+    private static var reconnectStart:Date?
+    static func openConnections() {
+        reconnectClock.withLock {
+            if reconnectStart==nil {reconnectStart=Date()}
+        }
+    }
     static func transport()->Transport {
         Transport(profile:profile,token:"offline-ui-check"){request in
             guard let url=request.url else{throw Issue.invalid}
             let bytes:Data
             if url.path.contains("/desktop-requests/"),ProcessInfo.processInfo.arguments.contains("--check-reconnect") {
-                let live=Date().timeIntervalSince(reconnectStart)>5
+                let live=reconnectClock.withLock{reconnectStart.map{Date().timeIntervalSince($0)>6} ?? false}
                 var device:[String:Any]=["feed":mac,"label":live ? "Studio Mac":"Old Mac hostname","age":live ? 1:3300,"online":live]
                 if live {device["session"]=session}
                 bytes=try JSONSerialization.data(withJSONObject:["devices":[device]])

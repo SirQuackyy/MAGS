@@ -70,6 +70,11 @@ impl Studio {
         );
         self.verify_outputs_in_tree(id, head)?;
         let required = self.required_runs(id, None, &inputs.base, head)?;
+        if !required.attested.is_empty() || !required.external.is_empty()
+            || super::context::required_for_hosted(&self.paths.root, &inputs.base, head)?
+        {
+            return Ok(());
+        }
         let repository = Repository::open(&self.paths.root)?;
         let commit = repository.find_commit(head.parse()?)?;
         let mut document = serde_json::json!({

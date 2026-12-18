@@ -17,13 +17,33 @@ pub(super) fn blocked_reason(message: &str) -> Option<String> {
         if state.eq_ignore_ascii_case("done") || state.eq_ignore_ascii_case("needs_review") {
             return None;
         }
-        if state.eq_ignore_ascii_case("blocked") {
+        if state.eq_ignore_ascii_case("blocked") || state.eq_ignore_ascii_case("needs_repair") {
             let detail = value[state.len()..].trim_start_matches([' ', '-', '—', ':', '`']);
             let reason = if detail.is_empty() { notes.unwrap_or_default() } else { detail.to_owned() };
             return Some(if reason.is_empty() { "Agent reported a blocker without a reason".into() } else { reason });
         }
     }
     None
+}
+
+pub(super) fn requests_producer_repair(message: &str) -> bool {
+    message.lines().rev().find_map(|line| {
+        let line = line.trim().trim_start_matches(['-', '*', '#', ' ', '`']).replace("**", "");
+        let (key, value) = line.split_once(':')?;
+        key.trim().eq_ignore_ascii_case("status").then(|| {
+            value.trim().trim_matches('`').eq_ignore_ascii_case("needs_repair")
+        })
+    }).unwrap_or(false)
+}
+
+pub(super) fn review_producer<'a>(bp: &'a FeatureBlueprint, review: &str) -> Option<&'a str> {
+    let producer = review.strip_prefix("review-")?;
+    let task = bp.tasks.iter().find(|task| task.id == review)?;
+    if !task.contract.read_only || task.deps.as_slice() != [producer] {
+        return None;
+    }
+    bp.tasks.iter().find(|task| task.id == producer && !task.contract.read_only)
+        .map(|task| task.id.as_str())
 }
 
 impl Studio {
@@ -119,6 +139,9 @@ mod tests {
         assert_eq!(blocked_reason("STATUS: BLOCKED\nSTATUS: DONE"), None);
         assert_eq!(blocked_reason("**Status:** blocked — missing bridge"), Some("missing bridge".into()));
         assert_eq!(blocked_reason("STATUS: BLOCKED\nCHANGED: none\nNOTES: sign in"), Some("sign in".into()));
+        assert!(requests_producer_repair("STATUS: BLOCKED\nSTATUS: NEEDS_REPAIR\nNOTES: hatch overlaps charge"));
+        assert!(!requests_producer_repair("STATUS: NEEDS_REPAIR\nSTATUS: BLOCKED"));
+        assert_eq!(blocked_reason("STATUS: NEEDS_REPAIR\nNOTES: hatch overlaps charge"), Some("hatch overlaps charge".into()));
     }
 
     #[test]

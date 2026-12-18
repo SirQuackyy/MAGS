@@ -13,6 +13,48 @@ struct SignIn {
 }
 
 @main struct Reconnect {
+    @MainActor static func livePresence(_ profile:Profile) async throws {
+        let app=Studio(),scope=String(repeating:"a",count:40)
+        app.space=Workspace(scope:scope,head:.init(revision:1,digest:String(repeating:"d",count:64)),
+                            manifest:Manifest(v:1,revision:1,parent:"",files:[]))
+        let feeds=(0..<2).map{_ in UUID().uuidString.lowercased()}
+        var sessions=feeds.map{_ in UUID().uuidString.lowercased()}
+        var ages=[0,74]
+        var sawDeviceQuery=false,sawActivityQuery=false
+        app.testTransport=Transport(profile:profile,token:"fixture") { req in
+            let url=req.url!
+            precondition(req.httpMethod=="POST")
+            let response:[String:Any]
+            if url.path.contains("/desktop-requests/") {
+                sawDeviceQuery=true
+                let rows=feeds.indices.map{i in ["feed":feeds[i],"session":sessions[i],"label":"Desktop","online":true,"age":ages[i]] as [String:Any]}
+                response=["devices":rows]
+            } else {
+                precondition(url.path.hasSuffix("/repository/"+scope))
+                sawActivityQuery=true
+                let sources=feeds.indices.map{i in ["source":"mac-"+feeds[i],"running":1,"total":1,"observed":1000,"session":sessions[i]] as [String:Any]}
+                let rows=feeds.map{feed in ["source":"mac-"+feed,"id":"mac-"+feed+"/same","title":"Demo","state":"running","stamp":10] as [String:Any]}
+                response=["runs":rows,"sources":sources,"revision":String(repeating:"e",count:32),"total":2,"observed":1001,"hasMore":false]
+            }
+            return (try JSONSerialization.data(withJSONObject:response),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
+        }
+        await app.pollDesktops()
+        await app.pollWorkflows()
+        precondition(sawDeviceQuery && sawActivityQuery && app.devices.count==2)
+        app.deviceCheck=Date().addingTimeInterval(-2)
+        precondition(app.confirmedDesktopCount==nil)
+        ages=[0,1]
+        await app.pollDesktops()
+        precondition(app.confirmedDesktopCount==2)
+        sessions[1]=UUID().uuidString.lowercased()
+        await app.pollDesktops()
+        precondition(app.confirmedDesktopCount==nil)
+        await app.pollWorkflows()
+        precondition(app.confirmedDesktopCount==2)
+        app.suspendDesktops()
+        precondition(app.confirmedDesktopCount==nil && app.liveIndex==nil)
+        print("PASS • heartbeat expiry, two desktop sessions, replacement, reconciled activity and suspension")
+    }
     @MainActor static func syncPreferences(_ profile:Profile) async throws {
         let scope=String(repeating:"c",count:40),feed=UUID().uuidString.lowercased()
         let edit=PreferenceEdit(feed:feed,name:"autoResolve",value:1,version:12,stamp:UUID())
@@ -63,51 +105,6 @@ struct SignIn {
         precondition(!PreferencePage.accepts("parallelJobs",33,feed:PreferencePage.cloud))
         precondition(PreferencePage.accepts("parallelJobs",0,feed:PreferencePage.cloud))
         print("PASS • scoped preference edits, cached offline changes, pending state and stale snapshots")
-    }
-    @MainActor static func activityPolling(_ profile:Profile) async throws {
-        let studio=Studio()
-        let feed=UUID().uuidString.lowercased()
-        let scope=String(repeating:"a",count:40)
-        let session=UUID().uuidString.lowercased()
-        func mac(_ session:String,age:Int=1)->DesktopDevice {
-            DesktopDevice(reviewVersion:2,tool:nil,feed:feed,label:"Mac",session:session,online:true,age:age,last:nil)
-        }
-        studio.space=Workspace(scope:scope,head:Pointer(revision:1,digest:Data("1".utf8).digest),
-                               manifest:Manifest(v:1,revision:1,parent:"",files:[]))
-        studio.devices=[mac(session)]
-        studio.deviceCheck=Date()
-        let source="mac-"+feed
-        var state="approved"
-        var fail=false
-        studio.testTransport=Transport(profile:profile,token:"fixture"){ request in
-            if fail {throw Issue.server(503)}
-            let row:[String:Any]=["id":source+"/work","title":"Work","source":source,"state":state,"stamp":123]
-            let bytes=try JSONSerialization.data(withJSONObject:["runs":[row],"events":[]] as [String:Any])
-            return (bytes,HTTPURLResponse(url:request.url!,statusCode:200,httpVersion:nil,headerFields:nil)!)
-        }
-        await studio.pollWorkflows()
-        precondition(studio.hasMacUpdates && studio.confirmedDesktopCount==nil)
-        precondition(studio.runningDesktops.isEmpty)
-        let queued=studio.desktopProgress[0]
-        precondition(studio.hasUpdate(for:queued))
-        state="running"
-        await studio.pollWorkflows()
-        precondition(studio.runningDesktops.count==1 && !studio.hasUpdate(for:queued))
-        let running=studio.runningDesktops[0]
-        precondition(studio.hasUpdate(for:running))
-        studio.devices=[mac(UUID().uuidString.lowercased())]
-        precondition(!studio.hasMacUpdates && !studio.hasUpdate(for:running))
-        await studio.pollWorkflows()
-        precondition(studio.hasMacUpdates)
-        studio.deviceCheck=Date().addingTimeInterval(-76)
-        precondition(!studio.hasMacUpdates)
-        studio.deviceCheck=Date()
-        fail=true
-        await studio.pollWorkflows()
-        precondition(!studio.hasMacUpdates && studio.liveDelayed)
-        studio.suspendDesktops()
-        precondition(!studio.hasMacUpdates && studio.liveIndex==nil)
-        print("PASS • live list transitions, session replacement, stale heartbeat, failed refresh and suspension")
     }
     @MainActor static func reviewBoard(_ profile:Profile) async throws {
         let app=Studio()
@@ -236,6 +233,10 @@ struct SignIn {
         defer { try? FileManager.default.removeItem(at:dir) }
         let journal=Journal(file:dir.appendingPathComponent("journal"))
         let p=try Profile(api:"https://mags-test.example.workers.dev",origin:"https://test.auth.us-east-1.amazoncognito.com",clientId:"abcde123",commit:String(repeating:"a",count:40)).checked()
+        try await livePresence(p)
+        try await liveRefresh(p)
+        try await observationWindow(p)
+        try await pushRoutes()
         let provider=Profile(api:"https://mags-private-staging.2521andy.workers.dev",origin:p.origin,clientId:p.clientId,commit:p.commit)
         let device=UUID().uuidString.lowercased(),scope=try Workspace.scope(for:"notifications")
         let token=String(repeating:"af",count:32)
@@ -254,26 +255,14 @@ struct SignIn {
             let state=try await notifier.notificationSettings(scope:scope,device:device,op:op,token:token,sound:false)
             precondition(state=="on")
         }
-        let project=UUID().uuidString.lowercased()
-        let accountProvider=try Profile.accountProject(project)
-        let accountNotifier=Transport(profile:accountProvider,token:"fixture") { req in
-            let url=req.url!
-            precondition(url.host==URL(string:Profile.awsAccount.api)?.host)
-            precondition(url.path=="/v1/projects/"+project+"/notifications/"+scope)
-            let fields=try JSONSerialization.jsonObject(with:req.httpBody!) as! [String:Any]
-            precondition(fields["token"] as? String==token && fields["device"] as? String==device)
-            return (Data(#"{"state":"on"}"#.utf8),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
-        }
-        let accountState=try await accountNotifier.notificationSettings(scope:scope,device:device,op:"register",token:token)
-        precondition(accountState=="on")
         do{
             _=try await Transport(profile:p,token:"fixture"){_ in fatalError("Untrusted push origin")}.notificationSettings(scope:scope,device:device,op:"register",token:token)
             fatalError("Accepted unrelated service")
         }catch Issue.invalid{}
         print("PASS • notification scope, authorization, preference encoding and token isolation")
         try await repairProgress(p)
+        try await desktopControlRecovery(journal)
         try await reviewBoard(p)
-        try await activityPolling(p)
         try await syncPreferences(p)
         try await workspaceSwitching(p,dir)
         try await cloudTools(p)
@@ -841,5 +830,335 @@ extension Reconnect {
         let fresh=try Draft.decision(job(a.id,2),approve:true,displayed:digest)
         _=try reopened.snapshot.enqueue(fresh)
         print("PASS • confirmed stale decisions stay parked across restart, other jobs and duplicate receipts flow")
+    }
+}
+
+extension Reconnect {
+    @MainActor static func liveRefresh(_ profile:Profile) async throws {
+        let app=Studio(),scope=String(repeating:"a",count:40),wrong=String(repeating:"b",count:40)
+        let sample=Workspace(scope:scope,head:.init(revision:1,digest:String(repeating:"d",count:64)),
+                             manifest:Manifest(v:1,revision:1,parent:"",files:[]))
+        app.space=sample
+        let token=String(repeating:"a",count:64),replacement=String(repeating:"b",count:64)
+        var calls=0,blocked=false,started=0
+        var hold:CheckedContinuation<Void,Never>?
+        @MainActor func reply(_ req:URLRequest) async throws -> (Data,URLResponse) {
+            let url=req.url!
+            precondition(url.path.hasSuffix("/repository/"+scope))
+            let body=try JSONSerialization.jsonObject(with:req.httpBody!) as! [String:Any]
+            precondition(body["action"] as? String=="live" && body["after"] as? Int==0)
+            calls+=1
+            let index=calls
+            let value:[String:Any]
+            if [1,5,7,9].contains(index) {
+                precondition(body["ifBoardToken"]==nil)
+                value=["runs":[],"sources":[],"revision":"0","total":0,"hasMore":false,
+                       "boardToken":index==1 ? token:replacement,"observed":index*1000]
+            } else {
+                let expected=index<5 ? token:replacement
+                precondition(body["ifBoardToken"] as? String==expected)
+                value=["unchanged":true,"boardToken":expected,"scope":scope,"observed":index*1000]
+            }
+            if blocked {
+                blocked=false
+                await withCheckedContinuation {hold=$0}
+            }
+            return (try JSONSerialization.data(withJSONObject:value),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
+        }
+        app.testTransport=Transport(profile:profile,token:"fixture") {try await reply($0)}
+        func waitForHold() async throws -> CheckedContinuation<Void,Never> {
+            for _ in 0..<200 where hold==nil {try await Task.sleep(for:.milliseconds(10))}
+            guard let value=hold else{fatalError("board request missing")}
+            hold=nil
+            return value
+        }
+        precondition(app.workflowCadence(focused:true) == .seconds(20))
+        await app.pollWorkflows()
+        precondition(calls==1 && app.workflowCadence(focused:true) == .milliseconds(1500))
+        precondition(app.workflowCadence(focused:false) == .seconds(15))
+        let original=app.activityHint
+        await app.receivedActivity(scope:wrong,kind:"macStarted")
+        precondition(calls==1 && original==app.activityHint)
+        blocked=true
+        let reading=Task {await app.pollWorkflows()}
+        let release=try await waitForHold()
+        let group=(0..<8).map { n in Task {
+            started+=1
+            if n.isMultiple(of:2) {await app.pollWorkflows()}
+            else {await app.receivedActivity(scope:scope,kind:"macStarted")}
+        }}
+        for _ in 0..<200 where started<8 {try await Task.sleep(for:.milliseconds(10))}
+        precondition(started==8 && calls==2)
+        release.resume()
+        await reading.value
+        for pending in group {await pending.value}
+        precondition(calls==3 && app.liveIndex?.observed==3000 && original != app.activityHint)
+        // A non-cooperative transport can return a stale success after wake.
+        blocked=true
+        let sleeping=Task {await app.pollWorkflows()}
+        let late=try await waitForHold()
+        app.suspendDesktops()
+        precondition(app.liveIndex==nil && app.liveChecked==nil)
+        let waking=Task {await app.monitorWorkflows(focused:true)}
+        for _ in 0..<200 where app.liveIndex==nil {try await Task.sleep(for:.milliseconds(10))}
+        waking.cancel()
+        await waking.value
+        late.resume()
+        await sleeping.value
+        precondition(calls==5 && app.liveIndex?.observed==5000 && !app.liveDelayed)
+        // Leave and return to the identical scope while a response is held.
+        blocked=true
+        let changing=Task {await app.pollWorkflows()}
+        let old=try await waitForHold()
+        app.space=nil;app.space=sample
+        await app.pollWorkflows()
+        old.resume()
+        await changing.value
+        precondition(calls==7 && app.liveIndex?.observed==7000)
+        blocked=true
+        let signingOut=Task {await app.pollWorkflows()}
+        let priorAccount=try await waitForHold()
+        app.disconnect()
+        priorAccount.resume()
+        await signingOut.value
+        precondition(calls==8 && app.liveIndex==nil && app.liveChecked==nil && !app.liveDelayed)
+        print("PASS • foreground wake, scoped notifications, burst coalescing, late responses, workspace replay and logout")
+    }
+
+    @MainActor static func pushRoutes() async throws {
+        let id=UUID().uuidString.lowercased(),device=UUID().uuidString.lowercased()
+        let scope=try Workspace.scope(for:"notifications"),token=String(repeating:"ab",count:32)
+        let project=try Profile.accountProject(id)
+        for build in ["development","production"] {
+            let environment=build=="development" ? "sandbox":"production"
+            var api=Transport(profile:project,token:"fixture") {req in
+                let url=req.url!
+                precondition(url.absoluteString==Profile.awsAccount.api+"/v1/projects/"+id+"/notifications/"+scope)
+                let body=try JSONSerialization.jsonObject(with:req.httpBody!) as! [String:Any]
+                precondition(body["environment"] as? String==environment && body["device"] as? String==device)
+                let op=body["op"] as! String
+                precondition(op.hasSuffix("-production") == (environment=="production"))
+                if op.hasPrefix("register") {precondition(body["token"] as? String==token)}
+                else {precondition(body["token"]==nil)}
+                let reply=try JSONSerialization.data(withJSONObject:["state":"on","environment":environment])
+                return (reply,HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
+            }
+            api.signedPushEnvironment=build
+            for op in ["register","status","test","disable"] {
+                let state=try await api.notificationSettings(scope:scope,device:device,op:op,token:token)
+                precondition(state=="on")
+            }
+        }
+        var wrong=project
+        wrong.project=UUID().uuidString.lowercased()
+        let staging=Profile(api:"https://mags-private-staging.2521andy.workers.dev",origin:project.origin,
+                            clientId:project.clientId,commit:project.commit)
+        for (route,build) in [(wrong,"development"),(.awsAccount,"development"),(staging,"production"),(project,"unverified"),(project,nil)] as [(Profile,String?)] {
+            var api=Transport(profile:route,token:"fixture") {_ in fatalError("Unverified push endpoint")}
+            api.signedPushEnvironment=build
+            do {
+                _=try await api.notificationSettings(scope:scope,device:device,op:"register",token:token)
+                fatalError("Incorrect push environment or project accepted")
+            }catch Issue.invalid{}
+        }
+        for reply in [["state":"on"],["state":"on","environment":"sandbox"]] {
+            var api=Transport(profile:project,token:"fixture") {req in
+                (try JSONSerialization.data(withJSONObject:reply),HTTPURLResponse(url:req.url!,statusCode:200,httpVersion:nil,headerFields:nil)!)
+            }
+            api.signedPushEnvironment="production"
+            do {
+                _=try await api.notificationSettings(scope:scope,device:device,op:"register",token:token)
+                fatalError("Production accepted legacy or mismatched receipt")
+            } catch Issue.invalid {}
+        }
+        print("PASS • signed push environment, exact account project, production receipts and staging isolation")
+    }
+}
+
+extension Reconnect {
+    @MainActor static func observationWindow(_ profile:Profile) async throws {
+        let now=ContinuousClock.now
+        var window=BoardTiming()
+        window.received(start:now,changed:true)
+        window.displayed(at:now.advanced(by:.milliseconds(14)))
+        precondition(window.summary==nil)
+        for n in 1...256 {
+            window.received(start:now,changed:false)
+            window.received(start:now.advanced(by:.milliseconds(n)),changed:true)
+            window.displayed(at:now.advanced(by:.milliseconds(n+20)))
+        }
+        precondition(window.summary == .init(count:256,p95:264,p99:274))
+        window.received(start:now,changed:true)
+        window.interrupt()
+        window.displayed(at:now.advanced(by:.seconds(20)))
+        precondition(window.summary?.p99==274)
+        window.received(start:now,changed:false)
+        window.received(start:now.advanced(by:.seconds(1)),changed:true)
+        window.displayed(at:now.advanced(by:.seconds(1)))
+        precondition(window.summary == .init(count:256,p95:265,p99:275))
+
+        // Exercise the real foreground monitor with an offline transport.
+        // A transition becomes available just after the initial poll.
+        let app=Studio(),scope=String(repeating:"a",count:40)
+        let changed=String(repeating:"b",count:32),token=String(repeating:"b",count:64)
+        app.space=Workspace(scope:scope,head:.init(revision:1,digest:String(repeating:"d",count:64)),
+                            manifest:Manifest(v:1,revision:1,parent:"",files:[]))
+        var requests=0
+        @MainActor func board(_ req:URLRequest) async throws -> (Data,URLResponse) {
+            let payload=try JSONSerialization.jsonObject(with:req.httpBody!) as! [String:Any]
+            requests+=1
+            let initial=requests==1
+            let previous=String(repeating:"a",count:64)
+            if initial {precondition(payload["ifBoardToken"]==nil)}
+            else if requests==2 {precondition(payload["ifBoardToken"] as? String==previous)}
+            let body:[String:Any]=["runs":[],"sources":[],"revision":initial ? "0":changed,"total":0,"hasMore":false,
+                                   "observed":requests*1000,"boardToken":initial ? previous:token]
+            return (try JSONSerialization.data(withJSONObject:body),HTTPURLResponse(url:req.url!,statusCode:200,httpVersion:nil,headerFields:nil)!)
+        }
+        app.testTransport=Transport(profile:profile,token:"fixture") {try await board($0)}
+        let monitor=Task {await app.monitorWorkflows(focused:true)}
+        defer {monitor.cancel();app.suspendDesktops()}
+        for _ in 0..<600 where app.liveIndex?.revision != changed {try await Task.sleep(for:.milliseconds(10))}
+        guard app.liveIndex?.revision==changed else{fatalError("No foreground monitor update")}
+        app.boardDisplayed("0")
+        precondition(app.foregroundTiming==nil)
+        app.boardDisplayed(changed)
+        app.boardDisplayed(changed)
+        guard let result=app.foregroundTiming else {fatalError("No board timing window")}
+        precondition(result.count==1 && result.p95>=1450 && result.p99==result.p95)
+        app.suspendDesktops()
+        precondition(app.foregroundTiming==nil)
+        print("PASS • foreground monitor included the polling interval in an offline observed update window of \(result.p95) ms")
+    }
+}
+
+extension Reconnect {
+    @MainActor static func desktopControlRecovery(_ journal:Journal) async throws {
+        func uuid()->String {UUID().uuidString.lowercased()}
+        let owner=uuid(),phone=uuid(),feed=uuid(),session=uuid(),project=uuid()
+        let scope=String(repeating:"b",count:40)
+        let profile=try Profile.accountProject(project)
+        typealias Route=DesktopControlIntent.Route
+        let route=Route(owner:owner,project:project,phone:phone,scope:scope,feed:feed,session:session)
+        var device=DesktopDevice(reviewVersion:2,tool:nil,feed:feed,label:"Desktop",session:session,online:true,age:0,last:nil)
+        device.pauseVersion=1
+        var run=DesktopActivity.Run(id:"idea",title:"Example",gate:"approved",updated:1,revision:nil,review:nil,
+            tasks:[.init(id:"work",title:"Work",role:"qa",status:"running",deps:[],summary:"",attempts:1,retries:0)])
+        run.controlRevision=String(repeating:"c",count:64)
+        func store(_ route:Route)->DesktopControlStore {
+            DesktopControlStore(journal:journal,owner:route.owner,project:route.project,scope:route.scope,feed:route.feed,idea:"idea",task:"work")
+        }
+        let intent=try DesktopControlIntent.make("pause-task",route:route,run:run,task:"work",device:device)
+        // Match both the room and the desktop pause/resume adapter before saving a ticket.
+        for task in ["qa.1","..","qa/work","qa\n",String(repeating:"a",count:129)] {
+            var fields=intent.body;fields["task"]=task
+            precondition(!DesktopControlIntent(route:route,body:fields).valid)
+        }
+        var boundary=intent.body;boundary["task"]="QA-1_"+String(repeating:"x",count:123)
+        precondition(DesktopControlIntent(route:route,body:boundary).valid)
+        try store(route).reserve(intent)
+        var sends=0,probes=0
+        let transport=Transport(profile:profile,token:"offline"){req in
+            let url=req.url!
+            precondition(url.path.hasSuffix("/desktop-requests/"+scope+"/"+feed) && req.httpMethod=="POST")
+            let raw=try JSONSerialization.jsonObject(with:req.httpBody!) as! [String:Any]
+            let op=raw["op"] as? String
+            if op=="run-status" {
+                probes+=1
+                precondition(Set(raw.keys)==["op","request"] && raw["request"] as? [String:String]==intent.body)
+            } else {
+                sends+=1
+                precondition(raw as? [String:String]==intent.body)
+                if sends==1 {throw URLError(.timedOut)}
+            }
+            let state=sends==1 ? "absent":op=="run-status" ? "started":"queued"
+            let data=try JSONEncoder().encode(["id":intent.body["id"]!,"op":"pause-task","state":state])
+            return (data,HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
+        }
+        do {
+            _=try await transport.controlWorkflow(intent,route:route,run:run,task:"work",device:device)
+            fatalError("lost acknowledgement was treated as accepted")
+        } catch is URLError {}
+        let restored=try store(route).read()!
+        precondition(restored==intent && sends==1 && probes==0)
+        // A later competing action on the same desktop describes who is
+        // queued. It cannot stand in for this timed-out ticket's status.
+        let winner:[String:Any]=["id":uuid(),"op":"resume-task","state":"queued","created":123,
+                                  "revision":String(repeating:"a",count:64)]
+        let competing:[String:Any]=["v":1,"projectId":project,"requestId":restored.body["id"]!,
+                                     "scope":scope,"feed":feed,"winner":winner,"error":"a request is pending"]
+        let rawConflict=try JSONSerialization.data(withJSONObject:competing)
+        var queries=0
+        let unsupportedStatus=Transport(profile:profile,token:"offline"){req in
+            queries+=1
+            let sent=try JSONSerialization.jsonObject(with:req.httpBody!) as! [String:Any]
+            precondition(sent["op"] as? String=="run-status")
+            return (rawConflict,HTTPURLResponse(url:req.url!,statusCode:409,httpVersion:nil,headerFields:nil)!)
+        }
+        do {
+            _=try await unsupportedStatus.workflowStatus(restored,route:route)
+            fatalError("conflict was mistaken for our saved receipt")
+        } catch Issue.conflict {}
+        let stillSaved=try store(route).read()
+        precondition(stillSaved==intent && queries==1 && sends==1)
+        let path="desktop-requests/"+scope+"/"+feed
+        let bound=ActionConflict.desktop(rawConflict,profile:profile,path:path,body:try JSONEncoder().encode(restored.body))!
+        let app=Studio()
+        app.paired=true;app.profile=profile
+        app.space=Workspace(scope:scope,head:Pointer(revision:1,digest:String(repeating:"f",count:64)),
+                            manifest:Manifest(v:1,revision:1,parent:"",files:[]))
+        precondition(app.conflictMessage(bound,feed:feed)?.contains("Resume task")==true)
+        precondition(app.conflictMessage(bound,feed:uuid())==nil && app.conflictMessage(bound,feed:feed,ticket:UUID())==nil)
+        app.profile=try Profile.accountProject(uuid())
+        precondition(app.conflictMessage(bound,feed:feed)==nil)
+        app.profile=profile;app.paired=false
+        precondition(app.conflictMessage(bound,feed:feed)==nil)
+        print("PASS • a competing ticket never resolves a lost receipt or crosses a project switch")
+        let alt=try DesktopControlIntent.make("resume-task",route:route,run:run,task:"work",device:device)
+        do {try store(route).reserve(alt);fatalError()} catch Issue.stale {}
+        do {try store(route).clear(alt);fatalError()} catch Issue.stale {}
+        for mismatch in [
+            Route(owner:uuid(),project:project,phone:phone,scope:scope,feed:feed,session:session),
+            Route(owner:owner,project:uuid(),phone:phone,scope:scope,feed:feed,session:session),
+            Route(owner:owner,project:project,phone:uuid(),scope:scope,feed:feed,session:session),
+            Route(owner:owner,project:project,phone:phone,scope:String(repeating:"a",count:40),feed:feed,session:session),
+            Route(owner:owner,project:project,phone:phone,scope:scope,feed:uuid(),session:session),
+            Route(owner:owner,project:project,phone:phone,scope:scope,feed:feed,session:uuid())] {
+            if mismatch.session==session && mismatch.phone==phone {
+                let other=try store(mismatch).read()
+                precondition(other==nil)
+            }
+            do {_=try await transport.workflowStatus(restored,route:mismatch);fatalError()} catch Issue.stale {}
+            do {_=try await transport.controlWorkflow(restored,route:mismatch,run:run,task:"work",device:device);fatalError()} catch Issue.stale {}
+        }
+        var moved=run;moved.controlRevision=String(repeating:"e",count:64)
+        do {_=try await transport.controlWorkflow(restored,route:route,run:moved,task:"work",device:device);fatalError()} catch Issue.stale {}
+        do {_=try await transport.controlWorkflow(restored,route:route,run:run,task:nil,device:device);fatalError()} catch Issue.stale {}
+        for status in [400,404,409] {
+            let unsupported=Transport(profile:profile,token:"offline"){req in
+                (Data(),HTTPURLResponse(url:req.url!,statusCode:status,httpVersion:nil,headerFields:nil)!)
+            }
+            do {_=try await unsupported.workflowStatus(restored,route:route);fatalError("server error treated as absence")} catch {}
+        }
+        for fields in [
+            ["op":"pause-task","id":uuid(),"state":"absent"],
+            ["op":"resume-task","id":intent.body["id"]!,"state":"absent"],
+            ["op":"pause-task","id":intent.body["id"]!,"state":"absent","unexpected":"1"]] {
+            let data=try JSONEncoder().encode(fields)
+            precondition((try? restored.check(data,allowAbsent:true))==nil)
+        }
+        precondition(sends==1 && probes==0)
+        guard case .absent=try await transport.workflowStatus(restored,route:route) else{fatalError()}
+        precondition(sends==1 && probes==1)
+        // Only after a separate, explicit retry and a second fresh lookup.
+        guard case .absent=try await transport.workflowStatus(restored,route:route) else{fatalError()}
+        let reply=try await transport.controlWorkflow(restored,route:route,run:run,task:"work",device:device)
+        precondition(reply.state=="queued" && sends==2 && probes==2)
+        guard case .found(let result)=try await transport.workflowStatus(restored,route:route) else{fatalError()}
+        precondition(result.state=="started" && sends==2 && probes==3)
+        try store(route).clear(restored)
+        let cleared=try store(route).read()
+        precondition(cleared==nil)
+        print("PASS • exact desktop command recovery, explicit replay, original sessions, stale targets, ambiguous status and cross-account isolation")
     }
 }

@@ -25,23 +25,52 @@ impl Studio {
         Ok(false)
     }
     pub fn draining(&self) -> bool {
-        self.draining.load(Ordering::Acquire)
+        self.draining.closed()
+    }
+    pub(super) fn reserve_execution(&self, idea: &str) -> bool {
+        let Some(_claim) = self.draining.enter() else { return false };
+        self.executing.lock().insert(idea.to_owned())
     }
     pub fn start_drain(&self) -> Result<()> {
         anyhow::ensure!(
-            !self.draining.swap(true, Ordering::AcqRel),
+            self.draining.close(),
             "A transfer is already pending"
         );
+        // A later abort must not revive responses issued before the handoff.
+        self.dispatch_control.write().invalidate();
         if let Err(e) = self.db.meta_set("service-drain-v2", &crate::db::now_ms().to_string()) {
-            self.draining.store(false, Ordering::Release);
+            self.draining.reopen();
             return Err(e);
         }
         self.wake.notify_waiters();
         Ok(())
     }
     pub fn abort_drain(self: &Arc<Self>) {
-        self.draining.store(false, Ordering::Release);
-        let _ = self.db.meta_delete("service-drain-v2");
+        if !self.draining.begin_reopen() || self.try_abort_drain() {
+            return;
+        }
+        self.log(
+            Level::Warn,
+            "scheduler",
+            "Handoff cancellation waiting for the project database. New tasks are held while MAGS retries.",
+        );
+        let owner = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let Some(studio) = owner.upgrade() else { break };
+                if studio.shutting_down.load(Ordering::Acquire) || studio.try_abort_drain() {
+                    break;
+                }
+            }
+        });
+    }
+
+    fn try_abort_drain(self: &Arc<Self>) -> bool {
+        if !matches!(self.db.try_clear_service_drain(), Ok(true)) {
+            return false;
+        }
+        self.draining.reopen();
         // Schedulers that exited on the admission barrier can reattach to
         // pending work. Never reinterpret a still-live turn as a crash.
         for idea in self.db.ideas().unwrap_or_default() {
@@ -59,9 +88,13 @@ impl Studio {
             }
         }
         self.wake.notify_waiters();
+        true
     }
     pub fn drained(&self) -> bool {
-        if !self.draining()
+        // This is a local process barrier. A saved outbox transfers with
+        // the same project database to the next process. Cloud ownership
+        // transfer and explicit unlink have their own strict receipt checks.
+        if !self.draining.settled()
             || self.running_count() != 0
             || !self.executing.lock().is_empty()
             || !self.runners.active().is_empty()
@@ -320,13 +353,13 @@ impl Studio {
             // the same staged/overlap checks here and under the writer lock.
             let clean = gitops::preserve_worktree(&self.paths.root,proof.inputs.base.parse()?,proof.head.parse()?).is_ok();
             if !autopilot::should_auto_merge(&nodes,&policy,clean)
-                || !self.executing.lock().insert(id.clone()) { continue; }
+                || !self.reserve_execution(&id) { continue; }
             let _slot = self.executing_reservation(&id);
             if !self.can_automate()?.auto_merge_to_main || self.db.manually_paused(&id,None)? {
                 return Ok(false);
             }
             // merge_to_main rechecks the current tree and proof under the project lock.
-            match self.merge_to_main(&id) {
+            match self.apply_to_main(&id,true) {
                 Ok(_) => return Ok(true),
                 Err(e) => self.log(Level::Warn,"merge",format!("{id} · {e:#}")),
             }
@@ -335,12 +368,37 @@ impl Studio {
     }
 
     pub(super) async fn service_integrations(self: &Arc<Self>) -> Result<()> {
+        self.stage_pending_review_repairs()?;
         if self.resume_recorded_hosted_verification().await? {
             return Ok(());
         }
-        let Ok(policy)=self.can_automate() else { return Ok(()) };
         if crate::config::account_migration_held(&self.paths.root) { return Ok(()); }
+        match self.service_repair_returns() {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(error) => self.log(Level::Warn, "review", format!("Repair adoption: {error:#}")),
+        }
+        match self.service_cloud_repair_returns().await {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(error) => self.log(Level::Warn, "review", format!("Cloud repair adoption: {error:#}")),
+        }
+        let Ok(policy)=self.can_automate() else { return Ok(()) };
         if self.finish_ready()? { return Ok(()); }
+        // Only resume a fully checked, still-pinned candidate held solely for
+        // external signatures. The usual merge policy still controls Apply.
+        if !policy.stop_on_failure && !self.team_settings().enabled {
+            for id in self.integration_candidates("qa-wait-v1")? {
+                if self.executing.lock().contains(&id) || self.budget.blocks_idea(&id)
+                    || self.manual_apply_only(&id) || crate::models::auto_merge_blocked(&self.db,&id)
+                    || self.db.manually_paused(&id,None)? {continue;}
+                match self.resume_signed_qa(&id) {
+                    Ok(true)=>return Ok(()),
+                    Ok(false)=>(),
+                    Err(e)=>self.log(Level::Warn,"verification",format!("{id} · Waiting for valid QA evidence. {e:#}")),
+                }
+            }
+        }
         // After a desktop update an existing proof may be stale even on the
         // same Git tip. Do not wait for an unrelated long-lived run to end.
         for id in self.integration_candidates("merge-done")? {
@@ -374,7 +432,7 @@ impl Studio {
             let receipt = planning::digest(&(&view.binding, pin, heads))?;
             let key = format!("repair-poll-v1:{id}");
             if self.db.meta_get(&key)?.as_ref()==Some(&receipt)
-                || !self.executing.lock().insert(id.clone()) { continue; }
+                || !self.reserve_execution(&id) { continue; }
             let _slot = self.executing_reservation(&id);
             if !self.can_automate()?.auto_resolve_conflicts || self.db.manually_paused(&id,None)? {
                 return Ok(());

@@ -52,6 +52,34 @@ fn finding(flag: &str) -> CritiqueFinding {
     }
 }
 #[tokio::test]
+async fn storage_wait_keeps_direct_blueprint_enrolled_and_rechecks_on_recovery() {
+    use crate::coordination::load::storage::State;
+    let (_dir, s) = fixture().await;
+    let (client, _peer) = crate::codex::client::fake::pair();
+    s.inject_server(client).await;
+    let id = s.db.create_idea("Direct", "Build a vehicle", "Full-Feature", None).unwrap();
+    s.storage.fixture(State::Checking);
+    s.enroll_direct(&id).unwrap();
+    assert_eq!(s.db.meta_get(&format!("auto-plan:{id}")).unwrap().as_deref(), Some("enabled"));
+    let graph = Graph::load(&s, &[]).unwrap();
+    let deps = graph.inspect(&s, &graph.key(&id)).unwrap();
+    let bp = sample();
+    s.db.publish_blueprint(&id, &bp, &stamp(&bp, &deps).unwrap()).unwrap();
+    // Prevent real agent turns while exercising the full approval transaction.
+    s.executing.lock().insert(id.clone());
+    for state in [State::Checking, State::Low("project", 0), State::Unavailable("project")] {
+        s.storage.fixture(state);
+        s.clone().autopilot_tick().await.unwrap();
+        assert_eq!(s.db.idea(&id).unwrap().unwrap().gate, GateState::AwaitingApproval);
+        assert!(s.db.tasks(&id).unwrap().is_empty());
+    }
+    s.storage.fixture(State::Ready);
+    s.clone().autopilot_tick().await.unwrap();
+    assert_eq!(s.db.idea(&id).unwrap().unwrap().gate, GateState::Approved);
+    assert_eq!(s.db.tasks(&id).unwrap().len(), bp.tasks.len());
+}
+
+#[tokio::test]
 async fn four_waiting_cards_consume_no_slots_only_eligible_one_starts() {
     let (_dir, s) = fixture().await;
     let mut blocked = sample();
@@ -131,7 +159,7 @@ async fn completed_task_input_uses_checkpoint_and_never_exports_unapproved_paren
     s.db.set_gate(&i, GateState::Approved).unwrap();
     let mut dag = sample().to_dag().unwrap();
     dag.set_status("core", TaskStatus::Done);
-    s.db.upsert_tasks(&i, &dag.nodes().cloned().collect::<Vec<_>>())
+    s.db.seed_fixture_tasks(&i, &dag.nodes().cloned().collect::<Vec<_>>())
         .unwrap();
     s.worktrees.ensure_integration_branch(&i).unwrap();
     let wt = s.worktrees.ensure(Role::UnitySystems, &i).unwrap().path;
@@ -325,9 +353,8 @@ async fn independent_reviews_revise_a_major_then_approve_and_release_on_completi
         s.db.idea(&second).unwrap().unwrap().gate,
         GateState::AwaitingApproval
     );
-    for (n, _, _) in s.db.tasks(&id).unwrap() {
-        s.db.set_task_status(&id, &n.id, TaskStatus::Done).unwrap();
-    }
+    // Seed the already completed run for the planner's next approval.
+    s.db.with(|c| c.execute("UPDATE tasks SET status='done' WHERE idea_id=?1", [&id])).unwrap();
     s.db.meta_set(&format!("merge-done:{id}"), "100").unwrap();
     s.clone().autopilot_tick().await.unwrap();
     assert_eq!(

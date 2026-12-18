@@ -35,11 +35,41 @@ pub(super) struct Check {
     gate: Gate,
     state: Outcome,
     count: usize,
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    pub(super) stages: Vec<Stage>,
 }
-pub(super) fn complete(checks:&[Check])->bool {
-    [Gate::Tasks,Gate::Conflicts,Gate::Rules,Gate::CodeHealth,Gate::Coverage,Gate::Revisions]
-        .iter().all(|g|checks.iter().any(|c|c.gate==*g&&matches!(c.state,Outcome::Passed|Outcome::Warning)))
-        && !checks.iter().any(|c|c.state==Outcome::Blocked)
+
+#[derive(Clone,Debug,Serialize,Deserialize)]
+pub(super) struct Stage {
+    name:String,
+    state:Outcome,
+    deferred:usize,
+}
+impl Stage {
+    pub(super) fn waiting(name:&str)->Self {
+        Self {name:name.to_owned(),state:Outcome::Blocked,deferred:0}
+    }
+    pub(super) fn finished(run:&super::verification::Run)->Option<Self>{
+        if !matches!(run.stage.as_str(),"Compile"|"EditMode"|"PlayMode") {return None}
+        Some(Self {name:run.stage.clone(),state:if run.deferred>0 {Outcome::Warning}else{Outcome::Passed},
+            deferred:run.deferred.min(1_000_000)})
+    }
+}
+pub(super) fn complete(checks: &[Check]) -> bool {
+    [
+        Gate::Tasks,
+        Gate::Conflicts,
+        Gate::Rules,
+        Gate::CodeHealth,
+        Gate::Coverage,
+        Gate::Revisions,
+    ]
+    .iter()
+    .all(|g| {
+        checks
+            .iter()
+            .any(|c| c.gate == *g && matches!(c.state, Outcome::Passed | Outcome::Warning))
+    }) && !checks.iter().any(|c| c.state == Outcome::Blocked)
 }
 impl Check {
     pub(super) fn measured(gate: Gate, findings: Option<usize>, blocked: usize) -> Self {
@@ -50,7 +80,7 @@ impl Check {
             (_, Some(_)) => Outcome::Warning,
             (_, None) => Outcome::Unavailable,
         };
-        Self { gate, state, count }
+        Self { gate, state, count, stages:vec![] }
     }
     pub(super) fn blocked(gate: Gate) -> Self {
         Self::measured(gate, None, 1)
@@ -63,8 +93,100 @@ impl Check {
             gate,
             state: Outcome::Skipped,
             count: 0,
+            stages:vec![],
         }
     }
+}
+
+// Classify only the broker's prefixes. Plugin output and individual rule
+// findings may quote a Git error, but cannot initiate a conflict review.
+pub(super) fn failure_gate(message: &str) -> Gate {
+    if message.starts_with("plugin gate(s) failed") {
+        Gate::Plugins
+    } else if message
+        .strip_prefix("Task integration paused. Conflict integrating ")
+        .and_then(|line| line.split_once(" into "))
+        .is_some_and(|(task, role)| !task.is_empty() && !role.is_empty())
+        || (message.starts_with("merged ")
+            && message
+                .split("; merge-gate violations:")
+                .next()
+                .unwrap_or_default()
+                .contains("; conflicts:"))
+    {
+        Gate::Conflicts
+    } else if message.starts_with("Task integration paused.") {
+        Gate::Tasks
+    } else if let Some(cause) = message.strip_prefix("Could not publish the checked candidate. ") {
+        if cause.starts_with("Required QA evidence missing") {
+            Gate::Integration
+        } else if cause.contains("output") || cause.contains("artifact") {
+            Gate::Tasks
+        } else if cause.contains("changed") || cause.contains("moved") {
+            Gate::Revisions
+        } else {
+            Gate::Recording
+        }
+    } else if message.starts_with("Destination changed")
+        || message.starts_with("Branches moved")
+        || message.starts_with("Candidate changed")
+        || message.starts_with("Project changed")
+        || message.contains("; merge-gate violations: Could not verify revisions:")
+    {
+        Gate::Revisions
+    } else if message.contains("; merge-gate violations:") {
+        Gate::Rules
+    } else {
+        Gate::Queue
+    }
+}
+
+// A later veto can follow a measured pass of the same gate. The companion
+// rejects the entire feed if a gate appears twice. Project one conservative
+// row per gate without editing the original proof or the approval decision.
+fn report_rows(rows: Vec<Check>, failure: Option<&str>) -> Vec<Check> {
+    let task_conflict = failure.is_some_and(|msg| {
+        msg.starts_with("Task integration paused.") && failure_gate(msg) == Gate::Conflicts
+    });
+    let severity = |state| match state {
+        Outcome::Passed => 0,
+        Outcome::Skipped => 1,
+        Outcome::Unavailable => 2,
+        Outcome::Warning => 3,
+        Outcome::Blocked => 4,
+    };
+    let mut result: Vec<Check> = Vec::new();
+    for mut row in rows {
+        if task_conflict && row.gate == Gate::Tasks && row.state == Outcome::Blocked {
+            row.gate = Gate::Conflicts;
+        }
+        row.count = match row.state {
+            Outcome::Blocked | Outcome::Warning => row.count.clamp(1, 1_000_000),
+            _ => 0,
+        };
+        if let Some(previous) = result.iter_mut().find(|r| r.gate == row.gate) {
+            if (severity(row.state), row.count) > (severity(previous.state), previous.count) {
+                *previous = row;
+            }
+        } else {
+            result.push(row);
+        }
+    }
+    result
+}
+
+fn report_refs(pin: &str) -> Option<(String, String)> {
+    let (_, base, head): (String, String, String) = serde_json::from_str(pin).ok()?;
+    let valid = [&base, &head].iter().all(|s| {
+        s.len() == 40
+            && s.bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    });
+    valid.then_some((base, head))
+}
+
+fn valid_time(time: i64) -> bool {
+    time > 0 && time <= crate::db::now_ms().saturating_add(300_000)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -91,7 +213,7 @@ impl Studio {
             binding,
             checked,
             pin,
-            rows,
+            rows: report_rows(rows, failure),
         };
         if serde_json::to_string(&record)
             .ok()
@@ -128,7 +250,8 @@ impl Studio {
     fn read_checks(&self, idea: &str, binding: &str) -> Option<Evidence> {
         let raw = self.db.meta_get(&format!("merge-evidence:{idea}")).ok()??;
         let e: Evidence = serde_json::from_str(&raw).ok()?;
-        (e.binding == binding && e.checked > 0 && (1..=16).contains(&e.rows.len())).then_some(e)
+        (e.binding == binding && valid_time(e.checked) && (1..=16).contains(&e.rows.len()))
+            .then_some(e)
     }
 
     pub(super) fn checks_for_offer(
@@ -168,59 +291,75 @@ impl Studio {
                     return None;
                 }
                 let fail = self.db.meta_get(&format!("merge-blocked:{id}")).ok()?;
-                let (mut state, checked, pin, rows) = if let Some(reason) = fail {
-                    let binding = crate::phone_assets::digest(&reason);
+                let (mut state, checked, pin, mut rows) = if let Some(reason) = fail.as_deref() {
+                    let binding = crate::phone_assets::digest(reason);
                     if let Some(e) = self
                         .read_checks(&id, &binding)
                         .filter(|e| e.rows.iter().any(|r| r.state == Outcome::Blocked))
                     {
                         ("blocked", Some(e.checked), e.pin, e.rows)
                     } else {
-                        let gate = if reason.starts_with("Task integration paused.") {
-                            Gate::Tasks
-                        } else if reason.starts_with("plugin gate(s) failed") {
-                            Gate::Plugins
-                        } else if reason.contains("; conflicts:") {
-                            Gate::Conflicts
-                        } else if reason.contains("; merge-gate violations:") {
-                            Gate::Rules
-                        } else {
-                            Gate::Queue
-                        };
-                        ("blocked", None, None, vec![Check::blocked(gate)])
+                        (
+                            "blocked",
+                            None,
+                            None,
+                            vec![Check::blocked(failure_gate(reason))],
+                        )
                     }
                 } else {
                     let time = self.db.meta_get(&format!("merge-done:{id}")).ok()??;
-                    let raw = self.db.meta_get(&format!("phone-merge-pin:{id}")).ok()??;
-                    let pin = raw.strip_prefix(&format!("{time}:"))?.to_string();
-                    let rows = self
-                        .checks_for_offer(&id, &time, &pin)
-                        .unwrap_or_else(|| vec![Check::passed(Gate::Queue)]);
-                    ("ready", Some(time.parse::<i64>().ok()?), Some(pin), rows)
+                    let checked = time.parse::<i64>().ok().filter(|t| valid_time(*t));
+                    let raw = self
+                        .db
+                        .meta_get(&format!("phone-merge-pin:{id}"))
+                        .ok()
+                        .flatten();
+                    let pin = raw
+                        .as_deref()
+                        .and_then(|raw| raw.strip_prefix(&format!("{time}:")));
+                    match (checked, pin) {
+                        (Some(_), Some(pin)) => {
+                            let rows = self
+                                .checks_for_offer(&id, &time, pin)
+                                .unwrap_or_else(|| vec![Check::passed(Gate::Queue)]);
+                            ("ready", checked, Some(pin.to_owned()), rows)
+                        }
+                        _ => (
+                            "blocked",
+                            checked,
+                            None,
+                            vec![Check::blocked(Gate::Revisions)],
+                        ),
+                    }
                 };
-                let mut result = json!({"id":id,"checked":checked,"rows":rows});
+                let mut result = json!({"id":id,"checked":checked});
                 if let Some(pin) = pin {
-                    let (_, base, head): (String, String, String) =
-                        serde_json::from_str(&pin).ok()?;
-                    if ![&base, &head]
-                        .iter()
-                        .all(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-                    {
-                        return None;
+                    if let Some((base, head)) = report_refs(&pin) {
+                        result["base"] = json!(base);
+                        result["head"] = json!(head);
+                        if self.phone_pin(&id).ok().as_ref() != Some(&pin) {
+                            state = "stale";
+                            rows.push(Check::blocked(Gate::Revisions));
+                        }
+                    } else {
+                        // A stale report requires both historical hashes.
+                        // Never invent them from the new project checkout.
+                        state = "blocked";
+                        rows.retain(|r| r.state == Outcome::Blocked);
+                        rows.push(Check::blocked(Gate::Revisions));
                     }
-                    if self.phone_pin(&id).ok().as_ref() != Some(&pin) {
-                        state = "stale";
-                    }
-                    result["base"] = json!(base);
-                    result["head"] = json!(head);
                 }
-                if state=="ready" && self.verified(&id).is_err(){state="stale";}
+                if state == "ready" && self.verified(&id).is_err() {
+                    state = "stale";
+                    rows.push(Check::blocked(Gate::Revisions));
+                }
                 if state == "ready" {
                     if let Some(reason) = self.merge_restriction(&id) {
                         result["restriction"] = json!(reason);
                     }
                 }
                 result["state"] = json!(state);
+                result["rows"] = json!(report_rows(rows, fail.as_deref()));
                 Some(result)
             })
             .collect()

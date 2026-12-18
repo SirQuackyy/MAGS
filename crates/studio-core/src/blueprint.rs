@@ -119,6 +119,10 @@ pub struct TestSpec {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 pub struct TaskContract {
+    #[serde(default,skip_serializing_if="Vec::is_empty")] pub methods:Vec<String>,
+    #[serde(default,skip_serializing_if="Vec::is_empty")] pub steps:Vec<uuid::Uuid>,
+    #[serde(default,skip_serializing_if="Vec::is_empty")] pub outputs:Vec<contracts::Output>,
+    #[serde(default,skip_serializing_if="Vec::is_empty")] pub inputs:Vec<contracts::Input>,
     /// Reviewed cross-workflow inputs, separate from local DAG edges.
     #[serde(default,skip_serializing_if="Vec::is_empty")] pub wait_for:Vec<String>,
     #[serde(default,skip_serializing_if="Vec::is_empty")] pub rules:Vec<conditions::Dependency>,
@@ -139,7 +143,7 @@ impl TaskContract{
             && !p.contains(['\\',':','*','?']) && !p.chars().any(char::is_control)
             && p.trim_end_matches('/').split('/').all(|c|!matches!(c,""|"."|".."|".git"|".gamedev-studio")))
         && self.required_files.iter().all(|p|!p.ends_with('/') && self.allows(p))
-        && self.checks.iter().all(|c|matches!(c.as_str(),"changed-files"|"compile"|"edit-mode"|"play-mode"))
+        && self.checks.iter().all(|c|matches!(c.as_str(),"changed-files"|"compile"|"edit-mode"|"play-mode"|"independent-peers"|"rendering"|"console"|"owner-review"))
     }
 }
 
@@ -233,6 +237,8 @@ pub enum GateDecision {
 
 mod assignments;
 pub mod conditions;
+pub mod contracts;
+pub mod methods;
 fn no(v:&bool)->bool{!*v}
 impl FeatureBlueprint {
     /// Validate and convert the task list into a schedulable DAG.
@@ -265,6 +271,7 @@ impl FeatureBlueprint {
             .collect();
         let mut nodes = nodes;
         self.resolve_rules(&mut nodes)?;
+        self.bind_inputs(&mut nodes)?;
         self.attach_producers(&mut nodes)?;
         Dag::from_nodes(nodes)
     }
@@ -302,6 +309,9 @@ impl FeatureBlueprint {
         for t in &self.tasks {
             s += &format!("- **{}** · {} · {}\n",t.id,t.role.display_name(),t.title);
             if t.contract.read_only{s+="  - Read-only handoff review\n";}
+            if !t.contract.methods.is_empty(){s+=&format!("  - Required tool receipts · {}\n",t.contract.methods.join(", "));}
+            for input in &t.contract.inputs{s+=&format!("  - {} input · {}/{} v{} ({})\n",if input.optional{"Optional"}else{"Required"},input.producer,input.output,input.version,input.media);}
+            for out in &t.contract.outputs{s+=&format!("  - Output · {} v{} ({}) · {}\n",out.id,out.version,out.media,out.path);}
             for rule in &t.contract.rules{s+=&format!("  - {:?} input · {} · requires {:?} · excludes {:?}\n",rule.kind,rule.task,rule.all,rule.none);}
             for (key,values) in [("Workflow inputs",&t.contract.wait_for),("Depends on",&t.deps),("Consumes",&t.consumes_assets),("Produces",&t.produces_assets),("Writable paths",&t.contract.targets),("Required files",&t.contract.required_files),("Checks",&t.contract.checks)]{
                 if !values.is_empty(){s+=&format!("  - {key} · {}\n",values.join(", "));}
@@ -413,7 +423,7 @@ pub fn blueprint_schema() -> Value {
     }));
     let test = strict_object(json!({
         "name": {"type":"string"},
-        "kind": {"type":"string","enum":["play-mode","edit-mode","input-replay","profiler"]},
+        "kind": {"type":"string","enum":["play-mode","edit-mode","input-replay","profiler","independent-peers","rendering","console","owner-review"]},
         "asserts": {"type":"string"}
     }));
     let task = strict_object(json!({
@@ -421,8 +431,10 @@ pub fn blueprint_schema() -> Value {
         "deps": str_array(), "consumesAssets": str_array(), "producesAssets": str_array(),
         "contract":strict_object(json!({"waitFor":str_array(),"handoffReview":{"type":"boolean"},
             "rules":{"type":"array","items":strict_object(json!({"task":{"type":"string"},"kind":{"type":"string","enum":["conditional","optional","advisory"]},"all":str_array(),"none":str_array()}))},
-            "targets":str_array(),"requiredFiles":str_array(),
-            "checks":{"type":"array","items":{"type":"string","enum":["changed-files","compile","edit-mode","play-mode"]}}}))
+            "steps":str_array(),"methods":str_array(),"targets":str_array(),"requiredFiles":str_array(),
+            "outputs":{"type":"array","items":strict_object(json!({"id":{"type":"string"},"path":{"type":"string"},"media":{"type":"string","enum":contracts::TYPES},"version":{"type":"integer","minimum":1}}))},
+            "inputs":{"type":"array","items":strict_object(json!({"producer":{"type":"string"},"output":{"type":"string"},"media":{"type":"string","enum":contracts::TYPES},"version":{"type":"integer","minimum":1},"optional":{"type":"boolean"}}))},
+            "checks":{"type":"array","items":{"type":"string","enum":["changed-files","compile","edit-mode","play-mode","independent-peers","rendering","console","owner-review"]}}}))
     }));
     let scope = strict_object(json!({
         "scripts": {"type":"integer"}, "models": {"type":"integer"}, "animations": {"type":"integer"},
@@ -524,7 +536,7 @@ pub fn drafting_prompt(request: &str, kind: TaskKind, suggested: &[Role], constr
          Give unity-systems the gameplay code, editor blockout and accepted runtime wiring. Use the orchestrator for design decisions. \
          Separate reusable contracts, early specialist preproduction, production, integration and final independent QA. \
          Do not invent deliverables for code-only, reuse-only or greybox work. Explicitly honor exclusions. \
-         Give implementation tasks a contract with concrete writable targets (exact relative paths or directories ending in /), requiredFiles and changed-files. Use compile, edit-mode and play-mode for required executable checks. Use empty arrays for non-applicable fields. Never invent existing paths. \
+         Copy each requested module step UUID into contract.steps on one task. Only for explicit required-method steps, put the requested tool name in contract.methods and assign a role permitted to call it. Otherwise use [] for these fields. Give implementation tasks a contract with concrete writable targets (exact relative paths or directories ending in /), requiredFiles and changed-files. Use compile, edit-mode and play-mode for required executable checks. Use independent-peers, rendering, console and owner-review only when that evidence is required. Declare each required produced file in contract.outputs as {{id, path, media, version}}, also include path in requiredFiles. A consumer names producer task ID, output ID, identical media and positive integer version in contract.inputs. A required input adds a dependency. Optional inputs never block and may not replace required work. Use empty arrays for non-applicable fields. Never invent existing paths. \
          Assign producesAssets exactly once to the owning specialist task which actually calls submit_for_review, including when submission follows drafting and specialist review. Use consumesAssets only for accepted inputs. Earlier draft reviewers and the submit task depend on task IDs and check the same staged path and SHA-256, never consume or submit an unaccepted draft. Require a new review after any change. \
          Non-producing tasks use []. Split work by character, screen, cue family or independent file set. \
          Give each task distinct paths, input revisions and handoff evidence. Keep unrelated siblings independent. \

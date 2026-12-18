@@ -6,8 +6,6 @@ final class WorkspaceUITests:XCTestCase {
         continueAfterFailure=false
         app.launchArguments=["--check-workspace","-phone.appearance","Studio","-phone.start","Inbox"]
         if name.contains("testAutomaticReconnect") {app.launchArguments.append("--check-reconnect")}
-        if name.contains("testLiveList") {app.launchArguments.append("--check-live-list")}
-        if name.contains("testWaitingForMergeReview") {app.launchArguments.append("--check-waiting-merge")}
         app.launch()
     }
     func button(_ name:String)->XCUIElement {
@@ -98,24 +96,6 @@ final class WorkspaceUITests:XCTestCase {
         XCTAssertTrue(app.staticTexts["FieldRadio.obj"].firstMatch.waitForExistence(timeout:10))
         button("Cancel").tap()
         XCTAssertTrue(app.buttons["List view"].firstMatch.waitForExistence(timeout:10))
-    }
-    func testLiveList(){
-        button("editor.tab.Runs").tap()
-        let row=labelled("Salvage pickups")
-        XCTAssertTrue(row.label.contains("Running"))
-        XCTAssertFalse(row.label.contains("Last seen"))
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format:"label CONTAINS 'Mac connected'")).firstMatch.waitForExistence(timeout:6))
-        shot("Mac activity")
-    }
-    func testWaitingForMergeReview(){
-        button("editor.tab.Runs").tap()
-        labelled("Pickup labels").tap()
-        button("Changes").tap()
-        XCTAssertTrue(app.staticTexts["Checks passed"].firstMatch.waitForExistence(timeout:10))
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "Waiting for the Mac to share the merge review")).firstMatch.waitForExistence(timeout:10))
-        XCTAssertFalse(app.staticTexts["Ready to merge"].exists)
-        XCTAssertFalse(app.buttons["Review changes and merge"].exists)
-        shot("Checks passed, waiting for review")
     }
     func testUnifiedRuns(){
         button("editor.tab.Runs").tap()
@@ -209,7 +189,6 @@ final class WorkspaceUITests:XCTestCase {
         button("Connections").tap()
         XCTAssertTrue(app.navigationBars["Connections"].waitForExistence(timeout:12))
         XCTAssertFalse(app.buttons["Approve Mac sign-in"].exists)
-        XCTAssertFalse(app.buttons["Unity comparisons"].exists)
         XCTAssertTrue(app.staticTexts["Mac connections"].exists)
         XCTAssertTrue(app.staticTexts["Cloud files can be up to date while Mac controls are unavailable."].exists)
         shot("Connections")

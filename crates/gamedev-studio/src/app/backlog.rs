@@ -65,7 +65,7 @@ impl StudioApp {
         };
         let text = if quick && studio_core::router::strip_quick_prefix(&text).is_none() { format!("quick: {text}") } else { text };
         let refs = if with_refs { self.attachments.as_slice() } else { &[] };
-        match s.enqueue(&text, &[], refs, self.backlog_priority) {
+        match s.enqueue_manual(&text, &[], refs, self.backlog_priority) {
             Ok(id) => {
                 if with_refs { self.attachments.clear(); }
                 self.backend.log(Level::Info, "backlog", format!("queued #{id}"));

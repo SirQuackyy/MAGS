@@ -1,8 +1,10 @@
 //! Recovery is a separate review transaction. It can archive a reviewed set
 //! of role edits and retry the normal gates, but never approve or replay work.
 pub(super) mod automatic;
+mod attempts;
 mod integration;
 pub(super) mod hosted;
+mod diagnostics;
 mod draft;
 use super::*;
 use crate::{phone_assets::digest, worktree::git};
@@ -43,7 +45,12 @@ pub struct RepairView {
     pub validation: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch: Option<draft::Batch>,
+    #[serde(rename = "sideSelection", default, skip_serializing_if = "is_false")]
+    pub side_selection: bool,
+    #[serde(rename = "wholeFiles", default, skip_serializing_if = "Vec::is_empty")]
+    pub whole_files: Vec<usize>,
 }
+fn is_false(value: &bool) -> bool { !*value }
 impl RepairView {
     fn original_files(&self) -> &[RepairFile] {
         &self.files[..self
@@ -57,6 +64,9 @@ impl RepairView {
     fn mark(&mut self, stage: &str) {
         self.at = crate::db::now_ms().max(self.at + 1);
         self.stage = stage.to_string();
+        if stage != "inspected" { self.side_selection = false; }
+        self.whole_files = self.files.iter().enumerate()
+            .filter_map(|(index,f)| draft::whole_only(&f.path).then_some(index)).collect();
     }
     pub fn explanation(&self) -> &'static str {
         match self.reason.as_str(){
@@ -85,15 +95,14 @@ fn reason(s: &str) -> (&'static str, String) {
             return ("edits", r.into());
         }
     }
-    if s.contains("Conflict integrating ") || s.contains("; conflicts:") {
-        ("conflict", String::new())
-    } else if s.starts_with("plugin gate(s) failed") {
-        ("plugins", String::new())
-    } else if s.contains("merge-gate violations:") {
-        ("rules", String::new())
-    } else {
-        ("queue", String::new())
-    }
+    use super::merge_checks::{failure_gate, Gate};
+    let kind = match failure_gate(s) {
+        Gate::Conflicts => "conflict",
+        Gate::Plugins => "plugins",
+        Gate::Rules => "rules",
+        _ => "queue",
+    };
+    (kind, String::new())
 }
 fn safe(p: &str, role: &str) -> bool {
     let low = p.to_ascii_lowercase();
@@ -343,6 +352,10 @@ impl Studio {
             .meta_get(&format!("merge-blocked:{id}"))?
             .context("No blocked merge")?;
         let (kind, role) = reason(&msg);
+        let mut validation=Vec::new();
+        if !matches!(kind,"conflict"|"edits") {
+            if let Some(line)=diagnostics::explain(&msg) {validation.push(line.to_owned());}
+        }
         let qa = super::qa_hold::require_clear(&nodes).is_err();
         let binding = digest(&serde_json::to_string(&(
             id,
@@ -369,8 +382,10 @@ impl Studio {
             task: String::new(),
             draft: None,
             composer: true,
-            validation: vec![],
+            validation,
             batch: None,
+            side_selection: false,
+            whole_files: Vec::new(),
         })
     }
     pub fn repair_view(&self, id: &str) -> Result<RepairView> {
@@ -381,6 +396,11 @@ impl Studio {
         let mut v: RepairView = serde_json::from_str(&raw)?;
         if v.id != id || v.binding != seed.binding || v.qa != seed.qa {
             return Ok(seed);
+        }
+        // Older clients inferred conflicts from quoted plugin or rule output.
+        // Never reuse a draft for another stage, even with the same message.
+        if v.reason != seed.reason {
+            return Ok(RepairView { backup: v.backup, ..seed });
         }
         if matches!(v.stage.as_str(), "working" | "checking") && !self.executing.lock().contains(id)
         {
@@ -399,6 +419,24 @@ impl Studio {
             "merge",
             format!("{} · repair {}", v.id, v.stage),
         );
+        Ok(())
+    }
+    // A durable phone receipt and the state it acknowledges must survive a
+    // crash together. A racing retry must never overwrite a prior decision.
+    fn begin_ticketed_repair(&self, view: &RepairView, ticket: Option<&str>) -> Result<()> {
+        let Some(ticket) = ticket else { return self.save_repair(view) };
+        let key = format!("merge-repair:{}", view.id);
+        let value = serde_json::to_string(view)?;
+        self.db.with(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute("INSERT INTO meta(key,value) VALUES(?1,'started')", [ticket])?;
+            tx.execute(
+                "INSERT INTO meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [&key, &value],
+            )?;
+            tx.commit()
+        })?;
+        self.log(Level::Info, "merge", format!("{} · repair {}", view.id, view.stage));
         Ok(())
     }
     pub fn phone_repairs(&self) -> Value {
@@ -442,6 +480,19 @@ impl Studio {
         }
         Ok(tips)
     }
+    fn repair_policy(&self,id:&str)->Result<String>{
+        let cfg=self.config();
+        let mut files=Vec::new();
+        for path in [".gitattributes",".gamedev-agent/GLOBAL_RULES.md",".gamedev-agent/project.toml","Packages/packages-lock.json","ProjectSettings/ProjectVersion.txt"]{
+            let source=self.paths.root.join(path);
+            files.push((path,if source.try_exists()?{Some(crate::review::sha256_file(&source)?)}else{None}));
+        }
+        let blueprint=self.db.idea(id)?.context("Missing workflow")?.blueprint;
+        planning::digest(&("repair-v3",self.validation_version()?,super::verification::POLICY,
+            git(&self.paths.root,&["--version"])?,&cfg.unity,&cfg.harness,&cfg.autopilot,
+            self.team_settings(),files,blueprint,self.db.meta_get(&format!("blueprint-inputs:{id}"))?))
+    }
+
     fn scan_repair(&self,id:&str)->Result<RepairView>{
         match self.scan_supported(id){
             Ok(v)=>Ok(v),
@@ -449,25 +500,47 @@ impl Studio {
                 let mut v=self.repair_seed(id)?;
                 if v.reason!="conflict" {return Err(err);}
                 let msg=err.to_string();
-                let why=if msg.contains("rename") || msg.contains("special file") {
+                let why=if msg.starts_with("No pending") {
+                    "The current Git comparison has no conflicting paths. Recheck the current branches. If the same failure returns, check the desktop Git merge driver and branch history. No resolution was applied."
+                } else if msg.contains("rename") || msg.contains("special file") {
                     "A rename, link or file mode needs desktop review. Check both destinations before rechecking."
-                } else if msg.contains("Large") || msg.contains("owning desktop") || msg.contains("binary") {
+                } else if msg.contains("Binary source") {
+                    "Git detected binary data in a source file. Compare the original objects on the owning desktop. A text patch cannot preserve these bytes."
+                } else if msg.contains("Large") || msg.contains("owning desktop") {
                     "The change exceeds the safe review limit. Inspect the original versions on the owning desktop."
+                } else if msg.contains("Missing") || msg.contains("changed") {
+                    "The branch history changed. Refresh the branches and run the checks again."
                 } else if msg.contains("Save") || msg.contains("checkout") {
                     "The managed checkout has local edits or a Git operation in progress. Save those edits or finish Git on the desktop."
-                } else if msg.contains("No pending") || msg.contains("Missing") || msg.contains("changed") {
-                    "The branch history changed. Refresh the branches and run the checks again."
                 } else {
                     "The conflict is outside the supported file or role rules. Resolve it in the managed checkout on the desktop before rechecking."
                 };
                 v.composer=false;v.agent="desktop".into();
                 v.validation.push(why.into());
                 if let Ok(files)=self.read_only_conflicts(id){v.files=files;}
+                diagnostics::note_assets(&mut v);
                 v.snapshot=digest(&serde_json::to_string(&(&v.binding,self.phone_pin(id).ok(),self.reviewed_heads(id).ok(),&v.files,"desktop"))?);
                 v.mark("manual");
                 Ok(v)
             }
         }
+    }
+
+    // Compare exactly the same policy, refs and original file set before
+    // review and after archiving. A draft can expand the displayed file set.
+    fn repair_snapshot(
+        &self,
+        view: &RepairView,
+        heads: &std::collections::BTreeMap<String, String>,
+    ) -> Result<String> {
+        Ok(digest(&serde_json::to_string(&(
+            &view.binding,
+            self.repair_policy(&view.id)?,
+            self.repair_dependencies(&view.id)?,
+            self.phone_pin(&view.id)?,
+            heads,
+            view.original_files(),
+        ))?))
     }
 
     fn scan_supported(&self, id: &str) -> Result<RepairView> {
@@ -518,13 +591,10 @@ impl Studio {
             ensure!(!heads.is_empty(), "Missing task branches");
             v.files = inspected(&root, &branch, &v.role, &heads)?;
         }
-        v.snapshot = digest(&serde_json::to_string(&(
-            &v.binding,
-            self.phone_pin(id)?,
-            tips,
-            &v.files,
-        ))?);
+        diagnostics::note_assets(&mut v);
+        v.snapshot = self.repair_snapshot(&v, &tips)?;
         v.mark("inspected");
+        v.side_selection = self.can_choose_sides(&v);
         Ok(v)
     }
 }
@@ -630,10 +700,12 @@ impl Studio {
             return result;
         }
         ensure!(
-            (body.is_empty() || (op == "repair-plan" && draft::context_ok(&body)))
+            (body.is_empty() || (op == "repair-plan" && draft::context_ok(&body))
+                || (op == "repair-choose" && draft::valid_sides(&body)))
                 && matches!(
                     op.as_str(),
                     "repair-inspect"
+                        | "repair-choose"
                         | "repair-plan"
                         | "repair-apply"
                         | "repair-dismiss"
@@ -645,7 +717,7 @@ impl Studio {
         let prior = self.repair_view(&id)?;
         if prior.digest() != revision
             || matches!(prior.stage.as_str(), "working" | "checking")
-            || !self.executing.lock().insert(id.clone())
+            || !self.reserve_execution(&id)
         {
             if let Some(k) = ticket {
                 self.db.meta_set(&k, "stale")?;
@@ -653,6 +725,17 @@ impl Studio {
             bail!("Review changed or another action is running");
         }
         let _slot=self.executing_reservation(&id);
+        // Another request may have completed between reading the offer and
+        // acquiring this workflow's execution slot.
+        let mut current = self.repair_view(&id)?;
+        // Our own reservation now masks a previously interrupted attempt.
+        if prior.stage == "interrupted" && matches!(current.stage.as_str(), "working" | "checking") {
+            current.stage = "interrupted".into();
+        }
+        if current.digest() != revision {
+            if let Some(k) = ticket { self.db.meta_set(&k, "stale")?; }
+            bail!("Review changed. Refresh before continuing");
+        }
         let result = self
             .clone()
             .perform_repair(&prior, &op, ticket, &body, false)
@@ -683,6 +766,13 @@ impl Studio {
         let id = &prior.id;
         let mut v = self.repair_seed(id)?;
         ensure!(v.binding == prior.binding, "Workflow changed");
+        if op == "repair-choose" {
+            ensure!(!automatic, "A manual selection requires a live reviewer");
+            let (studio, plan, choices) = (self.clone(), prior.clone(), feedback.to_string());
+            let prepared = tokio::task::spawn_blocking(move || studio.chosen_draft(&plan, &choices)).await??;
+            ensure!(self.repair_view(id)?.digest() == prior.digest(), "Review changed. Inspect again.");
+            return self.begin_ticketed_repair(&prepared, ticket.as_deref());
+        }
         if op == "repair-apply" {
             ensure!(
                 prior.stage == "review" && !prior.files.is_empty(),
@@ -714,10 +804,7 @@ impl Studio {
         } else {
             "working"
         });
-        self.save_repair(&v)?;
-        if let Some(k) = ticket {
-            self.db.meta_set(&k, "started")?;
-        }
+        self.begin_ticketed_repair(&v, ticket.as_deref())?;
         if op == "repair-dismiss" {
             return Ok(());
         }
@@ -726,6 +813,10 @@ impl Studio {
             let key = id.clone();
             let mut scan = tokio::task::spawn_blocking(move || s.scan_repair(&key)).await??;
             scan.backup = v.backup.clone();
+            if automatic && op=="repair-plan" {
+                ensure!(prior.snapshot==scan.snapshot,"Conflict changed before automatic review. Refresh the merge checks.");
+                self.check_expansion(prior,&scan)?;
+            }
             if scan.agent=="desktop" && op!="repair-inspect" && op!="repair-plan" {bail!("Resolve this change on the owning desktop");}
             if op == "repair-inspect" || scan.stage == "manual" && op == "repair-plan" {
                 return self.save_repair(&scan);
@@ -903,10 +994,8 @@ fn conflicted(
     let entries = merge
         .conflicts()?
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    ensure!(
-        !entries.is_empty() && entries.len() <= 256,
-        "Inspect these conflicts on the owning desktop"
-    );
+    ensure!(!entries.is_empty(), "No pending task conflicts");
+    ensure!(entries.len() <= 256, "Inspect these conflicts on the owning desktop");
     let mut files = Vec::new();
     for (i, c) in entries.into_iter().enumerate() {
         let item=c.our.as_ref().or(c.their.as_ref()).context("Missing conflict versions")?;
@@ -918,7 +1007,9 @@ fn conflicted(
         for e in [c.our.as_ref(),c.their.as_ref(),c.ancestor.as_ref()].into_iter().flatten() {
             ensure!(e.path==item.path && e.mode==0o100644,"Renamed or special file");
             let b=repo.find_blob(e.id)?;
-            ensure!(if whole {b.size()<=8388608} else {!b.is_binary() && b.size()<1000000},"Large or binary source");
+            ensure!(if whole {b.size()<=8388608} else {b.size()<1000000},"Large conflict file");
+            ensure!(whole || (!b.is_binary() && !b.content().contains(&0)
+                && std::str::from_utf8(b.content()).is_ok()), "Binary source");
         }
         files.push(RepairFile{path:p.clone(),change:"conflict".into(),local:c.our.as_ref().map(|e|e.id.to_string()),committed:c.their.as_ref().map(|e|e.id.to_string())});
         if let Some(picks) = choices {
@@ -1143,6 +1234,43 @@ mod tests {
         assert_eq!(s.repair_view(&id).unwrap().stage, "interrupted");
         s.db.meta_set(&format!("mags-pause:{id}"), "yes").unwrap();
         assert!(s.repair_view(&id).is_err());
+    }
+    #[tokio::test]
+    async fn binary_conflict_surfaces_both_object_ids_without_text_or_approval() -> Result<()> {
+        let (_dir,s,id,role,task)=fixture().await;
+        const IMG:&str="Assets/_Project/Scripts/Reward.PNG";
+        fs::write(role.join(IMG),b"\0left")?;
+        fs::write(task.join(IMG),b"\0right")?;
+        commit_all(&role,"local")?;
+        commit_all(&task,"incoming")?;
+        let before=git(&role,&["rev-parse","HEAD"])?;
+        let right=git(&task,&["rev-parse","HEAD"])?;
+        let files=conflicted(&role,right.trim(),"unity-systems",None)?;
+        let entry=files.iter().find(|f|f.path==IMG).context("Binary missing from review")?;
+        assert!(entry.local.is_some() && entry.committed.is_some() && entry.local!=entry.committed);
+        let mut view=s.repair_seed(&id)?;
+        view.reason="conflict".into();
+        view.files=files;
+        diagnostics::note_assets(&mut view);
+        assert!(view.validation.iter().any(|s|s.contains("whole-file")));
+        assert!(conflicted(&role,right.trim(),"unity-systems",Some(&vec!["task".to_owned();view.files.len()])).is_err());
+        assert_eq!(before,git(&role,&["rev-parse","HEAD"])?);
+        assert_eq!(fs::read(role.join(IMG))?,b"\0left");
+        s.shutdown().await;
+        Ok(())
+    }
+    #[tokio::test]
+    async fn repair_snapshot_binds_project_rules_and_tool_configuration()->Result<()>{
+        let (dir,s,id,_,_)=fixture().await;
+        let first=s.scan_repair(&id)?;
+        let cfg=dir.path().join(".gamedev-agent/GLOBAL_RULES.md");
+        fs::create_dir_all(cfg.parent().unwrap())?;
+        fs::write(cfg,"Updated project rules")?;
+        let changed=s.scan_repair(&id)?;
+        assert_ne!(first.snapshot,changed.snapshot);
+        assert_eq!(first.files.len(),changed.files.len());
+        s.shutdown().await;
+        Ok(())
     }
     #[tokio::test]
     async fn conflict_resolution_keeps_both_parents_and_the_reviewed_blob() {

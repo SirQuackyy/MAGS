@@ -49,7 +49,11 @@ impl Backend {
             .iter()
             .map(|p| {
                 let l = loaded.iter().find(|(r, ..)| r == &p.path).map(|(_, s, active, last)| (s.as_ref(), *active, *last));
-                workspace::project_status(p, l, day, cfg.budget.count_cached_input)
+                let mut status=workspace::project_status(p, l, day, cfg.budget.count_cached_input);
+                if !status.loaded {
+                    if let Some(host)=crate::worker::pulse(&p.path){status.running_agents=host.active;}
+                }
+                status
             })
             .collect()
     }

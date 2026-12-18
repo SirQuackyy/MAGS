@@ -2,7 +2,17 @@
 //! process: ideas, DAG task state, retry counters, threads, checkpoints,
 //! Tier-2 review items, pitches and telemetry.
 
+mod lane;
+pub(crate) mod publication;
 mod pause;
+pub(crate) mod durable;
+pub(crate) mod registration;
+mod phone_intake;
+pub use phone_intake::{
+    PhoneDesktopSession, PhonePlannerLaunch, PhonePlannerReservation, PhonePlanningDecision, PhonePlanningReply, PhoneWorkflowDelivery,
+    PhoneWorkflowIdentity,
+};
+pub(crate) mod scheduler;
 mod resource_wait;
 mod reconcile;
 pub use reconcile::Reconciliation;
@@ -23,6 +33,21 @@ pub fn now_ms() -> i64 {
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS dispatch_journal_v2 (
+ seq INTEGER PRIMARY KEY AUTOINCREMENT, nonce TEXT NOT NULL UNIQUE,
+ idea TEXT NOT NULL, task TEXT NOT NULL, binding TEXT NOT NULL,
+ previous TEXT NOT NULL, instance TEXT NOT NULL, phase TEXT NOT NULL
+ CHECK(phase IN ('prepared','claimed','pending','acked','denied')),
+ payload TEXT NOT NULL, checksum TEXT NOT NULL, rotation INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS dispatch_one_child_v2
+ ON dispatch_journal_v2(idea,task,previous) WHERE phase!='denied';
+CREATE INDEX IF NOT EXISTS dispatch_head_v2
+ ON dispatch_journal_v2(idea,task,seq DESC);
+CREATE INDEX IF NOT EXISTS dispatch_open_v2
+ ON dispatch_journal_v2(idea,task) WHERE phase NOT IN ('acked','denied');
+CREATE INDEX IF NOT EXISTS dispatch_outbox_v2
+ ON dispatch_journal_v2(binding,phase,rotation,seq);
 CREATE TABLE IF NOT EXISTS ideas (
     id TEXT PRIMARY KEY, seq INTEGER NOT NULL, title TEXT NOT NULL, prompt TEXT NOT NULL,
     kind TEXT NOT NULL, gate TEXT NOT NULL, blueprint TEXT, constraints TEXT NOT NULL DEFAULT '[]',
@@ -39,6 +64,50 @@ CREATE TABLE IF NOT EXISTS resource_wait (
     idea_id TEXT NOT NULL, task_id TEXT NOT NULL, resource TEXT NOT NULL,
     failures INTEGER NOT NULL, ready_ms INTEGER NOT NULL, PRIMARY KEY (idea_id,task_id)
 );
+-- A pre-v2 executable opening this file still executes these triggers.
+-- Never commit a bypass token. The claim transaction creates one after
+-- checking its preparation, and this trigger consumes it on the transition.
+CREATE TABLE IF NOT EXISTS dispatch_binding_v2 (
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), binding TEXT NOT NULL,
+ mode TEXT NOT NULL CHECK(mode IN ('strict','detached')), last_seq INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS dispatch_permit_v2 (
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), nonce TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS durable_enroll_v2 AFTER INSERT ON meta
+ WHEN NEW.key='mags-durable-dispatch-v2' BEGIN
+ INSERT INTO dispatch_binding_v2 VALUES(1,NEW.value,'strict',0)
+ ON CONFLICT(singleton) DO UPDATE SET binding=NEW.value,mode='strict',last_seq=0
+ WHERE mode='detached';
+END;
+CREATE TRIGGER IF NOT EXISTS durable_rebind_v2 AFTER UPDATE OF key,value ON meta
+ WHEN NEW.key='mags-durable-dispatch-v2' BEGIN
+ INSERT INTO dispatch_binding_v2 VALUES(1,NEW.value,'strict',0)
+ ON CONFLICT(singleton) DO UPDATE SET binding=NEW.value,mode='strict',last_seq=0
+ WHERE mode='detached';
+END;
+CREATE VIEW IF NOT EXISTS dispatch_required_v2 AS SELECT (
+ EXISTS(SELECT 1 FROM meta WHERE key='mags-durable-dispatch-v2')
+ OR EXISTS(SELECT 1 FROM dispatch_binding_v2 WHERE mode='strict')
+ OR (EXISTS(SELECT 1 FROM dispatch_journal_v2) AND NOT EXISTS(
+    SELECT 1 FROM dispatch_binding_v2 WHERE mode='detached'
+    AND last_seq=(SELECT max(seq) FROM dispatch_journal_v2)
+    AND NOT EXISTS(SELECT 1 FROM dispatch_journal_v2 WHERE phase NOT IN ('acked','denied')))
+ )) AS required;
+CREATE TRIGGER IF NOT EXISTS durable_worker_insert_v2 BEFORE INSERT ON tasks
+ WHEN NEW.status='running' AND (SELECT required FROM dispatch_required_v2)
+ BEGIN SELECT RAISE(ABORT,'Fenced task start required'); END;
+CREATE TRIGGER IF NOT EXISTS durable_worker_claim_v2 BEFORE UPDATE OF status ON tasks
+ WHEN NEW.status='running' AND OLD.status!='running' AND (SELECT required FROM dispatch_required_v2)
+ BEGIN
+ SELECT CASE WHEN NOT EXISTS (
+   SELECT 1 FROM dispatch_permit_v2 p JOIN dispatch_journal_v2 j ON j.nonce=p.nonce
+   JOIN dispatch_binding_v2 b ON b.binding=j.binding AND b.mode='strict'
+   WHERE j.idea=NEW.idea_id AND j.task=NEW.task_id AND j.phase='claimed'
+   AND (SELECT COUNT(*) FROM meta WHERE key IN ('mags-authorized-dispatch-v1','mags-durable-dispatch-v2') AND value=b.binding)=2
+ ) THEN RAISE(ABORT,'Fenced task start required') END;
+ DELETE FROM dispatch_permit_v2;
+END;
 CREATE TRIGGER IF NOT EXISTS clear_worker_wait AFTER UPDATE OF status ON tasks
 WHEN NEW.status IN ('done','failed','cancelled','awaiting-review')
 BEGIN DELETE FROM resource_wait WHERE idea_id=NEW.idea_id AND task_id=NEW.task_id; END;
@@ -52,6 +121,7 @@ CREATE TABLE IF NOT EXISTS checkpoints (
     label TEXT NOT NULL, worktree TEXT NOT NULL, ref_name TEXT NOT NULL, commit_oid TEXT NOT NULL,
     thread_id TEXT, next_turn_id TEXT, state TEXT NOT NULL, created_ms INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS checkpoint_history ON checkpoints(idea_id,task_id,step DESC);
 CREATE TABLE IF NOT EXISTS review_items (
     id INTEGER PRIMARY KEY AUTOINCREMENT, idea_id TEXT NOT NULL, asset_id TEXT, kind TEXT NOT NULL,
     role TEXT NOT NULL, worktree TEXT NOT NULL, path TEXT NOT NULL, status TEXT NOT NULL,
@@ -68,6 +138,7 @@ CREATE TABLE IF NOT EXISTS telemetry (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ts_ms INTEGER NOT NULL, idea_id TEXT, task_id TEXT, role TEXT,
     kind TEXT NOT NULL, value REAL, data TEXT
 );
+CREATE INDEX IF NOT EXISTS telemetry_by_kind_time ON telemetry(kind,ts_ms,value);
 CREATE TABLE IF NOT EXISTS progress (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ts_ms INTEGER NOT NULL, role TEXT NOT NULL, idea_id TEXT,
     message TEXT NOT NULL, percent INTEGER
@@ -120,7 +191,12 @@ CREATE INDEX IF NOT EXISTS device_perf_dev ON device_perf(serial, package, id);
 
 #[derive(Clone)]
 pub struct Db {
-    conn: Arc<Mutex<Connection>>,
+    durable_instance: uuid::Uuid,
+    conn: Arc<lane::Lane>,
+    snapshot_reader: Option<Arc<lane::Lane>>,
+    snapshot_spare: Option<Arc<lane::Lane>>,
+    pub(crate) retrieval: Arc<crate::coordination::knowledge::Cache>,
+    pub(crate) scheduler: Arc<Mutex<scheduler::Cache>>,
     path: PathBuf,
 }
 
@@ -271,6 +347,22 @@ fn json_parse<T: for<'de> Deserialize<'de>>(s: &str) -> rusqlite::Result<T> {
         .map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e)))
 }
 
+fn task_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskNode> {
+    let role: String = r.get(1)?;
+    Ok(TaskNode {
+        id: r.get(0)?,
+        role: role.parse().map_err(|e: String| {
+            rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, e.into())
+        })?,
+        title: r.get(2)?,
+        detail: r.get(3)?,
+        deps: json_parse(&r.get::<_, String>(4)?)?,
+        consumes_assets: json_parse(&r.get::<_, String>(5)?)?,
+        status: enum_parse(&r.get::<_, String>(6)?)?,
+        attempts: r.get(7)?,
+    })
+}
+
 impl Db {
     /// Open (or create) `<project>/.gamedev-studio/studio.db` in WAL mode.
     pub fn open(path: &Path) -> Result<Self> {
@@ -282,16 +374,79 @@ impl Db {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
-        conn.execute_batch(SCHEMA)?;
+        // Only the very first upgrade can attest the incoming schema.
+        // Commit its narrowly scoped card origins and DDL together.
+        if conn.query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='dispatch_journal_v2')", [], |r| r.get::<_,bool>(0))? {
+            let tx = rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
+            crate::engine::manifest::capture_legacy_cards(&tx)?;
+            tx.execute_batch(SCHEMA)?;
+            tx.commit()?;
+        } else {
+            conn.execute_batch(SCHEMA)?;
+        }
+        durable::configure(&conn)?;
         crate::coordination::store::migrate(&conn)?;
-        Ok(Self { conn: Arc::new(Mutex::new(conn)), path: path.to_path_buf() })
+        conn.execute_batch(include_str!("db/scheduler.sql"))?;
+        conn.execute_batch(include_str!("db/registration.sql"))?;
+        conn.execute_batch(include_str!("db/phone_intake.sql"))?;
+        conn.execute_batch(include_str!("db/phone_planner.sql"))?;
+        Self::with_scheduler_readers(conn, path)
+    }
+
+    fn with_scheduler_readers(conn: Connection, path: &Path) -> Result<Self> {
+        // Setting journal_mode is a request. A VFS that cannot provide shared
+        // memory may keep rollback journaling without returning an error.
+        let mode: String = conn.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
+        // At most two read-only WAL snapshots per project. A hot workflow
+        // can read while another is loading a cold graph. The writer still
+        // fences every claim. Fall back to one reader or the writer as needed.
+        let open_reader = || {
+            let reader = lane::Lane::reader(path).ok()?;
+            // Opening a read-only handle can succeed before SQLite needs its
+            // WAL index. Only keep the lane if a real schema read succeeds.
+            reader.lock().query_row(
+                "SELECT policy FROM scheduler_epoch WHERE singleton=1",
+                [], |row| row.get::<_, i64>(0),
+            ).ok()?;
+            Some(Arc::new(reader))
+        };
+        let snapshot_reader = if mode.eq_ignore_ascii_case("wal") && path.is_file() {
+            open_reader()
+        } else { None };
+        let snapshot_spare = snapshot_reader.as_ref().and_then(|_| open_reader());
+        Ok(Self { durable_instance: uuid::Uuid::new_v4(), conn: Arc::new(lane::Lane::new(conn)), snapshot_reader, snapshot_spare,
+            retrieval: Arc::default(), scheduler: Arc::default(), path: path.to_path_buf() })
+    }
+
+    /// Inspect a project owned by another process without provisioning,
+    /// migrating, checkpointing or changing its journal mode.
+    pub fn open_read_only(path: &Path) -> Result<Self> {
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .with_context(|| format!("opening existing project {}", path.display()))?;
+        conn.busy_timeout(std::time::Duration::from_millis(150))?;
+        conn.pragma_update(None, "query_only", "ON")?;
+        conn.pragma_update(None, "trusted_schema", "OFF")?;
+        Ok(Self {
+            durable_instance: uuid::Uuid::new_v4(),
+            conn: Arc::new(lane::Lane::new(conn)),
+            snapshot_reader: None,
+            snapshot_spare: None,
+            retrieval: Arc::default(),
+            scheduler: Arc::default(),
+            path: path.to_path_buf(),
+        })
     }
 
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
+        durable::configure(&conn)?;
         crate::coordination::store::migrate(&conn)?;
-        Ok(Self { conn: Arc::new(Mutex::new(conn)), path: PathBuf::from(":memory:") })
+        conn.execute_batch(include_str!("db/scheduler.sql"))?;
+        conn.execute_batch(include_str!("db/registration.sql"))?;
+        conn.execute_batch(include_str!("db/phone_intake.sql"))?;
+        conn.execute_batch(include_str!("db/phone_planner.sql"))?;
+        Ok(Self { durable_instance: uuid::Uuid::new_v4(), conn: Arc::new(lane::Lane::new(conn)), snapshot_reader: None, snapshot_spare: None, retrieval: Arc::default(), scheduler: Arc::default(), path: PathBuf::from(":memory:") })
     }
 
     pub fn path(&self) -> &Path {
@@ -300,6 +455,17 @@ impl Db {
 
     pub fn with<R>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<R>) -> Result<R> {
         Ok(f(&self.conn.lock())?)
+    }
+
+    pub(crate) fn with_durable_transaction<R>(
+        &self, run: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<R>,
+    ) -> Result<R> {
+        let mut conn = self.conn.lock();
+        durable::sync_writes(&conn)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let result = run(&tx)?;
+        tx.commit()?;
+        Ok(result)
     }
 
     pub fn journal_mode(&self) -> Result<String> {
@@ -350,21 +516,30 @@ impl Db {
 
     pub(crate) fn create_linked_idea(&self, title: &str, prompt: &str, kind: &str,
             source: Option<&str>, ticket: Option<&str>, backlog: Option<i64>) -> Result<Option<String>> {
+        self.create_intake_idea(title, prompt, kind, source, ticket, backlog, "legacy")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_intake_idea(&self, title: &str, prompt: &str, kind: &str,
+            source: Option<&str>, ticket: Option<&str>, backlog: Option<i64>, class: &str) -> Result<Option<String>> {
         let slug = slugify(title, 32);
         let mut conn = self.conn.lock();
+        durable::sync_writes(&conn)?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if let Some(key) = ticket {
             if tx.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?1,'started')", [key])? == 0 {
                 return Ok(None);
             }
         }
-        let seq: i64 = tx.query_row("SELECT COALESCE(MAX(seq),0)+1 FROM ideas", [], |r| r.get(0))?;
-        let id = format!("idea-{seq:04}-{slug}");
+        let seq = phone_intake::next_sequence(&tx)?;
         let now = now_ms();
-        tx.execute(
+        let class = if source.is_none() && ticket.is_none() { class } else { "legacy" };
+        let (id,existing) = registration::allocate(&tx, class, backlog, seq, now, prompt, kind)?
+            .unwrap_or_else(|| (format!("idea-{seq:04}-{slug}"), false));
+        if !existing { tx.execute(
             "INSERT INTO ideas(id,seq,title,prompt,kind,gate,source,created_ms,updated_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8)",
             params![id, seq, title, prompt, kind, enum_str(&GateState::Drafting), source, now],
-        )?;
+        )?; }
         if let Some(n) = backlog {
             anyhow::ensure!(tx.execute("UPDATE backlog SET idea_id=?2,note='Preparing blueprint' WHERE id=?1 AND status='running' AND idea_id IS NULL",params![n,id])?==1,"Planning request changed");
         }
@@ -376,6 +551,52 @@ impl Db {
         self.with(|c| {
             c.execute("UPDATE ideas SET gate=?2, updated_ms=?3 WHERE id=?1", params![idea, enum_str(&gate), now_ms()])
                 .map(|_| ())
+        })
+    }
+
+    /// The repair draft, registration identity and deduplication receipt
+    /// must survive or roll back together.
+    pub(crate) fn create_repair_draft(
+        &self, request: &str, expected: &str, link: &str, bp: &FeatureBlueprint,
+    ) -> Result<Option<String>> {
+        self.with_durable_transaction(|tx| {
+            let key = format!("repair-draft-for:{request}");
+            let queued = format!("repair-draft-queued-v1:{request}");
+            if !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM meta r JOIN meta q ON q.key=?4 JOIN ideas i ON i.id=q.value
+                  JOIN tasks t ON t.idea_id=i.id AND t.task_id=json_extract(r.value,'$.review')
+                  WHERE r.key=?1 AND r.value=?2 AND i.gate='approved' AND t.status='failed'
+                    AND json_extract(r.value,'$.reviewFailureSequence')=(
+                        SELECT max(seq) FROM workflow_events WHERE idea=i.id AND task=t.task_id AND kind='task')
+                    AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN
+                        ('mags-cancelled:'||i.id,'mags-deleted:'||i.id,'mags-pause:'||i.id,
+                         'mags-pause:'||i.id||'/'||t.task_id,'discarded:'||i.id,'main-merge:'||i.id,
+                         'account-auto-hold','service-drain-v2') AND (key!='account-auto-hold' OR value='yes'))
+                    AND NOT EXISTS(SELECT 1 FROM meta WHERE key=?3))",
+                params![request, expected, key, queued], |r| r.get::<_, bool>(0),
+            )? {
+                return Ok(None);
+            }
+
+            let seq = phone_intake::next_sequence(tx)?;
+            let now = now_ms();
+            let id = if tx.query_row("SELECT required FROM dispatch_required_v2", [], |r| r.get::<_, bool>(0))? {
+                let Some(id) = registration::allocate_repair(tx, seq, now, bp)? else {
+                    // A registered checkout may lose its policy while offline.
+                    // Leave the finding queued so it can get a delegated identity.
+                    return Ok(None);
+                };
+                id
+            } else {
+                format!("idea-{seq:04}-producer-repair")
+            };
+            tx.execute("INSERT INTO ideas(id,seq,title,prompt,kind,gate,blueprint,source,created_ms,updated_ms)
+                    VALUES(?1,?2,?3,?4,'Full-Feature','awaiting-approval',?5,'producer-repair',?6,?6)",
+                params![id,seq,bp.title,bp.summary,serde_json::to_string(bp)?,now])?;
+            tx.execute("INSERT INTO meta(key,value) VALUES(?1,?2),(?3,?4)",
+                params![key,id,format!("repair-draft-link:{id}"),link])?;
+            tx.execute("DELETE FROM meta WHERE key=?1", [queued])?;
+            Ok(Some(id))
         })
     }
 
@@ -446,12 +667,91 @@ impl Db {
         self.save_tasks(idea, nodes, None)
     }
 
+    // Tests that import synthetic history must not create a production
+    // way to publish Done without the approved delivery and its receipt.
+    #[cfg(test)]
+    pub(crate) fn seed_fixture_tasks(&self, idea: &str, nodes: &[TaskNode]) -> Result<()> {
+        let mut seed = nodes.to_vec();
+        for node in &mut seed {
+            if node.status == TaskStatus::Done {
+                node.status = TaskStatus::Pending;
+            }
+        }
+        self.upsert_tasks(idea, &seed)?;
+        self.with(|c| {
+            for node in nodes.iter().filter(|n| n.status == TaskStatus::Done) {
+                c.execute("UPDATE tasks SET status='done' WHERE idea_id=?1 AND task_id=?2",
+                    params![idea, node.id])?;
+            }
+            Ok(())
+        })
+    }
+
     // Approve exactly the blueprint reviewed on the phone. Gate, revision,
     // idempotency receipt and new DAG all change in one write transaction.
     pub(crate) fn save_tasks(&self, idea: &str, nodes: &[TaskNode], approval: Option<(&str,&str)>) -> Result<()> {
+        self.install_tasks(idea, nodes, approval, None)
+    }
+
+    pub(crate) fn approve_quick(&self, idea: &str, bp:&FeatureBlueprint, nodes:&[TaskNode]) -> Result<()> {
+        self.install_tasks(idea, nodes, None, Some(bp))
+    }
+
+    fn install_tasks(&self, idea: &str, nodes: &[TaskNode], approval: Option<(&str,&str)>, quick:Option<&FeatureBlueprint>) -> Result<()> {
         use sha2::{Digest, Sha256};
         let mut conn = self.conn.lock();
+        if registration::reserved(idea) { durable::sync_writes(&conn)?; }
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if registration::reserved(idea) {
+            anyhow::ensure!(approval.is_some() || quick.is_some(), "Use the original workflow approval to install this plan");
+            anyhow::ensure!((1..=48).contains(&nodes.len())
+                && nodes.iter().map(|n|&n.id).collect::<std::collections::BTreeSet<_>>().len()==nodes.len(),
+                "Approval needs one complete workflow with unique tasks");
+            registration::pristine(&tx, idea)?;
+        }
+        if let Some((ticket, revision)) = approval {
+            let linked = tx.query_row(
+                "SELECT source='producer-repair' OR EXISTS(SELECT 1 FROM meta WHERE key='repair-draft-link:'||id)
+                 FROM ideas WHERE id=?1", [idea], |row| row.get::<_,Option<bool>>(0),
+            ).optional()?.flatten().unwrap_or(false);
+            if linked {
+                let automatic = ticket.starts_with("autopilot-approved:");
+                let current = tx.query_row(
+                    "WITH link(parent,producer,review,request,commit_id) AS (
+                       SELECT json_extract(value,'$.parent'),json_extract(value,'$.producer'),
+                              json_extract(value,'$.review'),json_extract(value,'$.request'),
+                              json_extract(value,'$.commit')
+                       FROM meta WHERE key='repair-draft-link:'||?1
+                     )
+                     SELECT EXISTS(SELECT 1 FROM link l JOIN ideas i ON i.id=l.parent
+                       JOIN meta r ON r.key=l.request
+                       JOIN meta o ON o.key='output-v1:'||l.parent||':'||l.producer
+                       JOIN tasks p ON p.idea_id=l.parent AND p.task_id=l.producer
+                       JOIN tasks v ON v.idea_id=l.parent AND v.task_id=l.review
+                       WHERE i.gate='approved' AND p.status='done' AND v.status='failed'
+                         AND json_extract(o.value,'$.commit')=l.commit_id
+                         AND json_extract(r.value,'$.reviewFailureSequence')=(
+                             SELECT max(seq) FROM workflow_events WHERE idea=l.parent AND task=l.review AND kind='task')
+                         AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN
+                           ('mags-cancelled:'||l.parent,'mags-deleted:'||l.parent,'mags-pause:'||l.parent,
+                            'mags-pause:'||l.parent||'/'||l.producer,'mags-pause:'||l.parent||'/'||l.review,
+                            'discarded:'||l.parent,'main-merge:'||l.parent,'service-drain-v2'))
+                         AND (?2=0 OR NOT EXISTS(SELECT 1 FROM meta
+                           WHERE key='account-auto-hold' AND value='yes')))",
+                    params![idea,automatic], |row| row.get::<_,bool>(0),
+                )?;
+                anyhow::ensure!(current, "The original review changed or is held. Refresh before approving the repair.");
+                let mode = if automatic { "automatic" } else { "manual" };
+                tx.execute("INSERT INTO meta(key,value) VALUES(?1,?2)",
+                    params![format!("repair-return-approval-v1:{idea}"),format!("{mode}:{revision}")])?;
+            }
+        }
+        // Upsert installs a DAG. It must never substitute for publication
+        // of a modern completed task, including on a partially restored DB.
+        if let Some(done) = nodes.iter().find(|n| n.status == TaskStatus::Done) {
+            anyhow::ensure!(approval.is_none() && quick.is_none(), "Newly approved tasks cannot already be complete");
+            crate::engine::manifest::check_completion(&tx, idea, &done.id, None)?;
+        }
         if let Some((ticket, expected)) = approval {
             let raw: String = tx.query_row("SELECT blueprint FROM ideas WHERE id=? AND gate='awaiting-approval'",
                                          [idea], |r| r.get(0))?;
@@ -460,6 +760,16 @@ impl Db {
             anyhow::ensure!(tx.execute("UPDATE ideas SET gate='approved',updated_ms=?2 WHERE id=?1 AND gate='awaiting-approval'
                 AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1)
                 AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('mags-cancelled:'||?1,'mags-deleted:'||?1,'mags-pause:'||?1,'discarded:'||?1))", params![idea, now_ms()])?==1,"Workflow changed or is held");
+        }
+        if let Some(bp) = quick {
+            anyhow::ensure!(nodes.len()==1 && nodes[0].status==TaskStatus::Pending && nodes[0].attempts==0
+                && bp.to_dag()?.nodes().eq(nodes.iter()), "Quick Edit plan changed");
+            anyhow::ensure!(tx.execute("UPDATE ideas SET gate='approved',updated_ms=?3 WHERE id=?1 AND gate='drafting'
+                AND blueprint=?2 AND EXISTS(SELECT 1 FROM meta WHERE key='quick-edit:'||?1 AND value='1')
+                AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1)
+                AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('mags-cancelled:'||?1,'mags-deleted:'||?1,'mags-pause:'||?1,'discarded:'||?1))",
+                params![idea,serde_json::to_string(bp)?,now_ms()])?==1,"Quick Edit changed or is held");
+            anyhow::ensure!(crate::engine::manifest::is_bound(&tx, idea)?, "Quick Edit plan missing");
         }
         for n in nodes {
             tx.execute(
@@ -481,6 +791,9 @@ impl Db {
                     now_ms()
                 ],
             )?;
+        }
+        if registration::reserved(idea) {
+            registration::seal(&tx, idea, if quick.is_some() { "quick" } else { "reviewed" })?;
         }
         tx.commit()?;
         Ok(())
@@ -530,17 +843,26 @@ impl Db {
     }
 
     pub fn set_task_status(&self, idea: &str, task: &str, s: TaskStatus) -> Result<()> {
-        self.with(|c| {
+        let update = |c: &Connection| {
             c.execute(
                 "UPDATE tasks SET status=?3, updated_ms=?4 WHERE idea_id=?1 AND task_id=?2 AND NOT EXISTS(SELECT 1 FROM meta WHERE key='mags-cancelled:'||?1)",
                 params![idea, task, enum_str(&s), now_ms()],
             )
             .map(|_| ())
-        })
+        };
+        if s != TaskStatus::Done {
+            return self.with(update);
+        }
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        crate::engine::manifest::check_completion(&tx, idea, task, None)?;
+        update(&tx)?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn set_task_thread(&self, idea: &str, task: &str, thread: &str, turn: Option<&str>) -> Result<()> {
-        self.with(|c| {
+        pause::record_thread(&mut self.conn.lock(), idea, task, |c| {
             c.execute(
                 "UPDATE tasks SET thread_id=?3, last_turn_id=COALESCE(?4,last_turn_id), updated_ms=?5 WHERE idea_id=?1 AND task_id=?2",
                 params![idea, task, thread, turn, now_ms()],
@@ -551,10 +873,19 @@ impl Db {
 
     /// A restart must never observe a saved successful result as a running attempt.
     pub(crate) fn finish_task(&self, idea:&str, task:&str, status:TaskStatus, summary:&str) -> Result<()> {
-        let n = self.with(|c| c.execute(
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if status == TaskStatus::Done {
+            crate::engine::manifest::check_completion(&tx, idea, task, None)?;
+        }
+        let n = tx.execute(
             "UPDATE tasks SET summary=?3,status=?4,updated_ms=?5 WHERE idea_id=?1 AND task_id=?2 AND status='running'",
-            params![idea,task,summary,enum_str(&status),now_ms()]))?;
+            params![idea,task,summary,enum_str(&status),now_ms()])?;
         anyhow::ensure!(n == 1, "Attempt is no longer active");
+        if matches!(status, TaskStatus::Done | TaskStatus::Cancelled) {
+            durable::terminal(&tx, idea, task, enum_str(&status).as_ref(), summary, None)?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -568,6 +899,7 @@ impl Db {
         anyhow::ensure!(matches!(expected,TaskStatus::Running|TaskStatus::AwaitingReview),"Task is no longer active");
         let mut conn=self.conn.lock();
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        crate::engine::manifest::check_completion(&tx,idea,task,receipt)?;
         for (path,guid) in assets {
             tx.execute("INSERT OR IGNORE INTO unity_identity_v2 VALUES(?,?,?,?,?)",params![base,path,guid,idea,task])?;
             let (other,owner,source,prior):(String,String,String,String)=tx.query_row(
@@ -585,6 +917,7 @@ impl Db {
                 }
             }
         anyhow::ensure!(count==1,"Task changed before the result could be saved");
+        durable::terminal(&tx, idea, task, "done", summary, receipt)?;
         tx.commit()?;
         Ok(())
     }
@@ -610,20 +943,8 @@ impl Db {
                 "SELECT task_id,role,title,detail,deps,consumes,status,attempts,thread_id,summary FROM tasks WHERE idea_id=?1 ORDER BY rowid",
             )?;
             let rows = st.query_map([idea], |r| {
-                let role: String = r.get(1)?;
                 Ok((
-                    TaskNode {
-                        id: r.get(0)?,
-                        role: role.parse().map_err(|e: String| {
-                            rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, e.into())
-                        })?,
-                        title: r.get(2)?,
-                        detail: r.get(3)?,
-                        deps: json_parse(&r.get::<_, String>(4)?)?,
-                        consumes_assets: json_parse(&r.get::<_, String>(5)?)?,
-                        status: enum_parse(&r.get::<_, String>(6)?)?,
-                        attempts: r.get(7)?,
-                    },
+                    task_from_row(r)?,
                     r.get(8)?,
                     r.get(9)?,
                 ))
@@ -785,40 +1106,6 @@ impl Db {
         })
     }
 
-    /// Use the same lock as desktop and phone review decisions. A run that is
-    /// re-opened or superseded while a phone is reviewing it cannot be merged.
-    pub(crate) fn commit_phone_merge(&self, idea:&str, title:&str, checked:i64, ticket:&str,
-                                    apply:impl FnOnce()->Result<String>) -> Result<Option<String>> {
-        let mut conn=self.conn.lock();
-        let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let exists=|key:&str| tx.query_row("SELECT value FROM meta WHERE key=?1",[key],|r|r.get::<_,String>(0)).optional();
-        if exists(ticket)?.is_some(){return Ok(None)}
-        let current=exists(&format!("merge-done:{idea}"))?==Some(checked.to_string()) &&
-            exists(&format!("merge-blocked:{idea}"))?.is_none() &&
-            exists(&format!("mags-pause:{idea}"))?.is_none() &&
-            exists(&format!("mags-cancelled:{idea}"))?.is_none() &&
-            exists(&format!("mags-deleted:{idea}"))?.is_none() &&
-            exists(&format!("main-merge:{idea}"))?.is_none() &&
-            exists(&format!("main-merge-undone:{idea}"))?.is_none() &&
-            exists(&format!("discarded:{idea}"))?.is_none() &&
-            tx.query_row("SELECT EXISTS(SELECT 1 FROM ideas WHERE id=?1 AND gate='approved')
-              AND EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1)
-              AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status!='done')
-              AND NOT EXISTS(SELECT 1 FROM review_items WHERE idea_id=?1 AND status IN ('pending','sent-back'))",
-              [idea],|r|r.get::<_,bool>(0))?;
-        if !current {
-            tx.execute("INSERT INTO meta(key,value) VALUES(?1,'stale')",[ticket])?;
-            tx.commit()?;
-            return Ok(None)
-        }
-        let commit=apply()?;
-        let info=serde_json::json!({"commit":commit,"title":title,"at":now_ms()}).to_string();
-        tx.execute("INSERT INTO meta(key,value) VALUES(?1,?2),(?3,'started')",params![format!("main-merge:{idea}"),info,ticket])?;
-        tx.commit()?;
-        Ok(Some(commit))
-    }
-
-
     /// Reserve a live phone ticket and re-read the complete offer while the
     /// pending row is protected from replacement by a second MCP process.
     pub(crate) fn phone_asset_decision(&self, root: &Path, id: i64, expected: &str, ticket: &str,
@@ -969,14 +1256,26 @@ impl Db {
 
     /// Append a request to the end of the backlog.
     pub fn backlog_add(&self, prompt: &str, labels: &[String], refs: &[PathBuf], priority: i64) -> Result<i64> {
-        self.with(|c| {
-            let pos: i64 = c.query_row("SELECT COALESCE(MAX(position),0)+1 FROM backlog", [], |r| r.get(0))?;
-            c.execute(
+        self.add_backlog_row(prompt,labels,refs,priority,false)
+    }
+
+    pub(crate) fn backlog_add_intake(&self, prompt: &str, labels: &[String], refs: &[PathBuf], priority: i64) -> Result<i64> {
+        self.add_backlog_row(prompt,labels,refs,priority,true)
+    }
+
+    fn add_backlog_row(&self, prompt: &str, labels: &[String], refs: &[PathBuf], priority: i64, intake: bool) -> Result<i64> {
+        let mut conn = self.conn.lock();
+        if intake { durable::sync_writes(&conn)?; }
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let pos: i64 = tx.query_row("SELECT COALESCE(MAX(position),0)+1 FROM backlog", [], |r| r.get(0))?;
+        tx.execute(
                 "INSERT INTO backlog(position,prompt,labels,refs,priority,status,created_ms) VALUES(?1,?2,?3,?4,?5,'queued',?6)",
-                params![pos, prompt, serde_json::to_string(labels).unwrap(), serde_json::to_string(refs).unwrap(), priority.clamp(1, 5), now_ms()],
+                params![pos, prompt, serde_json::to_string(labels)?, serde_json::to_string(refs)?, priority.clamp(1, 5), now_ms()],
             )?;
-            Ok(c.last_insert_rowid())
-        })
+        let id = tx.last_insert_rowid();
+        if intake { registration::queue(&tx, "backlog", id)?; }
+        tx.commit()?;
+        Ok(id)
     }
 
     /// Every backlog item in queue order.

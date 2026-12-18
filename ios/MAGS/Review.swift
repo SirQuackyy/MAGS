@@ -575,16 +575,16 @@ struct DesktopTransfer:View {
                     ForEach(available){device in
                         Button {selection=device} label:{Label(device.name,systemImage:"desktopcomputer")}
                     }
-                    if available.isEmpty { Text("No desktop-first Mac is ready. Connect a Mac in local-first mode or refresh when it finishes its pending request.") }
+                    if available.isEmpty { Text("No desktop is ready. Connect a computer in desktop-first mode or refresh after its pending request finishes.") }
                 } header:{Text("Choose a desktop")} footer:{
-                    Text("This Mac prepares a plan for approval. It uses local tools first and can use configured cloud tools when unavailable. Costs and approvals still apply.")
+                    Text("This desktop prepares a plan for approval. It uses local tools first and can use configured cloud tools when unavailable. Costs and approvals still apply.")
                 }
             }
             if sending {ProgressView()}
             if let message {Text(message).font(.callout)}
         }
         .navigationTitle("Send to desktop").disabled(sending)
-        .confirmationDialog("Send for planning on "+(selection?.name ?? "this Mac")+"?",isPresented:Binding(get:{selection != nil},set:{if !$0 {selection=nil}}),titleVisibility:.visible,presenting:selection){ device in
+        .confirmationDialog("Send for planning on "+(selection?.name ?? "this desktop")+"?",isPresented:Binding(get:{selection != nil},set:{if !$0 {selection=nil}}),titleVisibility:.visible,presenting:selection){ device in
             Button("Send to "+device.name){Task{await send(device)}}
         }
         .task {await load()}.refreshable{await load()}
@@ -597,7 +597,7 @@ struct DesktopTransfer:View {
             guard original.differences.isEmpty,original.matches(space),studio.space?.scope==space.scope else{throw Issue.stale}
             let args=try JSONSerialization.data(withJSONObject:original.args,options:[.sortedKeys,.withoutEscapingSlashes])
             let text=original.args["prompt"] as? String ?? String(decoding:args,as:UTF8.self)
-            let brief="Continue cloud job "+job.id+" ("+original.source.role+"/"+original.source.tool+"). Inspect existing work first. Use this Mac first and configured cloud tools only when needed. Do not repeat completed work or paid requests without approval.\n"+text
+            let brief="Continue cloud job "+job.id+" ("+original.source.role+"/"+original.source.tool+"). Inspect existing work first. Use this desktop first and configured cloud tools only when needed. Do not repeat completed work or paid requests without approval.\n"+text
             guard brief.utf8.count<=8192 else{throw Issue.oversized}
             base=space;prompt=brief;message=nil
         } catch {base=nil;prompt=nil;message="Check the input and changed files. Start an edited copy if the original request can’t be transferred safely."}
@@ -612,6 +612,8 @@ struct DesktopTransfer:View {
             _=try await api.runOnDesktop(device,in:base,id:ticket,prompt:prompt,source:job)
             message="Sent to "+device.name+". Watch Runs for its plan."
             self.prompt=nil
+        } catch let conflict as ActionConflict {
+            message=studio.conflictMessage(conflict,feed:device.feed,ticket:ticket)
         } catch {message="Couldn’t confirm delivery. Refresh and check the destination and request history."}
         await studio.pollDesktops()
     }

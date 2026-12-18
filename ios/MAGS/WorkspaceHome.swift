@@ -193,8 +193,8 @@ private struct ActiveRows:View {
                 Divider()
             }
             if s.runningDesktops.isEmpty && flows.isEmpty && jobs.isEmpty {
-                if s.confirmedDesktopCount==0 || s.hasMacUpdates {
-                    Text(s.confirmedDesktopCount==0 ? "No work in progress":"No running tasks reported").foregroundStyle(Color.quiet).frame(maxWidth:.infinity,alignment:.leading)
+                if let count=s.confirmedDesktopCount,count==0 {
+                    Text("No work in progress").foregroundStyle(Color.quiet).frame(maxWidth:.infinity,alignment:.leading)
                 } else {NavigationLink {RunsHome()} label:{Label(s.liveFailure ?? "Check latest activity",systemImage:"clock")}}
             }
         }
@@ -216,7 +216,9 @@ struct RunsHome:View {
     private var visible:[RunEntry] {
         let reviews=studio.verifiedReviews
         let live=loaded ? runs : studio.liveIndex?.runs ?? []
-        let entries=RunEntry.entries(desktops:reviews?.desktop ?? [],flows:reviews?.cloud ?? [],jobs:studio.jobs,live:live)
+        let desktops=studio.liveIndex?.currentDesktopRuns(devices:studio.devices,candidates:live) ?? []
+        let cloud=live.filter{$0.origin == .cloud}
+        let entries=RunEntry.entries(desktops:reviews?.desktop ?? [],flows:reviews?.cloud ?? [],jobs:studio.jobs,live:desktops+cloud)
         return entries.filter { entry in
             guard filter==nil || entry.group==filter else{return false}
             if query.isEmpty {return true}
@@ -295,20 +297,9 @@ struct RunsHome:View {
             Label(warning,systemImage:"exclamationmark.triangle").font(.callout).foregroundStyle(Color.caution)
         } else if studio.verifiedReviews==nil || !loaded {
             ProgressView("Checking for runs…")
-        } else if studio.hasMacUpdates,let checked=studio.liveChecked {
+        } else if studio.confirmedDesktopCount==nil {
             NavigationLink {Connections()} label:{
-                HStack {
-                    Label("Mac connected",systemImage:"waveform").foregroundStyle(Color.signal)
-                    Spacer()
-                    Text("Checked \(checked,style:.relative) ago").foregroundStyle(Color.quiet)
-                }.font(.subheadline)
-            }
-        } else if !studio.devices.isEmpty || studio.deviceError || !studio.desktopProgress.isEmpty {
-            NavigationLink {Connections()} label:{
-                Label(studio.deviceError ? "Can’t reach Mac service" :
-                        studio.deviceCheck==nil ? "Checking Mac connection…" :
-                        studio.onlineFeeds.isEmpty ? "Mac offline · Showing saved runs" : "Mac connected · Checking activity…",
-                      systemImage:"clock").font(.subheadline).foregroundStyle(Color.caution)
+                Label("Showing last known desktop status",systemImage:"clock").font(.subheadline).foregroundStyle(Color.caution)
             }
         }
     }
@@ -319,7 +310,7 @@ struct RunsHome:View {
                 if filter != nil { Button("Search all runs"){filter=nil}.buttonStyle(.borderless) }
                 else { Text("Try another title, status or computer.").foregroundStyle(Color.quiet) }
             }
-        } else if loaded && studio.verifiedReviews != nil && next==nil && studio.liveFailure==nil && studio.reviewError==nil && (studio.confirmedDesktopCount != nil || studio.hasMacUpdates) {
+        } else if loaded && studio.verifiedReviews != nil && next==nil && studio.liveFailure==nil && studio.reviewError==nil && studio.confirmedDesktopCount != nil {
             if (filter==nil || filter == .active) && (studio.confirmedDesktopCount ?? 0)>0 {
                 Label("Waiting for running tasks to sync",systemImage:"clock")
             } else {
@@ -412,18 +403,19 @@ private struct RunLine:View {
     @EnvironmentObject private var studio:Studio
     @AppStorage(PhoneView.density) private var density=ListDensity.standard
     @AppStorage(PhoneView.previews) private var previews=true
-    private var tasks:(done:Int,total:Int) {
+    private var tasks:(loaded:Int,done:Int,total:Int?) {
+        let graph:TaskGraphProgress
         switch entry.source {
-        case .desktop(let item,_):return counts(item.row.nodes ?? [])
+        case .desktop(let item,let saved):
+            let checkpoint=studio.workflowSources.canJoinCheckpoint(item.row) ? saved:nil
+            graph=TaskGraphPreview(item.row,checkpoint:checkpoint).progress
         case .cloud(let flow):
             let steps=flow.value.execution?.tasks ?? []
-            return (steps.filter{$0.state=="done"}.count,steps.count)
-        case .stream(let run):return counts(run.nodes ?? [])
-        case .job:return counts(entry.stream?.nodes ?? [])
+            return (steps.count,steps.filter{$0.state=="done"}.count,steps.count)
+        case .stream(let run):graph=TaskGraphProgress(nodes:run.nodes ?? [])
+        case .job:graph=TaskGraphProgress(nodes:entry.stream?.nodes ?? [])
         }
-    }
-    private func counts(_ nodes:[LiveNode])->(Int,Int) {
-        (nodes.filter{["done","completed","passed"].contains($0.status)}.count,nodes.count)
+        return (graph.loaded,graph.done,graph.total)
     }
     private var symbol:String {
         switch entry.group {
@@ -451,12 +443,9 @@ private struct RunLine:View {
         }
     }
     private var offline:Bool {device.map{!studio.onlineFeeds.contains($0)} ?? false}
-    private var stale:Bool {
-        guard case .desktop(let item,_)=entry.source else{return false}
-        return !studio.hasUpdate(for:item)
-    }
+    private var stale:Bool {device != nil && (offline || studio.confirmedDesktopCount==nil)}
     private var state:some View {
-        let label=stale && entry.group == .active ? "Last seen · "+entry.status : entry.status
+        let label=stale && entry.group == .active ? "Last seen · "+entry.status:entry.status
         return HStack(spacing:6) {
             Image(systemName:stale ? "clock":symbol).accessibilityHidden(true)
             Text(label).fontWeight(.medium)
@@ -464,8 +453,10 @@ private struct RunLine:View {
     }
     @ViewBuilder private var count:some View {
         let progress=tasks
-        if progress.total>0 {
-            Text("\(progress.done) of \(progress.total) tasks")
+        if let total=progress.total,total>0 {
+            Text("\(progress.done) of \(total) tasks complete")
+        } else if progress.loaded>0 {
+            Text("\(progress.loaded) loaded · \(progress.done) complete")
         } else if case .desktop(_,let saved)=entry.source,let plan=saved?.plan {
             Text("\(plan.card.tasks.count) planned tasks")
         } else if case .cloud(let flow)=entry.source,!flow.value.blueprint.tasks.isEmpty {
@@ -484,8 +475,8 @@ private struct RunLine:View {
                     HStack {state.fixedSize();Spacer(minLength:6);count.fixedSize()}
                     VStack(alignment:.leading) {state;count}
                 }.fixedSize(horizontal:false,vertical:true).font(.subheadline).monospacedDigit().foregroundStyle(Color.quiet)
-                if progress.total>0 {
-                    ProgressView(value:Double(progress.done),total:Double(progress.total)).tint(stale ? Color.quiet:tint).accessibilityHidden(true)
+                if let total=progress.total,total>0 {
+                    ProgressView(value:Double(progress.done),total:Double(total)).tint(stale ? Color.quiet:tint).accessibilityHidden(true)
                 }
                 if case .job(let job)=entry.source,let hint=job.guidance,entry.group != .history {
                     Text(hint).font(.footnote).foregroundStyle(Color.quiet).lineLimit(2)
@@ -538,7 +529,8 @@ struct WorkspaceSearch:View {
     }
     private var projectRuns:[RunEntry] {
         let index=s.verifiedReviews
-        return RunEntry.entries(desktops:index?.desktop ?? [],flows:index?.cloud ?? [],jobs:s.jobs,live:s.liveIndex?.runs ?? [])
+        let cloud=s.liveIndex?.runs.filter{$0.origin == .cloud} ?? []
+        return RunEntry.entries(desktops:index?.desktop ?? [],flows:index?.cloud ?? [],jobs:s.jobs,live:(s.liveDesktop ?? [])+cloud)
     }
     @ViewBuilder private var matches:some View {
         let runs=projectRuns.filter { entry in
@@ -581,6 +573,7 @@ struct WorkspaceSearch:View {
 struct Connections:View {
     @EnvironmentObject private var s:Studio
     @EnvironmentObject private var account:AccountCloud
+    @Environment(\.scenePhase) private var phase
     @State private var checking=false
     @State private var result:String?
     private var healthy:Bool {s.last != nil && s.note==nil && !s.syncing && s.conflictID==nil && s.space != nil && s.snapshot.outbox.isEmpty && !s.notes.contains(where:{$0.conflicts(with:s.space)})}
@@ -600,7 +593,7 @@ struct Connections:View {
                 }.padding(.vertical,8)
             }
             Section {
-                let active=s.devices.filter(\.online)
+                let active=s.devices.filter(\.connected)
                 let pending=AccountRunner.pending(account.onlineRunners,devices:s.devices,project:s.profile?.projectID ?? "")
                 ForEach(active){device in
                     NavigationLink {SyncedSettings(initial:device.feed)} label:{
@@ -656,13 +649,16 @@ struct Connections:View {
             Button("Refresh connections"){Task{await refresh()}}.disabled(checking)
         }.listStyle(.plain).navigationTitle("Connections").navigationBarTitleDisplayMode(.large)
             .refreshable {await refresh()}
-            #if DEBUG && targetEnvironment(simulator)
-            .task {
-                guard SimulatorStudy.enabled,ProcessInfo.processInfo.arguments.contains("--check-reconnect") else{return}
-                account.studyReconnect()
-                await s.monitorDesktops()
+            .task(id:phase == .active ? s.foregroundEpoch:nil) {
+                guard phase == .active else{return}
+                #if DEBUG && targetEnvironment(simulator)
+                if SimulatorStudy.enabled && ProcessInfo.processInfo.arguments.contains("--check-reconnect") {
+                    SimulatorStudy.openConnections()
+                    account.studyReconnect()
+                }
+                #endif
+                await s.monitorDesktops(focused:true)
             }
-            #endif
     }
     private func heading(_ text:String)->some View {Text(text).font(.title2.bold()).foregroundStyle(.primary).textCase(nil)}
     private var advanced:some View {List{DesktopControlSection(reviewsOnly:false)}.navigationTitle("Computers")}

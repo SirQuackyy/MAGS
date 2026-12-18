@@ -6,7 +6,7 @@ pub(in crate::engine::merge_repair) fn whole_only(path: &str) -> bool {
     path.starts_with("Assets/")
         && (crate::guard::is_raw_unity_yaml(path)
             || matches!(
-                Path::new(path).extension().and_then(|s| s.to_str()),
+                Path::new(path).extension().and_then(|s| s.to_str()).map(str::to_ascii_lowercase).as_deref(),
                 Some(
                     "meta"
                         | "png"
@@ -20,6 +20,9 @@ pub(in crate::engine::merge_repair) fn whole_only(path: &str) -> bool {
                         | "glb"
                         | "ttf"
                         | "otf"
+                        | "bmp" | "tif" | "tiff" | "psd" | "exr" | "webp"
+                        | "aif" | "aiff" | "flac" | "m4a"
+                        | "obj" | "blend" | "gltf"
                 )
             ))
 }

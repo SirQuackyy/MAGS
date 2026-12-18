@@ -95,6 +95,11 @@ pub fn list(role: Role) -> Vec<Value> {
     v.extend(crate::workspace_tools::list(role));
     v.extend(crate::world_tools::list(role));
     v.extend(crate::audio2d_tools::list(role));
+    for tool in &mut v {
+        if let Some(manifest)=tool["name"].as_str().and_then(|n|studio_core::module_path::tool_manifest(n,&tool["inputSchema"])) {
+            tool["_meta"]["io.mags/contract"]=manifest;
+        }
+    }
     v
 }
 
@@ -140,8 +145,16 @@ pub async fn call(ctx: Arc<Ctx>, name: &str, args: Value) -> Value {
     if let Some(why) = crate::unity_ai_play::guard(&ctx, name) {
         return err(why);
     }
-    match dispatch(ctx, name, args).await {
+    let task=std::env::var("STUDIO_TASK_ID").unwrap_or_default();
+    let invocation=if let Some(idea)=ctx.idea.as_deref().filter(|_|!task.is_empty()) {
+        match studio_core::blueprint::methods::Invocation::begin(&ctx.db,idea,&task,ctx.role,name,&args){
+            Ok(v)=>v,
+            Err(_)=>return err("The approved method binding changed. Refresh the task before calling this tool.".into()),
+        }
+    }else{None};
+    match dispatch(ctx.clone(), name, args).await {
         Ok(mut v) => {
+            let receipt_failed=invocation.is_some_and(|token|token.confirm(&ctx.db,&v).is_err());
             // Screenshots come back as real image content the model can see.
             let image = v.as_object_mut().and_then(|o| o.remove("__image")).and_then(|p| p.as_str().map(PathBuf::from));
             let inline = v.as_object_mut().and_then(|o| o.remove("__image_inline"));
@@ -158,6 +171,11 @@ pub async fn call(ctx: Arc<Ctx>, name: &str, args: Value) -> Value {
                 images.push(json!({"type": "image", "data": i["data"], "mimeType": i["mimeType"].as_str().unwrap_or("image/png")}));
             }
             with_images(&mut r, images);
+            if receipt_failed {
+                if let Some(items)=r["content"].as_array_mut() {
+                    items.push(json!({"type":"text","text":"No successful method receipt was saved. Preserve the result, inspect the task, and reconcile before retrying any billed action."}));
+                }
+            }
             r
         }
         Err(e) => err(format!("{e:#}")),
