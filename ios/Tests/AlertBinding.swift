@@ -43,11 +43,37 @@ import Foundation
             transport.signedPushEnvironment="production"
             return try await transport.notificationRegistration(scope:scope,device:device,token:token,routeNonce:challenge)
         }
-        func key(_ actor:String,_ profile:Profile,_ device:String,_ token:String)->String {
+        func inbox(_ actor:String,_ profile:Profile,_ device:String,_ scope:String)->DeviceInbox {
             let filename=Data((profile.namespace+"|"+actor).utf8).digest+".json"
             let journal=Journal(file:URL(fileURLWithPath:"/offline/"+filename))
-            return AlertEnrollment.key(inbox:DeviceInbox(journal,scope,device:device),token:token)
+            return DeviceInbox(journal,scope,device:device)
         }
+        func key(_ actor:String,_ profile:Profile,_ device:String,_ token:String)->String {
+            AlertEnrollment.key(inbox:inbox(actor,profile,device,scope),token:token)
+        }
+        let suite="test.mags.removals."+UUID().uuidString
+        let defaults=UserDefaults(suiteName:suite)!
+        defer {defaults.removePersistentDomain(forName:suite)}
+        let removals=AlertRemovalQueue(defaults)
+        let firstInbox=inbox("one",profile,device,scope)
+        let otherInbox=inbox("two",profile,device,scope)
+        let nextWorkspace=inbox("one",profile,device,String(repeating:"f",count:40))
+        let nextProject=inbox("one",try Profile.accountProject(UUID().uuidString.lowercased()),device,scope)
+        let nextPhone=inbox("one",profile,UUID().uuidString.lowercased(),scope)
+        defaults.set(true,forKey:"push.removePending")
+        precondition(!removals.contains(firstInbox) && !removals.contains(otherInbox))
+        removals.set(true,for:firstInbox)
+        for foreign in [otherInbox,nextWorkspace,nextProject,nextPhone] {
+            precondition(!removals.contains(foreign))
+            removals.set(false,for:foreign)
+        }
+        let reopened=AlertRemovalQueue(UserDefaults(suiteName:suite)!)
+        precondition(reopened.contains(firstInbox))
+        reopened.set(true,for:otherInbox)
+        reopened.set(false,for:firstInbox)
+        precondition(!removals.contains(firstInbox) && removals.contains(otherInbox))
+        reopened.set(false,for:otherInbox)
+        precondition(!removals.contains(otherInbox))
         let initial=key("one",profile,device,token),other=key("two",profile,device,token)
         let epoch=AlertEnrollment.select(initial,previous:nil)
         let saved=try JSONEncoder().encode(epoch)

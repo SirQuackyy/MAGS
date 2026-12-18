@@ -45,6 +45,26 @@ struct AlertBinding:Equatable {
     }
 }
 
+struct AlertRemovalQueue {
+    private static let storageKey="push.removals.v2"
+    private let defaults:UserDefaults
+
+    init(_ defaults:UserDefaults = .standard){self.defaults=defaults}
+
+    private func key(_ inbox:DeviceInbox)->String {
+        Data(("mags-alert-removal-v2|"+inbox.url.lastPathComponent).utf8).digest
+    }
+    func contains(_ inbox:DeviceInbox)->Bool {
+        defaults.stringArray(forKey:Self.storageKey)?.contains(key(inbox)) == true
+    }
+    func set(_ pending:Bool,for inbox:DeviceInbox){
+        var keys=Set(defaults.stringArray(forKey:Self.storageKey) ?? [])
+        if pending {keys.insert(key(inbox))}
+        else {keys.remove(key(inbox))}
+        defaults.set(keys.sorted(),forKey:Self.storageKey)
+    }
+}
+
 #if !ALERT_BINDING_TEST
 import SwiftUI
 import UserNotifications
@@ -150,22 +170,33 @@ import UIKit
         let d=UserDefaults.standard
         enabled=false;token=nil;invalidate();destination=nil;progress=nil;testResult=nil
         d.removeObject(forKey:epochKey)
-        d.set(false,forKey:"push.enabled");d.set(true,forKey:"push.removePending")
+        d.removeObject(forKey:"push.removePending") // The older flag did not identify an account.
+        d.set(false,forKey:"push.enabled")
+        if let scope=studio.space?.scope,let inbox=studio.deviceInbox(scope) {
+            AlertRemovalQueue(d).set(true,for:inbox)
+        }
         UIApplication.shared.unregisterForRemoteNotifications()
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
         await remove(studio)
     }
     private func remove(_ studio:Studio) async {
-        guard let scope=studio.space?.scope ?? (try? Workspace.scope(for:studio.workspaceName)) else{return}
+        let pending=AlertRemovalQueue()
+        guard let scope=studio.space?.scope,let inbox=studio.deviceInbox(scope),pending.contains(inbox) else{return}
+        let version=revision,foreground=studio.foregroundEpoch
+        func current()->Bool {
+            !Task.isCancelled && !enabled && studio.paired && enrollment===studio &&
+            revision==version && foreground==studio.foregroundEpoch &&
+            studio.space?.scope==scope && studio.deviceInbox(scope)?.url==inbox.url
+        }
         do {
             let api=try await studio.client()
-            guard !Task.isCancelled,!enabled,studio.paired else{return}
+            guard current(),pending.contains(inbox) else{return}
             _=try await api.notificationSettings(scope:scope,device:device,op:"disable")
-            guard !Task.isCancelled,!enabled,studio.paired,enrollment===studio else{return}
-            UserDefaults.standard.set(false,forKey:"push.removePending")
+            guard current() else{return}
+            pending.set(false,for:inbox)
             progress=nil
         } catch {
-            guard !Task.isCancelled,!enabled,studio.paired,enrollment===studio else{return}
+            guard current() else{return}
             progress="Off on this iPhone. Server removal will retry when connected."
         }
     }
@@ -176,23 +207,23 @@ import UIKit
             // two different accounts. Never inherit the old registration.
             enrollment=studio;invalidate();progress=nil;testResult=nil
         }
-        let version=revision
+        let version=revision,foreground=studio.foregroundEpoch
         await inspect()
-        guard !Task.isCancelled,studio.paired,enrollment===studio,version==revision else{return}
+        guard !Task.isCancelled,studio.paired,enrollment===studio,version==revision,foreground==studio.foregroundEpoch else{return}
         if !enabled {
-            if UserDefaults.standard.bool(forKey:"push.removePending"){await remove(studio)}
+            await remove(studio)
             return
         }
         if permission == .denied {await turnOff(studio);return}
         guard let scope=studio.space?.scope,let inbox=studio.deviceInbox(scope) else{return}
-        if registered != scope {invalidate()}
+        if registered != scope {invalidate();testResult=nil}
         UIApplication.shared.registerForRemoteNotifications()
         guard let token else {progress="Waiting for Apple registration…";return}
         do{
             let api=try await studio.client()
             try Task.checkCancellation()
             guard enabled,studio.paired,enrollment===studio,version==revision,self.token==token,
-                  scope==studio.space?.scope,studio.deviceInbox(scope)?.url==inbox.url else{return}
+                  foreground==studio.foregroundEpoch,scope==studio.space?.scope,studio.deviceInbox(scope)?.url==inbox.url else{return}
             let defaults=UserDefaults.standard
             let previous=defaults.data(forKey:epochKey).flatMap{try? JSONDecoder().decode(AlertEnrollment.self,from:$0)}
             let epoch=AlertEnrollment.select(AlertEnrollment.key(inbox:inbox,token:token),previous:previous)
@@ -200,29 +231,36 @@ import UIKit
             let route=try await api.notificationRegistration(scope:scope,device:device,token:token,routeNonce:epoch.nonce,
                                                              reviews:reviews,failures:failures,completions:completions,sound:sound,activity:activity)
             guard !Task.isCancelled,enabled,scope==studio.space?.scope,studio.paired,
-                  enrollment===studio,version==revision,self.token==token,studio.deviceInbox(scope)?.url==inbox.url else{return}
+                  enrollment===studio,version==revision,foreground==studio.foregroundEpoch,self.token==token,studio.deviceInbox(scope)?.url==inbox.url else{return}
             binding=route.map{AlertBinding(fingerprint:epoch.fingerprint,scope:scope,route:$0)}
-            UserDefaults.standard.set(false,forKey:"push.removePending")
+            AlertRemovalQueue().set(false,for:inbox)
             registered=scope
             progress=route==nil ? "Alerts are on. Update the service to open a task from an alert.":nil
         }catch{
             guard !Task.isCancelled,enabled,studio.paired,enrollment===studio,version==revision,
-                  scope==studio.space?.scope,self.token==token,studio.deviceInbox(scope)?.url==inbox.url else{return}
+                  foreground==studio.foregroundEpoch,scope==studio.space?.scope,
+                  self.token==token,studio.deviceInbox(scope)?.url==inbox.url else{return}
             invalidate()
             if case Issue.server(503)=error {progress="Alert delivery is unavailable for this build. Reconnect when the service is ready."}
             else {progress="Couldn’t save alerts for this workspace. Reconnect and try again."}
         }
     }
     func test(_ studio:Studio,check:Bool=false) async {
-        guard !sendingTest,studio.paired,enrollment===studio,let scope=studio.space?.scope,scope==registered else{return}
-        let version=revision
+        guard !sendingTest,enabled,studio.paired,enrollment===studio,let scope=studio.space?.scope,
+              scope==registered,let inbox=studio.deviceInbox(scope) else{return}
+        let version=revision,foreground=studio.foregroundEpoch
+        func current()->Bool {
+            !Task.isCancelled && studio.paired && enrollment===studio && enabled &&
+            version==revision && foreground==studio.foregroundEpoch &&
+            studio.space?.scope==scope && studio.deviceInbox(scope)?.url==inbox.url
+        }
         sendingTest=true
         defer{sendingTest=false}
         do {
             let api=try await studio.client()
+            guard current() else{return}
             let state=try await api.notificationSettings(scope:scope,device:device,op:check ? "status":"test")
-            guard !Task.isCancelled,studio.paired,enrollment===studio,version==revision,
-                  enabled,studio.space?.scope==scope else{return}
+            guard current() else{return}
             switch state {
             case "queued","sending":testResult="Test queued. Lock your iPhone now. The service sends it in about 10 seconds."
             case "accepted":testResult="Apple accepted the test. If it didn’t appear, check Lock Screen, Focus and Scheduled Summary."
@@ -233,7 +271,7 @@ import UIKit
             default:testResult="Delivery failed. Reconnect notifications and retry."
             }
         } catch {
-            guard !Task.isCancelled,studio.paired,enrollment===studio,version==revision,enabled else{return}
+            guard current() else{return}
             switch error {
             case Issue.server(429):testResult="Wait 20 seconds between tests."
             case Issue.conflict:registered=nil;testResult="This registration expired. Reconnecting…";revision+=1
