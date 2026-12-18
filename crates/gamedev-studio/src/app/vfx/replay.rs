@@ -22,8 +22,9 @@ impl StudioApp {
         }) else {
             return;
         };
+        let input = std::env::var("MAGS_CHECK_INPUT");
         if self.backend.studio().is_some()
-            || std::env::var("MAGS_CHECK_INPUT").as_deref() != Ok("vfx-preview")
+            || !matches!(input.as_deref(), Ok("vfx-preview" | "vfx-dock"))
             || std::env::var("MAGS_DISABLE_STREAM").as_deref() != Ok("1")
         {
             return;
@@ -38,6 +39,10 @@ impl StudioApp {
                 cx.quit();
                 return;
             }
+        }
+        if input.as_deref() == Ok("vfx-dock") {
+            self.tab = Tab::Lighting;
+            return;
         }
         self.tab = Tab::Vfx;
         self._tasks.push(cx.spawn(async move |app, cx| {

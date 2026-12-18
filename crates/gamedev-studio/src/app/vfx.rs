@@ -3,9 +3,9 @@
 //! blend / loop choices, a live sketch, a per-platform budget meter, "Build in Unity"
 //! (Shuriken prefab) and "Preview Built Prefab" (selectable Unity frames, optional GIF).
 
-use super::StudioApp;
+use super::{editor::PreviewScope, StudioApp};
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
-use gpui::{div, img, prelude::*, px, rgb, Context, Entity, SharedString};
+use gpui::{div, img, prelude::*, px, rgb, Context, Entity, ObjectFit, SharedString};
 use serde_json::Value;
 use std::{path::{Path, PathBuf}, sync::Arc};
 use studio_core::events::Level;
@@ -25,6 +25,7 @@ pub struct VfxUi {
     dirty: bool,
     sketch: Option<PathBuf>,
     preview: Option<Arc<preview::Preview>>,
+    preview_sample: usize,
     draft_revision: Arc<()>,
     thumbs_ready: bool,
     loaded_ms: i64,
@@ -44,6 +45,19 @@ const TINTS: &[(&str, &str, &str)] = &[
     ("Gold", "#fff3b0", "#e0a030"),
     ("Mono", "#ffffff", "#c8c8c8"),
 ];
+
+fn vfx_sample_image(capture: &preview::Preview, sample: usize) -> gpui::Div {
+    let frame = sample.checked_sub(1).and_then(|index| capture.frames.get(index));
+    let image = frame.map_or_else(|| capture.sheet.clone(), |frame| frame.path.clone());
+    let label = frame.map_or_else(
+        || format!("{} · Contact sheet", capture.source),
+        |frame| format!("{} · Sample {sample} of {} · {:.3} s · {} particles",
+            capture.source, capture.frames.len(), frame.seconds, frame.particles.unwrap_or_default()),
+    );
+    div().flex().flex_col().gap_1()
+        .child(img(image).w_full().h(px(192.)).object_fit(ObjectFit::Contain))
+        .child(div().text_xs().text_color(rgb(MUTED)).child(label))
+}
 
 fn studio_dir(root: &Path) -> PathBuf {
     root.join(".gamedev-studio").join("vfx")
@@ -373,7 +387,10 @@ impl StudioApp {
                 }).await?
             },
             cx,
-            |app, capture| app.vfx_ui.preview = Some(Arc::new(capture)),
+            |app, capture| {
+                app.vfx_ui.preview_sample = 0;
+                app.vfx_ui.preview = Some(Arc::new(capture));
+            },
         );
     }
 
@@ -395,6 +412,42 @@ impl StudioApp {
         }
     }
 
+    pub(in crate::app) fn vfx_dock_preview(
+        &self, scope: &PreviewScope, cx: &Context<Self>,
+    ) -> gpui::Div {
+        let root = self.output_root();
+        let Some(capture) = self.vfx_ui.preview.as_ref().filter(|capture| root.as_ref() == Some(&capture.root)) else {
+            if let Some(sketch) = self.vfx_ui.sketch.as_ref().filter(|path| {
+                root.as_ref().is_some_and(|root| path.starts_with(studio_dir(root)))
+            }) {
+                return div().flex().flex_col().gap_1()
+                    .child(div().text_xs().text_color(rgb(MUTED)).child("Draft sketch"))
+                    .child(img(sketch.clone()).w_full().h(px(192.)).object_fit(ObjectFit::Contain));
+            }
+            return div().text_xs().text_color(rgb(MUTED)).child("Open VFX to preview a built effect.");
+        };
+        let selected = self.vfx_ui.preview_sample.min(capture.frames.len());
+        let mut buttons = div().flex().flex_wrap().gap_1();
+        for sample in 0..=capture.frames.len() {
+            let label = if sample == 0 { "Sheet".to_owned() } else { sample.to_string() };
+            let scope = scope.clone();
+            let capture = Arc::downgrade(capture);
+            buttons = buttons.child(button(("vfx-dock-sample", sample), label, if sample == selected { ACCENT } else { MUTED })
+                .on_click(cx.listener(move |app, _, w, cx| {
+                    if scope.current(app, w, cx)
+                        && app.vfx_ui.preview.as_ref().is_some_and(|current| capture.ptr_eq(&Arc::downgrade(current)))
+                    {
+                        app.vfx_ui.preview_sample = sample;
+                        cx.notify();
+                    }
+                })));
+        }
+        div().flex().flex_col().gap_1()
+            .child(div().text_xs().text_color(rgb(MUTED)).truncate().child(capture.prefab.clone()))
+            .child(vfx_sample_image(capture, selected))
+            .child(buttons)
+    }
+
     fn vfx_capture_panel(&self, capture: &Arc<preview::Preview>, cx: &mut Context<Self>) -> gpui::Div {
         let mut panel = self.nav.sections.panel("Built prefab preview");
         panel = panel
@@ -412,7 +465,11 @@ impl StudioApp {
                 });
                 panel.child(overview).child(div().flex().flex_wrap().gap_1().children(samples))
             })
-            .child(img(capture.sheet.clone()).w_full().max_w(px(600.)))
+            .child(if self.vfx_ui.preview_sample == 0 {
+                div().child(img(capture.sheet.clone()).w_full().max_w(px(600.)))
+            } else {
+                vfx_sample_image(capture, self.vfx_ui.preview_sample.min(capture.frames.len()))
+            })
             .when_some(capture.gif_error.as_ref(), |panel, error| {
                 panel.child(div().text_xs().text_color(rgb(WARN)).child(format!("GIF unavailable · {error}")))
             });
@@ -756,7 +813,7 @@ impl StudioApp {
             .flex()
             .flex_col()
             .gap_3()
-            .when_some(self.vfx_ui.preview.as_ref(), |pane, capture| {
+            .when_some(self.vfx_ui.preview.as_ref().filter(|capture| self.output_root().as_ref() == Some(&capture.root)), |pane, capture| {
                 pane.child(self.vfx_capture_panel(capture, cx))
             })
             .child(sections.panel("Effect presets")

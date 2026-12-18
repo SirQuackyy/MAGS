@@ -1,6 +1,6 @@
 use anyhow::Result;
 use serde_json::Value;
-use std::{ops::Deref, path::Path};
+use std::{ops::Deref, path::{Path, PathBuf}};
 use studio_media::frame_capture::{Capture, Request};
 
 pub(super) const SAMPLES: usize = 8;
@@ -9,6 +9,7 @@ pub(super) const SIZE: u32 = 256;
 pub(super) struct Preview {
     capture: Capture,
     pub(super) prefab: String,
+    pub(super) root: PathBuf,
     pub(super) source: &'static str,
 }
 
@@ -44,6 +45,7 @@ impl Preview {
         Ok(Self {
             capture,
             prefab,
+            root: root.to_path_buf(),
             source: "Unity VFX preview",
         })
     }

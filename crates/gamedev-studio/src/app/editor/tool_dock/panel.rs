@@ -46,7 +46,7 @@ impl StudioApp {
     ) -> Option<Div> {
         let e = &self.editor;
         let tab = e.dock.page(e.mode, placement, group)?;
-        if self.tab == tab || !matches!(tab, Tab::Lighting | Tab::Materials) {
+        if self.tab == tab {
             return None;
         }
         let scope = PreviewScope {
@@ -57,7 +57,8 @@ impl StudioApp {
         let preview = match tab {
             Tab::Lighting => self.lighting_dock_preview(&scope, cx),
             Tab::Materials => self.material_dock_preview(&scope, cx),
-            _ => unreachable!("only the supported dock previews can reach this branch"),
+            Tab::Vfx => self.vfx_dock_preview(&scope, cx),
+            _ => return None,
         };
         let title = routes::title(tab);
         let open = div().id(("open-dock-tool", group as usize)).px_2().py_1().rounded_md()

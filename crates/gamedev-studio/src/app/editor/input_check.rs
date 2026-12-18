@@ -381,7 +381,7 @@ impl StudioApp {
             self.check_materials(cx);
             return;
         }
-        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("vfx-preview") {
+        if matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(), Ok("vfx-preview" | "vfx-dock")) {
             self.check_vfx_preview(cx);
             return;
         }
