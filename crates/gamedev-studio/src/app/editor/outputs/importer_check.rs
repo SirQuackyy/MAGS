@@ -73,7 +73,7 @@ fn summary(measurement: &evidence::Measurement) -> String {
         Some("AudioClip") => format!("{} Hz · {} ch", data["rate"], data["channels"]),
         Some("GameObject") if data["importedTriangles"].is_u64() => {
             format!(
-                "{} vertices · {} triangles",
+                "{} vertices · {} stored triangles",
                 data["importedVertices"], data["importedTriangles"]
             )
         }
@@ -127,23 +127,28 @@ fn instance_triangles(properties: &Value) -> Option<u64> {
         .flatten()
 }
 
-fn budget_side(measurement: &evidence::Measurement, limit: u64) -> String {
+fn budget_side(measurement: Option<&evidence::Measurement>, limit: u64) -> Div {
+    let cell = div().flex_1().min_w_0().text_xs();
+    let Some(measurement) = measurement else {
+        return cell.child(label("No file at destination"));
+    };
     match instance_triangles(&measurement.properties) {
-        Some(count) => format!("{count} · {}", versions::triangle_margin(limit, count)),
-        None => "Recheck in Unity".into(),
+        Some(count) => cell
+            .when(count > limit, |cell| cell.text_color(rgb(WARN)))
+            .child(format!("{count} · {}", versions::triangle_margin(limit, count))),
+        None => cell.child(label("Recheck in Unity")),
     }
 }
 
 fn imported_budget(report: &evidence::Report, limit: u64) -> Div {
-    let current = report.current.as_ref().map_or_else(
-        || "No file at destination".to_owned(),
-        |current| budget_side(current, limit),
-    );
-    col().gap_1()
+    col()
+        .gap_1()
         .child(label(format!("Instance triangles · source limit {limit}")).text_xs())
-        .child(row().items_start().gap_2()
-            .child(div().flex_1().min_w_0().text_xs().child(current))
-            .child(div().flex_1().min_w_0().text_xs().child(budget_side(&report.proposed, limit))))
+        .child(
+            row().items_start().gap_2()
+                .child(budget_side(report.current.as_ref(), limit))
+                .child(budget_side(Some(&report.proposed), limit)),
+        )
 }
 
 impl StudioApp {
