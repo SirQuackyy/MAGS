@@ -144,7 +144,7 @@ pub(super) struct Dock {
     pub lower_tab_scroll: gpui::ScrollHandle,
     pub extra_tab_scroll: [gpui::ScrollHandle; tabs::TabGroup::EXTRA.len()],
     pub moving: Option<std::sync::Arc<()>>,
-    pub moving_tab: Option<(std::sync::Arc<()>, tabs::TabGroup)>,
+    pub moving_tab: Option<tabs::MovingTab>,
     pub context: ContextTab,
     pub tree: bool,
     pub scene_focus: bool,

@@ -79,7 +79,8 @@ impl Session<'_> {
     pub(super) async fn group_layout(&mut self, cx: &mut AsyncApp, hold: u64) -> Result<()> {
         use crate::app::editor::tool_dock::tabs::TabGroup;
 
-        let cold = self.phase == "tabs-group-cold";
+        let edge_cold = self.phase == "tabs-tab-edge-cold";
+        let cold = self.phase == "tabs-group-cold" || edge_cold;
         if !cold {
             self.gesture(cx, Tab::Lighting, "tabs", "initial", hold).await?;
             self.library(cx, Tab::Lighting, "split-tab").await?;
@@ -117,10 +118,16 @@ impl Session<'_> {
                         ensure!(group.is_none() && x >= tool[0] && x < tool[2] && y >= tool[1] && y < tool[3],
                             "folded tab did not stay in Tool");
                     } else {
-                        ensure!(group.is_some_and(|g| g.contains(&body.center())) && tool[2] <= x + 1.,
+                        ensure!(group.is_some_and(|g| g.contains(&body.center())),
                             "route did not render in the split dock");
+                        if edge_cold {
+                            ensure!(f32::from(body.right()) <= scene[0] + 1., "split did not return left of Scene");
+                        } else {
+                            ensure!(tool[2] <= x + 1., "split did not return right of Tool");
+                        }
                     }
-                    ensure!(scene[2] <= x + 1. || scene[3] <= y + 1., "tool overlaps Scene");
+                    ensure!(scene[2] <= x + 1. || scene[3] <= y + 1. || f32::from(body.right()) <= scene[0] + 1.,
+                        "tool overlaps Scene");
                     ensure!(row["saved"] == row["layout"], "persisted layout differs");
                     let stamp = (row["saved"].clone(), row["modified"].clone());
                     ensure!(saved.get_or_insert(stamp.clone()) == &stamp, "resize wrote the layout");
@@ -142,6 +149,7 @@ impl Session<'_> {
     pub(super) async fn drop_group_tab(&self, cx: &mut AsyncApp, hold: u64) -> Result<()> {
         use crate::app::editor::tool_dock::tabs::TabGroup;
 
+        let split = self.phase == "tabs-tab-edge";
         cx.update_window(self.owner.window, |_, w, cx| -> Result<()> {
             self.app.update(cx, |s, cx| {
                 s.editor.lab_targets.borrow_mut().clear();
@@ -151,7 +159,12 @@ impl Session<'_> {
             Ok(())
         })??;
         let mut target = None;
-        for stage in ["start", "grip", "hover", "drop", "placed"] {
+        let stages: &[&str] = if split {
+            &["start", "grip", "hover", "cancel", "unchanged", "start", "grip", "hover", "drop", "placed"]
+        } else {
+            &["start", "grip", "hover", "drop", "placed"]
+        };
+        for &stage in stages {
             cx.background_executor().timer(Duration::from_millis(550)).await;
             cx.update_window(self.owner.window, |_, w, cx| -> Result<()> {
                 let (mut row, start, destination) = self.app.update(cx, |s, cx| -> Result<_> {
@@ -161,24 +174,33 @@ impl Session<'_> {
                     let (row, _) = self.owner.sample(s, w, &mut gesture, "placed")?;
                     let mut marks = e.lab_targets.borrow_mut();
                     let placement = e.layouts.tools[0];
-                    ensure!(placement.tab_group(Tab::Lighting) == TabGroup::Group1, "active tab moved");
+                    let moving = if split { Tab::Lighting } else { Tab::Materials };
+                    let other = if split { Tab::Materials } else { Tab::Lighting };
+                    let other_group = if split { TabGroup::Tool } else { TabGroup::Group1 };
+                    ensure!(placement.tab_group(other) == other_group, "unrelated tab moved");
                     let expected = if stage == "placed" { TabGroup::Group1 } else { TabGroup::Tool };
-                    ensure!(placement.tab_group(Tab::Materials) == expected, "tab transfer changed at {stage}");
+                    ensure!(placement.tab_group(moving) == expected, "tab transfer changed at {stage}");
                     let source = if matches!(stage, "start" | "grip") {
                         let [left, top, right, bottom]: [f32; 4] =
-                            serde_json::from_value(row["tabs"][2].clone())
-                                .map_err(|_| anyhow::anyhow!("missing painted Materials tab at {stage}"))?;
+                            serde_json::from_value(row["tabs"][if split { 0 } else { 2 }].clone())
+                                .map_err(|_| anyhow::anyhow!("missing painted moving tab at {stage}"))?;
                         Some(gpui::point(px((left + right) / 2.), px((top + bottom) / 2.)))
                     } else {
                         None
                     };
-                    let destination = marks.remove("dock-tabs-group-1-drop").map(|b| b.center());
+                    let destination = marks.remove(if split { "tab-split-scene-left" } else { "dock-tabs-group-1-drop" })
+                        .map(|b| b.center());
+                    if stage == "placed" && split {
+                        let group = marks.remove("dock-extra-1").ok_or_else(|| anyhow::anyhow!("missing split dock"))?;
+                        let [scene_x, ..]: [f32; 4] = serde_json::from_value(row["scene"].clone())?;
+                        ensure!(f32::from(group.right()) <= scene_x + 1., "new dock did not split left of Scene");
+                    }
                     Ok((row, source, destination))
                 })??;
                 match stage {
                     "start" => {
                         let start = start.ok_or_else(|| anyhow::anyhow!("missing drag origin"))?;
-                        ensure!(valid(start, w), "Materials tab outside viewport");
+                        ensure!(valid(start, w), "tab outside viewport");
                         deliver("down", start, w, cx);
                     }
                     "grip" => {
@@ -191,6 +213,11 @@ impl Session<'_> {
                         target = Some(hit);
                         deliver("hover", hit, w, cx);
                     }
+                    "cancel" => {
+                        deliver("release", gpui::point(px(4.), px(8.)), w, cx);
+                        target = None;
+                    }
+                    "unchanged" => ensure!(destination.is_none(), "canceled split overlay remained"),
                     "drop" => {
                         let hit = destination.filter(|hit| Some(*hit) == target)
                             .ok_or_else(|| anyhow::anyhow!("new dock drop target moved"))?;

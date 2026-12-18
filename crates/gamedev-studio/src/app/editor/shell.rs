@@ -1946,21 +1946,25 @@ impl StudioApp {
             let tool = tool.relative().children(e.asset_row_mark("tool-row-page"));
             #[cfg(debug_assertions)]
             let camera = camera.relative().children(e.asset_row_mark("tool-row-camera"));
+            let can_offer_edges = width >= 800. && height >= 600. && (placement.topology.is_none() || custom.is_some());
             let pane_edges = |anchor| {
-                (width >= 800. && height >= 600. && (placement.topology.is_none() || custom.is_some()))
-                    .then(|| tool_dock::edges::pane_overlay(e, self.tab, anchor, cx))
-                    .flatten()
+                can_offer_edges.then(|| tool_dock::edges::pane_overlay(e, self.tab, anchor, cx)).flatten()
+            };
+            let tab_edges = |anchor| {
+                can_offer_edges.then(|| tool_dock::tabs::split_targets(
+                    e, anchor, tool_row.is_some(), width - rail, height - 64., cx,
+                )).flatten()
             };
             let tool = tool.relative().children(tool_dock::edges::mark(e, "tool-drag-panel"))
-                .children(pane_edges(Pane::Tool));
-            let details = details.children(pane_edges(Pane::Context));
+                .children(pane_edges(Pane::Tool)).children(tab_edges(Pane::Tool));
+            let details = details.children(pane_edges(Pane::Context)).children(tab_edges(Pane::Context));
             let camera = camera.relative().children(tool_dock::edges::overlay(
                 e, self.tab, width - rail >= 730., custom.is_some(), cx,
-            ));
+            )).children(tab_edges(Pane::Scene));
             let mut lower = tool_row.map(|height| {
                 let lower = col().children(tabs(TabGroup::Lower)).child(lower_body.flex_1())
                     .relative().children(tool_dock::edges::mark(e, "dock-lower-panel"))
-                    .children(pane_edges(Pane::Lower));
+                    .children(pane_edges(Pane::Lower)).children(tab_edges(Pane::Lower));
                 #[cfg(debug_assertions)]
                 let lower = lower.relative().children(e.asset_row_mark("tool-row-lower"));
                 lower.when(custom.is_none(), |d| d.h(px(height)).flex_none()).overflow_hidden()
@@ -1984,7 +1988,8 @@ impl StudioApp {
                         continue;
                     }
                     let pane = Pane::from(group);
-                    let mut body = col().children(tabs(group)).children(pane_edges(pane));
+                    let mut body = col().relative().children(tabs(group))
+                        .children(pane_edges(pane)).children(tab_edges(pane));
                     if group == active_group {
                         body = body.children(extra_body.take().map(|view| view.flex_1()));
                     }

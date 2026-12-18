@@ -179,6 +179,9 @@ impl Placement {
         mut self, tab: Tab, anchor: Pane, edge: Edge, lower_fraction: f32, under_tool: bool,
     ) -> Option<Self> {
         let source = self.tab_group(tab);
+        if source.extra() && anchor == Pane::from(source) && source.list(&self).iter().count() == 1 {
+            return None;
+        }
         let group = TabGroup::EXTRA.into_iter().find(|group| group.list(&self).is_empty())?;
         let tree = self.topology.unwrap_or_else(|| Topology::automatic(self, lower_fraction, under_tool));
         self.topology = Some(tree.add_group(group.into(), anchor, edge)?);
@@ -187,8 +190,7 @@ impl Placement {
         } else if !group.list_mut(&mut self).set(tab, true) {
             return None;
         }
-        // Splitting a dock with just this tab would move it to its own old slot.
-        (source != self.tab_group(tab) && self.valid()).then_some(self)
+        self.valid().then_some(self)
     }
 
     pub(super) fn prune_group(&mut self, group: TabGroup) {
@@ -397,8 +399,8 @@ pub(in crate::app::editor) fn strip(
     let mode = e.mode;
     let placement = e.layouts.tools[mode as usize];
     let tabs = *group.list(&placement);
-    let offer_move = e.dock.moving_tab.as_ref().is_some_and(|(_, from)| {
-        accepts_tabs && *from != group && tabs.0.contains(&None)
+    let offer_move = e.dock.moving_tab.as_ref().is_some_and(|moving| {
+        accepts_tabs && moving.group != group && tabs.0.contains(&None)
     });
     if tabs.is_empty() && !offer_move {
         return None;
@@ -532,6 +534,12 @@ pub(in crate::app::editor) fn strip(
     Some(strip.into_any_element())
 }
 
+pub(in crate::app::editor) struct MovingTab {
+    token: Arc<()>,
+    group: TabGroup,
+    tab: Tab,
+}
+
 struct TabDrag {
     tab: Tab,
     group: TabGroup,
@@ -558,6 +566,11 @@ impl TabDrag {
             }
     }
 
+    fn owns_drop(&self, app: &StudioApp, w: &Window, cx: &gpui::App) -> bool {
+        self.current(app, w, cx) && app.pane_focus(w).is_focused(w)
+            && app.editor.dock.moving_tab.as_ref().is_some_and(|moving| Arc::ptr_eq(&moving.token, &self.token))
+    }
+
     fn bind(self, button: Stateful<Div>, cx: &Context<StudioApp>) -> Stateful<Div> {
         let app = cx.weak_entity();
         button.on_drag(self, move |source, _, w, cx| {
@@ -573,14 +586,16 @@ impl TabDrag {
                         s.editor.release();
                         s.editor.dock.scene_focus = false;
                         s.editor.dock.leave_asset_row();
-                        s.editor.dock.moving_tab = Some((token.clone(), source.group));
+                        s.editor.dock.moving_tab = Some(MovingTab {
+                            token: token.clone(), group: source.group, tab: source.tab,
+                        });
                         cx.notify();
                     }
                 });
                 cx.new(move |cx| {
                     cx.on_release(move |_, cx| {
                         let _ = app.update(cx, |s, cx| {
-                            if s.editor.dock.moving_tab.as_ref().is_some_and(|(active, _)| Arc::ptr_eq(active, &token)) {
+                            if s.editor.dock.moving_tab.as_ref().is_some_and(|moving| Arc::ptr_eq(&moving.token, &token)) {
                                 s.editor.dock.moving_tab = None;
                                 cx.notify();
                             }
@@ -611,9 +626,7 @@ fn drop_on(
         })
         .on_drop(cx.listener(move |app, source: &TabDrag, w, cx| {
             if (!accepts_tabs && source.group != target.group)
-                || !source.current(app, w, cx)
-                || !app.pane_focus(w).is_focused(w)
-                || !app.editor.dock.moving_tab.as_ref().is_some_and(|(active, _)| Arc::ptr_eq(active, &source.token))
+                || !source.owns_drop(app, w, cx)
             {
                 return;
             }
@@ -627,6 +640,58 @@ fn drop_on(
             e.save_layout();
             cx.notify();
         }))
+}
+
+/// Reserve edge targets away from the tab strip. Every target previews a fit
+/// against the same workspace bounds used when the new tree is rendered.
+pub(in crate::app::editor) fn split_targets(
+    e: &Editor,
+    anchor: Pane,
+    lower: bool,
+    width: f32,
+    height: f32,
+    cx: &Context<StudioApp>,
+) -> Option<Div> {
+    let moving = e.dock.moving_tab.as_ref()?;
+    let placement = e.layouts.tools[e.mode as usize];
+    let targets = Edge::ALL.into_iter().filter_map(|edge| {
+        let updated = placement.split_tab(moving.tab, anchor, edge, e.bottom, e.dock.asset_column)?;
+        updated.topology?.view(lower)?.fit(width, height)?;
+        let token = moving.token.clone();
+        let (label, marker) = match edge {
+            Edge::Left => ("←", "tab-split-scene-left"),
+            Edge::Right => ("→", "tab-split-scene-right"),
+            Edge::Above => ("Split above", "tab-split-scene-above"),
+            Edge::Below => ("Split below", "tab-split-scene-below"),
+        };
+        let target = div().id(("dock-tab-split", (anchor as usize) * Edge::ALL.len() + edge as usize))
+            .flex().absolute().items_center().justify_center()
+            .border_1().border_color(rgb(0x597dbb)).rounded_md()
+            .bg(gpui::rgba(0x193150a8)).text_color(rgb(0xe4eeff))
+            .text_xs().child(label)
+            .when(anchor == Pane::Scene, |d| d.children(super::edges::mark(e, marker)));
+        let target = match edge {
+            Edge::Left => target.left_1().top(px(74.)).bottom(px(42.)).w(px(32.)),
+            Edge::Right => target.right_1().top(px(74.)).bottom(px(42.)).w(px(32.)),
+            Edge::Above => target.left(px(42.)).right(px(42.)).top(px(36.)).h(px(26.)),
+            Edge::Below => target.left(px(42.)).right(px(42.)).bottom_1().h(px(26.)),
+        };
+        Some(target
+            .drag_over::<TabDrag>(|style, _, _, _| style.bg(rgb(0x2858c9)))
+            .on_drop(cx.listener(move |app, source: &TabDrag, w, cx| {
+                if !Arc::ptr_eq(&token, &source.token) || !source.owns_drop(app, w, cx) {
+                    return;
+                }
+                let e = &mut app.editor;
+                e.dock.moving_tab = None;
+                e.layouts.tools[e.mode as usize] = updated;
+                let group = updated.tab_group(source.tab);
+                group.scroll(&e.dock).scroll_to_item(0);
+                e.save_layout();
+                cx.notify();
+            })))
+    }).collect::<Vec<_>>();
+    (!targets.is_empty()).then(|| div().absolute().inset_0().children(targets))
 }
 
 fn valid(

@@ -426,6 +426,8 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> R
             | "tabs-group-edit"
             | "tabs-group-cold"
             | "tabs-group-drop"
+            | "tabs-tab-edge"
+            | "tabs-tab-edge-cold"
             | "tabs-keys"
             | "tabs-keys-cold"
             | "tabs-cycle"

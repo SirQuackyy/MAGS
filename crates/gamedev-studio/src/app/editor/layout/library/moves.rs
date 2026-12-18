@@ -89,11 +89,9 @@ impl Move {
             let source: Pane = current.tab_group(tab).into();
             let source = if source == Pane::Lower && !lower { Pane::Tool } else { source };
             if !matches!(tab, Tab::Lane(_)) {
-                let can_split = !current.tab_group(tab).extra()
-                    || current.tab_list(current.tab_group(tab)).iter().count() > 1;
                 for edge in [Edge::Right, Edge::Below] {
                     let choice = Self::SplitTab(tab, source, edge);
-                    if can_split && choice.preview(layouts, None) != layouts {
+                    if choice.preview(layouts, None) != layouts {
                         moves.push(choice);
                     }
                 }

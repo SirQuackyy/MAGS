@@ -365,10 +365,10 @@ pub(super) async fn run(
     } else {
         Lighting
     };
-    if phase == "tabs-group-drop" {
+    if matches!(phase, "tabs-group-drop" | "tabs-tab-edge") {
         return s.drop_group_tab(cx, hold).await;
     }
-    if matches!(phase, "tabs-group-edit" | "tabs-group-cold") {
+    if matches!(phase, "tabs-group-edit" | "tabs-group-cold" | "tabs-tab-edge-cold") {
         return s.group_layout(cx, hold).await;
     }
     if phase == "tabs-split-drop" {
