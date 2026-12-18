@@ -115,11 +115,11 @@ impl HostedSession {
     /// Keep hashing and disk probes off the Companion read loop.
     pub async fn status(&mut self) -> Option<Value> {
         self.collect_attempt().await;
-        if !self.enabled || self.repository.is_none() { return None; }
+        if self.repository.is_none() { return None; }
         if self.probe.as_ref().is_some_and(|probe| probe.is_finished()) {
             self.ready = self.probe.take()?.await.ok().and_then(Result::ok);
         }
-        if self.probe.is_none() && self.next_probe <= Instant::now() {
+        if self.enabled && self.probe.is_none() && self.next_probe <= Instant::now() {
             let project = self.project.clone();
             let editor_config = self.editor_config.clone();
             self.probe = Some(tokio::spawn(async move {
@@ -132,9 +132,25 @@ impl HostedSession {
             }));
             self.next_probe = Instant::now() + PROBE_INTERVAL;
         }
-        let ready = self.ready.as_ref()?;
+        let recovered = if let Some(authority) = self.authority.clone() {
+            tokio::task::spawn_blocking(move || {
+                let Ok(dir) = recovery::directory(authority.account, authority.project) else { return Vec::new() };
+                recovery::stopped_records(&dir, |worker| (authority.read_key)(authority.account, authority.project, worker))
+                    .into_iter().filter_map(|(record, key)| {
+                    let scope = VerifierScope { account: authority.account, project: authority.project,
+                        worker: record.worker, job: &record.job, key_revision: key.revision };
+                    attestation::recovery_proof(&scope, &record, &key.secret).ok()
+                }).collect::<Vec<_>>()
+            }).await.unwrap_or_default()
+        } else { Vec::new() };
         let result = self.attempt.as_ref().and_then(|a| a.result.as_ref());
-        Some(json!({"environment":ready.environment,"free":ready.free,"attempt":result,"namedTests":true}))
+        if let Some(ready) = &self.ready {
+            Some(json!({"environment":ready.environment,"free":ready.free,"attempt":result,"namedTests":true,"recovery":recovered}))
+        } else if !recovered.is_empty() {
+            Some(json!({"recovery":recovered}))
+        } else {
+            None
+        }
     }
 
     async fn collect_attempt(&mut self) {
@@ -154,12 +170,18 @@ impl HostedSession {
 
     pub async fn handle_message(&mut self, line: &str) -> Result<bool> {
         let Some((op, json)) = line.split_once(' ') else { return Ok(false) };
-        if !matches!(op, "MAGS_VERIFICATION_START" | "MAGS_VERIFICATION_RENEW" | "MAGS_VERIFICATION_STOP") {
+        if !matches!(op, "MAGS_VERIFICATION_START" | "MAGS_VERIFICATION_RENEW" | "MAGS_VERIFICATION_STOP" | "MAGS_VERIFICATION_FORGET") {
             return Ok(false);
         }
         ensure!(json.len() <= 8192, "Invalid verification message length");
         let command: Value = serde_json::from_str(json)?;
         let id: Uuid = command["request"].as_str().context("Missing attempt ID")?.parse()?;
+        if op == "MAGS_VERIFICATION_FORGET" {
+            if let Some(authority) = &self.authority {
+                recovery::forget(&recovery::directory(authority.account, authority.project)?, id);
+            }
+            return Ok(true);
+        }
         self.collect_attempt().await;
         if op == "MAGS_VERIFICATION_START" {
             let raw = &command["lease"];
@@ -209,8 +231,26 @@ impl HostedSession {
             let evidence = crate::config::studio_data_dir().context("Verification storage unavailable")?
                 .join("hosted-verification");
             fs::create_dir_all(&evidence)?;
+            let journal = (|| -> Result<_> {
+                let Some((authority, (worker, job))) = &signer else { return Ok(None) };
+                let Some(key) = (authority.read_key)(authority.account, authority.project, *worker) else { return Ok(None) };
+                let dir = recovery::directory(authority.account, authority.project)?;
+                let record = recovery::Record::begin(id, *worker, job.clone(), &lease)?;
+                record.write(&dir, &key.secret, false)?;
+                Ok(Some((dir, record, key)))
+            })().unwrap_or_else(|error| {
+                tracing::warn!(%error, request=%id, "Could not persist verification restart recovery");
+                None
+            });
             let store = fetch_hosted_candidate(&repository, &temp, &lease, active).await?;
-            let result = run_hosted_candidate(store.path(), &editor, &evidence, &lease, true, Some(&project), active).await?;
+            let result = run_hosted_candidate(store.path(), &editor, &evidence, &lease, true, Some(&project), active).await;
+            let reaped = result.is_ok() || result.as_ref().err().is_some_and(|error| error.is::<EditorStopped>());
+            if let Some((dir, mut record, key)) = journal.filter(|_| reaped) {
+                if let Err(error) = record.mark_reaped(&dir, &key.secret) {
+                    tracing::warn!(%error, request=%id, "Could not record hosted Editor termination");
+                }
+            }
+            let result = result?;
             let report=result.report(&lease)?;
             let attestation=if let Some((authority,(worker,job)))=signer {
                 tokio::task::spawn_blocking(move || {

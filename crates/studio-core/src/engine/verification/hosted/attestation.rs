@@ -55,9 +55,23 @@ struct OrderedEvidence<'a> {
 fn sign(scope: &VerifierScope<'_>, generation: u64, attempt: &str, evidence: &str, key: &[u8;32]) -> Result<String> {
     let message = serde_json::to_vec(&(PROFILE,scope.account,scope.project,scope.worker,scope.job,
                                       generation,attempt,evidence,scope.key_revision))?;
+    Ok(signature(&message, key))
+}
+
+fn signature(message: &[u8], key: &[u8;32]) -> String {
     let signing_key = hmac::Key::new(hmac::HMAC_SHA256,key);
-    let tag = hmac::sign(&signing_key,&message);
-    Ok(tag.as_ref().iter().map(|b| format!("{b:02x}")).collect())
+    let tag = hmac::sign(&signing_key,message);
+    tag.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub(super) fn recovery_proof(scope: &VerifierScope<'_>, record: &recovery::Record, key: &[u8;32]) -> Result<serde_json::Value> {
+    let message = serde_json::to_vec(&("unity-native-recovery-v1", scope.account, scope.project,
+        scope.worker, scope.job, record.generation, &record.lease_digest, scope.key_revision))?;
+    Ok(serde_json::json!({
+        "request":record.request, "worker":scope.worker, "job":scope.job,
+        "generation":record.generation, "leaseDigest":record.lease_digest,
+        "keyRevision":scope.key_revision, "signature":signature(&message,key),
+    }))
 }
 
 fn validate_archive_log(log: &str, stage: &str) -> Result<()> {

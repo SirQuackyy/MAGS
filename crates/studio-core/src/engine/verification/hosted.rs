@@ -2,6 +2,18 @@
 use super::*;
 mod transfer;
 mod session;
+mod recovery;
+
+#[derive(Debug)]
+pub(super) struct EditorStopped;
+
+impl std::fmt::Display for EditorStopped {
+    fn fmt(&self, format: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        format.write_str("Hosted verification lease ended and the Editor stopped")
+    }
+}
+
+impl std::error::Error for EditorStopped {}
 mod attestation;
 pub(super) mod failure;
 pub use attestation::{VerifierKey, VerifierScope};

@@ -484,7 +484,7 @@ async fn run_stage(
         },
         _ = until_inactive(active) => {
             child.kill().await?;
-            bail!("Hosted verification lease ended");
+            return Err(hosted::EditorStopped.into());
         },
         status = child.wait() => status?,
     };
