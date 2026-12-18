@@ -30,6 +30,7 @@ use crate::Role;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -736,6 +737,8 @@ pub struct AiPlaytestOpts {
 #[serde(rename_all = "camelCase")]
 pub struct AiPlaytestOutcome {
     pub report_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_sha256: Option<String>,
     pub report: AiReport,
     pub meta: RunMeta,
     /// Backlog item ids filed for bugs / soft-locks.
@@ -848,7 +851,9 @@ impl Studio {
 
         let dir = report_dir(&root, finished);
         std::fs::create_dir_all(&dir)?;
-        std::fs::write(dir.join("report.md"), report_markdown(&report, &meta))?;
+        let markdown = report_markdown(&report, &meta);
+        std::fs::write(dir.join("report.md"), &markdown)?;
+        let report_sha256 = Some(format!("{:x}", Sha256::digest(markdown)));
         std::fs::write(dir.join("report.json"), serde_json::to_string_pretty(&json!({ "meta": meta, "report": report }))?)?;
         let rel = dir.strip_prefix(&root).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| dir.display().to_string());
 
@@ -871,7 +876,7 @@ impl Studio {
         );
         self.log(if turn.is_ok() { Level::Info } else { Level::Warn }, "ai-playtest", format!("{name}: {headline}"));
         self.toast("AI playtest finished", &headline);
-        Ok(AiPlaytestOutcome { report_path: format!("{rel}/report.md"), report, meta, bugs: ids })
+        Ok(AiPlaytestOutcome { report_path: format!("{rel}/report.md"), report_sha256, report, meta, bugs: ids })
     }
 }
 

@@ -6,8 +6,10 @@
 use super::{editor::OutputScope, StudioApp, Tab};
 use crate::widgets::{button, primary, theme::*};
 use gpui::{div, prelude::*, rgb, Context, Stateful};
-use sha2::{Digest, Sha256};
-use std::{path::{Component, Path, PathBuf}, sync::{Arc, Weak}};
+use std::{
+    path::{Component, Path, PathBuf},
+    sync::{Arc, Weak},
+};
 use studio_core::ai_playtest::{self, AiPlaytestOutcome, AiPlaytestSettings};
 use studio_core::engine::Studio;
 use studio_core::events::Level;
@@ -31,9 +33,11 @@ fn report_path(outcome: &AiPlaytestOutcome) -> Option<PathBuf> {
 }
 
 fn report_asset(outcome: &AiPlaytestOutcome) -> Option<Asset> {
+    let sha256 = outcome.report_sha256.as_deref()
+        .filter(|sha| sha.len() == 64 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()))?;
     Some(Asset {
         relative: report_path(outcome)?,
-        sha256: format!("{:x}", Sha256::digest(ai_playtest::report_markdown(&outcome.report, &outcome.meta))),
+        sha256: sha256.to_ascii_lowercase(),
     })
 }
 
@@ -127,8 +131,9 @@ impl StudioApp {
 
         let last_el = last.map(|(owner, o)| {
             let r = &o.report;
-            let path = report_path(&o);
             let scope = self.editor_visible().then(|| OutputScope::capture(self)).flatten();
+            let has_verified_report = report_asset(&o).is_some();
+            let path = report_path(&o).filter(|_| scope.is_none() || has_verified_report);
             let caption = if scope.is_some() { "Inspect playtest report" } else { "Open playtest report" };
             let line = format!(
                 "last run {}: {} bug(s), {} soft-lock(s), {} confusing, {} fun note(s){}",
@@ -147,6 +152,9 @@ impl StudioApp {
                 .child(div().text_xs().text_color(rgb(color)).child(line))
                 .when(!r.summary.is_empty(), |d| d.child(div().text_xs().text_color(rgb(TEXT)).child(r.summary.clone())))
                 .when_some(o.meta.note.clone(), |d, n| d.child(div().text_xs().text_color(rgb(WARN)).child(n)))
+                .when(scope.is_some() && !has_verified_report, |d| {
+                    d.child(div().text_xs().text_color(rgb(MUTED)).child("This result has no verified report file."))
+                })
                 .when_some(path, |d, p| {
                     d.child(button("ai-open-report", caption, ACCENT).on_click(cx.listener(move |app, _, _, cx| {
                         let Some(current) = app.backend.studio().filter(|current| {
@@ -217,16 +225,19 @@ mod tests {
     fn report_preview_uses_only_the_recorded_markdown_in_the_playtest_directory() {
         let mut outcome = AiPlaytestOutcome {
             report_path: "Tests/Playtests/local-ai/report.md".into(),
+            report_sha256: Some("ab".repeat(32)),
             ..Default::default()
         };
         let original = report_asset(&outcome).unwrap();
         assert_eq!(original.relative, Path::new("Tests/Playtests/local-ai/report.md"));
-        outcome.report.summary = "The pause menu held player input.".into();
-        assert_ne!(report_asset(&outcome).unwrap().sha256, original.sha256);
+        assert_eq!(original.sha256, "ab".repeat(32));
         for path in ["Tests/Playtests/../report.md", "/Tests/Playtests/local-ai/report.md",
             "Tests/Playtests/local-ai/report.json", "Tests/Playtests/report.md"] {
             outcome.report_path = path.into();
             assert!(report_asset(&outcome).is_none());
         }
+        outcome.report_path = "Tests/Playtests/local-ai/report.md".into();
+        outcome.report_sha256 = None;
+        assert!(report_asset(&outcome).is_none());
     }
 }
