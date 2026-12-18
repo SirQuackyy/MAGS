@@ -217,6 +217,21 @@ fn mcp_result_text(r: &Value) -> String {
     r.get("structuredContent").map(pretty).unwrap_or_default()
 }
 
+// Some managed tools attach a thumbnail alongside one JSON text block.
+fn mcp_json_result(result: &Value) -> Option<Value> {
+    if let Some(structured) = result.get("structuredContent").filter(|value| !value.is_null()) {
+        return Some(structured.clone());
+    }
+    let mut text = result.get("content")?.as_array()?.iter().filter_map(|part| {
+        (part.get("type")?.as_str()? == "text").then(|| s(part, "text"))
+    });
+    let payload = text.next()?;
+    if text.next().is_some() {
+        return None;
+    }
+    serde_json::from_str(payload).ok()
+}
+
 /// Timeline row for a finished (`item/completed`) `ThreadItem`.
 pub fn describe_item(item: &Value) -> (EventKind, String, String, Option<String>, Option<i64>) {
     let dur = item.get("durationMs").and_then(Value::as_i64);
@@ -288,8 +303,7 @@ pub fn describe_item(item: &Value) -> (EventKind, String, String, Option<String>
                 body.push_str(&format!("\nerror: {}\n", s(e, "message")));
             }
             if let Some(r) = item.get("result").filter(|r| !r.is_null()) {
-                let result = mcp_result_text(r);
-                body.push_str(&format!("\nresult:\n{result}\n"));
+                let mut result = mcp_result_text(r);
                 if s(item, "server") == crate::codex::agent::STUDIO_MCP_SERVER
                     && st.as_deref() == Some("completed")
                     && item.get("error").is_none_or(Value::is_null)
@@ -297,7 +311,7 @@ pub fn describe_item(item: &Value) -> (EventKind, String, String, Option<String>
                 {
                     let tool = s(item, "tool");
                     if matches!(tool, "vfx_preview" | "cutscene_preview" | "submit_for_review" | "model_from_image" | "extmodels_import") {
-                        if let Some(payload) = r.get("structuredContent").cloned().or_else(|| serde_json::from_str(&result).ok()) {
+                        if let Some(payload) = mcp_json_result(r) {
                             let line = if matches!(tool, "vfx_preview" | "cutscene_preview") {
                                 payload.get("previewReceipt").cloned()
                                     .and_then(crate::tool_preview::Reference::parse)
@@ -309,10 +323,12 @@ pub fn describe_item(item: &Value) -> (EventKind, String, String, Option<String>
                             };
                             if let Some(receipt) = line {
                                 body.insert_str(0, &receipt);
+                                result = pretty(&payload);
                             }
                         }
                     }
                 }
+                body.push_str(&format!("\nresult:\n{result}\n"));
             }
             (EventKind::ToolCall, format!("⚙ {}.{}", s(item, "server"), s(item, "tool")), body, st, dur)
         }
@@ -868,6 +884,30 @@ mod tests {
         ] {
             assert!(SubmissionLink::in_event(&describe_item(&item).2).is_none());
         }
+    }
+
+    #[test]
+    fn model_receipt_and_report_survive_a_thumbnail_in_the_same_response() {
+        let report = json!({"review": {
+            "queued": true, "reviewItemId": 29,
+            "submissionReceipt": {"id": 29, "revision": 2, "sha256": "a".repeat(64)}
+        }});
+        let mut item = json!({
+            "type": "mcpToolCall", "status": "completed",
+            "server": crate::codex::agent::STUDIO_MCP_SERVER, "tool": "extmodels_import",
+            "result": {"content": [
+                {"type": "text", "text": report.to_string()},
+                {"type": "image", "mimeType": "image/png", "data": "fixture_image_bytes"}
+            ], "isError": false}
+        });
+        let body = describe_item(&item).2;
+        assert!(crate::review::submission::SubmissionLink::in_event(&body).is_some());
+        assert_eq!(serde_json::from_str::<Value>(body.split_once("\nresult:\n").unwrap().1).unwrap(), report);
+        assert!(!body.contains("fixture_image_bytes"));
+        item["result"]["content"].as_array_mut().unwrap().push(
+            json!({"type": "text", "text": "a second and ambiguous text block"})
+        );
+        assert!(crate::review::submission::SubmissionLink::in_event(&describe_item(&item).2).is_none());
     }
 
     use super::*;
