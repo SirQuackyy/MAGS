@@ -68,6 +68,10 @@ impl Studio {
         ensure!(planning::digest(&proof)? == planning::digest(&serde_json::from_str::<super::super::evidence::Proof>(&raw_proof)?)?,
             "Repair integration proof changed");
         let request = self.db.meta_get(&link.request)?.context("Original repair request is unavailable")?;
+        let request_data: serde_json::Value = serde_json::from_str(&request)?;
+        let held: BTreeMap<String, i64> = request_data.get("heldDependents").cloned()
+            .map(serde_json::from_value).transpose()?.unwrap_or_default();
+        let review_sequence = request_data["reviewFailureSequence"].as_i64();
         let parent = self.delivery(&link.parent, &link.producer)?.context("Original producer receipt is unavailable")?;
         let revised = self.delivery(idea, &link.producer)?.context("Missing verified repair delivery")?;
         let review = self.delivery(idea, &link.review)?.context("Missing verified repair review")?;
@@ -93,7 +97,7 @@ impl Studio {
         );
         // Bind the complete receipts, including the verified Unity run digests,
         // rather than trusting a task's textual report or just its Git tip.
-        let result = serde_json::json!({
+        let mut result = serde_json::json!({
             "workflow": idea, "parent": link.parent, "producer": link.producer, "review": link.review,
             "request": link.request, "requestDigest": link.evidence, "originalCommit": link.commit,
             "repairCommit": revised.commit, "repairTree": revised.tree,
@@ -101,7 +105,6 @@ impl Studio {
             "integrationCommit": proof.head, "integrationTree": proof.tree,
             "integrationReceipt": planning::digest(&raw_proof)?,
         });
-        let key = format!("repair-return-v1:{idea}:{}", planning::digest(&result)?);
         let records = [
             (format!("output-v1:{}:{}", link.parent, link.producer), serde_json::to_value(&parent)?),
             (format!("output-v1:{idea}:{}", link.producer), serde_json::to_value(&revised)?),
@@ -126,6 +129,10 @@ impl Studio {
                 params![link_key,raw_link,proof_key,raw_proof,link.request,request,
                     link.parent,link.review,link.producer,idea,proof.checked.to_string()], |row| row.get::<_, bool>(0))?;
             if !stable { return Ok(false); }
+            let current_review: Option<i64> = tx.query_row(
+                "SELECT max(seq) FROM workflow_events WHERE idea=?1 AND task=?2 AND kind='task'",
+                params![link.parent, link.review], |r| r.get(0))?;
+            if review_sequence.is_some() && review_sequence != current_review { return Ok(false); }
             for (receipt, expected) in &records {
                 let raw: Option<String> = tx.query_row("SELECT value FROM meta WHERE key=?1", [receipt],
                     |row| row.get(0)).optional()?;
@@ -133,6 +140,19 @@ impl Studio {
                     return Ok(false);
                 }
             }
+            let mut releasable = BTreeMap::new();
+            for (task, sequence) in &held {
+                let same = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND task_id=?2
+                      AND status='cancelled' AND attempts=0)
+                      AND (SELECT max(seq) FROM workflow_events WHERE idea=?1 AND task=?2 AND kind='task')=?3
+                      AND NOT EXISTS(SELECT 1 FROM meta WHERE key='mags-pause:'||?1||'/'||?2)",
+                    params![link.parent, task, sequence], |r| r.get::<_,bool>(0))?;
+                if same && review_sequence.is_some() { releasable.insert(task, sequence); }
+            }
+            result["heldDependents"] = serde_json::json!(releasable);
+            let digest = crate::phone_assets::digest(&result.to_string());
+            let key = format!("repair-return-v1:{idea}:{digest}");
             let inserted = tx.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?1,?2)",
                 params![key, result.to_string()])?;
             tx.commit()?;

@@ -660,7 +660,7 @@ impl Studio {
         );
         let finding: String = scrub.redact(reason).chars().take(1500).collect();
         let key = format!("review-repair-v1:{id}:{review}:{}", delivery.commit);
-        let row = serde_json::json!({
+        let mut row = serde_json::json!({
             "review": review, "producer": producer, "commit": delivery.commit,
             "tree": delivery.tree, "plan": input.plan.revision, "finding": finding,
         });
@@ -682,17 +682,50 @@ impl Studio {
                     input_key, raw, delivery.commit, delivery.tree],
             )?;
             if changed == 0 {
-                return Ok(false);
+                return Ok(None);
             }
+            // Cancel only through unstarted nodes. The transition sequence
+            // proves which cancellations belong to this repair rather than
+            // a manual cancellation or another failed prerequisite.
+            let children = {
+                let mut update = tx.prepare(
+                    "WITH RECURSIVE affected(id) AS (
+                        SELECT ?2
+                        UNION
+                        SELECT t.task_id FROM tasks t, json_each(t.deps) d JOIN affected a ON a.id=d.value
+                        WHERE t.idea_id=?1 AND t.status IN ('pending','ready') AND t.attempts=0
+                          AND NOT EXISTS(SELECT 1 FROM meta WHERE key='mags-pause:'||?1||'/'||t.task_id)
+                     )
+                     UPDATE tasks SET status='cancelled',updated_ms=?3
+                     WHERE idea_id=?1 AND task_id IN(SELECT id FROM affected WHERE id<>?2)
+                       AND status IN ('pending','ready') AND attempts=0
+                     RETURNING task_id")?;
+                let rows = update.query_map(rusqlite::params![id, review, crate::db::now_ms()], |r| r.get::<_, String>(0))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            let mut held = BTreeMap::new();
+            for task in &children {
+                let sequence: i64 = tx.query_row(
+                    "SELECT seq FROM workflow_events WHERE idea=?1 AND task=?2 AND kind='task' AND state='cancelled' ORDER BY seq DESC LIMIT 1",
+                    rusqlite::params![id, task], |r| r.get(0))?;
+                held.insert(task.clone(), sequence);
+            }
+            row["heldDependents"] = serde_json::json!(held);
+            let review_sequence: i64 = tx.query_row(
+                "SELECT seq FROM workflow_events WHERE idea=?1 AND task=?2 AND kind='task' AND state='failed' ORDER BY seq DESC LIMIT 1",
+                rusqlite::params![id, review], |r| r.get(0))?;
+            row["reviewFailureSequence"] = serde_json::json!(review_sequence);
             tx.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?1,?2)",
                 rusqlite::params![key, row.to_string()])?;
             tx.commit()?;
-            Ok(true)
+            Ok(Some(children))
         })?;
-        if !recorded {
-            return Ok(false);
+        let Some(children) = recorded else { return Ok(false) };
+        self.emit(StudioEvent::Task { idea: id.into(), task: review.into(), status: TaskStatus::Failed });
+        for child in children {
+            self.emit(StudioEvent::Task { idea: id.into(), task: child, status: TaskStatus::Cancelled });
         }
-        self.fail_task(id, review, &summary);
+        self.log(Level::Warn, "review", format!("{id}/{review}: {summary}"));
         if let Err(error) = self.stage_review_repair_draft(id, review, producer, &key, &row) {
             self.log(Level::Warn, "review", format!("Saved the finding. Repair draft unavailable: {error:#}"));
         }
@@ -1039,13 +1072,19 @@ mod tests {
         review.id = "review-core".into();
         review.deps = vec!["core".into()];
         review.contract = blueprint::TaskContract { read_only: true, ..Default::default() };
-        bp.tasks.push(review);
+        let mut dependent = bp.tasks[0].clone();
+        dependent.id = "after-review".into();
+        dependent.deps = vec![review.id.clone()];
+        let mut cancelled = dependent.clone();
+        cancelled.id = "already-cancelled".into();
+        bp.tasks.extend([review, dependent, cancelled]);
         s.db.set_blueprint(&id, &bp)?;
         s.db.set_gate(&id, GateState::Approved)?;
         let dag = bp.to_dag()?;
         s.db.save_tasks(&id, &dag.nodes().cloned().collect::<Vec<_>>(), None)?;
         s.worktrees.ensure_integration_branch(&id)?;
         s.bind_plan(&id, &bp)?;
+        s.db.set_task_status(&id, "already-cancelled", TaskStatus::Cancelled)?;
         let plan = s.execution_plan(&id)?.unwrap();
         let mut producer = dag.get("core").unwrap().clone();
         let mut reviewer = dag.get("review-core").unwrap().clone();
@@ -1098,6 +1137,9 @@ mod tests {
         s.clone().merge_queue(&repair_id, false).await;
         let returns = s.db.meta_prefixed(&format!("repair-return-v1:{repair_id}:"))?;
         assert_eq!(returns.len(), 1, "{:?}", s.db.meta_get(&format!("merge-blocked:{repair_id}"))?);
+        let returned: Value = serde_json::from_str(&returns[0].1)?;
+        assert!(returned["heldDependents"]["after-review"].is_i64());
+        assert!(returned["heldDependents"]["already-cancelled"].is_null());
         assert_eq!(s.delivery(&id, "core")?.unwrap().commit, original.commit);
         assert_eq!(s.db.meta_get(&format!("inputs-v1:{id}:review-core"))?, Some(before.clone()));
         assert!(!s.record_verified_repair_return(&repair_id)?);
