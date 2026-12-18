@@ -14,6 +14,8 @@ pub use phone_intake::{
 };
 pub(crate) mod scheduler;
 mod resource_wait;
+mod retry_branch;
+pub use retry_branch::BranchRetry;
 mod reconcile;
 pub use reconcile::Reconciliation;
 mod planning;
@@ -857,6 +859,12 @@ impl Db {
                AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status NOT IN ('done','failed','cancelled'))",
             params![idea, now_ms(), enum_str(&GateState::Approved)],
         )?;
+        Self::record_retry(&tx,idea,request,changed)?;
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    fn record_retry(tx:&Connection,idea:&str,request:Option<(&str,&str)>,changed:usize)->Result<()> {
         if changed > 0 {
             tx.execute("UPDATE backlog SET status='running',finished_ms=NULL,note='Retrying unfinished tasks' WHERE idea_id=? AND status='failed'",[idea])?;
         }
@@ -866,10 +874,9 @@ impl Db {
             tx.execute(
                 "INSERT OR REPLACE INTO meta(key,value)
                  SELECT ?1,?2 WHERE NOT EXISTS (SELECT 1 FROM backlog WHERE idea_id=?3)",
-                params![format!("direct-retry-v1:{idea}"), Self::retry_revision(&tx, idea)?, idea])?;
+                params![format!("direct-retry-v1:{idea}"), Self::retry_revision(tx, idea)?, idea])?;
         }
-        tx.commit()?;
-        Ok(changed)
+        Ok(())
     }
 
     pub fn set_task_status(&self, idea: &str, task: &str, s: TaskStatus) -> Result<()> {

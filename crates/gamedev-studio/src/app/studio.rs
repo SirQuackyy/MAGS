@@ -718,6 +718,22 @@ impl StudioApp {
                         .child(hint(format!("{} · {} · {} recorded failures",task.id,task.role.display_name(),task.attempts)))
                         .child(div().text_sm().text_color(rgb(TEXT)).child(reason.to_owned()));
                     if !affected.is_empty(){report=report.child(hint(format!("Affected tasks · {}",affected.into_iter().collect::<Vec<_>>().join(", "))));}
+                    if task.status==TaskStatus::Failed && workflow::status(v).retry
+                        && tasks.iter().filter(|(n,_,_)| n.status==TaskStatus::Failed).nth(1).is_some() {
+                        if let Some((owner,plan)) = self.backend.studio().and_then(|s|
+                            s.db.branch_retry_plan(id,&task.id).ok().flatten().map(|p|(s,p))) {
+                            let idea=id.clone();
+                            let root=task.id.clone();
+                            let revision=plan.revision;
+                            report=report.child(hint(format!("Will retry only · {}",plan.tasks.join(", "))))
+                                .child(button(SharedString::from(format!("retry-only-{id}-{}",task.id)), "Retry this branch", ACCENT)
+                                    .on_click(cx.listener(move |this,_,_,cx| {
+                                        if !this.backend.studio().is_some_and(|s|std::sync::Arc::ptr_eq(&s,&owner)){return}
+                                        this.backend.spawn("retry",owner.clone().retry_branch(idea.clone(),root.clone(),revision.clone()));
+                                        cx.notify();
+                                    })));
+                        }
+                    }
                     out=out.child(report);
                 }
             }
