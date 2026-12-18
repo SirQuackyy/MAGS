@@ -12,7 +12,7 @@ use crate::app::{
 };
 use std::{path::PathBuf, sync::Weak};
 use studio_core::{
-    engine::Studio, review::submission::SubmissionLink, tool_preview::Reference, Role,
+    engine::Studio, review::submission::SubmissionLink, tool_preview::{Kind as PreviewKind, Reference}, Role,
 };
 
 pub(super) struct Recorded {
@@ -193,10 +193,11 @@ impl StudioApp {
             let worktree = recorded.worktree.clone();
             let role = recorded.role;
             let root = project.paths.root.clone();
-            let title = if recorded.preview_loading {
-                "Opening capture…"
-            } else {
-                "Inspect saved capture"
+            let title = match (recorded.preview_loading, receipt.kind()) {
+                (true, PreviewKind::Sprite) => "Opening sprite preview…",
+                (false, PreviewKind::Sprite) => "Inspect sprite output",
+                (true, _) => "Opening capture…",
+                (false, _) => "Inspect saved capture",
             };
             let button = result_button("recorded-open-capture", title, ACCENT);
             #[cfg(debug_assertions)]
@@ -404,9 +405,12 @@ impl StudioApp {
                 row.child(note("This revision is unavailable or superseded. Open the current submission from its task."))
             })
             .when(preview_error, |row| {
-                row.child(note(
-                    "This capture is unavailable or belongs to a different workspace.",
-                ))
+                let message = if recorded.preview.as_ref().is_some_and(|r| r.kind() == PreviewKind::Sprite) {
+                    "This saved sprite preview is unavailable or belongs to a different workspace."
+                } else {
+                    "This capture is unavailable or belongs to a different workspace."
+                };
+                row.child(note(message))
             }))
     }
 

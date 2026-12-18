@@ -21,9 +21,10 @@ fn kind() -> tool_preview::Kind {
 }
 
 pub(super) fn role() -> Role {
-    match kind() {
-        tool_preview::Kind::Vfx => Role::Modeling3d,
-        tool_preview::Kind::Cutscene => Role::AnimationRigging,
+    if kind() == tool_preview::Kind::Cutscene {
+        Role::AnimationRigging
+    } else {
+        Role::Modeling3d
     }
 }
 
@@ -51,40 +52,35 @@ pub(super) fn seed(studio: &Studio, idea: &str, home: &Path) -> Result<()> {
         .collect::<Result<Vec<_>>>()?;
     let kind = kind();
     let role = role();
-    let (name, event) = match kind {
-        tool_preview::Kind::Vfx => (EFFECT, "vfx-capture-fixture"),
-        tool_preview::Kind::Cutscene => ("PierPreview", "cutscene-capture-fixture"),
+    let (name, event, folder_name) = if kind == tool_preview::Kind::Cutscene {
+        ("PierPreview", "cutscene-capture-fixture", "cutscenes")
+    } else {
+        (EFFECT, "vfx-capture-fixture", "vfx")
     };
     let folder = PathBuf::from(".gamedev-studio/previews")
         .join(idea)
-        .join(match kind {
-            tool_preview::Kind::Vfx => "vfx",
-            tool_preview::Kind::Cutscene => "cutscenes",
-        })
+        .join(folder_name)
         .join(name);
-    let capture = match kind {
-        tool_preview::Kind::Vfx => {
-            let reply = json!({"frames":frames, "size":320, "prefab":PREFAB});
-            Capture::compose(
-                root,
-                root,
-                &folder,
-                Request {
-                    prefab: PREFAB,
-                    size: 320,
-                    times: &times,
-                    bridge_id: Some("recorded"),
-                    gif: false,
-                },
-                reply,
-            )?
-        }
-        tool_preview::Kind::Cutscene => {
-            let (width, height) = image::image_dimensions(shots.join("recorded_00.png"))?;
-            let reply = json!({"frames":frames, "width":width, "height":height,
-                "scene":"Assets/North Pier.unity","timeline":"Assets/_Project/Cutscenes/PierPreview.playable"});
-            Capture::compose_cutscene(root, root, &folder, width, height, reply)?
-        }
+    let capture = if kind == tool_preview::Kind::Cutscene {
+        let (width, height) = image::image_dimensions(shots.join("recorded_00.png"))?;
+        let reply = json!({"frames":frames, "width":width, "height":height,
+            "scene":"Assets/North Pier.unity","timeline":"Assets/_Project/Cutscenes/PierPreview.playable"});
+        Capture::compose_cutscene(root, root, &folder, width, height, reply)?
+    } else {
+        let reply = json!({"frames":frames, "size":320, "prefab":PREFAB});
+        Capture::compose(
+            root,
+            root,
+            &folder,
+            Request {
+                prefab: PREFAB,
+                size: 320,
+                times: &times,
+                bridge_id: Some("recorded"),
+                gif: false,
+            },
+            reply,
+        )?
     };
     let receipt = tool_preview::write(&capture, kind, name, idea, role, root)?;
     let mut result = capture.publish()?;

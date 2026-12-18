@@ -310,9 +310,9 @@ pub fn describe_item(item: &Value) -> (EventKind, String, String, Option<String>
                     && r.get("isError").and_then(Value::as_bool) != Some(true)
                 {
                     let tool = s(item, "tool");
-                    if matches!(tool, "vfx_preview" | "cutscene_preview" | "submit_for_review" | "model_from_image" | "extmodels_import") {
+                    if matches!(tool, "vfx_preview" | "cutscene_preview" | "sprite_tool" | "submit_for_review" | "model_from_image" | "extmodels_import") {
                         if let Some(payload) = mcp_json_result(r) {
-                            let line = if matches!(tool, "vfx_preview" | "cutscene_preview") {
+                            let line = if matches!(tool, "vfx_preview" | "cutscene_preview" | "sprite_tool") {
                                 payload.get("previewReceipt").cloned()
                                     .and_then(crate::tool_preview::Reference::parse)
                                     .filter(|r| r.kind().tool() == tool)

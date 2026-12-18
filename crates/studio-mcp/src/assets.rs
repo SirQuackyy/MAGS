@@ -404,7 +404,7 @@ pub async fn sprite_tool(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
     let palette = palette_arg(&ctx, &p)?;
     let u = |k: &str, d: u64| p.get(k).and_then(Value::as_u64).unwrap_or(d);
     let b = |k: &str, d: bool| p.get(k).and_then(Value::as_bool).unwrap_or(d);
-    match op.as_str() {
+    let mut result = match op.as_str() {
         "pack_atlas" => {
             let out = output.context("pack_atlas needs `output` (…/Name.png; Name.json is written next to it)")?;
             let (out_abs, out_rel) = png_out(&ctx, Some(&out), "", "")?;
@@ -418,8 +418,8 @@ pub async fn sprite_tool(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
             };
             let files: Vec<PathBuf> = inputs.iter().map(|i| i.0.clone()).collect();
             let rep = blocking(move || ops::pack_files(&files, &out_abs, &opts)).await?;
-            Ok(json!({ "op": op, "atlas": ctx.rel(&rep.atlas), "json": ctx.rel(&rep.json), "width": rep.width, "height": rep.height, "occupancy": rep.occupancy, "frames": rep.frames,
-                       "note": "frames[].unityRect is bottom-left origin for Unity sprite slicing." }))
+            json!({ "op": op, "atlas": ctx.rel(&rep.atlas), "json": ctx.rel(&rep.json), "width": rep.width, "height": rep.height, "occupancy": rep.occupancy, "frames": rep.frames,
+                       "note": "frames[].unityRect is bottom-left origin for Unity sprite slicing." })
         }
         "slice_grid" => {
             let mut results = vec![];
@@ -446,7 +446,7 @@ pub async fn sprite_tool(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
                 .await?;
                 results.push(json!({ "input": rel, "frames": cells.iter().map(|(c, p)| json!({"path": ctx.rel(p), "cell": c})).collect::<Vec<_>>() }));
             }
-            Ok(json!({ "op": op, "results": results }))
+            json!({ "op": op, "results": results })
         }
         "pixelate" | "quantize_palette" | "outline" | "trim" | "pad" | "palette_swap" => {
             let mut results = vec![];
@@ -507,9 +507,43 @@ pub async fn sprite_tool(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
                 .await?;
                 results.push(json!({ "input": rel, "output": out_rel, "result": extra }));
             }
-            Ok(json!({ "op": op, "results": results }))
+            json!({ "op": op, "results": results })
         }
         other => bail!("unknown op `{other}` (pack_atlas, slice_grid, pixelate, quantize_palette, outline, trim, pad, palette_swap)"),
+    };
+    if ctx.idea.is_some() {
+        let publication = blocking(move || {
+            publish_sprite_preview(&ctx, &mut result);
+            Ok(result)
+        })
+        .await?;
+        return Ok(publication);
+    }
+    Ok(result)
+}
+
+fn publish_sprite_preview(ctx: &Ctx, result: &mut Value) {
+    let Some(idea) = ctx.idea.as_deref() else { return };
+    let Some(operation) = s(result, "op") else { return };
+    let outputs = match operation {
+        "pack_atlas" => s(result, "atlas").into_iter().collect(),
+        "slice_grid" => result["results"].as_array().into_iter().flatten()
+            .flat_map(|entry| entry["frames"].as_array().into_iter().flatten())
+            .filter_map(|frame| s(frame, "path")).collect::<Vec<_>>(),
+        _ => result["results"].as_array().into_iter().flatten()
+            .filter_map(|entry| s(entry, "output")).collect(),
+    };
+    if outputs.is_empty() {
+        return;
+    }
+    match studio_core::tool_preview::write_sprites(
+        &ctx.project, &ctx.worktree, idea, ctx.role, operation, &outputs,
+    ) {
+        Ok(receipt) => result["previewReceipt"] = json!(receipt),
+        Err(error) => {
+            tracing::warn!(%error, "Could not record sprite preview");
+            result["previewStatus"] = json!("Exact saved preview unavailable. The sprite operation finished.");
+        }
     }
 }
 

@@ -1,5 +1,5 @@
-//! Local capture receipts carried by managed tool events. Resolve only a
-//! typed capture ID in the owning project, never paths from the tool transcript.
+//! Local preview receipts carried by managed tool events. Resolve only a
+//! typed preview ID in the owning project, never paths from the tool transcript.
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -15,6 +15,9 @@ const RECEIPT: &str = ".preview.json";
 const LIMIT: u64 = 16 * 1024;
 const EVENT_PREFIX: &str = "studio-vfx-preview: ";
 const CUTSCENE_PREFIX: &str = "studio-cutscene-preview: ";
+const SPRITE_PREFIX: &str = "studio-sprite-preview: ";
+const MAX_SPRITES: usize = 64;
+const MAX_SPRITE_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -22,6 +25,7 @@ pub enum Kind {
     #[default]
     Vfx,
     Cutscene,
+    Sprite,
 }
 
 impl Kind {
@@ -29,6 +33,7 @@ impl Kind {
         match self {
             Self::Vfx => "vfx",
             Self::Cutscene => "cutscenes",
+            Self::Sprite => "sprites",
         }
     }
 
@@ -36,6 +41,7 @@ impl Kind {
         match self {
             Self::Vfx => "vfx_preview",
             Self::Cutscene => "cutscene_preview",
+            Self::Sprite => "sprite_tool",
         }
     }
 
@@ -43,6 +49,7 @@ impl Kind {
         match self {
             Self::Vfx => "Recorded VFX capture",
             Self::Cutscene => "Recorded cutscene cameras",
+            Self::Sprite => "Recorded sprite output",
         }
     }
 
@@ -50,6 +57,7 @@ impl Kind {
         match self {
             Self::Vfx => EVENT_PREFIX,
             Self::Cutscene => CUTSCENE_PREFIX,
+            Self::Sprite => SPRITE_PREFIX,
         }
     }
 
@@ -103,6 +111,10 @@ fn digest(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+fn png_name(path: &Path) -> bool {
+    path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+}
+
 fn sha(bytes: &[u8]) -> String {
     crate::golden::sha256_hex(bytes)
 }
@@ -128,7 +140,7 @@ impl Reference {
 
     pub fn in_event(body: &str) -> Option<Self> {
         let line = body.lines().next()?;
-        [Kind::Vfx, Kind::Cutscene].into_iter().find_map(|kind| {
+        [Kind::Vfx, Kind::Cutscene, Kind::Sprite].into_iter().find_map(|kind| {
             let data = line.strip_prefix(kind.prefix())?;
             if data.len() > 512 {
                 return None;
@@ -197,6 +209,7 @@ impl Reference {
         let valid_count = match self.kind {
             Kind::Vfx => (3..=50).contains(&manifest.files.len()),
             Kind::Cutscene => (2..=crate::cutscene::MAX_SHOTS + 1).contains(&manifest.files.len()),
+            Kind::Sprite => (1..=MAX_SPRITES).contains(&manifest.files.len()),
         };
         ensure!(valid_count, "Unexpected saved capture size");
         manifest
@@ -211,14 +224,16 @@ impl Reference {
                         && digest(&file.sha256),
                     "Invalid file in saved capture"
                 );
-                ensure!(
-                    (index == 0 && file.name == "contact-sheet.png")
-                        || (index > 0
-                            && file.name.starts_with("frame_")
-                            && file.name.ends_with(".png"))
-                        || (self.kind == Kind::Vfx && index > 2 && file.name == "preview.gif"),
-                    "Unexpected saved capture file"
-                );
+                let expected_name = match self.kind {
+                    Kind::Sprite => png_name(name)
+                        && file.name.starts_with(&format!("{:02}-", index + 1)),
+                    Kind::Vfx | Kind::Cutscene => {
+                        (index == 0 && file.name == "contact-sheet.png")
+                            || (index > 0 && file.name.starts_with("frame_") && file.name.ends_with(".png"))
+                            || (self.kind == Kind::Vfx && index > 2 && file.name == "preview.gif")
+                    }
+                };
+                ensure!(expected_name, "Unexpected saved preview file");
                 ensure!(
                     names.insert(file.name.clone()),
                     "Duplicate saved capture file"
@@ -280,10 +295,103 @@ pub fn write(
     })
 }
 
+/// Publish exact copies of the sprite tool's output PNGs. The event only
+/// records the catalog receipt. Nothing in the transcript can name a file to
+/// open, and the copy remains inspectable after the role worktree is retired.
+pub fn write_sprites(
+    project: &Path,
+    worktree: &Path,
+    idea: &str,
+    role: Role,
+    operation: &str,
+    paths: &[&str],
+) -> Result<Reference> {
+    ensure!(component(idea) && component(operation), "Invalid sprite preview identity");
+    ensure!((1..=MAX_SPRITES).contains(&paths.len()), "Sprite preview supports up to {MAX_SPRITES} images");
+    let root = crate::guard::normalize_canonical_path(worktree.canonicalize()?);
+    let mut folder = project.canonicalize()?;
+    for name in [".gamedev-studio", "previews", idea, Kind::Sprite.folder(), operation] {
+        folder.push(name);
+        match fs::create_dir(&folder) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+        ensure!(folder.symlink_metadata()?.is_dir(), "Sprite preview directory is redirected");
+    }
+    let staged = tempfile::Builder::new().prefix(".capture-").tempdir_in(&folder)?;
+    let mut remaining = MAX_SPRITE_BYTES;
+    let mut files = Vec::with_capacity(paths.len());
+    for (index, path) in paths.iter().enumerate() {
+        let (file, relative) = crate::guard::resolve_in_root(&root, path)?;
+        ensure!(relative == *path
+            && file.symlink_metadata()?.is_file()
+            && crate::guard::dunce_canonical(&file) == file,
+            "Invalid sprite preview source");
+        let basename = file.file_name().and_then(|name| name.to_str())
+            .filter(|name| name.len() <= 160 && png_name(Path::new(name)))
+            .context("Invalid sprite preview filename")?;
+        let name = format!("{:02}-{basename}", index + 1);
+        let target = staged.path().join(&name);
+        let mut source = fs::File::open(file)?;
+        let mut header = [0; 8];
+        source.read_exact(&mut header)?;
+        ensure!(header == *b"\x89PNG\r\n\x1a\n" && remaining >= 8, "Invalid or oversized sprite preview");
+        use std::io::Write as _;
+        let mut output = fs::File::create(&target)?;
+        output.write_all(&header)?;
+        remaining -= 8;
+        let copied = std::io::copy(&mut source.take(remaining + 1), &mut output)?;
+        ensure!(copied <= remaining, "Sprite preview exceeds the byte limit");
+        remaining -= copied;
+        files.push(File { name, sha256: crate::review::sha256_file(&target)? });
+    }
+    let manifest = Manifest { kind: Kind::Sprite, idea: idea.to_owned(), role, worktree: root, files };
+    let bytes = serde_json::to_vec(&manifest)?;
+    ensure!(bytes.len() as u64 <= LIMIT, "Preview receipt exceeds its size limit");
+    fs::write(staged.path().join(RECEIPT), &bytes)?;
+    let capture = staged.path().file_name().and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix('.')).context("Invalid sprite preview directory")?
+        .to_owned();
+    let destination = folder.join(&capture);
+    ensure!(!destination.exists(), "Sprite preview destination already exists");
+    fs::rename(staged.path(), destination)?;
+    Ok(Reference { kind: Kind::Sprite, effect: operation.to_owned(), capture, sha256: sha(&bytes) })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn sprite_receipt_retains_exact_outputs_in_order_and_binds_the_owner() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let worktree = tempfile::tempdir()?;
+        let paths = ["Beacon frame.png", "Lantern frame.png"];
+        for path in paths {
+            fs::write(worktree.path().join(path), [b"\x89PNG\r\n\x1a\n".as_slice(), path.as_bytes()].concat())?;
+        }
+        let role = Role::UiDesign2d;
+        let receipt = write_sprites(project.path(), worktree.path(), "idea", role, "outline", &paths)?;
+        let event = receipt.event_line().unwrap();
+        let receipt = Reference::in_event(&event).unwrap();
+        assert_eq!(receipt.kind().tool(), "sprite_tool");
+        let assets = receipt.resolve(project.path(), worktree.path(), "idea", role)?;
+        assert_eq!(assets.len(), paths.len());
+        for (asset, path) in assets.iter().zip(paths) {
+            let recorded = fs::read(project.path().join(&asset.relative))?;
+            assert_eq!(recorded, fs::read(worktree.path().join(path))?);
+            assert_eq!(asset.sha256, sha(&recorded));
+        }
+        assert!(receipt.resolve(project.path(), project.path(), "idea", role).is_err());
+        assert!(receipt.resolve(project.path(), worktree.path(), "other", role).is_err());
+        assert!(receipt.resolve(project.path(), worktree.path(), "idea", Role::Modeling3d).is_err());
+        assert!(write_sprites(project.path(), worktree.path(), "idea", role, "outline", &["../escape.png"]).is_err());
+        fs::remove_file(worktree.path().join(paths[0]))?;
+        assert!(receipt.resolve(project.path(), worktree.path(), "idea", role).is_ok());
+        Ok(())
+    }
 
     #[test]
     fn saved_capture_is_scoped_and_rejects_a_replaced_receipt() {
