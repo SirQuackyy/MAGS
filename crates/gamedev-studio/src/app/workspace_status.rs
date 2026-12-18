@@ -99,6 +99,10 @@ impl JournalSummary {
         self
     }
 
+    pub(super) fn has_observation(self) -> bool {
+        self.read.is_some()
+    }
+
     pub(super) fn label(self) -> (String, u32) {
         let Some(read) = self.read else {
             return ("Local journal   ·   Not checked".into(), MUTED);

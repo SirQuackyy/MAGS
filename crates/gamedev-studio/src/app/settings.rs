@@ -154,15 +154,23 @@ fn cloud_payload(action: &str, input: &str) -> Option<String> {
     (json.len() <= 65536).then_some(json)
 }
 
-fn service_facts(view: &Connection, live: bool, local: workspace_status::JournalSummary) -> gpui::Div {
-    fn fact(name: &str, value: &str, at: Option<std::time::Instant>) -> String {
-        match at.filter(|_| !value.is_empty()) {
-            Some(time) => format!("{name}   ·   {value}   ·   reported {}s ago", time.elapsed().as_secs()),
-            None => format!("{name}   ·   Unknown"),
-        }
+fn adapter_fact(name: &str, value: &str, at: Option<std::time::Instant>, current: bool) -> String {
+    if at.is_none() || value.is_empty() {
+        return format!("{name}   ·   Unknown");
     }
+    let source = if current { "Current adapter session" } else { "Last adapter report" };
+    let age = super::workspace::sections::age(at);
+    format!("{name}   ·   {value}   ·   {source}   ·   {age}")
+}
+
+fn service_facts(view: &Connection, live: bool, local: workspace_status::JournalSummary) -> gpui::Div {
     let (session, tone) = view.status(live);
     let (checkpoint, checkpoint_color) = view.checkpoint_line(live && view.connected);
+    let route = adapter_fact("Adapter route", &view.route, view.route_at, live);
+    let jobs = adapter_fact(
+        "Adapter jobs", &view.jobs, view.jobs_at,
+        live && !view.activity_delayed && !view.activity_limited,
+    );
     let device = if view.phone.starts_with("Both phone replies verified") {
         format!("iPhone test   ·   Both replies verified   ·   {}", super::workspace::sections::age(view.phone_at))
     } else if view.phone.is_empty() { "iPhone test   ·   Not verified".to_owned() }
@@ -171,10 +179,11 @@ fn service_facts(view: &Connection, live: bool, local: workspace_status::Journal
     let (receipt, receipt_tone) = local.label();
     div().flex().flex_col().gap_1().p_2().rounded_md().bg(rgb(0x181b20)).text_xs()
         .child(div().text_color(rgb(tone)).child(session))
-        .child(fact("Adapter route", &view.route, view.route_at))
+        .when(view.disconnected && session != "Disconnected", |d| d.child("Adapter connection   ·   Disconnected"))
+        .child(route)
         .child(device)
         .child(div().text_color(rgb(checkpoint_color)).child(checkpoint))
-        .child(fact("Adapter jobs", &view.jobs, view.jobs_at))
+        .child(jobs)
         .child(div().text_color(rgb(receipt_tone)).child(receipt))
         .child(div().text_color(rgb(MUTED)).child("Manifest digest and device acknowledgement unavailable from this adapter"))
 }
@@ -1336,6 +1345,19 @@ pub(crate) fn trusted_adapter(path: &std::path::Path, dir: &std::path::Path) -> 
 #[cfg(test)]
 mod project_session_tests {
     use super::*;
+
+    #[test]
+    fn workspace_report_preserves_age_without_presenting_previous_data_as_live() {
+        let now = std::time::Instant::now();
+        let past = now - std::time::Duration::from_secs(125);
+        assert_eq!(
+            adapter_fact("Adapter jobs", "14 active", Some(past), false),
+            "Adapter jobs   ·   14 active   ·   Last adapter report   ·   2m ago",
+        );
+        assert!(adapter_fact("Adapter route", "Local first", Some(now), true).contains("Current adapter session"));
+        assert_eq!(adapter_fact("Adapter route", "Old route", None, true), "Adapter route   ·   Unknown");
+    }
+
     #[test]
     fn companion_retry_rejects_same_path_reopen_before_or_after_queueing() {
         use std::sync::Arc;
@@ -1406,6 +1428,24 @@ mod project_session_tests {
 }
 
 impl StudioApp {
+    pub(super) fn workspace_ages_visible(&self) -> bool {
+        use super::{workspace::sections::Section, Tab};
+        let visible = matches!(self.tab, Tab::Settings | Tab::Setup)
+            || (self.tab == Tab::Workspace && matches!(self.workspace_ui.section, Section::Sync | Section::Jobs));
+        if !visible || !self.editor_visible() {
+            return false;
+        }
+        let Some(studio) = self.backend.studio() else { return false };
+        if self.output_root().as_ref() != Some(&studio.paths.root) {
+            return false;
+        }
+        let Ok(connections) = self.settings.connections.lock() else { return false };
+        let offline = Connection::default();
+        let view = connections.get(&studio.paths.root).filter(|view| view.reports_for(&studio)).unwrap_or(&offline);
+        view.route_at.is_some() || view.checkpoint_at.is_some() || view.jobs_at.is_some() || view.phone_at.is_some()
+            || self.settings.workspace_status.summary(&studio, view).has_observation()
+    }
+
     pub(super) fn movie_cloud_sources(&self)->(bool,Vec<super::cloud_records::CloudFlow>){
         let Some(s)=self.backend.studio() else{return Default::default()};
         self.settings.connections.lock().ok().and_then(|m|m.get(&s.paths.root).filter(|v|v.reports_for(&s)).map(|v|(v.queue_live(&s),v.cloud_flows.clone()))).unwrap_or_default()

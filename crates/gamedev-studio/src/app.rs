@@ -463,7 +463,7 @@ impl StudioApp {
             if this.update(cx, |app, cx| {
                 // A network transition or wake need not produce an engine event.
                 app.resume_paired_folder();
-                if app.model.paused_until_ms.is_some() { cx.notify() }
+                if app.model.paused_until_ms.is_some() || app.workspace_ages_visible() { cx.notify() }
             }).is_err() {
                 break;
             }
