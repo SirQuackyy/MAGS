@@ -5,6 +5,7 @@ mod access_panel;
 mod access_settings;
 pub(super) use access_settings::back_to_form;
 mod combat;
+mod localization;
 mod project_file;
 mod required;
 mod rig;
@@ -72,6 +73,7 @@ pub(in crate::app::editor) struct Form {
     shown: Option<String>,
     combat: Option<Result<combat::Report, String>>,
     rig: Option<Result<rig::Report, &'static str>>,
+    localization: Option<Result<localization::Preview, &'static str>>,
     sound: Option<sound::Preview>,
     preview_key: Arc<()>,
     note: &'static str,
@@ -165,6 +167,7 @@ impl Form {
                             form.shown = None;
                             form.combat = None;
                             form.rig = None;
+                            form.localization = None;
                             form.sound = None;
                             form.note = ""
                         }
@@ -190,6 +193,7 @@ impl Form {
             shown: None,
             combat: None,
             rig: None,
+            localization: None,
             sound: None,
             preview_key: Arc::new(()),
             note: "",
@@ -408,6 +412,8 @@ impl Form {
                             form.combat = combat::inspect(form.scope.tool, &payload);
                             form.rig = (form.scope.tool == "camera_rig")
                                 .then(|| rig::Report::read(&payload));
+                            form.localization = (form.scope.tool == "unity_localization_tables")
+                                .then(|| localization::Preview::read(&payload));
                             form.preview_key = Arc::new(());
                             form.shown = Some(payload.clone());
                             form.note = "";
@@ -531,14 +537,15 @@ pub(super) fn comparison(
     cx: &mut Context<StudioApp>,
 ) -> Option<(Div, Option<gpui::ScrollHandle>)> {
     let form = app.editor.tool_form.as_ref()?;
-    if (form.combat.is_some() || form.sound.is_some() || form.rig.is_some())
+    if (form.combat.is_some() || form.sound.is_some() || form.rig.is_some() || form.localization.is_some())
         && form.scope.current(app)
         && form.shown.is_some()
         && form.payload(cx).ok() == form.shown
     {
         let panel = form.sound_panel(cx)
             .or_else(|| form.combat_panel(cx))
-            .or_else(|| form.rig_panel(cx))?;
+            .or_else(|| form.rig_panel(cx))
+            .or_else(|| form.localization_panel(cx))?;
         let scroll = form.sound.as_ref().map(|s| s.scroll.clone());
         return Some((panel, scroll));
     }
