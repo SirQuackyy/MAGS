@@ -11,6 +11,38 @@ struct Advice {
     needs_input: bool,
 }
 
+// One scratch directory is created per attempt. It must not make the
+// same failed stage on the same source look like a new failure. Reports
+// still contain the exact path so the original evidence remains accessible.
+fn incident_fingerprint(reason: &str) -> String {
+    static RUN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(\.gamedev-studio/verification/[a-f0-9]{40}/)run-[a-zA-Z0-9_-]+/((?:Compile|EditMode|PlayMode)\.runner\.log)\z",
+        ).unwrap()
+    });
+    let normalized = RUN.replace(reason, "${1}run/${2}");
+    format!("{:x}", Sha256::digest(normalized.as_bytes()))
+}
+
+#[test]
+fn repeated_runner_errors_ignore_only_the_random_log_directory() {
+    let rev = "a".repeat(40);
+    let line = format!("harness error: Compile failed (exit status: 1). See ~/.gamedev-studio/verification/{rev}/run-Abc1q9/Compile.runner.log");
+    let original = incident_fingerprint(&line);
+    assert_eq!(original, incident_fingerprint(&line.replace("Abc1q9", "QxfLDg")));
+    for other in [
+        line.replace(&rev, &"b".repeat(40)),
+        line.replace("Compile.runner", "PlayMode.runner"),
+        line.replace("status: 1", "status: 2"),
+        line.replace(".gamedev-studio", ".some-dir"),
+        format!("{line} other issue"),
+    ] {
+        assert_ne!(original, incident_fingerprint(&other));
+    }
+    let other = "harness error: unrelated failure";
+    assert_eq!(incident_fingerprint(other), format!("{:x}", Sha256::digest(other.as_bytes())));
+}
+
 fn protected(text: &str) -> bool {
     let t = text.to_ascii_lowercase();
     [
@@ -187,10 +219,7 @@ impl Studio {
         let reason = scrub.redact(why);
         let details = scrub.redact(report);
         let incident = format!("incident:{idea}/{task}");
-        let fingerprint = Sha256::digest(reason.as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>();
+        let fingerprint = incident_fingerprint(&reason);
         let previous = self.db.meta_get(&incident)?;
         let repeated = previous.as_deref() == Some(&fingerprint);
         self.db.meta_set(&incident, &fingerprint)?;
