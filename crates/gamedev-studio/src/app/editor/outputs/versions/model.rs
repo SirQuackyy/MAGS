@@ -30,6 +30,7 @@ fn collect(
                     rel: entry.destination.clone().into(),
                     source: "Current",
                     review: None,
+                    expected_sha: None,
                 },
                 expected,
             )

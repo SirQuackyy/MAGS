@@ -45,6 +45,7 @@ struct Item {
     rel: PathBuf,
     source: &'static str,
     review: Option<Box<ReviewItem>>,
+    expected_sha: Option<String>,
 }
 impl Item {
     fn file(&self) -> Result<PathBuf> {
@@ -100,6 +101,7 @@ impl Item {
             rel: primary.clone().into(),
             source: "Review",
             review: self.review.clone(),
+            expected_sha: None,
         })
     }
     fn decision_target(&self) -> Option<&ReviewItem> {
@@ -116,6 +118,7 @@ impl Item {
             rel: self.rel.with_file_name(&file.name),
             source: "Included file",
             review: self.review.clone(),
+            expected_sha: None,
         }
     }
     fn same_submission(&self, next: &Item) -> bool {
@@ -131,6 +134,7 @@ impl Item {
     }
     fn same(&self, b: &Self) -> bool {
         self.root == b.root && self.rel == b.rel && self.id() == b.id()
+            && self.expected_sha == b.expected_sha
     }
     // Refresh follows the selected submission across a correction. A newer
     // same-named file from a different task is a separate approval.
@@ -225,6 +229,7 @@ pub(super) fn project_path(root: &Path, rel: &Path) -> Result<PathBuf> {
         rel: rel.to_owned(),
         source: "Project",
         review: None,
+        expected_sha: None,
     }
     .file()
 }
@@ -246,6 +251,7 @@ fn scan_folders(root: &Path, folders: &[(&str, &'static str)]) -> (Vec<Item>, bo
         rel,
         source,
         review: None,
+        expected_sha: None,
     }).collect();
     (items, result.partial)
 }
@@ -311,6 +317,7 @@ pub(super) fn project_samples(
         rel: rel.to_owned(),
         source: "Project",
         review: None,
+        expected_sha: None,
     };
     ensure!(
         rel.starts_with("Assets") && matches!(item.extension().as_str(), "gif" | "mp4" | "mov"),
@@ -797,6 +804,11 @@ impl StudioApp {
         })
     }
 
+    pub(in crate::app) fn lab_rejected_capture(&self) -> bool {
+        self.tab == Tab::Review && self.editor.outputs.loaded.is_none()
+            && self.editor.outputs.error.as_ref().is_some_and(|text| text.starts_with("Recorded capture file changed"))
+    }
+
     pub(in crate::app) fn lab_tool_set(
         &self,
         paths: &[PathBuf],
@@ -931,6 +943,7 @@ impl StudioApp {
                             rel: rel.into(),
                             source: "Review",
                             review: Some(Box::new(r)),
+                            expected_sha: None,
                         }
                     })
                     .collect();
@@ -958,6 +971,7 @@ impl StudioApp {
                             rel: p,
                             source: "Project",
                             review: None,
+                            expected_sha: None,
                         };
                         b.files.insert(0, item.clone());
                         Some(item)
@@ -1179,6 +1193,7 @@ impl StudioApp {
                             root: root.to_owned(),
                             rel: name.into(),
                             review: None,
+                            expected_sha: None,
                             source: "Local file",
                         };
                         if !b.files.iter().any(|other| it.same(other)) {
@@ -2823,6 +2838,7 @@ mod tests {
                 rel: path.into(),
                 source: "Review",
                 review: Some(Box::new(row)),
+                expected_sha: None,
             }
         };
         let prior = item(10, 1, "left");
@@ -2889,6 +2905,7 @@ mod tests {
             rel: PathBuf::from(rel),
             source: "Review",
             review: Some(Box::new(review)),
+            expected_sha: None,
         };
         assert!(inspect(&item).is_ok());
         std::fs::write(path, b"later revision").unwrap();
@@ -2932,6 +2949,7 @@ async fn unity_photo(
             rel: PathBuf::from("Library/AgentBridge/thumbs").join(file),
             source: "Unity thumbnail",
             review: None,
+            expected_sha: None,
         };
         let Some(mut photo) = inspect(&thumb)?.photo else {
             anyhow::bail!("Unreadable thumbnail")
@@ -3194,6 +3212,7 @@ impl StudioApp {
                 rel,
                 source,
                 review: None,
+                expected_sha: None,
             });
         }
         let Some(first) = focus.and_then(|i| list.get(i)).cloned() else {
@@ -3209,6 +3228,28 @@ impl StudioApp {
                 first.category()
             );
         }
+        self.open_tool_set(root, list, first, cx);
+    }
+
+    pub(in crate::app) fn inspect_saved_vfx(
+        &mut self,
+        assets: Vec<studio_core::tool_preview::Asset>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.output_root().filter(|_| self.editor_visible()) else { return };
+        let list: Vec<_> = assets.into_iter().map(|asset| Item {
+            root: root.clone(),
+            rel: asset.relative,
+            source: "Recorded VFX capture",
+            review: None,
+            expected_sha: Some(asset.sha256),
+        }).collect();
+        if let Some(first) = list.first().cloned() {
+            self.open_tool_set(root, list, first, cx);
+        }
+    }
+
+    fn open_tool_set(&mut self, root: PathBuf, list: Vec<Item>, first: Item, cx: &mut Context<Self>) {
         self.editor.release();
         let b = &mut self.editor.outputs;
         b.close(cx);
@@ -3220,6 +3261,7 @@ impl StudioApp {
         self.select_output(first, cx);
         cx.notify();
     }
+
     pub(in crate::app) fn inspect_submission(&mut self, id: i64, cx: &mut Context<Self>) {
         if !self.editor_visible() {
             self.go_tab(Tab::Review);
@@ -3243,6 +3285,7 @@ impl StudioApp {
             rel: rel.into(),
             source: "Review",
             review: Some(Box::new(r)),
+            expected_sha: None,
         };
         self.editor.outputs.leave_tool_set(cx);
         self.editor.outputs.chosen = Some(it);
@@ -3272,6 +3315,7 @@ fn inspect_animation_steps_without_touching_source() {
         rel: "spark.gif".into(),
         source: "Tool output",
         review: None,
+        expected_sha: None,
     };
     let data = inspect(&item).unwrap();
     assert_eq!(data.sequence.len(), 3);
@@ -3307,6 +3351,7 @@ fn movie_refuses_playlists_and_stale_requests() {
         rel: "movie.mp4".into(),
         source: "Tool output",
         review: None,
+        expected_sha: None,
     };
     let content = b"#EXTM3U\nexternal.dat\n";
     std::fs::write(item.root.join(&item.rel), content).unwrap();
@@ -3356,6 +3401,7 @@ fn included_files_have_read_only_inspection_and_exact_return() {
         rel: rel.into(),
         source: "Review",
         review: db.review_item(id).unwrap().map(Box::new),
+        expected_sha: None,
     };
     let data = inspect(&item).unwrap();
     assert_eq!(data.included.len(), 1);
@@ -3435,6 +3481,7 @@ fn thumbnails_are_limited_to_imported_project_assets() {
         rel: "Assets/Props/Light.prefab".into(),
         source: "Project",
         review: None,
+        expected_sha: None,
     };
     assert!(item.unity_thumbnail());
     item.source = "Review";

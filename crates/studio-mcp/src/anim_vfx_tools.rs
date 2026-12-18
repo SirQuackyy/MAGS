@@ -402,16 +402,22 @@ pub async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
             let gif = a.get("gif").and_then(Value::as_bool) == Some(true);
             let owner = Arc::clone(&ctx);
             let prefab = plan.prefab_path.clone();
-            let capture = tokio::task::spawn_blocking(move || {
-                Capture::compose(
+            let effect = plan.name.clone();
+            let mut r = tokio::task::spawn_blocking(move || {
+                let capture = Capture::compose(
                     &owner.worktree,
                     &owner.project,
                     folder.strip_prefix(&owner.project)?,
                     Request { prefab: &prefab, size, times: &times, bridge_id: Some(&id), gif },
                     reply,
-                )
+                )?;
+                let receipt = studio_core::tool_preview::write(
+                    &capture, &effect, owner.idea.as_deref().unwrap_or("adhoc"), owner.role, &owner.worktree,
+                )?;
+                let mut reply = capture.publish()?;
+                reply["previewReceipt"] = serde_json::to_value(receipt)?;
+                Ok::<_, anyhow::Error>(reply)
             }).await??;
-            let mut r = capture.publish()?;
             let tex = r["textures"].as_array().and_then(|t| t.iter().filter_map(|x| x["width"].as_u64().max(x["height"].as_u64())).max()).map(|v| v as u32);
             r["budget"] = budgets(&plan, &[Platform::Mobile, Platform::Desktop], tex);
             Ok(r)

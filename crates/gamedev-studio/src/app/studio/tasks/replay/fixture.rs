@@ -175,11 +175,16 @@ pub(super) async fn open(home: PathBuf) -> Result<Fixture> {
     ])?;
     run(&["update-ref", "refs/mags/fixture-input", &merged])?;
     for (thread, task) in [("light-thread", "light"), ("other-thread", "base")] {
+        let role = if task == "light" && super::recorded_capture::enabled() {
+            Role::Modeling3d
+        } else {
+            Role::UnitySystems
+        };
         studio.db.record_thread(
             thread,
             Some(&id),
             Some(task),
-            Role::UnitySystems,
+            role,
             &root,
             None,
         )?;
@@ -194,6 +199,9 @@ pub(super) async fn open(home: PathBuf) -> Result<Fixture> {
                 "result":{"structuredContent":{"status":"ok","count":3}}}
         }));
         ensure!(studio.timeline_events("light-thread")?.len() == 1);
+    }
+    if super::recorded_capture::enabled() {
+        super::recorded_capture::seed(&studio, &id, &home)?;
     }
     // An approval value in a disposable database only. Never call any
     // approval, scheduling, start or retry action to construct this snapshot.

@@ -1,24 +1,29 @@
 //! One selected, saved event per workspace. Never send its arguments to the
-//! form, load an attachment named inside it or re-run a tool to fill a gap.
+//! form, load paths from its transcript or re-run a tool to fill a gap.
 use super::*;
 use crate::app::{
     editor::{
         result_report::{recorded_result, recorded_tool, Document, Request},
         routes,
         shortcuts::Command,
+        OutputScope,
     },
     Tab,
 };
 use std::sync::Weak;
-use studio_core::{engine::Studio, Role};
+use studio_core::{engine::Studio, tool_preview::Reference, Role};
 
 pub(super) struct Recorded {
     project: Weak<Studio>,
     controls: Weak<()>,
     thread: String,
+    worktree: PathBuf,
     id: i64,
     role: Role,
     report: Result<Document, String>,
+    preview: Option<Reference>,
+    preview_loading: bool,
+    preview_error: bool,
     opened_tool: Option<(Tab, &'static str)>,
 }
 
@@ -40,6 +45,7 @@ impl Recorded {
             && t.threads.iter().any(|th| {
                 th.thread_id == self.thread
                     && th.role == self.role
+                    && th.cwd == self.worktree
                     && th.idea.as_ref() == Some(&t.idea)
             })
             && app.backend.studio().is_some_and(|s| {
@@ -125,9 +131,16 @@ impl StudioApp {
                 project: Arc::downgrade(&project),
                 controls: t.view.ticket(),
                 thread: e.thread_id.clone(),
+                worktree: thread.cwd.clone(),
                 id: e.id,
                 role: thread.role,
                 report,
+                preview: (e.status.as_deref() == Some("completed")
+                    && recorded_tool(&e.title, thread.role) == Some("vfx_preview"))
+                .then(|| Reference::in_event(&e.body))
+                .flatten(),
+                preview_loading: false,
+                preview_error: false,
                 opened_tool: None,
             });
         }
@@ -139,31 +152,111 @@ impl StudioApp {
         if !self.editor_visible() {
             return result;
         }
-        let Some((tab, tool)) = recorded_tool(&e.title, thread.role).and_then(routes::lookup) else {
+        let Some((tab, tool)) = recorded_tool(&e.title, thread.role).and_then(routes::lookup)
+        else {
             return result;
         };
         let id = recorded.id;
         let ticket = recorded.controls.clone();
+        let capture = recorded.preview.clone().map(|receipt| {
+            let id = recorded.id;
+            let ticket = recorded.controls.clone();
+            let idea = thread.idea.clone().unwrap_or_default();
+            let worktree = thread.cwd.clone();
+            let role = recorded.role;
+            let root = project.paths.root.clone();
+            let title = if recorded.preview_loading {
+                "Opening capture…"
+            } else {
+                "Inspect saved capture"
+            };
+            let button = crate::widgets::button("recorded-open-capture", title, ACCENT);
+            #[cfg(debug_assertions)]
+            let button =
+                crate::app::studio::tasks::mark_replay_target("recorded-open-capture", button, cx);
+            button.on_click(cx.listener(move |app, _, w, cx| {
+                if w.pending_input().is_some()
+                    || !app.editor_unobstructed()
+                    || app.output_root().as_ref() != Some(&root)
+                {
+                    return;
+                }
+                let Some(scope) = OutputScope::capture(app) else {
+                    return;
+                };
+                let Some(recorded) = app.timeline_ui.saved_result.as_ref().filter(|r| {
+                    r.id == id && ticket.ptr_eq(&r.controls) && r.current(app) && !r.preview_loading
+                }) else {
+                    return;
+                };
+                let ticket = recorded.controls.clone();
+                let receipt = receipt.clone();
+                let (root, worktree, idea) = (root.clone(), worktree.clone(), idea.clone());
+                if let Some(recorded) = app.timeline_ui.saved_result.as_mut() {
+                    recorded.preview_loading = true;
+                    recorded.preview_error = false;
+                }
+                cx.spawn(async move |app, cx| {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move { receipt.resolve(&root, &worktree, &idea, role) })
+                        .await;
+                    let _ = app.update(cx, |app, cx| {
+                        if !app.timeline_ui.saved_result.as_ref().is_some_and(|r| {
+                            r.id == id && ticket.ptr_eq(&r.controls) && r.current(app)
+                        }) {
+                            return;
+                        }
+                        if let Some(recorded) = app.timeline_ui.saved_result.as_mut() {
+                            recorded.preview_loading = false;
+                            recorded.preview_error = result.is_err();
+                        }
+                        if scope.current(app) && app.editor_unobstructed() {
+                            if let Ok(assets) = result {
+                                app.inspect_saved_vfx(assets, cx);
+                            }
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+                cx.notify();
+            }))
+        });
+        let preview_error = recorded.preview_error;
         let open_tool = crate::widgets::button("recorded-open-tool", "Open tool", MUTED);
         #[cfg(debug_assertions)]
-        let open_tool = crate::app::studio::tasks::mark_replay_target("recorded-open-tool", open_tool, cx);
-        div().flex().flex_col().gap_1()
+        let open_tool =
+            crate::app::studio::tasks::mark_replay_target("recorded-open-tool", open_tool, cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
             .child(open_tool.on_click(cx.listener(move |app, _, w, cx| {
-                    if w.pending_input().is_some() || !app.editor_unobstructed()
-                        || !app.timeline_ui.saved_result.as_ref().is_some_and(|r| {
-                            r.id == id && ticket.ptr_eq(&r.controls) && r.current(app)
-                        })
-                    {
-                        return;
+                if w.pending_input().is_some()
+                    || !app.editor_unobstructed()
+                    || !app
+                        .timeline_ui
+                        .saved_result
+                        .as_ref()
+                        .is_some_and(|r| r.id == id && ticket.ptr_eq(&r.controls) && r.current(app))
+                {
+                    return;
+                }
+                app.editor_command(Command::Locate(tab, tool), cx);
+                if app.tool_is_open(tab, tool) {
+                    if let Some(recorded) = &mut app.timeline_ui.saved_result {
+                        recorded.opened_tool = Some((tab, tool));
                     }
-                    app.editor_command(Command::Locate(tab, tool), cx);
-                    if app.tool_is_open(tab, tool) {
-                        if let Some(recorded) = &mut app.timeline_ui.saved_result {
-                            recorded.opened_tool = Some((tab, tool));
-                        }
-                    }
-                    cx.notify();
-                })))
+                }
+                cx.notify();
+            })))
+            .children(capture)
+            .when(preview_error, |row| {
+                row.child(note(
+                    "This capture is unavailable or belongs to a different workspace.",
+                ))
+            })
             .child(result)
     }
 
@@ -182,20 +275,23 @@ impl StudioApp {
         #[cfg(debug_assertions)]
         let back = crate::app::studio::tasks::mark_replay_target("tool-back-to-history", back, cx);
         Some(back.on_click(cx.listener(move |app, _, w, cx| {
-                if w.pending_input().is_some() || !app.editor_unobstructed()
-                    || !app.tool_is_open(tab, tool)
-                    || !app.timeline_ui.saved_result.as_ref().is_some_and(|r| {
-                        r.id == id && ticket.ptr_eq(&r.controls)
-                            && r.opened_tool == Some((tab, tool)) && r.same_recording(app)
-                    })
-                {
-                    return;
-                }
-                if let Some(recorded) = &mut app.timeline_ui.saved_result {
-                    recorded.opened_tool = None;
-                }
-                app.editor_command(Command::Page(Tab::Blueprint), cx);
-                cx.notify();
-            })))
+            if w.pending_input().is_some()
+                || !app.editor_unobstructed()
+                || !app.tool_is_open(tab, tool)
+                || !app.timeline_ui.saved_result.as_ref().is_some_and(|r| {
+                    r.id == id
+                        && ticket.ptr_eq(&r.controls)
+                        && r.opened_tool == Some((tab, tool))
+                        && r.same_recording(app)
+                })
+            {
+                return;
+            }
+            if let Some(recorded) = &mut app.timeline_ui.saved_result {
+                recorded.opened_tool = None;
+            }
+            app.editor_command(Command::Page(Tab::Blueprint), cx);
+            cx.notify();
+        })))
     }
 }

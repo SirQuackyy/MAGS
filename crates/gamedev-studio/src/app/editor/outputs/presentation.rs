@@ -141,6 +141,7 @@ mod tests {
             root: "demo".into(),
             rel: "Assets/Pier.png".into(),
             review: None,
+            expected_sha: None,
         });
         let ticket = Arc::new(());
         b.request = Some(ticket.clone());

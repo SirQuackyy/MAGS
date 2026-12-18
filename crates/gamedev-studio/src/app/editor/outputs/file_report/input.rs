@@ -42,6 +42,7 @@ pub(in crate::app::editor::outputs) fn fixture(root: &Path) -> Result<Vec<Review
         rel: name.into(),
         source: "Review",
         review: None,
+        expected_sha: None,
     };
     for name in [PRIMARY, PHOTO, CHANGED, UNKNOWN] {
         ensure!(

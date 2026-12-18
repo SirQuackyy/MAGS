@@ -13,6 +13,7 @@ use std::{
 };
 mod fixture;
 mod recorded_tool;
+mod recorded_capture;
 mod retry_check;
 use fixture::Fixture;
 
@@ -69,7 +70,7 @@ pub(in crate::app) fn mark(
 impl StudioApp {
     pub(in crate::app) fn check_workflow_tasks(&mut self, cx: &mut Context<Self>) {
         let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-        let lab = home.join("TaskLab");
+        let lab = home.join(if recorded_capture::enabled() { "Pier" } else { "TaskLab" });
         if !self.home_lab_empty()
             || self.output_root().as_ref() != Some(&lab)
             || fixture::check(&lab, true).is_err()
@@ -93,7 +94,7 @@ impl StudioApp {
                         }
                         let backend = s.backend.clone();
                         s.backend.rt.spawn(async move {
-                            if recorded_tool::enabled() && backend.engines.active().is_some_and(|active| Arc::ptr_eq(&active, &fixture.studio)) {
+                            if (recorded_tool::enabled() || recorded_capture::enabled()) && backend.engines.active().is_some_and(|active| Arc::ptr_eq(&active, &fixture.studio)) {
                                 backend.engines.shutdown_all().await;
                             } else {
                                 fixture.studio.shutdown().await;
@@ -135,7 +136,8 @@ struct Lab<'a> {
 impl Lab<'_> {
     fn check(&self, s: &StudioApp) -> Result<()> {
         ensure!(
-            (s.tab == Tab::Blueprint || recorded_tool::enabled() && s.tool_is_open(Tab::CodeHealth, "unity_console"))
+            (s.tab == Tab::Blueprint || recorded_tool::enabled() && s.tool_is_open(Tab::CodeHealth, "unity_console")
+                || recorded_capture::enabled() && s.tab == Tab::Review)
                 && s.backend.config().projects.is_empty()
                 && s.offline_lab_window(self.hub) == Some(self.window)
                 && s.model.selected_idea.as_ref() == Some(&self.f.id)
@@ -188,7 +190,7 @@ impl Lab<'_> {
             self.app.update(cx, |s, cx| -> Result<()> {
                 self.check(s)?;
                 s.editor.lab_targets.borrow_mut().clear();
-                if target == "recorded-open-tool" {
+                if matches!(target, "recorded-open-tool" | "recorded-open-capture") {
                     let scroll = &s.nav.sections.scroll;
                     scroll.set_offset(point(px(0.), (-scroll.max_offset().y + px(82.) * pass as f32).min(px(0.))));
                 } else if pass == 0 {
@@ -400,6 +402,9 @@ async fn run(
     }
     if recorded_tool::enabled() {
         return recorded_tool::run(&lab, cx, hold).await;
+    }
+    if recorded_capture::enabled() {
+        return recorded_capture::run(&lab, cx, hold).await;
     }
     lab.observe(cx, "start", "", false)?;
     lab.click(cx, "cursor").await?;

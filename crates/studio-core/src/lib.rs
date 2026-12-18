@@ -133,6 +133,7 @@ pub mod lighting;
 pub mod shader;
 pub mod router;
 pub mod timeline;
+pub mod tool_preview;
 pub mod tweak;
 pub mod tutorial;
 pub mod ui_flow;

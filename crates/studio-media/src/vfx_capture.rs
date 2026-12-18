@@ -138,6 +138,17 @@ impl Capture {
         Ok(capture)
     }
 
+    /// Write a receipt for the completed files before publishing the directory.
+    pub fn write_receipt(&self, bytes: &[u8]) -> Result<String> {
+        let staged = self.directory.path();
+        let name = staged.file_name().and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix('.')).context("Invalid VFX output directory")?;
+        use io::Write as _;
+        File::options().create_new(true).write(true).open(staged.join(".preview.json"))?
+            .write_all(bytes)?;
+        Ok(name.to_owned())
+    }
+
     /// Rename the hidden, completed directory into the project catalog in one
     /// operation. The caller owns the returned paths for the life of its result.
     pub fn publish(mut self) -> Result<Value> {

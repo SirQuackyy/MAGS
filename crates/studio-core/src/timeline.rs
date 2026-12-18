@@ -288,7 +288,21 @@ pub fn describe_item(item: &Value) -> (EventKind, String, String, Option<String>
                 body.push_str(&format!("\nerror: {}\n", s(e, "message")));
             }
             if let Some(r) = item.get("result").filter(|r| !r.is_null()) {
-                body.push_str(&format!("\nresult:\n{}\n", mcp_result_text(r)));
+                let result = mcp_result_text(r);
+                body.push_str(&format!("\nresult:\n{result}\n"));
+                if s(item, "server") == crate::codex::agent::STUDIO_MCP_SERVER
+                    && s(item, "tool") == "vfx_preview" && st.as_deref() == Some("completed")
+                    && item.get("error").is_none_or(Value::is_null)
+                    && r.get("isError").and_then(Value::as_bool) != Some(true)
+                {
+                    let payload = r.get("structuredContent").cloned()
+                        .or_else(|| serde_json::from_str(&result).ok());
+                    if let Some(receipt) = payload.and_then(|p| {
+                        crate::tool_preview::Reference::parse(p.get("previewReceipt")?.clone())
+                    }).and_then(|r| serde_json::to_string(&r).ok()) {
+                        body.insert_str(0, &format!("{}{receipt}\n", crate::tool_preview::EVENT_PREFIX));
+                    }
+                }
             }
             (EventKind::ToolCall, format!("⚙ {}.{}", s(item, "server"), s(item, "tool")), body, st, dur)
         }

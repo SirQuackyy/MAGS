@@ -15,6 +15,7 @@ fn lab(uri: &str) -> Lab {
         rel: "Staged/arch.gltf".into(),
         source: "Review",
         review: None,
+        expected_sha: None,
     };
     let manifest = serde_json::json!({
         "asset":{"version":"2.0"},

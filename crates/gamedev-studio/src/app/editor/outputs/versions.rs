@@ -137,6 +137,7 @@ impl Pair {
             rel: change.destination.clone().into(),
             source: "Current",
             review: None,
+            expected_sha: None,
         };
         let dir = tempfile::Builder::new().prefix("mags-review-").tempdir()?;
         let copy = |it: &Item, expected: &IncludedFile, side: &str| -> Result<PathBuf> {
@@ -244,6 +245,7 @@ mod tests {
             rel: "Staged/chime.wav".into(),
             source: "Review",
             review: None,
+            expected_sha: None,
         };
         let make = |name: &str, body: &[u8]| {
             let path = root.join(name);

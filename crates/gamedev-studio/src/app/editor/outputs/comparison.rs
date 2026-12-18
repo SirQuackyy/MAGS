@@ -55,6 +55,7 @@ impl Comparison {
                     root: r.worktree.clone(),
                     rel: change.destination.clone().into(),
                     review: None,
+                    expected_sha: None,
                 };
                 let loaded = decode_output(&target, &active)?;
                 ensure!(
@@ -229,6 +230,7 @@ mod tests {
             rel: rel.into(),
             source: "Review",
             review: db.review_item(id).unwrap().map(Box::new),
+            expected_sha: None,
         };
         let parent = inspect(&item).unwrap();
         let compared = parent.comparison.as_ref().unwrap();
@@ -297,6 +299,7 @@ fn unopened_pointer_companion_blocks_an_import_preview() {
         rel: staged.into(),
         source: "Review",
         review: db.review_item(id).unwrap().map(Box::new),
+        expected_sha: None,
     };
     assert!(inspect(&item)
         .err()

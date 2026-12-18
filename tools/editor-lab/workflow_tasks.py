@@ -90,7 +90,7 @@ def retry_script(before, after):
     ]
 
 
-def trace(log, retry=False, recorded_tool=False):
+def trace(log, retry=False, recorded_tool=False, recorded_capture=False):
     for pattern in ("MAGS_RECEIPT", "MAGS_FLOW_FAILED", "panicked at", "MAGS_CHECK_FAILED"):
         need(pattern not in log, "Unexpected command, failed replay or panic")
     events = []
@@ -108,6 +108,14 @@ def trace(log, retry=False, recorded_tool=False):
     need(len(set(hashes)) == 3 and all(isinstance(x, str) and re.fullmatch("[a-f0-9]{40}", x)
                                       and x != "0" * 40 for x in hashes)
          and re.fullmatch("[a-f0-9]{64}", seed["plan"]), "Invalid Git or plan identity")
+    if recorded_capture:
+        steps = [("CLICK", "row-light"), ("CLICK", "timeline"), ("CLICK", "recorded-open-capture"),
+                 ("CAPTURE", "opened"), ("CLICK", "refresh-output"), ("CAPTURE", "rejected"),
+                 ("CAPTURE", "returned"), ("DONE", "")]
+        need(exact(events[1:], steps), "Wrong capture, replacement or return route")
+        return dict(fixture=seed, clicks=[v for k, v in steps if k == "CLICK"],
+                    exactCapture=True, changedFileRejected=True, returnedToRecordedEvent=True,
+                    execution="saved VFX receipt fixture, no invocation")
     if recorded_tool:
         steps = [("CLICK", "row-light"), ("CLICK", "timeline"), ("CLICK", "recorded-open-tool"),
                  ("HISTORY", "opened"), ("CLICK", "tool-back-to-history"),
@@ -238,7 +246,7 @@ def retry_pins(conn):
             for records in ([], effects)]
 
 
-def database(root, seed, tree, blob, revisions=None, recorded_tool=False):
+def database(root, seed, tree, blob, revisions=None, recorded_tool=False, recorded_capture=False):
     db = checked(root / ".gamedev-studio/studio.db")
     for suffix in ("-wal", "-journal", "-shm"):
         sidecar = db.with_name(db.name + suffix)
@@ -288,10 +296,12 @@ def database(root, seed, tree, blob, revisions=None, recorded_tool=False):
             need(conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is None, "Unexpected execution evidence")
         recorded = conn.execute("SELECT thread_id,item_id,kind,status,truncated FROM thread_events").fetchall()
         expected_record = [("light-thread", "console-fixture", "tool-call", "completed", 0)] if recorded_tool else []
+        if recorded_capture:
+            expected_record = [("light-thread", "vfx-capture-fixture", "tool-call", "completed", 0)]
         need(recorded == expected_record, "A recorded tool event was changed or executed")
 
 
-def run(binary, out, hold_ms, retry=False, recorded_tool=False):
+def run(binary, out, hold_ms, retry=False, recorded_tool=False, capture_inputs=None):
     need(sys.platform == "darwin" and 0 <= hold_ms <= 3500, "Use a Mac and a hold of 0–3500 ms")
     binary = binary.resolve(strict=True)
     need(binary.is_file() and os.access(binary, os.X_OK), "Missing development desktop")
@@ -319,15 +329,24 @@ def run(binary, out, hold_ms, retry=False, recorded_tool=False):
         env["MAGS_WORKFLOW_RETRY"] = "1"
     if recorded_tool:
         env["MAGS_WORKFLOW_RECORDED_TOOL"] = "1"
+    if capture_inputs:
+        env["MAGS_WORKFLOW_RECORDED_CAPTURE"] = "1"
+        env["MAGS_EDITOR_LAB"] = str(roots[1])
+        for name, path in zip(("saved-scene.png", "sample-0.png", "sample-1.png"), capture_inputs):
+            path = path.resolve(strict=True)
+            data = path.read_bytes()
+            need(data.startswith(b"\x89PNG\r\n\x1a\n") and len(data) <= 16 * 1024 * 1024,
+                 "Use disposable Scene and VFX PNGs")
+            (out / name).write_bytes(data)
     log = out / "input.log"
     with log.open("x") as stream:
         subprocess.run([binary], cwd=out, env=env, stdout=stream, stderr=subprocess.STDOUT,
                        check=True, timeout=95)
-    result = trace(checked(log).read_text(), retry, recorded_tool)
+    result = trace(checked(log).read_text(), retry, recorded_tool, bool(capture_inputs))
     need(identities(roots) == identity and not os.path.lexists(roots[0] / ".git"),
          "Replaced fixture, marker or repository")
     tree, blob = git_proof(roots[1], result["fixture"])
-    database(roots[1], result["fixture"], tree, blob, result.get("revisions"), recorded_tool)
+    database(roots[1], result["fixture"], tree, blob, result.get("revisions"), recorded_tool, bool(capture_inputs))
     result.update(verifiedInputTree=tree, verifiedOutputBlob=blob, fixtureRecordsMatch=True,
                   recordedTokenRows=0, logSha256=sha(log.read_bytes()), binarySha256=binary_hash)
     with (out / "verified.json").open("x") as stream:
@@ -346,5 +365,7 @@ if __name__ == "__main__":
                       help="Exercise local retry review and disputed receipt refusal without running tasks")
     mode.add_argument("--recorded-tool", action="store_true",
                       help="Open the owning panel and return to the same read-only tool event")
+    mode.add_argument("--recorded-capture", type=Path, nargs=3, metavar=("STILL", "FRAME_A", "FRAME_B"),
+                      help="Open a verified saved VFX frame set, reject a replacement and return")
     args = parser.parse_args()
-    run(args.binary, args.out, args.hold_ms, args.retry, args.recorded_tool)
+    run(args.binary, args.out, args.hold_ms, args.retry, args.recorded_tool, args.recorded_capture)

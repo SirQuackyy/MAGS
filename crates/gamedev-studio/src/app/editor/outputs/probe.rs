@@ -478,6 +478,7 @@ mod tests {
             rel: rel.into(),
             source: "Review",
             review: db.review_item(id).unwrap().map(Box::new),
+            expected_sha: None,
         };
         let mut b = Browser::default();
         b.reset();

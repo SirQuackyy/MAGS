@@ -110,7 +110,10 @@ pub(super) fn read(
             anyhow::bail!("Git LFS pointer only · {size} bytes expected. Check Workspace → LFS, restore the file and refresh.");
         }
     }
-    let sha = hash.finalize().iter().map(|v| format!("{v:02x}")).collect();
+    let sha: String = hash.finalize().iter().map(|v| format!("{v:02x}")).collect();
+    ensure!(item.expected_sha.as_ref().is_none_or(|expected| *expected == sha),
+        "Recorded capture file changed · generate a new preview to inspect it");
+
     Ok(Snapshot {
         path,
         file,

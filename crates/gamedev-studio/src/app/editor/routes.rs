@@ -185,11 +185,16 @@ pub(in crate::app) fn measure_tool(
         return favorite_check::sound::target(_name, row, _cx);
     }
     #[cfg(debug_assertions)]
+    let capture_refresh = _name == "refresh-output"
+        && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("workflow-tasks")
+        && std::env::var("MAGS_WORKFLOW_RECORDED_CAPTURE").as_deref() == Ok("1");
+    #[cfg(debug_assertions)]
     if _first && (matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(), Ok("favorite-tools" | "music-sources"))
         || matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(), Ok("materials"))
             && matches!(_name, "material-sample" | "material-normal" | "material-inspect" | "refresh-output" | "project-outputs")
         || matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(), Ok("vfx-preview"))
-            && matches!(_name, "vfx-frame" | "refresh-output")) {
+            && matches!(_name, "vfx-frame" | "refresh-output")
+        || capture_refresh) {
         let app = _cx.entity().downgrade();
         return row.relative().child(
             gpui::canvas(
@@ -197,7 +202,10 @@ pub(in crate::app) fn measure_tool(
                 move |bounds, _, window, cx| {
                     if let Some(app) = app.upgrade() {
                         let studio = app.read(cx);
-                        if studio.editor.lab.is_some() && studio.backend.studio().is_none() {
+                        let offline_capture = capture_refresh && studio.backend.studio().is_some_and(
+                            |owner| studio.offline_lab_window(&owner.paths.root).is_some()
+                        );
+                        if studio.editor.lab.is_some() && (studio.backend.studio().is_none() || offline_capture) {
                             let mut marks = studio.editor.lab_targets.borrow_mut();
                             if (_name.starts_with("rig-") || _name == "project-file"
                                 || _name.starts_with("material-") || matches!(_name, "vfx-frame" | "refresh-output" | "project-outputs"))

@@ -36,6 +36,7 @@ pub(in crate::app::editor::outputs) fn fixture(root: &Path) -> Result<ReviewItem
             root: root.to_owned(),
             rel: rel.into(),
             review: None,
+            expected_sha: None,
         };
         ensure!(
             item.file()?.symlink_metadata()?.len() <= 131072,

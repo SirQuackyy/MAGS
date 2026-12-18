@@ -16,6 +16,7 @@ fn fixture(name: &str, bytes: &[u8]) -> (tempfile::TempDir, Item) {
             root,
             rel,
             review: None,
+            expected_sha: None,
             source: "Project",
         },
     )
