@@ -338,8 +338,8 @@ impl Dock {
 }
 
 impl StudioApp {
-    // The palette queries eligibility while its own text field has focus. All
-    // dispatch paths separately require a foreground main window and no modal.
+    // Palette eligibility is separate from dispatch, which checks the
+    // current route's owning window and focus.
     pub(in crate::app) fn tool_tab_destination(&self, command: Command) -> Option<(Tab, usize)> {
         let e = &self.editor;
         if !self.editor_visible()
@@ -359,10 +359,18 @@ impl StudioApp {
             .target(&e.layouts, e.mode, self.tab, command, e.review_with_scene())
     }
 
+    fn tool_tab_window(&self) -> Option<gpui::AnyWindowHandle> {
+        let e = &self.editor;
+        Group::tool(e.layouts.tools[e.mode as usize].tab_group(self.tab))
+            .and_then(|group| e.windows.panes[group as usize].as_ref()
+                .filter(|pane| e.owns_pane(group, pane.handle)).map(|pane| pane.handle))
+            .or(e.windows.main)
+    }
+
     pub(in crate::app::editor) fn tool_tab_focused(&self, w: &Window, command: Command) -> bool {
         w.is_window_active()
-            && self.editor.windows.main == Some(w.window_handle())
-            && self.focus.is_focused(w)
+            && self.tool_tab_window() == Some(w.window_handle())
+            && self.pane_focus(w).is_focused(w)
             && self.editor_unobstructed()
             && self.tool_tab_destination(command).is_some()
     }
@@ -373,8 +381,7 @@ impl StudioApp {
         cx: &mut Context<Self>,
     ) {
         if !self.editor_unobstructed()
-            || self.editor.windows.main.is_none()
-            || self.editor.windows.main != cx.active_window()
+            || !self.tool_tab_window().is_some_and(|handle| Some(handle) == cx.active_window())
         {
             return;
         }

@@ -459,6 +459,10 @@ impl Editor {
                                 }
                                 if active {
                                     e.release();
+                                    if group.tool_index().is_some() {
+                                        e.dock.scene_focus = false;
+                                        e.dock.leave_asset_row();
+                                    }
                                     e.panel = match group {
                                         Hierarchy => Panel::Hierarchy,
                                         Inspector => Panel::Inspector,
@@ -572,6 +576,8 @@ impl StudioApp {
         let available = self.editor_unobstructed();
         let dock = shell::col().size_full().text_xs().text_color(rgb(0xe1e5ed))
             .id("floating-tool-dock").track_focus(&focus)
+            .on_action(cx.listener(StudioApp::detached_tool_tab_action))
+            .on_key_down(cx.listener(StudioApp::detached_tool_tab_key))
             .child(shell::strip().child(group.label()).child(div().flex_1()).child(return_to_dock))
             .children(tabs)
             .when_some(page, |d, page| d.child(div().min_h_0().flex_1().overflow_hidden().child(page)))

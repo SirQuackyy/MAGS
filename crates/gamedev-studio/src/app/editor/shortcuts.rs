@@ -783,6 +783,27 @@ impl StudioApp {
         }
     }
 
+    pub(super) fn detached_tool_tab_action(
+        &mut self, action: &EditorAction, w: &mut Window, cx: &mut Context<Self>,
+    ) {
+        if action.0.tool_tab_command() && self.tool_tab_focused(w, action.0) {
+            self.apply_tool_tab_command(action.0, cx);
+        }
+    }
+
+    pub(super) fn detached_tool_tab_key(
+        &mut self, ev: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>,
+    ) {
+        let Some(cmd) = resolve(&ev.keystroke) else { return };
+        if ev.prefer_character_input || !cmd.tool_tab_command() || !self.tool_tab_focused(w, cmd) {
+            return;
+        }
+        cx.stop_propagation();
+        if !ev.is_held {
+            self.apply_tool_tab_command(cmd, cx);
+        }
+    }
+
     pub(in crate::app) fn editor_key(
         &mut self,
         ev: &KeyDownEvent,
