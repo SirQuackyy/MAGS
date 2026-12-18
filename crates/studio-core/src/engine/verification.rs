@@ -122,7 +122,7 @@ impl Required {
 // assets. Select them from the same commit and audit the same roots after
 // every stage. Never copy a local replay over the candidate's version.
 fn input_roots() -> impl Iterator<Item = &'static str> {
-    project_graph::UNITY_ROOTS.into_iter().chain(["Tests"])
+    project_graph::UNITY_ROOTS.into_iter().chain(["Design", "Tests"])
 }
 
 // Exporting a Git tree cannot reveal a *missing* required file. Check the
@@ -1067,12 +1067,14 @@ mod tests {
         let repo = crate::worktree::tests::init_repo();
         let root = repo.path();
         const REPLAY: &str = "Tests/Replays/session/replay.json";
+        const DEFINITION: &str = "Design/levels/boss/definition.json";
         for (path, contents) in [
             (
                 "ProjectSettings/ProjectVersion.txt",
                 "m_EditorVersion: 6000.0.0f1",
             ),
             (REPLAY, "pinned"),
+            (DEFINITION, r#"{"version":1}"#),
             ("Tests/Fixtures/expected.bin", "fixture"),
             ("Docs/private.txt", "not a test input"),
         ] {
@@ -1084,12 +1086,15 @@ mod tests {
         fs::write(root.join(REPLAY), "newer commit")?;
         crate::worktree::commit_all(root, "advance branch")?;
         fs::write(root.join(REPLAY), "local edit")?;
+        fs::write(root.join(DEFINITION), r#"{"version":2}"#)?;
         fs::write(root.join("Tests/local.json"), "untracked")?;
 
         let (dir, hashes) = export(root, &head)?;
         let copy = dir.path();
         let replay = copy.join(REPLAY);
         assert_eq!(fs::read(&replay)?, b"pinned");
+        let definition = copy.join(DEFINITION);
+        assert_eq!(fs::read_to_string(&definition)?, r#"{"version":1}"#);
         assert_eq!(
             fs::read(copy.join("Tests/Fixtures/expected.bin"))?,
             b"fixture"
@@ -1097,6 +1102,9 @@ mod tests {
         assert!(!copy.join("Tests/local.json").exists());
         assert!(!copy.join("Docs").exists());
         unchanged(copy, &hashes)?;
+        fs::write(&definition, r#"{"version":3}"#)?;
+        assert!(unchanged(copy, &hashes).is_err());
+        fs::write(&definition, r#"{"version":1}"#)?;
 
         let extra = copy.join("Tests/Replays/extra.json");
         fs::write(&extra, "untracked")?;
