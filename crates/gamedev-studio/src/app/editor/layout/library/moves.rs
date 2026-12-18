@@ -125,17 +125,7 @@ impl Move {
     }
     fn title(self) -> (&'static str, &'static str) {
         match self {
-            Self::TabPosition(tab, index) => (
-                routes::title(tab),
-                match index {
-                    0 => "Move tab to position 1",
-                    1 => "Move tab to position 2",
-                    2 => "Move tab to position 3",
-                    3 => "Move tab to position 4",
-                    4 => "Move tab to position 5",
-                    _ => "Move tab to position 6",
-                },
-            ),
+            Self::TabPosition(tab, _) => (routes::title(tab), "Move tab to position"),
             Self::TransferTab(tab, group) => (
                 routes::title(tab),
                 match group {
@@ -769,6 +759,7 @@ impl StudioApp {
             let (title, destination) = entry.title();
             let destination = match entry {
                 Move::SplitPane(_, anchor, _) => format!("{destination} {}", anchor.title()),
+                Move::TabPosition(_, index) => format!("{destination} {}", index + 1),
                 _ => destination.to_owned(),
             };
             let token = menu.token.clone();
