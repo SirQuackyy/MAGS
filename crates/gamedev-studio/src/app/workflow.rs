@@ -33,6 +33,10 @@ pub(super) fn status(v: &IdeaView) -> Status {
         (History, "Merged")
     } else if v.gate == Some(GateState::Rejected) {
         (History, "Rejected")
+    } else if v.phase_v2 == "adopted" {
+        (History, "Returned to parent")
+    } else if v.phase_v2 == "return-pending" {
+        (Active, "Waiting for parent")
     } else if v.phase_v2=="rechecking" {
         (Active, "Checking merge")
     } else if v.phase_v2=="architecture" && v.nodes.iter().all(|n|n.status==TaskStatus::Done) && !matches!(v.merge,Some((_,true))) {
@@ -97,6 +101,17 @@ mod tests {
                 detail: String::new(), deps: vec![], consumes_assets: vec![], attempts: 0 });
         }
         v
+    }
+    #[test]
+    fn repair_returns_take_precedence_over_a_stale_merge_event() {
+        let mut v = run(&[TaskStatus::Done, TaskStatus::Done]);
+        v.merge = Some(("Passed".into(), true));
+        v.phase_v2 = "return-pending".into();
+        assert_eq!(status(&v).group, Filter::Active);
+        v.phase_v2 = "adopted".into();
+        assert_eq!(status(&v).group, Filter::History);
+        assert_eq!(status(&v).label, "Returned to parent");
+        assert!(!status(&v).retry);
     }
     #[test]
     fn retry_only_for_settled_unmerged_approved_failures() {

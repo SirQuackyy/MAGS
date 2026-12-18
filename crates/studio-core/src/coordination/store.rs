@@ -16,6 +16,17 @@ pub(crate) fn migrate(c: &Connection) -> Result<()> {
     if !current {
         c.execute_batch(include_str!("store.sql"))?;
     }
+    // Change the projection atomically for both new and reliability-v2 databases.
+    // Read-only opens of an up-to-date project must not take a writer lock.
+    let projected = || c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='view' AND name='workflow_state_v2'
+           AND instr(sql, 'repair-adopted-v1:')>0)", [], |r| r.get::<_, bool>(0),
+    );
+    if !projected()? {
+        let tx = c.unchecked_transaction()?;
+        tx.execute_batch(include_str!("workflow_state.sql"))?;
+        tx.commit()?;
+    }
     // Existing projects already carry the reliability-v2 marker. Add these
     // indexes after the artifact table exists on either migration path.
     c.execute_batch(

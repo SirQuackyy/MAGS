@@ -2896,6 +2896,9 @@ impl Studio {
     /// attempts. Only allow finished, approved, unmerged workflows.
     pub async fn check_finished_merge(self: Arc<Self>, idea: &str) -> Result<()> {
         if self.draining(){bail!("Waiting for execution service transfer")}
+        if self.db.meta_get(&format!("repair-adopted-v1:{idea}"))?.is_some() {
+            bail!("This repair has already returned to its parent workflow");
+        }
         let row = self.db.idea(idea)?.context("unknown workflow")?;
         let (done, total) = self.load_dag(idea)?.progress();
         if row.gate != GateState::Approved || total == 0 || done != total

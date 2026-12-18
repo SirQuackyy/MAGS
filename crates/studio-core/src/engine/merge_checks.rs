@@ -273,6 +273,7 @@ impl Studio {
         let ids=self.db.with(|c|{
             let mut q=c.prepare("SELECT i.id FROM ideas i WHERE i.gate='approved'
                 AND EXISTS (SELECT 1 FROM meta WHERE key IN ('merge-blocked:'||i.id,'merge-done:'||i.id))
+                AND NOT EXISTS (SELECT 1 FROM meta WHERE key='repair-adopted-v1:'||i.id)
                 AND NOT EXISTS (SELECT 1 FROM meta WHERE key IN ('main-merge:'||i.id,'discarded:'||i.id,
                     'main-merge-undone:'||i.id,'mags-cancelled:'||i.id,'mags-deleted:'||i.id))
                 AND EXISTS(SELECT 1 FROM tasks WHERE idea_id=i.id)

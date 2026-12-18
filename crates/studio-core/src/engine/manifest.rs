@@ -1437,14 +1437,34 @@ mod tests {
             return Ok(());
         }
         if terminal {
+            let phase = || s.db.with(|c| c.query_row(
+                "SELECT phase FROM workflow_state_v2 WHERE idea=?1", [&repair_id],
+                |r| r.get::<_,String>(0)));
+            assert_eq!(phase()?, "return-pending");
+            assert!(!s.integration_candidates("merge-done")?.contains(&repair_id));
             let attempts: Vec<_> = s.db.tasks(&id)?.into_iter().map(|(node, _, _)| node.attempts).collect();
             assert!(s.adopt_verified_repair_return(&repair_id)?);
+            assert_eq!(phase()?, "adopted");
+            assert!(s.clone().check_finished_merge(&repair_id).await.is_err());
+            assert!(s.db.meta_get(&format!("merge-done:{repair_id}"))?.is_some());
+            assert!(s.db.meta_get(&format!("main-merge:{repair_id}"))?.is_none());
+            let key = format!("repair-adopted-v1:{repair_id}");
+            let target = s.db.meta_get(&key)?.unwrap();
+            s.db.meta_set(&key, "repair-return-v1:other:invalid")?;
+            assert_eq!(phase()?, "return-pending");
+            s.db.meta_set(&key, &target)?;
+            s.db.with(|c| c.execute_batch("DROP VIEW workflow_state_v2;
+                CREATE VIEW workflow_state_v2 AS SELECT id idea,'verifying' phase FROM ideas;"))?;
+            assert_eq!(phase()?, "verifying");
             assert!(s.db.meta_get(&format!("repair-adoption-recheck-v1:{id}"))?.is_some());
             assert!(s.db.meta_get(&format!("merge-done:{id}"))?.is_none());
             s.shutdown().await;
             drop(s);
             let (tx, _rx) = crate::events::channel();
             let s = Studio::open(dir.path(), StudioConfig::default(), tx).await?;
+            assert_eq!(s.db.with(|c| c.query_row(
+                "SELECT phase FROM workflow_state_v2 WHERE idea=?1", [&repair_id],
+                |r| r.get::<_,String>(0)))?, "adopted");
             assert_eq!(s.resume_incomplete()?, 1);
             tokio::time::timeout(Duration::from_secs(10), async {
                 loop {

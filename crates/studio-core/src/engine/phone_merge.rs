@@ -239,6 +239,8 @@ impl Studio {
         let ids=self.db.with(|c|{
             let mut q=c.prepare("SELECT i.id FROM ideas i WHERE i.gate='approved'
                 AND EXISTS(SELECT 1 FROM meta WHERE key IN ('merge-done:'||i.id,'merge-recheck:'||i.id))
+                AND i.source IS NOT 'producer-repair'
+                AND NOT EXISTS(SELECT 1 FROM meta WHERE key='repair-draft-link:'||i.id)
                 AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('main-merge:'||i.id,'main-merge-undone:'||i.id,'merge-blocked:'||i.id,'mags-cancelled:'||i.id,'mags-deleted:'||i.id,'discarded:'||i.id))
                 ORDER BY i.seq DESC LIMIT 40")?;
             let ids=q.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -475,7 +477,10 @@ impl Studio {
         let mut items = Vec::new();
         let mut remaining = 2200000;
         let ideas=self.db.with(|c|{
-            let mut q=c.prepare("SELECT i.id FROM ideas i JOIN meta m ON m.key='merge-done:'||i.id WHERE i.gate='approved' AND NOT EXISTS (SELECT 1 FROM meta WHERE key IN ('main-merge:'||i.id,'discarded:'||i.id,'main-merge-undone:'||i.id)) ORDER BY i.seq DESC LIMIT 1000")?;
+            let mut q=c.prepare("SELECT i.id FROM ideas i JOIN meta m ON m.key='merge-done:'||i.id WHERE i.gate='approved'
+                AND i.source IS NOT 'producer-repair'
+                AND NOT EXISTS(SELECT 1 FROM meta WHERE key='repair-draft-link:'||i.id)
+                AND NOT EXISTS (SELECT 1 FROM meta WHERE key IN ('main-merge:'||i.id,'discarded:'||i.id,'main-merge-undone:'||i.id)) ORDER BY i.seq DESC LIMIT 1000")?;
             let ids=q.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(ids)
         }).unwrap_or_default();

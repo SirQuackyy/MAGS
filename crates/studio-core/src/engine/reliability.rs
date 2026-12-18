@@ -372,11 +372,13 @@ impl Studio {
                 .is_some_and(|v|matches!(v["stage"].as_str(),Some("checking"|"validating"))))
     }
 
-    fn integration_candidates(&self, marker: &str) -> Result<Vec<String>> {
+    pub(super) fn integration_candidates(&self, marker: &str) -> Result<Vec<String>> {
         self.db.with(|c| {
             let mut q = c.prepare("SELECT i.id FROM ideas i JOIN workflow_state_v2 w ON w.idea=i.id
                 JOIN meta m ON m.key=?1||':'||i.id
                 WHERE i.gate='approved' AND w.completed=w.total AND w.total>0
+                  AND (?1!='merge-done' OR (i.source IS NOT 'producer-repair'
+                    AND NOT EXISTS(SELECT 1 FROM meta WHERE key='repair-draft-link:'||i.id)))
                   AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('main-merge:'||i.id,
                     'main-merge-undone:'||i.id,'discarded:'||i.id,'mags-cancelled:'||i.id,
                     'mags-deleted:'||i.id,'mags-pause:'||i.id,'merge-recheck:'||i.id,
