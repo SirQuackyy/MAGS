@@ -151,6 +151,68 @@ mod tests {
         assert_eq!(dag.get("core").unwrap().status, TaskStatus::Paused);
         next.shutdown().await;
     }
+    #[tokio::test]
+    async fn cancelled_handoff_retries_a_busy_sqlite_writer_without_losing_the_checkpoint() -> Result<()> {
+        let dir = crate::worktree::tests::init_repo();
+        let root = dir.path();
+        let (tx, _) = events::channel();
+        let studio = Studio::open(root, StudioConfig::default(), tx.clone()).await?;
+        let id = studio.db.create_idea("checkpoint", "preserve it", "Feature", None)?;
+        let mut dag = crate::blueprint::tests::sample().to_dag()?;
+        dag.set_status("core", TaskStatus::Running);
+        dag.set_status("hook", TaskStatus::Done);
+        studio.db.upsert_tasks(&id, &dag.nodes().cloned().collect::<Vec<_>>())?;
+        studio.db.set_gate(&id, GateState::Approved)?;
+        studio.db.change_pause(&id, None, true, None)?;
+        studio.db.with(|c| {
+            c.execute("UPDATE tasks SET attempts=1 WHERE idea_id=?1 AND task_id='hook'", [&id])
+        })?;
+        let head = std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"]).current_dir(root).output()?;
+        assert!(head.status.success());
+        let head = String::from_utf8(head.stdout)?.trim().to_owned();
+        let state = serde_json::json!({"completed": "hook", "pending": "core"});
+        let checkpoint = studio.db.insert_checkpoint(
+            &id, "core", 1, "retained task", root, "HEAD", &head, None, None, &state,
+        )?;
+        studio.start_drain()?;
+        let mut writer = rusqlite::Connection::open(studio.paths.db_path())?;
+        let lock = writer.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+
+        studio.abort_drain();
+        studio.abort_drain();
+        assert!(studio.draining());
+        assert!(!studio.drained());
+        assert!(studio.draining.enter().is_none());
+        assert!(studio.db.meta_get("service-drain-v2")?.is_some());
+        assert!(ProjectLease::try_acquire(root)?.is_none());
+
+        lock.rollback()?;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while studio.draining() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }).await?;
+        assert!(studio.db.meta_get("service-drain-v2")?.is_none());
+        assert!(studio.draining.enter().is_some());
+        assert!(ProjectLease::try_acquire(root)?.is_none());
+        assert!(studio.db.manually_paused(&id, None)?);
+
+        studio.shutdown().await;
+        drop(studio);
+        let successor = Studio::open(root, StudioConfig::default(), tx).await?;
+        assert_eq!(successor.resume_incomplete()?, 1);
+        let saved = successor.db.checkpoint(checkpoint)?.unwrap();
+        assert_eq!(saved.commit_oid, head);
+        assert_eq!(saved.state, state);
+        let dag = successor.load_dag(&id)?;
+        let completed = dag.get("hook").unwrap();
+        assert_eq!((completed.status, completed.attempts), (TaskStatus::Done, 1));
+        assert_eq!(dag.get("core").unwrap().status, TaskStatus::Paused);
+        successor.shutdown().await;
+        Ok(())
+    }
+
     #[test]
     fn paired_legacy_owner_protects_queued_and_running_tasks() {
         let dir = tempfile::tempdir().unwrap();

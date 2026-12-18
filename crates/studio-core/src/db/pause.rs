@@ -485,6 +485,13 @@ impl Db {
         })
     }
 
+    pub(crate) fn try_clear_service_drain(&self) -> Result<bool> {
+        self.try_admit(|connection| {
+            connection.execute("DELETE FROM meta WHERE key='service-drain-v2'", [])?;
+            Ok(true)
+        })
+    }
+
     fn try_admit(&self, attempt: impl FnOnce(&mut Connection) -> Result<bool>) -> Result<bool> {
         // Admission is optional work. Back off immediately if the writer is
         // busy rather than delaying a cancellation or checkpoint behind it.

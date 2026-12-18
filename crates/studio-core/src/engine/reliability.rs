@@ -46,7 +46,30 @@ impl Studio {
         Ok(())
     }
     pub fn abort_drain(self: &Arc<Self>) {
-        let _ = self.db.meta_delete("service-drain-v2");
+        if !self.draining.begin_reopen() || self.try_abort_drain() {
+            return;
+        }
+        self.log(
+            Level::Warn,
+            "scheduler",
+            "Handoff cancellation waiting for the project database. New tasks are held while MAGS retries.",
+        );
+        let owner = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let Some(studio) = owner.upgrade() else { break };
+                if studio.shutting_down.load(Ordering::Acquire) || studio.try_abort_drain() {
+                    break;
+                }
+            }
+        });
+    }
+
+    fn try_abort_drain(self: &Arc<Self>) -> bool {
+        if !matches!(self.db.try_clear_service_drain(), Ok(true)) {
+            return false;
+        }
         self.draining.reopen();
         // Schedulers that exited on the admission barrier can reattach to
         // pending work. Never reinterpret a still-live turn as a crash.
@@ -65,6 +88,7 @@ impl Studio {
             }
         }
         self.wake.notify_waiters();
+        true
     }
     pub fn drained(&self) -> bool {
         // This is a local process barrier. A saved outbox transfers with
