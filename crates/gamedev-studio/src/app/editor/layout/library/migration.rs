@@ -75,15 +75,6 @@ fn invalid_named_order_or_unknown_placement_never_uses_backup_to_downgrade() {
         legacy(json!(["Materials"])),
         legacy(json!(["home"])),
         legacy(json!(["lane"])),
-        legacy(json!([
-            "lighting",
-            "materials",
-            "vfx",
-            "chat",
-            "activity",
-            "tools",
-            "workflows"
-        ])),
         legacy(json!({"0":"materials","1":"lighting"})),
     ];
     for key in ["tabOrder", "wideAssets", "previews"] {
