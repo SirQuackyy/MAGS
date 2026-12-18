@@ -380,7 +380,7 @@ impl StudioApp {
             }
         }
         let request = self.ship_request(cx);
-        let user = (request.steam && self.editor.lab.is_none()).then(|| self.backend.vault
+        let user = (request.steam && !self.editor.in_lab()).then(|| self.backend.vault
             .get("STEAM_USERNAME").ok().flatten().map(|u| u.expose().to_owned())).flatten();
         match s.publish_plan(&request, user.as_deref()) {
             Ok(plan) => self.ship.publish_review = Some(PublishReview { owner: owner.clone(), plan: Arc::new(plan), confirmed: false }),
@@ -397,7 +397,7 @@ impl StudioApp {
 
     fn ship_publish(&mut self, drawn: &Arc<PublishPlan>, cx: &mut Context<Self>) {
         let Some(s) = self.backend.studio() else { return };
-        if self.editor.lab.is_some() || self.ship.publishing(None) || self.ship_building(&s) {
+        if self.editor.in_lab() || self.ship.publishing(None) || self.ship_building(&s) {
             return;
         }
         // Consume the exact approval before rechecking inputs or looking up

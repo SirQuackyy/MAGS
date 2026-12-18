@@ -779,6 +779,10 @@ pub enum Panel {
 }
 
 impl Editor {
+    pub(super) fn in_lab(&self) -> bool {
+        self.lab.is_some()
+    }
+
     fn release(&mut self) {
         let captured = std::mem::take(&mut self.capture);
         self.keys.store(
