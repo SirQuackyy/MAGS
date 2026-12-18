@@ -55,7 +55,7 @@ impl Studio {
         let required = self.required_runs(id, None, &inputs.base, head)?;
         let repository = Repository::open(&self.paths.root)?;
         let commit = repository.find_commit(head.parse()?)?;
-        let document = serde_json::json!({
+        let mut document = serde_json::json!({
             "version": 1,
             "workflow": id,
             "source": format!("refs/heads/{}", candidate.branch),
@@ -67,6 +67,18 @@ impl Studio {
             "namedTests": required.names,
             "externalChecks": required.external,
         });
+        if self.can_automate().is_ok_and(|policy| policy.auto_resolve_conflicts && !policy.stop_on_failure) {
+            match self.isolation_handoff(id) {
+                Ok(Some(plan)) => document["isolation"] = plan,
+                Ok(None) => (),
+                Err(error) => self.log(Level::Warn, "verification", format!("{id} · Isolation plan unavailable: {error}")),
+            }
+        }
+        let mut encoded = serde_json::to_vec(&document)?;
+        if encoded.len() >= 65536 && document.as_object_mut().and_then(|plan| plan.remove("isolation")).is_some() {
+            // A large repair manifest must not displace the original run.
+            encoded = serde_json::to_vec(&document)?;
+        }
         let file = self.hosted_handoff_path(id)?;
         let directory = file.parent().context("Missing handoff directory")?;
         fs::create_dir_all(directory)?;
@@ -75,7 +87,7 @@ impl Studio {
             "Invalid handoff directory"
         );
         let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-        serde_json::to_writer(temporary.as_file_mut(), &document)?;
+        temporary.as_file_mut().write_all(&encoded)?;
         temporary.as_file_mut().write_all(b"\n")?;
         temporary.as_file().sync_all()?;
         temporary.persist(file)?;

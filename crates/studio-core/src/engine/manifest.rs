@@ -6,7 +6,7 @@ use crate::{dag::TaskNode, db::ReviewItem};
 use anyhow::ensure;
 use git2::{Oid, Repository};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use worktree::git;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -370,6 +370,42 @@ impl Studio {
             }
         }
         Ok(())
+    }
+
+    /// Publish only approved writes. Read-only tasks carry dependency edges
+    /// through to their producers without becoming repair targets.
+    pub(super) fn isolation_handoff(&self, id: &str) -> Result<Option<Value>> {
+        let dag = self.load_dag(id)?;
+        let mut ancestors = BTreeMap::<String, BTreeSet<String>>::new();
+        let mut deliveries = Vec::new();
+        let mut dependencies = BTreeMap::new();
+        for task in dag.topo_order() {
+            let node = dag.get(&task).context("Missing workflow task")?;
+            ensure!(
+                node.status == TaskStatus::Done && !self.db.manually_paused(id, Some(&task))?,
+                "Task {task} is not available for isolation"
+            );
+            let mut parents = BTreeSet::new();
+            for dep in &node.deps {
+                parents.extend(ancestors.get(dep).context("Invalid dependency order")?.iter().cloned());
+            }
+            let delivery = self.delivery(id, &task)?.context("Missing sealed delivery")?;
+            if !delivery.changes.is_empty() {
+                let pin = planning::digest(&(id, &task, &delivery.commit))?;
+                deliveries.push(json!({
+                    "task": task,
+                    "tip": { "ref": format!("refs/mags/outputs/{pin}"), "commit": delivery.commit },
+                    "baseline": delivery.input.snapshot,
+                    "paths": delivery.changes.keys().collect::<Vec<_>>(),
+                }));
+                dependencies.insert(task.clone(), parents.clone());
+                parents.insert(task.clone());
+            }
+            ancestors.insert(task, parents);
+        }
+        Ok((!deliveries.is_empty() && deliveries.len() <= 32).then(|| {
+            json!({ "deliveries": deliveries, "dependencies": dependencies })
+        }))
     }
 
     /// Display recorded evidence without performing a Git audit on the UI thread.
@@ -851,6 +887,13 @@ mod tests {
         fs::write(settings.join("ProjectVersion.txt"), "m_EditorVersion: 6000.5.10f1\n")?;
         commit_all(dir.path(), "Pin Unity project version")?;
         let (studio, id, result) = parked_hosted_workflow(dir.path(), "Receipt", None).await?;
+        let plan = studio.isolation_handoff(&id)?.context("Missing isolation inputs")?;
+        let delivery = &plan["deliveries"][0];
+        assert_eq!(delivery["task"], "core");
+        assert_eq!(delivery["paths"], json!([FILE]));
+        assert_eq!(plan["dependencies"], json!({"core": []}));
+        let pin = delivery["tip"]["ref"].as_str().context("Missing output ref")?;
+        assert_eq!(delivery["tip"]["commit"], git(dir.path(), &["rev-parse", pin])?.trim());
         let base = git(dir.path(), &["rev-parse", "HEAD"])?;
         let file = dir.path().join(".git/mags-verification").join(format!("{id}.json"));
         let job = format!("native-auto-{id}");
