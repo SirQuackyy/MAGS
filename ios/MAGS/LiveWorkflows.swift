@@ -295,12 +295,19 @@ enum WorkflowVisibility:Equatable {
 struct WorkflowSources {
     private var feeds:[String:WorkflowVisibility]=[:]
     private var confirmedActive:Set<String>?
+    private var legacyRows:[String:LiveRun]?
+    var hasDesktopUpdates:Bool {feeds.values.contains(.current)}
     private var identities:[String:WorkflowSource]=[:]
     private var mismatches=Set<String>()
     init(_ devices:[DesktopDevice],index:LiveIndex?,liveChecked:Date?,deviceCheck:Date?,
-         delayed:Bool,deviceError:Bool,now:Date=Date()) {
+         delayed:Bool,deviceError:Bool,now:Date=Date(),polledSessions:[String:String]=[:]) {
         let sources=Dictionary((index?.sources ?? []).map{($0.source,$0)},uniquingKeysWith:{first,_ in first})
         identities=sources.mapValues(\.origin)
+        if let index,index.sources==nil {
+            legacyRows=Dictionary(index.runs.map{($0.id,$0)},uniquingKeysWith:{first,_ in first})
+        }
+        let reporting=Set((legacyRows?.values.map(\.source) ?? []))
+
         if let rows=index?.runs,index?.sources != nil,sources.values.reduce(0,{$0+$1.running})<=250 {
             confirmedActive=Set(rows.filter(\.active).map(\.id))
         }
@@ -314,6 +321,12 @@ struct WorkflowSources {
             if !device.sourceValid || deviceError || !(0..<75).contains(deviceAge) {feeds[source] = .unavailable;continue}
             if !device.online {feeds[source] = .offline;continue}
             if delayed || device.age<0 || Double(device.age)+deviceAge>=75 {feeds[source] = .unavailable;continue}
+            if legacyRows != nil {
+                let confirmed=device.sourceInfo==nil && device.session != nil &&
+                    polledSessions[device.feed]==device.session && reporting.contains(source) && (0..<75).contains(liveAge)
+                feeds[source] = confirmed ? .current:.checking
+                continue
+            }
             guard let info=sources[source],!mismatches.contains(source),
                   let server=index?.observed,let at=info.observed else {feeds[source] = .checking;continue}
             feeds[source] = at>0 && at<=server && liveAge>=0 && Double(server-at)/1000+liveAge<75 ? .current:.unavailable
@@ -342,6 +355,10 @@ struct WorkflowSources {
         case .desktop:break
         }
         let state=feeds[row.source] ?? .unavailable
+        if state == .current,let legacyRows {
+            guard let current=legacyRows[row.id],current.source==row.source,current.state==row.state,
+                  current.active==row.active,current.stamp>=row.stamp else{return .checking}
+        }
         if state == .current,row.active,confirmedActive?.contains(row.id)==false {return .checking}
         return state
     }
@@ -515,7 +532,7 @@ import SwiftUI
 
 extension Studio {
     var workflowSources:WorkflowSources {
-        WorkflowSources(devices,index:liveIndex,liveChecked:liveChecked,deviceCheck:deviceCheck,delayed:liveDelayed,deviceError:deviceError)
+        WorkflowSources(devices,index:liveIndex,liveChecked:liveChecked,deviceCheck:deviceCheck,delayed:liveDelayed,deviceError:deviceError,polledSessions:polledSessions)
     }
 }
 
@@ -838,7 +855,7 @@ struct LiveRunView:View {
                         if let hold=node.recovery {RecoveryNotice(hold:hold)}
                         if let context=requestContext,context==timeline.context,
                            let feed=initial.origin.feed, let idea=context.run.split(separator:"/").last {
-                            TaskExecutionCheck(studio:studio,context:context,feed:feed,idea:String(idea),task:node.id)
+                            TaskExecutionCheck(studio:studio,scope:context.scope,feed:feed,idea:String(idea),task:node.id,liveContext:context)
                                 .id(node.id)
                         }
                         if !node.deps.isEmpty { Text("Depends on "+node.deps.joined(separator:", ")) }
@@ -975,12 +992,16 @@ extension LiveNode {
 
 /// A running task may still carry its last failed attempt until the worker
 /// finishes. Keep the history accessible without presenting stale instructions.
-private struct TaskExecutionCheck: View {
-    let studio: Studio
-    let context: LiveDetailContext
+struct TaskExecutionCheck: View {
+    @ObservedObject var studio: Studio
+    let scope: String
     let feed: String
     let idea: String
     let task: String
+    var liveContext: LiveDetailContext?
+    private var binding: [String] {
+        [scope,feed,idea,task,studio.foregroundEpoch.uuidString]
+    }
     @State private var request: UUID?
     @State private var message: String?
 
@@ -994,9 +1015,10 @@ private struct TaskExecutionCheck: View {
                 Text(message).font(.callout).foregroundStyle(.secondary)
             }
         }
-        .onChange(of:context) {_,_ in request=nil; message=nil}
+        .onChange(of:binding) {_,_ in request=nil; message=nil}
+        .onChange(of:liveContext) {_,_ in request=nil; message=nil}
         .task(id:request) {
-            if let id=request { await read(id,in:context) }
+            if let id=request { await read(id) }
         }
     }
 
@@ -1005,11 +1027,10 @@ private struct TaskExecutionCheck: View {
         let attempt: UInt32?
     }
 
-    private func read(_ id: UUID, in source: LiveDetailContext) async {
+    private func read(_ id: UUID) async {
         defer { if request==id { request=nil } }
         do {
-            let row=try await studio.client().repository(scope:source.scope,
-                query:["action":"task-execution","feed":feed,"idea":idea,"task":task])
+            let row=try await studio.taskExecution(scope:scope,feed:feed,idea:idea,task:task)
             let record=try JSONDecoder().decode(Execution.self,from:JSONSerialization.data(withJSONObject:row))
             try Task.checkCancellation()
             guard request==id else { return }
@@ -1021,6 +1042,10 @@ private struct TaskExecutionCheck: View {
             switch record.state {
             case "outcome-pending":
                 message="A desktop received permission to run this task. The cloud is still waiting for its outcome. Reconnect the original desktop to recover its result."
+            case "repair-needed":
+                message="The check found a problem in the task’s output. The original attempt is saved while MAGS waits for a verified repair."
+            case "quarantined":
+                message="An operator closed this attempt after verifying it stopped and reconciling its results and effects. This attempt is closed without a retry."
             case "done": message="The cloud recorded a completion receipt for this task."
             case "cancelled": message="The cloud recorded a cancellation."
             case "unstarted": message="The cloud recorded this attempt as unstarted."

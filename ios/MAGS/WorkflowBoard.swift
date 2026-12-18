@@ -2662,6 +2662,10 @@ struct WorkflowMergeChecks:View {
             }
             if let offer=current?.mergeOffer(on:device,feed:feed),let session=device?.session {
                 if embedded,loaded==version,let verified {
+                    if let rows=verified.checks {
+                        Text("Required checks").font(.headline)
+                        MergeCheckRows(rows:rows)
+                    }
                     VerifiedChanges(detail:verified,review:ReviewThread(scope:scope,feed:feed,revision:offer.digest))
                         .id(offer.digest)
                 }
@@ -2711,7 +2715,7 @@ struct WorkflowMergeChecks:View {
                     DesktopTaskSummary(run:active,feed:feed,task:task,current:current != nil)
                 }
             }label:{Label("Completed tasks · \(active.tasks.count)",systemImage:"checkmark.circle").font(.subheadline)}
-        }.listRowBackground(Color.ink).task(id:version){await load()}
+        }.listRowBackground(Color.ink).task(id:version+"/"+studio.foregroundEpoch.uuidString){await load()}
     }
     private func refresh()async{
         guard !refreshing else{return}
@@ -2724,15 +2728,31 @@ struct WorkflowMergeChecks:View {
     }
     private func load() async {
         let key=version
-        do {
-            let report=try await studio.mergeEvidence(scope:scope,feed:feed,idea:run.id)
-            guard !Task.isCancelled,key==version else{return}
-            snapshot=report?.snapshot
-            problem=false;loaded=key
-        } catch {
-            guard !Task.isCancelled,key==version else{return}
-            snapshot=nil;problem=true;loaded=key
+        let epoch=studio.foregroundEpoch
+        let offer=embedded ? current?.mergeOffer(on:device,feed:feed):nil
+        verified=nil
+        var report:(snapshot:MergeSnapshot,captured:Int64)?
+        var preview:MacMerge.Detail?
+        var failed=false
+        do {report=try await studio.mergeEvidence(scope:scope,feed:feed,idea:run.id)}
+        catch {failed=true}
+        guard !Task.isCancelled,key==version,studio.foregroundEpoch==epoch else{return}
+        if let offer {
+            do {
+                let api=try await studio.client()
+                guard !Task.isCancelled,key==version,studio.foregroundEpoch==epoch else{return}
+                let detail=try offer.verified(await api.object(scope,offer.digest))
+                guard report.map({!$0.snapshot.conflicts(with:detail,captured:$0.captured)}) ?? true else {
+                    throw Issue.stale
+                }
+                preview=detail
+            } catch {failed=true}
         }
+        guard !Task.isCancelled,key==version,studio.foregroundEpoch==epoch else{return}
+        snapshot=report?.snapshot
+        verified=preview
+        problem=failed
+        loaded=key
     }
 }
 
@@ -3785,6 +3805,9 @@ struct DesktopTaskSummary:View {
                     Text(Date(timeIntervalSince1970:Double(point.stamp)/1000),style:.relative).font(.caption2)
                 }
             }.textSelection(.enabled)
+            if let scope=studio.space?.scope,["running","failed"].contains(task.status) {
+                TaskExecutionCheck(studio:studio,scope:scope,feed:feed,idea:run.id,task:task.id)
+            }
             if current { DesktopWorkflowControl(run:run,feed:feed,task:task) }
             if let offer=studio.devices.first(where:{$0.feed==feed})?.pickups?.first(where:{$0.attempt==task.attempt}) {
                 TaskPickup(feed:feed,run:run,task:task,offer:offer)
@@ -4133,7 +4156,6 @@ private struct WorkflowFilm:View {
     }
     var body:some View {
         DisclosureGroup(isExpanded:$expanded) {
-            composer
             if let cut=info?.cut {
                 if cut.state=="ready" {
                     if let player {
@@ -4144,19 +4166,23 @@ private struct WorkflowFilm:View {
                             Label("Watch · "+String(Int(cut.duration ?? 0))+"s · "+(cut.voice ?? ""),systemImage:"play.fill")
                         }.disabled(busy)
                     }
+                } else if cloud && cut.awaitingVerification {
+                    Label("Cloud video result could not be verified. MAGS will check this render again.",systemImage:"clock.badge.exclamationmark").font(.footnote)
+                        .accessibilityIdentifier("film.receipt-pending")
                 } else if processing {
                     Label((cut.state=="rendering" ? "Rendering · ":"Queued · ")+(cloud ? "Cloud":studio.desktopName(feed)),systemImage:"clock")
                 } else {Text("The render stopped. A new request is needed.").font(.footnote)}
             }
             if let message {Text(message).font(.footnote)}
             if busy {ProgressView()}
+            Button("Refresh video status"){Task {await refresh()}}.disabled(busy)
 
+            composer
             Button("Render with ElevenLabs v4…") {paid=true}.disabled(!canStart)
                 .confirmationDialog("Send the script and delivery cues to ElevenLabs v4 and use up to \(charLimit) characters of voice credits?",isPresented:$paid) {
                     Button("Render with voice") {Task {await refresh("narrate")}}
                     Button("Cancel",role:.cancel){}
                 }
-            Button("Refresh video status"){Task {await refresh()}}.disabled(busy)
         } label:{Label("Devlog video",systemImage:"film")}
         .buttonStyle(.borderless)
         .onAppear{visible=true}

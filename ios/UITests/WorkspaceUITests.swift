@@ -6,6 +6,10 @@ final class WorkspaceUITests:XCTestCase {
         continueAfterFailure=false
         app.launchArguments=["--check-workspace","-phone.appearance","Studio","-phone.start","Inbox"]
         if name.contains("testAutomaticReconnect") {app.launchArguments.append("--check-reconnect")}
+        if name.contains("testLiveList") {app.launchArguments.append("--check-live-list")}
+        if name.contains("testQuarantinedTaskReceipt") {app.launchArguments.append("--check-quarantined")}
+        if name.contains("testRepairNeededTaskReceipt") {app.launchArguments.append("--check-repair-needed")}
+        if name.contains("testDevlogReceiptRecovery") {app.launchEnvironment["MAGS_TEST_VIDEO_RECEIPT"]="pending"}
         app.launch()
     }
     func button(_ name:String)->XCUIElement {
@@ -146,6 +150,72 @@ final class WorkspaceUITests:XCTestCase {
         XCTAssertTrue(alert.waitForNonExistence(timeout:8))
         XCTAssertTrue(app.buttons["Pause run"].waitForExistence(timeout:8))
     }
+    func testDevlogReceiptRecovery(){
+        func openDevlog(){
+            button("editor.tab.Runs").tap()
+            labelled("Salvage pickups").tap()
+            button("Changes").tap()
+            button("Run details and actions").tap()
+            let disclosure=app.buttons["Devlog video"].firstMatch
+            for _ in 0..<6 {
+                if disclosure.isHittable {break}
+                app.swipeUp()
+            }
+            XCTAssertTrue(disclosure.isHittable)
+            disclosure.tap()
+            let from=app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.77))
+            let to=app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.51))
+            from.press(forDuration:0.08,thenDragTo:to)
+        }
+        openDevlog()
+        let pending=app.descendants(matching:.any)["film.receipt-pending"].firstMatch
+        XCTAssertTrue(pending.waitForExistence(timeout:12))
+        XCTAssertGreaterThan(pending.frame.minY,app.navigationBars["Run actions"].frame.maxY)
+        shot("Cloud video receipt pending")
+        let render=app.buttons["Render with ElevenLabs v4…"].firstMatch
+        for _ in 0..<5 {
+            if render.exists {break}
+            app.swipeUp()
+        }
+        XCTAssertTrue(render.exists)
+        XCTAssertFalse(render.isEnabled)
+
+        // Reopening against a recovered receipt shows the original cut.
+        app.terminate()
+        app.launchEnvironment["MAGS_TEST_VIDEO_RECEIPT"]="ready"
+        app.launch()
+        openDevlog()
+        let watch=button("Watch · 45s · ElevenLabs v4")
+        XCTAssertTrue(watch.isEnabled && watch.isHittable)
+        XCTAssertFalse(pending.exists)
+        shot("Recovered cloud video")
+    }
+    func testQuarantinedTaskReceipt(){
+        checkTaskReceipt(containing:"An operator closed this attempt")
+    }
+    func testRepairNeededTaskReceipt(){
+        checkTaskReceipt(containing:"waits for a verified repair")
+    }
+    private func checkTaskReceipt(containing message:String) {
+        button("editor.tab.Runs").tap()
+        button("Active").tap()
+        labelled("Salvage pickups").tap()
+        button("Changes").tap()
+        button("Run details and actions").tap()
+        let task=labelled("Show owner")
+        if !task.isHittable { app.swipeUp() }
+        task.tap()
+        let check=app.buttons["Check execution record"].firstMatch
+        for _ in 0..<3 {
+            if check.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(check.isHittable)
+        check.tap()
+        let receipt=app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", message)).firstMatch
+        if !receipt.waitForExistence(timeout:5) { app.swipeUp() }
+        XCTAssertTrue(receipt.waitForExistence(timeout:12))
+    }
     func testPlan(){
         button("editor.tab.Runs").tap()
         button("Review").tap()
@@ -218,7 +288,11 @@ final class WorkspaceUITests:XCTestCase {
         button("Changes").tap()
         XCTAssertTrue(app.staticTexts["Required checks"].waitForExistence(timeout:15))
         shot("Merge review")
-        button("merge.file.Assets/UI/Salvage/PickupLabel.cs").tap()
+        let file=app.buttons["merge.file.Assets/UI/Salvage/PickupLabel.cs"].firstMatch
+        let review=app.collectionViews.firstMatch
+        for _ in 0..<4 where !file.exists || !file.isHittable {review.swipeUp()}
+        XCTAssertTrue(file.exists && file.isHittable,"Expected the verified file in the scrollable changes list")
+        file.tap()
         _=button("Wrap lines")
         button("Wrap lines").tap()
         button("Wrap lines").tap()

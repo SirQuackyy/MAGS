@@ -183,7 +183,7 @@ func rejects(_ block:() throws -> Void) {
             let a=Data([0,0,0,20])+Data("ftyp".utf8)+Data(repeating:0,count:4194296)
             let b=Data("last".utf8)
             let id=Data("id".utf8).digest
-            let cut=FilmFeed.Cut(id:id,idea:"idea-1",state:"ready",mode:"preview",hash:(a+b).digest,bytes:a.count+b.count,parts:[a.digest,b.digest],duration:32,voice:"Captions")
+            let cut=FilmFeed.Cut(id:id,idea:"idea-1",state:"ready",mode:"preview",hash:(a+b).digest,bytes:a.count+b.count,parts:[a.digest,b.digest],duration:32,voice:"Captions",receipt:nil)
             check(cut.valid("idea-1") && !cut.valid("idea-2"))
             let mock=Transport(profile:profile,token:"test",send:{ request in
                 let url=request.url!
@@ -192,7 +192,7 @@ func rejects(_ block:() throws -> Void) {
             let local=try await mock.movie(cut,scope:commit)
             defer {try? FileManager.default.removeItem(at:local)}
             try check(Data(contentsOf:local)==a+b)
-            let wrong=FilmFeed.Cut(id:id,idea:"idea-1",state:"ready",mode:"preview",hash:a.digest,bytes:a.count+b.count,parts:[a.digest,b.digest],duration:32,voice:"Captions")
+            let wrong=FilmFeed.Cut(id:id,idea:"idea-1",state:"ready",mode:"preview",hash:a.digest,bytes:a.count+b.count,parts:[a.digest,b.digest],duration:32,voice:"Captions",receipt:nil)
             do {_=try await mock.movie(wrong,scope:commit);fatalError("Accepted a corrupt film")}catch Issue.invalid{}
             print("PASS • verified two-part movie, workflow identity and corrupt final digest")
         }
