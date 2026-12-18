@@ -493,7 +493,7 @@ pub(crate) fn load_gltf(path: &Path, mut review: Option<&mut crate::topology::Uv
                 }
             } as u16;
             let tris = prim_idx.len() / 3;
-            if format == SourceFormat::Glb {
+            if format == SourceFormat::Glb || linked_maps {
                 maps.add(&prim, &buffers, base_v as usize, count, first..first + tris * 3);
             }
             first += tris * 3;

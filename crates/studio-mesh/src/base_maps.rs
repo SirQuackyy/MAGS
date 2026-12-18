@@ -338,6 +338,40 @@ mod linked_tests {
     use super::*;
 
     #[test]
+    fn reviewed_gltf_renders_a_verified_linked_base_map() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let model = root.join("triangle.gltf");
+        let vertices: [f32; 15] = [
+            0., 0., 0., 1., 0., 0., 0., 1., 0., // positions
+            0., 0., 1., 0., 0., 1., // UVs
+        ];
+        let bytes: Vec<_> = vertices.into_iter().flat_map(f32::to_le_bytes).collect();
+        std::fs::write(root.join("triangle.bin"), bytes).unwrap();
+        image::RgbaImage::from_pixel(3, 3, image::Rgba([255, 0, 90, 255]))
+            .save(root.join("Swatch Color.png")).unwrap();
+        std::fs::write(&model, br#"{
+            "asset":{"version":"2.0"},
+            "buffers":[{"uri":"triangle.bin","byteLength":60}],
+            "bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":24}],
+            "accessors":[
+                {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+                {"bufferView":1,"componentType":5126,"count":3,"type":"VEC2"}
+            ],
+            "images":[{"uri":"Swatch%20Color.png"}],
+            "textures":[{"source":0}],
+            "materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"material":0}]}],
+            "nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}],"scene":0
+        }"#).unwrap();
+        let ordinary = crate::scene::load_scene(&model).unwrap();
+        assert_eq!(ordinary.preview_maps().0, 0);
+        let reviewed = crate::scene::load_reviewed_scene(&model).unwrap();
+        assert_eq!(reviewed.preview_maps(), (1, 1));
+        assert_eq!(reviewed.maps[0].pixels.get_pixel(0, 0).0, [255, 0, 90, 255]);
+    }
+
+    #[test]
     fn linked_texture_bytes_require_a_verified_folder_and_a_regular_sibling() {
         let fixture = tempfile::tempdir().unwrap();
         let root = fixture.path();
