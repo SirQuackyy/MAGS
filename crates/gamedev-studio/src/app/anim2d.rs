@@ -417,7 +417,7 @@ impl StudioApp {
         ] {
             if let Some(target) = index.and_then(|index| paths.get(index)).cloned() {
                 let (owner, set, action_name) = (owner.clone(), set.clone(), action_name.clone());
-                controls = controls.child(button(id, label, PANEL2).on_click(cx.listener(
+                controls = controls.child(button(id, label, MUTED).on_click(cx.listener(
                     move |app, _, _, cx| {
                         if app.anim2d_frame_current(&owner, &set, &action_name) && target.is_file()
                         {
@@ -426,6 +426,9 @@ impl StudioApp {
                         }
                     },
                 )));
+            } else {
+                controls = controls.child(button(id, label, MUTED).opacity(0.45)
+                    .cursor_default());
             }
         }
 
@@ -462,7 +465,7 @@ impl StudioApp {
             let root = studio.paths.root.clone();
             let path = root.join(&entry.path);
             controls = controls.child(
-                button("a2-frame-hold", "Cycle frame hold", PANEL2).on_click(cx.listener(
+                button("a2-frame-hold", "Cycle frame hold", MUTED).on_click(cx.listener(
                     move |app, _, _, cx| {
                         if !app.anim2d_frame_current(&owner, &set, &action_name)
                             || app.anim2d_ui.busy.is_some()
@@ -507,7 +510,7 @@ impl StudioApp {
         }
         let name = spec.name.clone();
         controls = controls.child(
-            button("a2-onion", "Onion skin", PANEL2).on_click(cx.listener(move |app, _, _, cx| {
+            button("a2-onion", "Onion skin", MUTED).on_click(cx.listener(move |app, _, _, cx| {
                 if app.anim2d_frame_current(&owner, &set, &action_name) {
                     app.anim2d_onion(&name, &action_name);
                     cx.notify();
@@ -561,7 +564,7 @@ impl StudioApp {
         let editor = if self.anim2d_ui.editor_open { entry.as_ref().map(|e| self.anim2d_editor(e, cx)) } else { None };
         let busy = self.anim2d_ui.busy;
 
-        let mut list = div().flex().flex_col().gap_1().w(px(210.)).flex_none();
+        let mut list = div().flex().flex_wrap().gap_1();
         for (ix, e) in self.anim2d_ui.list.iter().enumerate() {
             let sel = self.anim2d_ui.selected.as_deref() == Some(e.name.as_str());
             let n = e.name.clone();
@@ -587,8 +590,7 @@ impl StudioApp {
                     })),
             );
         }
-        list = list
-            .child(desk.heading("New set", "New set"))
+        let new_set = div().flex().flex_col().gap_1().max_w(px(420.))
             .child(ni)
             .child(bi)
             .child(primary("a2-new", "Create (idle, walk, attack)", ACCENT).on_click(cx.listener(|this, _, _, cx| {
@@ -596,41 +598,59 @@ impl StudioApp {
                 cx.notify();
             })));
 
-        let mut detail = div().flex().flex_col().gap_1().flex_1();
-        if let Some(e) = entry.clone() {
+        let mut detail = div().flex().flex_col().gap_2().min_w_0();
+        if let Some(e) = entry {
             for p in &e.problems {
                 detail = detail.child(div().text_xs().text_color(rgb(ERR)).child(p.clone()));
             }
             if let Some(spec) = e.spec.clone() {
-                let plan = anim2d::gen_plan(&spec, &[]).ok();
-                detail = detail.child(div().text_xs().text_color(rgb(MUTED)).child(format!(
-                    "base {} · pivot {:?} · {} px/unit · {}{}",
-                    spec.base,
-                    spec.pivot,
-                    spec.pixels_per_unit,
-                    if spec.pixel_art { "pixel art, palette-locked" } else { "painted" },
-                    plan.as_ref().map(|p| format!(" · generating everything = {} paid image(s)", p.images)).unwrap_or_default()
-                )));
                 let cur = self.anim2d_ui.action.clone().or_else(|| spec.actions.first().map(|a| a.name.clone()));
+                let mut actions = div().flex().flex_wrap().gap_1();
+                for (i, action) in spec.actions.iter().enumerate() {
+                    let name = action.name.clone();
+                    let selected = cur.as_deref() == Some(name.as_str());
+                    actions = actions.child(button(
+                        SharedString::from(format!("a2-action-{i}")),
+                        name.clone(),
+                        if selected { ACCENT } else { MUTED },
+                    ).on_click(cx.listener(move |app, _, _, cx| {
+                        app.anim2d_ui.action = Some(name.clone());
+                        app.anim2d_ui.frame = None;
+                        app.anim2d_ui.onion = None;
+                        cx.notify();
+                    })));
+                }
+                if let (Some(act), Some(studio)) = (
+                    cur.as_ref().and_then(|name| spec.actions.iter().find(|a| &a.name == name)),
+                    studio.as_ref(),
+                ) {
+                    detail = detail
+                        .child(desk.heading("Frames", "Frames"))
+                        .child(actions)
+                        .child(self.anim2d_frames(studio, &e, &spec, act, cx));
+                }
+
+                detail = detail
+                    .child(desk.heading("Timing", "Timing and generation"))
+                    .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+                        "{}  ·  {:?}  ·  {} px/unit",
+                        spec.base, spec.pivot, spec.pixels_per_unit,
+                    )));
                 for (ai, a) in spec.actions.iter().enumerate() {
                     let on_disk = e.frames.iter().find(|(n, _)| n == &a.name).map(|(_, k)| *k).unwrap_or(0);
                     let sel = cur.as_deref() == Some(a.name.as_str());
-                    let (n1, n2, n3, n4) = (a.name.clone(), a.name.clone(), a.name.clone(), a.name.clone());
+                    let (n2, n3, n4) = (a.name.clone(), a.name.clone(), a.name.clone());
                     let (s1, s2, s3, s4, s5) = (spec.clone(), spec.clone(), spec.clone(), spec.clone(), spec.clone());
                     detail = detail.child(
                         div()
                             .flex()
-                            .gap_2()
+                            .flex_wrap()
+                            .gap_1()
                             .items_center()
                             .p_1()
                             .rounded_sm()
                             .bg(rgb(if sel { PANEL2 } else { PANEL }))
-                            .child(div().id(("a2-act", ai as u64)).w(px(80.)).text_sm().text_color(rgb(TEXT)).cursor_pointer().child(a.name.clone()).on_click(cx.listener(move |this, _, _, cx| {
-                                this.anim2d_ui.action = Some(n1.clone());
-                                this.anim2d_ui.frame = None;
-                                this.anim2d_ui.onion = None;
-                                cx.notify();
-                            })))
+                            .child(div().text_sm().child(a.name.clone()))
                             .child(div().text_xs().text_color(rgb(MUTED)).child(timing_label(a)))
                             .child(chip(format!("{on_disk}/{}", a.frames), if on_disk as u32 == a.frames { OK } else if on_disk == 0 { ERR } else { WARN }))
                             .child(button(SharedString::from(format!("a2-fps-{ai}")), "fps −", MUTED).on_click(cx.listener(move |this, _, _, cx| {
@@ -674,13 +694,6 @@ impl StudioApp {
                     );
                 }
 
-                if let (Some(act), Some(studio)) = (
-                    cur.as_ref().and_then(|name| spec.actions.iter().find(|a| &a.name == name)),
-                    studio.as_ref(),
-                ) {
-                    detail = detail.child(self.anim2d_frames(studio, &e, &spec, act, cx));
-                }
-
                 let (p1, p2, p3, p4) = (spec.clone(), spec.clone(), spec.clone(), spec.clone());
                 let has_rig = spec.rig.as_ref().is_some_and(|r| !r.parts.is_empty());
                 detail = detail.child(desk.heading("Sheet and rig", "Sheet and rig")).child(
@@ -722,7 +735,7 @@ impl StudioApp {
                 )));
             }
         } else if root.is_some() {
-            detail = detail.child(div().text_xs().text_color(rgb(MUTED)).child("No 2D animation sets yet — create one from a base sprite on the left."));
+            detail = detail.child(div().text_xs().text_color(rgb(MUTED)).child("Create an animation set from a base sprite."));
         }
 
         if let Some((set, acts, n)) = self.anim2d_ui.confirm.clone() {
@@ -768,14 +781,11 @@ impl StudioApp {
             })));
         }
 
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(div().text_xs().text_color(rgb(MUTED)).child(
-                "Frame animations from one base sprite: Generate (OpenAI image edits with the base as reference — paid, confirmed per run) → frames aligned on a shared pivot and locked to the base palette → filmstrip, holds, fps, onion skin → pack & import (clips + Animator) → optional cut-out rig.",
-            ))
-            .child(div().flex().gap_3().when(self.nav.window_width < 1100., |d| d.flex_col()).child(list).child(detail.when(self.nav.window_width < 1100., |d| d.flex_none().w_full())))
+        div().flex().flex_col().gap_2()
+            .child(list)
+            .child(detail)
+            .child(desk.heading("New set", "New set"))
+            .child(new_set)
     }
 }
 
