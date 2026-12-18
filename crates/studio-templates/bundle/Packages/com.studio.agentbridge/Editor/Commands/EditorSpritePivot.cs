@@ -22,6 +22,7 @@ namespace Studio.AgentBridge
         static JObject pendingPivot;
         static double pivotExpires;
         static readonly Dictionary<int,PivotUndo> pivotUndo=new Dictionary<int,PivotUndo>();
+        static readonly Dictionary<string,PivotRestore> pivotRestores=new Dictionary<string,PivotRestore>();
 
         sealed class PivotAsset
         {
@@ -34,6 +35,12 @@ namespace Studio.AgentBridge
         sealed class PivotUndo
         {
             public JObject Before, After;
+        }
+
+        sealed class PivotRestore
+        {
+            public JObject Previous, Desired;
+            public double Deadline;
         }
 
         static Vector2 PivotValue(JToken value)
@@ -174,31 +181,43 @@ namespace Studio.AgentBridge
         {
             if (info.undoName!=PivotUndoName || !pivotUndo.TryGetValue(info.undoGroup,out var change))
                 return;
-            var previous=info.isRedo ? change.Before : change.After;
             var desired=info.isRedo ? change.After : change.Before;
-            EditorApplication.delayCall+=()=>
-            {
-                try
-                {
-                    string path=(string)desired["path"];
-                    if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling ||
-                        EditorApplication.isUpdating || PrefabStageUtility.GetCurrentPrefabStage()!=null)
-                        return;
-                    var asset=CheckPivot(path,true);
-                    var state=asset.State;
-                    if (!EditorUtility.IsDirty(asset.Importer) || !SamePivotIdentity(desired,state) ||
-                        !JToken.DeepEquals(previous["metadata"],state["metadata"]) ||
-                        !JToken.DeepEquals(desired["settings"],state["settings"]) ||
-                        !PivotMatches(state["draft"],PivotValue(desired["draft"])) ||
-                        !AssetDatabase.IsOpenForEdit(path+".meta"))
-                        return;
-                    asset.Importer.SaveAndReimport();
-                }
-                catch (Exception)
-                {
-                    Debug.LogWarning("MAGS could not verify the sprite after Undo or Redo. Inspect its import settings.");
-                }
+            var restore=new PivotRestore {
+                Previous=info.isRedo ? change.Before : change.After,
+                Desired=desired,Deadline=EditorApplication.timeSinceStartup+3
             };
+            if (pivotRestores.Count==0) EditorApplication.update+=CompletePivotRestore;
+            pivotRestores[(string)desired["path"]]=restore;
+        }
+
+        static void CompletePivotRestore()
+        {
+            var next=pivotRestores.First();
+            var restore=next.Value;
+            bool unusable=EditorApplication.timeSinceStartup>=restore.Deadline ||
+                EditorApplication.isPlayingOrWillChangePlaymode || PrefabStageUtility.GetCurrentPrefabStage()!=null;
+            // Native Undo can arrive during an importer preview update. Wait
+            // until the Editor settles, then verify once before doing a write.
+            if (!unusable && (EditorApplication.isCompiling || EditorApplication.isUpdating)) return;
+            pivotRestores.Remove(next.Key);
+            if (pivotRestores.Count==0) EditorApplication.update-=CompletePivotRestore;
+            if (unusable) return;
+            try
+            {
+                var asset=CheckPivot(next.Key,true);
+                var state=asset.State;
+                if (!EditorUtility.IsDirty(asset.Importer) || !SamePivotIdentity(restore.Desired,state) ||
+                    !JToken.DeepEquals(restore.Previous["metadata"],state["metadata"]) ||
+                    !JToken.DeepEquals(restore.Desired["settings"],state["settings"]) ||
+                    !PivotMatches(state["draft"],PivotValue(restore.Desired["draft"])) ||
+                    !AssetDatabase.IsOpenForEdit(next.Key+".meta"))
+                    return;
+                asset.Importer.SaveAndReimport();
+            }
+            catch (Exception)
+            {
+                Debug.LogWarning("MAGS could not verify the sprite after Undo or Redo. Inspect its import settings.");
+            }
         }
 #else
         internal const bool SpritePivotAvailable=false;

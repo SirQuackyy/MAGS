@@ -1026,6 +1026,8 @@ impl StudioApp {
             && !(repository && matches!(cmd, Command::Branch(_) | Command::Row(_)))
             && !(preview && self.tab == Tab::Cutscenes && self.storyboard_trim_armed()
                  && matches!(cmd, Command::Undo | Command::Redo | Command::Save))
+            && !(matches!(cmd, Command::Undo | Command::Redo)
+                 && self.editor.sprite_pivot_history(Some(w.window_handle())))
             && !(preview && matches!(cmd, Command::Branch(_)))
             && !(preview && self.tab == Tab::Cutscenes && matches!(cmd, Command::Row(_)))
             && !(music && matches!(cmd, Command::Branch(_) | Command::Row(_)))
@@ -1602,8 +1604,10 @@ impl StudioApp {
             Command::Undo | Command::Redo | Command::Save | Command::SaveAs
                 if !playing
                     && e.modern
-                    && (self.tab == Tab::Home || e.dock.scene_focus)
-                    && matches!(e.panel, Panel::Hierarchy | Panel::Scene | Panel::Inspector) =>
+                    && (((self.tab == Tab::Home || e.dock.scene_focus)
+                        && matches!(e.panel, Panel::Hierarchy | Panel::Scene | Panel::Inspector))
+                        || (matches!(cmd, Command::Undo | Command::Redo)
+                            && e.sprite_pivot_history(cx.active_window()))) =>
             {
                 let args = if cmd == Command::SaveAs {
                     let active = self.backend.studio();

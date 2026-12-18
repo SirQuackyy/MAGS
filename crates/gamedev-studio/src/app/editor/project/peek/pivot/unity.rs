@@ -223,6 +223,37 @@ impl Peek {
     }
 }
 
+impl Editor {
+    pub(in crate::app::editor) fn sprite_pivot_history(
+        &self,
+        window: Option<gpui::AnyWindowHandle>,
+    ) -> bool {
+        let owner = if self.detached(Group::Assets) {
+            self.windows.panes[Group::Assets as usize]
+                .as_ref()
+                .map(|pane| pane.handle)
+        } else {
+            self.windows.main
+        };
+        owner.is_some()
+            && window == owner
+            && self.project_focused()
+            && !self.busy
+            && self.connected
+            && self.state["playing"] == false
+            && self.state["assetSpritePivot"] == true
+            && self.project.form.is_none()
+            && self.project.peek.as_ref().is_some_and(|peek| {
+                !peek.unity_pivot.busy()
+                    && peek.unity_pivot.current.as_ref().is_some_and(|r| {
+                        r.applied
+                            && self.state["epoch"] == r.epoch
+                            && peek.pivot == Some(r.proposed)
+                    })
+            })
+    }
+}
+
 impl StudioApp {
     fn run_project_pivot(
         &mut self,
