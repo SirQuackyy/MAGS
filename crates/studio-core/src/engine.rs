@@ -3114,7 +3114,7 @@ impl Studio {
                                     } else if ["unity-scratch-wait", "unity-editor-wait"].iter().all(|kind|
                                         self.db.meta_get(&format!("{kind}:{idea}")).ok().flatten().is_none())
                                     {
-                                        let _ = self.db.meta_set(&format!("unity-verifier:{idea}"), verification::POLICY);
+                                        let _ = self.db.meta_set(&format!("unity-verifier:{idea}"), verification::policy_for(&idea));
                                     }
                                     r.gate_violations.push(format!("Required executable checks: {e:#}"));
                                     checks.push(Check::blocked(Gate::Integration));
@@ -3162,7 +3162,7 @@ impl Studio {
                             let gate=if failure.starts_with("Required QA evidence missing") {
                                 // A completed test process is not proof of all required cases.
                                 // Do not poll a known veto until the evidence changes.
-                                let _=self.db.meta_set(&format!("unity-verifier:{idea}"),verification::POLICY);
+                                let _=self.db.meta_set(&format!("unity-verifier:{idea}"),verification::policy_for(&idea));
                                 Gate::Integration
                             } else if failure.contains("output") || failure.contains("artifact") {
                                 Gate::Tasks

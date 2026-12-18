@@ -3,6 +3,8 @@
 use super::*;
 pub(super) mod storage;
 mod suite;
+mod review_fixture;
+pub(super) use review_fixture::{policy_for, review_policy};
 mod acceptance;
 mod archive;
 pub(super) use archive::cached_lfs;
@@ -115,6 +117,7 @@ fn is_zero(n: &usize) -> bool {
 }
 #[derive(Default)]
 struct Required {
+    review: Option<review_fixture::ReviewFixture>,
     external: BTreeSet<String>,
     attested: BTreeSet<(String, String)>,
     stages: BTreeSet<String>,
@@ -795,6 +798,11 @@ impl Studio {
                 }
             }
         }
+        if task.is_none() && followup.is_none() && row.gate == crate::blueprint::GateState::Approved {
+            if let Some(bp) = bp.as_ref() {
+                review_fixture::ReviewFixture::for_final(self, id, bp, head, &mut required)?;
+            }
+        }
         Ok(required)
     }
     #[cfg(test)]
@@ -892,8 +900,12 @@ impl Studio {
         let root = self.paths.root.clone();
         let sha = head.to_string();
         let fixture = cfg!(test) && cfg.version == "fixture-runner";
-        let (dir, hashes, needed) =
+        let (dir, mut hashes, needed) =
             tokio::task::spawn_blocking(move || export_using_cache(&root, &sha, None, 0, fixture)).await??;
+        if let Some(review) = &required.review {
+            dir.ensure_current()?;
+            review.install(&self.paths.root, head, dir.path(), &mut hashes)?;
+        }
         if !fixture && !storage::archive_ready(&self.paths.root) {
             return Err(storage::Hold { needed }.into());
         }
@@ -1003,6 +1015,11 @@ impl Studio {
                 archive::regular(&xml)?;
                 let text = fs::read_to_string(&xml)
                     .map_err(|error| storage::classify_io(error.into(), needed))?;
+                if key == "edit-mode" {
+                    if let Some(review) = &required.review {
+                        review.check_titles(&text)?;
+                    }
+                }
                 let assessed = suite(&text, required.names.get(key)).with_context(|| {
                     format!("{stage} verification incomplete. See {}", xml.display())
                 })?;
@@ -1120,6 +1137,11 @@ impl Studio {
                 archive::regular(&xml)?;
                 let text = fs::read_to_string(&xml)
                     .with_context(|| format!("Missing {name} results. Recheck the merge."))?;
+                if key == "edit-mode" {
+                    if let Some(review) = &required.review {
+                        review.check_titles(&text)?;
+                    }
+                }
                 let assessed = suite(&text, required.names.get(key))?;
                 ensure!(
                     run.xml.as_deref() == Some(crate::phone_assets::digest(&text).as_str())

@@ -269,11 +269,12 @@ impl Studio {
                     'merge-recheck:'||i.id,'mags-drain:'||i.id)
                     OR (key='merge-repair:'||i.id AND CASE WHEN json_valid(value)
                         THEN coalesce(json_extract(value,'$.stage'),'') NOT IN ('passed','inspected','remaining') ELSE 1 END)
-                    OR (key='unity-verifier:'||i.id AND value=?1
+                    OR (key='unity-verifier:'||i.id AND value=CASE WHEN i.id=?2 THEN ?3 ELSE ?1 END
                         AND NOT EXISTS(SELECT 1 FROM meta s WHERE s.key IN ('unity-scratch-wait:'||i.id, 'unity-editor-wait:'||i.id))))
                 ORDER BY (SELECT releases FROM workflow_state_v2 WHERE idea=i.id) DESC,
                     (SELECT downstream FROM workflow_state_v2 WHERE idea=i.id) DESC, i.seq")?;
-            let ids=q.query_map([verification::POLICY],|r| r.get::<_,String>(0))?
+            let (review_id, review_policy) = verification::review_policy();
+            let ids=q.query_map([verification::POLICY, review_id, review_policy],|r| r.get::<_,String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(ids)
         })?;
@@ -288,7 +289,7 @@ impl Studio {
                 // workflow changed, discard this retry and require a fresh review.
                 if pending.workflow_pin != pin {
                     self.db.meta_delete(&format!("unity-editor-wait:{id}"))?;
-                    self.db.meta_set(&format!("unity-verifier:{id}"),verification::POLICY)?;
+                    self.db.meta_set(&format!("unity-verifier:{id}"),verification::policy_for(&id))?;
                     continue;
                 }
                 if self.verification_editor(&id).is_err() { continue; }
@@ -350,7 +351,7 @@ impl Studio {
                     && !self.db.manually_paused(&id,None)? && !e.to_string().contains("already executing")
                     && self.db.meta_get(&format!("unity-scratch-wait:{id}"))?.is_none()
                     && self.executable_wait(&id)?.is_none() {
-                    self.db.meta_set(&format!("unity-verifier:{id}"),verification::POLICY)?;
+                    self.db.meta_set(&format!("unity-verifier:{id}"),verification::policy_for(&id))?;
                     self.db.meta_delete(&storage_retry)?;
                 }
                 self.log(Level::Warn,"revalidation",format!("{id} · {e:#}"));
