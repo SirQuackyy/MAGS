@@ -3,6 +3,8 @@
 use super::*;
 use studio_core::review::ImportReceipt;
 
+mod sheet_install;
+
 type Revision = (forge::Origin, ImportReceipt);
 
 pub(super) struct Failure {
@@ -18,6 +20,7 @@ pub(super) struct Snapshot {
     displayed: Revision,
     older: Option<Revision>,
     newer: Option<Revision>,
+    install: Option<sheet_install::State>,
     _temp: Option<tempfile::TempDir>,
 }
 
@@ -34,6 +37,7 @@ impl Variants {
         mut decoded: Set,
         older: Option<Revision>,
         newer: Option<Revision>,
+        sprite_sheet: bool,
         cx: &mut Context<StudioApp>,
     ) -> Result<()> {
         let back = self
@@ -95,6 +99,7 @@ impl Variants {
             displayed,
             older,
             newer,
+            install: sprite_sheet.then(sheet_install::State::default),
             _temp: temp,
         });
         self.choose(index, cx);
@@ -144,7 +149,7 @@ impl StudioApp {
                         recipe::decode(displayed.0.source.clone(), &file.bytes, true, None)?
                     };
                     forge::recheck_approval(&root, &displayed.0, &displayed.1, scope)?;
-                    anyhow::Ok((displayed, decoded, file.older, file.newer))
+                    anyhow::Ok((displayed, decoded, file.older, file.newer, file.sprite_sheet))
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
@@ -156,8 +161,8 @@ impl StudioApp {
                     return;
                 }
                 v.busy = None;
-                if let Err(err) = result.and_then(|(r, decoded, older, newer)| {
-                    v.show_snapshot(r, decoded, older, newer, cx)
+                if let Err(err) = result.and_then(|(r, decoded, older, newer, sprite_sheet)| {
+                    v.show_snapshot(r, decoded, older, newer, sprite_sheet, cx)
                 }) {
                     v.archive_error = Some(Failure {
                         message: format!("History unavailable · {err}"),

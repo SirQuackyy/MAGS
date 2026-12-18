@@ -7,7 +7,7 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 
 mod sheet;
-pub use sheet::stage_sprite_sheet;
+pub use sheet::{reviewed_sheet_inputs, stage_sprite_sheet};
 
 pub const LIMIT: u64 = 32 * 1024 * 1024;
 const SERIES: &str = "forge";
@@ -404,19 +404,7 @@ pub fn preview_revision(
         }
     }
     let item = q.db.review_item(shown.id)?.ok_or(ApprovalChanged)?;
-    let sheet = sheet::Sheet::read(&item)?;
-    if let Some(sheet) = &sheet {
-        let files = included_files(&item)?;
-        sheet.verify_companions(&files)?;
-        ensure!(shown.files == files.len() + 1, "The receipt lost a sheet file");
-        let manifest = crate::review_diff::revision_media(
-            root, &shown.commit, &dest.with_file_name(&files[0].name), None, None, LIMIT,
-        )?;
-        ensure!(
-            manifest.len() as u64 == files[0].bytes && digest(&manifest) == files[0].sha256,
-            "The approved manifest failed SHA-256 verification"
-        );
-    }
+    let sprite_sheet = sheet::approved_manifest(&q.root, &item, shown)?.is_some();
     drop(q);
     let bytes = crate::review_diff::revision_media(root, &shown.commit, dest, None, None, LIMIT)?;
     ensure!(
@@ -425,7 +413,7 @@ pub fn preview_revision(
     );
     Ok(ApprovedFile {
         bytes,
-        sprite_sheet: sheet.is_some(),
+        sprite_sheet,
         older,
         newer,
     })
@@ -933,6 +921,26 @@ mod tests {
             .unwrap_err().is::<ApprovalChanged>());
         assert_eq!(approved_preview(root, &origin, &old).unwrap().bytes, atlas);
         recheck_approval(root, &origin, &latest, ApprovalScope::Catalog).unwrap();
+    }
+
+    #[test]
+    fn reviewed_install_uses_current_approved_files_on_the_receipt_branch() {
+        let (tmp, origin, atlas, manifest) = sheet_fixture();
+        let root = tmp.path();
+        let draft = send_sheet(root, &origin, &atlas, &manifest).unwrap();
+        let receipt = approve(root, &draft).unwrap();
+        let plan = reviewed_sheet_inputs(root, &origin, &receipt, true).unwrap();
+        assert_eq!(plan["sheet"], receipt.destination);
+        assert_eq!(plan["sheetSha256"], digest(&atlas));
+        assert_eq!(plan["manifestSha256"], digest(&manifest));
+        assert_eq!(plan["controller"], true);
+
+        let json = root.join(plan["manifest"].as_str().unwrap());
+        fs::write(&json, b"changed").unwrap();
+        assert!(reviewed_sheet_inputs(root, &origin, &receipt, false).is_err());
+        fs::write(json, manifest).unwrap();
+        git(root, &["checkout", "-qb", "other"]).unwrap();
+        assert!(reviewed_sheet_inputs(root, &origin, &receipt, false).is_err());
     }
 
     #[test]

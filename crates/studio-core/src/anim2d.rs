@@ -822,6 +822,36 @@ impl Studio {
         Ok(r)
     }
 
+    /// Review or install clips from a Forge receipt through the attached Editor.
+    pub async fn anim2d_reviewed_install(
+        &self,
+        origin: crate::review::forge::Origin,
+        receipt: crate::review::ImportReceipt,
+        controller: bool,
+        expected: Option<String>,
+    ) -> Result<Value> {
+        let b = bridge_for(self);
+        if !b.is_online() {
+            bail!("Open this project in Unity to review the sprite sheet importer");
+        }
+        let root = self.paths.root.clone();
+        let mut input = tokio::task::spawn_blocking(move || {
+            crate::review::forge::reviewed_sheet_inputs(&root, &origin, &receipt, controller)
+        }).await??;
+        let applying = expected.is_some();
+        if let Some(token) = expected {
+            input["op"] = json!("apply");
+            input["expected"] = json!(token);
+        } else {
+            input["op"] = json!("review");
+        }
+        let result = b.call("sprite_sheet_install_reviewed", input, &studio_opts(90)).await?.into_result()?;
+        if applying {
+            self.log(Level::Info, "anim2d", format!("Installed approved sprite sheet {}", result["sheet"]));
+        }
+        Ok(result)
+    }
+
     pub async fn anim2d_rig(&self, plan: Value) -> Result<Value> {
         let b = bridge_for(self);
         if !b.is_online() {

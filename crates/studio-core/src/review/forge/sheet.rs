@@ -50,6 +50,73 @@ impl Sheet {
     }
 }
 
+pub(super) fn approved_manifest(
+    root: &Path,
+    item: &ReviewItem,
+    receipt: &ImportReceipt,
+) -> Result<Option<(PathBuf, IncludedFile)>> {
+    let Some(sheet) = Sheet::read(item)? else {
+        return Ok(None);
+    };
+    let mut files = included_files(item)?;
+    sheet.verify_companions(&files)?;
+    ensure!(
+        receipt.files == files.len() + 1,
+        "The receipt lost a sheet file"
+    );
+    let file = files.remove(0);
+    let path = Path::new(&receipt.destination).with_file_name(&file.name);
+    let data = crate::review_diff::revision_media(root, &receipt.commit, &path, None, None, LIMIT)?;
+    ensure!(
+        data.len() as u64 == file.bytes && digest(&data) == file.sha256,
+        "The approved manifest failed SHA-256 verification"
+    );
+    Ok(Some((path, file)))
+}
+
+/// Recheck the selected local approval and today's project files before
+/// asking the attached Editor to preview or install clips.
+pub fn reviewed_sheet_inputs(
+    root: &Path,
+    origin: &Origin,
+    receipt: &ImportReceipt,
+    controller: bool,
+) -> Result<serde_json::Value> {
+    let q = checked_approval(root, origin, receipt, ApprovalScope::Catalog)?;
+    let item = q.db.review_item(receipt.id)?.ok_or(ApprovalChanged)?;
+    let base = import::target(&q.root)?.context("Select the branch that approved this sheet")?;
+    let repo = git2::Repository::open(&q.root)?;
+    ensure!(
+        base.branch == receipt.branch
+            && (base.head == receipt.commit
+                || repo.graph_descendant_of(
+                    git2::Oid::from_str(&base.head)?,
+                    git2::Oid::from_str(&receipt.commit)?,
+                )?),
+        "The approval is outside the history of this project branch"
+    );
+    let (manifest, record) =
+        approved_manifest(&q.root, &item, receipt)?.context("Select an approved sprite sheet")?;
+    let atlas = read_source(&q.root, Path::new(&receipt.destination))?;
+    let json = read_source(&q.root, &manifest)?;
+    ensure!(
+        digest(&atlas) == receipt.sha256 && digest(&json) == record.sha256,
+        "The approved sheet files changed in Project. Review the current files."
+    );
+    validate(&atlas, &json)?;
+    let relative = manifest
+        .to_str()
+        .context("Non-Unicode manifest path")?
+        .replace('\\', "/");
+    Ok(serde_json::json!({
+        "sheet": receipt.destination,
+        "sheetSha256": receipt.sha256,
+        "manifest": relative,
+        "manifestSha256": record.sha256,
+        "controller": controller,
+    }))
+}
+
 fn validate(atlas: &[u8], manifest: &[u8]) -> Result<SheetDoc> {
     ensure!(
         [atlas, manifest]

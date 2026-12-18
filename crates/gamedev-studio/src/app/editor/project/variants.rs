@@ -1019,7 +1019,7 @@ impl StudioApp {
             return Some(panel);
         }
         if v.archived() {
-            return Some(panel.child(self.history_controls(cx)));
+            return Some(panel.children(self.approved_sheet_controls(cx)).child(self.history_controls(cx)));
         }
         let action = |tag: &'static str, text: &'static str, act: Act, cx: &mut Context<Self>| {
             let btn = if act == Act::Discard {
