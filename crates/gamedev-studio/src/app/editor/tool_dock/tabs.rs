@@ -595,6 +595,7 @@ pub(in crate::app::editor) struct MovingTab {
     token: Arc<()>,
     group: TabGroup,
     tab: Tab,
+    pub(super) window: gpui::AnyWindowHandle,
     #[cfg(target_os = "macos")]
     source: TabDrag,
     #[cfg(target_os = "macos")]
@@ -661,7 +662,7 @@ impl TabDrag {
                         s.editor.dock.scene_focus = false;
                         s.editor.dock.leave_asset_row();
                         s.editor.dock.moving_tab = Some(MovingTab {
-                            token: token.clone(), group: source.group, tab: source.tab,
+                            token: token.clone(), group: source.group, tab: source.tab, window: source.window,
                             #[cfg(target_os = "macos")]
                             source: source.clone(),
                             #[cfg(target_os = "macos")]

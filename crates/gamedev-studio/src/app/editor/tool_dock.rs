@@ -183,6 +183,19 @@ impl Dock {
         panel.is_some() || tab.is_some()
     }
 
+    pub(super) fn cancel_tab_drag_from(&mut self, window: gpui::AnyWindowHandle) -> bool {
+        if self.moving_tab.as_ref().is_none_or(|drag| drag.window != window) {
+            return false;
+        }
+        self.moving_tab = None;
+        true
+    }
+
+    pub(super) fn cancel_main_drag_from(&mut self, window: gpui::AnyWindowHandle) -> bool {
+        let canceled_panel = self.moving.take().is_some();
+        self.cancel_tab_drag_from(window) || canceled_panel
+    }
+
     #[cfg(test)]
     pub(super) fn show_asset_row(&mut self, tab: Option<Tab>) {
         self.show_asset_placement(tab, false);

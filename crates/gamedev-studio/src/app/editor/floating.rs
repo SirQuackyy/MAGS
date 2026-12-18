@@ -469,8 +469,11 @@ impl Editor {
                                         Assets => e.lower,
                                         _ => e.panel,
                                     };
-                                } else if group == Inspector {
-                                    e.finish(false)
+                                } else {
+                                    e.dock.cancel_tab_drag_from(handle);
+                                    if group == Inspector {
+                                        e.finish(false);
+                                    }
                                 }
                                 cx.notify();
                             });
