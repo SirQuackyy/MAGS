@@ -53,8 +53,16 @@ pub(crate) fn classify_io(error: anyhow::Error, needed: u64) -> anyhow::Error {
 }
 
 pub(crate) fn check_job_storage(project: &Path, needed: u64) -> bool {
-    archive_ready(project) && roots().filter_map(|root| fs::canonicalize(root).ok())
-            .any(|root| available(&root).is_ok_and(|bytes| bytes >= needed))
+    archive_ready(project) && scratch_capacity().is_ok_and(|bytes| bytes >= needed)
+}
+
+pub(super) fn scratch_capacity() -> Result<u64> {
+    roots()
+        .filter_map(|root| fs::canonicalize(root).ok())
+        .filter(|root| root.is_dir())
+        .filter_map(|root| available(&root).ok())
+        .max()
+        .context("No verification scratch directory is available")
 }
 
 pub(super) fn archive_ready(project: &Path) -> bool {
@@ -76,7 +84,58 @@ pub(super) fn required_space(input_bytes: u64, files: usize) -> u64 {
     (4 * GIB).max(input.saturating_mul(3).saturating_add(2 * GIB))
 }
 
-pub(super) fn select_scratch(required: u64) -> Result<tempfile::TempDir> {
+pub(super) struct Scratch {
+    identity: same_file::Handle,
+    dir: tempfile::TempDir,
+    needed: u64,
+}
+
+impl Scratch {
+    pub(super) fn pin(mut dir: tempfile::TempDir, needed: u64) -> Result<Self> {
+        match same_file::Handle::from_path(dir.path()) {
+            Ok(identity) => Ok(Self { identity, dir, needed }),
+            Err(error) => {
+                dir.disable_cleanup(true);
+                Err(changed_scratch(needed).context(error))
+            }
+        }
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    pub(super) fn ensure_current(&self) -> Result<()> {
+        if same_file::Handle::from_path(self.path()).is_ok_and(|current| current == self.identity) {
+            return Ok(());
+        }
+        Err(changed_scratch(self.needed))
+    }
+
+    pub(super) async fn invalidated(&self) -> anyhow::Error {
+        loop {
+            if let Err(error) = self.ensure_current() {
+                return error;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if self.ensure_current().is_err() {
+            // The pathname may now designate someone else's files.
+            self.dir.disable_cleanup(true);
+        }
+    }
+}
+
+fn changed_scratch(needed: u64) -> anyhow::Error {
+    anyhow::Error::new(Hold { needed }).context("Unity verification scratch directory was disconnected or replaced")
+}
+
+pub(super) fn select_scratch(required: u64) -> Result<Scratch> {
     select(roots(), required, available)
 }
 
@@ -84,8 +143,9 @@ fn select(
     candidates: impl IntoIterator<Item = PathBuf>,
     required: u64,
     probe: impl Fn(&Path) -> Result<u64>,
-) -> Result<tempfile::TempDir> {
+) -> Result<Scratch> {
     let mut largest = None;
+    let mut replaced = false;
     for path in candidates {
         let Ok(root) = fs::canonicalize(path) else {
             continue;
@@ -93,7 +153,13 @@ fn select(
         if !root.is_dir() {
             continue;
         }
+        let Ok(identity) = same_file::Handle::from_path(&root) else { continue };
+        let still_mounted = || same_file::Handle::from_path(&root).is_ok_and(|current| current == identity);
         let Ok(free) = probe(&root) else { continue };
+        if !still_mounted() {
+            replaced = true;
+            continue;
+        }
         largest = Some(largest.unwrap_or(0).max(free));
         if free >= required {
             // Create the actual export directory, then recheck capacity on
@@ -104,11 +170,20 @@ fn select(
             else {
                 continue;
             };
-            if let Ok(after) = probe(dir.path()) {
-                if after >= required { return Ok(dir); }
+            let Ok(scratch) = Scratch::pin(dir, required) else { continue };
+            let after = probe(scratch.path());
+            if !still_mounted() || scratch.ensure_current().is_err() {
+                replaced = true;
+                continue;
+            }
+            if let Ok(after) = after {
+                if after >= required { return Ok(scratch); }
                 largest = Some(after);
             }
         }
+    }
+    if replaced {
+        return Err(changed_scratch(required));
     }
     if largest.is_some_and(|free| free < required) {
         return Err(Hold { needed: required }.into());
@@ -182,10 +257,39 @@ mod tests {
     }
 
     #[test]
+    fn replaced_scratch_does_not_become_writable_or_get_deleted() -> Result<()> {
+        let test = tempfile::tempdir()?;
+        let preferred = test.path().canonicalize()?.join("mounted");
+        let displaced = test.path().join("displaced");
+        let fallback = test.path().canonicalize()?.join("fallback");
+        fs::create_dir(&preferred)?;
+        fs::create_dir(&fallback)?;
+        let scratch = select([preferred.clone(), fallback.clone()], 4 * GIB, |path| {
+            if path == preferred {
+                fs::rename(&preferred, &displaced)?;
+                fs::create_dir(&preferred)?;
+            }
+            Ok(5 * GIB)
+        })?;
+        assert_eq!(scratch.path().parent(), Some(fallback.as_path()));
+        assert_eq!(fs::read_dir(&preferred)?.count(), 0);
+
+        let original = scratch.path().to_owned();
+        fs::rename(&original, test.path().join("original-export"))?;
+        fs::create_dir(&original)?;
+        fs::write(original.join("unrelated"), b"preserve")?;
+        let error = scratch.ensure_current().expect_err("replacement must be refused");
+        assert_eq!(needed_from_report(&format!("{error:#}")), Some(4 * GIB));
+        drop(scratch);
+        assert_eq!(fs::read(original.join("unrelated"))?, b"preserve");
+        Ok(())
+    }
+
+    #[test]
     fn low_storage_pauses_with_clear_estimates() -> Result<()> {
         let scratch = tempfile::tempdir()?;
         let result = select([scratch.path().to_path_buf()], 4 * GIB, |_| Ok(2 * GIB));
-        let error = result.unwrap_err().to_string();
+        let error = result.err().expect("low storage must hold verification").to_string();
         assert_eq!(needed_from_report(&error), Some(4 * GIB));
         assert_eq!(fs::read_dir(scratch.path())?.count(), 0);
         assert_eq!(required_space(0, 0), 4 * GIB);

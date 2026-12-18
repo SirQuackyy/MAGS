@@ -12,6 +12,14 @@ pub(super) struct WarmLease {
     version: String,
     bridge_version: Option<String>,
 }
+
+impl Drop for WarmLease {
+    fn drop(&mut self) {
+        // A child forked on another thread can briefly retain the descriptor.
+        let _ = self._lock.unlock();
+    }
+}
+
 pub(super) fn version_at(project: &Path) -> Result<String> {
     let settings = std::fs::read_to_string(project.join("ProjectSettings/ProjectVersion.txt"))?;
     settings

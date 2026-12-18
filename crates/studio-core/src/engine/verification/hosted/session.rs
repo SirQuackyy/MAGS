@@ -123,13 +123,12 @@ impl HostedSession {
             let project = self.project.clone();
             let editor_config = self.editor_config.clone();
             self.probe = Some(tokio::spawn(async move {
-                let (editor, environment) = tokio::task::spawn_blocking(move || -> Result<_> {
+                tokio::task::spawn_blocking(move || -> Result<_> {
                     let editor = UnityBridge::new(&project, editor_config).launch_executable()?;
                     let environment = candidate_environment(&editor)?;
-                    Ok((editor, environment))
-                }).await??;
-                let free = crate::doctor::free_bytes(&std::env::temp_dir()).await?;
-                Ok(Ready { editor, environment, free })
+                    let free = storage::scratch_capacity()?;
+                    Ok(Ready { editor, environment, free })
+                }).await?
             }));
             self.next_probe = Instant::now() + PROBE_INTERVAL;
         }

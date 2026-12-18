@@ -194,8 +194,9 @@ fn export_using_cache(
     root: &Path,
     head: &str,
     lfs_objects: Option<&Path>,
+    minimum_scratch: u64,
     fixture: bool,
-) -> Result<(tempfile::TempDir, BTreeMap<String, String>, u64)> {
+) -> Result<(storage::Scratch, BTreeMap<String, String>, u64)> {
     let repo = Repository::open(root)?;
     let files = project_graph::files(&repo, head, input_roots())?;
     ensure!(
@@ -217,10 +218,10 @@ fn export_using_cache(
         } else { len as u64 };
         bytes = bytes.saturating_add(expanded);
     }
-    let needed = storage::required_space(bytes, files.len());
+    let needed = storage::required_space(bytes, files.len()).max(minimum_scratch);
     // Synthetic verifier fixtures write only a few files and do not import Unity assets.
     let dir = if cfg!(test) && fixture {
-        tempfile::tempdir()?
+        storage::Scratch::pin(tempfile::tempdir()?, needed)?
     } else {
         storage::select_scratch(needed)?
     };
@@ -234,6 +235,7 @@ fn export_using_cache(
                         .all(|c| !matches!(c, "" | "." | ".." | ".git")),
                 "Invalid Unity input"
             );
+            dir.ensure_current()?;
             let target = dir.path().join(&path);
             fs::create_dir_all(target.parent().unwrap())?;
             let b = repo.find_blob(oid)?;
@@ -258,32 +260,8 @@ fn export_using_cache(
         }
         Ok(hashes)
     })();
+    dir.ensure_current()?;
     Ok((dir, write_files.map_err(|error| storage::classify_io(error, needed))?, needed))
-}
-
-const GIB: u64 = 1024 * 1024 * 1024;
-
-fn scratch_budget(checkout_bytes: u64) -> u64 {
-    // Checkout plus estimated imports, with headroom for logs and the OS.
-    checkout_bytes.saturating_mul(2).saturating_add(2 * GIB)
-}
-
-fn scratch_using_cache(root: &Path, head: &str, lfs_objects: Option<&Path>) -> Result<u64> {
-    let repo = Repository::open(root)?;
-    let odb = repo.odb()?;
-    let mut bytes = 0u64;
-    for (path, oid) in project_graph::files(&repo, head, input_roots())? {
-        let (length, _) = odb.read_header(oid)?;
-        let mut size = length as u64;
-        if length <= 1024 {
-            let blob = repo.find_blob(oid)?;
-            if let Some((_, _, pinned_size)) = cached_lfs_with_cache(repo.commondir(), lfs_objects, blob.content(), &path)? {
-                size = pinned_size;
-            }
-        }
-        bytes = bytes.saturating_add(size);
-    }
-    Ok(scratch_budget(bytes))
 }
 
 fn unchanged(dir: &Path, expected: &BTreeMap<String, String>) -> Result<()> {
@@ -448,7 +426,7 @@ fn suite_issue(text: &str) -> Option<String> {
 
 async fn run_stage(
     exe: &Path,
-    dir: &Path,
+    scratch: &storage::Scratch,
     hashes: &BTreeMap<String, String>,
     logs: &Path,
     stage: &str,
@@ -458,6 +436,10 @@ async fn run_stage(
     _fixture: bool,
     active: Option<&(dyn Fn() -> bool + Sync)>,
 ) -> Result<(String, String, Option<String>, Vec<String>)> {
+    scratch.ensure_current()?;
+    let dir = scratch.path();
+    let temp = dir.join(".mags-temp");
+    fs::create_dir_all(&temp)?;
     let stream = logs.join(format!("{stage}.runner.log"));
     let log = logs.join(format!("{stage}.log"));
     let xml = logs.join(format!("{stage}.xml"));
@@ -468,6 +450,9 @@ async fn run_stage(
     let mut cmd = tokio::process::Command::new(exe);
     cmd.kill_on_drop(true)
         .current_dir(dir)
+        .env("TMPDIR", &temp)
+        .env("TMP", &temp)
+        .env("TEMP", &temp)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -489,22 +474,30 @@ async fn run_stage(
             .env("MAGS_FIXTURE_LOG", &stream)
             .env("MAGS_FIXTURE_XML", &xml);
     }
+    scratch.ensure_current()?;
     let mut child = cmd.spawn()?;
     let status = tokio::select! {
         biased;
+        error = scratch.invalidated() => {
+            let _ = child.kill().await;
+            return Err(error);
+        },
         _ = until_inactive(active) => {
             child.kill().await?;
             bail!("Hosted verification lease ended");
         },
         status = child.wait() => status?,
     };
+    scratch.ensure_current()?;
     if !status.success() {
         let diagnosed_exit = status.code() == Some(if stage == "Compile" { 1 } else { 2 });
         if active.is_some() && diagnosed_exit {
             if let Ok(recorded) = archive_stage_failure(dir, hashes, stage, &stream, &log, &xml, names) {
+                scratch.ensure_current()?;
                 return Err(recorded.into());
             }
         }
+        scratch.ensure_current()?;
         let issue = archive::regular(&xml).ok()
             .and_then(|_| fs::read_to_string(&xml).ok())
             .as_deref()
@@ -535,6 +528,7 @@ async fn run_stage(
         )
     };
     unchanged(dir, hashes)?;
+    scratch.ensure_current()?;
     Ok((sealed_log, result, xml, deferred))
 }
 
@@ -848,7 +842,7 @@ impl Studio {
         let sha = head.to_string();
         let fixture = cfg!(test) && cfg.version == "fixture-runner";
         let (dir, hashes, needed) =
-            tokio::task::spawn_blocking(move || export_using_cache(&root, &sha, None, fixture)).await??;
+            tokio::task::spawn_blocking(move || export_using_cache(&root, &sha, None, 0, fixture)).await??;
         if !fixture && !storage::archive_ready(&self.paths.root) {
             return Err(storage::Hold { needed }.into());
         }
@@ -893,8 +887,9 @@ impl Studio {
                 "Existing results cannot authorize a new run"
             );
             let mut cmd = tokio::process::Command::new(&exe);
+            dir.ensure_current()?;
             let temp = dir.path().join(".mags-temp");
-            fs::create_dir_all(&temp)?;
+            fs::create_dir_all(&temp).map_err(|error| storage::classify_io(error.into(), needed))?;
             cmd.kill_on_drop(true)
                 .current_dir(dir.path())
                 .env("TMPDIR", &temp)
@@ -922,9 +917,19 @@ impl Studio {
                     .env("MAGS_FIXTURE_LOG", &stream)
                     .env("MAGS_FIXTURE_XML", &xml);
             }
+            dir.ensure_current()?;
             let mut child=cmd.spawn().map_err(|error| storage::classify_io(error.into(), needed))?;
-            let status=self.await_unity_stage(&mut child,&stream,id,stage).await
-                .map_err(|error| storage::classify_io(error, needed))?;
+            let status = tokio::select! {
+                biased;
+                error = dir.invalidated() => {
+                    let _ = child.kill().await;
+                    return Err(error);
+                },
+                status = self.await_unity_stage(&mut child, &stream, id, stage) => {
+                    status.map_err(|error| storage::classify_io(error, needed))?
+                },
+            };
+            dir.ensure_current()?;
             if !status.success() {
                 let issue = archive::regular(&xml).ok()
                     .and_then(|_| fs::read_to_string(&xml).ok())
@@ -967,8 +972,10 @@ impl Studio {
                 )
             };
             unchanged(dir.path(), &hashes)?;
+            dir.ensure_current()?;
             let compiler_context = if capture {
                 let (hash,graph)=context::capture(dir.path(),&logs)?;
+                dir.ensure_current()?;
                 if task.is_none(){
                     if let Some(report)=crate::code_health::guardrails::gate::check_context(&self.paths.root,base,head,&graph)? {
                         self.db.meta_set(&format!("architecture-context:{id}"),&serde_json::to_string(&report)?)?;
@@ -1148,7 +1155,7 @@ mod tests {
         fs::write(root.join(DEFINITION), r#"{"version":2}"#)?;
         fs::write(root.join("Tests/local.json"), "untracked")?;
 
-        let (dir, hashes, _) = export_using_cache(root, &head, None, true)?;
+        let (dir, hashes, _) = export_using_cache(root, &head, None, 0, true)?;
         let copy = dir.path();
         let replay = copy.join(REPLAY);
         assert_eq!(fs::read(&replay)?, b"pinned");
@@ -1187,14 +1194,14 @@ mod tests {
         fs::create_dir_all(root.join("Tests/Replays"))?;
         fs::write(root.join("Tests/Replays/a.json"), "recording")?;
         let head = crate::worktree::commit_all(root, "regular fixture")?.unwrap();
-        let (dir, hashes, _) = export_using_cache(root, &head, None, true)?;
+        let (dir, hashes, _) = export_using_cache(root, &head, None, 0, true)?;
         fs::remove_dir_all(dir.path().join("Tests"))?;
         symlink(root.join("Tests"), dir.path().join("Tests"))?;
         assert!(unchanged(dir.path(), &hashes).is_err());
 
         symlink("../../.git/config", root.join("Tests/Replays/link"))?;
         let linked = crate::worktree::commit_all(root, "linked fixture")?.unwrap();
-        assert!(export_using_cache(root, &linked, None, true).is_err());
+        assert!(export_using_cache(root, &linked, None, 0, true).is_err());
         Ok(())
     }
 
