@@ -1,6 +1,6 @@
 # MAGS desktop overhaul checklist
 
-**14–17 December 2026 · engine-redesign · local development**
+**14–18 December 2026 · engine-redesign · local development**
 
 The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 129 locally verified and 46 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
 
@@ -599,6 +599,8 @@ The palette resolves 191 registered tool IDs and common terms such as graybox, l
 - [ ] Attach a preview or a clear read-only report to every result and run every eligible direct action with Codex offline.
 
 The direct mesh auditor now shows the selected file, digest and budget. It explains loading, missing, oversized, unsupported and Git LFS states and binds clicks to the reviewed take. No tool grants changed.
+
+The same shared tool form now places Preview inputs above long fields and keeps its validation reason visible in compact docks. Native input compared French and Japanese on the same localization entry, distinguished missing and empty translations, and changed the sample width beside Scene. The offline Materials path opened the selected Normal map from Inputs and returned to the same channel. See pass100/compact-tool-input-p45/verified.json, pass100/localization-preview-p44/verified.json and pass100/offline-tool-results-p39/verified.json. These are local previews and preserve the existing tool approval path.
 
 The installed role inventory now generates input schemas for each of the 191 tool IDs. Local validation and editable drafts retain the original permissions. The AC native replay reached Add to draft but lost text Undo while the composer was hidden.
 
