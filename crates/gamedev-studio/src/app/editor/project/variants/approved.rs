@@ -366,8 +366,7 @@ impl StudioApp {
                             .text_color(rgb(WARN)),
                     )
                 })
-                .child(label(receipt.destination.clone()).text_xs())
-                .child(import_measurements(receipt, &snapshot.unity)),
+                .child(label(receipt.destination.clone()).text_xs()),
         )
     }
 
@@ -387,23 +386,25 @@ impl StudioApp {
                 ));
             }
         }
-        if v.archive_only {
-            return controls;
+        if !v.archive_only {
+            let back = a.back;
+            controls = controls.child(div().flex_1()).child(
+                measure(
+                    self,
+                    "back-to-take",
+                    button("back-to-take", "Back to variants", MUTED),
+                )
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    let v = &mut app.editor.variants;
+                    if v.busy.is_none() && v.archived() {
+                        v.choose(back, cx);
+                    }
+                })),
+            );
         }
-        let back = a.back;
-        controls.child(div().flex_1()).child(
-            measure(
-                self,
-                "back-to-take",
-                button("back-to-take", "Back to variants", MUTED),
-            )
-            .on_click(cx.listener(move |app, _, _, cx| {
-                let v = &mut app.editor.variants;
-                if v.busy.is_none() && v.archived() {
-                    v.choose(back, cx);
-                }
-            })),
-        )
+        div().flex().flex_col().gap_1()
+            .child(controls)
+            .child(import_measurements(&a.displayed.1, &a.unity))
     }
 
     pub(super) fn approval_link(
