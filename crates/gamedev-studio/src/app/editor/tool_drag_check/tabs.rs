@@ -123,10 +123,13 @@ impl Session<'_> {
                 let (mut row, mut pos) = self.app.update(cx, |s, cx| -> Result<_> {
                     self.current(s, w, cx, tool)?;
                     let drag = matches!(step, "activate" | "hover" | "release");
+                    let restored_tool = step == "restored"
+                        && self.visit.seen.as_ref().is_some_and(|(prior, _)| *prior != tool);
                     self.visit.check(
                         s,
                         tool,
-                        matches!(step, "visited" | "returned") || step.starts_with("cycle-"),
+                        restored_tool || matches!(step, "visited" | "returned")
+                            || step.starts_with("cycle-"),
                         drag,
                     )?;
                     let measured = if edge == "tabs" { "start" } else { step };
@@ -387,6 +390,7 @@ pub(super) async fn run(
         s.gesture(cx, Lighting, "tabs", "removed", hold).await?;
         s.library(cx, Lighting, "restore").await?;
         s.gesture(cx, Materials, "tabs", "restored", hold).await?;
+        cx.background_executor().timer(Duration::from_secs(hold)).await;
         s.gesture(cx, Materials, "tabs", "switch-lighting", hold)
             .await?;
         s.gesture(cx, Lighting, "tabs", "visited", hold).await?;
