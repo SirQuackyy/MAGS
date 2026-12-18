@@ -18,6 +18,12 @@ pub(super) struct State {
 const TAKES_PER_PAGE: usize = 3;
 
 impl StudioApp {
+    fn owns_voice_take(&self, owner: &Weak<Studio>) -> bool {
+        self.backend
+            .studio()
+            .is_some_and(|studio| owner.ptr_eq(&Arc::downgrade(&studio)))
+    }
+
     pub(super) fn dialogue_voice_line(
         &self,
         line: &DialogueLine,
@@ -53,9 +59,13 @@ impl StudioApp {
                 }))
                 .child(caption),
         );
-        if self.editor_visible() && line.kind == LineKind::Line && line.id.is_some() {
+        if self.editor_visible()
+            && line.kind == LineKind::Line
+            && line.id.is_some()
+            && let Some(studio) = self.backend.studio()
+        {
             let line = line.clone();
-            let owner = self.backend.studio().map(|studio| Arc::downgrade(&studio));
+            let owner = Arc::downgrade(&studio);
             row = row.child(
                 button(
                     SharedString::from(format!("nv-voice-takes:{}:{}", line.file, line.line)),
@@ -65,7 +75,9 @@ impl StudioApp {
                 .flex_shrink_0()
                 .tab_index(0)
                 .on_click(cx.listener(move |app, _, _, cx| {
-                    app.load_voice_takes(line.clone(), cx);
+                    if app.owns_voice_take(&owner) {
+                        app.load_voice_takes(line.clone(), cx);
+                    }
                 })),
             );
         }
@@ -97,13 +109,11 @@ impl StudioApp {
         cx.spawn(async move |this, cx| {
             let result = work.await.unwrap_or_else(|error| Err(error.into()));
             let _ = this.update(cx, |app, cx| {
+                if !app.owns_voice_take(&owner) {
+                    return;
+                }
                 let state = &mut app.narrative_ui.voice_take;
-                if state.visit.as_ref().is_some_and(|v| Arc::ptr_eq(v, &visit))
-                    && app
-                        .backend
-                        .studio()
-                        .is_some_and(|studio| owner.ptr_eq(&Arc::downgrade(&studio)))
-                {
+                if state.visit.as_ref().is_some_and(|v| Arc::ptr_eq(v, &visit)) {
                     state.takes = Some(result);
                     cx.notify();
                 }
@@ -117,10 +127,7 @@ impl StudioApp {
         let state = &self.narrative_ui.voice_take;
         let line = state.line.as_ref()?;
         let owner = state.owner.as_ref()?;
-        if !self
-            .backend
-            .studio()
-            .is_some_and(|studio| owner.ptr_eq(&Arc::downgrade(&studio)))
+        if !self.owns_voice_take(owner)
             || self.narrative_ui.selected.as_deref() != Some(line.section.as_str())
         {
             return None;
@@ -169,7 +176,7 @@ impl StudioApp {
             let current = visit.clone();
             let status = match take.status {
                 preview::Match::CurrentText => "Matches line text",
-                preview::Match::EarlierText => "Earlier line text",
+                preview::Match::EarlierText => "Line text does not match",
                 preview::Match::Unverified => "Text match unverified",
             };
             body = body.child(
@@ -201,6 +208,10 @@ impl StudioApp {
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 let state = &app.narrative_ui.voice_take;
                                 if app.tab != Tab::Narrative
+                                    || state
+                                        .owner
+                                        .as_ref()
+                                        .is_none_or(|owner| !app.owns_voice_take(owner))
                                     || state.page != page
                                     || state
                                         .visit
