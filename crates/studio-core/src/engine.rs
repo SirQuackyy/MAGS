@@ -2368,6 +2368,10 @@ impl Studio {
 
         // DAG edges are git merges: pull finished dependency branches in.
         let mut upstream = self.attach_inputs(idea,task_id,&wt,bound.is_none(),checked_out)?;
+        let repair_producer = recovery::review_producer(&bp, task_id);
+        if repair_producer.is_some() {
+            upstream.push("For this read-only handoff review, use STATUS: NEEDS_REPAIR and NOTES: followed by the concrete failed acceptance check if the reviewed producer must change its output. Use STATUS: BLOCKED for missing tools, permissions or owner decisions. Do not edit the producer's work.".into());
+        }
         if let Some(snapshot) = &frozen {
             snapshot.append_to(&mut upstream)?;
         }
@@ -2544,6 +2548,11 @@ impl Studio {
         let blocked = recovery::blocked_reason(&outcome.final_message);
         if outcome.status==TurnStatus::Completed && !self.budget.blocks_idea(idea) {
             if let Some(reason)=blocked.as_deref() {
+                if let Some(producer) = repair_producer.filter(|_| recovery::requests_producer_repair(&outcome.final_message)) {
+                    if self.record_review_repair(idea, task_id, producer, reason)? {
+                        return Ok(());
+                    }
+                }
                 if self.park_input_request(idea,task_id,reason,&final_summary)? {return Ok(())}
             }
         }

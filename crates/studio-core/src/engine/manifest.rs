@@ -597,6 +597,62 @@ impl Studio {
         Ok((wt, frozen))
     }
 
+    /// Record the exact edit request from a read-only review. This is evidence,
+    /// not authorization to reopen a completed producer or reuse an approval.
+    pub(super) fn record_review_repair(&self, id: &str, review: &str, producer: &str, reason: &str) -> Result<bool> {
+        if self.db.manually_paused(id, None)? || self.db.manually_paused(id, Some(review))? {
+            return Ok(false);
+        }
+        let input_key = format!("inputs-v1:{id}:{review}");
+        let Some(raw) = self.db.meta_get(&input_key)? else { return Ok(false) };
+        let input: Input = serde_json::from_str(&raw)?;
+        let Some(delivery) = self.delivery(id, producer)? else { return Ok(false) };
+        if !input.scope.read_only || input.task != review || input.plan != delivery.input.plan
+            || input.predecessors.get(producer) != Some(&delivery.commit)
+        {
+            return Ok(false);
+        }
+        let scrub = crate::doctor::Redactor::from_env(
+            self.secret_env.lock().iter().map(|(_, value)| value.clone()).collect::<Vec<_>>(),
+        );
+        let finding: String = scrub.redact(reason).chars().take(1500).collect();
+        let key = format!("review-repair-v1:{id}:{review}:{}", delivery.commit);
+        let row = serde_json::json!({
+            "review": review, "producer": producer, "commit": delivery.commit,
+            "tree": delivery.tree, "plan": input.plan.revision, "finding": finding,
+        });
+        let summary = format!("Producer repair requested for {producer} at {}.\n\n{finding}", delivery.commit);
+        let recorded = self.db.with(|db| {
+            let tx = db.unchecked_transaction()?;
+            let changed = tx.execute(
+                "UPDATE tasks SET status='failed',summary=?3,updated_ms=?4
+                 WHERE idea_id=?1 AND task_id=?2 AND status='running'
+                 AND EXISTS(SELECT 1 FROM ideas WHERE id=?1 AND gate='approved')
+                 AND EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND task_id=?5 AND status='done')
+                 AND EXISTS(SELECT 1 FROM meta WHERE key=?6 AND value=?7)
+                 AND EXISTS(SELECT 1 FROM meta WHERE key='output-v1:'||?1||':'||?5
+                    AND json_extract(value,'$.commit')=?8 AND json_extract(value,'$.tree')=?9)
+                 AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN
+                    ('mags-cancelled:'||?1,'mags-deleted:'||?1,'mags-pause:'||?1,
+                     'mags-pause:'||?1||'/'||?2))",
+                rusqlite::params![id, review, summary, crate::db::now_ms(), producer,
+                    input_key, raw, delivery.commit, delivery.tree],
+            )?;
+            if changed == 0 {
+                return Ok(false);
+            }
+            tx.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?1,?2)",
+                rusqlite::params![key, row.to_string()])?;
+            tx.commit()?;
+            Ok(true)
+        })?;
+        if !recorded {
+            return Ok(false);
+        }
+        self.fail_task(id, review, &summary);
+        Ok(true)
+    }
+
     pub(super) async fn seal_delivery(
         &self,
         id: &str,
