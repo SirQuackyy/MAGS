@@ -3,7 +3,7 @@
 use super::*;
 mod suite;
 mod hosted;
-pub use hosted::{candidate_environment, run_hosted_candidate, CandidateEvidence, CandidateLease};
+pub use hosted::{candidate_environment, fetch_hosted_candidate, run_hosted_candidate, CandidateEvidence, CandidateLease, HostedCandidate};
 // v5 seals Unity's console evidence at exit. Legacy failures can be
 // checked once on this verifier without re-running the producing tasks.
 pub(super) const POLICY: &str = "unity-verified-v5";
@@ -88,6 +88,14 @@ fn input_roots() -> impl Iterator<Item = &'static str> {
 }
 
 fn export(root: &Path, head: &str) -> Result<(tempfile::TempDir, BTreeMap<String, String>)> {
+    export_using_cache(root, head, None)
+}
+
+fn export_using_cache(
+    root: &Path,
+    head: &str,
+    lfs_objects: Option<&Path>,
+) -> Result<(tempfile::TempDir, BTreeMap<String, String>)> {
     let repo = Repository::open(root)?;
     let files = project_graph::files(&repo, head, input_roots())?;
     ensure!(
@@ -108,7 +116,7 @@ fn export(root: &Path, head: &str) -> Result<(tempfile::TempDir, BTreeMap<String
         fs::create_dir_all(target.parent().unwrap())?;
         let b = repo.find_blob(oid)?;
         let mut f = fs::File::create_new(&target)?;
-        if let Some((sha, source, size)) = cached_lfs(&repo, &path, b.content())? {
+        if let Some((sha, source, size)) = cached_lfs(&repo, &path, b.content(), lfs_objects)? {
             let copied = std::io::copy(&mut fs::File::open(source)?.take(size), &mut f)?;
             ensure!(copied == size, "LFS input changed size for {path}");
             drop(f);
@@ -125,7 +133,9 @@ fn export(root: &Path, head: &str) -> Result<(tempfile::TempDir, BTreeMap<String
     }
     Ok((dir, hashes))
 }
-fn cached_lfs(repo: &Repository, path: &str, blob: &[u8]) -> Result<Option<(String, PathBuf, u64)>> {
+fn cached_lfs(
+    repo: &Repository, path: &str, blob: &[u8], lfs_objects: Option<&Path>,
+) -> Result<Option<(String, PathBuf, u64)>> {
     if !blob.starts_with(b"version https://git-lfs.github.com/spec/v1\n") {
         return Ok(None);
     }
@@ -138,7 +148,8 @@ fn cached_lfs(repo: &Repository, path: &str, blob: &[u8]) -> Result<Option<(Stri
         .find_map(|line| line.strip_prefix("size "))
         .and_then(|value| value.parse::<u64>().ok())
         .with_context(|| format!("Invalid LFS size for {path}"))?;
-    let source = repo.commondir().join("lfs/objects").join(&sha[..2]).join(&sha[2..4]).join(sha);
+    let objects = lfs_objects.map(Path::to_owned).unwrap_or_else(|| repo.commondir().join("lfs/objects"));
+    let source = objects.join(&sha[..2]).join(&sha[2..4]).join(sha);
     let metadata = fs::symlink_metadata(&source)
         .with_context(|| format!("Missing cached LFS content for {path}"))?;
     ensure!(metadata.is_file() && metadata.len() == size, "Wrong cached LFS size for {path}");
@@ -153,6 +164,10 @@ fn scratch_budget(checkout_bytes: u64) -> u64 {
 }
 
 fn required_scratch(root: &Path, head: &str) -> Result<u64> {
+    scratch_using_cache(root, head, None)
+}
+
+fn scratch_using_cache(root: &Path, head: &str, lfs_objects: Option<&Path>) -> Result<u64> {
     let repo = Repository::open(root)?;
     let odb = repo.odb()?;
     let mut bytes = 0u64;
@@ -161,7 +176,7 @@ fn required_scratch(root: &Path, head: &str) -> Result<u64> {
         let mut size = length as u64;
         if length <= 1024 {
             let blob = repo.find_blob(oid)?;
-            if let Some((_, _, pinned_size)) = cached_lfs(&repo, &path, blob.content())? {
+            if let Some((_, _, pinned_size)) = cached_lfs(&repo, &path, blob.content(), lfs_objects)? {
                 size = pinned_size;
             }
         }
@@ -867,11 +882,11 @@ mod tests {
         fs::create_dir_all(&storage)?;
         fs::write(storage.join(&hash), &data)?;
         let pointer = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{hash}\nsize {}\n", data.len());
-        let (actual, _, size) = cached_lfs(&repo, "Assets/large.bin", pointer.as_bytes())?.unwrap();
+        let (actual, _, size) = cached_lfs(&repo, "Assets/large.bin", pointer.as_bytes(), None)?.unwrap();
         assert_eq!(actual, hash);
         assert_eq!(scratch_budget(size), 2 * GIB + 8192);
         fs::write(storage.join(&hash), b"wrong length")?;
-        assert!(cached_lfs(&repo, "Assets/large.bin", pointer.as_bytes()).is_err());
+        assert!(cached_lfs(&repo, "Assets/large.bin", pointer.as_bytes(), None).is_err());
         assert_eq!(scratch_budget(u64::MAX), u64::MAX);
         Ok(())
     }

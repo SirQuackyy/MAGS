@@ -1,5 +1,7 @@
 //! Verify a hosted candidate from its pinned ref in an isolated bare store.
 use super::*;
+mod transfer;
+pub use transfer::{fetch_hosted_candidate, HostedCandidate};
 
 #[derive(Debug, Deserialize)]
 pub struct CandidateLease {
@@ -78,12 +80,17 @@ pub fn candidate_environment(editor: &Path) -> Result<String> {
     environment(&review::sha256_file(editor)?)
 }
 
-fn validate_pin(store: &Path, lease: &CandidateLease) -> Result<()> {
+fn validate_lease_shape(lease: &CandidateLease) -> Result<()> {
     ensure!(
         lease.generation > 0 && hex(&lease.candidate, 64)
             && hex(&lease.commit, 40) && hex(&lease.fence, 64),
         "Invalid hosted verification lease"
     );
+    Ok(())
+}
+
+fn validate_pin(store: &Path, lease: &CandidateLease) -> Result<()> {
+    validate_lease_shape(lease)?;
     let repo = Repository::open_bare(store)?;
     ensure!(
         repo.find_reference(&format!("refs/mags/candidates/{}", lease.candidate))?
@@ -123,12 +130,16 @@ pub async fn run_hosted_candidate(
     evidence_root: &Path,
     lease: &CandidateLease,
     allow_batch: bool,
+    lfs_project: Option<&Path>,
     active: impl Fn() -> bool + Send + Sync,
 ) -> Result<CandidateEvidence> {
     ensure!(allow_batch, "Enable Unity batch validation to run hosted checks");
     validate_pin(store, lease)?;
     let editor_digest = review::sha256_file(editor)?;
     let ordered = stages(lease, &environment(&editor_digest)?)?;
+    let lfs_objects = lfs_project.map(|root| {
+        Repository::open(root).map(|repo| repo.commondir().join("lfs/objects"))
+    }).transpose()?;
     let _slot = tokio::select! {
         biased;
         _ = until_inactive(Some(&active)) => bail!("Hosted verification lease ended"),
@@ -144,13 +155,16 @@ pub async fn run_hosted_candidate(
     if !fixture {
         let path = store.to_owned();
         let commit = lease.commit.clone();
-        let needed = tokio::task::spawn_blocking(move || required_scratch(&path, &commit)).await??;
+        let cache = lfs_objects.clone();
+        let needed = tokio::task::spawn_blocking(move || scratch_using_cache(&path, &commit, cache.as_deref())).await??;
         let free = crate::doctor::free_bytes(&std::env::temp_dir()).await?;
         ensure!(free >= needed.max(lease.scratch), "Out of storage for hosted Unity verification");
     }
     let path = store.to_owned();
     let commit = lease.commit.clone();
-    let (exported, hashes) = tokio::task::spawn_blocking(move || export(&path, &commit)).await??;
+    let (exported, hashes) = tokio::task::spawn_blocking(
+        move || export_using_cache(&path, &commit, lfs_objects.as_deref())
+    ).await??;
     let archive = tempfile::Builder::new().prefix("hosted-run-").tempdir_in(evidence_root)?.keep();
     let mut checks = BTreeMap::new();
     for (stage, check) in ordered {
@@ -186,6 +200,15 @@ mod tests {
         let root = crate::worktree::tests::init_repo();
         fs::create_dir(root.path().join("ProjectSettings"))?;
         fs::write(root.path().join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.5.10f1")?;
+        let blob = "cached fixture";
+        let hash = crate::phone_assets::digest(blob);
+        fs::create_dir_all(root.path().join("Assets"))?;
+        fs::write(root.path().join("Assets/data.bin"),
+                  format!("version https://git-lfs.github.com/spec/v1\noid sha256:{hash}\nsize {}\n",blob.len()))?;
+        let cache = Repository::open(root.path())?.commondir().join("lfs/objects")
+            .join(&hash[..2]).join(&hash[2..4]);
+        fs::create_dir_all(&cache)?;
+        fs::write(cache.join(&hash), blob)?;
         let commit = crate::worktree::commit_all(root.path(), "verified fixture")?.unwrap();
         let staging = tempfile::tempdir()?;
         let store = staging.path().join("store.git");
@@ -205,17 +228,19 @@ mod tests {
             },
         }))?;
         fs::write(root.path().join("ProjectSettings/ProjectVersion.txt"), "primary checkout edit")?;
-        assert!(run_hosted_candidate(&store, &editor, &evidence, &lease, false, || true).await.is_err());
-        assert!(run_hosted_candidate(&store, &editor, &evidence, &lease, true, || false).await.is_err());
+        assert!(run_hosted_candidate(&store, &editor, &evidence, &lease, false, None, || true).await.is_err());
+        assert!(run_hosted_candidate(&store, &editor, &evidence, &lease, true, None, || false).await.is_err());
         lease.checks.get_mut("tests").unwrap().environment = "c".repeat(64);
-        assert!(run_hosted_candidate(&store, &editor, &evidence, &lease, true, || true).await.is_err());
+        assert!(run_hosted_candidate(&store, &editor, &evidence, &lease, true, None, || true).await.is_err());
         lease.checks.get_mut("tests").unwrap().environment = env;
-        let result = run_hosted_candidate(&store, &editor, &evidence, &lease, true, || true).await?;
+        assert!(run_hosted_candidate(&store, &editor, &evidence, &lease, true, None, || true).await.is_err());
+        let result = run_hosted_candidate(&store, &editor, &evidence, &lease, true, Some(root.path()), || true).await?;
         assert_eq!(result.commit, commit);
         assert_eq!(result.generation, 5);
         assert_eq!(result.checks["compile-before-merge"].log, review::sha256_file(&result.archive.join("Compile.log"))?);
         assert_eq!(result.checks["tests"].xml.as_deref(), Some(review::sha256_file(&result.archive.join("EditMode.xml"))?.as_str()));
         assert_eq!(fs::read_to_string(root.path().join("ProjectSettings/ProjectVersion.txt"))?, "primary checkout edit");
+        assert_eq!(fs::read_to_string(cache.join(hash))?, blob);
         let report = result.report(&lease)?;
         assert!(report.get("archive").is_none() && report["checks"]["tests"].get("stage").is_none());
         assert_eq!(report["checks"]["tests"]["xml"].as_str(), result.checks["tests"].xml.as_deref());
@@ -225,7 +250,7 @@ mod tests {
         fs::write(result.archive.join("EditMode.xml"), "<changed/>")?;
         assert!(result.report(&lease).is_err());
         crate::worktree::git(&store, &["update-ref", "-d", &reference])?;
-        assert!(run_hosted_candidate(&store, &editor, &evidence, &lease, true, || true).await.is_err());
+        assert!(run_hosted_candidate(&store, &editor, &evidence, &lease, true, None, || true).await.is_err());
         Ok(())
     }
 }
