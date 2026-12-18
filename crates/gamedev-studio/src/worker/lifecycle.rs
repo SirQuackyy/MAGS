@@ -173,12 +173,27 @@ pub struct Pulse {
     schema: u8,
     #[serde(default)]
     renewable: bool,
-    token: String,
+    #[serde(default)]
+    checkpoint_drain: bool,
+    pub(super) token: String,
     binding: String,
     at: u64,
     pub active: usize,
     pub connected: bool,
     pub draining: bool,
+    #[serde(default)]
+    pub checkpoint_pending: bool,
+}
+
+impl Pulse {
+    pub(super) fn checkpoint_request(&self) -> Result<&'static str> {
+        if self.checkpoint_drain {
+            return Ok("checkpoint-drain");
+        }
+        ensure!(self.active == 0 && !self.draining,
+            "This desktop must reach an idle checkpoint before requesting a handoff");
+        Ok("drain")
+    }
 }
 
 fn seconds(clock: SystemTime) -> Option<u64> {
@@ -197,15 +212,27 @@ pub(super) fn write_pulse(
     draining: bool,
     clock: SystemTime,
 ) -> Result<()> {
+    write_checkpoint_pulse(path, token, binding, (active, connected, draining, false), clock)
+}
+
+pub(super) fn write_checkpoint_pulse(
+    path: &Path,
+    token: &str,
+    binding: &str,
+    (active, connected, draining, checkpoint_pending): (usize, bool, bool, bool),
+    clock: SystemTime,
+) -> Result<()> {
     let pulse = Pulse {
         schema: 1,
         renewable: true,
+        checkpoint_drain: true,
         token: token.into(),
         binding: binding.into(),
         at: seconds(clock).context("Clock unavailable")?,
         active,
         connected,
         draining,
+        checkpoint_pending,
     };
     replace(&path.with_extension("pulse"), &serde_json::to_vec(&pulse)?)
 }
@@ -455,6 +482,25 @@ mod tests {
         write_pulse(&path, &token, "user", 0, true, false, SystemTime::now()).unwrap();
         (dir, path, token)
     }
+    #[test]
+    fn planned_handoff_preserves_compatibility_with_an_older_worker() -> Result<()> {
+        let (_folder, path, _) = host();
+        let mut owner = owner_pulse(&path).context("Missing fixture pulse")?;
+        owner.active = 1;
+        assert_eq!(owner.checkpoint_request()?, "checkpoint-drain");
+        // An older worker omits the capability. Its existing marker is safe
+        // only once it reports that active work has settled.
+        let mut wire = serde_json::to_value(owner)?;
+        wire.as_object_mut().unwrap().remove("checkpoint_drain");
+        let mut owner: Pulse = serde_json::from_value(wire)?;
+        assert!(owner.checkpoint_request().is_err());
+        owner.active = 0;
+        assert_eq!(owner.checkpoint_request()?, "drain");
+        owner.draining = true;
+        assert!(owner.checkpoint_request().is_err());
+        Ok(())
+    }
+
     #[test]
     fn unacknowledged_owner_is_bounded_but_a_healthy_drain_has_no_time_limit() {
         let start = SystemTime::now();

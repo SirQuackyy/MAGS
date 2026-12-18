@@ -36,6 +36,30 @@ impl Studio {
             self.draining.close(),
             "A transfer is already pending"
         );
+        self.persist_drain()
+    }
+
+    /// An optimistic read of the current checkpoint boundary.
+    pub fn checkpoint_ready(&self) -> bool {
+        self.draining.idle() && self.checkpoint_quiet()
+    }
+
+    /// Close admission for a planned update only after ongoing work settles.
+    pub fn try_start_checkpoint_drain(&self) -> Result<bool> {
+        if !self.checkpoint_ready() || !self.draining.close_if_idle() {
+            return Ok(false);
+        }
+        // The optimistic check may have raced with a published reservation.
+        // The closed barrier keeps subsequent admissions out of this check.
+        if !self.checkpoint_quiet() {
+            self.draining.reopen();
+            return Ok(false);
+        }
+        self.persist_drain()?;
+        Ok(true)
+    }
+
+    fn persist_drain(&self) -> Result<()> {
         // A later abort must not revive responses issued before the handoff.
         self.dispatch_control.write().invalidate();
         if let Err(e) = self.db.meta_set("service-drain-v2", &crate::db::now_ms().to_string()) {
@@ -94,8 +118,11 @@ impl Studio {
         // This is a local process barrier. A saved outbox transfers with
         // the same project database to the next process. Cloud ownership
         // transfer and explicit unlink have their own strict receipt checks.
-        if !self.draining.settled()
-            || self.running_count() != 0
+        self.draining.settled() && self.checkpoint_quiet()
+    }
+
+    fn checkpoint_quiet(&self) -> bool {
+        if self.running_count() != 0
             || !self.executing.lock().is_empty()
             || !self.runners.active().is_empty()
             || self.parallel.available_permits() < self.cfg.read().harness.max_parallel_agents.max(1) as usize
