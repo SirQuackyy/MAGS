@@ -2912,11 +2912,17 @@ impl Studio {
         if !self.reserve_execution(idea) { bail!("Workflow already executing"); }
         let _execution=self.executing_reservation(idea);
         let result = async {
+            let pending = self.pending_check_note(idea);
             let marker=format!("merge-recheck:{idea}");
             self.db.meta_set(&marker,&self.phone_pin(idea)?)?;
             self.db.meta_delete(&format!("merge-done:{idea}"))?;
             self.db.meta_delete(&format!("phone-merge-pin:{idea}"))?;
             self.clone().merge_queue(idea, false).await;
+            if let Some(raw) = pending {
+                if let Err(e) = self.refresh_check_note(idea, &raw) {
+                    tracing::warn!("could not update the saved merge diagnostic: {e}");
+                }
+            }
             self.db.meta_delete(&marker)?;
             if self.db.meta_get(&format!("merge-done:{idea}"))?.is_none() {
                 bail!("{}", self.db.meta_get(&format!("merge-blocked:{idea}"))?.unwrap_or_else(|| "Merge checks did not complete".into()));

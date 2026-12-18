@@ -399,7 +399,56 @@ impl Studio {
         }
         seed.stage = "remaining".into();
         seed.at = at;
-        serde_json::to_value(seed).is_ok_and(|value| value == *saved)
+        if serde_json::to_value(&seed).is_ok_and(|value| value == *saved) {
+            return true;
+        }
+        // Existing releases used the same fixed text for both failing suites.
+        // Require an exact match including binding, unknown fields and timestamp.
+        if seed.validation[0].starts_with("EditMode failed.")
+            || seed.validation[0].starts_with("PlayMode failed.") {
+            seed.validation[0] = diagnostics::GENERIC_EXECUTABLE.to_owned();
+            return serde_json::to_value(seed).is_ok_and(|value| value == *saved);
+        }
+        false
+    }
+
+    // Keep an automatically generated diagnostic tied to the *current* failed
+    // gate. If we leave an obsolete binding behind, even a later verifier
+    // upgrade cannot revisit it. Never replace a draft or a concurrent review.
+    pub(super) fn pending_check_note(&self, id: &str) -> Option<String> {
+        let raw = self.db.meta_get(&format!("merge-repair:{id}")).ok()??;
+        let saved = serde_json::from_str(&raw).ok()?;
+        self.remaining_check_only(id, &saved).then_some(raw)
+    }
+
+    pub(super) fn refresh_check_note(&self, id: &str, old: &str) -> Result<()> {
+        let key = format!("merge-repair:{id}");
+        let blocked = format!("merge-blocked:{id}");
+        let Some(reason) = self.db.meta_get(&blocked)? else {
+            return self.db.with(|c| {
+                c.execute("DELETE FROM meta WHERE key=?1 AND value=?2
+                    AND EXISTS(SELECT 1 FROM meta WHERE key=?3)
+                    AND NOT EXISTS(SELECT 1 FROM meta WHERE key=?4)",
+                    [&key, old, &format!("merge-done:{id}"), &blocked])?;
+                Ok(())
+            });
+        };
+        let mut next = self.repair_seed(id)?;
+        let prior: RepairView = serde_json::from_str(old)?;
+        if prior.binding == next.binding || next.qa || next.reason != "rules"
+            || next.validation.len() != 1 {
+            return Ok(());
+        }
+        next.at = prior.at.saturating_add(1).max(crate::db::now_ms());
+        next.stage = "remaining".into();
+        let value = serde_json::to_string(&next)?;
+        self.db.with(|c| {
+            c.execute("UPDATE meta SET value=?1 WHERE key=?2 AND value=?3
+                AND EXISTS(SELECT 1 FROM meta WHERE key=?4 AND value=?5)
+                AND NOT EXISTS(SELECT 1 FROM meta WHERE key=?6)",
+                [&value, &key, old, &blocked, &reason, &format!("merge-done:{id}")])?;
+            Ok(())
+        })
     }
 
     pub fn repair_view(&self, id: &str) -> Result<RepairView> {
