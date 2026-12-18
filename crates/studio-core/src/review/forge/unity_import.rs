@@ -1,6 +1,7 @@
 //! Retained measurements are tied to the exact approved file and importer metadata.
 use super::*;
 use serde_json::{json, Value};
+pub(super) mod scratch;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UnityImportMeasurement {

@@ -5,42 +5,16 @@ use anyhow::Context as _;
 use std::{fs, time::Duration};
 use studio_core::unity::{CallOptions, UnityBridge};
 
-const EDITOR: &str = "6000.5.10f1";
-const GLTFAST: &str = "6.21.0";
-const MAX_BYTES: u64 = 16 * 1024 * 1024;
-
-fn extension(pending: &forge::Pending) -> Option<&str> {
-    let [file] = pending.plan.files.as_slice() else {
-        return None;
-    };
-    let ext = Path::new(&file.destination).extension()?.to_str()?;
-    (pending.plan.recovery.is_none()
-        && matches!(ext, "glb" | "png" | "wav")
-        && file.proposed.bytes <= MAX_BYTES
-        && file.proposed.sha256 == pending.item.sha256)
-        .then_some(ext)
-}
-
-pub(super) struct Report {
-    note: String,
-    importer: String,
-    revision: forge::StagedRevision,
-    digest: String,
-}
-
-impl Report {
-    fn matches(&self, pending: &forge::Pending) -> bool {
-        self.revision == forge::StagedRevision::from(&pending.item)
-            && self.digest == pending.item.sha256
-    }
-}
+use forge::{ScratchImportMeasurement, SCRATCH_EDITOR};
 
 async fn verify(
     root: PathBuf,
     pending: forge::Pending,
     editor_path: Option<PathBuf>,
-) -> Result<Report> {
-    let ext = extension(&pending).context("Choose one supported staged asset up to 16 MiB.")?;
+) -> Result<ScratchImportMeasurement> {
+    let ext = pending
+        .scratch_extension()
+        .context("Choose one supported staged asset up to 16 MiB.")?;
     let bytes = forge::staged_preview(&root, &pending)?;
     let mut folders = tempfile::Builder::new();
     folders.prefix("mags-forge-check-").rand_bytes(16);
@@ -78,7 +52,7 @@ async fn verify(
     }
     fs::write(
         settings.join("ProjectVersion.txt"),
-        format!("m_EditorVersion: {EDITOR}\n"),
+        format!("m_EditorVersion: {SCRATCH_EDITOR}\n"),
     )?;
     fs::write(
         scratch.join("Packages/manifest.json"),
@@ -110,7 +84,7 @@ async fn verify(
     ensure!(
         result["token"] == token
             && result["path"] == relative
-            && result["unityVersion"] == EDITOR
+            && result["unityVersion"] == SCRATCH_EDITOR
             && result["sha256"] == pending.item.sha256
             && result["metadata"] == forge::digest(&fs::read(meta)?)
             && result["guid"].as_str() == guid.as_deref()
@@ -122,43 +96,16 @@ async fn verify(
         result["usable"] == true,
         "Unity could not load the staged asset."
     );
-    let importer = if ext == "glb" {
-        ensure!(
-            result["package"] == "com.unity.cloud.gltfast" && result["packageVersion"] == GLTFAST,
-            "The scratch model did not use the pinned glTFast importer."
-        );
-        format!("Unity {EDITOR} · glTFast {GLTFAST}")
-    } else {
-        let expected = if ext == "png" {
-            "UnityEditor.TextureImporter"
-        } else {
-            "UnityEditor.AudioImporter"
-        };
-        ensure!(
-            result["importer"] == expected,
-            "The scratch Editor loaded an unexpected importer."
-        );
-        format!(
-            "Unity {EDITOR} · default {} importer",
-            if ext == "png" { "texture" } else { "audio" }
-        )
-    };
-    // Reject an edit, discard, approval or branch change made in a second
-    // window while the scratch Editor worked. It has no approval authority.
-    forge::staged_preview(&root, &pending)?;
-    Ok(Report {
-        note: verify::describe(Path::new(&relative), &result)?,
-        importer,
-        revision: forge::StagedRevision::from(&pending.item),
-        digest: pending.item.sha256,
-    })
+    let summary = verify::describe(Path::new(&relative), &result)?;
+    // Keep the reviewed snapshot and the eventual write under Core's queue lock.
+    forge::record_scratch_import(&root, &pending, &result, &summary)
 }
 
 impl StudioApp {
     pub(super) fn forge_scratch_control(&self, cx: &mut Context<Self>) -> Option<Div> {
         let v = &self.editor.variants;
         let pending = v.history.pending.as_ref()?;
-        extension(pending)?;
+        pending.scratch_extension()?;
         let mut card = div()
             .flex()
             .flex_col()
@@ -168,24 +115,31 @@ impl StudioApp {
             .bg(rgb(0x191e28))
             .rounded_md()
             .child(label("Unity scratch import").text_xs());
-        if let Some(report) = v.scratch.as_ref().filter(|r| r.matches(pending)) {
+        if v.checking_scratch {
             card = card
-                .child(div().text_xs().child(report.note.clone()))
-                .child(label(report.importer.clone()).text_xs())
+                .child(label("Checking the staged copy in a separate Unity project…").text_xs());
+        } else if let Some(report) = &v.history.pending_scratch {
+            card = card
+                .child(div().text_xs().child(report.summary.clone()))
                 .child(
                     label(format!(
-                        "Scratch settings · r{} · {}",
-                        report.revision.revision,
-                        short(&report.digest)
+                        "Unity {} · {}",
+                        report.unity_version, report.importer
+                    ))
+                    .text_xs(),
+                )
+                .child(
+                    label(format!(
+                        "Saved scratch measurement · r{} · {}",
+                        pending.item.revision,
+                        short(&pending.item.sha256),
                     ))
                     .text_xs(),
                 );
-        } else if v.checking_scratch {
-            card = card
-                .child(label("Checking the staged copy in a separate Unity project…").text_xs());
         } else {
-            card =
-                card.child(label(format!("Unity {EDITOR} · default scratch settings")).text_xs());
+            card = card.child(
+                label(format!("Unity {SCRATCH_EDITOR} · default scratch settings")).text_xs(),
+            );
         }
         if let Some(error) = &v.scratch_error {
             card = card.child(div().text_xs().text_color(rgb(WARN)).child(error.clone()));
@@ -252,7 +206,7 @@ impl StudioApp {
             .filter(|p| {
                 forge::StagedRevision::from(&p.item) == revision
                     && p.item.sha256 == digest
-                    && extension(p).is_some()
+                    && p.scratch_extension().is_some()
             })
             .cloned()
         else {
@@ -261,7 +215,6 @@ impl StudioApp {
         let editor = unity.and_then(|config| config.editor_path);
         v.decision = Decision::default();
         v.scratch_error = None;
-        v.scratch = None;
         v.checking_scratch = true;
         let key = Arc::new(());
         v.busy = Some(key.clone());
@@ -281,7 +234,7 @@ impl StudioApp {
                     return;
                 }
                 match result {
-                    Ok(Ok(report)) => v.scratch = Some(report),
+                    Ok(Ok(report)) => v.history.pending_scratch = Some(report),
                     Ok(Err(error)) => {
                         tracing::warn!(error = %error, "Forge scratch import could not be verified");
                         v.scratch_error = Some("Unity check incomplete. Review the Studio log or reload the staged copy.".into());

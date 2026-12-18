@@ -10,6 +10,7 @@ mod sheet;
 mod unity_import;
 pub use sheet::{reviewed_sheet_inputs, stage_sprite_sheet};
 pub use unity_import::{record_unity_import, UnityImportMeasurement};
+pub use unity_import::scratch::{record_scratch_import, ScratchImportMeasurement, SCRATCH_EDITOR, SCRATCH_GLTFAST};
 
 pub const LIMIT: u64 = 32 * 1024 * 1024;
 const SERIES: &str = "forge";
@@ -72,6 +73,16 @@ impl Pending {
     pub fn is_sprite_sheet(&self) -> bool {
         self.item.auto_report.get(sheet::REPORT).is_some()
     }
+
+    pub fn scratch_extension(&self) -> Option<&str> {
+        let [file] = self.plan.files.as_slice() else { return None };
+        let ext = Path::new(&file.destination).extension()?.to_str()?;
+        (self.plan.recovery.is_none()
+            && matches!(ext, "glb" | "png" | "wav")
+            && file.proposed.bytes <= 16 * 1024 * 1024
+            && file.proposed.sha256 == self.item.sha256)
+            .then_some(ext)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -83,6 +94,7 @@ pub struct History {
     pub current_receipt: Option<ImportReceipt>,
     pub current_import_measurement: Option<UnityImportMeasurement>,
     pub pending_unity: Option<PendingUnityComparison>,
+    pub pending_scratch: Option<ScratchImportMeasurement>,
     pub pending: Option<Pending>,
     pub receipts: Vec<(Origin, ImportReceipt)>,
 }
@@ -220,7 +232,7 @@ fn pending(q: &Queue, item: ReviewItem) -> Result<Pending> {
 }
 
 /// A content folder can start again at revision one. Its row ID still differs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StagedRevision {
     pub id: i64,
     pub revision: i64,
@@ -577,6 +589,7 @@ pub fn history(root: &Path, source: &Path) -> Result<History> {
     }
     if let Some(pending) = &result.pending {
         result.pending_unity = unity_import::pending_comparison(&q, &base, pending)?;
+        result.pending_scratch = unity_import::scratch::read(&q, pending)?;
     }
     Ok(result)
 }
@@ -838,6 +851,45 @@ mod tests {
     }
     fn send(r: &Path, o: &Origin) -> Result<Pending> {
         stage(r, o, AssetKind::Model, b"copper", &digest(b"copper"))
+    }
+
+    #[test]
+    fn scratch_import_reopens_only_for_the_pending_revision_and_never_approves() -> Result<()> {
+        let (tmp, origin) = fixture();
+        let root = tmp.path();
+        let initial_head = git(root, &["rev-parse", "HEAD"])?;
+        let pending = send(root, &origin)?;
+        let reply = serde_json::json!({
+            "usable": true, "type": "GameObject", "path": "Assets/_Project/forge/Candidate.glb",
+            "sha256": pending.item.sha256, "unityVersion": SCRATCH_EDITOR,
+            "package": "com.unity.cloud.gltfast", "packageVersion": SCRATCH_GLTFAST,
+            "importer": "GLTFast.Editor.GltfImporter", "metadata": "a".repeat(64),
+            "meshes": 3, "uniqueMeshes": 2, "importedTriangles": 384, "importedVertices": 1152,
+        });
+        let summary = "Unity loaded GameObject · 384 triangles";
+        let saved = record_scratch_import(root, &pending, &reply, summary)?;
+        let restored = history(root, &origin.source)?;
+        assert_eq!(restored.pending_scratch.unwrap().recorded_ms, saved.recorded_ms);
+        assert_eq!(restored.pending.unwrap().item.id, pending.item.id);
+        assert!(restored.current_receipt.is_none());
+        assert_eq!(git(root, &["rev-parse", "HEAD"])?, initial_head);
+        assert!(!root.join(&pending.plan.files[0].destination).exists());
+
+        let branch = pending.plan.base().unwrap().0;
+        git(root, &["checkout", "-qb", "other-scratch-branch"])?;
+        assert!(history(root, &origin.source)?.pending_scratch.is_none());
+        assert!(record_scratch_import(root, &pending, &reply, summary).is_err());
+        git(root, &["checkout", branch])?;
+        assert_eq!(history(root, &origin.source)?.pending_scratch.unwrap().properties["importedTriangles"], 384);
+
+        discard(root, &pending)?;
+        let replacement = send(root, &origin)?;
+        assert_eq!(replacement.item.sha256, pending.item.sha256);
+        assert_ne!(replacement.item.id, pending.item.id);
+        assert!(record_scratch_import(root, &pending, &reply, summary).is_err());
+        assert!(history(root, &origin.source)?.pending_scratch.is_none());
+        assert!(!root.join(&replacement.plan.files[0].destination).exists());
+        Ok(())
     }
 
     #[test]
