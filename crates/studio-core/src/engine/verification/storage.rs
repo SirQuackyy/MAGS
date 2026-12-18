@@ -133,8 +133,39 @@ impl Scratch {
     }
 }
 
+#[cfg(target_os = "macos")]
+impl Scratch {
+    // An Editor helper can still be removing temporary files when Unity
+    // returns. A single failed recursive removal can strand the package cache.
+    // Never scan for old exports or retry through a replacement directory.
+    fn cleanup(&self, mut remove: impl FnMut(&Path) -> std::io::Result<()>) {
+        for delay in [0, 100, 350] {
+            if delay != 0 {
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+            }
+            if !self.path().symlink_metadata().is_ok_and(|m| m.is_dir())
+                || self.ensure_current().is_err() {
+                return;
+            }
+            match remove(self.path()) {
+                Ok(()) => return,
+                Err(error) if delay == 350 => {
+                    eprintln!("Could not clean Unity verification export {}: {error}", self.path().display());
+                }
+                Err(_) => {}
+            }
+        }
+    }
+}
+
 impl Drop for Scratch {
     fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.dir.disable_cleanup(true);
+            self.cleanup(|path| fs::remove_dir_all(path));
+        }
+        #[cfg(not(target_os = "macos"))]
         if self.ensure_current().is_err() {
             // The pathname may now designate someone else's files.
             self.dir.disable_cleanup(true);
@@ -268,6 +299,40 @@ mod tests {
         })?;
         assert_eq!(result.path().parent(), Some(fallback.as_path()));
         assert_eq!(fs::read_dir(&first)?.count(), 0);
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn partial_export_cleanup_retries_only_the_original_directory() -> Result<()> {
+        let parent = tempfile::tempdir()?;
+        for replace in [false, true] {
+            let scratch = Scratch::pin(tempfile::tempdir_in(parent.path())?, 1)?;
+            let path = scratch.path().to_owned();
+            fs::write(path.join("partial"), b"temporary")?;
+            let mut attempts = 0;
+            scratch.cleanup(|p| {
+                attempts += 1;
+                if attempts == 1 {
+                    fs::remove_file(p.join("partial"))?;
+                    if replace {
+                        fs::rename(p, parent.path().join("old"))?;
+                        fs::create_dir(p)?;
+                    }
+                    fs::write(p.join("late"), b"data")?;
+                    return Err(std::io::ErrorKind::DirectoryNotEmpty.into());
+                }
+                fs::remove_dir_all(p)
+            });
+            drop(scratch);
+            if replace {
+                assert_eq!(attempts, 1);
+                assert_eq!(fs::read(path.join("late"))?, b"data");
+            } else {
+                assert_eq!(attempts, 2);
+                assert!(!path.exists());
+            }
+        }
         Ok(())
     }
 
