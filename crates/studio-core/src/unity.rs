@@ -457,7 +457,7 @@ impl UnityBridge {
             let pid = child.id().unwrap_or(0);
             let verification = (read_check || command == "run_tests") && env.is_empty() && extra_args.is_empty();
             let status = if verification {
-                match verification::wait(&mut child, &log_path, &resp_path, &id, true).await? {
+                match verification::wait(&mut child, &log_path, &resp_path, &id, verification::Check::Verification).await? {
                     Some(status) => status,
                     None if !recovered_reload && !resp_path.exists() => {
                         recovered_reload=true;
@@ -471,7 +471,8 @@ impl UnityBridge {
                 // These checks run at most once, even on a failed shutdown.
                 let wait = async {
                     if play_check {
-                        verification::wait(&mut child, &log_path, &resp_path, &id, false)
+                        let check = verification::Check::Capture { project: &self.project, command };
+                        verification::wait(&mut child, &log_path, &resp_path, &id, check)
                             .await?.with_context(|| format!("Unity {command} interrupted"))
                     } else {
                         Ok(child.wait().await?)
