@@ -211,6 +211,7 @@ pub(in crate::app::editor) fn overlay(
     e: &Editor,
     tab: Tab,
     wide: bool,
+    editing_tree: bool,
     cx: &Context<StudioApp>,
 ) -> Option<Div> {
     // The focus listener can schedule another paint between samples. Keep
@@ -251,21 +252,14 @@ pub(in crate::app::editor) fn overlay(
                 let editor = &mut app.editor;
                 editor.dock.moving = None;
                 let slot = &mut editor.layouts.tools[editor.mode as usize];
-                if let Some(tree) = slot.topology {
-                    let pane: Pane = slot.tab_group(tab).into();
-                    let edge = match (below, leading) {
-                        (true, true) => Edge::Above,
-                        (true, false) => Edge::Below,
-                        (false, true) => Edge::Left,
-                        (false, false) => Edge::Right,
-                    };
-                    if let Some(updated) = tree.move_pane(pane, Pane::Scene, edge) {
-                        slot.topology = Some(updated);
-                        editor.save_layout();
-                    }
-                } else if (slot.below, slot.leading) != (below, leading) {
-                    slot.below = below;
-                    slot.leading = leading;
+                let pane: Pane = slot.tab_group(tab).into();
+                let side = match (below, leading) {
+                    (true, true) => Edge::Above,
+                    (true, false) => Edge::Below,
+                    (false, true) => Edge::Left,
+                    (false, false) => Edge::Right,
+                };
+                if slot.move_at_scene(pane, side, editing_tree) {
                     editor.save_layout();
                 }
                 w.focus(&app.pane_focus(w), cx);

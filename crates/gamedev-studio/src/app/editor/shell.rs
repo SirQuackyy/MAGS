@@ -1812,6 +1812,7 @@ impl StudioApp {
                 .child(div().flex_1())
                 .when(reviewing && !changes, |d| d.child(e.review_size_control(true, cx)))
                 .when(!reviewing, |d| d.children(e.tool_row_toggle(self.tab, width, height, cx)))
+                .when(custom.is_none() && placement.topology.is_some(), |d| d.child(label("Split paused")))
                 .when(custom.is_none() && width - rail >= 730., |d| {
                     d.child(dock_button(
                         cx,
@@ -1827,7 +1828,6 @@ impl StudioApp {
                             let e = &mut s.editor;
                             let p = &mut e.layouts.tools[e.mode as usize];
                             p.below = !p.below;
-                            p.topology = None;
                             e.save_layout();
                         },
                     ))
@@ -1935,14 +1935,21 @@ impl StudioApp {
             let tool = tool.relative().children(e.asset_row_mark("tool-row-page"));
             #[cfg(debug_assertions)]
             let camera = camera.relative().children(e.asset_row_mark("tool-row-camera"));
+            let pane_edges = |anchor| {
+                (width >= 800. && height >= 600. && (placement.topology.is_none() || custom.is_some()))
+                    .then(|| tool_dock::edges::pane_overlay(e, self.tab, anchor, cx))
+                    .flatten()
+            };
             let tool = tool.relative().children(tool_dock::edges::mark(e, "tool-drag-panel"))
-                .children(tool_dock::edges::pane_overlay(e, self.tab, Pane::Tool, cx));
-            let details = details.children(tool_dock::edges::pane_overlay(e, self.tab, Pane::Context, cx));
-            let camera = camera.relative().children(tool_dock::edges::overlay(e, self.tab, width - rail >= 730., cx));
+                .children(pane_edges(Pane::Tool));
+            let details = details.children(pane_edges(Pane::Context));
+            let camera = camera.relative().children(tool_dock::edges::overlay(
+                e, self.tab, width - rail >= 730., custom.is_some(), cx,
+            ));
             let mut lower = tool_row.map(|height| {
                 let lower = col().children(tabs(TabGroup::Lower)).child(lower_body.flex_1())
                     .relative().children(tool_dock::edges::mark(e, "dock-lower-panel"))
-                    .children(tool_dock::edges::pane_overlay(e, self.tab, Pane::Lower, cx));
+                    .children(pane_edges(Pane::Lower));
                 #[cfg(debug_assertions)]
                 let lower = lower.relative().children(e.asset_row_mark("tool-row-lower"));
                 lower.when(custom.is_none(), |d| d.h(px(height)).flex_none()).overflow_hidden()

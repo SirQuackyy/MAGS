@@ -412,6 +412,24 @@ impl Editor {
     }
 }
 
+impl Placement {
+    pub(super) fn move_at_scene(&mut self, pane: Pane, edge: Edge, editing_tree: bool) -> bool {
+        if let Some(tree) = self.topology.filter(|_| editing_tree) {
+            let updated = tree.move_pane(pane, Pane::Scene, edge);
+            if updated.is_some_and(|next| next != tree) {
+                self.topology = updated;
+                return true;
+            }
+            return false;
+        }
+        let below = matches!(edge, Edge::Above | Edge::Below);
+        let leading = matches!(edge, Edge::Left | Edge::Above);
+        let changed = (self.below, self.leading) != (below, leading);
+        (self.below, self.leading) = (below, leading);
+        changed
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -457,6 +475,20 @@ mod tests {
         assert!(rects[Pane::Scene as usize].unwrap()[2] >= 220.);
         assert!(topology.view(false).unwrap().fit(670., 780.).is_none());
         assert_eq!(serde_json::to_vec(&topology).unwrap(), preserved);
+    }
+
+    #[test]
+    fn moving_a_fallback_pane_does_not_discard_or_rearrange_the_saved_tree() {
+        let mut placement = Placement::default();
+        let tree = Topology::automatic(placement, 0.25, false)
+            .move_pane(Pane::Tool, Pane::Context, Edge::Above).unwrap();
+        placement.topology = Some(tree);
+        assert!(placement.move_at_scene(Pane::Tool, Edge::Below, false));
+        assert!(placement.below);
+        assert_eq!(placement.topology, Some(tree));
+        assert!(placement.move_at_scene(Pane::Tool, Edge::Left, true));
+        assert_ne!(placement.topology, Some(tree));
+        assert!(placement.below);
     }
 
     #[test]

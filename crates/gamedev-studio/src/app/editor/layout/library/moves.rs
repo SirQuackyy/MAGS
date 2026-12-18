@@ -41,21 +41,25 @@ impl Move {
             moves.push(Self::Rails(!layouts.swapped[i]));
         }
         let current = layouts.tools[i];
-        moves.push(if current.leading {
-            Self::LeadingTool(!current.below)
-        } else {
-            Self::Tool(!current.below)
-        });
+        if current.topology.is_none() {
+            moves.push(if current.leading {
+                Self::LeadingTool(!current.below)
+            } else {
+                Self::Tool(!current.below)
+            });
+        }
         if layouts.active != Mode::Playtest && tab != Tab::Review && panes[0].is_none() {
             moves.push(Self::Stack(!layouts.stacked[i]));
         }
         if panes.iter().any(Option::is_some) || !empty_previews(&layouts.previews[i]) {
             moves.push(Self::DockAll);
         }
-        if current.leading {
-            moves.extend([Self::Tool(false), Self::Tool(true)]);
-        } else {
-            moves.extend([Self::LeadingTool(false), Self::LeadingTool(true)]);
+        if current.topology.is_none() {
+            if current.leading {
+                moves.extend([Self::Tool(false), Self::Tool(true)]);
+            } else {
+                moves.extend([Self::LeadingTool(false), Self::LeadingTool(true)]);
+            }
         }
         if layouts.can_offer_tool_row(tab) {
             if layouts.tool_assets {
