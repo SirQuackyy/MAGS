@@ -170,7 +170,7 @@ Start from an emitter or effect preset. The built prefab preview has a contact s
 |---|---|
 | `vfx_build` | Looped effect with spawn/death bounds and dependency list → prefab review |
 | `vfx_presets` | Thumbnail or loop under a consistent exposure → VFX Preview |
-| `vfx_preview` | Playback, speed, reset and transparent background toggle → Stage |
+| `vfx_preview` | Per-request contact sheet, timed frames and looping GIF are available from the project output catalog. Still due are the direct link from a saved agent event, playback speed and transparent background controls. |
 
 ### Animation
 

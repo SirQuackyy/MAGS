@@ -267,7 +267,7 @@ gate checks file headers and resolution instead of running a mesh audit.
 | `rig_setup` | animation, unity-systems | bridge `rig_setup`: Animation Rigging Rig + RigBuilder layer, TwoBoneIK (feet/hands with targets + hints), MultiAim look-at, DampedTransform chains from the spec's `[rig]` |
 | `vfx_presets` | 2D/UI, 3D | presets (explosion, muzzle_flash, hit_spark, smoke, fire, magic_burst, trail, dust_puff, heal_aura, rain, snow) and `Design/vfx/<name>.toml` specs (preset + overrides) with a mobile/desktop budget (peak particles, overdraw, texture size, sub-emitters) |
 | `vfx_build` | 2D/UI, 3D | bridge `vfx_build`: Shuriken prefab at `Assets/_Project/VFX/<name>.prefab`, shared particle materials (`VFX/Materials/`), procedural textures (`VFX/Textures/vfx_*.png`) |
-| `vfx_preview` | 2D/UI, 3D | bridge `vfx_preview`: simulated frames → contact sheet (+ GIF with ffmpeg) and the budget with real texture sizes |
+| `vfx_preview` | 2D/UI, 3D | bridge `vfx_preview` returns verified timed frames, a contact sheet, an optional looping GIF and the texture-based budget. Each call publishes its own set under `.gamedev-studio/previews/<idea>/vfx/<effect>/`. |
 
 The Animator tab draws each layer's state graph with an inspector and findings;
 the VFX tab has a preset gallery with offline sketch thumbnails, sliders,
