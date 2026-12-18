@@ -190,14 +190,11 @@ pub(super) fn missing_fixture_on_hold(
 }
 
 
-fn export(root: &Path, head: &str) -> Result<(tempfile::TempDir, BTreeMap<String, String>, u64)> {
-    export_using_cache(root, head, None)
-}
-
 fn export_using_cache(
     root: &Path,
     head: &str,
     lfs_objects: Option<&Path>,
+    fixture: bool,
 ) -> Result<(tempfile::TempDir, BTreeMap<String, String>, u64)> {
     let repo = Repository::open(root)?;
     let files = project_graph::files(&repo, head, input_roots())?;
@@ -221,7 +218,12 @@ fn export_using_cache(
         bytes = bytes.saturating_add(expanded);
     }
     let needed = storage::required_space(bytes, files.len());
-    let dir = storage::select_scratch(needed)?;
+    // Synthetic verifier fixtures write only a few files and do not import Unity assets.
+    let dir = if cfg!(test) && fixture {
+        tempfile::tempdir()?
+    } else {
+        storage::select_scratch(needed)?
+    };
     let write_files = (|| -> Result<BTreeMap<String, String>> {
         let mut hashes = BTreeMap::new();
         for (path, oid) in files {
@@ -844,8 +846,10 @@ impl Studio {
         };
         let root = self.paths.root.clone();
         let sha = head.to_string();
-        let (dir, hashes, needed) = tokio::task::spawn_blocking(move || export(&root, &sha)).await??;
-        if !(cfg!(test) && cfg.version == "fixture-runner") && !storage::archive_ready(&self.paths.root) {
+        let fixture = cfg!(test) && cfg.version == "fixture-runner";
+        let (dir, hashes, needed) =
+            tokio::task::spawn_blocking(move || export_using_cache(&root, &sha, None, fixture)).await??;
+        if !fixture && !storage::archive_ready(&self.paths.root) {
             return Err(storage::Hold { needed }.into());
         }
         let logs = (|| -> Result<PathBuf> {
@@ -1143,7 +1147,7 @@ mod tests {
         fs::write(root.join(DEFINITION), r#"{"version":2}"#)?;
         fs::write(root.join("Tests/local.json"), "untracked")?;
 
-        let (dir, hashes, _) = export(root, &head)?;
+        let (dir, hashes, _) = export_using_cache(root, &head, None, true)?;
         let copy = dir.path();
         let replay = copy.join(REPLAY);
         assert_eq!(fs::read(&replay)?, b"pinned");
@@ -1182,14 +1186,14 @@ mod tests {
         fs::create_dir_all(root.join("Tests/Replays"))?;
         fs::write(root.join("Tests/Replays/a.json"), "recording")?;
         let head = crate::worktree::commit_all(root, "regular fixture")?.unwrap();
-        let (dir, hashes, _) = export(root, &head)?;
+        let (dir, hashes, _) = export_using_cache(root, &head, None, true)?;
         fs::remove_dir_all(dir.path().join("Tests"))?;
         symlink(root.join("Tests"), dir.path().join("Tests"))?;
         assert!(unchanged(dir.path(), &hashes).is_err());
 
         symlink("../../.git/config", root.join("Tests/Replays/link"))?;
         let linked = crate::worktree::commit_all(root, "linked fixture")?.unwrap();
-        assert!(export(root, &linked).is_err());
+        assert!(export_using_cache(root, &linked, None, true).is_err());
         Ok(())
     }
 
