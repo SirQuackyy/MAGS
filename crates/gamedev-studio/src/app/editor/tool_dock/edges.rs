@@ -175,7 +175,11 @@ pub(in crate::app::editor) fn pane_overlay(
         Edge::ALL.into_iter().enumerate().map(|(i, edge)| {
             let token = token.clone();
             div().id(("dock-split-target", anchor as usize * 4 + i))
-                .w(gpui::relative(0.5)).h(gpui::relative(0.5)).p_1()
+                .relative().w(gpui::relative(0.5)).h(gpui::relative(0.5)).p_1()
+                .children(mark(e, match (anchor, edge) {
+                    (Pane::Context, Edge::Left) => "split-left-of-context",
+                    _ => "split-other-pane-edge",
+                }))
                 .child(div().size_full().rounded_md().border_1().border_color(rgb(0x597dbb))
                     .bg(gpui::rgba(0x193150cc)).flex().items_center().justify_center()
                     .child(shell::label(format!("{} {}", edge.title(), anchor.title()))))

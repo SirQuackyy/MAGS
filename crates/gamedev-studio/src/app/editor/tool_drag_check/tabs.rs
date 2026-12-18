@@ -365,6 +365,9 @@ pub(super) async fn run(
     } else {
         Lighting
     };
+    if phase == "tabs-split-drop" {
+        return s.drop_split(cx, hold).await;
+    }
     if matches!(phase, "tabs-split-edit" | "tabs-split-cold") {
         return s.split_layout(cx, hold).await;
     }

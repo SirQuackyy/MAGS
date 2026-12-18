@@ -296,6 +296,11 @@ impl Branch {
                         if !s.editor_unobstructed() {
                             return;
                         }
+                        let focus = s.pane_focus(w);
+                        w.focus(&focus, cx);
+                        if !focus.is_focused(w) {
+                            return;
+                        }
                         let e = &mut s.editor;
                         let Some(bounds) = measured.get() else { return };
                         if !w.is_window_active() || e.windows.main != Some(w.window_handle())
@@ -310,6 +315,7 @@ impl Branch {
                             mode: e.mode, topology, draft: topology, vertical, index, span, start,
                             visit: std::sync::Arc::downgrade(&e.dock.visit_token),
                             viewport: w.viewport_size(),
+                            focus,
                         });
                         e.resizing = Some(5);
                         cx.stop_propagation();
@@ -330,6 +336,7 @@ pub(in crate::app::editor) struct Resize {
     draft: Topology,
     visit: std::sync::Weak<()>,
     viewport: gpui::Size<Pixels>,
+    focus: gpui::FocusHandle,
     vertical: bool,
     index: usize,
     span: Pixels,
@@ -338,7 +345,7 @@ pub(in crate::app::editor) struct Resize {
 
 impl Resize {
     pub(in crate::app::editor) fn draft(&self, editor: &Editor, window: &Window) -> Option<Topology> {
-        (window.viewport_size() == self.viewport && self.mode == editor.mode
+        (window.viewport_size() == self.viewport && self.focus.is_focused(window) && self.mode == editor.mode
             && editor.layouts.tools[editor.mode as usize].topology == Some(self.topology)
             && self.visit.ptr_eq(&std::sync::Arc::downgrade(&editor.dock.visit_token))
             && self.topology != self.draft).then_some(self.draft)
@@ -356,6 +363,15 @@ impl Resize {
     }
 }
 
+
+impl Editor {
+    pub(super) fn cancel_split_resize(&mut self) -> bool {
+        if self.resizing == Some(5) {
+            self.resizing = None;
+        }
+        self.dock.split_resize.take().is_some()
+    }
+}
 
 #[cfg(test)]
 mod tests {

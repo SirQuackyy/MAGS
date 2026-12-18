@@ -101,7 +101,8 @@ impl StudioApp {
                 active.changed(w.is_window_active(), Instant::now());
                 if !w.is_window_active() {
                     app.editor.release_movement();
-                    if app.editor.dock.cancel_tool_drag() {
+                    let tool_canceled = app.editor.dock.cancel_tool_drag();
+                    if app.editor.cancel_split_resize() || tool_canceled {
                         cx.notify();
                     }
                 }
@@ -114,7 +115,8 @@ impl StudioApp {
             }),
             cx.on_blur(&self.focus, w, move |app, w, cx| {
                 app.editor.release_movement();
-                if app.editor.dock.cancel_tool_drag() {
+                let tool_canceled = app.editor.dock.cancel_tool_drag();
+                if app.editor.cancel_split_resize() || tool_canceled {
                     cx.notify();
                 }
                 blur.changed(w.is_window_active(), Instant::now());

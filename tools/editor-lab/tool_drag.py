@@ -236,7 +236,7 @@ def launch(args, binary, out, root, phase):
                     app.kill()
                     app.wait(timeout=4)
     rows = parse(log)
-    if phase in ("tabs", "tabs-pair", "tabs-cold", "tabs-order", "tabs-order-cold", "tabs-keys", "tabs-keys-cold", "tabs-cycle", "tabs-remap", "tabs-pointer", "tabs-pointer-cold", "tabs-cross", "tabs-cross-cold", "tabs-cross-restored", "tabs-cross-keys", "tabs-lower", "tabs-lower-cold", "tabs-lower-restored", "tabs-lower-resize", "tabs-split-edit", "tabs-split-cold"):
+    if phase in ("tabs", "tabs-pair", "tabs-cold", "tabs-order", "tabs-order-cold", "tabs-keys", "tabs-keys-cold", "tabs-cycle", "tabs-remap", "tabs-pointer", "tabs-pointer-cold", "tabs-cross", "tabs-cross-cold", "tabs-cross-restored", "tabs-cross-keys", "tabs-lower", "tabs-lower-cold", "tabs-lower-restored", "tabs-lower-resize", "tabs-split-edit", "tabs-split-cold", "tabs-split-drop"):
         return rows
     if phase == "move-blur":
         probe = [json.loads(line.removeprefix("MAGS_DOCK_FOCUS ")) for line in log.read_text().splitlines()

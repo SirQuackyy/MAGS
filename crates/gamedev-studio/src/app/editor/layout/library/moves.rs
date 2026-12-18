@@ -79,12 +79,6 @@ impl Move {
         if layouts.can_span_assets(tab) {
             moves.push(Self::WideAssets(!layouts.wide_assets));
         }
-        for group in [Group::ScenePreview, Group::GamePreview] {
-            moves.push(Self::Window(
-                group,
-                layouts.placement(layouts.active, group).is_none(),
-            ));
-        }
         if !matches!(tab, Tab::Home | Tab::Review) {
             let lower = layouts.tool_assets && layouts.can_offer_tool_row(tab);
             let source: Pane = current.tab_group(tab).into();
@@ -95,6 +89,12 @@ impl Move {
             if current.topology.is_some() {
                 moves.push(Self::AutomaticSplits);
             }
+        }
+        for group in [Group::ScenePreview, Group::GamePreview] {
+            moves.push(Self::Window(
+                group,
+                layouts.placement(layouts.active, group).is_none(),
+            ));
         }
         if undo {
             moves.push(Self::Undo);
