@@ -1,6 +1,6 @@
 //! Settings → Updates: the (at most daily) startup check, "Check now", and "Install update"
-//! (download + `SHA256SUMS` verification + rename-aside swap, then a detached step relaunches
-//! the new build once this process has exited). See `toolchain_manager::update`.
+//! (download, verify and install, then hand off to the restart watchdog).
+//! See `toolchain_manager::update`.
 //!
 //! State lives in a process-wide static so the UI can render it without new `Backend` fields;
 //! every change also emits a log event, which re-renders the window.
@@ -29,9 +29,12 @@ pub struct UpdateUi {
 }
 
 static UI: OnceLock<Mutex<UpdateUi>> = OnceLock::new();
-// Startup cleanup and a manual update can finish in either order. Do not
-// let cleanup overwrite the new rollback record with an earlier snapshot.
-static UPDATE_STATE_WRITE: Mutex<()> = Mutex::new(());
+// The watchdog waits for this writer to close on process exit.
+static RESTART_HANDOFF: OnceLock<std::process::ChildStdin> = OnceLock::new();
+
+pub fn startup_plan() -> Option<PendingStartup> {
+    UpdateState::load(&updates_dir().ok()?).pending_startup
+}
 
 fn ui() -> std::sync::MutexGuard<'static, UpdateUi> {
     UI.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
@@ -72,12 +75,32 @@ async fn verify_update_projects(executable: &Path, projects: &BTreeMap<PathBuf, 
     Ok(())
 }
 
-async fn verify_started_update(pending: &PendingStartup) -> Result<()> {
+async fn pending_executable(pending: &PendingStartup) -> Result<PathBuf> {
     let executable = std::env::current_exe().context("locating the running executable")?;
     let verify_path = executable.clone();
     let hash = tokio::task::spawn_blocking(move || toolchain_manager::sha256_file(&verify_path)).await??;
     anyhow::ensure!(hash == pending.executable_sha256, "a different desktop executable opened");
-    verify_update_projects(&executable, &pending.projects).await
+    Ok(executable)
+}
+
+async fn verify_started_update(backend: &Backend, dir: &Path, pending: PendingStartup) -> Result<Option<PendingStartup>> {
+    let executable = pending_executable(&pending).await?;
+    let mut retry = Duration::from_secs(15);
+    loop {
+        if UpdateState::load_checked(dir)?.pending_startup.as_ref() != Some(&pending) {
+            return Ok(None);
+        }
+        match verify_update_projects(&executable, &pending.projects).await {
+            Ok(()) => return Ok(Some(pending)),
+            Err(error) => {
+                backend.log(Level::Warn, "updates", format!(
+                    "The desktop opened. Previous version retained while Companion verification retries: {error:#}"
+                ));
+                tokio::time::sleep(retry).await;
+                retry = (retry * 2).min(Duration::from_secs(120));
+            }
+        }
+    }
 }
 
 fn describe(o: &CheckOutcome) -> (Level, String) {
@@ -97,16 +120,15 @@ impl Backend {
     }
 
     /// Called after the main window opens. Keep rollback files until startup checks pass.
-    pub fn updates_on_startup(self: &Arc<Self>) {
+    pub fn updates_on_startup(self: &Arc<Self>, pending: Option<PendingStartup>) {
         let this = self.clone();
         self.rt.spawn(async move {
             // let the previous (just exiting) process release its files first
             tokio::time::sleep(Duration::from_secs(10)).await;
             let Ok(dir) = updates_dir() else { return };
-            let initial = UpdateState::load(&dir);
-            let verified = if let Some(pending) = initial.pending_startup {
-                match verify_started_update(&pending).await {
-                    Ok(()) => Some(pending),
+            let verified = if let Some(pending) = pending {
+                match verify_started_update(&this, &dir, pending).await {
+                    Ok(verified) => verified,
                     Err(error) => {
                         this.log(Level::Warn, "updates",
                             format!("Previous desktop kept for recovery. Startup verification could not complete: {error:#}"));
@@ -117,10 +139,14 @@ impl Backend {
                 None
             };
             let state = tokio::task::spawn_blocking(move || -> Result<UpdateState> {
-                let _guard = UPDATE_STATE_WRITE.lock().unwrap_or_else(|error| error.into_inner());
-                let mut st = UpdateState::load(&dir);
+                let _guard = up::recovery::state_lock(&dir)?;
+                let mut st = UpdateState::load_checked(&dir)?;
                 let confirmed = verified.as_ref().is_some_and(|pending| st.acknowledge_startup(pending));
-                if st.pending_startup.is_none() && (confirmed || !st.pending_cleanup.is_empty()) {
+                if confirmed {
+                    // Make the acknowledgement durable before destroying its rollback files.
+                    st.save(&dir)?;
+                }
+                if st.pending_startup.is_none() && !st.pending_cleanup.is_empty() {
                     let n = up::cleanup_previous(&mut st);
                     up::prune_downloads(&dir, None);
                     st.save(&dir)?;
@@ -131,6 +157,10 @@ impl Backend {
             .await;
             let Ok(Ok(st)) = state else { return };
             ui().last_check_ms = st.last_check_ms;
+            if let Some(message) = &st.last_recovery {
+                ui().error = Some(message.clone());
+                this.log(Level::Warn, "updates", message.clone());
+            }
             let cfg = this.config().updates;
             if cfg.check_on_startup && st.check_due(up::now_ms()) {
                 this.check_updates(cfg.repo);
@@ -172,8 +202,8 @@ impl Backend {
                 up::validate_repo(&r)?;
                 let dir = updates_dir()?;
                 let out = up::fetch_latest(&r, &current_version(), target()?, &dir)?;
-                let _guard = UPDATE_STATE_WRITE.lock().unwrap_or_else(|error| error.into_inner());
-                let mut st = UpdateState::load(&dir);
+                let _guard = up::recovery::state_lock(&dir)?;
+                let mut st = UpdateState::load_checked(&dir)?;
                 st.last_check_ms = up::now_ms();
                 st.latest_seen = match &out {
                     CheckOutcome::Available(a) => Some(a.version.clone()),
@@ -277,23 +307,34 @@ impl Backend {
         verify_update_projects(&candidate, &projects).await?;
         anyhow::ensure!(drain.still_drained(self) && self.update_projects(adapter_installed) == projects,
             "Open projects or Companion connections changed during update. The desktop is resuming.");
-        let startup = PendingStartup { executable_sha256, projects };
         ui().installing = Some(format!("Installing {}…", update.version));
         let version = update.version.clone();
         tokio::task::spawn_blocking(move || -> Result<()> {
-            let _guard = UPDATE_STATE_WRITE.lock().unwrap_or_else(|error| error.into_inner());
             let dir = updates_dir()?;
-            anyhow::ensure!(toolchain_manager::sha256_file(&candidate)? == startup.executable_sha256,
+            let _guard = up::recovery::state_lock(&dir)?;
+            anyhow::ensure!(toolchain_manager::sha256_file(&candidate)? == executable_sha256,
                 "The staged executable changed after verification. The desktop is resuming.");
             let stamp = up::now_ms().to_string();
-            let previous = UpdateState::load(&dir);
+            let startup = PendingStartup { generation: stamp.clone(), executable_sha256, projects };
+            let previous = UpdateState::load_checked(&dir)?;
+            anyhow::ensure!(previous.pending_startup.is_none() && RESTART_HANDOFF.get().is_none(),
+                "A desktop update is already awaiting startup confirmation");
+            let original_sha256 = toolchain_manager::sha256_file(&exe)?;
+            let watchdog = up::recovery::start(&exe, &dir)?;
             let applied = up::apply_update(&payload, &layout, t, &stamp)?;
-            let restart=(|| -> Result<()> {
-                let mut st=previous.clone();
+            let restart = (|| -> Result<()> {
+                let mut st = previous.clone();
                 st.pending_cleanup.extend(applied.moved_aside.iter().cloned());
-                st.pending_startup = Some(startup);
+                st.pending_startup = Some(startup.clone());
+                st.last_recovery = None;
                 st.save(&dir)?;
-                up::relaunch(&applied)
+                let plan = up::recovery::LaunchPlan {
+                    applied: applied.clone(), layout: layout.clone(), startup, original_sha256,
+                };
+                let handoff = up::recovery::arm(watchdog, &plan)?;
+                RESTART_HANDOFF.set(handoff)
+                    .map_err(|_| anyhow::anyhow!("A desktop restart is already pending"))?;
+                Ok(())
             })();
             if let Err(error)=restart {
                 up::restore_update(&applied,&layout,&stamp)?;

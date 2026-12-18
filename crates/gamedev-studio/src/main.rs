@@ -22,7 +22,14 @@ use gpui::{prelude::*, px, size, App, Bounds, SharedString, TitlebarOptions, Win
 
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args_os().skip(1);
-    if args.next().is_some_and(|arg| arg == toolchain_manager::update::WINDOW_PROBE_ARG) {
+    let command = args.next();
+    if command.as_deref().is_some_and(|arg| arg == toolchain_manager::update::recovery::COMMAND) {
+        let directory = args.next().ok_or_else(|| anyhow::anyhow!("Missing update state folder"))?;
+        anyhow::ensure!(args.next().is_none(), "Unexpected update watch argument");
+        return toolchain_manager::update::recovery::watch(
+            std::path::Path::new(&directory), std::io::stdin().lock());
+    }
+    if command.as_deref().is_some_and(|arg| arg == toolchain_manager::update::WINDOW_PROBE_ARG) {
         anyhow::ensure!(args.next().is_none(), "Unexpected window probe argument");
         return window_probe::run();
     }
@@ -41,6 +48,7 @@ fn main() -> anyhow::Result<()> {
     if worker::command()? { return Ok(()) }
     let check = std::env::args_os().any(|arg| arg == "--check-ui");
     let small = check && std::env::var_os("MAGS_CHECK_COMPACT").is_some();
+    let pending_update = if check { None } else { backend::update::startup_plan() };
     let backend = backend::Backend::new()?;
     let b2 = backend.clone();
     gpui_platform::application().run(move |cx: &mut App| {
@@ -68,7 +76,7 @@ fn main() -> anyhow::Result<()> {
             let backend = b2.clone();
             cx.spawn(async move |_| {
                 opening.await?;
-                backend.updates_on_startup();
+                backend.updates_on_startup(pending_update);
                 Ok::<(), anyhow::Error>(())
             }).detach_and_log_err(cx);
         }

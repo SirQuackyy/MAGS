@@ -11,8 +11,8 @@
 //! * [`apply_update`] — swaps the new files in. A running executable can be **renamed** on
 //!   Windows (NTFS), macOS and Linux, so every replaced file (or the whole `.app` bundle) is
 //!   moved aside to `<name>.old-<stamp>` and the new copy put in its place; any failure rolls
-//!   everything back. No helper process is needed: the caller relaunches the new executable
-//!   after the old process has shut down, and [`cleanup_previous`] deletes the leftovers.
+//!   everything back. The startup watchdog launches the candidate after the old process
+//!   exits and can restore the previous version after an unacknowledged startup exits.
 //!
 //! HTTP goes through the system `curl` (like the toolchain installers): HTTPS only, also for
 //! redirects, and the host that finally served each download must be on [`DOWNLOAD_HOSTS`].
@@ -27,6 +27,8 @@ use std::process::Stdio;
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
+
+pub mod recovery;
 
 /// Default release source (Settings → Updates → repository).
 pub const DEFAULT_UPDATE_REPO: &str = "SirQuackyy/MAGS";
@@ -177,7 +179,7 @@ impl UpdateTarget {
 
 /// Bundle name produced by `tools/macos/bundle.sh`.
 pub const MAC_APP_NAME: &str = "MAGS.app";
-/// The bundle's name before the MAGS rename (dev installs): updated in place, then renamed.
+/// The original application name, still used by some installed supervisors.
 pub const LEGACY_MAC_APP_NAME: &str = "GameDev Agent Studio.app";
 
 // ------------------------------------------------------------------ release JSON
@@ -649,7 +651,7 @@ pub fn stage_update(archive: &Path, target: UpdateTarget, staging: &Path) -> Res
 // ------------------------------------------------------------------ install location
 
 /// What gets replaced.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InstallLayout {
     /// Windows / Linux: the folder holding `gamedev-studio(.exe)`; payload files replace theirs.
     Dir(PathBuf),
@@ -685,7 +687,7 @@ pub fn install_layout(current_exe: &Path, target: UpdateTarget) -> Result<Instal
 // ------------------------------------------------------------------ apply
 
 /// Result of [`apply_update`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Applied {
     /// What to start after this process exits ([`relaunch`]).
     pub relaunch: PathBuf,
@@ -1040,11 +1042,14 @@ pub struct UpdateState {
     pub latest_seen: Option<String>,
     pub pending_cleanup: Vec<PathBuf>,
     pub pending_startup: Option<PendingStartup>,
+    pub last_recovery: Option<String>,
 }
 
 /// The backup remains available until this executable starts and verifies these projects.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingStartup {
+    #[serde(default)]
+    pub generation: String,
     pub executable_sha256: String,
     /// True for a project that must retain its Companion connection.
     pub projects: BTreeMap<PathBuf, bool>,
@@ -1052,7 +1057,15 @@ pub struct PendingStartup {
 
 impl UpdateState {
     pub fn load(updates_dir: &Path) -> Self {
-        std::fs::read_to_string(updates_dir.join("state.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        Self::load_checked(updates_dir).unwrap_or_default()
+    }
+
+    pub fn load_checked(updates_dir: &Path) -> Result<Self> {
+        match std::fs::read_to_string(updates_dir.join("state.json")) {
+            Ok(state) => Ok(serde_json::from_str(&state)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error.into()),
+        }
     }
 
     pub fn save(&self, updates_dir: &Path) -> Result<()> {
@@ -1507,6 +1520,7 @@ mod tests {
         std::fs::create_dir(&previous).unwrap();
         std::fs::write(previous.join("checkpoint"), b"previous package").unwrap();
         let pending = PendingStartup {
+            generation: "1".into(),
             executable_sha256: "8".repeat(64),
             projects: BTreeMap::from([(tmp.path().join("Project"), true)]),
         };
