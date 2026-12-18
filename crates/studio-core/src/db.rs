@@ -948,6 +948,9 @@ impl Db {
                 AND NOT EXISTS (SELECT 1 FROM meta WHERE key IN ('mags-cancelled:'||?1,'mags-deleted:'||?1))",
                 params![idea,task,enum_str(&expected),summary,now_ms()])?;
             if count==1 {
+                // Validate the actual summary before publishing output-v1. A new receipt
+                // must never count as evidence of a pre-existing modern plan.
+                crate::engine::manifest::check_completion(&tx,idea,task,receipt)?;
                 tx.execute("DELETE FROM meta WHERE key=?1", [format!("saved-verification-v1:{idea}:{task}")])?;
                 tx.execute("DELETE FROM resource_wait WHERE idea_id=?1 AND task_id=?2", params![idea,task])?;
                 if let Some(proof)=receipt {
@@ -956,8 +959,6 @@ impl Db {
                 }
             }
         anyhow::ensure!(count==1,"Task changed before the result could be saved");
-        // Check the saved summary inside the same transaction as its receipt.
-        crate::engine::manifest::check_completion(&tx,idea,task,receipt)?;
         durable::terminal(&tx, idea, task, "done", summary, receipt)?;
         tx.commit()?;
         Ok(())
