@@ -2,6 +2,7 @@
 //! role may use; `tools/call` re-checks the role allowlist and resolves every
 //! path inside the agent's worktree (no traversal, no junction escapes).
 
+mod captures;
 use crate::Ctx;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
@@ -46,7 +47,7 @@ const TOOLS: &[ToolDef] = &[
     ToolDef { name: "submit_for_review", description: "Submit a finished asset in _Staging/<idea-id>/<kind>/ to the human Tier-2 review queue. `assetId` must be the blueprint manifest id the file fulfils (wiring tasks wait for it). Runs the automated gate first (mesh audit, contact sheets, style check, UI matrix, loudness); failing assets are not queued.", schema: || obj(json!({"path": {"type":"string"}, "assetId": {"type":"string","description":"Blueprint asset manifest id (required when the idea has a blueprint)"}, "kind": {"type":"string","enum":["model","animation","sprite","ui","audio","vfx"]}, "tier": {"type":"string"}, "audioKind": {"type":"string","enum":["sfx","music","ui","ambience"]}, "notes": {"type":"string"}}), &["path", "assetId"]) },
     ToolDef { name: "unity_compile", description: "Refresh assets and compile scripts in Unity; returns every C# compiler error/warning with file:line. Run after every C# change and fix all errors before finishing.", schema: || obj(json!({"timeoutSec": {"type":"integer"}}), &[]) },
     ToolDef { name: "unity_console", description: "Recent Unity Console entries (logs, warnings, errors, exceptions with stack traces).", schema: || obj(json!({"sinceUtcMs": {"type":"integer"}, "limit": {"type":"integer"}, "minLevel": {"type":"string","enum":["log","warning","error"]}}), &[]) },
-    ToolDef { name: "unity_screenshot", description: "Capture a PNG. For a saved scene pass scenePath (Assets/...unity) and view=camera. Required without a live Editor. Uses one active MainCamera or a root-relative cameraPath. Live Scene and Play Mode views omit scenePath.", schema: || obj(json!({"view": {"type":"string","enum":["game","scene","camera"]}, "scenePath": {"type":"string"}, "cameraPath": {"type":"string"}, "width": {"type":"integer"}, "height": {"type":"integer"}}), &[]) },
+    ToolDef { name: "unity_screenshot", description: "Capture a PNG. For a saved scene pass scenePath (Assets/...unity) and view=camera. Required without a live Editor. Uses one active MainCamera or a root-relative cameraPath. Live Scene and Play Mode views omit scenePath. Use captures for a batch-only pose sequence returning PNG paths.", schema: || obj(json!({"view": {"type":"string","enum":["game","scene","camera"]}, "scenePath": {"type":"string"}, "cameraPath": {"type":"string"}, "captures":captures::schema(), "width": {"type":"integer"}, "height": {"type":"integer"}}), &[]) },
     ToolDef { name: "unity_play_mode", description: "Enter/exit/pause/resume/step Play Mode or read its status.", schema: || obj(json!({"action": {"type":"string","enum":["enter","exit","pause","resume","step","status"]}}), &["action"]) },
     ToolDef { name: "unity_create_asset", description: "Create a ScriptableObject asset (e.g. SoundBank, item data, event channel) of an existing C# type and set its serialized fields — never hand-write .asset YAML.", schema: || obj(json!({"type": {"type":"string"}, "path": {"type":"string","description":"Assets/_Project/.../Name.asset"}, "fields": {"type":"object"}, "overwrite": {"type":"boolean"}}), &["type", "path"]) },
     ToolDef { name: "unity_create_material", description: "Create a material for the active render pipeline (URP Lit / HDRP Lit / Standard) with colour, metallic/smoothness and texture maps.", schema: || obj(json!({"path": {"type":"string"}, "shader": {"type":"string"}, "color": {}, "metallic": {"type":"number"}, "smoothness": {"type":"number"}, "textures": {"type":"object"}, "emission": {}}), &["path"]) },
@@ -529,7 +530,10 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
                 args["height"] = json!(540);
             }
             let requested = screenshot_scene(&ctx.worktree, &mut args)?;
-            let mut r = ctx.bridge().call("screenshot", args, &ctx.bridge_opts(60)).await?.into_result()?;
+            captures::validate(&args)?;
+            let seconds = if args.get("captures").is_some() { 300 } else { 60 };
+            let mut r = ctx.bridge().call("screenshot", args.clone(), &ctx.bridge_opts(seconds)).await?.into_result()?;
+            captures::verify(&args, &r)?;
             verify_screenshot_scene(requested.as_deref(), &r)?;
             if let Some(p) = r.get("path").and_then(Value::as_str).map(str::to_owned) {
                 r["__image"] = json!(p);

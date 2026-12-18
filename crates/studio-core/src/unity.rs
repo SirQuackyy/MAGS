@@ -279,6 +279,14 @@ impl UnityBridge {
 
     /// Execute a `[CliCommand]` in the live Editor, falling back to batch mode.
     pub async fn call(&self, command: &str, args: Value, opts: &CallOptions) -> Result<BridgeResponse> {
+        if command == "screenshot" && args.get("captures").is_some() {
+            if !opts.allow_batch || args["view"] != "camera" || !args["scenePath"].as_str().is_some_and(|p| !p.trim().is_empty())
+                || self.is_online() || self.is_busy() || prewarm::starting(&self.project)
+                || self.project.join("Temp/UnityLockfile").exists() {
+                bail!("Capture sequences require a saved camera scene in an idle, batch-enabled worktree.");
+            }
+            return self.call_batch_graphics(command, args, opts).await;
+        }
         if self.is_online() {
             return self.call_live(command, args, opts).await;
         }
@@ -632,6 +640,23 @@ pub(crate) mod tests {
         for args in [json!({}), json!({"scenePath":" "}), json!({"view":"scene","scenePath":"Assets/A.unity"})] {
             let err = bridge.call("screenshot", args, &CallOptions::default()).await.unwrap_err();
             assert!(err.to_string().contains("scenePath"), "{err}");
+        }
+        assert!(!dir.path().join(".gamedev-studio/batch").exists());
+    }
+
+    #[tokio::test]
+    async fn capture_sequence_never_touches_a_busy_or_batch_disabled_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = UnityBridge::new(dir.path(), None);
+        let args = json!({"view":"camera","scenePath":"Assets/A.unity","captures":[{"id":"overview"}]});
+        for allow_batch in [false, true] {
+            if allow_batch {
+                std::fs::create_dir(dir.path().join("Temp")).unwrap();
+                std::fs::write(dir.path().join("Temp/UnityLockfile"), "busy").unwrap();
+            }
+            let options = CallOptions {allow_batch, ..Default::default()};
+            let err = bridge.call("screenshot", args.clone(), &options).await.unwrap_err();
+            assert!(err.to_string().contains("idle, batch-enabled"), "{err}");
         }
         assert!(!dir.path().join(".gamedev-studio/batch").exists());
     }

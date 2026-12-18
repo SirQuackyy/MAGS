@@ -3,6 +3,10 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.10.5]
+
+- Render named camera poses in one graphics batch. Validate every pose before rendering and restore the saved camera and scene roots after each image. Live Editors reject pose changes.
+
 ## [0.10.4]
 
 - Capture a named saved scene with a graphics device. Validate the scene and camera before returning a PNG. Leave live Editor scene selection unchanged.
