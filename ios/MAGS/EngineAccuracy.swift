@@ -16,6 +16,7 @@ struct ComparisonReport: Decodable {
         let reasons: [String:Int]
         var cohort: String { [tool, unity, engine, metric, profile, reference].joined(separator: "/") }
         var id: String { cohort + "/" + period }
+        var calibration: Bool { reference == "cloud-unity-calibration" }
         var title: String {
             switch tool {
             case "unity_compile": return "C# compilation"
@@ -29,7 +30,7 @@ struct ComparisonReport: Decodable {
     }
     struct Sample: Decodable, Identifiable {
         let tool, unity, engine, metric, profile, reference, job, revision, status: String
-        let reason: String?
+        let reason, fixture: String?
         let differences: [String]?
         let at: Int
         let standaloneMs, unityMs: Int?
@@ -102,9 +103,12 @@ struct EngineAccuracy: View {
                             } label: {
                                 VStack(alignment: .leading, spacing: 6) {
                                     HStack {
-                                        Text(group.title).font(.headline)
+                                        Text(group.calibration ? "Compiler calibration" : group.title).font(.headline)
                                         Spacer()
                                         Text(percent(group.agreement)).monospacedDigit().bold()
+                                    }
+                                    if group.calibration {
+                                        Text("Fixed examples · Excluded from project accuracy").font(.caption).foregroundStyle(.secondary)
                                     }
                                     Text("Unity \(group.unity) · \(group.engine)").font(.caption).foregroundStyle(.secondary)
                                     Text("\(group.matched) of \(group.scored) agreed · \(group.inputs) unique inputs").font(.subheadline)
@@ -150,6 +154,12 @@ private struct AccuracyDetails: View {
     let report: ComparisonReport
     var body: some View {
         List {
+            if group.calibration {
+                Section {
+                    Label("Fixed examples", systemImage: "testtube.2")
+                    Text("These small programs run in an isolated project with known compiler outcomes. The results are separate from comparisons on your game.").font(.subheadline)
+                }
+            }
             Section {
                 LabeledContent("Agreement", value: percent(group.agreement))
                 LabeledContent("Exact matches", value: "\(group.matched) of \(group.scored)")
@@ -208,6 +218,7 @@ private struct AccuracyDetails: View {
             Section("Recent attempts") {
                 ForEach(report.recent.filter { $0.cohort == group.cohort }) { sample in
                     DisclosureGroup {
+                        if let fixture = sample.fixture { LabeledContent("Example", value: fixture.capitalized) }
                         Text("Input \(sample.revision)").font(.caption.monospaced()).textSelection(.enabled)
                         if let reason = sample.reason { Text(reason.replacingOccurrences(of: "-", with: " ").capitalized) }
                         if let ms = sample.standaloneMs { LabeledContent("Standalone", value: "\(ms) ms") }
@@ -224,6 +235,6 @@ private struct AccuracyDetails: View {
                 LabeledContent("Comparison", value: group.metric)
                 Text(group.profile).font(.caption.monospaced()).textSelection(.enabled)
             }
-        }.navigationTitle(group.title).navigationBarTitleDisplayMode(.inline)
+        }.navigationTitle(group.calibration ? "Compiler calibration" : group.title).navigationBarTitleDisplayMode(.inline)
     }
 }
