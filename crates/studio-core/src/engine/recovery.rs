@@ -35,11 +35,13 @@ impl Studio {
         if dag.is_finished() || !dag.ready_workers(&satisfied, &HashSet::new()).is_empty() {
             return Ok(true);
         }
-        if self.budget.blocks_idea(idea) || dag.nodes().any(|n| matches!(n.status, TaskStatus::Running | TaskStatus::Paused)) {
+        if self.budget.blocks_idea(idea) || dag.nodes().any(|n| n.status == TaskStatus::Running) {
             return Ok(false);
         }
 
-        // Review can land between the producer's last queue check and its status update.
+        // A review can be recorded before the producer is settled, including
+        // across a restart. An unrelated paused task must keep its hold without
+        // blocking reconciliation of this producer's already-recorded decision.
         let waiting: Vec<_> = dag.nodes().filter(|n| n.status == TaskStatus::AwaitingReview).collect();
         for n in &waiting {
             let (wt,_)=self.task_checkout(idea,n)?;
@@ -48,7 +50,9 @@ impl Studio {
                 return Ok(true);
             }
         }
-        if !waiting.is_empty() { return Ok(false); }
+        if !waiting.is_empty() || dag.nodes().any(|n| n.status == TaskStatus::Paused) {
+            return Ok(false);
+        }
 
         // A restart between recording failure and cancelling children used to disable Retry forever.
         let broken: Vec<_> = dag.nodes().filter(|n| matches!(n.status, TaskStatus::Failed | TaskStatus::Cancelled))

@@ -8,18 +8,61 @@ use tokio::time::timeout;
 
 const DELIVERY: &str = "Assets/_Project/Scripts/A.cs";
 const FIXTURE_PNG: &str = "hook-icon.png";
+const PHONE_REQUEST: &str = "fixture-phone-approval";
+const PHONE_TICKET: &str = "mags-desktop-run:fixture-phone-approval";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scenario {
+    Desktop,
+    DesktopLostReceipt,
+    Companion,
+    CompanionInterrupted,
+}
+
+impl Scenario {
+    fn companion(self) -> bool {
+        matches!(self, Self::Companion | Self::CompanionInterrupted)
+    }
+}
+
+async fn approve_from_companion(
+    studio: Arc<Studio>,
+    request: &str,
+    id: i64,
+    revision: String,
+) -> Result<()> {
+    studio
+        .companion_request(
+            request.into(),
+            "asset-accept".into(),
+            String::new(),
+            id.to_string(),
+            revision,
+        )
+        .await
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn duplicate_approvals_start_one_dependent_worker() -> Result<()> {
-    review_dispatch(false).await
+    review_dispatch(Scenario::Desktop).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn recovering_a_lost_import_acknowledgement_starts_one_dependent_worker() -> Result<()> {
-    review_dispatch(true).await
+    review_dispatch(Scenario::DesktopLostReceipt).await
 }
 
-async fn review_dispatch(lost_receipt: bool) -> Result<()> {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn duplicate_companion_approvals_start_one_dependent_worker() -> Result<()> {
+    review_dispatch(Scenario::Companion).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restarting_after_companion_records_approval_starts_one_dependent_worker() -> Result<()> {
+    review_dispatch(Scenario::CompanionInterrupted).await
+}
+
+async fn review_dispatch(scenario: Scenario) -> Result<()> {
     let repo = worktree::tests::init_repo();
     let root = repo.path().canonicalize()?;
     fs::write(
@@ -100,16 +143,46 @@ async fn review_dispatch(lost_receipt: bool) -> Result<()> {
     )?;
     let before = worktree::git(&checkout, &["rev-parse", "HEAD"])?;
     let compared = import_plan(&studio.db.review_item(id)?.unwrap())?;
-    let scheduler = tokio::spawn(studio.clone().execute(idea.clone()));
-    assert!(timeout(Duration::from_millis(150), fake.recv())
-        .await
-        .is_err());
+    let offer = if scenario.companion() {
+        let offers = crate::phone_assets::pending(&root, &studio.db);
+        assert_eq!(offers["items"].as_array().unwrap().len(), 1);
+        assert_eq!(offers["items"][0]["id"], id.to_string());
+        let offer = offers["items"][0]["body"]
+            .as_str()
+            .context("Missing Companion offer")?;
+        let revision = crate::phone_assets::digest(offer);
+        approve_from_companion(studio.clone(), "fixture-stale", id, "0".repeat(64)).await?;
+        assert_eq!(
+            studio
+                .db
+                .meta_get("mags-desktop-run:fixture-stale")?
+                .as_deref(),
+            Some("stale")
+        );
+        assert_eq!(
+            studio.db.review_item(id)?.unwrap().status,
+            ReviewStatus::Pending
+        );
+        assert_eq!(worktree::git(&checkout, &["rev-parse", "HEAD"])?, before);
+        Some(revision)
+    } else {
+        None
+    };
+    let scheduler = if scenario == Scenario::CompanionInterrupted {
+        None
+    } else {
+        let scheduler = tokio::spawn(studio.clone().execute(idea.clone()));
+        assert!(timeout(Duration::from_millis(150), fake.recv())
+            .await
+            .is_err());
+        Some(scheduler)
+    };
     assert_eq!(
         studio.load_dag(&idea)?.get("wire").unwrap().status,
         TaskStatus::Pending
     );
 
-    let recovered = if lost_receipt {
+    let recovered = if scenario == Scenario::DesktopLostReceipt {
         studio.db.with(|c| {
             c.execute_batch(
                 "CREATE TRIGGER lose_review_ack BEFORE INSERT ON meta
@@ -146,13 +219,42 @@ async fn review_dispatch(lost_receipt: bool) -> Result<()> {
             bail!("Missing recoverable import receipt");
         };
         Some(receipt)
+    } else if scenario == Scenario::CompanionInterrupted {
+        // Stop at the actual durable boundary before the request handler can
+        // settle the producer or wake the scheduler.
+        let imported = studio
+            .db
+            .phone_asset_decision(
+                &root,
+                id,
+                offer.as_deref().unwrap(),
+                PHONE_TICKET,
+                &ReviewDecision::Accept,
+            )?
+            .context("Companion approval was not recorded")?;
+        assert_eq!(imported.status, ReviewStatus::Imported);
+        assert_eq!(
+            studio.db.meta_get(PHONE_TICKET)?.as_deref(),
+            Some("started")
+        );
+        assert_eq!(
+            studio.load_dag(&idea)?.get("hook").unwrap().status,
+            TaskStatus::AwaitingReview
+        );
+        assert_eq!(
+            studio.load_dag(&idea)?.get("wire").unwrap().status,
+            TaskStatus::Pending
+        );
+        Some(ImportReceipt::read(&studio.db, &imported)?.context("Missing Companion receipt")?)
     } else {
         None
     };
 
     let (studio, rx, mut fake, scheduler) = if recovered.is_some() {
         studio.shutdown().await;
-        timeout(Duration::from_secs(5), scheduler).await??;
+        if let Some(scheduler) = scheduler {
+            timeout(Duration::from_secs(5), scheduler).await??;
+        }
         drop(studio);
 
         let (tx, reopened_rx) = crate::events::channel();
@@ -161,15 +263,33 @@ async fn review_dispatch(lost_receipt: bool) -> Result<()> {
         reopened.inject_server(client).await;
         assert_eq!(
             reopened.db.review_item(id)?.unwrap().status,
-            ReviewStatus::Pending
+            if scenario == Scenario::CompanionInterrupted {
+                ReviewStatus::Imported
+            } else {
+                ReviewStatus::Pending
+            }
         );
+        if scenario == Scenario::CompanionInterrupted {
+            assert_eq!(
+                reopened.db.meta_get(PHONE_TICKET)?.as_deref(),
+                Some("started")
+            );
+            approve_from_companion(reopened.clone(), PHONE_REQUEST, id, offer.clone().unwrap())
+                .await?;
+            assert_eq!(
+                reopened.load_dag(&idea)?.get("hook").unwrap().status,
+                TaskStatus::AwaitingReview
+            );
+        }
         assert_eq!(reopened.resume_incomplete()?, 1);
-        assert!(timeout(Duration::from_millis(150), reopened_fake.recv())
-            .await
-            .is_err());
+        if scenario == Scenario::DesktopLostReceipt {
+            assert!(timeout(Duration::from_millis(150), reopened_fake.recv())
+                .await
+                .is_err());
+        }
         (reopened, reopened_rx, reopened_fake, None)
     } else {
-        (studio, rx, fake, Some(scheduler))
+        (studio, rx, fake, scheduler)
     };
 
     let barrier = Arc::new(Barrier::new(2));
@@ -178,9 +298,12 @@ async fn review_dispatch(lost_receipt: bool) -> Result<()> {
         let barrier = barrier.clone();
         let compared = compared.clone();
         let recovered = recovered.clone();
+        let offer = offer.clone();
         tokio::spawn(async move {
             barrier.wait().await;
-            if let Some(receipt) = recovered {
+            if let Some(revision) = offer {
+                approve_from_companion(studio, PHONE_REQUEST, id, revision).await
+            } else if let Some(receipt) = recovered {
                 studio.restore_import_receipt(id, receipt).await
             } else {
                 studio.accept_reviewed_output(id, compared).await
@@ -189,11 +312,20 @@ async fn review_dispatch(lost_receipt: bool) -> Result<()> {
     };
     let (one, two) = tokio::join!(attempt(), attempt());
     let (one, two) = (one?, two?);
-    assert_ne!(
-        one.is_ok(),
-        two.is_ok(),
-        "both decisions returned {one:?}, {two:?}"
-    );
+    if scenario.companion() {
+        one?;
+        two?;
+        assert_eq!(
+            studio.db.meta_get(PHONE_TICKET)?.as_deref(),
+            Some("started")
+        );
+    } else {
+        assert_ne!(
+            one.is_ok(),
+            two.is_ok(),
+            "both decisions returned {one:?}, {two:?}"
+        );
+    }
 
     let row = studio.db.review_item(id)?.unwrap();
     let receipt = ImportReceipt::read(&studio.db, &row)?.context("Missing import receipt")?;
@@ -206,13 +338,19 @@ async fn review_dispatch(lost_receipt: bool) -> Result<()> {
         assert_eq!(receipt.commit, original.commit);
     }
     assert_eq!(fs::read(checkout.join(&receipt.destination))?, bytes);
+    let thread = timeout(Duration::from_secs(10), fake.recv())
+        .await
+        .with_context(|| {
+            format!(
+                "{scenario:?} did not dispatch the dependent; tasks: {:?}",
+                studio.db.tasks(&idea)
+            )
+        })?;
+    assert_eq!(thread["method"], "thread/start");
     assert_eq!(
         studio.load_dag(&idea)?.get("hook").unwrap().status,
         TaskStatus::Done
     );
-
-    let thread = timeout(Duration::from_secs(10), fake.recv()).await?;
-    assert_eq!(thread["method"], "thread/start");
     let consumer = PathBuf::from(
         thread["params"]["cwd"]
             .as_str()
@@ -251,6 +389,16 @@ async fn review_dispatch(lost_receipt: bool) -> Result<()> {
         .restore_import_receipt(id, receipt.clone())
         .await
         .is_err());
+    if let Some(revision) = offer {
+        approve_from_companion(studio.clone(), "fixture-duplicate-device", id, revision).await?;
+        assert_eq!(
+            studio
+                .db
+                .meta_get("mags-desktop-run:fixture-duplicate-device")?
+                .as_deref(),
+            Some("stale")
+        );
+    }
     fs::write(consumer.join(DELIVERY), "class A { int verified = 1; }\n")?;
     fake.reply(
         &turn,
@@ -308,7 +456,7 @@ async fn review_dispatch(lost_receipt: bool) -> Result<()> {
         Some(receipt.clone())
     );
     eprintln!(
-        "fixture approval #{id} · commit {} · dependent starts {starts}",
+        "{scenario:?} fixture approval #{id} · commit {} · dependent starts {starts}",
         receipt.commit
     );
     studio.shutdown().await;
