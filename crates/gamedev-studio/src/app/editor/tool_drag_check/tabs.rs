@@ -362,7 +362,7 @@ pub(super) async fn run(
         s.gesture(cx, Lighting, "tabs", "transferred", hold).await?;
     } else if phase == "tabs-cross-restored" {
         s.library(cx, Lighting, "restore").await?;
-        s.gesture(cx, Lighting, "tabs", "restored", hold).await?;
+        s.gesture(cx, Materials, "tabs", "restored", hold).await?;
     } else if cycle::enabled(phase) {
         s.cycle_tabs(cx, hold).await?;
     } else if matches!(phase, "tabs-keys" | "tabs-keys-cold") {
@@ -386,10 +386,10 @@ pub(super) async fn run(
             .await?;
         s.gesture(cx, Lighting, "tabs", "removed", hold).await?;
         s.library(cx, Lighting, "restore").await?;
-        s.gesture(cx, Lighting, "tabs", "restored", hold).await?;
-        s.gesture(cx, Lighting, "tabs", "switch-materials", hold)
+        s.gesture(cx, Materials, "tabs", "restored", hold).await?;
+        s.gesture(cx, Materials, "tabs", "switch-lighting", hold)
             .await?;
-        s.gesture(cx, Materials, "tabs", "visited", hold).await?;
+        s.gesture(cx, Lighting, "tabs", "visited", hold).await?;
     } else {
         s.gesture(cx, tool, "center", "add", hold).await?;
         if phase == "tabs" {

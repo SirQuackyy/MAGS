@@ -36,7 +36,8 @@ def sample():
                     current[name]["tools"][0]["tabs"].reverse()
             row = deepcopy(current)
             first = row["layout"]["tools"][0]["tabs"][0] == "lighting"
-            row.update(phase=phase, edge="tabs", step=step, visit=1, page="lighting", tool="Lighting",
+            page = "materials" if step == "restored" else "lighting"
+            row.update(phase=phase, edge="tabs", step=step, visit=2 if step == "restored" else 1, page=page, tool=page.title(),
                        tabs=hits if first else hits[2:]+hits[:2], position=None)
             lines.append("MAGS_TOOL_DRAG " + json.dumps(row))
 
@@ -70,8 +71,8 @@ class DirectTabInput(unittest.TestCase):
         self.assertEqual(self.moved["saved"]["tools"][0]["tabs"], ["materials", "lighting"])
         restored = order.verify(self.cold, "tabs-keys-cold", self.moved)
         self.assertEqual(restored["saved"], self.previous["saved"])
-        self.assertEqual(restored["page"], "lighting")
-        self.assertEqual(restored["visit"], 1)
+        self.assertEqual(restored["page"], "materials")
+        self.assertEqual(restored["visit"], 2)
         self.assertEqual((self.first+self.cold).count("MAGS_TOOL_DRAG "), 14)
         self.assertEqual((self.first+self.cold).count("MAGS_TOOL_TAB_KEY "), 26)
 

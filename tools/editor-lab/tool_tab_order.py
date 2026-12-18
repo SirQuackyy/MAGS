@@ -94,6 +94,11 @@ def verify(raw, phase, previous):
         if step in ("visited", "returned"):
             page = "materials" if step == "visited" else "lighting"
             visit += 1
+        if step == "restored":
+            restored = shelf["rows"][0]["activeTool"]
+            if page != restored:
+                page = restored
+                visit += 1
         need((row["phase"], row["edge"], row["step"], row["page"]) == (phase, "tabs", step, page)
              and type(row["visit"]) is int and row["visit"] == visit, f"Wrong tool or visit at {where}")
         if step in CHANGES:

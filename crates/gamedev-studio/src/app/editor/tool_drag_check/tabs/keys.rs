@@ -224,7 +224,7 @@ impl Session<'_> {
         use Tab::Lighting;
         if self.phase == "tabs-keys-cold" {
             self.library(cx, Lighting, "restore").await?;
-            self.gesture(cx, Lighting, "tabs", "restored", hold).await?;
+            self.gesture(cx, Tab::Materials, "tabs", "restored", hold).await?;
             return Ok(());
         }
         let checks: &[(&'static str, &[&'static str])] = &[

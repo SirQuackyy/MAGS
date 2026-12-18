@@ -23,7 +23,7 @@ def make():
         visit = 1
         trace = []
         for edge, step in tabs.script(phase):
-            if step in ("returned", "visited"):
+            if step in ("returned", "visited", "restored"):
                 visit += 1
                 page = "lighting" if page == "materials" else "materials"
             if edge == "center" and step == "placed":
@@ -68,14 +68,15 @@ class ToolTabs(unittest.TestCase):
         self.assertEqual(sum(map(len, phases.values())), 31)
         final = verify(initial, phases)
         self.assertEqual(final["named"]["rows"][0]["tool"]["tabs"], ["lighting", "materials"])
-        self.assertEqual(final["page"], "materials")
+        self.assertEqual(final["page"], "lighting")
+        self.assertEqual(final["named"]["rows"][0]["activeTool"], "materials")
         self.assertEqual(final["named"]["rows"][0]["name"], "Art desk")
 
     def test_stale_tab_and_press_identity(self):
         for phase, step, patch in [
             ("tabs-pair", "hover", {"visit": 2}), ("tabs", "grip", {"page": "materials"}),
-            ("tabs-pair", "returned", {"visit": 1}), ("tabs-cold", "visited", {"page": "lighting"}),
-            ("tabs-cold", "switch-materials", {"id": "layout-open-lighting"}),
+            ("tabs-pair", "returned", {"visit": 1}), ("tabs-cold", "visited", {"page": "materials"}),
+            ("tabs-cold", "switch-lighting", {"id": "layout-open-materials"}),
             ("tabs-cold", "remove-materials", {"id": "layout-open-materials"}),
             ("tabs-pair", "switch-lighting", {"position": [700, 555]}),
             ("tabs-cold", "restored", {"tabs": [None]*4}),

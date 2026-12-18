@@ -24,11 +24,11 @@ def script(phase):
         return initial + pin + [("tabs", s) for s in ("switch-lighting", "visited", "switch-materials",
                                                         "returned", "saved")]
     need(phase == "tabs-cold", "Unknown center phase")
-    return initial + [("tabs", s) for s in ("remove-materials", "removed", "restored", "switch-materials", "visited")]
+    return initial + [("tabs", s) for s in ("remove-materials", "removed", "restored", "switch-lighting", "visited")]
 
 
 def named(layout):
-    return dict(version=1, rows=[dict(name="Art desk", mode="Studio", ratios=layout["ratios"][0],
+    return dict(version=1, rows=[dict(name="Art desk", mode="Studio", activeTool="materials", ratios=layout["ratios"][0],
                 tool=layout["tools"][0], swapped=layout["swapped"][0], stacked=layout["stacked"][0],
                 windows=layout["windows"][0])])
 
@@ -62,7 +62,7 @@ def verify(phase, rows, previous, keys):
     for row, (edge, step) in zip(rows, steps):
         where = f"{phase} {edge} {step}"
         need((row["phase"], row["edge"], row["step"]) == (phase, edge, step), f"Reordered input at {where}")
-        if step in ("visited", "returned"):
+        if step in ("visited", "returned", "restored"):
             page = "lighting" if page == "materials" else "materials"
             visit += 1
         need(row["page"] == page and type(row["visit"]) is int and row["visit"] == visit,
@@ -162,7 +162,7 @@ def run(args, binary, out, root, previous, exe, before):
              json.loads(shelf.read_bytes()) == previous["named"], "Wrong named layout after exit")
     print("Passed two center drops, duplicate rejection, saved-tab routing and named layout restoration")
     result = dict(steps=count, keys=sum(map(len, KEYS.values())), tabs=IDS, placement="bottom",
-                  rejectedDuplicate=True, coldReopen=True, restored="Art desk", namedSHA256=base.digest(root/SHELF))
+                  rejectedDuplicate=True, coldReopen=True, restored="Art desk", restoredActiveTool="materials", namedSHA256=base.digest(root/SHELF))
     if getattr(args, "tab_keys", False):
         import tool_tab_order
         result["direct"] = tool_tab_order.run(args, binary, out, root, previous, exe, before, direct=True)
@@ -205,7 +205,8 @@ def keyboard_transfer(args, binary, out, root, previous, exe, before):
          "Keyboard transfer did not reopen unchanged")
     restored = base.launch(args, binary, out, root, "tabs-cross-restored")
     need([row["step"] for row in restored] == ["initial", "restored"]
-         and restored[-1]["saved"] == before_layout and restored[-1]["named"] == previous["named"],
+         and restored[-1]["saved"] == before_layout and restored[-1]["named"] == previous["named"]
+         and restored[-1]["page"] == previous["named"]["rows"][0]["activeTool"],
          "Keyboard restore changed the saved layout")
     need(base.files(root) == before and base.digest(binary) == exe, "Project or build changed")
     print("Passed keyboard transfer preview, cancellation, apply, restart and named restore")
@@ -247,7 +248,8 @@ def pointer_reorder(args, binary, out, root, previous, exe, before, cross=False)
         need([row["step"] for row in restored] == ["initial", "restored"], "Incomplete named restore")
         need(restored[0]["saved"] == final["layout"] and restored[-1]["saved"] == old,
              "Named restore lost or rewrote a dock group")
-        need(restored[-1]["named"] == previous["named"] and base.files(root) == before,
+        need(restored[-1]["named"] == previous["named"] and base.files(root) == before
+             and restored[-1]["page"] == previous["named"]["rows"][0]["activeTool"],
              "Named restore changed its source or the project")
         print("Passed cross-panel drag, stale release, cold reopen and named restore")
         return dict(tool=final["tabs"], context=final["layout"]["tools"][0]["contextTabs"],

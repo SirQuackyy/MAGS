@@ -23,6 +23,8 @@ struct Snapshot {
     mode: Mode,
     ratios: Ratios,
     tool: tool_dock::Placement,
+    #[serde(default, rename = "activeTool", skip_serializing_if = "Option::is_none")]
+    active_tool: Option<String>,
     #[serde(default)]
     swapped: bool,
     #[serde(default)]
@@ -45,6 +47,7 @@ impl Snapshot {
             mode: prefs.active,
             ratios: prefs.current(),
             tool: prefs.tools[i],
+            active_tool: None,
             swapped: prefs.swapped[i],
             stacked: prefs.stacked[i],
             wide_assets: prefs.active == Mode::Studio && prefs.wide_assets,
@@ -53,6 +56,16 @@ impl Snapshot {
             windows: prefs.windows[i],
             previews: prefs.previews[i],
         }
+    }
+    fn with_active_tool(mut self, tab: Tab) -> Self {
+        if self.tool.has_tab(tab) {
+            self.active_tool = Some(crate::app::nav::meta(tab).id.to_owned());
+        }
+        self
+    }
+    fn active_tool(&self) -> Option<Tab> {
+        self.active_tool.as_deref().and_then(crate::app::nav::parse)
+            .filter(|tab| self.tool.has_tab(*tab))
     }
     fn apply(&self, prefs: &mut Layouts) {
         let i = self.mode as usize;
@@ -396,7 +409,7 @@ impl StudioApp {
                     };
                     row.name = name;
                 } else {
-                    next.rows.push(Snapshot::new(name, e.layouts));
+                    next.rows.push(Snapshot::new(name, e.layouts).with_active_tool(self.tab));
                 }
                 if let Err(err) = next.validate() {
                     form.error = Some(err.to_string());
@@ -428,7 +441,7 @@ impl StudioApp {
                 return;
             }
             Action::Apply(_) | Action::Revert | Action::Preset(_) | Action::Reset => {
-                let old = Snapshot::new(String::new(), e.layouts);
+                let old = Snapshot::new(String::new(), e.layouts).with_active_tool(self.tab);
                 let target = match action {
                     Action::Apply(i) => form.shelf.as_ref().and_then(|s| s.rows.get(i)).cloned(),
                     Action::Revert => e.library.previous.clone(),
@@ -469,6 +482,13 @@ impl StudioApp {
                     } else {
                         Panel::Scene
                     };
+                }
+                if let Some(tool) = target.active_tool() {
+                    // Restore the panel only. Visiting Setup through its
+                    // command also starts tool and account refreshes.
+                    self.tab = tool;
+                    e.dock.visit(tool);
+                } else if changed || matches!(action, Action::Preset(_)) {
                     self.go_tab(if target.mode == Mode::Review {
                         Tab::Review
                     } else {
@@ -582,7 +602,10 @@ impl StudioApp {
                                     .flex_1()
                                     .min_w_0()
                                     .child(div().truncate().child(r.name.clone()))
-                                    .child(label(r.summary()).truncate().text_xs()),
+                                    .child(label(r.summary()).truncate().text_xs())
+                                    .when_some(r.active_tool(), |d, tool| {
+                                        d.child(label(format!("Opens {}", crate::app::nav::meta(tool).label)).truncate().text_xs())
+                                    }),
                             )
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 s.layout_action(Action::Apply(i), cx)

@@ -209,3 +209,27 @@ fn cross_dock_repair_preserves_backup_bytes_and_refuses_stale_writes() {
     let reopened = Layouts::load(&path);
     assert_eq!(reopened.tools, active.tools);
 }
+
+
+#[test]
+fn named_layout_restores_only_an_active_tool_in_its_own_docks() {
+    let mut prefs = Layouts::default();
+    let panel = &mut prefs.tools[Mode::Studio as usize];
+    assert!(panel.tabs.set(Tab::Lighting, true));
+    assert!(panel.context_tabs.set(Tab::Materials, true));
+    let snapshot = Snapshot::new("Art desk".into(), prefs).with_active_tool(Tab::Materials);
+    assert_eq!(snapshot.active_tool(), Some(Tab::Materials));
+    let mut json = serde_json::to_value(snapshot).unwrap();
+    assert_eq!(json["activeTool"], "materials");
+    for unusable in [Some("setup"), Some("removed-tool"), None] {
+        match unusable {
+            Some(id) => json["activeTool"] = serde_json::json!(id),
+            None => { json.as_object_mut().unwrap().remove("activeTool"); }
+        }
+        let recovered: Snapshot = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(recovered.active_tool(), None);
+        assert!(recovered.tool.has_tab(Tab::Materials));
+    }
+    let unpinned = Snapshot::new("Art desk".into(), prefs).with_active_tool(Tab::Ship);
+    assert_eq!(unpinned.active_tool(), None);
+}
