@@ -1,7 +1,7 @@
 //! Local Tier 1 and Tier 2 controls. Re-read the exact painted evidence
 //! before dispatch. The engine remains authoritative for policy and bytes.
 use super::*;
-use std::sync::Weak;
+use std::{collections::BTreeSet, sync::Weak};
 use studio_core::{blueprint::FeatureBlueprint, engine::Studio};
 
 #[derive(Default)]
@@ -119,6 +119,7 @@ pub(super) fn same_row(a: &ReviewItem, b: &ReviewItem) -> bool {
 
 pub(super) fn current_pending(studio: &Studio, it: &ReviewItem) -> bool {
     it.status == ReviewStatus::Pending
+        && studio.db.review_revision_checkouts().is_ok_and(|held| !held.contains(&it.worktree))
         && studio
             .db
             .review_item(it.id)
@@ -135,12 +136,20 @@ struct Batch {
     rows: Vec<ReviewItem>,
 }
 
-pub(super) fn passing<'a>(items: &'a [ReviewItem], scope: Option<&str>) -> Vec<&'a ReviewItem> {
+pub(super) const REVISION_WAITING: &str =
+    "Waiting for the revision turn to be confirmed. You can preview this submission while decisions are paused.";
+
+pub(super) fn passing<'a>(
+    items: &'a [ReviewItem],
+    scope: Option<&str>,
+    revising: &BTreeSet<PathBuf>,
+) -> Vec<&'a ReviewItem> {
     let mut eligible: Vec<_> = items
         .iter()
         .filter(|i| {
             i.status == ReviewStatus::Pending
                 && i.feedback.is_none()
+                && !revising.contains(&i.worktree)
                 && i.auto_pass
                 && scope.is_none_or(|id| i.idea_id == id)
         })
@@ -149,8 +158,13 @@ pub(super) fn passing<'a>(items: &'a [ReviewItem], scope: Option<&str>) -> Vec<&
     eligible
 }
 
-fn ready(shown: &[ReviewItem], now: &[ReviewItem], scope: Option<&str>) -> bool {
-    let actual = passing(now, scope);
+fn ready(
+    shown: &[ReviewItem],
+    now: &[ReviewItem],
+    scope: Option<&str>,
+    revising: &BTreeSet<PathBuf>,
+) -> bool {
+    let actual = passing(now, scope, revising);
     !shown.is_empty()
         && shown.len() == actual.len()
         && shown.windows(2).all(|p| p[0].id < p[1].id)
@@ -358,7 +372,7 @@ impl StudioApp {
     }
 
     fn passing_batch(&self, scope: Option<String>) -> Option<Arc<Batch>> {
-        let rows = passing(&self.review, scope.as_deref())
+        let rows = passing(&self.review, scope.as_deref(), &self.revising_checkouts)
             .into_iter()
             .cloned()
             .collect::<Vec<_>>();
@@ -417,17 +431,20 @@ impl StudioApp {
             return self.stale_decision(cx);
         };
         let scope = batch.scope.as_deref();
+        let Ok(revising) = studio.db.review_revision_checkouts() else {
+            return self.stale_decision(cx);
+        };
         if batch.rows.iter().any(|r| {
             self.decisions
                 .reviews_in_flight
                 .get(&r.id)
                 .and_then(Weak::upgrade)
                 .is_some()
-        }) || !ready(&batch.rows, &self.review, scope)
+        }) || !ready(&batch.rows, &self.review, scope, &revising)
             || !studio
                 .db
                 .review_items(Some(ReviewStatus::Pending))
-                .is_ok_and(|rows| ready(&batch.rows, &rows, scope))
+                .is_ok_and(|rows| ready(&batch.rows, &rows, scope, &revising))
         {
             return self.stale_decision(cx);
         }

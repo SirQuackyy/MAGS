@@ -150,6 +150,7 @@ pub struct StudioApp {
     filtered_len_at: usize,
     tab: Tab,
     review: Vec<ReviewItem>,
+    revising_checkouts: std::collections::BTreeSet<PathBuf>,
     selected_review: Option<i64>,
     preview: Entity<AssetPreview>,
     pitches: Vec<PitchRow>,
@@ -495,6 +496,7 @@ impl StudioApp {
             filtered_len_at: usize::MAX,
             tab: Tab::Home,
             review: vec![],
+            revising_checkouts: Default::default(),
             selected_review: None,
             preview,
             pitches: vec![],
@@ -632,6 +634,7 @@ impl StudioApp {
     fn refresh_lists(&mut self) {
         self.refresh_crashes();
         let Some(s) = self.backend.studio() else { return };
+        self.revising_checkouts = s.db.review_revision_checkouts().unwrap_or_default();
         self.review = s.db.review_items(None).unwrap_or_default().into_iter().filter(|i| !matches!(i.status, ReviewStatus::Superseded)).rev().collect();
         self.pitches = s.db.pitches().unwrap_or_default();
         if let Some(idea) = &self.model.selected_idea {
@@ -1390,7 +1393,7 @@ impl StudioApp {
             .flex_col()
             .gap_3()
             .child(sections.panel("Review queue")
-                .when(!decisions::passing(&self.review, self.model.selected_idea.as_deref()).is_empty(), |d| {
+                .when(!decisions::passing(&self.review, self.model.selected_idea.as_deref(), &self.revising_checkouts).is_empty(), |d| {
                 d.child(button("accept-all", "✔ Accept passing submissions awaiting their first decision", OK).on_click(self.passing_click(cx)))
             })
                 .children(items.into_iter().take(80).map(|it| {
@@ -1429,8 +1432,11 @@ impl StudioApp {
             })))
             .child(sections.panel("Selection")
                 .when_some(sel_item, |d, it| {
+                let waiting = self.revising_checkouts.contains(&it.worktree);
                 let pending = it.status == ReviewStatus::Pending;
                 d.child(section("INSPECTOR"))
+                    .when(waiting && pending, |d| d.child(div().text_xs().text_color(rgb(WARN))
+                        .child(decisions::REVISION_WAITING)))
                     .when_some(it.feedback.clone(), |d, note| {
                         d.child(section("PREVIOUS REVIEW FEEDBACK"))
                             .child(div().text_xs().text_color(rgb(TEXT)).child(note))
@@ -1438,7 +1444,7 @@ impl StudioApp {
                     .child(self.preview.clone())
                     .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} · {} · asset id {}", it.idea_id, it.role.display_name(), it.asset_id.clone().unwrap_or("-".into()))))
                     .when(!it.notes.is_empty(), |d| d.child(div().text_xs().text_color(rgb(TEXT)).child(format!("Agent notes: {}", it.notes))))
-                    .when(pending, |d| {
+                    .when(pending && !waiting, |d| {
                         d.child(self.feedback.clone()).child(
                             div()
                                 .flex()

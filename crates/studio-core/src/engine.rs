@@ -1474,7 +1474,8 @@ impl Studio {
         if p.auto_accept_passing_assets && self.can_automate().is_ok() {
             let ideas: HashSet<String> = running.iter().filter_map(|i| i.idea_id.clone()).collect();
             for item in self.db.review_items(Some(ReviewStatus::Pending))? {
-                if ideas.contains(&item.idea_id) && autopilot::should_auto_accept(&item, &p) {
+                if ideas.contains(&item.idea_id) && autopilot::should_auto_accept(&item, &p)
+                    && self.db.review_revision_busy(&item.worktree).is_ok_and(|busy| !busy) {
                     self.log(Level::Info, "autopilot", format!("auto-accepting #{} {} (gate passed, no warnings)", item.id, item.path));
                     if let Err(e) = self.clone().review_decision(item.id, ReviewDecision::Accept).await {
                         self.log(Level::Warn, "autopilot", format!("auto-accept #{} failed: {e:#}", item.id));
@@ -2342,6 +2343,9 @@ impl Studio {
     }
 
     fn pending_reviews(&self, idea: &str, role: Role, wt: &Path) -> Result<usize> {
+        if self.db.review_revision_busy(wt)? {
+            return Ok(1);
+        }
         let isolated = self.execution_plan(idea)?.is_some() || self.load_dag(idea)?.parallel_role(role);
         Ok(self
             .db
@@ -2518,7 +2522,13 @@ impl Studio {
         let ctl = self.ctl_for(self.sink(role, Some(idea.clone()), task.clone()), idea);
         // Send Back is a specific human decision. Replaying a failed turn can
         // repeat generation after an unconfirmed outcome.
-        let outcome = s.run_turn(&prompt, None, &ctl).await?;
+        self.db.begin_review_revision(item)?;
+        self.emit(StudioEvent::ReviewQueueChanged);
+        let outcome = s.run_turn(&prompt, None, &ctl).await
+            .context("Could not confirm the revision turn. Reopen Studio and inspect the staged files before deciding.")?;
+        anyhow::ensure!(outcome.status != TurnStatus::InProgress, "Revision turn has no terminal result");
+        self.db.finish_review_revision(item)?;
+        self.emit(StudioEvent::ReviewQueueChanged);
         if let Some(id) = task {
             self.db.set_task_thread(idea, &id, &s.thread_id, Some(&outcome.turn_id))?;
         }

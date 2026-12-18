@@ -1031,6 +1031,11 @@ impl StudioApp {
         .detach();
     }
     fn refresh_outputs(&mut self, cx: &mut Context<Self>) {
+        if let Some(checkouts) = self.backend.studio()
+            .and_then(|studio| studio.db.review_revision_checkouts().ok())
+        {
+            self.revising_checkouts = checkouts;
+        }
         let browser = &self.editor.outputs;
         if !browser.tool_set {
             self.scan_outputs(None, cx);
@@ -1983,6 +1988,10 @@ impl StudioApp {
             info = info
                 .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title.clone()))
                 .child(label(shown.map(|c|c.destination.clone()).unwrap_or_else(||item.rel.to_string_lossy().to_string())));
+            let waiting = item.decision_target().is_some_and(|r| self.revising_checkouts.contains(&r.worktree));
+            if waiting {
+                info = info.child(div().text_color(rgb(WARN)).child(crate::app::decisions::REVISION_WAITING));
+            }
             if let Some(feedback) = item
                 .review
                 .as_deref()
@@ -2202,6 +2211,8 @@ impl StudioApp {
                 }
                 if self.editor.lab.is_some() {
                     info = info.child(label("Disposable review fixture · Decisions disabled"));
+                } else if waiting {
+                    // The preview and waiting message are above. Decisions stay hidden.
                 } else if b.media_current {
                     info = info.child(label("Switch to Proposed to make a review decision."));
                 } else if let Some(state) = comparison.and_then(|c| c.plan.recovery.as_ref()) {

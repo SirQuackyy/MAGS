@@ -762,7 +762,6 @@ async fn reissue_send_back(
     let revised = fs::read(&staged)?;
     let revised_hash = review::sha256_file(&staged)?;
     assert_ne!(revised_hash, original.sha256);
-    fs::write(&human_note, "Private reviewer note, leave uncommitted.")?;
     let new_id = studio.db.insert_review_item(
         idea,
         original.asset_id.as_deref(),
@@ -786,6 +785,68 @@ async fn reissue_send_back(
         studio.db.review_item(id)?.unwrap().status,
         ReviewStatus::Superseded
     );
+    assert!(studio.db.review_revision_busy(checkout)?);
+    let held_offers = crate::phone_assets::pending(&studio.paths.root, &studio.db);
+    assert_eq!(held_offers["items"], json!([]));
+    let fresh = crate::phone_assets::offer(&studio.paths.root, &queued)?;
+    let offer = crate::phone_assets::digest(&fresh);
+    let plan = import_plan(&queued)?;
+    let approving = studio.clone();
+    let accepting = studio.clone();
+    let (desktop, phone) = tokio::join!(
+        tokio::spawn(async move { approving.accept_reviewed_output(new_id, plan).await }),
+        tokio::spawn(async move {
+            approve_from_companion(accepting, "fixture-while-revising", new_id, offer).await
+        }),
+    );
+    assert!(
+        desktop?.is_err(),
+        "Desktop imported before the revision turn ended"
+    );
+    phone??;
+    assert_eq!(
+        studio
+            .db
+            .meta_get("mags-desktop-run:fixture-while-revising")?
+            .as_deref(),
+        Some("stale"),
+        "Companion imported before the revision turn ended"
+    );
+    assert_eq!(
+        studio.db.review_item(new_id)?.unwrap().status,
+        ReviewStatus::Pending
+    );
+    assert!(ImportReceipt::read(&studio.db, &queued)?.is_none());
+    assert_eq!(worktree::git(checkout, &["rev-parse", "HEAD"])?, head);
+    assert!(staged.exists());
+    assert!(studio
+        .clone()
+        .review_decision(
+            new_id,
+            ReviewDecision::Reject {
+                reason: "Needs more work".into()
+            }
+        )
+        .await
+        .is_err());
+    assert!(studio
+        .clone()
+        .review_decision(
+            new_id,
+            ReviewDecision::SendBack {
+                feedback: "Try a sharper outline".into()
+            }
+        )
+        .await
+        .is_err());
+    assert_eq!(
+        studio.load_dag(idea)?.get("wire").unwrap().status,
+        TaskStatus::Pending
+    );
+    assert!(timeout(Duration::from_millis(150), fake.recv())
+        .await
+        .is_err());
+    fs::write(&human_note, "Private reviewer note, leave uncommitted.")?;
     fake.send(json!({"method":"turn/completed","params":{
         "threadId":"revision-thread","turn":{"id":"revision-turn","items":[],"status":"completed"}
     }}))
@@ -807,6 +868,7 @@ async fn reissue_send_back(
     assert_eq!(worktree::git(checkout, &["rev-parse", "HEAD"])?, head);
     assert!(worktree::git(checkout, &["status", "--porcelain"])?
         .contains("?? reviewer-uncommitted.txt"));
+    assert!(!studio.db.review_revision_busy(checkout)?);
     assert!(timeout(Duration::from_millis(150), fake.recv())
         .await
         .is_err());
@@ -853,7 +915,20 @@ async fn reissue_send_back(
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
     eprintln!("Accepted PNG fixture {accepted_png_hex}");
-    let downstream = timeout(Duration::from_secs(10), fake.recv()).await?;
+    assert_eq!(
+        studio.load_dag(idea)?.get("hook").unwrap().status,
+        TaskStatus::Done,
+        "{:?}",
+        studio.db.tasks(idea)?
+    );
+    let downstream = timeout(Duration::from_secs(15), fake.recv())
+        .await
+        .with_context(|| {
+            format!(
+                "Dependent thread did not start: {:?}",
+                studio.db.tasks(idea)
+            )
+        })?;
     assert_eq!(downstream["method"], "thread/start");
     let consumer = Path::new(
         downstream["params"]["cwd"]
@@ -870,7 +945,9 @@ async fn reissue_send_back(
         json!({"thread":{"id":"resubmission-wire"},"model":"fixture"}),
     )
     .await;
-    let wiring = timeout(Duration::from_secs(10), fake.recv()).await?;
+    let wiring = timeout(Duration::from_secs(15), fake.recv())
+        .await
+        .with_context(|| format!("Dependent turn did not start: {:?}", studio.db.tasks(idea)))?;
     assert_eq!(wiring["method"], "turn/start");
     assert!(wiring["params"]["input"][0]["text"]
         .as_str()
@@ -903,7 +980,8 @@ async fn reissue_send_back(
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
-    .await??;
+    .await
+    .with_context(|| format!("Dependent turn did not finish: {:?}", studio.db.tasks(idea)))??;
     assert!(timeout(Duration::from_millis(150), fake.recv())
         .await
         .is_err());
@@ -911,5 +989,127 @@ async fn reissue_send_back(
         "Approved r{} · {} · asset {} · dependent finished",
         queued.revision, receipt.commit, revised_hash
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn lost_terminal_event_holds_a_resubmission_until_reopen() -> Result<()> {
+    let ReviewFixture {
+        _repo,
+        root,
+        cfg,
+        studio,
+        rx,
+        mut fake,
+        id,
+        staged,
+        checkout,
+        ..
+    } = review_fixture().await?;
+    let original = studio
+        .db
+        .review_item(id)?
+        .context("Missing fixture review")?;
+    let offer = crate::phone_assets::digest(&crate::phone_assets::offer(&root, &original)?);
+    studio
+        .clone()
+        .companion_request(
+            "fixture-lost-terminal".into(),
+            "asset-send-back".into(),
+            REVISION_NOTE.into(),
+            id.to_string(),
+            offer,
+        )
+        .await?;
+    let thread = timeout(Duration::from_secs(10), fake.recv()).await?;
+    assert_eq!(thread["method"], "thread/start");
+    fake.reply(
+        &thread,
+        json!({"thread":{"id":"uncertain-thread"},"model":"fixture"}),
+    )
+    .await;
+    let turn = timeout(Duration::from_secs(10), fake.recv()).await?;
+    assert_eq!(turn["method"], "turn/start");
+    fake.reply(
+        &turn,
+        json!({"turn":{"id":"uncertain-turn","items":[],"status":"inProgress"}}),
+    )
+    .await;
+    image::RgbaImage::from_pixel(5, 6, image::Rgba([32, 118, 224, 255])).save(&staged)?;
+    let data = fs::read(&staged)?;
+    let hash = review::sha256_file(&staged)?;
+    let revised = studio.db.insert_review_item(
+        &original.idea_id,
+        original.asset_id.as_deref(),
+        original.kind,
+        original.role,
+        &checkout,
+        &original.path,
+        &json!({}),
+        true,
+        "",
+        &[],
+        &hash,
+    )?;
+    drop(fake);
+    timeout(Duration::from_secs(10), async {
+        loop {
+            if let StudioEvent::Log { message, .. } = rx.recv().await.unwrap() {
+                if message.contains("Could not confirm the revision turn") {
+                    break;
+                }
+            }
+        }
+    })
+    .await?;
+    let queued = studio.db.review_item(revised)?.unwrap();
+    assert_eq!(queued.status, ReviewStatus::Pending);
+    assert!(queued.feedback.is_none());
+    assert!(studio.db.review_revision_busy(&checkout)?);
+    assert!(studio
+        .clone()
+        .accept_reviewed_output(revised, import_plan(&queued)?)
+        .await
+        .is_err());
+    studio.shutdown().await;
+    timeout(Duration::from_secs(5), async {
+        while studio.executing.lock().contains(&original.idea_id) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    let old_owner = Arc::downgrade(&studio);
+    drop(studio);
+    timeout(Duration::from_secs(5), async {
+        while old_owner.strong_count() > 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+
+    let (tx, _rx) = crate::events::channel();
+    let reopened = Studio::open(&root, cfg, tx).await?;
+    let (client, mut fake) = pair();
+    reopened.inject_server(client).await;
+    let returned = reopened.db.review_item(revised)?.unwrap();
+    assert_eq!(returned.status, ReviewStatus::Pending);
+    assert_eq!(
+        (returned.id, returned.revision, returned.sha256),
+        (queued.id, queued.revision, hash)
+    );
+    assert!(returned
+        .feedback
+        .as_deref()
+        .unwrap()
+        .contains("Studio restarted before a new revision was confirmed"));
+    assert!(!reopened.db.review_revision_busy(&checkout)?);
+    assert_eq!(fs::read(&staged)?, data);
+    let pending = crate::phone_assets::pending(&root, &reopened.db);
+    assert_eq!(pending["items"][0]["id"], revised.to_string());
+    assert_eq!(reopened.resume_incomplete()?, 1);
+    assert!(timeout(Duration::from_millis(300), fake.recv())
+        .await
+        .is_err());
+    reopened.shutdown().await;
     Ok(())
 }

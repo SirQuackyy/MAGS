@@ -328,7 +328,9 @@ pub fn pending(root: &Path, db: &Db) -> serde_json::Value {
     let mut offered = vec![];
     let mut local = 0usize;
     for item in &items {
-        if offered.len() < 12 && db.with(|c| assigned(c, item)).unwrap_or(false) {
+        if offered.len() < 12
+            && db.with(|c| Ok(!crate::db::worktree_has_revision(c, &item.worktree)? && assigned(c, item)?))
+                .unwrap_or(false) {
             if let Ok(body) = offer(root, item) {
                 let size = serde_json::to_vec(&body).unwrap_or_default().len() + 100;
                 if size <= remaining {

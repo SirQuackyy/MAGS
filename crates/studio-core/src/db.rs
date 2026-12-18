@@ -6,6 +6,8 @@ mod pause;
 mod retry;
 pub use retry::RetryReview;
 mod phone_receipt;
+mod review_revision;
+pub(crate) use review_revision::worktree_has_revision;
 mod resource_wait;
 mod planning;
 use crate::blueprint::{AssetKind, FeatureBlueprint, GateState};
@@ -62,6 +64,10 @@ CREATE TABLE IF NOT EXISTS review_items (
 );
 CREATE INDEX IF NOT EXISTS review_status ON review_items(status);
 CREATE INDEX IF NOT EXISTS review_series ON review_items(idea_id,role,worktree,path,revision);
+CREATE TABLE IF NOT EXISTS review_revision_turns (
+    worktree TEXT PRIMARY KEY,
+    review_id INTEGER NOT NULL UNIQUE
+);
 CREATE TABLE IF NOT EXISTS pitches (
     id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, body TEXT NOT NULL, cost TEXT NOT NULL,
     status TEXT NOT NULL, reason TEXT, promoted_idea TEXT, created_ms INTEGER NOT NULL
@@ -909,7 +915,8 @@ impl Db {
         if tx.query_row("SELECT 1 FROM meta WHERE key=?1",[ticket],|_|Ok(())).optional()?.is_some(){return Ok(None)}
         let row=tx.query_row("SELECT id,idea_id,asset_id,kind,role,worktree,path,status,auto_report,auto_pass,notes,feedback,previews,sha256,destination,revision,created_ms FROM review_items WHERE id=?1 AND status='pending'",[id],row_to_review).optional()?;
         let parked = phone_receipt::pending(&tx, id)?;
-        let Some(mut item)=row.filter(|i|!parked && crate::phone_assets::assigned(&tx,i).unwrap_or(false) && crate::phone_assets::offer(root,i).is_ok_and(|s|crate::phone_assets::digest(&s)==expected)) else {
+        let Some(mut item)=row.filter(|i|!parked && worktree_has_revision(&tx, &i.worktree).is_ok_and(|busy| !busy)
+            && crate::phone_assets::assigned(&tx,i).unwrap_or(false) && crate::phone_assets::offer(root,i).is_ok_and(|s|crate::phone_assets::digest(&s)==expected)) else {
             tx.execute("INSERT INTO meta(key,value) VALUES(?1,'stale')",[ticket])?;
             tx.commit()?;
             return Ok(None)
@@ -974,10 +981,11 @@ impl Db {
         let expected = if status == ReviewStatus::Pending { "sent-back" } else { "pending" };
         let mut conn = self.conn.lock();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let root: String = tx.query_row("SELECT worktree FROM review_items WHERE id=?1",
+            [id], |r| r.get(0))?;
         if expected == "pending" {
             // A concurrent import may have parked a journal since the UI's preflight.
-            let root: String = tx.query_row("SELECT worktree FROM review_items WHERE id=?1",
-                [id], |r| r.get(0))?;
+            review_revision::require_idle(&tx, Path::new(&root))?;
             crate::review::require_clear_root(Path::new(&root))?;
             phone_receipt::reconcile(&tx, id, None)?;
         }
@@ -990,30 +998,13 @@ impl Db {
         Ok(())
     }
 
-    /// Call once at startup under the project's exclusive engine lease.
-    /// The previous owner may have dispatched the turn, so only reopen the review.
-    pub(crate) fn reopen_interrupted_reviews(&self) -> Result<usize> {
-        let message = "Studio restarted before a new revision was confirmed. Check the staged file and any agent work before requesting another revision.";
-        self.with(|c| {
-            c.execute(
-                "UPDATE review_items
-                 SET status='pending', decided_ms=NULL,
-                     feedback=CASE WHEN COALESCE(feedback, '')='' THEN ?1
-                                   ELSE feedback || char(10,10) || ?1 END
-                 WHERE status='sent-back'
-                   AND NOT EXISTS (SELECT 1 FROM meta
-                       WHERE key IN ('mags-cancelled:'||idea_id,'mags-deleted:'||idea_id))",
-                [message],
-            )
-        })
-    }
-
     // Reserve the exact pending revision before touching files. No competing decision or
     // resubmission can interleave with the move. A failed Git operation may still require
     // manual worktree recovery and must never be retried automatically.
     pub(crate) fn import_pending(&self, item: &ReviewItem, dest: &str, recovery: Option<&crate::review::ImportReceipt>, apply: impl FnOnce() -> Result<(crate::review::ImportReceipt, PathBuf)>, cleanup: impl FnOnce(&Path)) -> Result<()> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        review_revision::require_idle(&tx, &item.worktree)?;
         let bound: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM meta WHERE key='plan-v1:'||?1)",
             [&item.idea_id], |row| row.get(0))?;
         anyhow::ensure!(!bound || crate::phone_assets::assigned(&tx, item)?,

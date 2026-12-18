@@ -1,6 +1,28 @@
 use super::*;
 use studio_core::blueprint::AssetKind;
 
+fn ready(shown: &[ReviewItem], now: &[ReviewItem], scope: Option<&str>) -> bool {
+    super::ready(shown, now, scope, &Default::default())
+}
+
+#[test]
+fn batch_skips_only_checkouts_with_an_unconfirmed_revision() {
+    let revising = row(1, "a", true);
+    let mut clean = row(2, "b", true);
+    clean.worktree = "role-audio".into();
+    let items = vec![revising.clone(), clean.clone()];
+    let held = BTreeSet::from([revising.worktree.clone()]);
+    assert_eq!(
+        passing(&items, None, &held)
+            .iter()
+            .map(|r| r.id)
+            .collect::<Vec<_>>(),
+        [clean.id]
+    );
+    assert!(super::ready(&[clean], &items, None, &held));
+    assert!(!super::ready(&items, &items, None, &held));
+}
+
 fn row(id: i64, idea: &str, passed: bool) -> ReviewItem {
     ReviewItem {
         id,
