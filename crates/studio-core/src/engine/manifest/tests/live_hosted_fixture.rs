@@ -23,7 +23,7 @@ async fn broker(action: &str, request: Value) -> Result<Value> {
     Ok(serde_json::from_slice(&result.stdout)?)
 }
 
-const NAMED_CASE: &str = "MagsHostedResumeFixture.VerifiedValue";
+pub(in crate::engine) const NAMED_CASE: &str = "MagsHostedResumeFixture.VerifiedValue";
 
 async fn import_named_fixture(root: &Path, editor: &Path, evidence: &Path) -> Result<()> {
     let assets = root.join("Assets/_Project");
@@ -78,9 +78,9 @@ public sealed class MagsHostedResumeFixture {
     Ok(())
 }
 
-#[tokio::test]
-#[ignore = "Uses an expressly configured real Mac Editor and MAGS verification fixture broker"]
-async fn real_hosted_compile_resumes_the_original_native_workflow() -> Result<()> {
+pub(in crate::engine) async fn prepare_hosted_fixture(
+    root: &Path, named: bool,
+) -> Result<(PathBuf, PathBuf)> {
     let editor =
         PathBuf::from(std::env::var_os("MAGS_LIVE_RECEIPT_EDITOR").context("Missing QA Editor")?);
     let seed = PathBuf::from(
@@ -91,7 +91,6 @@ async fn real_hosted_compile_resumes_the_original_native_workflow() -> Result<()
     );
     let seed = Repository::open(seed)?;
     let tree = seed.head()?.peel_to_tree()?;
-    let dir = init_repo();
     // Use the settings from an already imported test fixture so Unity needn't
     // add or rewrite a project file during the leased compile.
     for section in ["ProjectSettings", "Packages"] {
@@ -99,7 +98,7 @@ async fn real_hosted_compile_resumes_the_original_native_workflow() -> Result<()
             .get_path(Path::new(section))?
             .to_object(&seed)?
             .peel_to_tree()?;
-        let folder = dir.path().join(section);
+        let folder = root.join(section);
         fs::create_dir(&folder)?;
         for item in tree.iter() {
             let name = item.name().context("Invalid seed filename")?;
@@ -129,26 +128,28 @@ async fn real_hosted_compile_resumes_the_original_native_workflow() -> Result<()
         } else {
             "MonoImporter:\n  serializedVersion: 2\n  defaultReferences: []\n  executionOrder: 0\n  icon: {instanceID: 0}\n"
         };
-        fs::write(dir.path().join(path), format!(
+        fs::write(root.join(path), format!(
             "fileFormatVersion: 2\nguid: {guid}\n{importer}  externalObjects: {{}}\n  userData: \n  assetBundleName: \n  assetBundleVariant: \n"
         ))?;
     }
-    let named = std::env::var_os("MAGS_LIVE_RECEIPT_NAMED_SUITE").is_some();
     if named {
-        import_named_fixture(dir.path(), &editor, &evidence).await?;
+        import_named_fixture(root, &editor, &evidence).await?;
     }
-    commit_all(dir.path(), "Pin imported Unity QA fixture")?;
-    let label = format!("Live receipt {}", uuid::Uuid::new_v4().simple());
-    let (studio, id, plan) =
-        parked_hosted_workflow(dir.path(), &label, named.then_some(NAMED_CASE)).await?;
+    commit_all(root, "Pin imported Unity QA fixture")?;
+    Ok((editor, evidence))
+}
+
+pub(in crate::engine) async fn verify_hosted_fixture(
+    root: &Path, editor: &Path, evidence: &Path, plan: &Value,
+) -> Result<Value> {
     let sha = plan["commit"]
         .as_str()
         .context("Missing candidate commit")?;
-    let environment = crate::engine::candidate_environment(&editor)?;
+    let environment = crate::engine::candidate_environment(editor)?;
     let scratch = tempfile::tempdir()?;
     let store = scratch.path().join("hosted-fixture.git");
     git(
-        dir.path(),
+        root,
         &[
             "clone",
             "--bare",
@@ -180,14 +181,14 @@ async fn real_hosted_compile_resumes_the_original_native_workflow() -> Result<()
             .context("Missing fixture deadline")?;
         let reference = format!("refs/mags/candidates/{}", lease.candidate);
         git(&store, &["update-ref", &reference, sha])?;
-        fs::create_dir_all(&evidence)?;
+        fs::create_dir_all(evidence)?;
         let active = || {
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .is_ok_and(|now| now.as_secs() < deadline)
         };
         let native = crate::engine::run_hosted_candidate(
-            &store, &editor, &evidence, &lease, true, None, active,
+            &store, editor, evidence, &lease, true, None, active,
         )
         .await?;
         let verifier = &claimed["verifier"];
@@ -223,11 +224,31 @@ async fn real_hosted_compile_resumes_the_original_native_workflow() -> Result<()
             }),
         )
         .await?;
+        Ok::<Value, anyhow::Error>(receipt)
+    }
+    .await;
+    let cleanup = broker("cleanup", serde_json::json!({})).await;
+    let receipt = result?;
+    cleanup?;
+    Ok(receipt)
+}
+
+#[tokio::test]
+#[ignore = "Uses an expressly configured real Mac Editor and MAGS verification fixture broker"]
+async fn real_hosted_compile_resumes_the_original_native_workflow() -> Result<()> {
+    let dir = init_repo();
+    let named = std::env::var_os("MAGS_LIVE_RECEIPT_NAMED_SUITE").is_some();
+    let (editor, evidence) = prepare_hosted_fixture(dir.path(), named).await?;
+    let label = format!("Live receipt {}", uuid::Uuid::new_v4().simple());
+    let (studio, id, plan) =
+        parked_hosted_workflow(dir.path(), &label, named.then_some(NAMED_CASE)).await?;
+    let result = async {
+        let receipt = verify_hosted_fixture(dir.path(), &editor, &evidence, &plan).await?;
         assert!(studio.record_hosted_verification(&receipt.to_string())?);
         studio.clone().check_finished_merge(&id).await?;
         let proof = studio.verified(&id)?;
         assert!(proof.hosted.is_some() && proof.runs.is_empty());
-        assert_eq!(proof.head, sha);
+        assert_eq!(proof.head, plan["commit"]);
         assert_eq!(
             plan["destination"]["commit"],
             git(dir.path(), &["rev-parse", "HEAD"])?.trim()
@@ -243,16 +264,13 @@ async fn real_hosted_compile_resumes_the_original_native_workflow() -> Result<()
         Ok::<(), anyhow::Error>(())
     }
     .await;
-    let cleanup = broker("cleanup", serde_json::json!({})).await;
     studio.shutdown().await;
-    result?;
-    cleanup?;
-    Ok(())
+    result
 }
 
-/// Runs the normal native fetch, Unity and signing code for an externally
-/// orchestrated verification fixture. The short-lived signing key stays on
-/// stdin and is never written to the fixture output.
+/// Runs the normal native Unity and signing code for an externally orchestrated
+/// verification fixture. An opt-in local store allows tests of the hosted queue
+/// using a disposable Git remote. The signing key stays on stdin.
 #[tokio::test]
 #[ignore = "Uses an assigned GitHub verification ref and a real Mac Editor"]
 async fn live_github_candidate_worker() -> Result<()> {
@@ -291,11 +309,20 @@ async fn live_github_candidate_worker() -> Result<()> {
         job: packet["job"].as_str().context("Missing job ID")?,
         key_revision: 1,
     };
-    let repository = packet["repository"].as_str().context("Missing registered repository")?;
     let active = || SystemTime::now().duration_since(UNIX_EPOCH).is_ok_and(|now| now.as_secs() < deadline);
-    let fetched = crate::engine::fetch_hosted_candidate(repository, &std::env::temp_dir(), &lease, active).await?;
+    let editor_store;
+    let path = if let Some(store) = std::env::var_os("MAGS_LIVE_RECEIPT_LOCAL_STORE") {
+        ensure!(packet.get("repository").is_none(), "Select exactly one fixture transport");
+        PathBuf::from(store)
+    } else {
+        let repository = packet["repository"].as_str().context("Missing registered repository")?;
+        editor_store = crate::engine::fetch_hosted_candidate(
+            repository, &std::env::temp_dir(), &lease, active,
+        ).await?;
+        editor_store.path().to_owned()
+    };
     let native = crate::engine::run_hosted_candidate(
-        fetched.path(), &editor, &evidence, &lease, true, None, active,
+        &path, &editor, &evidence, &lease, true, None, active,
     ).await?;
     let result = json!({"report":native.report(&lease)?, "archive":native.archive,
                         "attestation":native.attest(&lease, &scope, &key)?});

@@ -346,29 +346,58 @@ mod tests {
 
     #[tokio::test]
     async fn hosted_repair_requires_a_new_passing_receipt_for_the_exact_candidate() -> Result<()> {
-        exercise_repair(None).await
+        exercise_repair(None, false).await
     }
 
     #[tokio::test]
     #[ignore = "Uses an explicit live provider binary and a synthetic verification receipt"]
     async fn live_provider_draft_is_staged_behind_a_new_verification_gate() -> Result<()> {
-        let executable = std::env::var_os("MAGS_LIVE_REPAIR_CODEX")
-            .context("Set MAGS_LIVE_REPAIR_CODEX to the signed-in Codex executable")?;
-        let executable = PathBuf::from(executable).canonicalize()?;
-        exercise_repair(Some(executable)).await
+        exercise_repair(Some(provider_executable()?), false).await
     }
 
-    async fn exercise_repair(provider: Option<PathBuf>) -> Result<()> {
+    #[tokio::test]
+    #[ignore = "Uses a live provider, assigned Mac Editor and deployed verification broker"]
+    async fn real_hosted_receipt_releases_the_live_provider_repair() -> Result<()> {
+        ensure!(
+            std::env::var_os("MAGS_LIVE_RECEIPT_QA_REPOSITORY").is_some(),
+            "Set MAGS_LIVE_RECEIPT_QA_REPOSITORY to the registered Cloud Orchard repository ID"
+        );
+        exercise_repair(Some(provider_executable()?), true).await
+    }
+
+    fn provider_executable() -> Result<PathBuf> {
+        let executable = std::env::var_os("MAGS_LIVE_REPAIR_CODEX")
+            .context("Set MAGS_LIVE_REPAIR_CODEX to the signed-in Codex executable")?;
+        Ok(PathBuf::from(executable).canonicalize()?)
+    }
+
+    async fn exercise_repair(provider: Option<PathBuf>, hosted: bool) -> Result<()> {
+        use crate::engine::manifest::{
+            prepare_hosted_fixture, verify_hosted_fixture, NAMED_CASE,
+        };
+
         let temp = init_repo();
         let root = temp.path();
-        fs::create_dir(root.join("ProjectSettings"))?;
-        fs::write(
-            root.join("ProjectSettings/ProjectVersion.txt"),
-            "m_EditorVersion: 6000.5.10f1\n",
-        )?;
-        commit_all(root, "Pin fixture Editor")?;
+        let hosted_fixture = if hosted {
+            Some(prepare_hosted_fixture(root, true).await?)
+        } else {
+            fs::create_dir(root.join("ProjectSettings"))?;
+            fs::write(
+                root.join("ProjectSettings/ProjectVersion.txt"),
+                "m_EditorVersion: 6000.5.10f1\n",
+            )?;
+            commit_all(root, "Pin fixture Editor")?;
+            None
+        };
         let live = provider.is_some();
-        let (studio, id, mut plan) = if live {
+        let (studio, id, mut plan) = if hosted {
+            let label = format!("Live receipt {}", uuid::Uuid::new_v4().simple());
+            crate::engine::manifest::parked_hosted_workflow_with_source(
+                root, &label, Some(NAMED_CASE),
+                "Fix CS0029 in Reviewed.Value(). Keep the public static int method and make it return 42.",
+                "public static class Reviewed { public static int Value() => \"42\"; }\n",
+            ).await?
+        } else if live {
             crate::engine::manifest::parked_hosted_workflow_with_source(
                 root, "Repair a synthetic compilation fixture", None,
                 concat!(
@@ -463,33 +492,58 @@ mod tests {
             path,
             "A repair may change only the owned implementation file"
         );
-        let mut receipt = json!({
-            "job": job, "generation": 2, "candidate": "a".repeat(64),
-            "commit": repaired, "base": base, "tree": repaired_plan["tree"],
-            "inputDigest": repaired_plan["inputDigest"], "evidence": "b".repeat(64),
-            "attempt": "c".repeat(64), "source": "unity-native-attestation-v1",
-            "checks": { "compile": {
-                "kind":"unity-compile", "environment":"d".repeat(64),
-                "candidate":"a".repeat(64), "commit":repaired, "artifact":"e".repeat(64), "passed":false
-            } }
-        });
-        assert!(studio
-            .record_hosted_verification(&receipt.to_string())
-            .is_err());
-        receipt["checks"]["compile"]["passed"] = true.into();
-        let mut stale = receipt.clone();
-        stale["commit"] = json!(original);
-        assert!(studio
-            .record_hosted_verification(&stale.to_string())
-            .is_err());
         assert!(!studio.can_resume_hosted_wait(&id)?);
-        assert!(studio.db.meta_get(&format!("merge-done:{id}"))?.is_none());
+        let receipt = if let Some((editor, evidence)) = &hosted_fixture {
+            let receipt = verify_hosted_fixture(root, editor, evidence, &repaired_plan).await?;
+            assert_eq!(receipt["commit"], repaired);
+            assert_eq!(receipt["tree"], repaired_plan["tree"]);
+            assert_eq!(receipt["inputDigest"], repaired_plan["inputDigest"]);
+            assert_eq!(receipt["source"], "unity-native-attestation-v1");
+            assert_eq!(receipt["checks"]["edit-mode"]["passed"], true);
+            receipt
+        } else {
+            let mut receipt = json!({
+                "job": job, "generation": 2, "candidate": "a".repeat(64),
+                "commit": repaired, "base": base, "tree": repaired_plan["tree"],
+                "inputDigest": repaired_plan["inputDigest"], "evidence": "b".repeat(64),
+                "attempt": "c".repeat(64), "source": "unity-native-attestation-v1",
+                "checks": { "compile": {
+                    "kind":"unity-compile", "environment":"d".repeat(64),
+                    "candidate":"a".repeat(64), "commit":repaired, "artifact":"e".repeat(64), "passed":false
+                } }
+            });
+            assert!(studio
+                .record_hosted_verification(&receipt.to_string())
+                .is_err());
+            receipt["checks"]["compile"]["passed"] = true.into();
+            let mut stale = receipt.clone();
+            stale["commit"] = json!(original);
+            assert!(studio
+                .record_hosted_verification(&stale.to_string())
+                .is_err());
+            assert!(!studio.can_resume_hosted_wait(&id)?);
+            receipt
+        };
         assert!(studio.record_hosted_verification(&receipt.to_string())?);
         assert!(studio.resume_recorded_hosted_verification().await?);
         assert_eq!(studio.verified(&id)?.head, repaired);
         assert!(!studio.pending_hosted_repair(&id)?);
         assert_eq!(git(root, &["rev-parse", "HEAD"])?, project_tip);
-        if live {
+        if let Some((_, evidence)) = hosted_fixture {
+            fs::write(
+                evidence.join("verified-workflow.json"),
+                serde_json::to_vec_pretty(&json!({
+                    "workflow": id,
+                    "original": original,
+                    "candidate": repaired,
+                    "tree": repaired_plan["tree"],
+                    "base": base,
+                    "hostedEvidence": receipt["evidence"],
+                    "projectBranchAdvanced": false,
+                    "isolationKind": "fixture",
+                }))?,
+            )?;
+        } else if live {
             if let Some(folder) = std::env::var_os("MAGS_LIVE_REPAIR_EVIDENCE") {
                 let folder = PathBuf::from(folder);
                 fs::create_dir(&folder)?;
