@@ -2150,3 +2150,17 @@ The native signed replay used the two measurements recorded earlier by the attac
 Checklist coverage remains 129 of 175 groups. Next, expose exact prior import evidence in pre-approval Review where the source and importer can be tied to the candidate, and verify new candidate imports in a disposable Editor before presenting measured results for them.
 
 The final signed comparison build passed all 1,070 locked desktop tests and all 396 GPUI paint observations. The Core comparison code passed 23 focused Forge tests. See `impact54/studio100p57-tests.log`, `impact54/studio100p55-forge.log` and `pass100/foreground-p57/paint.log`.
+
+### Compare exact prior Unity imports before Forge approval
+
+Signed source `75a0a10c` shows recorded Current and Proposed properties in the staged replacement inspector. The Core comparison requires the reviewed candidate and destination bytes, a shared importer metadata digest and verified receipt history on the selected branch. Changed importer metadata withholds the comparison. A Proposed copy with no valid record shows **No saved measurement**.
+
+The native offline replay staged Glacier r3 and showed Current Jade r2 alongside Proposed Glacier's prior r1. It discarded Glacier with the explicit confirmation and staged Copper r4. The current measurement stayed visible and Copper showed the missing state while its model remained interactive. Locked desktop passed 1,070. The focused Forge suite passed 23, including mismatched importer metadata and a candidate with no prior record. See `pass100/forge-pending-measurements-p58/staged-glacier.png`, `staged-copper.png`, `impact54/studio100p58-tests.log` and `studio100p58-forge.log`.
+
+An independently launched Unity 6000.5.10f1 arm64 editor imported the exact Copper r4 pending bytes in a disposable project with glTFast 6.21.0, URP 17.5 and Input System 1.20. The bridge verified the live path, file digest, generated importer metadata and editor epoch. It found 2 mesh uses, 2 distinct meshes, 1,152 vertices and 384 triangles. The Console returned zero errors and two startup warnings about URP settings and dynamic batching. The scratch importer used its own settings. The experiment left Copper pending and the approved destination and Git HEAD unchanged. After verification, normal desktop controls discarded the disposable candidate, and both test processes closed. See `pass100/staged-gltf-probe-p58/verified.json`, `console.json` and `pass100/forge-pending-measurements-p58/verified.json`.
+
+Next, bring scratch verification into Forge as an explicit pre-approval action. Tie the result to the pending revision and digest, label the scratch importer and packages, and refuse a changed candidate on return. Preserve approval as its existing separate action. M12 remains open along with the tool-wide handoffs. Checklist coverage is 129 of 175.
+
+The scratch cleanup freed about 2.18 GB on the shared volume. Four redundant raw payloads were retired after matching the retained signed test copies, separately freeing about 0.94 GB. See `pass100/staged-gltf-probe-p58/cleanup.json` and `pass100/retired-verified-raw-p54-p57.json`.
+
+The final signed build painted all 396 GPUI observations across both shells with standard, compact and wide windows. The native Forge test used real pointer events and the normal staging and discard actions. See `pass100/foreground-p58/paint.log`.
