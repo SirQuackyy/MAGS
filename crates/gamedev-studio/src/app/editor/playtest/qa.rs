@@ -110,6 +110,17 @@ impl ContextLink {
 }
 
 impl Editor {
+    pub(in crate::app) fn tweak_play_head(&self, root: &Path) -> Option<&str> {
+        let run = self.journal.qa.stopped.as_ref()?;
+        let origin = Origin::from_editor(self)?;
+        (self.connected
+            && self.state["playing"] == false
+            && self.state["dirty"] == false
+            && origin.root == root
+            && origin == run.origin)
+            .then_some(run.head.as_str())
+    }
+
     pub(in crate::app::editor) fn check_play_origin(&mut self) {
         // A game can visit another scene and come back before Stop. Matching
         // only the endpoints would associate those inputs with the wrong scene.

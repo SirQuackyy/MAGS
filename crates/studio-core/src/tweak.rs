@@ -474,11 +474,22 @@ pub struct PendingChange {
     pub persistable: bool,
     #[serde(default)]
     pub reason: Option<String>,
+    #[serde(default)]
+    pub reviewable: bool,
+    #[serde(default)]
+    pub review_original: Option<Value>,
+    #[serde(default)]
+    pub review_reason: Option<String>,
 }
 
 impl PendingChange {
     pub fn summary(&self) -> String {
         format!("{}: {} → {}", self.label, display_value(&self.original), display_value(&self.value))
+    }
+
+    pub fn reviewed_summary(&self) -> String {
+        let original = self.review_original.as_ref().unwrap_or(&self.original);
+        format!("{}: {} → {}", self.label, display_value(original), display_value(&self.value))
     }
 
     /// Unchanged after all (moved and moved back).
@@ -495,6 +506,30 @@ pub fn persist_request(pending: &[PendingChange], keep: &BTreeSet<String>) -> Va
         "keep": k.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
         "discard": d.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
     })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TweakReview {
+    pub scope: String,
+    pub token: String,
+}
+
+impl TweakReview {
+    fn read(value: &Value) -> Option<Self> {
+        let scope = value["reviewScope"].as_str()?;
+        let token = value["reviewToken"].as_str()?;
+        (value["playing"] == false
+            && scope.len() == 32
+            && scope.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && token.len() == 44
+            && token
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=')))
+        .then(|| Self {
+            scope: scope.into(),
+            token: token.into(),
+        })
+    }
 }
 
 // ----------------------------------------------------------------------- presets
@@ -837,18 +872,71 @@ impl Studio {
     }
 
     /// Play-mode changes waiting for keep/discard.
-    pub async fn tweak_pending(&self) -> Result<Vec<PendingChange>> {
-        let v = self.tweak_online()?.call("tweak_pending", json!({}), &opts(10)).await?.into_result()?;
-        serde_json::from_value(v["pending"].clone()).context("unexpected tweak_pending result")
+    pub async fn tweak_pending(&self) -> Result<(Vec<PendingChange>, Option<TweakReview>)> {
+        let v = self
+            .tweak_online()?
+            .call("tweak_pending", json!({}), &opts(10))
+            .await?
+            .into_result()?;
+        let review = TweakReview::read(&v);
+        let pending = serde_json::from_value(v["pending"].clone())
+            .context("unexpected tweak_pending result")?;
+        Ok((pending, review))
+    }
+
+    pub async fn tweak_apply_review(
+        &self,
+        review: TweakReview,
+        keep: BTreeSet<String>,
+        expected_head: Option<String>,
+    ) -> Result<Value> {
+        if keep.is_empty() || keep.len() > MAX_CHANGES {
+            bail!("Select between 1 and {MAX_CHANGES} captured changes.");
+        }
+        if let Some(head) = expected_head {
+            use crate::gitops::inspection::{playtest_revision, PlaytestRevision};
+            let root = self.paths.root.clone();
+            let check = tokio::task::spawn_blocking(move || playtest_revision(&root));
+            let pin = tokio::time::timeout(std::time::Duration::from_millis(350), check)
+                .await
+                .ok();
+            if !matches!(pin, Some(Ok(PlaytestRevision::Clean(current))) if current == head) {
+                bail!("The working tree no longer matches the reviewed Play candidate.");
+            }
+        }
+        let args = json!({"reviewScope": review.scope, "reviewToken": review.token, "keep": keep});
+        self.tweak_online()?
+            .call("tweak_persist", args, &opts(120))
+            .await?
+            .into_result()
     }
 
     /// Keep the chosen pending changes (written into scenes/prefabs/assets) and discard the rest.
-    pub async fn tweak_keep(&self, pending: &[PendingChange], keep: &BTreeSet<String>) -> Result<Value> {
-        let req = persist_request(pending, keep);
-        let r = self.tweak_online()?.call("tweak_persist", req, &opts(120)).await?.into_result()?;
+    pub async fn tweak_keep(
+        &self,
+        pending: &[PendingChange],
+        keep: &BTreeSet<String>,
+        discard_review: Option<TweakReview>,
+    ) -> Result<Value> {
+        let req = match discard_review {
+            Some(review) => json!({
+                "reviewScope": review.scope, "reviewToken": review.token,
+                "discard": pending.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            }),
+            None => persist_request(pending, keep),
+        };
+        let r = self
+            .tweak_online()?
+            .call("tweak_persist", req, &opts(120))
+            .await?
+            .into_result()?;
         let kept = r["kept"].as_array().map(Vec::len).unwrap_or(0);
         let discarded = r["discarded"].as_array().map(Vec::len).unwrap_or(0);
-        self.log(crate::events::Level::Info, "tweak", format!("kept {kept} play-mode change(s), discarded {discarded}"));
+        self.log(
+            crate::events::Level::Info,
+            "tweak",
+            format!("kept {kept} play-mode change(s), discarded {discarded}"),
+        );
         Ok(r)
     }
 

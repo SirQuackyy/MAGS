@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use studio_core::{engine::Studio, events::Level};
-use studio_core::tweak::{self, Change, Debouncer, PendingChange, TweakField, TweakKind, TweakList, TweakTargetEntry};
+use studio_core::tweak::{self, Change, Debouncer, PendingChange, TweakField, TweakKind, TweakList, TweakReview, TweakTargetEntry};
 
 /// Slider resolution (clickable cells).
 const CELLS: usize = 24;
@@ -32,6 +32,10 @@ pub struct TweakUi {
     include_prefabs: bool,
     collapsed: BTreeSet<String>,
     pending: Vec<PendingChange>,
+    review: Option<TweakReview>,
+    retired_review: Option<TweakReview>,
+    reading_pending: bool,
+    deciding: bool,
     keep: BTreeSet<String>,
     deb: Debouncer,
     sending: bool,
@@ -56,6 +60,10 @@ impl TweakUi {
             include_prefabs: false,
             collapsed: BTreeSet::new(),
             pending: vec![],
+            review: None,
+            retired_review: None,
+            reading_pending: false,
+            deciding: false,
             keep: BTreeSet::new(),
             deb: Debouncer::default(),
             sending: false,
@@ -183,6 +191,13 @@ impl StudioApp {
                     }
                     let stopped = app.tweak_ui.was_playing && !list.playing;
                     app.tweak_ui.was_playing = list.playing;
+                    let obsolete = app.tweak_ui.review.as_ref()
+                        .is_some_and(|review| list.write_scope() != Some(review.scope.as_str()));
+                    if list.playing || obsolete {
+                        app.tweak_ui.pending.clear();
+                        app.tweak_ui.keep.clear();
+                        app.tweak_ui.review = None;
+                    }
                     let fetch_pending = !list.playing && (stopped || (list.pending > 0 && app.tweak_ui.pending.is_empty()));
                     app.tweak_ui.list = Some(list);
                     app.tweak_ui.error = None;
@@ -199,14 +214,112 @@ impl StudioApp {
     }
 
     fn tweak_fetch_pending(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
-        self.tweak_bg(Arc::downgrade(&s), async move { s.tweak_pending().await }, cx, |app, r, _cx| match r {
-            Ok(p) => {
-                app.tweak_ui.keep = p.iter().filter(|c| c.persistable && !c.is_noop()).map(|c| c.id.clone()).collect();
-                app.tweak_ui.pending = p;
-            }
-            Err(e) => app.tweak_ui.status = Some((format!("could not read play-mode changes: {e:#}"), ERR)),
-        });
+        if self.tweak_ui.reading_pending || self.tweak_ui.deciding {
+            return;
+        }
+        let Some(s) = self
+            .backend
+            .studio()
+            .filter(|studio| self.tweak_owns(studio))
+        else {
+            return;
+        };
+        self.tweak_ui.reading_pending = true;
+        self.tweak_bg(
+            Arc::downgrade(&s),
+            async move { s.tweak_pending().await },
+            cx,
+            |app, r, _cx| {
+                let ui = &mut app.tweak_ui;
+                ui.reading_pending = false;
+                match r {
+                    Ok((pending, review)) => {
+                        if let Some(review) = &review {
+                            if !ui.list.as_ref().is_some_and(|list| {
+                                !list.playing && list.write_scope() == Some(review.scope.as_str())
+                            }) {
+                                return;
+                            }
+                        }
+                        let reviewed_scene =
+                            review.is_some() && pending.iter().any(|row| row.reviewable);
+                        if reviewed_scene {
+                            if ui.review != review {
+                                ui.keep.clear();
+                            }
+                        } else {
+                            ui.keep = pending
+                                .iter()
+                                .filter(|row| row.persistable && !row.is_noop())
+                                .map(|row| row.id.clone())
+                                .collect();
+                        }
+                        ui.pending = pending;
+                        ui.review = review;
+                    }
+                    Err(e) => {
+                        ui.status = Some((format!("Could not read Play Mode changes. {e:#}"), ERR))
+                    }
+                }
+            },
+        );
+    }
+
+    fn tweak_apply_review(
+        &mut self,
+        review: TweakReview,
+        keep: BTreeSet<String>,
+        head: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(s) = self
+            .backend
+            .studio()
+            .filter(|studio| self.tweak_owns(studio))
+        else {
+            return;
+        };
+        let ui = &mut self.tweak_ui;
+        if self.tab != Tab::Tweak
+            || ui.deciding
+            || ui.error.is_some()
+            || ui.review.as_ref() != Some(&review)
+            || ui.retired_review.as_ref() == Some(&review)
+            || keep.is_empty()
+            || keep != ui.keep
+            || !ui.list.as_ref().is_some_and(|list| {
+                !list.playing && list.write_scope() == Some(review.scope.as_str())
+            })
+        {
+            return;
+        }
+
+        ui.deciding = true;
+        ui.retired_review = Some(review.clone());
+        self.tweak_bg(
+            Arc::downgrade(&s),
+            async move { s.tweak_apply_review(review, keep, head).await },
+            cx,
+            |app, result, cx| {
+                let ui = &mut app.tweak_ui;
+                ui.deciding = false;
+                ui.keep.clear();
+                ui.last_poll = None;
+                ui.status = Some(match result {
+                    Ok(value) => {
+                        let count = value["kept"].as_array().map_or(0, Vec::len);
+                        (
+                            format!(
+                                "Applied {count} scene change(s) · Save separately to keep them."
+                            ),
+                            OK,
+                        )
+                    }
+                    Err(error) => (format!("Unity did not confirm this review. {error:#}"), ERR),
+                });
+                app.tweak_fetch_pending(cx);
+            },
+        );
     }
 
     fn tweak_push(&mut self, owner: &Weak<Studio>, scope: &str, key: &str, field: &str, value: Value) {
@@ -255,32 +368,89 @@ impl StudioApp {
         });
     }
 
-    fn tweak_keep(&mut self, keep_all: bool, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio().filter(|studio| self.tweak_owns(studio))
-            else { return };
+    fn tweak_keep(
+        &mut self,
+        keep_all: bool,
+        snapshot: Option<TweakReview>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tab != Tab::Tweak
+            || self.tweak_ui.deciding
+            || self.tweak_ui.error.is_some()
+            || self.tweak_ui.review != snapshot
+        {
+            return;
+        }
+        let Some(s) = self
+            .backend
+            .studio()
+            .filter(|studio| self.tweak_owns(studio))
+        else {
+            return;
+        };
         let pending = std::mem::take(&mut self.tweak_ui.pending);
-        let keep = if keep_all { std::mem::take(&mut self.tweak_ui.keep) } else { BTreeSet::new() };
+        let keep = if keep_all {
+            std::mem::take(&mut self.tweak_ui.keep)
+        } else {
+            BTreeSet::new()
+        };
         self.tweak_ui.keep.clear();
-        let p2 = pending.clone();
-        self.tweak_bg(Arc::downgrade(&s), async move { s.tweak_keep(&p2, &keep).await }, cx, move |app, r, _cx| match r {
-            Ok(v) => {
-                let n = v["kept"].as_array().map(Vec::len).unwrap_or(0);
-                let saved: Vec<&str> = v["savedScenes"].as_array().into_iter().flatten().chain(v["savedAssets"].as_array().into_iter().flatten()).filter_map(Value::as_str).collect();
-                let unsaved: Vec<&str> = v["unsavedScenes"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-                let mut msg = if n > 0 { format!("kept {n} change(s){}", if saved.is_empty() { String::new() } else { format!(" — saved {}", saved.join(", ")) }) } else { "discarded the play-mode changes".to_owned() };
-                if !unsaved.is_empty() {
-                    msg.push_str(&format!(" · {} had other unsaved edits: changed but not saved", unsaved.join(", ")));
+        let discard_review = if keep_all { None } else { snapshot };
+        self.tweak_ui.deciding = true;
+        self.tweak_bg(
+            Arc::downgrade(&s),
+            async move { s.tweak_keep(&pending, &keep, discard_review).await },
+            cx,
+            move |app, r, cx| {
+                app.tweak_ui.deciding = false;
+                app.tweak_ui.last_poll = None;
+                match r {
+                    Ok(v) => {
+                        let n = v["kept"].as_array().map(Vec::len).unwrap_or(0);
+                        let saved: Vec<&str> = v["savedScenes"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .chain(v["savedAssets"].as_array().into_iter().flatten())
+                            .filter_map(Value::as_str)
+                            .collect();
+                        let unsaved: Vec<&str> = v["unsavedScenes"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .collect();
+                        let mut msg = if n > 0 {
+                            format!(
+                                "kept {n} change(s){}",
+                                if saved.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" — saved {}", saved.join(", "))
+                                }
+                            )
+                        } else {
+                            "discarded the play-mode changes".to_owned()
+                        };
+                        if !unsaved.is_empty() {
+                            msg.push_str(&format!(
+                                " · {} had other unsaved edits: changed but not saved",
+                                unsaved.join(", ")
+                            ));
+                        }
+                        if let Some(e) = v["errors"].as_array().and_then(|e| e.first()) {
+                            msg.push_str(&format!(" · {}", e["error"].as_str().unwrap_or("error")));
+                        }
+                        app.tweak_ui.status = Some((msg, OK));
+                    }
+                    Err(e) => {
+                        app.tweak_ui.status =
+                            Some((format!("Could not confirm the decision. {e:#}"), ERR));
+                    }
                 }
-                if let Some(e) = v["errors"].as_array().and_then(|e| e.first()) {
-                    msg.push_str(&format!(" · {}", e["error"].as_str().unwrap_or("error")));
-                }
-                app.tweak_ui.status = Some((msg, OK));
-            }
-            Err(e) => {
-                app.tweak_ui.pending = pending; // nothing happened: ask again
-                app.tweak_ui.status = Some((format!("{e:#}"), ERR));
-            }
-        });
+                app.tweak_fetch_pending(cx);
+            },
+        );
     }
 
     fn tweak_presets(&mut self) -> Vec<String> {
@@ -388,15 +558,24 @@ impl StudioApp {
 
         // ---------------------------------------------------------- keep changes
         if !ui.pending.is_empty() && !playing {
+            let review = ui.review.clone().filter(|_| ui.pending.iter().any(|row| row.reviewable));
+            let head = self.backend.studio().and_then(|studio| self.editor.tweak_play_head(&studio.paths.root).map(str::to_owned));
+            let writable = !ui.deciding && !ui.reading_pending && ui.error.is_none()
+                && review.as_ref().is_none_or(|review| ui.retired_review.as_ref() != Some(review));
             let mut card = div().flex().flex_col().gap_1().p_2().rounded_md().border_1().border_color(rgb(WARN)).child(
                 div().text_sm().text_color(rgb(WARN)).child(format!("Keep changes from Play Mode? ({} captured)", ui.pending.len())),
             );
+            if review.is_some() {
+                let source = head.as_deref().map_or("Play source Git unavailable".to_owned(),
+                    |head| format!("Play source Git {}", head.chars().take(12).collect::<String>()));
+                card = card.child(div().text_xs().text_color(rgb(MUTED)).child(source));
+            }
             for (i, p) in ui.pending.iter().enumerate() {
                 let on = ui.keep.contains(&p.id);
                 let id = p.id.clone();
-                let can = p.persistable && !p.is_noop();
+                let can = if review.is_some() { p.reviewable } else { p.persistable && !p.is_noop() };
                 let mut row = div().flex().gap_2().items_center();
-                row = if can {
+                row = if can && writable {
                     row.child(button(("tw-keep", i as u64), if on { "● keep" } else { "○ keep" }, if on { OK } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
                         if !this.tweak_ui.keep.remove(&id) {
                             this.tweak_ui.keep.insert(id.clone());
@@ -404,30 +583,49 @@ impl StudioApp {
                         cx.notify();
                     })))
                 } else {
-                    row.child(chip(if p.is_noop() { "unchanged" } else { "can't keep" }, MUTED))
+                    row.child(chip(if p.is_noop() { "unchanged" } else if can { "waiting" } else { "unavailable" }, MUTED))
                 };
-                row = row.child(div().flex_1().text_xs().text_color(rgb(if can { TEXT } else { MUTED })).child(p.summary()));
+                let summary = if review.is_some() { p.reviewed_summary() } else { p.summary() };
+                row = row.child(div().flex_1().text_xs().text_color(rgb(if can { TEXT } else { MUTED })).child(summary));
                 card = card.child(row);
-                if let Some(r) = p.reason.as_ref().filter(|_| !p.persistable) {
+                if let Some(r) = p.review_reason.as_ref().or(p.reason.as_ref().filter(|_| !p.persistable)) {
                     card = card.child(div().pl_8().text_xs().text_color(rgb(MUTED)).child(r.clone()));
                 }
             }
             let n = ui.keep.len();
-            card = card.child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .pt_1()
-                    .child(primary("tw-keep-go", format!("Keep selected ({n})"), OK).on_click(cx.listener(|this, _, _, cx| {
-                        this.tweak_keep(true, cx);
+            let mut actions = div().flex().flex_wrap().gap_2().pt_1();
+            if let Some(review) = review {
+                let keep = ui.keep.clone();
+                let apply = primary("tw-apply-review", format!("Apply selected ({n})"), OK);
+                actions = actions.child(if writable && n > 0 {
+                    apply.on_click(cx.listener(move |app, _, _, cx| {
+                        app.tweak_apply_review(review.clone(), keep.clone(), head.clone(), cx);
                         cx.notify();
-                    })))
-                    .child(button("tw-discard", "Discard all", ERR).on_click(cx.listener(|this, _, _, cx| {
-                        this.tweak_keep(false, cx);
+                    }))
+                } else {
+                    apply.cursor_default().opacity(0.45)
+                });
+                card = card.child(div().text_xs().text_color(rgb(MUTED))
+                    .child("Apply adds one Unity Undo entry. Save the scene separately. Unselected changes stay in review."));
+            } else if writable {
+                let snapshot = ui.review.clone();
+                actions = actions.child(primary("tw-keep-go", format!("Keep selected ({n})"), OK)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.tweak_keep(true, snapshot.clone(), cx);
                         cx.notify();
-                    }))),
-            );
-            card = card.child(div().text_xs().text_color(rgb(MUTED)).child("Kept values are written into the scene/prefab/asset and saved; discarded asset/prefab values go back to what they were before Play Mode."));
+                    })));
+                card = card.child(div().text_xs().text_color(rgb(MUTED))
+                    .child("Keep writes and saves eligible scene or asset values. Discard restores changed prefab and asset values."));
+            }
+            if writable {
+                let snapshot = ui.review.clone();
+                actions = actions.child(button("tw-discard", "Discard all", ERR)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.tweak_keep(false, snapshot.clone(), cx);
+                        cx.notify();
+                    })));
+            }
+            card = card.child(actions);
             root = root.child(card);
         }
 
