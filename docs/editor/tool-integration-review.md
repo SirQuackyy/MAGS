@@ -92,7 +92,7 @@ Start from sketch or reference map. Keep editable silhouette and generated block
 
 #### Terrain · `terrain`
 
-Start from height map, biome or terrain tile. Keep elevation, slope, layers and seams in view. Inspector covers resolution, seed and neighbors.
+Start from height map, biome or terrain tile. Keep elevation, slope, layers and seams in view. Inspector covers resolution, seed and neighbors. The Terrain dock now switches between ground and road/scatter overlays for the same generated draft beside Scene. Native input compared Meadow and Island, with the saved Scene and project assets unchanged. See pass100/terrain-p22b/verified.json.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
