@@ -812,13 +812,16 @@ impl Studio {
 }
 
 #[cfg(test)]
+pub(super) use tests::parked_hosted_workflow;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::worktree::{commit_all, tests::init_repo};
     use std::fs;
     const FILE: &str = "Assets/_Project/Scripts/A.cs";
     const EXTRA: &str = "Assets/_Project/Scripts/Extra.cs";
-    async fn parked_hosted_workflow(
+    pub(in crate::engine) async fn parked_hosted_workflow(
         dir: &Path, label: &str, edit_mode_test: Option<&str>,
     ) -> Result<(Arc<Studio>, String, Value)> {
         let (tx, _rx) = crate::events::channel();

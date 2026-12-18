@@ -51,7 +51,7 @@ fn receipt_key(id: &str) -> String {
 }
 
 impl Studio {
-    fn current_handoff(&self, id: &str) -> Result<serde_json::Value> {
+    pub(in crate::engine) fn current_handoff(&self, id: &str) -> Result<serde_json::Value> {
         let path = self.hosted_handoff_path(id)?;
         ensure!(path.symlink_metadata()?.is_file(), "Invalid handoff file");
         let mut raw = Vec::new();

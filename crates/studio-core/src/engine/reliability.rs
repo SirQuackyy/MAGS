@@ -296,7 +296,7 @@ impl Studio {
     // Generated QA suites use the Quick Edit transport. They still carry
     // the coverage proof and the user's automatic merge policy. Ordinary
     // quick edits, upgrades and previews retain their explicit Apply action.
-    fn manual_apply_only(&self,id:&str) -> bool {
+    pub(super) fn manual_apply_only(&self,id:&str) -> bool {
         self.is_quick_edit(id) && !self.db.idea(id).is_ok_and(|row|
             row.is_some_and(|r| r.source.as_deref()==Some("coverage")))
     }
@@ -363,6 +363,11 @@ impl Studio {
                 || self.manual_apply_only(&id) || crate::models::auto_merge_blocked(&self.db,&id)
                 || self.db.meta_get(&format!("merge-done:{id}"))?.is_some()
                 || !self.qa_allows_automatic_merge(&id) { continue; }
+            match self.service_hosted_repair(&id).await {
+                Ok(true) => return Ok(()),
+                Ok(false) => (),
+                Err(error) => self.log(Level::Warn, "verification", format!("{id} · Unity repair: {error:#}")),
+            }
             let Ok(view) = self.repair_view(&id) else { continue };
             if view.qa || view.at!=0 || view.stage!="blocked" || !matches!(view.reason.as_str(),"conflict"|"edits") { continue; }
             let (Ok(pin), Ok(heads)) = (self.phone_pin(&id), self.reviewed_heads(&id)) else { continue };

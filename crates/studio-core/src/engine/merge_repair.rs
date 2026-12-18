@@ -2,6 +2,7 @@
 //! of role edits and retry the normal gates, but never approve or replay work.
 pub(super) mod automatic;
 mod integration;
+pub(super) mod hosted;
 mod draft;
 use super::*;
 use crate::{phone_assets::digest, worktree::git};
@@ -63,6 +64,7 @@ impl RepairView {
             "conflict" if self.role == "integration" && self.task == "project-base" => "The project and the completed workflow changed the same files. Review the combined changes before merging.",
             "conflict" if self.role == "integration" => "The completed roles have overlapping changes. Review the combined result on the integration branch.",
             "conflict"=>"Completed branches changed the same files. Compare the proposed resolutions before continuing.",
+            "hosted-checks"=>"Unity reproduced the failure in these completed tasks. The repair requires fresh verification.",
             "plugins"=>"A project plugin failed. Fix its error before running checks again.",
             "rules"=>"A project rule blocked integration. Review the required fixes on the owning desktop.",
             _=>"The merge queue needs attention. Check the desktop log and retry the checks."
@@ -469,6 +471,9 @@ impl Studio {
     }
 
     fn scan_supported(&self, id: &str) -> Result<RepairView> {
+        if let Some(view) = self.hosted_repair_view(id)? {
+            return Ok(view);
+        }
         let mut v = self.repair_seed(id)?;
         let tips = self.reviewed_heads(id)?;
         if v.reason == "conflict" {

@@ -481,7 +481,7 @@ impl Studio {
             .transpose()
     }
 
-    fn park_executable(&self, id: &str, base: &str, head: &str) -> Result<()> {
+    pub(super) fn park_executable(&self, id: &str, base: &str, head: &str) -> Result<()> {
         let pending = PendingEditor {
             base: base.to_owned(),
             head: head.to_owned(),

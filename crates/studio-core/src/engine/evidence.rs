@@ -220,7 +220,7 @@ impl Studio {
         let green = rev(&repo, &worktree::integration_branch(id))?;
         let prior = self.db.meta_get(&format!("private-head:{id}"))?;
         let prepared = self.db.meta_get(&format!("prepared-input:{id}"))?;
-        ensure!(head==green||Some(&head)==prior.as_ref()||Some(&head)==prepared.as_ref(),
+        ensure!(head==green||Some(&head)==prior.as_ref()||Some(&head)==prepared.as_ref()||self.is_staged_hosted_head(id, &head)?,
             "Unrecognized changes in the private candidate. Preserve and inspect the changes before rebuilding.");
         if let Some(raw) = self.db.meta_get(&format!("verified-v1:{id}"))? {
             let previous: Proof = serde_json::from_str(&raw)?;

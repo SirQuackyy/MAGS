@@ -30,6 +30,23 @@ impl Studio {
         }
     }
 
+    fn hosted_handoff_input_digest(
+        &self,
+        inputs: &crate::engine::evidence::Inputs,
+        required: &super::Required,
+    ) -> Result<String> {
+        planning::digest(&(POLICY, inputs, &required.stages, &required.names, &required.external))
+    }
+
+    pub(in crate::engine) fn check_hosted_handoff_inputs(
+        &self, id: &str, plan: &Value, inputs: &crate::engine::evidence::Inputs, head: &str,
+    ) -> Result<()> {
+        let required = self.required_runs(id, None, &inputs.base, head)?;
+        let expected = self.hosted_handoff_input_digest(inputs, &required)?;
+        ensure!(plan["inputDigest"] == expected, "Failed verification inputs changed");
+        Ok(())
+    }
+
     pub(in crate::engine) fn save_hosted_handoff(
         &self,
         id: &str,
@@ -62,12 +79,12 @@ impl Studio {
             "destination": { "ref": format!("refs/heads/{}", inputs.branch), "commit": inputs.base },
             "commit": head,
             "tree": commit.tree_id().to_string(),
-            "inputDigest": planning::digest(&(POLICY, inputs, &required.stages, &required.names, &required.external))?,
+            "inputDigest": self.hosted_handoff_input_digest(inputs, &required)?,
             "stages": required.stages,
             "namedTests": required.names,
             "externalChecks": required.external,
         });
-        if self.can_automate().is_ok_and(|policy| policy.auto_resolve_conflicts && !policy.stop_on_failure) {
+        if !self.pending_hosted_repair(id)? && self.can_automate().is_ok_and(|policy| policy.auto_resolve_conflicts && !policy.stop_on_failure) {
             match self.isolation_handoff(id) {
                 Ok(Some(plan)) => document["isolation"] = plan,
                 Ok(None) => (),

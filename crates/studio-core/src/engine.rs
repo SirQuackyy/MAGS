@@ -2716,8 +2716,18 @@ impl Studio {
             self.can_automate().is_ok_and(|p|p.auto_resolve_conflicts),
             |audited| self.integrate_patch(idea, audited, true)) {
             Ok(mut r) => {
-                let before_checks=self.remember_private(idea,&candidate)
-                    .and_then(|_|self.inspect_candidate(idea,&candidate,&inputs));
+                let mut must_verify_hosted = false;
+                let before_checks = (|| -> Result<_> {
+                    if r.conflicts.is_empty() && r.gate_violations.is_empty() {
+                        must_verify_hosted = self.apply_pending_hosted_repair(idea, &candidate, &inputs)?;
+                    }
+                    if must_verify_hosted {
+                        let changed = worktree::changed_files(&candidate.path, &base)?;
+                        r.gate_violations.extend(crate::save_schema::merge_gate_check(&candidate.path, &changed));
+                    }
+                    self.remember_private(idea, &candidate)?;
+                    self.inspect_candidate(idea, &candidate, &inputs)
+                })();
                 let conflicts = r.conflicts.iter().map(|(_, files)| files.len().max(1)).sum();
                 checks.push(Check::measured(Gate::Conflicts, Some(0), conflicts));
                 checks.push(Check::measured(Gate::Rules, Some(0), r.gate_violations.len()));
@@ -2753,7 +2763,13 @@ impl Studio {
                         if hosted_proof.is_some() {
                             checks.push(Check::passed(Gate::Integration));
                         } else {
-                            match self.verify_runs(idea,None,&inputs.base,head).await{
+                            let verified = if must_verify_hosted {
+                                self.park_executable(idea, &inputs.base, head)
+                                    .and_then(|_| Err(anyhow::anyhow!("Waiting for fresh Unity verification of the repaired revision")))
+                            } else {
+                                self.verify_runs(idea, None, &inputs.base, head).await
+                            };
+                            match verified {
                                 Ok(raw)=>runs=raw,
                                 Err(e)=>{
                                     if let Err(error) = self.save_hosted_handoff(idea, &candidate, &inputs, head) {
@@ -2812,6 +2828,7 @@ impl Studio {
                         }
                     };
                     if hosted {
+                        let _ = self.finish_hosted_repair(idea);
                         let _ = self.clear_hosted_handoff(idea);
                         let _ = self.db.meta_delete(&format!("unity-editor-wait:{idea}"));
                         let _ = self.db.meta_delete(&format!("unity-scratch-wait:{idea}"));
