@@ -3,6 +3,40 @@
 use super::*;
 use rusqlite::{params, OptionalExtension};
 
+fn parent_deliveries(
+    repo: &Repository, producer: Delivery, mut prior_review: Input,
+    mut revised: Delivery, mut review: Delivery, producer_id: &str,
+) -> Result<(Delivery, Delivery)> {
+    let base = repo.find_commit(producer.input.snapshot.parse()?)?;
+    let tip = repo.find_commit(revised.commit.parse()?)?;
+    ensure!(repo.graph_descendant_of(tip.id(), base.id())?, "Repair lost the original producer inputs");
+    let diff = repo.diff_tree_to_tree(Some(&base.tree()?), Some(&tip.tree()?), None)?;
+    let mut changes = BTreeMap::new();
+    for delta in diff.deltas() {
+        let file = delta.new_file();
+        let path = file.path().and_then(Path::to_str).context("Invalid repaired path")?;
+        ensure!(producer.input.scope.allows(path)
+            && matches!(delta.old_file().mode(), git2::FileMode::Blob | git2::FileMode::BlobExecutable | git2::FileMode::Unreadable)
+            && matches!(file.mode(), git2::FileMode::Blob | git2::FileMode::BlobExecutable | git2::FileMode::Unreadable),
+            "Replacement changed the approved producer scope at {path}");
+        changes.insert(path.to_owned(), (!file.id().is_zero()).then(|| file.id().to_string()));
+    }
+    for path in &producer.input.scope.required_files {
+        blob(repo, tip.id(), path)?;
+    }
+    ensure!(prior_review.scope.read_only && prior_review.predecessors.len() == 1
+        && prior_review.predecessors.get(producer_id) == Some(&producer.commit)
+        && prior_review.assets.is_empty() && prior_review.outputs.is_empty()
+        && prior_review.plan == producer.input.plan && producer.assets.is_empty(),
+        "Original review inputs changed");
+    revised.changes = changes;
+    revised.input = producer.input;
+    prior_review.snapshot = review.input.snapshot.clone();
+    prior_review.predecessors.insert(producer_id.to_owned(), revised.commit.clone());
+    review.input = prior_review;
+    Ok((revised, review))
+}
+
 #[derive(Serialize, Deserialize)]
 struct Link {
     parent: String,
@@ -110,6 +144,14 @@ impl Studio {
             (format!("output-v1:{idea}:{}", link.producer), serde_json::to_value(&revised)?),
             (format!("output-v1:{idea}:{}", link.review), serde_json::to_value(&review)?),
         ];
+        let review_input_key = format!("inputs-v1:{}:{}", link.parent, link.review);
+        let review_input = self.db.meta_get(&review_input_key)?.context("Missing original review input")?;
+        let (producer_delivery, review_delivery) =
+            parent_deliveries(&repo, parent, serde_json::from_str(&review_input)?, revised, review, &link.producer)?;
+        result["parentDeliveries"] = serde_json::json!({
+            "producer": producer_delivery, "review": review_delivery,
+            "originalReviewInputDigest": planning::digest(&review_input)?,
+        });
         self.db.with(|db| {
             let tx = db.unchecked_transaction()?;
             let stable = tx.query_row(
@@ -133,6 +175,9 @@ impl Studio {
                 "SELECT max(seq) FROM workflow_events WHERE idea=?1 AND task=?2 AND kind='task'",
                 params![link.parent, link.review], |r| r.get(0))?;
             if review_sequence.is_some() && review_sequence != current_review { return Ok(false); }
+            let latest_input: Option<String> = tx.query_row("SELECT value FROM meta WHERE key=?1",
+                [review_input_key], |row| row.get(0)).optional()?;
+            if latest_input.as_deref() != Some(review_input.as_str()) { return Ok(false); }
             for (receipt, expected) in &records {
                 let raw: Option<String> = tx.query_row("SELECT value FROM meta WHERE key=?1", [receipt],
                     |row| row.get(0)).optional()?;

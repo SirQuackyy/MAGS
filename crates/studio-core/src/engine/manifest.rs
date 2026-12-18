@@ -1140,6 +1140,14 @@ mod tests {
         let returned: Value = serde_json::from_str(&returns[0].1)?;
         assert!(returned["heldDependents"]["after-review"].is_i64());
         assert!(returned["heldDependents"]["already-cancelled"].is_null());
+        let parent_receipt: Delivery = serde_json::from_value(returned["parentDeliveries"]["producer"].clone())?;
+        let review_receipt: Delivery = serde_json::from_value(returned["parentDeliveries"]["review"].clone())?;
+        assert_eq!(parent_receipt.input.plan, plan);
+        assert_eq!(parent_receipt.input.snapshot, original.input.snapshot);
+        assert_eq!(parent_receipt.input.predecessors, original.input.predecessors);
+        assert!(parent_receipt.changes.contains_key(FILE));
+        assert_eq!(review_receipt.input.predecessors.get("core"), Some(&parent_receipt.commit));
+        assert_eq!(review_receipt.tree, parent_receipt.tree);
         assert_eq!(s.delivery(&id, "core")?.unwrap().commit, original.commit);
         assert_eq!(s.db.meta_get(&format!("inputs-v1:{id}:review-core"))?, Some(before.clone()));
         assert!(!s.record_verified_repair_return(&repair_id)?);
