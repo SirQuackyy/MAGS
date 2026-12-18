@@ -235,6 +235,14 @@ impl StudioApp {
                 }
                 match result {
                     Ok(Ok(report)) => v.history.pending_scratch = Some(report),
+                    Ok(Err(error)) if error.is::<forge::ScratchReviewChanged>() => {
+                        v.history.pending_scratch = None;
+                        v.error = true;
+                        v.notice = Some(
+                            "The staged review changed during the Unity check. Reload Forge to see the current revision."
+                                .into(),
+                        );
+                    }
                     Ok(Err(error)) => {
                         tracing::warn!(error = %error, "Forge scratch import could not be verified");
                         v.scratch_error = Some("Unity check incomplete. Review the Studio log or reload the staged copy.".into());

@@ -10,7 +10,10 @@ mod sheet;
 mod unity_import;
 pub use sheet::{reviewed_sheet_inputs, stage_sprite_sheet};
 pub use unity_import::{record_unity_import, UnityImportMeasurement};
-pub use unity_import::scratch::{record_scratch_import, ScratchImportMeasurement, SCRATCH_EDITOR, SCRATCH_GLTFAST};
+pub use unity_import::scratch::{
+    record_scratch_import, ScratchImportMeasurement, ScratchReviewChanged, SCRATCH_EDITOR,
+    SCRATCH_GLTFAST,
+};
 
 pub const LIMIT: u64 = 32 * 1024 * 1024;
 const SERIES: &str = "forge";
@@ -897,7 +900,8 @@ mod tests {
         let replacement = send(root, &origin)?;
         assert_eq!(replacement.item.sha256, pending.item.sha256);
         assert_ne!(replacement.item.id, pending.item.id);
-        assert!(record_scratch_import(root, &pending, &reply, summary).is_err());
+        let error = record_scratch_import(root, &pending, &reply, summary).unwrap_err();
+        assert!(error.is::<ScratchReviewChanged>());
         assert!(history(root, &origin.source)?.pending_scratch.is_none());
         assert!(!root.join(&replacement.plan.files[0].destination).exists());
         Ok(())

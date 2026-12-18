@@ -70,6 +70,10 @@ fn importer_label(ext: &str) -> Option<String> {
     })
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("The staged review was superseded while Unity was checking it")]
+pub struct ScratchReviewChanged;
+
 /// Store only data already matched to the private Unity process by the
 /// desktop. Recheck and retain it under the same lock used for decisions.
 pub fn record_scratch_import(
@@ -79,6 +83,13 @@ pub fn record_scratch_import(
     summary: &str,
 ) -> Result<ScratchImportMeasurement> {
     let q = open(root)?;
+    let row = q.db.review_item(shown.item.id)?;
+    ensure!(
+        row.is_some_and(|row| row.status == ReviewStatus::Pending
+            && row.revision == shown.item.revision
+            && row.sha256 == shown.item.sha256),
+        ScratchReviewChanged
+    );
     let now = recheck(&q, shown, false)?;
     let scope =
         Scope::from_pending(&now).context("Scratch import is unavailable for this revision")?;
