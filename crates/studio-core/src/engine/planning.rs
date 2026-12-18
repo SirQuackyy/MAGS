@@ -136,6 +136,10 @@ impl Studio {
                 "Planning failed"
             );
         }
+        if self.seed_review_repair(id, auto, bp)? {
+            ensure!(d.partial.is_empty(), "A linked repair cannot acquire additional unreviewed inputs");
+            return Ok(());
+        }
         self.seed_inputs(id, &d)
     }
 

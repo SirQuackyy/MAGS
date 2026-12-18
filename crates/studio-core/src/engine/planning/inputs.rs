@@ -176,6 +176,8 @@ impl Studio {
     }
 
     pub(in crate::engine) fn require_upstream_merges(&self, idea: &str) -> Result<()> {
+        ensure!(self.db.meta_get(&format!("repair-draft-link:{idea}"))?.is_none(),
+            "Transfer the verified repair to the original workflow before publishing it.");
         self.require_cross_merges(idea)?;
         let Some(raw) = self.db.meta_get(&format!("blueprint-inputs:{idea}"))? else {
             return Ok(());

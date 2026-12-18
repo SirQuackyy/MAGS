@@ -1,6 +1,7 @@
 //! Approved plans and exact delivery receipts. Metadata is local to the
 //! harness. Workers cannot add dependencies through their final response.
 mod rehearsal;
+mod repair_draft;
 mod continuity;
 pub(crate) use continuity::{can_reconcile, capture_legacy_cards, check_completion, is_bound};
 pub(super) use continuity::HOLD as PLAN_HOLD;
@@ -692,6 +693,9 @@ impl Studio {
             return Ok(false);
         }
         self.fail_task(id, review, &summary);
+        if let Err(error) = self.stage_review_repair_draft(id, review, producer, &key, &row) {
+            self.log(Level::Warn, "review", format!("Saved the finding. Repair draft unavailable: {error:#}"));
+        }
         Ok(true)
     }
 
@@ -1057,6 +1061,21 @@ mod tests {
         let checkout = s.snapshot(&id, &reviewer, &bp, plan.clone())?;
         let before = s.db.meta_get(&format!("inputs-v1:{id}:review-core"))?.unwrap();
         assert!(s.record_review_repair(&id, "review-core", "core", "Fix the demonstrated failure")?);
+        let original = s.delivery(&id, "core")?.unwrap();
+        let request = format!("review-repair-v1:{id}:review-core:{}", original.commit);
+        let repair_id = s.db.meta_get(&format!("repair-draft-for:{request}"))?.unwrap();
+        assert_ne!(repair_id, id);
+        let repair_row = s.db.idea(&repair_id)?.unwrap();
+        assert_eq!(repair_row.gate, GateState::AwaitingApproval);
+        let repair_card = repair_row.blueprint.unwrap();
+        assert!(s.seed_review_repair(&repair_id, true, &repair_card).is_err());
+        assert!(s.seed_review_repair(&repair_id, false, &repair_card)?);
+        assert_eq!(
+            Repository::open(dir.path())?.refname_to_id(&format!("refs/heads/{}", worktree::integration_branch(&repair_id)))?.to_string(),
+            original.commit
+        );
+        assert!(s.require_upstream_merges(&repair_id).is_err());
+        assert!(s.db.tasks(&repair_id)?.is_empty());
         // Simulate an authorized producer repair. The reviewer must keep its
         // original pin until the repaired producer has delivered again.
         s.db.set_task_status(&id, "core", TaskStatus::Pending)?;

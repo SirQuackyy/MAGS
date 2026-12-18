@@ -543,6 +543,30 @@ impl Db {
         })
     }
 
+    /// The draft and its deduplication receipt must survive or roll back together.
+    pub(crate) fn create_repair_draft(
+        &self, request: &str, expected: &str, link: &str, bp: &FeatureBlueprint,
+    ) -> Result<Option<String>> {
+        let mut db = self.conn.lock();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let key = format!("repair-draft-for:{request}");
+        if !tx.query_row("SELECT EXISTS(SELECT 1 FROM meta WHERE key=?1 AND value=?2)
+                 AND NOT EXISTS(SELECT 1 FROM meta WHERE key=?3)",
+                 params![request, expected, key], |r| r.get::<_, bool>(0))? {
+            return Ok(None);
+        }
+        let seq = phone_intake::next_sequence(&tx)?;
+        let id = format!("idea-{seq:04}-producer-repair");
+        let now = now_ms();
+        tx.execute("INSERT INTO ideas(id,seq,title,prompt,kind,gate,blueprint,source,created_ms,updated_ms)
+                VALUES(?1,?2,?3,?4,'Full-Feature','awaiting-approval',?5,'producer-repair',?6,?6)",
+            params![id,seq,bp.title,bp.summary,serde_json::to_string(bp)?,now])?;
+        tx.execute("INSERT INTO meta(key,value) VALUES(?1,?2),(?3,?4)",
+            params![key,id,format!("repair-draft-link:{id}"),link])?;
+        tx.commit()?;
+        Ok(Some(id))
+    }
+
     pub fn set_blueprint(&self, idea: &str, bp: &FeatureBlueprint) -> Result<()> {
         let j = serde_json::to_string(bp)?;
         self.with(|c| {
