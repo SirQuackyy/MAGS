@@ -3,7 +3,7 @@
 use super::*;
 use gpui::{AnyWindowHandle, Bounds, Pixels, Point, Size};
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSView, NSWindow};
+use objc2_app_kit::{NSScreen, NSView, NSWindow};
 use objc2_foundation::NSPoint;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
@@ -102,7 +102,11 @@ fn native_point(w: &Window, point: Point<Pixels>) -> Option<(NSPoint, isize)> {
         f32::from(w.viewport_size().height - point.y) as f64,
     );
     let global = window.convertPointToScreen(native);
-    let top = NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(global, 0, mtm);
+    // Window hit testing uses Quartz's top-left desktop origin. View
+    // conversion still uses the AppKit point with its bottom-left origin.
+    let primary = NSScreen::screens(mtm).firstObject()?.frame();
+    let quartz = NSPoint::new(global.x, primary.origin.y + primary.size.height - global.y);
+    let top = NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(quartz, 0, mtm);
     Some((global, top))
 }
 
