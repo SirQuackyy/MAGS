@@ -180,7 +180,7 @@ impl Studio {
                     OR (key='merge-repair:'||i.id AND CASE WHEN json_valid(value)
                         THEN coalesce(json_extract(value,'$.stage'),'') NOT IN ('passed','inspected') ELSE 1 END)
                     OR (key='unity-verifier:'||i.id AND value=?1
-                        AND NOT EXISTS(SELECT 1 FROM meta s WHERE s.key='unity-scratch-wait:'||i.id)))
+                        AND NOT EXISTS(SELECT 1 FROM meta s WHERE s.key IN ('unity-scratch-wait:'||i.id, 'unity-editor-wait:'||i.id))))
                 ORDER BY (SELECT releases FROM workflow_state_v2 WHERE idea=i.id) DESC,
                     (SELECT downstream FROM workflow_state_v2 WHERE idea=i.id) DESC, i.seq")?;
             let ids=q.query_map([verification::POLICY],|r| r.get::<_,String>(0))?
@@ -190,8 +190,19 @@ impl Studio {
         let mut available_scratch = None;
         for id in ids {
             if self.executing.lock().contains(&id) || self.budget.blocks_idea(&id)
-                || qa_hold::require_clear(&self.db.tasks(&id)?).is_err() || self.phone_pin(&id).is_err() {
+                || qa_hold::require_clear(&self.db.tasks(&id)?).is_err() {
                 continue;
+            }
+            let Ok(pin) = self.phone_pin(&id) else { continue };
+            if let Some(pending) = self.executable_wait(&id)? {
+                // Stay parked while the local Editor is unavailable. If the
+                // workflow changed, discard this retry and require a fresh review.
+                if pending.workflow_pin != pin {
+                    self.db.meta_delete(&format!("unity-editor-wait:{id}"))?;
+                    self.db.meta_set(&format!("unity-verifier:{id}"),verification::POLICY)?;
+                    continue;
+                }
+                if self.verification_editor(&id).is_err() { continue; }
             }
             let waiting_for_space = self.db.meta_get(&format!("unity-scratch-wait:{id}"))?
                 .and_then(|value| value.parse::<u64>().ok());
@@ -226,7 +237,7 @@ impl Studio {
                 }
             }
             self.can_automate()?;
-            self.log(Level::Info,"revalidation",format!("{id} · Rechecking Unity after a verifier update. Completed tasks are preserved."));
+            self.log(Level::Info,"revalidation",format!("{id} · Resuming Unity verification. Completed tasks are preserved."));
             let result=self.clone().check_finished_merge(&id).await;
             if result.is_ok() {
                 if let Some(raw) = inspection {
@@ -240,7 +251,8 @@ impl Studio {
             if let Err(e)=result {
                 if !self.draining() && !self.shutting_down.load(Ordering::Acquire)
                     && !self.db.manually_paused(&id,None)? && !e.to_string().contains("already executing")
-                    && self.db.meta_get(&format!("unity-scratch-wait:{id}"))?.is_none() {
+                    && self.db.meta_get(&format!("unity-scratch-wait:{id}"))?.is_none()
+                    && self.executable_wait(&id)?.is_none() {
                     self.db.meta_set(&format!("unity-verifier:{id}"),verification::POLICY)?;
                 }
                 self.log(Level::Warn,"revalidation",format!("{id} · {e:#}"));

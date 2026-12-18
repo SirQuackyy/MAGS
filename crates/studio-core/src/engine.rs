@@ -2743,8 +2743,8 @@ impl Studio {
                             Err(e)=>{
                                 // Mark this verifier revision so the upgrade recovery
                                 // poller never repeats a genuine failure every cycle.
-                                if self.db.meta_get(&format!("unity-scratch-wait:{idea}"))
-                                    .ok().flatten().is_none()
+                                if ["unity-scratch-wait", "unity-editor-wait"].iter().all(|kind|
+                                    self.db.meta_get(&format!("{kind}:{idea}")).ok().flatten().is_none())
                                 {
                                     let _ = self.db.meta_set(&format!("unity-verifier:{idea}"), verification::POLICY);
                                 }

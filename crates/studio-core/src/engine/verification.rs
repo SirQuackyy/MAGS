@@ -16,6 +16,13 @@ use std::{
 };
 pub(super) use suite::{assess as suite, Assessment};
 
+#[derive(Serialize, Deserialize)]
+pub(super) struct PendingEditor {
+    base: String,
+    head: String,
+    pub(super) workflow_pin: String,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub(super) struct Run {
     pub(super) stage: String,
@@ -322,7 +329,22 @@ fn suite_issue(text: &str) -> Option<String> {
 }
 
 impl Studio {
-    fn verification_editor(&self, id: &str) -> Result<PathBuf> {
+    pub(super) fn executable_wait(&self, id: &str) -> Result<Option<PendingEditor>> {
+        self.db.meta_get(&format!("unity-editor-wait:{id}"))?
+            .map(|raw| serde_json::from_str(&raw).map_err(Into::into))
+            .transpose()
+    }
+
+    fn park_executable(&self, id: &str, base: &str, head: &str) -> Result<()> {
+        let pending = PendingEditor {
+            base: base.to_owned(),
+            head: head.to_owned(),
+            workflow_pin: self.phone_pin(id)?,
+        };
+        self.db.meta_set(&format!("unity-editor-wait:{id}"), &serde_json::to_string(&pending)?)
+    }
+
+    pub(super) fn verification_editor(&self, id: &str) -> Result<PathBuf> {
         #[cfg(test)]
         if self.config().unity.version == "fixture-runner" {
             return Ok(std::env::current_exe()?);
@@ -335,6 +357,7 @@ impl Studio {
         }
         let exe =
             UnityBridge::new(&project, self.config().unity.editor_path).launch_executable()?;
+        ensure!(exe.is_file(), "The configured Unity Editor executable is unavailable.");
         if let Some(expected) = self.db.meta_get(&format!("upgrade-editor:{id}"))? {
             ensure!(
                 review::sha256_file(&exe)? == expected,
@@ -455,13 +478,28 @@ impl Studio {
         head: &str,
     ) -> Result<Vec<Run>> {
         let required = self.required_runs(id, task, base, head)?;
+        let wait_key = format!("unity-editor-wait:{id}");
         if required.stages.is_empty() {
+            if task.is_none() { self.db.meta_delete(&wait_key)?; }
             return Ok(vec![]);
         }
         let cfg = self.config().unity;
-        ensure!(cfg.allow_batch,"Required Unity validation is disabled. Enable batch validation to verify this revision.");
-        let exe = self.verification_editor(id)?;
-        let editor = review::sha256_file(&exe)?;
+        if !cfg.allow_batch {
+            if task.is_none() { self.park_executable(id, base, head)?; }
+            bail!("Waiting for Unity verification. Enable batch validation to resume this revision.");
+        }
+        let executable = self.verification_editor(id).and_then(|exe| {
+            let hash = review::sha256_file(&exe)?;
+            Ok((exe, hash))
+        });
+        let (exe, editor) = match executable {
+            Ok(value) => value,
+            Err(error) => {
+                if task.is_none() { self.park_executable(id, base, head)?; }
+                return Err(error.context("Waiting for a compatible Unity Editor to verify this revision"));
+            }
+        };
+        if task.is_none() { self.db.meta_delete(&wait_key)?; }
         let mut runs = vec![];
         let _lease = crate::unity::verification_slot().await?;
         ensure!(
@@ -930,12 +968,21 @@ mod tests {
         let head = crate::worktree::commit_all(dir.path(), "fixture project")?.unwrap();
         let mut cfg = StudioConfig::default();
         cfg.unity.version = "fixture-runner".into();
-        cfg.unity.allow_batch = true;
+        cfg.unity.allow_batch = false;
         let (tx, _) = crate::events::channel();
         let s = Studio::open(dir.path(), cfg, tx).await?;
         let id = s.db.create_idea("test", "test", "feature", None)?;
         assert!(s.verify_tool(&id, &[], &head, &head).is_err());
+        s.worktrees.ensure_integration_branch(&id)?;
+        let error = s.verify_runs(&id, None, &head, &head).await.unwrap_err();
+        assert!(error.to_string().contains("Waiting for Unity verification"));
+        let pending = s.executable_wait(&id)?.context("No persisted Unity wait")?;
+        assert_eq!(pending.base, head);
+        assert_eq!(pending.head, head);
+        assert_eq!(pending.workflow_pin, s.phone_pin(&id)?);
+        s.cfg.write().unity.allow_batch = true;
         let runs = s.verify_runs(&id, None, &head, &head).await?;
+        assert!(s.executable_wait(&id)?.is_none());
         s.verify_tool(&id, &runs, &head, &head)?;
         let cached = s.verify_runs(&id, None, &head, &head).await?;
         assert_eq!(cached[0].archive, runs[0].archive);
