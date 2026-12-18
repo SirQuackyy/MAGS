@@ -1,0 +1,451 @@
+//! An independently reproduced failure can open one scoped repair attempt.
+use super::*;
+use crate::engine::evidence::Inputs;
+use std::{fs, io::Read};
+
+fn hash(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+#[derive(Serialize, Deserialize)]
+struct StagedRepair {
+    inputs: Inputs,
+    original: String,
+    repaired: String,
+    tasks: Vec<String>,
+}
+
+fn staged_key(id: &str) -> String {
+    format!("hosted-repair-staged:{id}")
+}
+
+impl Studio {
+    fn staged_hosted_repair(&self, id: &str) -> Result<Option<StagedRepair>> {
+        self.db
+            .meta_get(&staged_key(id))?
+            .map(|raw| serde_json::from_str(&raw).map_err(Into::into))
+            .transpose()
+    }
+
+    pub(in crate::engine) fn pending_hosted_repair(&self, id: &str) -> Result<bool> {
+        Ok(self.staged_hosted_repair(id)?.is_some())
+    }
+
+    pub(in crate::engine) fn is_staged_hosted_head(&self, id: &str, head: &str) -> Result<bool> {
+        Ok(self
+            .staged_hosted_repair(id)?
+            .is_some_and(|repair| repair.repaired == head))
+    }
+
+    pub(in crate::engine) fn finish_hosted_repair(&self, id: &str) -> Result<()> {
+        self.db.meta_delete(&staged_key(id))
+    }
+
+    /// The publisher writes this private file only after checking the trusted
+    /// queue proofs. Reconcile it with the native handoff and sealed files.
+    pub(super) fn hosted_repair_view(&self, id: &str) -> Result<Option<RepairView>> {
+        if self.pending_hosted_repair(id)? {
+            return Ok(None);
+        }
+        let Ok(plan) = self.current_handoff(id) else {
+            return Ok(None);
+        };
+        if plan["isolation"].is_null() {
+            return Ok(None);
+        }
+        let mut view = self.repair_seed(id)?;
+        let repo = Repository::open(&self.paths.root)?;
+        let path = repo
+            .commondir()
+            .join("mags-isolation")
+            .join(format!("{id}.json"));
+        match path.symlink_metadata() {
+            Ok(meta) => ensure!(meta.is_file(), "Invalid isolation result file"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        }
+        let mut raw = Vec::new();
+        fs::File::open(path)?.take(262_145).read_to_end(&mut raw)?;
+        ensure!(raw.len() <= 262_144, "Oversized isolation result");
+        let wire: Value = serde_json::from_slice(&raw)?;
+        let result = &wire["result"];
+        if result["state"] != "reproducing-group" {
+            return Ok(None);
+        }
+        let source = wire["sourceReceipt"]
+            .as_str()
+            .filter(|value| hash(value))
+            .context("Invalid failed receipt")?;
+        let token = result["isolation"]
+            .as_str()
+            .filter(|value| hash(value))
+            .context("Invalid isolation ID")?;
+        let diagnostic = result["diagnostic"]
+            .as_str()
+            .filter(|value| hash(value))
+            .context("Invalid failure diagnostic")?;
+        let check = result["failedCheck"]
+            .as_str()
+            .context("Missing failed Unity check")?;
+        let head = wire["commit"]
+            .as_str()
+            .context("Missing failed candidate")?;
+        let tasks: Vec<String> = serde_json::from_value(result["tasks"].clone())?;
+        let paths: Vec<String> = serde_json::from_value(result["paths"].clone())?;
+        let probes = result["evidence"]
+            .as_array()
+            .context("Missing isolation probes")?;
+        let first = probes.first().context("Missing baseline probe")?;
+        let last = probes.last().context("Missing confirmation probe")?;
+        ensure!(
+            wire["workflow"] == id
+                && wire["commit"] == plan["commit"]
+                && wire["inputDigest"] == plan["inputDigest"]
+                && result["job"].as_str().and_then(verification::workflow_job) == Some(id)
+                && wire["generation"].as_u64().is_some_and(|g| g > 0)
+                && result["generation"] == wire["generation"]
+                && plan["stages"]
+                    .as_array()
+                    .is_some_and(|stages| stages.contains(&json!(check)))
+                && first["tasks"] == json!([])
+                && first["failedChecks"] == json!([])
+                && first["commit"] == plan["destination"]["commit"]
+                && last["confirmation"] == true
+                && last["tasks"] == result["tasks"]
+                && last["failedChecks"] == json!([check])
+                && last["diagnostic"] == diagnostic
+                && probes
+                    .iter()
+                    .all(|probe| probe["receipt"].as_str().is_some_and(hash))
+                && !tasks.is_empty()
+                && tasks.len() <= 32
+                && !paths.is_empty()
+                && paths.len() <= 32,
+            "Isolation proof changed"
+        );
+        ensure!(
+            self.isolation_handoff(id)?.as_ref() == Some(&plan["isolation"]),
+            "The sealed task plan changed"
+        );
+        let inputs = self.checked_inputs_at_head(id)?;
+        self.check_hosted_handoff_inputs(id, &plan, &inputs, head)?;
+        let candidate = self.worktrees.candidate(id)?;
+        ensure!(
+            self.inspect_candidate(id, &candidate, &inputs)? == head,
+            "Failed candidate moved"
+        );
+        let tree = repo.find_commit(head.parse()?)?.tree()?;
+        let dag = self.load_dag(id)?;
+        let deliveries = plan["isolation"]["deliveries"]
+            .as_array()
+            .context("Invalid task plan")?;
+        let mut files = std::collections::BTreeMap::new();
+        for task in &tasks {
+            let node = dag.get(task).context("Unknown repair owner")?;
+            ensure!(
+                node.status == TaskStatus::Done && !self.db.manually_paused(id, Some(task))?,
+                "Repair owner is paused or incomplete"
+            );
+            ensure!(
+                deliveries.iter().any(|delivery| delivery["task"] == *task),
+                "Unapproved repair task"
+            );
+        }
+        for path in &paths {
+            let owner = deliveries
+                .iter()
+                .find(|delivery| {
+                    delivery["task"]
+                        .as_str()
+                        .is_some_and(|task| tasks.iter().any(|t| t == task))
+                        && delivery["paths"]
+                            .as_array()
+                            .is_some_and(|owned| owned.contains(&json!(path)))
+                })
+                .context("Isolation path was not sealed by an affected task")?;
+            let role = dag
+                .get(owner["task"].as_str().context("Missing owner")?)
+                .context("Missing owner")?
+                .role;
+            if role == Role::QaTelemetry
+                || !path.ends_with(".cs")
+                || !draft::eligible(path, role, id)
+                || path
+                    .split('/')
+                    .any(|part| part.eq_ignore_ascii_case("tests"))
+            {
+                continue;
+            }
+            let entry = tree.get_path(Path::new(path))?;
+            if entry.filemode() != 0o100644 {
+                continue;
+            }
+            let blob = repo.find_blob(entry.id())?;
+            let Ok(text) = std::str::from_utf8(blob.content()) else {
+                continue;
+            };
+            if text.contains("NUnit") || text.contains("[UnityTest") || text.contains("[Test") {
+                continue;
+            }
+            let oid = entry.id().to_string();
+            files.insert(
+                path.clone(),
+                RepairFile {
+                    path: path.clone(),
+                    change: "modified".into(),
+                    local: Some(oid.clone()),
+                    committed: Some(oid),
+                },
+            );
+        }
+        if files.is_empty() {
+            return Ok(None);
+        }
+        view.reason = "hosted-checks".into();
+        view.role = "integration".into();
+        view.task = head.into();
+        view.choices = tasks;
+        view.files = files.into_values().collect();
+        view.validation = vec![format!(
+            "Unity {check} reproduced in task(s) {}. Diagnostic digest {diagnostic}.",
+            view.choices.join(", ")
+        )];
+        view.snapshot =
+            planning::digest(&(source, token, &inputs, head, &view.files, &view.choices))?;
+        view.mark("inspected");
+        Ok(Some(view))
+    }
+
+    pub(in crate::engine) fn apply_pending_hosted_repair(
+        &self,
+        id: &str,
+        candidate: &worktree::WorktreeInfo,
+        inputs: &Inputs,
+    ) -> Result<bool> {
+        let Some(staged) = self.staged_hosted_repair(id)? else {
+            return Ok(false);
+        };
+        ensure!(
+            &staged.inputs == inputs,
+            "Project or task inputs changed after the Unity repair"
+        );
+        for task in &staged.tasks {
+            ensure!(
+                !self.db.manually_paused(id, Some(task))?,
+                "Repair owner is paused"
+            );
+        }
+        let head = self.inspect_candidate(id, candidate, inputs)?;
+        if head == staged.repaired {
+            return Ok(true);
+        }
+        ensure!(
+            head == staged.original,
+            "Failed candidate changed before repair"
+        );
+        super::super::evidence::advance(
+            &candidate.path,
+            &candidate.branch,
+            &head,
+            &staged.repaired,
+        )?;
+        Ok(true)
+    }
+
+    pub(super) fn stage_hosted_repair(&self, plan: &RepairView) -> Result<()> {
+        let _guard = self.write_guard(&format!("queue-{}", plan.id))?;
+        let scan = self
+            .hosted_repair_view(&plan.id)?
+            .context("The isolated failure changed")?;
+        ensure!(
+            scan.snapshot == plan.snapshot && !scan.qa && self.qa_allows_automatic_merge(&plan.id),
+            "Repair proof changed or QA requires review"
+        );
+        let inputs = self.checked_inputs_at_head(&plan.id)?;
+        let repaired = self.build_hosted_repair(plan)?;
+        ensure!(
+            self.hosted_repair_view(&plan.id)?
+                .is_some_and(|now| now.snapshot == scan.snapshot),
+            "The isolated failure changed"
+        );
+        let staged = StagedRepair {
+            inputs,
+            original: scan.task,
+            repaired,
+            tasks: scan.choices,
+        };
+        self.db
+            .meta_set(&staged_key(&plan.id), &serde_json::to_string(&staged)?)
+    }
+
+    pub(in crate::engine) async fn service_hosted_repair(
+        self: &Arc<Self>,
+        id: &str,
+    ) -> Result<bool> {
+        if self.executing.lock().contains(id) {
+            return Ok(false);
+        }
+        let staged = self.staged_hosted_repair(id)?;
+        let view = if let Some(staged) = &staged {
+            if self
+                .current_handoff(id)
+                .is_ok_and(|plan| plan["commit"] == staged.repaired)
+            {
+                return Ok(false);
+            }
+            None
+        } else {
+            let Some(view) = self.hosted_repair_view(id)? else {
+                return Ok(false);
+            };
+            if view.qa || !self.qa_allows_automatic_merge(id) || self.manual_apply_only(id) {
+                return Ok(false);
+            }
+            Some(view)
+        };
+        if !self.executing.lock().insert(id.into()) {
+            return Ok(false);
+        }
+        let _slot = self.executing_reservation(id);
+        if let Some(mut view) = view {
+            let key = format!("hosted-repair-attempt:{}:{}", id, view.snapshot);
+            if self.db.with(|db| {
+                db.execute(
+                    "INSERT OR IGNORE INTO meta(key,value) VALUES(?1,'started')",
+                    [key],
+                )
+            })? == 0
+            {
+                return Ok(false);
+            }
+            let prior = view.clone();
+            self.propose(&mut view, &prior, "", true).await?;
+            self.save_repair(&view)?;
+            if view.agent != "patch" {
+                return Ok(true);
+            }
+            let policy = self.can_automate()?;
+            ensure!(
+                policy.auto_resolve_conflicts && !policy.stop_on_failure,
+                "Automatic repair stopped"
+            );
+            self.stage_hosted_repair(&view)?;
+        }
+        self.clone().merge_queue(id, false).await;
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::worktree::{commit_all, tests::init_repo};
+
+    #[tokio::test]
+    async fn hosted_repair_requires_a_new_passing_receipt_for_the_exact_candidate() -> Result<()> {
+        let temp = init_repo();
+        let root = temp.path();
+        fs::create_dir(root.join("ProjectSettings"))?;
+        fs::write(
+            root.join("ProjectSettings/ProjectVersion.txt"),
+            "m_EditorVersion: 6000.5.10f1\n",
+        )?;
+        commit_all(root, "Pin fixture Editor")?;
+        let (studio, id, mut plan) =
+            crate::engine::manifest::parked_hosted_workflow(root, "Hosted repair", None).await?;
+        let original = plan["commit"]
+            .as_str()
+            .context("Missing fixture commit")?
+            .to_owned();
+        let base = plan["destination"]["commit"]
+            .as_str()
+            .context("Missing fixture base")?
+            .to_owned();
+        let project_tip = git(root, &["rev-parse", "HEAD"])?;
+        let isolation = studio
+            .isolation_handoff(&id)?
+            .context("Missing fixture plan")?;
+        let path = isolation["deliveries"][0]["paths"][0]
+            .as_str()
+            .context("Missing fixture path")?
+            .to_owned();
+        plan["isolation"] = isolation;
+        let handoff = root
+            .join(".git/mags-verification")
+            .join(format!("{id}.json"));
+        fs::write(&handoff, serde_json::to_vec(&plan)?)?;
+        let dir = root.join(".git/mags-isolation");
+        fs::create_dir(&dir)?;
+        let job = format!("native-{id}");
+        let mut proof = json!({
+            "workflow": id, "commit": original, "inputDigest": plan["inputDigest"], "sourceReceipt": "a".repeat(64),
+            "generation": 1, "result": {
+                "state": "reproducing-group", "isolation": "b".repeat(64), "diagnostic": "c".repeat(64),
+                "job": job, "generation": 1, "failedCheck": "compile", "tasks": ["core"], "paths":[path],
+                "evidence": [
+                    {"tasks": [], "failedChecks": [], "commit": base, "receipt": "d".repeat(64)},
+                    {"tasks": ["core"], "failedChecks": ["compile"], "confirmation": true,
+                     "diagnostic": "c".repeat(64), "receipt": "e".repeat(64)}
+                ]
+            }
+        });
+        let result = dir.join(format!("{id}.json"));
+        proof["result"]["paths"] = json!(["Assets/Other.cs"]);
+        fs::write(&result, serde_json::to_vec(&proof)?)?;
+        assert!(studio.hosted_repair_view(&id).is_err());
+        proof["result"]["paths"] = json!([path]);
+        fs::write(&result, serde_json::to_vec(&proof)?)?;
+        let mut view = studio
+            .hosted_repair_view(&id)?
+            .context("Missing confirmed repair view")?;
+        // The model returns only data. Exercise the real materializer, staging,
+        // merge queue and authenticated receipt entry point with a fixed draft.
+        studio.materialize(&mut view, serde_json::from_value(json!({
+            "summary":"Correct the verified implementation", "question":"",
+            "files":[{"index":0,"base":"task","why":"Fix the implementation without modifying tests",
+                      "edits":[{"find":"class Reviewed {}", "replace":"class Reviewed { public int Value => 42; }"}]}]
+        }))?, vec![])?;
+        studio.stage_hosted_repair(&view)?;
+        studio.clone().merge_queue(&id, false).await;
+        let repaired_plan: Value = serde_json::from_slice(&fs::read(&handoff)?)?;
+        let repaired = repaired_plan["commit"]
+            .as_str()
+            .context("No repaired candidate")?;
+        assert_ne!(repaired, original);
+        assert_eq!(repaired_plan["destination"]["commit"], base);
+        assert!(repaired_plan["isolation"].is_null());
+        assert!(studio.db.meta_get(&format!("merge-done:{id}"))?.is_none());
+        assert_eq!(git(root, &["rev-parse", "HEAD"])?, project_tip);
+        assert!(git(root, &["show", &format!("{repaired}:{path}")])?.contains("Value => 42"));
+        let mut receipt = json!({
+            "job": job, "generation": 2, "candidate": "a".repeat(64),
+            "commit": repaired, "base": base, "tree": repaired_plan["tree"],
+            "inputDigest": repaired_plan["inputDigest"], "evidence": "b".repeat(64),
+            "attempt": "c".repeat(64), "source": "unity-native-attestation-v1",
+            "checks": { "compile": {
+                "kind":"unity-compile", "environment":"d".repeat(64),
+                "candidate":"a".repeat(64), "commit":repaired, "artifact":"e".repeat(64), "passed":false
+            } }
+        });
+        assert!(studio
+            .record_hosted_verification(&receipt.to_string())
+            .is_err());
+        receipt["checks"]["compile"]["passed"] = true.into();
+        let mut stale = receipt.clone();
+        stale["commit"] = json!(original);
+        assert!(studio
+            .record_hosted_verification(&stale.to_string())
+            .is_err());
+        assert!(!studio.can_resume_hosted_wait(&id)?);
+        assert!(studio.db.meta_get(&format!("merge-done:{id}"))?.is_none());
+        assert!(studio.record_hosted_verification(&receipt.to_string())?);
+        assert!(studio.resume_recorded_hosted_verification().await?);
+        assert_eq!(studio.verified(&id)?.head, repaired);
+        assert!(!studio.pending_hosted_repair(&id)?);
+        assert_eq!(git(root, &["rev-parse", "HEAD"])?, project_tip);
+        Ok(())
+    }
+}

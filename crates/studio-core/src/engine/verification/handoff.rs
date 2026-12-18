@@ -3,7 +3,7 @@ use super::*;
 use std::io::Write;
 
 mod receipt;
-pub(in crate::engine) use receipt::HostedProof;
+pub(in crate::engine) use receipt::{workflow_job, HostedProof};
 
 impl Studio {
     fn hosted_handoff_path(&self, id: &str) -> Result<PathBuf> {
@@ -28,6 +28,23 @@ impl Studio {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error.into()),
         }
+    }
+
+    fn hosted_handoff_input_digest(
+        &self,
+        inputs: &crate::engine::evidence::Inputs,
+        required: &super::Required,
+    ) -> Result<String> {
+        planning::digest(&(POLICY, inputs, &required.stages, &required.names, &required.external))
+    }
+
+    pub(in crate::engine) fn check_hosted_handoff_inputs(
+        &self, id: &str, plan: &Value, inputs: &crate::engine::evidence::Inputs, head: &str,
+    ) -> Result<()> {
+        let required = self.required_runs(id, None, &inputs.base, head)?;
+        let expected = self.hosted_handoff_input_digest(inputs, &required)?;
+        ensure!(plan["inputDigest"] == expected, "Failed verification inputs changed");
+        Ok(())
     }
 
     pub(in crate::engine) fn save_hosted_handoff(
@@ -60,18 +77,30 @@ impl Studio {
         }
         let repository = Repository::open(&self.paths.root)?;
         let commit = repository.find_commit(head.parse()?)?;
-        let document = serde_json::json!({
+        let mut document = serde_json::json!({
             "version": 1,
             "workflow": id,
             "source": format!("refs/heads/{}", candidate.branch),
             "destination": { "ref": format!("refs/heads/{}", inputs.branch), "commit": inputs.base },
             "commit": head,
             "tree": commit.tree_id().to_string(),
-            "inputDigest": planning::digest(&(POLICY, inputs, &required.stages, &required.names, &required.external))?,
+            "inputDigest": self.hosted_handoff_input_digest(inputs, &required)?,
             "stages": required.stages,
             "namedTests": required.names,
             "externalChecks": required.external,
         });
+        if !self.pending_hosted_repair(id)? && self.can_automate().is_ok_and(|policy| policy.auto_resolve_conflicts && !policy.stop_on_failure) {
+            match self.isolation_handoff(id) {
+                Ok(Some(plan)) => document["isolation"] = plan,
+                Ok(None) => (),
+                Err(error) => self.log(Level::Warn, "verification", format!("{id} · Isolation plan unavailable: {error}")),
+            }
+        }
+        let mut encoded = serde_json::to_vec(&document)?;
+        if encoded.len() >= 65536 && document.as_object_mut().and_then(|plan| plan.remove("isolation")).is_some() {
+            // A large repair manifest must not displace the original run.
+            encoded = serde_json::to_vec(&document)?;
+        }
         let file = self.hosted_handoff_path(id)?;
         let directory = file.parent().context("Missing handoff directory")?;
         fs::create_dir_all(directory)?;
@@ -80,7 +109,7 @@ impl Studio {
             "Invalid handoff directory"
         );
         let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-        serde_json::to_writer(temporary.as_file_mut(), &document)?;
+        temporary.as_file_mut().write_all(&encoded)?;
         temporary.as_file_mut().write_all(b"\n")?;
         temporary.as_file().sync_all()?;
         temporary.persist(file)?;

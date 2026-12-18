@@ -14,7 +14,7 @@ use crate::{dag::TaskNode, db::ReviewItem};
 use anyhow::ensure;
 use git2::{Oid, Repository};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use worktree::git;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -377,6 +377,42 @@ impl Studio {
             }
         }
         Ok(())
+    }
+
+    /// Publish only approved writes. Read-only tasks carry dependency edges
+    /// through to their producers without becoming repair targets.
+    pub(super) fn isolation_handoff(&self, id: &str) -> Result<Option<Value>> {
+        let dag = self.load_dag(id)?;
+        let mut ancestors = BTreeMap::<String, BTreeSet<String>>::new();
+        let mut deliveries = Vec::new();
+        let mut dependencies = BTreeMap::new();
+        for task in dag.topo_order() {
+            let node = dag.get(&task).context("Missing workflow task")?;
+            ensure!(
+                node.status == TaskStatus::Done && !self.db.manually_paused(id, Some(&task))?,
+                "Task {task} is not available for isolation"
+            );
+            let mut parents = BTreeSet::new();
+            for dep in &node.deps {
+                parents.extend(ancestors.get(dep).context("Invalid dependency order")?.iter().cloned());
+            }
+            let delivery = self.delivery(id, &task)?.context("Missing sealed delivery")?;
+            if !delivery.changes.is_empty() {
+                let pin = planning::digest(&(id, &task, &delivery.commit))?;
+                deliveries.push(json!({
+                    "task": task,
+                    "tip": { "ref": format!("refs/mags/outputs/{pin}"), "commit": delivery.commit },
+                    "baseline": delivery.input.snapshot,
+                    "paths": delivery.changes.keys().collect::<Vec<_>>(),
+                }));
+                dependencies.insert(task.clone(), parents.clone());
+                parents.insert(task.clone());
+            }
+            ancestors.insert(task, parents);
+        }
+        Ok((!deliveries.is_empty() && deliveries.len() <= 32).then(|| {
+            json!({ "deliveries": deliveries, "dependencies": dependencies })
+        }))
     }
 
     /// Display recorded evidence without performing a Git audit on the UI thread.
@@ -936,27 +972,31 @@ impl Studio {
 }
 
 #[cfg(test)]
+pub(super) use tests::parked_hosted_workflow;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::worktree::{commit_all, tests::init_repo};
     use std::fs;
     const FILE: &str = "Assets/_Project/Scripts/A.cs";
     const EXTRA: &str = "Assets/_Project/Scripts/Extra.cs";
-    #[tokio::test]
-    async fn parked_native_candidate_records_exact_workflow_handoff() -> Result<()> {
-        let dir = init_repo();
-        let settings = dir.path().join("ProjectSettings");
-        fs::create_dir(&settings)?;
-        fs::write(settings.join("ProjectVersion.txt"), "m_EditorVersion: 6000.5.10f1\n")?;
-        commit_all(dir.path(), "Pin Unity project version")?;
+    pub(in crate::engine) async fn parked_hosted_workflow(
+        dir: &Path, label: &str, edit_mode_test: Option<&str>,
+    ) -> Result<(Arc<Studio>, String, Value)> {
         let (tx, _rx) = crate::events::channel();
         let mut cfg = StudioConfig::default();
         cfg.unity.allow_batch = false;
-        let studio = Studio::open(dir.path(), cfg, tx).await?;
-        let id = studio.db.create_idea("Receipt", "Hosted verification", "Full-Feature", None)?;
+        let studio = Studio::open(dir, cfg, tx).await?;
+        let id = studio.db.create_idea(label, "Hosted verification", "Full-Feature", None)?;
         let mut bp = crate::blueprint::tests::sample();
         bp.assets.clear();
         bp.test_plan.clear();
+        if let Some(name) = edit_mode_test {
+            bp.test_plan.push(blueprint::TestSpec {
+                name: name.into(), kind: "edit-mode".into(), asserts: "The pinned implementation returns 42".into(),
+            });
+        }
         bp.tasks.truncate(1);
         bp.tasks[0].contract = blueprint::TaskContract {
             targets: vec![FILE.into()],
@@ -974,13 +1014,18 @@ mod tests {
         assert!(studio.db.reserve_task(&id, &task.id)?);
         task.status = TaskStatus::Running;
         let checkout = studio.snapshot(&id, &task, &bp, studio.execution_plan(&id)?.unwrap())?;
-        fs::write(checkout.join(FILE), "class Reviewed {}\n")?;
+        let reviewed_code = if edit_mode_test.is_some() {
+            "public static class Reviewed { public static int Value() => 42; }\n"
+        } else {
+            "class Reviewed {}\n"
+        };
+        fs::write(checkout.join(FILE), reviewed_code)?;
         commit_all(&checkout, "Reviewed task output")?;
         studio.seal_delivery(&id, &task, &checkout, "Ready").await?;
-        let base = git(dir.path(), &["rev-parse", "HEAD"])?;
+        let base = git(dir, &["rev-parse", "HEAD"])?;
         studio.clone().merge_queue(&id, false).await;
 
-        let file = dir.path().join(".git/mags-verification").join(format!("{id}.json"));
+        let file = dir.join(".git/mags-verification").join(format!("{id}.json"));
         let raw = fs::read_to_string(&file).with_context(|| format!(
             "No hosted handoff. Merge status: {:?}", studio.db.meta_get(&format!("merge-blocked:{id}"))
         ))?;
@@ -988,8 +1033,32 @@ mod tests {
         let branch = format!("refs/heads/studio/{id}/candidate");
         assert_eq!(result["source"], branch);
         assert_eq!(result["destination"]["commit"], base.trim());
-        assert_eq!(result["commit"], git(dir.path(), &["rev-parse", &branch])?.trim());
-        assert_eq!(result["stages"], serde_json::json!(["compile"]));
+        assert_eq!(result["commit"], git(dir, &["rev-parse", &branch])?.trim());
+        assert_eq!(result["stages"], if edit_mode_test.is_some() {
+            serde_json::json!(["compile", "edit-mode"])
+        } else {
+            serde_json::json!(["compile"])
+        });
+        Ok((studio, id, result))
+    }
+
+    #[tokio::test]
+    async fn parked_native_candidate_records_exact_workflow_handoff() -> Result<()> {
+        let dir = init_repo();
+        let settings = dir.path().join("ProjectSettings");
+        fs::create_dir(&settings)?;
+        fs::write(settings.join("ProjectVersion.txt"), "m_EditorVersion: 6000.5.10f1\n")?;
+        commit_all(dir.path(), "Pin Unity project version")?;
+        let (studio, id, result) = parked_hosted_workflow(dir.path(), "Receipt", None).await?;
+        let plan = studio.isolation_handoff(&id)?.context("Missing isolation inputs")?;
+        let delivery = &plan["deliveries"][0];
+        assert_eq!(delivery["task"], "core");
+        assert_eq!(delivery["paths"], json!([FILE]));
+        assert_eq!(plan["dependencies"], json!({"core": []}));
+        let pin = delivery["tip"]["ref"].as_str().context("Missing output ref")?;
+        assert_eq!(delivery["tip"]["commit"], git(dir.path(), &["rev-parse", pin])?.trim());
+        let base = git(dir.path(), &["rev-parse", "HEAD"])?;
+        let file = dir.path().join(".git/mags-verification").join(format!("{id}.json"));
         let job = format!("native-{id}");
         let requests = studio.hosted_verification_requests()?;
         assert_eq!(requests[0]["job"], job);
@@ -1055,6 +1124,9 @@ mod tests {
         studio.shutdown().await;
         Ok(())
     }
+
+    #[cfg(target_os = "macos")]
+    mod live_hosted_fixture;
 
     #[tokio::test]
     async fn clean_read_only_review_adopts_only_a_requested_repair() -> Result<()> {
