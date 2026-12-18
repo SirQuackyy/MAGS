@@ -2198,3 +2198,13 @@ The same signed build staged the Quiet WAV from the anchored control and discard
 At the tested lower dock height, Scene and the confirmation remain visible while the texture image sits further down the preview. Compact vertical composition and a live check interrupted by a competing desktop decision remain open. Overall checklist coverage remains 129 of 175 groups.
 
 The final signed P65 source passed 396 GPUI paint observations across both shells and three window sizes. The standard and lower dock decisions used real pointer input at 1180 × 772. See `pass100/foreground-p65/paint.log`.
+
+### Keep the texture visible while confirming in the short Forge dock
+
+Sources `b3f1042f` and `d60730f5` use the measured dock height for compact Forge review. In the short layout, the staged decision remains above the scroll, the image leads the preview, and confirmation text shares a row with its controls. Add to workflow and How to use remain in the compact header. The related tools stay available inside the page. The **Preview controls** jump opens the existing image controls and **Preview** returns to the image.
+
+The signed P67 native replay at 1180 × 772 opened Glacier r2 in the lower dock. The complete blue texture, local commit confirmation and Scene pane were visible together. Clicking Preview controls exposed the channel and mip controls. Changing from mip 0 at 80 × 80 to mip 1 at 40 × 40, returning to the image and reopening the controls preserved mip 1. Finer restored mip 0. The replay canceled the approval and explicitly discarded only the staged Glacier copy. The Git head, approved Copper destination, prior approval and original source digest stayed unchanged. See `pass100/forge-compact-preview-p67/verified.json`, `compact-approve-image.png`, `compact-controls.png` and `compact-mip-restored.png`.
+
+The signed source passed 1,070 locked desktop tests and 24 focused Forge tests. The native wheel attempt in P66 did not move the compact preview. P67 exercised the direct jumps with actual pointer input. See `impact54/studio100p67-tests.log` and `studio100p67-forge.log`. Overall coverage remains 129 of 175 groups. The remaining native Forge race is a second desktop changing the staged decision while scratch Unity is still running.
+
+The final signed P67 source painted all 396 observations across both shells and standard, compact and wide windows. See `pass100/foreground-p67/paint.log`. Removing the two redundant raw binaries freed about 0.25 GB. Both signed fixtures and their payload checks remain. See `pass100/retired-p66-p67-raw.json`.
