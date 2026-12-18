@@ -4,6 +4,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncWriteExt;
 
 async fn broker(action: &str, request: Value) -> Result<Value> {
+    broker_with_timeout(action, request, Duration::from_secs(75)).await
+}
+
+pub(in crate::engine) async fn broker_with_timeout(
+    action: &str, request: Value, timeout: Duration,
+) -> Result<Value> {
     let python =
         std::env::var_os("MAGS_LIVE_RECEIPT_PYTHON").context("Missing broker interpreter")?;
     let script = std::env::var_os("MAGS_LIVE_RECEIPT_BROKER").context("Missing broker script")?;
@@ -18,7 +24,7 @@ async fn broker(action: &str, request: Value) -> Result<Value> {
     let mut stdin = child.stdin.take().context("Missing broker request pipe")?;
     stdin.write_all(&serde_json::to_vec(&request)?).await?;
     drop(stdin);
-    let result = tokio::time::timeout(Duration::from_secs(75), child.wait_with_output()).await??;
+    let result = tokio::time::timeout(timeout, child.wait_with_output()).await??;
     ensure!(result.status.success(), "Fixture broker {action} failed");
     Ok(serde_json::from_slice(&result.stdout)?)
 }

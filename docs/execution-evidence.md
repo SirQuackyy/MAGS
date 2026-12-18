@@ -103,3 +103,16 @@ cargo test --locked -p studio-core --lib \
 ```
 
 After the run, invoke the same broker with `inspect` and an empty JSON object on stdin. It checks the archived receipt against the coordinator state and native verification record, and confirms the disposable feed, key, and worker reservation have been released.
+
+The ignored `native_scheduler_repairs_a_live_isolated_failure` test checks
+the complete handoff from the dispatcher to automatic repair. Use the same
+Cloud Orchard fixture configuration, with `MAGS_LIVE_RECEIPT_BROKER` pointing
+to MAGS-Infra's `engine_live_scheduler_fixture.py`. It uses the real native
+dispatcher with a disposable local Git remote. The assigned Unity worker
+fails the original candidate, verifies the pinned baseline, and independently
+confirms the failure. The native scheduler consumes that decision and invokes
+the repair provider. The dispatcher verifies the replacement under generation
+2 of the same job and returns the confirmed coordinator receipt. The test
+checks that native integration resumes with that receipt and the destination
+branch stays pinned. The broker retires its temporary verifier. The QA test
+uses operator IAM, with no desktop installation or GitHub publication.
