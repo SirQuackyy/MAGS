@@ -170,11 +170,14 @@ final class WorkspaceUITests:XCTestCase {
             }
             XCTAssertTrue(disclosure.isHittable)
             disclosure.tap()
-            app.swipeUp()
+            let from=app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.77))
+            let to=app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.51))
+            from.press(forDuration:0.08,thenDragTo:to)
         }
         openDevlog()
         let pending=app.descendants(matching:.any)["film.receipt-pending"].firstMatch
         XCTAssertTrue(pending.waitForExistence(timeout:12))
+        XCTAssertGreaterThan(pending.frame.minY,app.navigationBars["Run actions"].frame.maxY)
         shot("Cloud video receipt pending")
         let render=app.buttons["Render with ElevenLabs v4…"].firstMatch
         for _ in 0..<5 {
@@ -189,7 +192,8 @@ final class WorkspaceUITests:XCTestCase {
         app.launchEnvironment["MAGS_TEST_VIDEO_RECEIPT"]="ready"
         app.launch()
         openDevlog()
-        XCTAssertTrue(button("Watch · 45s · ElevenLabs v4").isEnabled)
+        let watch=button("Watch · 45s · ElevenLabs v4")
+        XCTAssertTrue(watch.isEnabled && watch.isHittable)
         XCTAssertFalse(pending.exists)
         shot("Recovered cloud video")
     }
