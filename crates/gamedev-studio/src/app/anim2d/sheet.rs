@@ -33,7 +33,11 @@ fn sha256(path: &Path) -> anyhow::Result<String> {
         }
         digest.update(&bytes[..count]);
     }
-    Ok(format!("{:x}", digest.finalize()))
+    Ok(digest
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
 }
 
 fn build(root: &Path, source: &Path, spec: Anim2dSpec) -> anyhow::Result<PackedSheet> {
