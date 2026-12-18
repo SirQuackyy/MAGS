@@ -783,6 +783,60 @@ mod tests {
     const FILE: &str = "Assets/_Project/Scripts/A.cs";
     const EXTRA: &str = "Assets/_Project/Scripts/Extra.cs";
     #[tokio::test]
+    async fn parked_native_candidate_records_exact_workflow_handoff() -> Result<()> {
+        let dir = init_repo();
+        let settings = dir.path().join("ProjectSettings");
+        fs::create_dir(&settings)?;
+        fs::write(settings.join("ProjectVersion.txt"), "m_EditorVersion: 6000.5.10f1\n")?;
+        commit_all(dir.path(), "Pin Unity project version")?;
+        let (tx, _rx) = crate::events::channel();
+        let mut cfg = StudioConfig::default();
+        cfg.unity.allow_batch = false;
+        let studio = Studio::open(dir.path(), cfg, tx).await?;
+        let id = studio.db.create_idea("Receipt", "Hosted verification", "Full-Feature", None)?;
+        let mut bp = crate::blueprint::tests::sample();
+        bp.assets.clear();
+        bp.test_plan.clear();
+        bp.tasks.truncate(1);
+        bp.tasks[0].contract = blueprint::TaskContract {
+            targets: vec![FILE.into()],
+            required_files: vec![FILE.into()],
+            checks: vec!["changed-files".into()],
+            ..Default::default()
+        };
+        studio.db.set_blueprint(&id, &bp)?;
+        studio.db.set_gate(&id, GateState::Approved)?;
+        let dag = bp.to_dag()?;
+        studio.db.save_tasks(&id, &dag.nodes().cloned().collect::<Vec<_>>(), None)?;
+        studio.worktrees.ensure_integration_branch(&id)?;
+        studio.bind_plan(&id, &bp)?;
+        let mut task = dag.get("core").context("Missing task")?.clone();
+        assert!(studio.db.reserve_task(&id, &task.id)?);
+        task.status = TaskStatus::Running;
+        let checkout = studio.snapshot(&id, &task, &bp, studio.execution_plan(&id)?.unwrap())?;
+        fs::write(checkout.join(FILE), "class Reviewed {}\n")?;
+        commit_all(&checkout, "Reviewed task output")?;
+        studio.seal_delivery(&id, &task, &checkout, "Ready").await?;
+        let base = git(dir.path(), &["rev-parse", "HEAD"])?;
+        studio.clone().merge_queue(&id, false).await;
+
+        let file = dir.path().join(".git/mags-verification").join(format!("{id}.json"));
+        let raw = fs::read_to_string(&file).with_context(|| format!(
+            "No hosted handoff. Merge status: {:?}", studio.db.meta_get(&format!("merge-blocked:{id}"))
+        ))?;
+        let result: Value = serde_json::from_str(&raw)?;
+        let branch = format!("refs/heads/studio/{id}/candidate");
+        assert_eq!(result["source"], branch);
+        assert_eq!(result["destination"]["commit"], base.trim());
+        assert_eq!(result["commit"], git(dir.path(), &["rev-parse", &branch])?.trim());
+        assert_eq!(result["stages"], serde_json::json!(["compile"]));
+        assert_eq!(git(dir.path(), &["rev-parse", "HEAD"])?, base);
+        assert!(studio.db.meta_get(&format!("merge-done:{id}"))?.is_none());
+        studio.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn task_receipts_exclude_unrelated_role_work_and_reject_missing_deliverables(
     ) -> Result<()> {
         let dir = init_repo();

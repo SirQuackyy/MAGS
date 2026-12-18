@@ -1,0 +1,81 @@
+//! Local-only description of the audited native candidate parked for an Editor.
+use super::*;
+use std::io::Write;
+
+impl Studio {
+    fn hosted_handoff_path(&self, id: &str) -> Result<PathBuf> {
+        ensure!(
+            id.starts_with("idea-")
+                && id.len() <= 64
+                && id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'),
+            "Invalid workflow ID"
+        );
+        let repository = Repository::open(&self.paths.root)?;
+        Ok(repository
+            .commondir()
+            .join("mags-verification")
+            .join(format!("{id}.json")))
+    }
+
+    pub(in crate::engine) fn clear_hosted_handoff(&self, id: &str) -> Result<()> {
+        match fs::remove_file(self.hosted_handoff_path(id)?) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub(in crate::engine) fn save_hosted_handoff(
+        &self,
+        id: &str,
+        candidate: &crate::worktree::WorktreeInfo,
+        inputs: &crate::engine::evidence::Inputs,
+        head: &str,
+    ) -> Result<()> {
+        let Some(wait) = self.executable_wait(id)? else {
+            return Ok(());
+        };
+        ensure!(
+            wait.base == inputs.base
+                && wait.head == head
+                && wait.workflow_pin == self.phone_pin(id)?,
+            "Editor wait belongs to another workflow revision"
+        );
+        ensure!(
+            self.execution_plan(id)?.is_some()
+                && self.inspect_candidate(id, candidate, inputs)? == head,
+            "Hosted verification requires a current approved workflow candidate"
+        );
+        self.verify_outputs_in_tree(id, head)?;
+        let required = self.required_runs(id, None, &inputs.base, head)?;
+        let repository = Repository::open(&self.paths.root)?;
+        let commit = repository.find_commit(head.parse()?)?;
+        let document = serde_json::json!({
+            "version": 1,
+            "workflow": id,
+            "source": format!("refs/heads/{}", candidate.branch),
+            "destination": { "ref": format!("refs/heads/{}", inputs.branch), "commit": inputs.base },
+            "commit": head,
+            "tree": commit.tree_id().to_string(),
+            "inputDigest": planning::digest(&(POLICY, inputs, &required.stages, &required.names, &required.external))?,
+            "stages": required.stages,
+            "namedTests": required.names,
+            "externalChecks": required.external,
+        });
+        let file = self.hosted_handoff_path(id)?;
+        let directory = file.parent().context("Missing handoff directory")?;
+        fs::create_dir_all(directory)?;
+        ensure!(
+            directory.symlink_metadata()?.is_dir(),
+            "Invalid handoff directory"
+        );
+        let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
+        serde_json::to_writer(temporary.as_file_mut(), &document)?;
+        temporary.as_file_mut().write_all(b"\n")?;
+        temporary.as_file().sync_all()?;
+        temporary.persist(file)?;
+        Ok(())
+    }
+}

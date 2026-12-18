@@ -2651,6 +2651,9 @@ impl Studio {
             Ok(g)=>g,Err(e)=>{self.log(Level::Warn,"merge",e.to_string());return;}
         };
         use merge_checks::{Check,Gate};
+        if let Err(error) = self.clear_hosted_handoff(idea) {
+            self.log(Level::Warn, "verification", format!("Could not clear previous hosted handoff: {error}"));
+        }
         let prepared=(||->Result<_>{
             let tasks = self.db.tasks(idea)?;
             anyhow::ensure!(tasks.iter().all(|(n,_,_)|n.status==TaskStatus::Done),"Unfinished tasks");
@@ -2743,6 +2746,9 @@ impl Studio {
                         match self.verify_runs(idea,None,&inputs.base,head).await{
                             Ok(raw)=>runs=raw,
                             Err(e)=>{
+                                if let Err(error) = self.save_hosted_handoff(idea, &candidate, &inputs, head) {
+                                    self.log(Level::Warn, "verification", format!("Could not prepare hosted handoff: {error}"));
+                                }
                                 // Mark this verifier revision so the upgrade recovery
                                 // poller never repeats a genuine failure every cycle.
                                 if ["unity-scratch-wait", "unity-editor-wait"].iter().all(|kind|

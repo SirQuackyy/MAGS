@@ -3,6 +3,7 @@
 use super::*;
 mod suite;
 mod hosted;
+mod handoff;
 pub use hosted::{candidate_environment, fetch_hosted_candidate, run_hosted_candidate, CandidateEvidence, CandidateLease, HostedCandidate};
 pub use hosted::{HostedSession, VerifierKey, VerifierScope};
 // v5 seals Unity's console evidence at exit. Legacy failures can be
