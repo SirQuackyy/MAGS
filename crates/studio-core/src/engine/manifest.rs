@@ -1095,9 +1095,7 @@ mod tests {
     async fn exercise_review_repair(adopt: bool, terminal: bool, cloud: bool) -> Result<()> {
         let dir = init_repo();
         let (tx, _rx) = crate::events::channel();
-        let mut config = StudioConfig::default();
-        config.autopilot.enabled = cloud;
-        let s = Studio::open(dir.path(), config, tx).await?;
+        let s = Studio::open(dir.path(), StudioConfig::default(), tx).await?;
         let id = s.db.create_idea("Repair", "Snapshot", "Full-Feature", None)?;
         let mut bp = crate::blueprint::tests::sample();
         bp.assets.clear();
@@ -1255,14 +1253,12 @@ mod tests {
             s.shutdown().await;
             drop(s);
             let (tx, _rx) = crate::events::channel();
-            let mut config = StudioConfig::default();
-            config.autopilot.enabled = true;
-            let s = Studio::open(dir.path(), config, tx).await?;
+            let s = Studio::open(dir.path(), StudioConfig::default(), tx).await?;
             s.set_session_ready(true);
             s.set_dispatch_authorizer(Some(Arc::new(|_| Box::pin(async { Ok(()) }))));
             s.set_review_repair_adopter(adopter);
             assert_eq!(s.db.meta_get(&outbox_key)?.as_ref(), Some(&outbox));
-            assert!(s.service_cloud_repair_returns().await?);
+            s.service_integrations().await?;
             let graph = s.load_dag(&id)?;
             assert_eq!(graph.get("review-core").unwrap().status, TaskStatus::Done);
             assert_eq!(graph.get("review-core").unwrap().attempts, 0);
