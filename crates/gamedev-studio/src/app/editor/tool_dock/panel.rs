@@ -60,6 +60,7 @@ impl StudioApp {
             Tab::Vfx => self.vfx_dock_preview(&scope, cx),
             Tab::Cutscenes => self.cutscene_dock_preview(&scope, cx),
             Tab::Music => self.music_dock_preview(&scope, cx),
+            Tab::SurfaceAudio => self.surface_dock_preview(&scope, cx),
             _ => return None,
         };
         let title = routes::title(tab);

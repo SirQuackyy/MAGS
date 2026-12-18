@@ -1736,6 +1736,7 @@ impl Render for StudioApp {
         self.nav.window_width = f32::from(window.viewport_size().width);
         self.nav.window_height = f32::from(window.viewport_size().height);
         self.workspace_track_switch(cx);
+        self.sync_surface_audio();
         self.stop_stale_preview();
         self.track_tab_change();
         if self.palette_pending_blur {
