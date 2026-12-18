@@ -3,7 +3,11 @@
 use super::*;
 use gpui::{Div, KeyDownEvent, Stateful};
 use std::sync::Weak;
-use studio_core::{dag::TaskNode, engine::Studio};
+use studio_core::{
+    dag::TaskNode,
+    db::{ReviewItem, ReviewStatus},
+    engine::Studio,
+};
 mod order;
 pub(super) mod retry;
 #[cfg(debug_assertions)]
@@ -45,7 +49,18 @@ enum Action {
     Toggle(String),
     Check(String),
     History(String, String),
+    AssetReview(String, Arc<ReviewItem>),
     Graph,
+}
+
+fn exact_review(shown: &ReviewItem, current: &ReviewItem) -> bool {
+    current.id == shown.id
+        && current.revision == shown.revision
+        && current.sha256 == shown.sha256
+        && current.status == shown.status
+        && current.worktree == shown.worktree
+        && current.path == shown.path
+        && current.destination == shown.destination
 }
 
 impl View {
@@ -210,6 +225,18 @@ impl View {
                 s.open_workflow_thread(&studio, &self.idea, task, thread, w, cx);
             }
             Action::History(_, _) => return,
+            Action::AssetReview(task, shown) => {
+                let asset = shown.asset_id.as_deref().filter(|asset| {
+                    self.active(s, task) && self.rows.dag.get(task).is_some_and(|node| {
+                        node.consumes_assets.iter().any(|required| required.as_str() == *asset)
+                    })
+                });
+                if let Some(current) = asset.and_then(|asset| {
+                    studio.db.latest_asset_review(&self.idea, asset).ok().flatten()
+                }).filter(|current| exact_review(shown, current)) {
+                    s.inspect_submission(current, cx);
+                }
+            }
         }
         cx.notify();
     }
@@ -444,10 +471,35 @@ impl View {
             panel = panel.child(line);
         }
         if !task.consumes_assets.is_empty() {
-            panel = panel.child(hint(format!(
-                "Required asset approvals · {}",
-                task.consumes_assets.join(", ")
-            )));
+            panel = panel.child(hint("Required asset approvals"));
+            if let Some(studio) = self.owner(s) {
+                for id in &task.consumes_assets {
+                    let child = match studio.db.latest_asset_review(&self.idea, id) {
+                        Ok(Some(review)) => {
+                            let state = match review.status {
+                                ReviewStatus::Pending => "Pending",
+                                ReviewStatus::Accepted => "Accepted",
+                                ReviewStatus::Imported => "Imported",
+                                ReviewStatus::Rejected => "Rejected",
+                                ReviewStatus::SentBack => "Sent back",
+                                ReviewStatus::Superseded => "Superseded",
+                            };
+                            self.bind(
+                                button(
+                                    SharedString::from(format!("task-asset-{id}")),
+                                    format!("{id} · {state} · r{}", review.revision),
+                                    ACCENT,
+                                ),
+                                Action::AssetReview(task.id.clone(), Arc::new(review)),
+                                cx,
+                            ).into_any_element()
+                        }
+                        Ok(None) => hint(format!("{id} · No submission")).into_any_element(),
+                        Err(_) => hint(format!("{id} · Review unavailable")).into_any_element(),
+                    };
+                    panel = panel.child(child);
+                }
+            }
         }
         if let Some((when, result)) = item.checked.as_ref().and_then(|c| c.result.as_ref()) {
             if changed {

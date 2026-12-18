@@ -827,6 +827,19 @@ impl Db {
         })
     }
 
+    pub fn latest_asset_review(&self, idea: &str, asset: &str) -> Result<Option<ReviewItem>> {
+        self.with(|c| {
+            Ok(c.query_row(
+                "SELECT id,idea_id,asset_id,kind,role,worktree,path,status,auto_report,auto_pass,notes,feedback,previews,sha256,destination,revision,created_ms
+                   FROM review_items
+                  WHERE idea_id=?1 AND asset_id=?2 AND status<>?3
+                  ORDER BY id DESC LIMIT 1",
+                params![idea, asset, enum_str(&ReviewStatus::Superseded)],
+                row_to_review,
+            ).optional()?)
+        })
+    }
+
     /// A Forge catalog entry is scoped to a checkout and original source.
     /// Rejected or pending replacements do not supersede an approval.
     pub(crate) fn latest_forge_import_id(&self, idea: &str, worktree: &Path, source: &str) -> Result<Option<i64>> {
@@ -1412,9 +1425,13 @@ mod tests {
             .unwrap();
         assert_eq!(db.review_item(r1).unwrap().unwrap().status, ReviewStatus::Superseded);
         assert_eq!(db.review_item(r2).unwrap().unwrap().revision, 2);
+        assert_eq!(db.latest_asset_review(&id, "hook-model").unwrap().unwrap().id, r2);
+        assert!(db.latest_asset_review("unrelated-idea", "hook-model").unwrap().is_none());
+        assert!(db.latest_asset_review(&id, "unsubmitted").unwrap().is_none());
         assert!(db.accepted_assets(&id).unwrap().is_empty());
         db.decide_review(r2, ReviewStatus::Accepted, None, Some("Assets/_Project/Art/Models/x/hook.glb")).unwrap();
         assert!(db.accepted_assets(&id).unwrap().contains("hook-model"));
+        assert_eq!(db.latest_asset_review(&id, "hook-model").unwrap().unwrap().status, ReviewStatus::Accepted);
         assert_eq!(db.review_items(Some(ReviewStatus::Pending)).unwrap().len(), 0);
     }
 
