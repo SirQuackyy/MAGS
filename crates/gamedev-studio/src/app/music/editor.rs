@@ -311,7 +311,7 @@ impl StudioApp {
                 .child(button(sid(&["mu-imp", &l.id]), "Import…", MUTED).on_click(on(cx, |a, _, cx| a.music_pick_files(cx))))
         } else {
             match self.music_ui.waves.peaks(&l.file) {
-                Some(peaks) => waveform(peaks, c.bars as usize, cols, head, color, gain > 0.0),
+                Some(peaks) => waveform(peaks, c.bars as usize, cols, head, color, gain > 0.0, WAVE_H),
                 None => div().flex_1().h(px(WAVE_H)).flex().items_center().pl_2().rounded_sm().bg(rgb(BG)).text_xs().text_color(rgb(MUTED)).child(self.music_ui.waves.status(&l.file)),
             }
         };
@@ -441,16 +441,16 @@ fn ruler(c: &Cue, playing_bar: Option<usize>) -> Div {
 }
 
 /// Waveform columns grouped per bar (bar lines between groups), playhead column highlighted.
-fn waveform(peaks: &[(f32, f32)], bars: usize, cols: usize, head: Option<usize>, color: u32, audible: bool) -> Div {
+pub(super) fn waveform(peaks: &[(f32, f32)], bars: usize, cols: usize, head: Option<usize>, color: u32, audible: bool, height: f32) -> Div {
     let heights = view::resample_peaks(peaks, bars * cols);
-    let mut d = div().flex_1().h(px(WAVE_H)).flex().rounded_sm().bg(rgb(BG)).overflow_hidden();
+    let mut d = div().flex_1().h(px(height)).flex().rounded_sm().bg(rgb(BG)).overflow_hidden();
     for b in 0..bars {
         let mut bar = div().flex_1().h_full().flex().items_center().gap(px(1.)).border_l_1().border_color(rgb(if b % 4 == 0 { 0x3a4152 } else { 0x262a33 }));
         for k in 0..cols {
             let i = b * cols + k;
             let h = heights.get(i).copied().unwrap_or(0.0);
             let is_head = head == Some(i);
-            bar = bar.child(div().flex_1().h(px((h * WAVE_H).max(1.0))).rounded_xs().bg(rgb(if is_head { 0xffffff } else { color })).opacity(if is_head { 1.0 } else if audible { 0.9 } else { 0.3 }));
+            bar = bar.child(div().flex_1().h(px((h * height).max(1.0))).rounded_xs().bg(rgb(if is_head { 0xffffff } else { color })).opacity(if is_head { 1.0 } else if audible { 0.9 } else { 0.3 }));
         }
         d = d.child(bar);
     }
