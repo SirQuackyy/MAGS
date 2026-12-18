@@ -58,6 +58,7 @@ impl StudioApp {
             Tab::Lighting => self.lighting_dock_preview(&scope, cx),
             Tab::Materials => self.material_dock_preview(&scope, cx),
             Tab::Vfx => self.vfx_dock_preview(&scope, cx),
+            Tab::Cutscenes => self.cutscene_dock_preview(&scope, cx),
             _ => return None,
         };
         let title = routes::title(tab);

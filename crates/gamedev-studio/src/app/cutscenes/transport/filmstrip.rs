@@ -2,7 +2,7 @@
 //! A shot starts at its cut, including fractional-frame cuts. An incoming
 //! blend can start earlier and must not advance the board or start the loop.
 use super::*;
-use crate::app::perf::tip;
+use crate::app::{editor::PreviewScope, perf::tip};
 
 #[cfg(debug_assertions)]
 pub(super) mod check;
@@ -60,9 +60,161 @@ enum Action {
     Repeat { shot: usize, playing: bool },
 }
 
+impl StudioApp {
+    pub(in crate::app) fn cutscene_dock_preview(
+        &self,
+        scope: &PreviewScope,
+        cx: &Context<Self>,
+    ) -> Div {
+        let ui = &self.cutscene_ui;
+        let transport = &ui.transport;
+        let message = |text: &'static str| div().text_xs().text_color(rgb(MUTED)).child(text);
+        if ui.busy.is_some() || transport.trim_active() || transport.mix.open {
+            return message("Open controls to continue the current Cutscenes session.");
+        }
+        let same_project =
+            ui.loaded_root == self.output_root() && ui.same_engine(self.backend.studio().as_ref());
+        let ready = transport
+            .source
+            .as_ref()
+            .zip(ui.revision.as_ref())
+            .filter(|((_, path, _), revision)| same_project && path == &revision.rel);
+        let Some(((_, _, plan), revision)) = ready else {
+            let scope = scope.clone();
+            return message("Load the saved storyboard to browse its shots.").child(
+                div().mt_2().child(
+                    button("story-dock-load", "Load storyboard", ACCENT).on_click(cx.listener(
+                        move |app, _, w, cx| {
+                            let ui = &app.cutscene_ui;
+                            if scope.current(app, w, cx)
+                                && ui.busy.is_none()
+                                && !ui.transport.trim_active()
+                                && !ui.transport.mix.open
+                            {
+                                app.refresh_cutscenes(true, cx);
+                                cx.notify();
+                            }
+                        },
+                    )),
+                ),
+            );
+        };
+        let current = transport.shot();
+        let Some(shot) = plan.shots.get(current) else {
+            return message("This storyboard has no valid shots.");
+        };
+        let mut controls = div().flex().items_center().flex_wrap().gap_1();
+        for (id, label, index) in [
+            ("story-dock-previous", "Previous", current.checked_sub(1)),
+            (
+                "story-dock-next",
+                "Next",
+                (current + 1 < plan.shots.len()).then_some(current + 1),
+            ),
+        ] {
+            let Some(index) = index else { continue };
+            let scope = scope.clone();
+            let revision = Arc::downgrade(revision);
+            let plan = Arc::downgrade(plan);
+            controls = controls.child(button(id, label, ACCENT).on_click(cx.listener(
+                move |app, _, w, cx| {
+                    let (Some(revision), Some(plan)) = (revision.upgrade(), plan.upgrade()) else {
+                        return;
+                    };
+                    let ui = &app.cutscene_ui;
+                    if !scope.current(app, w, cx)
+                        || !ui.current(&revision)
+                        || !ui.same_engine(app.backend.studio().as_ref())
+                        || ui.loaded_root != app.output_root()
+                        || ui.busy.is_some()
+                    {
+                        return;
+                    }
+                    if !revision.matches_disk() {
+                        app.refresh_cutscenes(true, cx);
+                        cx.notify();
+                        return;
+                    }
+                    let transport = &mut app.cutscene_ui.transport;
+                    if transport.draft.is_none()
+                        && !transport.mix.open
+                        && !transport.dragging
+                        && transport
+                            .source
+                            .as_ref()
+                            .is_some_and(|(_, _, active)| Arc::ptr_eq(active, &plan))
+                        && transport.shot() == current
+                        && transport.select_exact_cut(&plan, index)
+                    {
+                        cx.notify();
+                    }
+                },
+            )));
+        }
+        let still = div()
+            .w_full()
+            .h(px(156.))
+            .min_w_0()
+            .rounded_sm()
+            .overflow_hidden()
+            .bg(rgb(0x101318))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_xs()
+            .text_color(rgb(MUTED));
+        let still = match transport.boards.get(current).and_then(Option::as_ref) {
+            Some(path) => still.child(
+                img(path.clone())
+                    .size_full()
+                    .object_fit(ObjectFit::Contain)
+                    .with_loading(|| div().child("Loading still").into_any_element())
+                    .with_fallback(|| div().child("Still unreadable").into_any_element()),
+            ),
+            None => still.child("No storyboard still for this shot"),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .min_w_0()
+            .text_xs()
+            .child(
+                div()
+                    .truncate()
+                    .text_color(rgb(MUTED))
+                    .child(format!("{} · Saved storyboard", plan.title)),
+            )
+            .child(div().truncate().text_color(rgb(TEXT)).child(format!(
+                "{} of {} · {} · Cut at {:.3} s",
+                current + 1,
+                plan.shots.len(),
+                shot.id,
+                shot.start,
+            )))
+            .child(controls)
+            .child(still)
+    }
+}
+
 impl Transport {
     pub(super) fn repeating(&self) -> bool {
         self.started.is_some_and(|play| play.repeat.is_some())
+    }
+
+    fn exact_cut_marker(&self, plan: &CutscenePlan, index: usize) -> Option<usize> {
+        let cut = plan.shots.get(index)?.start;
+        self.tracks.events.iter().position(|marker| {
+            marker.lane == tracks::Lane::Camera && marker.index == index && marker.time == cut
+        })
+    }
+
+    fn select_exact_cut(&mut self, plan: &CutscenePlan, index: usize) -> bool {
+        let Some(marker) = self.exact_cut_marker(plan, index) else {
+            return false;
+        };
+        self.select(marker);
+        true
     }
 
     fn film_action(
@@ -114,11 +266,7 @@ impl Transport {
         if !neighbors(self.shot(), expected.shots.len()).contains(&i) {
             return false;
         }
-        let Some(marker) =
-            self.tracks.events.iter().position(|m| {
-                m.lane == tracks::Lane::Camera && m.index == i && m.time == shot.start
-            })
-        else {
+        let Some(marker) = self.exact_cut_marker(expected, i) else {
             return false;
         };
         let start_ms = (shot.start * 1000.).round() as u64;
