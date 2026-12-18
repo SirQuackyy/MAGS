@@ -91,3 +91,15 @@ cargo test --locked -p studio-core --lib \
 ```
 
 The test exercises the native patch materializer, repair staging, and receipt gate. It checks that only the owned implementation path changes, the project branch stays pinned, and old or failing receipts cannot release the repaired candidate. The isolation signal and replacement receipt are fixture data. A real Unity run on exported source is separate evidence and does not supply a production receipt to this test.
+
+For a live verifier receipt on the exact staged repair, run the ignored `real_hosted_receipt_releases_the_live_provider_repair` test. It reuses the named EditMode fixture and the native worker's archive and signing path. The failed-check isolation input is still fixture data.
+
+Set `MAGS_LIVE_REPAIR_CODEX` as above. Set `MAGS_LIVE_RECEIPT_PYTHON` to the MAGS-Infra account tooling interpreter, `MAGS_LIVE_RECEIPT_BROKER` to its `engine_live_receipt_fixture.py`, `MAGS_LIVE_RECEIPT_EDITOR` to the assigned QA Editor binary, `MAGS_LIVE_RECEIPT_SEED` to an imported QA fixture with pinned Unity settings and packages, and `MAGS_LIVE_RECEIPT_EVIDENCE` to a fresh directory. Point `MAGS_LIVE_RECEIPT_PROJECT_ROOT` at the locally bound Cloud Orchard QA checkout and set `MAGS_LIVE_RECEIPT_QA_REPOSITORY` to its registered GitHub repository ID. The operator's existing AWS IAM session must match the deployed stack. The broker uses a disposable QA feed and verifier enrollment and retires both. It uses the deployed verifier and receipt handlers through IAM and does not exercise browser sign-in.
+
+```sh
+cargo test --locked -p studio-core --lib \
+  engine::merge_repair::hosted::tests::real_hosted_receipt_releases_the_live_provider_repair \
+  -- --exact --ignored
+```
+
+After the run, invoke the same broker with `inspect` and an empty JSON object on stdin. It checks the archived receipt against the coordinator state and native verification record, and confirms the disposable feed, key, and worker reservation have been released.

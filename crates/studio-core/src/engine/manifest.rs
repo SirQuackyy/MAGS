@@ -1025,6 +1025,8 @@ impl Studio {
 
 #[cfg(test)]
 pub(super) use tests::{parked_hosted_workflow, parked_hosted_workflow_with_source};
+#[cfg(test)]
+pub(super) use tests::live_hosted_fixture::{prepare_hosted_fixture, verify_hosted_fixture, NAMED_CASE};
 
 #[cfg(test)]
 mod tests {
@@ -1184,7 +1186,7 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
-    mod live_hosted_fixture;
+    pub(super) mod live_hosted_fixture;
 
     #[tokio::test]
     async fn clean_read_only_review_adopts_only_a_requested_repair() -> Result<()> {
