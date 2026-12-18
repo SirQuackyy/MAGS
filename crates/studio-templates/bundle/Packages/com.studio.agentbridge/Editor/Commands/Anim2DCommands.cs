@@ -51,7 +51,7 @@ namespace Studio.AgentBridge
             };
             float ppu = CliArgs.Float(args, "pixelsPerUnit", 0f);
             if (ppu > 0f) slice["pixelsPerUnit"] = ppu;
-            object sliced = SpriteSliceCommand.Run(slice);
+            object sliced = SpriteSliceCommand.Slice(slice, reviewedSheet: !appendClosingKey);
 
             AssetFolders.Ensure(clipsFolder);
             var clips = new JArray();
