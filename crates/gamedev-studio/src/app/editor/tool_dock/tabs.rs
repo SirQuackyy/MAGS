@@ -650,8 +650,10 @@ impl TabDrag {
                 let token = source.token.clone();
                 let _ = app.update(cx, |s, cx| {
                     if !source.current(s, w, cx) {
+                        tracing::debug!(target: "mags_tab_drag", group = ?source.group, "Rejected stale drag start");
                         return;
                     }
+                    tracing::debug!(target: "mags_tab_drag", group = ?source.group, "Started dock tab drag");
                     let focus = s.pane_focus(w);
                     w.focus(&focus, cx);
                     if focus.is_focused(w) {

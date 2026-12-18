@@ -126,12 +126,14 @@ fn destination(
     cx: &mut Context<StudioApp>,
 ) -> Option<Destination> {
     let (global, top) = native_point(w, position)?;
+    tracing::trace!(target: "mags_tab_drag", ?position, x = global.x, y = global.y, top, "Resolved pointer window");
     if native_window(w)?.windowNumber() == top {
         return None;
     }
     let strips = app.editor.dock.tab_drop_strips.0.borrow();
     TabGroup::ALL.into_iter().find_map(|group| {
         let strip = strips[group as usize].upgrade()?;
+        tracing::trace!(target: "mags_tab_drag", ?group, same_window = strip.window == source.window, same_layout = strip.layout == source.layouts, "Checking painted dock");
         if !strip.accepts_tabs
             || strip.window == source.window
             || strip.layout != source.layouts
@@ -162,6 +164,7 @@ fn destination(
                 ))
             })
             .ok()??;
+        tracing::trace!(target: "mags_tab_drag", ?group, ?local, hits = ?strip.hits, "Checking clipped tab bounds");
         strip.hits.iter().enumerate().find_map(|(index, hit)| {
             let bounds = hit.get()?;
             if bounds.size.width <= px(0.)
@@ -203,8 +206,10 @@ pub(super) fn capture(
         // GPUI retains this handler with the painted frame. Keep the hit
         // boxes alive until this strip is replaced or its window closes.
         if painted.window != Window::window_handle(w) || !source.captured(app, w, cx) {
+            tracing::debug!(target: "mags_tab_drag", ?group, "Rejected stale drag release");
             return;
         }
+        tracing::debug!(target: "mags_tab_drag", ?group, position = ?event.position, "Resolving cross-window release");
         // Resolve again on release. A window may have moved or become obscured
         // between the last drag event and mouse-up.
         let Some(destination) = destination(app, &source, event.position, w, cx) else {
@@ -213,6 +218,7 @@ pub(super) fn capture(
         let activate = app.tab == source.tab
             || (source.group.extra() && source.group.list(&source.placement).iter().count() == 1);
         if apply_drop(app, &source, destination.target, cx) {
+            tracing::debug!(target: "mags_tab_drag", from = ?group, to = ?destination.target.group, "Moved dock tab");
             cx.stop_active_drag(w);
             cx.stop_propagation();
             if activate {
