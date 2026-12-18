@@ -378,9 +378,10 @@ impl StudioApp {
         let image = view.images.as_ref().map(|images| {
             images[usize::from(self.terrain.preview_with_overlays)].clone()
         });
-        div().rounded_md().bg(rgb(BG)).p_0p5().w_full().min_w_0()
+        div().rounded_md().bg(rgb(BG)).w_full().min_w_0().h(px(height))
+            .flex_none().flex().items_center().justify_center().overflow_hidden()
             .when_some(image, |d, image| {
-                d.child(img(image).w_full().h(px(height)).object_fit(ObjectFit::Contain))
+                d.child(img(image).w(px(height)).h(px(height)).max_w_full().object_fit(ObjectFit::Contain))
             })
     }
 
@@ -602,15 +603,20 @@ impl StudioApp {
         let mut rules = div().flex().flex_wrap().gap_1();
         for (i, r) in s.scatter.iter().enumerate() {
             let count = match &ui.view {
-                Some(Ok(v)) => v.counts.get(i).map(|c| c.2).unwrap_or(0),
-                _ => 0,
+                Some(Ok(view)) if !ui.busy => view.counts.get(i).map(|entry| entry.2),
+                _ => None,
             };
             let icon = match r.kind {
                 ScatterKind::Tree => "🌲",
                 ScatterKind::Prop => "🪨",
                 ScatterKind::Detail => "🌾",
             };
-            rules = rules.child(toggle(SharedString::from(format!("tr-r-{i}")), format!("{icon} {} ({count})", r.name), ui.scatter_sel == i).on_click(cx.listener(move |this, _, _, cx| {
+            let label = if let Some(count) = count {
+                format!("{icon} {} ({count})", r.name)
+            } else {
+                format!("{icon} {}", r.name)
+            };
+            rules = rules.child(toggle(SharedString::from(format!("tr-r-{i}")), label, ui.scatter_sel == i).on_click(cx.listener(move |this, _, _, cx| {
                 this.terrain.scatter_sel = i;
                 cx.notify();
             })));
