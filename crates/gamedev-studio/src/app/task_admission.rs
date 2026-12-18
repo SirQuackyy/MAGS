@@ -92,6 +92,10 @@ impl Owner {
 // Keep the response flat and reject duplicate fields even if their values
 // agree. A permissive JSON Value parser would keep only the final occurrence.
 fn reply(raw: &str) -> Option<Value> {
+    bounded_reply(raw, 2048)
+}
+
+fn bounded_reply(raw: &str, limit: usize) -> Option<Value> {
     struct Fields;
     impl<'de> serde::de::Visitor<'de> for Fields {
         type Value = Value;
@@ -108,7 +112,7 @@ fn reply(raw: &str) -> Option<Value> {
             Ok(Value::Object(result))
         }
     }
-    if raw.len() > 2048 {
+    if raw.len() > limit {
         return None;
     }
     let mut de = serde_json::Deserializer::from_str(raw);

@@ -82,6 +82,76 @@ fn draft(bp: &FeatureBlueprint, producer: &str, review: &str, finding: &str) -> 
     Ok(card)
 }
 
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+struct CloudRepairOutbox {
+    binding: String,
+    request: ReviewRepairAdoption,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CloudRepairConfirmation {
+    outbox_digest: String,
+    receipt: String,
+}
+
+enum CloudStage {
+    Unready,
+    Pending(String),
+    Confirmed,
+}
+
+impl CloudRepairOutbox {
+    fn key(idea: &str) -> String { format!("repair-cloud-outbox-v1:{idea}") }
+    fn receipt_key(idea: &str) -> String { format!("repair-cloud-receipt-v1:{idea}") }
+
+    fn stage(
+        tx: &rusqlite::Transaction<'_>, idea: &str, link: &Link, raw_link: &str, integration: &str,
+    ) -> Result<CloudStage> {
+        let binding: String = tx.query_row(
+            "SELECT binding FROM dispatch_binding_v2 WHERE singleton=1 AND mode='strict'",
+            [], |row| row.get(0),
+        )?;
+        let Some(original_inputs) = crate::db::registration::registered_repair_inputs(tx, idea, &binding)?
+            else { return Ok(CloudStage::Unready) };
+        let Some((ticket, result)) = crate::db::durable::repair_settlement(tx, &binding, &link.parent, &link.review, "repair-needed")?
+            else { return Ok(CloudStage::Unready) };
+        ensure!(link.review_ticket.as_deref() == Some(&ticket) && link.review_result.as_deref() == Some(&result),
+            "The cloud review receipt changed");
+        if crate::db::durable::repair_settlement(tx, &binding, &link.parent, &link.producer, "done")?.is_none() {
+            return Ok(CloudStage::Unready);
+        }
+        let Some((_, producer_result)) = crate::db::durable::repair_settlement(tx, &binding, idea, &link.producer, "done")?
+            else { return Ok(CloudStage::Unready) };
+        let Some((_, review_result)) = crate::db::durable::repair_settlement(tx, &binding, idea, &link.review, "done")?
+            else { return Ok(CloudStage::Unready) };
+        let outbox = Self { binding, request: ReviewRepairAdoption {
+            idea: link.parent.clone(), task: link.review.clone(), repair: idea.to_owned(),
+            original_inputs, link: raw_link.to_owned(), integration: integration.to_owned(),
+            producer_result, review_result,
+        }};
+        let key = Self::key(idea);
+        let raw = serde_json::to_string(&outbox)?;
+        tx.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?1,?2)", params![key,raw])?;
+        let stored: String = tx.query_row("SELECT value FROM meta WHERE key=?1", [&key], |row| row.get(0))?;
+        ensure!(raw == stored, "The saved cloud repair handoff changed. Review the original verification.");
+        let receipt: Option<String> = tx.query_row("SELECT value FROM meta WHERE key=?1",
+            [Self::receipt_key(idea)], |row| row.get(0)).optional()?;
+        match receipt {
+            Some(saved) => {
+                let saved: CloudRepairConfirmation = serde_json::from_str(&saved)?;
+                ensure!(valid_cloud_receipt(&saved.receipt) && saved.outbox_digest == crate::phone_assets::digest(&raw),
+                    "The saved cloud repair receipt does not match its request");
+                Ok(CloudStage::Confirmed)
+            }
+            None => Ok(CloudStage::Pending(raw)),
+        }
+    }
+}
+
+fn valid_cloud_receipt(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 impl Studio {
     pub(in crate::engine) fn report_repair_return(self: &Arc<Self>, idea: &str, adopt: bool) {
         match self.record_verified_repair_return(idea) {
@@ -115,9 +185,7 @@ impl Studio {
             }
             match self.adopt_verified_repair_return(&idea) {
                 Ok(true) => {
-                    self.log(Level::Info, "review", format!("Adopted verified repair {idea} in {parent}."));
-                    self.emit(StudioEvent::BacklogChanged);
-                    tokio::spawn(self.clone().execute(parent));
+                    self.resume_repaired_parent(&idea, parent);
                     return Ok(true);
                 }
                 Ok(false) => {}
@@ -130,35 +198,97 @@ impl Studio {
     }
 
     pub(in crate::engine) fn pending_repair_returns(&self) -> Result<Vec<(String, String)>> {
+        self.repair_returns(false)
+    }
+
+    fn repair_returns(&self, cloud: bool) -> Result<Vec<(String, String)>> {
         let prefix = "repair-return-pending-v1:";
         self.db.with(|db| {
             let mut stmt = db.prepare(
                 "SELECT substr(q.key,length(?1)+1),q.value FROM meta q
                  WHERE q.key>=?1 AND q.key<'repair-return-pending-v1;'
-                   AND NOT EXISTS(SELECT 1 FROM dispatch_binding_v2 WHERE mode='strict')
-                   AND NOT EXISTS(SELECT 1 FROM dispatch_journal_v2 WHERE idea=q.value)
+                   AND ((SELECT required FROM dispatch_required_v2)
+                       OR EXISTS(SELECT 1 FROM dispatch_journal_v2 WHERE idea=q.value))=?2
                    AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=q.value AND status='running')
                    AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN
                        ('mags-pause:'||q.value,'mags-cancelled:'||q.value,'mags-deleted:'||q.value,
                         'merge-done:'||q.value,'main-merge:'||q.value,'discarded:'||q.value))
                  ORDER BY q.key",
             )?;
-            let rows = stmt.query_map([prefix], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            let rows = stmt.query_map(params![prefix, cloud], |row| Ok((row.get(0)?, row.get(1)?)))?;
             rows.collect()
         })
+    }
+
+    pub(in crate::engine) async fn service_cloud_repair_returns(self: &Arc<Self>) -> Result<bool> {
+        let Some((binding, send, generation)) = self.review_repair_channel() else { return Ok(false) };
+        if self.db.meta_get("account-auto-hold")?.as_deref() == Some("yes") {
+            return Ok(false);
+        }
+        let mut failure = None;
+        for (idea, parent) in self.repair_returns(true)? {
+            if self.executing.lock().contains(&parent) || self.budget.blocks_idea(&parent) { continue; }
+            let mut staged = None;
+            match self.repair_return(&idea, true, &mut staged) {
+                Ok(true) => {
+                    self.resume_repaired_parent(&idea, parent);
+                    return Ok(true);
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    failure.get_or_insert_with(|| error.context(format!("Repair {idea} for {parent}")));
+                    continue;
+                }
+            }
+            let Some(raw) = staged else { continue };
+            let outbox: CloudRepairOutbox = serde_json::from_str(&raw)?;
+            if outbox.binding != binding || outbox.request.idea != parent || outbox.request.repair != idea {
+                continue;
+            }
+            let Ok(Ok(receipt)) = tokio::time::timeout(Duration::from_secs(8), send(outbox.request)).await
+                else { continue };
+            if !valid_cloud_receipt(&receipt) || generation.has_changed().unwrap_or(true)
+                || self.can_automate().is_err() || !self.integrations_ready()
+            { return Ok(false); }
+            self.db.with_durable_transaction(|tx| {
+                ensure!(crate::db::durable::bound(tx, &binding)?
+                    && tx.query_row("SELECT EXISTS(SELECT 1 FROM meta WHERE key=?1 AND value=?2)",
+                        params![CloudRepairOutbox::key(&idea),raw], |row| row.get::<_,bool>(0))?,
+                    "The saved repair or its account changed during confirmation");
+                let key = CloudRepairOutbox::receipt_key(&idea);
+                let confirmation = serde_json::to_string(&CloudRepairConfirmation {
+                    outbox_digest: crate::phone_assets::digest(&raw), receipt,
+                })?;
+                tx.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?1,?2)", params![key,confirmation])?;
+                let saved: String = tx.query_row("SELECT value FROM meta WHERE key=?1", [key], |row| row.get(0))?;
+                ensure!(saved == confirmation, "Conflicting cloud repair receipts");
+                Ok(())
+            })?;
+            if self.adopt_verified_repair_return(&idea)? {
+                self.resume_repaired_parent(&idea, parent);
+                return Ok(true);
+            }
+        }
+        failure.map_or(Ok(false), Err)
+    }
+
+    fn resume_repaired_parent(self: &Arc<Self>, idea: &str, parent: String) {
+        self.log(Level::Info, "review", format!("Adopted verified repair {idea} in {parent}."));
+        self.emit(StudioEvent::BacklogChanged);
+        tokio::spawn(self.clone().execute(parent));
     }
 
     /// A verified repair is a separate result. Recording the handoff never
     /// changes the parent's receipts, task statuses, or integration branch.
     pub(in crate::engine) fn record_verified_repair_return(self: &Arc<Self>, idea: &str) -> Result<bool> {
-        self.repair_return(idea, false)
+        self.repair_return(idea, false, &mut None)
     }
 
     pub(in crate::engine) fn adopt_verified_repair_return(self: &Arc<Self>, idea: &str) -> Result<bool> {
-        self.repair_return(idea, true)
+        self.repair_return(idea, true, &mut None)
     }
 
-    fn repair_return(self: &Arc<Self>, idea: &str, adopt: bool) -> Result<bool> {
+    fn repair_return(self: &Arc<Self>, idea: &str, adopt: bool, staged: &mut Option<String>) -> Result<bool> {
         let link_key = format!("repair-draft-link:{idea}");
         let Some(raw_link) = self.db.meta_get(&link_key)? else { return Ok(false) };
         let link: Link = serde_json::from_str(&raw_link)?;
@@ -243,8 +373,7 @@ impl Studio {
             "producer": producer_delivery, "review": review_delivery,
             "originalReviewInputDigest": planning::digest(&review_input)?,
         });
-        self.db.with(|db| {
-            let tx = db.unchecked_transaction()?;
+        self.db.with_durable_transaction(|tx| {
             let stable = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM meta WHERE key=?1 AND value=?2)
                     AND EXISTS(SELECT 1 FROM meta WHERE key=?3 AND value=?4)
@@ -295,15 +424,12 @@ impl Studio {
                 tx.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?1,?2)", params![queued,link.parent])?;
             }
             if adopt {
-                // Account-managed completions need an authoritative cloud
-                // adoption receipt. Do not rewrite a closed dispatch locally.
                 let eligible: bool = tx.query_row(
-                    "SELECT NOT EXISTS(SELECT 1 FROM dispatch_binding_v2 WHERE mode='strict')
-                        AND NOT EXISTS(SELECT 1 FROM dispatch_journal_v2 WHERE idea=?1)
-                        AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status='running')
+                    "SELECT NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status='running')
                         AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN
                            ('main-merge:'||?1,'merge-done:'||?1,'mags-deleted:'||?1,'mags-cancelled:'||?1,
-                            'mags-pause:'||?1||'/'||?2,'mags-pause:'||?1||'/'||?3,?4))",
+                            'mags-pause:'||?1||'/'||?2,'mags-pause:'||?1||'/'||?3,?4,'service-drain-v2'))
+                        AND NOT EXISTS(SELECT 1 FROM meta WHERE key='account-auto-hold' AND value='yes')",
                     params![link.parent,link.producer,link.review,adoption], |row| row.get(0))?;
                 if !eligible || review_sequence.is_none() { return Ok(false); }
                 let consumed: bool = tx.query_row(
@@ -315,9 +441,30 @@ impl Studio {
                      )
                      SELECT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND task_id<>?2 AND task_id<>?3
                         AND task_id IN (SELECT id FROM descendants)
-                        AND (attempts>0 OR status IN ('done','awaiting-review','running')))",
+                        AND (attempts>0 OR status IN ('done','awaiting-review','running') OR EXISTS(
+                            SELECT 1 FROM workflow_events e WHERE e.idea=?1 AND e.task=tasks.task_id
+                              AND e.kind='task' AND e.state='running')))",
                     params![link.parent,link.producer,link.review], |row| row.get(0))?;
                 if consumed { return Ok(false); }
+                let managed = tx.query_row(
+                    "SELECT (SELECT required FROM dispatch_required_v2)
+                        OR EXISTS(SELECT 1 FROM dispatch_journal_v2 WHERE idea=?1)",
+                    [&link.parent], |row| row.get::<_,bool>(0),
+                )?;
+                if managed || link.review_ticket.is_some() || link.review_result.is_some() {
+                    if !managed || link.review_ticket.is_none() || link.review_result.is_none() {
+                        return Ok(false);
+                    }
+                    let integration = result["integrationReceipt"].as_str().context("Missing integration digest")?;
+                    match CloudRepairOutbox::stage(tx, idea, &link, &raw_link, integration)? {
+                        CloudStage::Confirmed => {}
+                        CloudStage::Unready => return Ok(false),
+                        CloudStage::Pending(raw) => {
+                            *staged = Some(raw);
+                            return Ok(false);
+                        }
+                    }
+                }
                 for (task, delivery) in replacements {
                     for (kind, data) in [
                         ("inputs", serde_json::to_string(&delivery.input).map_err(json_sql_error)?),
@@ -366,7 +513,6 @@ impl Studio {
                 tx.execute("INSERT INTO meta(key,value) VALUES(?1,?2)", params![adoption,key])?;
                 tx.execute("DELETE FROM meta WHERE key=?1", [&queued])?;
             }
-            tx.commit()?;
             Ok(adopt || inserted == 1)
         })
     }

@@ -379,6 +379,11 @@ impl Studio {
             Ok(false) => {}
             Err(error) => self.log(Level::Warn, "review", format!("Repair adoption: {error:#}")),
         }
+        match self.service_cloud_repair_returns().await {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(error) => self.log(Level::Warn, "review", format!("Cloud repair adoption: {error:#}")),
+        }
         if self.finish_ready()? { return Ok(()); }
         // Only resume a fully checked, still-pinned candidate held solely for
         // external signatures. The usual merge policy still controls Apply.

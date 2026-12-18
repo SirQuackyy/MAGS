@@ -63,6 +63,23 @@ pub type DispatchAuthorizer = dyn Fn(
     + Send
     + Sync;
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReviewRepairAdoption {
+    pub idea: String,
+    pub task: String,
+    pub repair: String,
+    pub original_inputs: String,
+    pub link: String,
+    pub integration: String,
+    pub producer_result: String,
+    pub review_result: String,
+}
+
+pub type ReviewRepairAdopter = dyn Fn(ReviewRepairAdoption)
+        -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, DispatchError>> + Send>>
+    + Send + Sync;
+
 enum Enrollment {
     Legacy,
     Required(String),
@@ -73,6 +90,7 @@ pub(super) struct Control {
     session: AdmissionSession,
     enrollment: Enrollment,
     callback: Option<Arc<DispatchAuthorizer>>,
+    pub(super) repair_adopter: Option<Arc<ReviewRepairAdopter>>,
     settlement_only: bool,
     registration: registration::RegistrationChannel,
     generation: watch::Sender<()>,
@@ -138,6 +156,7 @@ impl Control {
             session,
             enrollment,
             callback: None,
+            repair_adopter: None,
             settlement_only: false,
             registration: Default::default(),
             generation: watch::channel(()).0,
@@ -177,6 +196,7 @@ impl Control {
         self.invalidate();
         self.registration.reset();
         self.callback = None;
+        self.repair_adopter = None;
         self.settlement_only = false;
         self.enrollment = Enrollment::Invalid;
         self.session = AdmissionSession::Disconnected;
@@ -278,10 +298,29 @@ impl Studio {
         let mut state = self.dispatch_control.write();
         state.invalidate();
         state.registration.reset();
+        state.repair_adopter = None;
         state.settlement_only = false;
         state.callback = callback.filter(|_| matches!(state.enrollment, Enrollment::Required(_)));
         drop(state);
         self.wake.notify_waiters();
+    }
+
+    pub fn set_review_repair_adopter(&self, callback: Arc<ReviewRepairAdopter>) {
+        let mut state = self.dispatch_control.write();
+        if state.durable && !state.settlement_only && state.callback.is_some()
+            && matches!(state.enrollment, Enrollment::Required(_))
+        {
+            state.repair_adopter = Some(callback);
+        }
+    }
+
+    pub(super) fn review_repair_channel(&self) -> Option<(String, Arc<ReviewRepairAdopter>, watch::Receiver<()>)> {
+        let state = self.dispatch_control.read();
+        let Enrollment::Required(binding) = &state.enrollment else { return None };
+        if !state.durable || !state.integrations_ready(crate::db::now_ms()) {
+            return None;
+        }
+        Some((binding.clone(), state.repair_adopter.clone()?, state.generation.subscribe()))
     }
 
     /// A held incumbent may forward existing receipts, never start a task.
@@ -289,6 +328,7 @@ impl Studio {
         let mut state = self.dispatch_control.write();
         state.invalidate();
         state.registration.reset();
+        state.repair_adopter = None;
         state.settlement_only = true;
         state.callback = if state.durable && matches!(state.enrollment, Enrollment::Required(_)) {
             Some(callback)

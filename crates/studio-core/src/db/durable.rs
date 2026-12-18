@@ -68,7 +68,7 @@ fn marker(c: &Connection) -> rusqlite::Result<Option<String>> {
     })
     .optional()
 }
-pub(super) fn bound(c: &Connection, binding: &str) -> rusqlite::Result<bool> {
+pub(crate) fn bound(c: &Connection, binding: &str) -> rusqlite::Result<bool> {
     c.query_row(
         "SELECT COUNT(*)=2 AND length(?3)>0 AND EXISTS(
         SELECT 1 FROM dispatch_binding_v2 WHERE mode='strict' AND binding=?3)
@@ -570,6 +570,21 @@ impl Db {
             receipt.result == entry.result("repair-needed", &summary, Some(evidence))?, INVALID)?;
         Ok(Some((entry.intent.id.clone(), receipt.result.clone())))
     }
+}
+
+/// An adoption must refer to the original project and positive service ACKs.
+pub(crate) fn repair_settlement(
+    c: &Connection, binding: &str, idea: &str, task: &str, outcome: &str,
+) -> Result<Option<(String, String)>> {
+    check(bound(c, binding)?, OWNER)?;
+    let entry = head(c, idea, task)?.ok_or(INVALID)?;
+    check(entry.binding == binding, OWNER)?;
+    if entry.phase != "acked" {
+        return Ok(None);
+    }
+    let settled = entry.settlement().ok_or(INVALID)?;
+    check(settled.outcome == outcome, INVALID)?;
+    Ok(Some((entry.intent.id.clone(), settled.result.clone())))
 }
 
 /// Commit terminal evidence and its outbox entry together. A pending asset

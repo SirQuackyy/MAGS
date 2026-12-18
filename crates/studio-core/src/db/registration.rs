@@ -565,6 +565,41 @@ fn phone_evidence(
     )?))
 }
 
+fn original_inputs(c: &Connection, i: &Intake, id: &str) -> Result<String> {
+    let primary = meta(c, &format!("plan-v1:{id}"))?.context(BAD)?;
+    let witness: String = c
+        .query_row(
+            "SELECT evidence FROM decision_v2 WHERE idea=?1 AND task='plan'
+        AND revision='execution-v1' AND reference='bound-plan'",
+            [id],
+            |r| r.get(0),
+        )
+        .context(BAD)?;
+    ensure!(
+        hex(&witness, 64) && meta(c, &format!("plan-copy-v2:{id}"))?.is_some(),
+        BAD
+    );
+    hash((
+        "workflow-inputs-v1",
+        &i.request,
+        &primary,
+        witness,
+        meta(c, &format!("prepared-input:{id}"))?,
+        meta(c, &format!("blueprint-inputs:{id}"))?,
+        meta(c, &format!("task-links-v1:{id}"))?,
+    ))
+}
+
+pub(crate) fn registered_repair_inputs(c: &Connection, id: &str, binding: &str) -> Result<Option<String>> {
+    let saved = Stored::read(c, id)?;
+    if !saved.ack {
+        return Ok(None);
+    }
+    ensure!(saved.intake.binding == binding && saved.request == approved(c, &saved.intake)?
+        && saved.request.source == "desktop" && saved.request.approval == "reviewed", BAD);
+    Ok(Some(original_inputs(c, &saved.intake, id)?))
+}
+
 // Rebuild from canonical rows, never from an editable title, cache or the
 // scheduler projection. Progress, retry counters and summaries are excluded
 // once registered, so completing one sibling cannot strand another.
@@ -610,28 +645,7 @@ fn approved(c: &Connection, i: &Intake) -> Result<WorkflowRegistration> {
         );
     }
     ensure!(crate::engine::manifest::is_bound(c, id)?, BAD);
-    let primary = meta(c, &format!("plan-v1:{id}"))?.context(BAD)?;
-    let witness: String = c
-        .query_row(
-            "SELECT evidence FROM decision_v2 WHERE idea=?1 AND task='plan'
-        AND revision='execution-v1' AND reference='bound-plan'",
-            [id],
-            |r| r.get(0),
-        )
-        .context(BAD)?;
-    ensure!(
-        hex(&witness, 64) && meta(c, &format!("plan-copy-v2:{id}"))?.is_some(),
-        BAD
-    );
-    let mut inputs = hash((
-        "workflow-inputs-v1",
-        &i.request,
-        &primary,
-        witness,
-        meta(c, &format!("prepared-input:{id}"))?,
-        meta(c, &format!("blueprint-inputs:{id}"))?,
-        meta(c, &format!("task-links-v1:{id}"))?,
-    ))?;
+    let mut inputs = original_inputs(c, i, id)?;
     if let Some(link) = meta(c, &format!("repair-draft-link:{id}"))? {
         inputs = hash(("workflow-repair-inputs-v1", inputs, link))?;
     }

@@ -3,12 +3,12 @@
 use super::{
     DispatchError, MAX_GENERATION, Owner, Received, Studio,
     account::{self, DispatchProof, RegistrationProof},
-    hex, name, reply, uuid,
+    bounded_reply, hex, name, reply, uuid,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
-use studio_core::engine::{WorkflowRegistrar, WorkflowRegistration};
+use studio_core::engine::{ReviewRepairAdoption, ReviewRepairAdopter, WorkflowRegistrar, WorkflowRegistration};
 
 // No subscription or current policy is inferred from a session loss. On a
 // successful active inspection, remove unknown or superseded intake authority
@@ -58,6 +58,26 @@ pub(super) fn install(
     };
     let policy = registration.policy.clone();
     let live = Arc::new(live);
+    let repair_live = live.clone();
+    let repair_owner = owner.clone();
+    let repair_proof = proof.clone();
+    let project = registration.project.clone();
+    let adopter: Arc<ReviewRepairAdopter> = Arc::new(move |request| {
+        let started = Received::now();
+        let live = repair_live.clone();
+        let owner = repair_owner.clone();
+        let proof = repair_proof.clone();
+        let project = project.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let current = || live(started);
+                adopt_repair(&project, &owner, &request, current, |path, body| {
+                    account::admit_task(&proof, path, body, current)
+                })
+            }).await.unwrap_or(Err(DispatchError::Unavailable))
+        })
+    });
+    studio.set_review_repair_adopter(adopter);
     let callback: Arc<WorkflowRegistrar> = Arc::new(move |request| {
         let started = Received::now();
         let live = live.clone();
@@ -195,11 +215,81 @@ fn register(
     Ok(())
 }
 
+fn adopt_repair(
+    project: &str,
+    owner: &Owner,
+    request: &ReviewRepairAdoption,
+    current: impl Fn() -> bool,
+    send: impl FnOnce(&str, Value) -> anyhow::Result<String>,
+) -> Result<String, DispatchError> {
+    let mut body = serde_json::to_value(request).map_err(|_| DispatchError::Denied)?;
+    body["op"] = json!("adopt-review-repair-v1");
+    body["session"] = json!(owner.session);
+    body["generation"] = json!(owner.generation);
+    if body.to_string().len() > 4096 { return Err(DispatchError::Denied); }
+    let path = format!("v1/projects/{project}/desktop-requests/{}/{}", owner.scope, owner.feed);
+    if !current() { return Err(DispatchError::Unavailable); }
+    let raw = send(&path, body.clone()).map_err(|error| match error.downcast_ref::<ureq::Error>() {
+        Some(ureq::Error::StatusCode(409)) => DispatchError::Conflict,
+        Some(ureq::Error::StatusCode(400 | 401 | 403 | 404 | 413)) => DispatchError::Denied,
+        _ => DispatchError::Unavailable,
+    })?;
+    if !current() { return Err(DispatchError::Unavailable); }
+    let mut response = bounded_reply(&raw, 4096).ok_or(DispatchError::Denied)?;
+    let Some(receipt) = response.as_object_mut().and_then(|value| value.remove("receipt"))
+        .and_then(|receipt| receipt.as_str().filter(|value| hex(value, 64)).map(str::to_owned))
+        else { return Err(DispatchError::Denied); };
+    body.as_object_mut().ok_or(DispatchError::Denied)?.remove("op");
+    body["adopted"] = json!(true);
+    body["feed"] = json!(owner.feed);
+    body["scope"] = json!(owner.scope);
+    if response != body { return Err(DispatchError::Denied); }
+    Ok(receipt)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::Cell;
     use studio_core::engine::RegistrationPolicy;
+    #[test]
+    fn a_repair_acknowledges_only_the_actual_request_and_current_owner() {
+        let (project, owner, registration) = fixture();
+        let request = ReviewRepairAdoption {
+            idea: "idea-0001-original".into(), task: "qa".into(), repair: registration.idea,
+            original_inputs: "1".repeat(64), link: "{}".into(), integration: "2".repeat(64),
+            producer_result: "3".repeat(64), review_result: "4".repeat(64),
+        };
+        let receipt = "a".repeat(64);
+        let current = Cell::new(true);
+        let respond = |path: &str, mut body: Value| {
+            assert_eq!(body["op"], "adopt-review-repair-v1");
+            assert_eq!(path, format!("v1/projects/{}/desktop-requests/{}/{}", project.project, owner.scope, owner.feed));
+            body.as_object_mut().unwrap().remove("op");
+            body["adopted"] = json!(true);
+            body["feed"] = json!(owner.feed);
+            body["scope"] = json!(owner.scope);
+            body["receipt"] = json!(receipt);
+            body
+        };
+        assert_eq!(adopt_repair(&project.project, &owner, &request, || current.get(),
+            |path, body| Ok(respond(path,body).to_string())), Ok(receipt.clone()));
+        for (key, wrong) in [
+            ("reviewResult", json!("b".repeat(64))), ("receipt", json!("invalid")),
+            ("scope", json!("another")), ("generation", json!(999)), ("adopted", json!(false)),
+        ] {
+            assert_eq!(adopt_repair(&project.project, &owner, &request, || current.get(), |path, body| {
+                let mut response = respond(path, body);
+                response[key] = wrong;
+                Ok(response.to_string())
+            }), Err(DispatchError::Denied));
+        }
+        assert_eq!(adopt_repair(&project.project, &owner, &request, || current.get(), |path, body| {
+            current.set(false);
+            Ok(respond(path,body).to_string())
+        }), Err(DispatchError::Unavailable));
+    }
+
     const SCOPE: &str = "2e77a9966ece9e52caa649429af55edc03aca330";
     const REPO: &str = "4cc8fdc3ee3816345cceb6317b844157c59b72941a2a338dbd46a4ca64c8db09";
     fn fixture() -> (RegistrationProof, Owner, WorkflowRegistration) {

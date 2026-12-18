@@ -1058,23 +1058,46 @@ mod tests {
 
     #[tokio::test]
     async fn clean_read_only_review_adopts_only_a_requested_repair() -> Result<()> {
-        exercise_review_repair(false, false).await
+        exercise_review_repair(false, false, false).await
     }
 
     #[tokio::test]
     async fn verified_return_resumes_only_its_cancelled_dependents() -> Result<()> {
-        exercise_review_repair(true, false).await
+        exercise_review_repair(true, false, false).await
     }
 
     #[tokio::test]
     async fn restart_checks_an_adopted_repair_with_no_tasks_left() -> Result<()> {
-        exercise_review_repair(true, true).await
+        exercise_review_repair(true, true, false).await
     }
 
-    async fn exercise_review_repair(adopt: bool, terminal: bool) -> Result<()> {
+    #[tokio::test]
+    async fn cloud_repair_adoption_replays_a_lost_receipt_without_restarting_the_review() -> Result<()> {
+        exercise_review_repair(true, false, true).await
+    }
+
+    const REPAIR_ACCOUNT: &str = "11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+
+    fn claim_repair_fixture(s: &Studio, idea: &str, task: &str, cloud: bool) -> Result<bool> {
+        if !cloud {
+            return s.db.reserve_task(idea, task);
+        }
+        let view = s.db.scheduler_view(idea)?;
+        let mut claim = DispatchIntent {
+            id: uuid::Uuid::new_v4().to_string(), idea: idea.into(), task: task.into(),
+            attempt: view.dag.get(task).unwrap().attempts, durable: None,
+            version: crate::db::durable::version_digest(&view.version), stamp: s.db.dispatch_stamp(idea)?,
+        };
+        s.db.prepare_durable_dispatch(&mut claim, REPAIR_ACCOUNT)?;
+        s.db.reserve_authorized(idea, task, &view.version, &claim.stamp, &claim.id, REPAIR_ACCOUNT, claim.attempt, || true)
+    }
+
+    async fn exercise_review_repair(adopt: bool, terminal: bool, cloud: bool) -> Result<()> {
         let dir = init_repo();
         let (tx, _rx) = crate::events::channel();
-        let s = Studio::open(dir.path(), StudioConfig::default(), tx).await?;
+        let mut config = StudioConfig::default();
+        config.autopilot.enabled = cloud;
+        let s = Studio::open(dir.path(), config, tx).await?;
         let id = s.db.create_idea("Repair", "Snapshot", "Full-Feature", None)?;
         let mut bp = crate::blueprint::tests::sample();
         bp.assets.clear();
@@ -1111,18 +1134,32 @@ mod tests {
         if !terminal {
             s.db.set_task_status(&id, "already-cancelled", TaskStatus::Cancelled)?;
         }
+        if cloud {
+            let path = crate::config::account_binding_path(dir.path()).context("Missing fixture binding path")?;
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(path, REPAIR_ACCOUNT)?;
+            let (account, project) = REPAIR_ACCOUNT.split_once('/').unwrap();
+            s.enroll_durable_dispatch_authorizer(account, project)?;
+            s.set_session_ready(true);
+            s.set_dispatch_authorizer(Some(Arc::new(|_| Box::pin(async { Ok(()) }))));
+            s.db.cache_registration_policy(REPAIR_ACCOUNT, Some(&crate::engine::cloud_dispatch::RegistrationPolicy {
+                policy: "a".repeat(64), binding: "b".repeat(64), scope: "c".repeat(40),
+                sources: vec!["desktop".into()], approvals: vec!["reviewed".into()],
+                max_tasks: 2, expires: crate::db::now_ms()/1000+3600,
+            }))?;
+        }
         let plan = s.execution_plan(&id)?.unwrap();
         let mut producer = dag.get("core").unwrap().clone();
         let mut reviewer = dag.get("review-core").unwrap().clone();
         producer.status = TaskStatus::Running;
         reviewer.status = TaskStatus::Running;
-        assert!(s.db.reserve_task(&id, "core")?);
+        assert!(claim_repair_fixture(&s, &id, "core", cloud)?);
         let implementation = s.snapshot(&id, &producer, &bp, plan.clone())?;
         fs::write(implementation.join(FILE), "class Initial {}\n")?;
         commit_all(&implementation, "initial delivery")?;
         s.seal_delivery(&id, &producer, &implementation, "Initial delivery").await?;
 
-        assert!(s.db.reserve_task(&id, "review-core")?);
+        assert!(claim_repair_fixture(&s, &id, "review-core", cloud)?);
         let checkout = s.snapshot(&id, &reviewer, &bp, plan.clone())?;
         let before = s.db.meta_get(&format!("inputs-v1:{id}:review-core"))?.unwrap();
         if !adopt {
@@ -1157,10 +1194,15 @@ mod tests {
         let approval = format!("desktop-approved:{repair_id}:{revision}");
         s.db.save_tasks(&repair_id, &repair_dag.nodes().cloned().collect::<Vec<_>>(),
             Some((&approval, &revision)))?;
+        if cloud {
+            let request = s.db.pending_registration(&repair_id)?.context("Missing cloud repair registration")?;
+            let generation = s.db.registration_generation(&repair_id)?.unwrap();
+            assert!(s.db.confirm_registration(REPAIR_ACCOUNT, &request, &generation)?);
+        }
         let repair_plan = s.execution_plan(&repair_id)?.unwrap();
         for task in ["core", "review-core"] {
             let mut node = repair_dag.get(task).unwrap().clone();
-            assert!(s.db.reserve_task(&repair_id, task)?);
+            assert!(claim_repair_fixture(&s, &repair_id, task, cloud)?);
             node.status = TaskStatus::Running;
             let wt = s.snapshot(&repair_id, &node, &repair_card, repair_plan.clone())?;
             if task == "core" {
@@ -1186,6 +1228,57 @@ mod tests {
         assert_eq!(s.delivery(&id, "core")?.unwrap().commit, original.commit);
         assert_eq!(s.db.meta_get(&format!("inputs-v1:{id}:review-core"))?, Some(before.clone()));
         assert!(!s.record_verified_repair_return(&repair_id)?);
+        if cloud {
+            assert!(!s.adopt_verified_repair_return(&repair_id)?);
+            assert!(s.db.meta_get(&format!("repair-cloud-outbox-v1:{repair_id}"))?.is_none());
+            let settlements = s.db.pending_durable_settlements(REPAIR_ACCOUNT, 8)?;
+            assert_eq!(settlements.len(), 4);
+            for receipt in &settlements {
+                assert!(s.db.acknowledge_durable_settlement(receipt, REPAIR_ACCOUNT)?);
+            }
+            let attempts = Arc::new(Mutex::new(Vec::new()));
+            let seen = attempts.clone();
+            let adopter: Arc<ReviewRepairAdopter> = Arc::new(move |request| {
+                let mut entries = seen.lock();
+                entries.push(request);
+                let first = entries.len() == 1;
+                Box::pin(async move {
+                    if first { Err(DispatchError::Unavailable) } else { Ok("d".repeat(64)) }
+                })
+            });
+            s.set_review_repair_adopter(adopter.clone());
+            assert!(!s.service_cloud_repair_returns().await?);
+            assert_eq!(s.load_dag(&id)?.get("review-core").unwrap().status, TaskStatus::Failed);
+            assert_eq!(s.load_dag(&id)?.get("after-review").unwrap().status, TaskStatus::Cancelled);
+            let outbox_key = format!("repair-cloud-outbox-v1:{repair_id}");
+            let outbox = s.db.meta_get(&outbox_key)?.context("Missing saved repair request")?;
+            s.shutdown().await;
+            drop(s);
+            let (tx, _rx) = crate::events::channel();
+            let mut config = StudioConfig::default();
+            config.autopilot.enabled = true;
+            let s = Studio::open(dir.path(), config, tx).await?;
+            s.set_session_ready(true);
+            s.set_dispatch_authorizer(Some(Arc::new(|_| Box::pin(async { Ok(()) }))));
+            s.set_review_repair_adopter(adopter);
+            assert_eq!(s.db.meta_get(&outbox_key)?.as_ref(), Some(&outbox));
+            assert!(s.service_cloud_repair_returns().await?);
+            let graph = s.load_dag(&id)?;
+            assert_eq!(graph.get("review-core").unwrap().status, TaskStatus::Done);
+            assert_eq!(graph.get("review-core").unwrap().attempts, 0);
+            assert_eq!(graph.get("after-review").unwrap().status, TaskStatus::Pending);
+            assert_eq!(graph.get("another-blocker").unwrap().status, TaskStatus::Cancelled);
+            assert!(!s.service_cloud_repair_returns().await?);
+            let observed = attempts.lock().clone();
+            assert_eq!(observed.len(), 2);
+            assert_eq!(observed[0], observed[1]);
+            let receipt: Value = serde_json::from_str(&s.db.meta_get(&format!("repair-cloud-receipt-v1:{repair_id}"))?.unwrap())?;
+            assert_eq!(receipt["receipt"], "d".repeat(64));
+            assert_eq!(receipt["outbox_digest"], crate::phone_assets::digest(&outbox));
+            assert!(s.db.pending_durable_settlements(REPAIR_ACCOUNT, 8)?.is_empty());
+            s.shutdown().await;
+            return Ok(());
+        }
         if terminal {
             let attempts: Vec<_> = s.db.tasks(&id)?.into_iter().map(|(node, _, _)| node.attempts).collect();
             assert!(s.adopt_verified_repair_return(&repair_id)?);

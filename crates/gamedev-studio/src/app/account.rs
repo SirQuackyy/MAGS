@@ -316,6 +316,7 @@ fn call_text(access: &AccessGrant, path: &str, body: Option<Value>) -> Result<St
     let task = body.as_ref().is_some_and(|v|matches!(v["op"].as_str(),
         Some("admit-task" | "start-task-v2" | "settle-task-v2" | "fence-task-v2" | "check-task-v2" | "register-workflow-v2" | "register-phone-workflow-v2" | "claim-phone-planning-v1" | "claim-phone-planning-v2" | "start-phone-planner-v2")));
     let phone_poll = body.as_ref().is_some_and(|v| v["op"] == "poll-phone-start-v1");
+    let adoption = body.as_ref().is_some_and(|v| v["op"] == "adopt-review-repair-v1");
     let inspect = body.as_ref().is_some_and(|v| v["op"] == "inspect");
     let mut r = call_once(access, Clock::now(), epoch(), || match body {
         Some(v) => {
@@ -347,13 +348,14 @@ fn call_text(access: &AccessGrant, path: &str, body: Option<Value>) -> Result<St
         ensure!(raw.len() <= 65_536, "Oversize phone delivery");
         return Ok(raw);
     }
-    if task {
+    if task || adoption {
         // Read only the small, strict UTF-8 decision. Never trust a large or
         // malformed reply from a gateway as proof that a launch was rejected.
         use std::io::Read;
         let mut raw = String::new();
-        r.body_mut().as_reader().take(2049).read_to_string(&mut raw)?;
-        ensure!(raw.len()<=2048, "Oversize task receipt");
+        let limit = if adoption { 4096 } else { 2048 };
+        r.body_mut().as_reader().take(limit as u64 + 1).read_to_string(&mut raw)?;
+        ensure!(raw.len()<=limit, "Oversize task receipt");
         return Ok(raw);
     }
     Ok(r.body_mut().read_to_string()?)

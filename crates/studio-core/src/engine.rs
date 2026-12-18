@@ -46,7 +46,7 @@ mod diagnosis;
 mod dispatch;
 mod cloud_dispatch;
 pub use cloud_dispatch::{RegistrationPolicy, WorkflowRegistration, WorkflowRegistrar};
-pub use cloud_dispatch::{DispatchAuthorizer, DispatchError, DispatchIntent, DispatchSettlement, DurableDispatch};
+pub use cloud_dispatch::{DispatchAuthorizer, DispatchError, DispatchIntent, DispatchSettlement, DurableDispatch, ReviewRepairAdoption, ReviewRepairAdopter};
 mod parallel_tasks;
 mod evidence;
 mod qa_hold;
