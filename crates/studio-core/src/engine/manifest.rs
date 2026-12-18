@@ -641,6 +641,7 @@ impl Studio {
             // A conflicting final predecessor cannot leave a partial snapshot.
             let mut next = r.find_commit(start)?;
             let sig = git2::Signature::now("MAGS", "studio@localhost")?;
+            let mut prior = format!("checkout@{}", &start.to_string()[..12]);
             for dep in n.deps.iter().chain(external.keys()) {
                 let predecessor = r.find_commit(predecessors[dep].parse()?)?;
                 if predecessor.id() == next.id()
@@ -649,14 +650,12 @@ impl Studio {
                     continue;
                 }
                 let mut index = r.merge_commits(&next, &predecessor, None)?;
-                if index.has_conflicts() && self.can_automate().is_ok_and(|p|p.auto_resolve_conflicts){
-                    worktree::resolve_dependency_index(&wt,&r,&mut index,&next,&predecessor)?;
+                if index.has_conflicts() {
+                    let allow = self.can_automate().is_ok_and(|p| p.auto_resolve_conflicts);
+                    worktree::prepare_input(&wt, &r, &mut index, &next, &predecessor, allow,
+                        (&n.id, dep, &prior))?;
                 }
-                ensure!(
-                    !index.has_conflicts(),
-                    "Conflict preparing {} from {dep}. Both inputs retained.",
-                    n.id
-                );
+                prior = format!("{dep}@{}, {prior}", &predecessor.id().to_string()[..12]);
                 let tree = r.find_tree(index.write_tree_to(&r)?)?;
                 let oid = r.commit(
                     None,

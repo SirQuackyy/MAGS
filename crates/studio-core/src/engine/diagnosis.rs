@@ -200,7 +200,18 @@ impl Studio {
             };
             source="Project notes need review";
         }
-        let allow_agent = !journal && resource.is_none()
+        let input_conflict = reason.starts_with("harness error: merge conflict preparing ")
+            || reason.starts_with("harness error: merge conflict pulling ");
+        if input_conflict && !journal {
+            source = "Input merge needs review";
+            advice = Advice {
+                cause: "MAGS stopped before dispatch because the recorded input branches conflict. Repeating the same merge would leave the same conflict.".into(),
+                repair: "Compare the reported inputs and reconcile the disputed files in the consumer checkout. Preserve the producer commits, approved pins and any referenced Unity IDs.".into(),
+                verify: "Verify that the combined checkout includes both inputs and preserves their intended changes. Resume from the unfinished task.".into(),
+                needs_input: true,
+            };
+        }
+        let allow_agent = !input_conflict && !self.draining() && resource.is_none()
             && !protected(&reason)
             && !self.budget.blocks_idea(idea)
             && !matches!(

@@ -9,7 +9,10 @@
 
 mod automatic;
 mod sidecars;
-pub(crate) use sidecars::resolve_dependency_index;
+pub(crate) use sidecars::{prepare_input, resolve_dependency_index};
+pub(crate) fn generated_input(path: &str) -> bool {
+    automatic::note(path) || (path.starts_with("Assets/") && path.ends_with(".cs.meta"))
+}
 mod semantic;
 
 use crate::roles::Role;
@@ -383,7 +386,9 @@ pub(crate) fn merge_task_branch(worktree:&Path,branch:&str,message:&str,allow_ge
         git(worktree,&["merge","--abort"])?;
         return Ok(MergeOutcome::Conflict(conflicts))
     }
-    if allow_generated && conflicts.iter().all(|p|p.ends_with(".cs.meta")) && !conflicts.is_empty() {
+    if allow_generated && conflicts.iter().any(|p| p.ends_with(".cs.meta"))
+        && conflicts.iter().all(|p| generated_input(p))
+    {
         match sidecars::adopt(worktree,&conflicts,message){
             Ok(true)=>return Ok(MergeOutcome::Merged),
             _=>{git(worktree,&["merge","--abort"])?;return Ok(MergeOutcome::Conflict(conflicts))}
