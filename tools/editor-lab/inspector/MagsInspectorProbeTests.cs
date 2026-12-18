@@ -184,7 +184,7 @@ public sealed class MagsInspectorProbeTests
         Assert.AreEqual(41, (int)branch.Single(row => (string)row["path"] == "managedRoot.next.count")["value"]);
         int loop = branch.FindIndex(row => (string)row["path"] == "managedRoot.next.next");
         Assert.IsNull(branch[loop]["browseChildren"]);
-        StringAssert.Contains("already in this preview", (string)branch[loop]["reason"]);
+        StringAssert.Contains("earlier reference", (string)branch[loop]["reason"]);
         Reject(() => Browse(next, loop));
         Reject(() => Apply(Request("managedRoot.count", "int", 90)));
         Assert.AreEqual(37, type.GetField("count").GetValue(first));

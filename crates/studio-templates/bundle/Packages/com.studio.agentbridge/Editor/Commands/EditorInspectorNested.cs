@@ -257,7 +257,7 @@ namespace Studio.AgentBridge
                     }
                     else if (child.propertyType == SerializedPropertyType.ManagedReference &&
                         ancestors.Contains(child.managedReferenceId))
-                        row["reason"] = "References an object already in this preview.";
+                        row["reason"] = "Returns to an earlier reference.";
                     else if (string.IsNullOrEmpty((string)row["reason"]))
                         row["reason"] = "Read only in this preview.";
                     // Find follows a reference from a verified root page. A
