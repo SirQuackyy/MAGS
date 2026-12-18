@@ -230,6 +230,20 @@ impl StudioApp {
         self.load_variant_family(path, mode, expected, None, cx);
     }
 
+    pub(in crate::app) fn open_staged_sprite_sheet(
+        &mut self,
+        staged: forge::Pending,
+        cx: &mut Context<Self>,
+    ) {
+        self.load_variant_family(
+            staged.origin.source.clone(),
+            None,
+            None,
+            Some((staged.origin, staged.item.revision)),
+            cx,
+        );
+    }
+
     fn load_variant_family(
         &mut self,
         path: PathBuf,
@@ -287,13 +301,17 @@ impl StudioApp {
                 v.busy = None;
                 match result {
                     Ok((set, history)) => {
-                        let index = history
-                            .pending
-                            .as_ref()
-                            .map(|p| p.item.sha256.as_str())
-                            .or(history.current.as_deref())
-                            .and_then(|sha| set.takes.iter().take(4).position(|t| t.sha == sha))
-                            .unwrap_or(1.min(set.takes.len() - 1));
+                        let index = if set.packed_sheet {
+                            1
+                        } else {
+                            history
+                                .pending
+                                .as_ref()
+                                .map(|p| p.item.sha256.as_str())
+                                .or(history.current.as_deref())
+                                .and_then(|sha| set.takes.iter().take(4).position(|t| t.sha == sha))
+                                .unwrap_or(1.min(set.takes.len() - 1))
+                        };
                         v.set = Some(Arc::new(set));
                         v.history = history;
                         v.choose(index, cx);
@@ -336,19 +354,20 @@ impl StudioApp {
         let draft = v.history.pending.clone();
         match action {
             Act::Stage
-                if !(1..=3).contains(&index)
+                if set.packed_sheet
+                    || !(1..=3).contains(&index)
                     || draft.is_some()
                     || v.history.current.as_ref() == Some(&set.takes[index].sha)
                     || set.takes[index].sha == set.takes[0].sha =>
             {
-                return
+                return;
             }
             Act::Approve
                 if !draft.as_ref().is_some_and(|d| {
                     d.item.sha256 == set.takes[index].sha && d.origin.sha256 == set.takes[0].sha
                 }) =>
             {
-                return
+                return;
             }
             Act::Discard if draft.is_none() => return,
             _ => {}
@@ -1027,11 +1046,48 @@ impl StudioApp {
                         ))),
                 )
                 .child(div().text_xs().child(change.destination.clone()));
+            if p.is_sprite_sheet() {
+                let primary = PathBuf::from(&p.item.path);
+                let files = p
+                    .plan
+                    .files
+                    .iter()
+                    .map(|file| studio_core::tool_preview::Asset {
+                        relative: primary.with_file_name(&file.proposed.name),
+                        sha256: file.proposed.sha256.clone(),
+                    })
+                    .collect::<Vec<_>>();
+                let target = p.plan.files[1].destination.clone();
+                panel = panel.child(div().text_xs().child(target)).child(
+                    button("variant-sheet-files", "Inspect atlas and manifest", ACCENT).on_click(
+                        cx.listener(move |app, _, _, cx| {
+                            app.inspect_saved_capture(
+                                files
+                                    .iter()
+                                    .map(|file| studio_core::tool_preview::Asset {
+                                        relative: file.relative.clone(),
+                                        sha256: file.sha256.clone(),
+                                    })
+                                    .collect(),
+                                "Staged sprite sheet",
+                                cx,
+                            );
+                        }),
+                    ),
+                );
+            }
             if let Some(action_type) = v.decision.pending {
                 let shown = v.decision.controls.clone();
                 let (note, cta) = match action_type {
+                    Act::Discard if p.is_sprite_sheet() => {
+                        ("Remove both staged sheet files?", "Discard sheet")
+                    }
                     Act::Discard => ("Remove only the staged copy?", "Discard copy"),
                     _ if restore => ("Restore the existing Git receipt?", "Restore receipt"),
+                    _ if p.is_sprite_sheet() => (
+                        "Commit the reviewed atlas and manifest together?",
+                        "Confirm import",
+                    ),
                     _ => (
                         "Import the reviewed bytes and commit locally on the branch shown?",
                         "Confirm import",
@@ -1086,6 +1142,8 @@ impl StudioApp {
                 }
                 panel = panel.child(bar);
             }
+        } else if set.packed_sheet {
+            return Some(panel.child(self.history_controls(cx)));
         } else if !self.manual_writes() || !v.history.writable {
             panel = panel.child(
                 label("Preview only · Staging needs a writable project on a named Git branch.")

@@ -6,6 +6,9 @@ use anyhow::ensure;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 
+mod sheet;
+pub use sheet::stage_sprite_sheet;
+
 pub const LIMIT: u64 = 32 * 1024 * 1024;
 const SERIES: &str = "forge";
 
@@ -61,6 +64,12 @@ pub struct Pending {
     pub item: ReviewItem,
     pub plan: ImportPlan,
     pub origin: Origin,
+}
+
+impl Pending {
+    pub fn is_sprite_sheet(&self) -> bool {
+        self.item.auto_report.get(sheet::REPORT).is_some()
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -163,12 +172,19 @@ fn stage_path(source: &Path, kind: AssetKind) -> Result<String> {
     ))
 }
 
+fn expected_stage_path(item: &ReviewItem, recipe: &Origin) -> Result<String> {
+    match sheet::Sheet::read(item)? {
+        Some(sheet) => sheet.path(recipe, &item.sha256),
+        None => stage_path(&recipe.source, item.kind),
+    }
+}
+
 fn pending(q: &Queue, item: ReviewItem) -> Result<Pending> {
     let recipe = origin(&item)?;
     ensure!(
         item.worktree == q.root
             && item.idea_id == SERIES
-            && item.path == stage_path(&recipe.source, item.kind)?,
+            && item.path == expected_stage_path(&item, &recipe)?,
         "Unexpected staging location"
     );
     let path = plain(&q.root, Path::new(&item.path))?;
@@ -176,14 +192,15 @@ fn pending(q: &Queue, item: ReviewItem) -> Result<Pending> {
         path.metadata()?.len() <= LIMIT && sha256_file(&path)? == item.sha256,
         "The staged bytes changed. Inspect staging before proceeding."
     );
-    ensure!(
-        verify_included_files(&item)?.is_empty(),
-        "Unexpected sidecar in staging"
-    );
+    let files = verify_included_files(&item)?;
+    match sheet::Sheet::read(&item)? {
+        Some(sheet) => sheet.verify_companions(&files)?,
+        None => ensure!(files.is_empty(), "Unexpected sidecar in staging"),
+    }
     let plan = import_plan(&item)?;
     ensure!(
-        plan.files.len() == 1 && plan.base().is_some(),
-        "Review requires a named branch"
+        plan.files.len() == files.len() + 1 && plan.base().is_some(),
+        "Review requires a named branch and a complete import plan"
     );
     Ok(Pending {
         item,
@@ -207,7 +224,7 @@ pub fn pending_sources(root: &Path) -> Result<Vec<(Origin, i64)>> {
         .map(|row| {
             let src = origin(&row)?;
             ensure!(
-                src.source.starts_with("Assets") && row.path == stage_path(&src.source, row.kind)?,
+                src.source.starts_with("Assets") && row.path == expected_stage_path(&row, &src)?,
                 "Invalid Forge entry"
             );
             Ok((src, row.revision.into()))
@@ -241,7 +258,7 @@ pub fn approved_sources(root: &Path) -> Result<Vec<(Origin, ImportReceipt)>> {
                     .source
                     .components()
                     .all(|c| matches!(c, std::path::Component::Normal(_)))
-                && item.path == stage_path(&src.source, item.kind)?,
+                && item.path == expected_stage_path(&item, &src)?,
             "Invalid approval source"
         );
         if seen.insert(src.source.clone()) {
@@ -301,7 +318,7 @@ fn checked_approval(
     ensure!(
         item.worktree == q.root
             && item.idea_id == SERIES
-            && item.path == stage_path(&recipe.source, item.kind)?
+            && item.path == expected_stage_path(&item, recipe)?
             && origin(&item)? == *recipe
             && ImportReceipt::read(&q.db, &item)?.as_ref() == Some(shown)
             && (scope == ApprovalScope::History
@@ -468,7 +485,10 @@ pub fn history(root: &Path, source: &Path) -> Result<History> {
             && (result.receipts.len() < 8 || latest.is_none())
         {
             if let Some(r) = ImportReceipt::read(&q.db, &item)? {
-                if latest.is_none() && r.branch == base.branch {
+                if latest.is_none()
+                    && r.branch == base.branch
+                    && sheet::Sheet::read(&item)?.is_none()
+                {
                     latest = Some(r.clone());
                 }
                 if result.receipts.len() < 8 {
@@ -487,6 +507,42 @@ pub fn history(root: &Path, source: &Path) -> Result<History> {
         }
     }
     Ok(result)
+}
+
+fn require_no_pending(q: &Queue, recipe: &Origin, rel: &str) -> Result<()> {
+    for item in q.db.review_items(Some(ReviewStatus::Pending))? {
+        ensure!(
+            item.path != rel && origin(&item)?.source != recipe.source,
+            "Review or discard the pending variant first"
+        );
+    }
+    Ok(())
+}
+
+fn staging_directory(root: &Path, rel: &str) -> Result<PathBuf> {
+    // Never follow an existing component, including an empty staging symlink.
+    let mut dir = root.to_path_buf();
+    for c in Path::new(&rel).parent().unwrap().components() {
+        dir.push(c);
+        match fs::create_dir(&dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                ensure!(dir.symlink_metadata()?.is_dir(), "Unsafe staging folder")
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(dir)
+}
+
+fn write_staged(dir: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    temp.persist_noclobber(path)
+        .map_err(|e| e.error)
+        .context("That staging path is occupied. Inspect it before retrying.")?;
+    Ok(())
 }
 
 pub fn stage(
@@ -552,35 +608,14 @@ pub fn stage(
         );
         previous = Some(receipt.sha256);
     }
-    for item in q.db.review_items(Some(ReviewStatus::Pending))? {
-        ensure!(
-            item.path != rel && origin(&item)?.source != recipe.source,
-            "Review or discard the pending variant first"
-        );
-    }
+    require_no_pending(&q, recipe, &rel)?;
     let path = q.root.join(&rel);
-    // Never follow an existing component, including an empty staging symlink.
-    let mut dir = q.root.clone();
-    for c in Path::new(&rel).parent().unwrap().components() {
-        dir.push(c);
-        match fs::create_dir(&dir) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                ensure!(dir.symlink_metadata()?.is_dir(), "Unsafe staging folder")
-            }
-            Err(e) => return Err(e.into()),
-        }
-    }
+    let dir = staging_directory(&q.root, &rel)?;
     ensure!(
         adjacent(&path)?.is_empty(),
         "Move unexpected staging companions aside first"
     );
-    let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
-    temp.write_all(bytes)?;
-    temp.as_file().sync_all()?;
-    temp.persist_noclobber(&path)
-        .map_err(|e| e.error)
-        .context("That staging path is occupied. Inspect it before retrying.")?;
+    write_staged(&dir, &path, bytes)?;
     let report = serde_json::json!({"manualVariant":recipe,"stagedBranch":base.branch,"stagedHead":base.head,"previous":previous});
     let inserted = q.db.insert_review_item(
         SERIES,
@@ -657,7 +692,15 @@ pub fn approve(root: &Path, shown: &Pending) -> Result<ImportReceipt> {
                 "The branch advanced. Discard and stage a fresh review."
             );
             let change = &now.plan.files[0];
-            if let Some(old) = &change.current {
+            if sheet::Sheet::read(&now.item)?.is_some() {
+                let destinations = now
+                    .plan
+                    .files
+                    .iter()
+                    .map(|f| f.destination.clone())
+                    .collect::<Vec<_>>();
+                sheet::require_new_destinations(&q.root, &destinations)?;
+            } else if let Some(old) = &change.current {
                 let r = prior_on_branch(&q, branch, &now.item.path, &change.destination)?;
                 ensure!(
                     r.sha256 == old.sha256,
@@ -687,12 +730,19 @@ pub fn discard(root: &Path, shown: &Pending) -> Result<()> {
         "Inspect the import receipt before discarding"
     );
     let path = plain(&q.root, Path::new(&now.item.path))?;
+    let mut files = verify_included_files(&now.item)?
+        .into_iter()
+        .map(|file| (path.with_file_name(file.name), file.sha256))
+        .collect::<Vec<_>>();
+    files.push((path, now.item.sha256));
     reject(&q.db, now.item.id, "Discarded by the artist")?;
-    ensure!(
-        sha256_file(&path)? == now.item.sha256,
-        "Staging changed. File retained."
-    );
-    fs::remove_file(path)?;
+    for (file, expected) in files {
+        ensure!(
+            file.symlink_metadata()?.is_file() && sha256_file(&file)? == expected,
+            "Staging changed. File retained."
+        );
+        fs::remove_file(file)?;
+    }
     Ok(())
 }
 
@@ -717,6 +767,146 @@ mod tests {
     fn send(r: &Path, o: &Origin) -> Result<Pending> {
         stage(r, o, AssetKind::Model, b"copper", &digest(b"copper"))
     }
+    fn sheet_fixture() -> (tempfile::TempDir, Origin, Vec<u8>, Vec<u8>) {
+        let (tmp, mut origin) = fixture();
+        origin.source = PathBuf::from("Assets/Beacon.png");
+        origin.recipe = "Sprite sheet · Beacon".into();
+        let mut atlas = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(2, 2)
+            .write_to(&mut atlas, image::ImageFormat::Png)
+            .unwrap();
+        let atlas = atlas.into_inner();
+        let manifest = serde_json::to_vec(&serde_json::json!({
+            "version": 1, "name": "Beacon", "image": "Beacon_sheet.png",
+            "width": 2, "height": 2, "pixelsPerUnit": 16, "filterMode": "point",
+            "frames": [{"name": "idle_01", "x": 1, "y": 0, "w": 1, "h": 1,
+                "unityRect": [1, 1, 1, 1], "pivot": [0.5, 0.0]}],
+            "animations": [{"name": "idle", "fps": 10, "loop": true, "frames": ["idle_01"]}]
+        }))
+        .unwrap();
+        fs::write(tmp.path().join(&origin.source), b"original").unwrap();
+        (tmp, origin, atlas, manifest)
+    }
+
+    fn send_sheet(root: &Path, origin: &Origin, atlas: &[u8], manifest: &[u8]) -> Result<Pending> {
+        stage_sprite_sheet(
+            root,
+            origin,
+            atlas,
+            &digest(atlas),
+            manifest,
+            &digest(manifest),
+        )
+    }
+
+    #[test]
+    fn sheet_staging_refuses_wrong_pairs_and_allows_only_an_exact_partial_retry() {
+        let (tmp, origin, atlas, manifest) = sheet_fixture();
+        let root = tmp.path();
+        let queue = open(root).unwrap();
+        assert!(send_sheet(root, &origin, &atlas, &manifest).is_err());
+        drop(queue);
+        let mut invalid: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+        invalid["image"] = "Signal_sheet.png".into();
+        assert!(send_sheet(root, &origin, &atlas, &serde_json::to_vec(&invalid).unwrap()).is_err());
+        assert!(
+            stage_sprite_sheet(root, &origin, &atlas, &digest(&atlas), &manifest, &digest(b"old")).is_err()
+        );
+        let draft = send_sheet(root, &origin, &atlas, &manifest).unwrap();
+        let png = root.join(&draft.item.path);
+        discard(root, &draft).unwrap();
+        fs::write(&png, b"interrupted but changed").unwrap();
+        assert!(send_sheet(root, &origin, &atlas, &manifest).is_err());
+        assert!(pending_sources(root).unwrap().is_empty());
+        fs::write(&png, &atlas).unwrap();
+        let resumed = send_sheet(root, &origin, &atlas, &manifest).unwrap();
+        assert_eq!(pending_sources(root).unwrap().len(), 1);
+        assert_eq!(resumed.plan.files.len(), 2);
+        assert_eq!(fs::read(png.with_extension("json")).unwrap(), manifest);
+    }
+
+    #[test]
+    fn sheet_review_commits_both_exact_files_and_recovers_a_lost_receipt() {
+        let (tmp, origin, atlas, manifest) = sheet_fixture();
+        let root = tmp.path();
+        let draft = send_sheet(root, &origin, &atlas, &manifest).unwrap();
+        assert_eq!(draft.plan.files.len(), 2);
+        assert!(draft.plan.files.iter().all(|file| file.current.is_none()));
+        assert!(send_sheet(root, &origin, &atlas, &manifest).is_err());
+        assert_eq!(
+            pending_sources(root).unwrap(),
+            [(origin.clone(), draft.item.revision)]
+        );
+        fs::write(root.join("notes.txt"), "keep").unwrap();
+        git(root, &["add", "notes.txt"]).unwrap();
+        let sql = |statement: &str| {
+            open(root)
+                .unwrap()
+                .db
+                .with(|c| c.execute_batch(statement))
+                .unwrap()
+        };
+        sql(
+            "CREATE TRIGGER interrupt BEFORE INSERT ON meta WHEN NEW.key LIKE 'review-import-v1:%' BEGIN SELECT RAISE(ABORT, 'test interruption'); END;",
+        );
+        assert!(approve(root, &draft).is_err());
+        let head = git(root, &["rev-parse", "HEAD"]).unwrap();
+        assert_ne!(head.trim(), draft.plan.base().unwrap().1);
+        sql("DROP TRIGGER interrupt");
+        let recovered = history(root, &origin.source).unwrap().pending.unwrap();
+        assert!(matches!(
+            &recovered.plan.recovery,
+            Some(Recovery::Confirm(_))
+        ));
+        assert!(discard(root, &recovered).is_err());
+        let receipt = approve(root, &recovered).unwrap();
+        assert_eq!(receipt.commit, head.trim());
+        assert_eq!(receipt.files, 2);
+        let destination = root.join(&receipt.destination);
+        assert_eq!(fs::read(&destination).unwrap(), atlas);
+        assert_eq!(
+            fs::read(destination.with_extension("json")).unwrap(),
+            manifest
+        );
+        assert_eq!(fs::read(root.join(&origin.source)).unwrap(), b"original");
+        assert_eq!(
+            git(root, &["diff", "--cached", "--name-only"])
+                .unwrap()
+                .trim(),
+            "notes.txt"
+        );
+        assert!(approve(root, &draft).is_err());
+        assert!(send_sheet(root, &origin, &atlas, &manifest).is_err());
+        assert_eq!(git(root, &["rev-parse", "HEAD"]).unwrap(), head);
+        assert_eq!(approved_sources(root).unwrap(), [(origin, receipt)]);
+    }
+
+    #[test]
+    fn sheet_review_rejects_substitution_stale_source_and_advanced_branch() {
+        let (tmp, origin, atlas, manifest) = sheet_fixture();
+        let root = tmp.path();
+        let draft = send_sheet(root, &origin, &atlas, &manifest).unwrap();
+        let png = root.join(&draft.item.path);
+        let json = png.with_extension("json");
+        fs::write(&json, b"substituted manifest").unwrap();
+        assert!(approve(root, &draft).is_err());
+        assert!(discard(root, &draft).is_err());
+        assert_eq!(fs::read(&json).unwrap(), b"substituted manifest");
+        fs::write(&json, &manifest).unwrap();
+        let source = root.join(&origin.source);
+        fs::write(&source, b"changed").unwrap();
+        assert!(approve(root, &draft).is_err());
+        fs::write(&source, b"original").unwrap();
+        git(root, &["commit", "--allow-empty", "-m", "advance"]).unwrap();
+        let reopened = history(root, &origin.source).unwrap().pending.unwrap();
+        assert!(approve(root, &reopened).is_err());
+        let unrelated = png.with_file_name("notes.txt");
+        fs::write(&unrelated, b"keep").unwrap();
+        discard(root, &reopened).unwrap();
+        assert!(!png.exists() && !json.exists());
+        assert_eq!(fs::read(unrelated).unwrap(), b"keep");
+    }
+
     #[test]
     fn manual_review_persists_and_only_commits_the_verified_asset_once() {
         let (tmp, o) = fixture();

@@ -1,11 +1,15 @@
 use super::*;
-use gpui::{canvas, fill, point, size, Bounds, RenderImage};
-use sha2::{Digest, Sha256};
+use gpui::{Bounds, RenderImage, canvas, fill, point, size};
 use std::{fs, io::Read};
-use studio_core::{anim2d::SheetDoc, tool_preview::Asset};
+use studio_core::{
+    anim2d::SheetDoc,
+    review::{forge, sha256_file},
+    tool_preview::Asset,
+};
 
 pub(super) struct PackedSheet {
-    _cache: tempfile::TempDir,
+    cache: Arc<tempfile::TempDir>,
+    origin: Option<forge::Origin>,
     visit: Arc<()>,
     root: PathBuf,
     spec: Anim2dSpec,
@@ -23,29 +27,22 @@ fn local_file(root: &Path, file: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn sha256(path: &Path) -> anyhow::Result<String> {
-    let mut file = fs::File::open(path)?;
-    let mut digest = Sha256::new();
-    let mut bytes = [0u8; 16 * 1024];
-    loop {
-        let count = file.read(&mut bytes)?;
-        if count == 0 {
-            break;
-        }
-        digest.update(&bytes[..count]);
-    }
-    Ok(digest
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
-}
-
 fn build(root: &Path, source: &Path, spec: Anim2dSpec) -> anyhow::Result<PackedSheet> {
     let root = root.canonicalize()?;
     let source = root.join(source);
     local_file(&root, &source)?;
     let saved = fs::read_to_string(&source)?;
+    let base = Path::new(&spec.base);
+    let origin = base
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .filter(|ext| ext.eq_ignore_ascii_case("png"))
+        .and_then(|_| forge::read_source(&root, base).ok())
+        .map(|bytes| forge::Origin {
+            source: base.to_owned(),
+            sha256: forge::digest(&bytes),
+            recipe: format!("Sprite sheet · {}", spec.name),
+        });
     anyhow::ensure!(
         anim2d::parse(&saved)? == spec,
         "The saved animation set changed."
@@ -99,7 +96,7 @@ fn build(root: &Path, source: &Path, spec: Anim2dSpec) -> anyhow::Result<PackedS
         fs::rename(from, &target)?;
         Ok(Asset {
             relative: target.strip_prefix(&root)?.to_owned(),
-            sha256: sha256(&target)?,
+            sha256: sha256_file(&target)?,
         })
     };
     let files = [publish(report.sheet)?, publish(report.json)?];
@@ -111,7 +108,8 @@ fn build(root: &Path, source: &Path, spec: Anim2dSpec) -> anyhow::Result<PackedS
     }
     let atlas = Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]));
     Ok(PackedSheet {
-        _cache: cache,
+        cache: Arc::new(cache),
+        origin,
         visit: Arc::new(()),
         root,
         spec,
@@ -129,7 +127,10 @@ impl StudioApp {
         spec: Anim2dSpec,
         cx: &mut Context<Self>,
     ) {
-        if self.anim2d_ui.sheet_pending.is_some() || self.anim2d_ui.busy.is_some() {
+        if self.anim2d_ui.sheet_pending.is_some()
+            || self.anim2d_ui.sheet_staging.is_some()
+            || self.anim2d_ui.busy.is_some()
+        {
             return;
         }
         let Some(studio) = self.backend.studio() else {
@@ -151,6 +152,97 @@ impl StudioApp {
                 app.anim2d_ui.sheet_pending = None;
                 match result {
                     Ok(preview) => app.anim2d_ui.packed_sheet = Some(preview),
+                    Err(error) => app.anim2d_ui.sheet_error = Some((name, error.to_string())),
+                }
+            },
+        );
+    }
+
+    fn stage_animation_sheet(&mut self, visit: &Weak<()>, index: usize, cx: &mut Context<Self>) {
+        if !self.editor_visible() || self.anim2d_ui.sheet_staging.is_some() {
+            return;
+        }
+        let Some(studio) = self.backend.studio() else {
+            return;
+        };
+        let owner = Arc::downgrade(&studio);
+        let Some(sheet) = self.active_animation_sheet_mut(visit, index) else {
+            return;
+        };
+        let Some(origin) = sheet.origin.clone() else {
+            return;
+        };
+        let cache = sheet.cache.clone();
+        let root = sheet.root.clone();
+        let name = sheet.spec.name.clone();
+        let files = sheet
+            .files
+            .each_ref()
+            .map(|file| (file.relative.clone(), file.sha256.clone()));
+        self.anim2d_ui.sheet_staging = Some(name.clone());
+        self.anim2d_ui.sheet_error = None;
+        let visit = visit.clone();
+        cx.notify();
+        self.run_bg(
+            "anim2d-sheet-stage",
+            async move {
+                let work = tokio::task::spawn_blocking(move || {
+                    let read = |relative: &Path| -> anyhow::Result<Vec<u8>> {
+                        let file = root.join(relative);
+                        anyhow::ensure!(
+                            file.starts_with(cache.path()),
+                            "Prepared sheet cache changed"
+                        );
+                        local_file(&root, &file)?;
+                        let mut bytes = Vec::new();
+                        fs::File::open(file)?
+                            .take(forge::LIMIT + 1)
+                            .read_to_end(&mut bytes)?;
+                        anyhow::ensure!(
+                            bytes.len() as u64 <= forge::LIMIT,
+                            "Sheet file exceeds 32 MiB"
+                        );
+                        Ok(bytes)
+                    };
+                    let atlas = read(&files[0].0)?;
+                    let manifest = read(&files[1].0)?;
+                    forge::stage_sprite_sheet(
+                        &root,
+                        &origin,
+                        &atlas,
+                        &files[0].1,
+                        &manifest,
+                        &files[1].1,
+                    )
+                })
+                .await;
+                Ok(work.unwrap_or_else(|err| Err(err.into())))
+            },
+            cx,
+            move |app, result| {
+                if !app
+                    .backend
+                    .studio()
+                    .is_some_and(|s| owner.ptr_eq(&Arc::downgrade(&s)))
+                {
+                    return;
+                }
+                app.anim2d_ui.sheet_staging = None;
+                match result {
+                    Ok(staged) => {
+                        app.anim2d_ui.status =
+                            Some("Sheet and manifest staged in Asset Forge.".into());
+                        if app.anim2d_ui.selected.as_deref() == Some(&name)
+                            && app
+                                .anim2d_ui
+                                .packed_sheet
+                                .as_ref()
+                                .is_some_and(|sheet| visit.ptr_eq(&Arc::downgrade(&sheet.visit)))
+                            && app.tab == Tab::Anim2d
+                        {
+                            app.open_staged_sprite_sheet(staged, cx);
+                        }
+                    }
                     Err(error) => app.anim2d_ui.sheet_error = Some((name, error.to_string())),
                 }
             },
@@ -311,11 +403,12 @@ impl StudioApp {
             });
         }
         if self.editor_visible() {
+            let inspect = visit.clone();
             controls = controls.child(
                 button("inspect-packed-sheet", "Inspect sheet and manifest", ACCENT).on_click(
                     cx.listener(move |app, _, _, cx| {
                         let root = app.output_root();
-                        let Some(sheet) = app.active_animation_sheet_mut(&visit, index) else {
+                        let Some(sheet) = app.active_animation_sheet_mut(&inspect, index) else {
                             return;
                         };
                         if root.as_ref() != Some(&sheet.root) {
@@ -333,6 +426,31 @@ impl StudioApp {
                     }),
                 ),
             );
+            let staging = self.anim2d_ui.sheet_staging.is_some();
+            let stage = button(
+                "stage-packed-sheet",
+                if staging {
+                    "Staging sheet…"
+                } else {
+                    "Stage in Asset Forge"
+                },
+                ACCENT,
+            );
+            if preview.origin.is_some() && !staging && self.anim2d_ui.sheet_pending.is_none() {
+                controls = controls.child(stage.on_click(cx.listener(move |app, _, _, cx| {
+                    app.stage_animation_sheet(&visit, index, cx);
+                })));
+            } else {
+                controls = controls.child(stage.cursor_default().opacity(0.45));
+                if preview.origin.is_none() {
+                    card = card.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child("Staging needs a readable PNG source in Project."),
+                    );
+                }
+            }
         }
         card.child(
             div()

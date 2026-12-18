@@ -1,0 +1,249 @@
+//! The PNG and its manifest form one immutable human review.
+use super::*;
+use crate::anim2d::{SheetDoc, valid_name};
+use std::{collections::HashSet, io::Cursor};
+
+pub(super) const REPORT: &str = "manualSheet";
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Sheet {
+    name: String,
+    manifest_sha256: String,
+}
+
+impl Sheet {
+    pub(super) fn read(item: &ReviewItem) -> Result<Option<Self>> {
+        let Some(value) = item.auto_report.get(REPORT) else {
+            return Ok(None);
+        };
+        let sheet: Self = serde_json::from_value(value.clone())?;
+        ensure!(
+            item.kind == AssetKind::Sprite && valid_name(&sheet.name),
+            "Invalid sheet review"
+        );
+        Ok(Some(sheet))
+    }
+
+    pub(super) fn path(&self, origin: &Origin, atlas_sha256: &str) -> Result<String> {
+        let source = origin.source.to_str().context("Non-Unicode file name")?;
+        let key = digest(&serde_json::to_vec(&(
+            source.replace('\\', "/"),
+            &origin.sha256,
+            atlas_sha256,
+            &self.manifest_sha256,
+        ))?);
+        Ok(format!(
+            "_Staging/{SERIES}/{}/{}-{key}/{}_sheet.png",
+            AssetKind::Sprite.staging_dir(),
+            self.name,
+            self.name
+        ))
+    }
+
+    pub(super) fn verify_companions(&self, files: &[IncludedFile]) -> Result<()> {
+        ensure!(
+            matches!(files, [json] if json.name == format!("{}_sheet.json", self.name)
+                && json.sha256 == self.manifest_sha256 && json.bytes <= LIMIT),
+            "The review requires its verified sheet manifest"
+        );
+        Ok(())
+    }
+}
+
+fn validate(atlas: &[u8], manifest: &[u8]) -> Result<SheetDoc> {
+    ensure!(
+        [atlas, manifest]
+            .iter()
+            .all(|bytes| !bytes.is_empty() && bytes.len() as u64 <= LIMIT),
+        "Each sheet file must be between 1 byte and 32 MiB"
+    );
+    let doc: SheetDoc = serde_json::from_slice(manifest)?;
+    ensure!(
+        doc.version == 1
+            && valid_name(&doc.name)
+            && doc.image == format!("{}_sheet.png", doc.name)
+            && doc.pixels_per_unit.is_finite()
+            && doc.pixels_per_unit > 0.0
+            && matches!(doc.filter_mode.as_str(), "point" | "bilinear")
+            && !doc.frames.is_empty()
+            && !doc.animations.is_empty(),
+        "Invalid sheet manifest"
+    );
+    let dimensions = image::ImageReader::with_format(Cursor::new(atlas), image::ImageFormat::Png)
+        .into_dimensions()?;
+    ensure!(
+        dimensions == (doc.width, doc.height) && doc.width <= 8192 && doc.height <= 8192,
+        "Atlas dimensions changed"
+    );
+    let mut names = HashSet::new();
+    for frame in &doc.frames {
+        let bottom = frame
+            .y
+            .checked_add(frame.h)
+            .filter(|&end| end <= doc.height);
+        ensure!(
+            valid_name(&frame.name)
+                && names.insert(frame.name.as_str())
+                && frame.w > 0
+                && frame.h > 0
+                && frame
+                    .x
+                    .checked_add(frame.w)
+                    .is_some_and(|end| end <= doc.width)
+                && bottom.is_some_and(
+                    |end| frame.unity_rect == [frame.x, doc.height - end, frame.w, frame.h]
+                )
+                && frame.pivot.iter().all(|v| (0.0..=1.0).contains(v)),
+            "Invalid sheet frame"
+        );
+    }
+    let mut actions = HashSet::new();
+    for action in &doc.animations {
+        ensure!(
+            valid_name(&action.name)
+                && actions.insert(action.name.as_str())
+                && action.fps.is_finite()
+                && action.fps > 0.0
+                && !action.frames.is_empty()
+                && action
+                    .frames
+                    .iter()
+                    .all(|frame| names.contains(frame.as_str())),
+            "Invalid sheet animation"
+        );
+    }
+    Ok(doc)
+}
+
+pub(super) fn require_new_destinations(root: &Path, destinations: &[String]) -> Result<()> {
+    let repo = git2::Repository::open(root)?;
+    let tree = repo.head()?.peel_to_tree()?;
+    for dest in destinations {
+        for relative in [dest.clone(), format!("{dest}.meta")] {
+            let (path, normalized) = resolve_in_root(root, &relative)?;
+            let mut parent = path.parent().context("Missing sheet destination folder")?;
+            while parent != root {
+                match parent.symlink_metadata() {
+                    Ok(info) => ensure!(info.is_dir(), "Invalid sheet destination folder"),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.into()),
+                }
+                parent = parent.parent().context("Invalid sheet destination")?;
+            }
+            ensure!(
+                relative == normalized
+                    && tree
+                        .get_path(Path::new(&relative))
+                        .is_err_and(|e| e.code() == git2::ErrorCode::NotFound)
+                    && path
+                        .symlink_metadata()
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
+                "A sheet destination or its Unity metadata already exists. Inspect it in Project."
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Stage the exact files from a prepared visual preview as one Forge review.
+pub fn stage_sprite_sheet(
+    root: &Path,
+    origin: &Origin,
+    atlas: &[u8],
+    atlas_sha256: &str,
+    manifest: &[u8],
+    manifest_sha256: &str,
+) -> Result<Pending> {
+    ensure!(
+        origin
+            .source
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("png")),
+        "Choose a PNG source in Project"
+    );
+    let q = open(root)?;
+    let base = import::target(&q.root)?.context("A named project branch is required")?;
+    ensure!(
+        import::recovery::journal(&q.root)?.is_none(),
+        "Resolve the earlier import before staging"
+    );
+    ensure!(
+        digest(&read_source(&q.root, &origin.source)?) == origin.sha256,
+        "Source changed. Rebuild the sheet before staging."
+    );
+    ensure!(
+        digest(atlas) == atlas_sha256 && digest(manifest) == manifest_sha256,
+        "The prepared sheet changed. Rebuild the preview."
+    );
+    let doc = validate(atlas, manifest)?;
+    let sheet = Sheet {
+        name: doc.name,
+        manifest_sha256: manifest_sha256.into(),
+    };
+    let rel = sheet.path(origin, atlas_sha256)?;
+    let json = rel
+        .strip_suffix(".png")
+        .context("Invalid atlas name")?
+        .to_owned()
+        + ".json";
+    let kind = AssetKind::Sprite;
+    require_new_destinations(
+        &q.root,
+        &[
+            destination_for(kind, SERIES, &rel)?,
+            destination_for(kind, SERIES, &json)?,
+        ],
+    )?;
+    require_no_pending(&q, origin, &rel)?;
+    let dir = staging_directory(&q.root, &rel)?;
+    let atlas_path = q.root.join(&rel);
+    let json_path = q.root.join(&json);
+    // An interrupted write can be resumed only with both of the same hashes
+    // and no recorded pending review. Unrelated or changed files stay in place.
+    for entry in fs::read_dir(&dir)? {
+        let entry = entry?;
+        let expected = if entry.path() == atlas_path {
+            atlas_sha256
+        } else if entry.path() == json_path {
+            manifest_sha256
+        } else {
+            bail!("Unexpected file in sheet staging. Inspect it before retrying.");
+        };
+        ensure!(
+            entry.file_type()?.is_file()
+                && entry.metadata()?.len() <= LIMIT
+                && sha256_file(&entry.path())? == expected,
+            "The sheet staging folder contains changed bytes"
+        );
+    }
+    for (path, bytes) in [(&atlas_path, atlas), (&json_path, manifest)] {
+        if !path.try_exists()? {
+            write_staged(&dir, path, bytes)?;
+        }
+    }
+    let report = serde_json::json!({
+        "manualVariant": origin,
+        (REPORT): sheet,
+        "stagedBranch": base.branch,
+        "stagedHead": base.head,
+        "previous": null,
+    });
+    let verified = submission_report(&q.root, &rel, &report)?;
+    let files = serde_json::from_value::<Vec<IncludedFile>>(verified[IMPORT_FILES].clone())?;
+    sheet.verify_companions(&files)?;
+    let id = q.db.insert_review_item(
+        SERIES,
+        None,
+        kind,
+        kind.owner(),
+        &q.root,
+        &rel,
+        &report,
+        false,
+        "Sprite sheet and manifest · human approval required",
+        &[],
+        atlas_sha256,
+    )?;
+    pending(&q, q.db.review_item(id)?.context("Missing sheet review")?)
+}

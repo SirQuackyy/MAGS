@@ -568,6 +568,10 @@ pub(super) struct Browser {
     feedback: Option<Entity<TextInput>>,
 }
 impl Browser {
+    pub(super) fn inspecting_forge(&self) -> bool {
+        self.tool_set && self.previous == Some(Tab::Forge)
+    }
+
     #[cfg(debug_assertions)]
     pub(super) fn linked_frame(&self) -> Option<usize> {
         self.linked_clip.then_some(self.frame)

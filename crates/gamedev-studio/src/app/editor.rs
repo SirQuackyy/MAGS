@@ -1714,7 +1714,10 @@ impl StudioApp {
         } else if visible {
             e.project.animate(cx);
         }
-        if self.tab != Tab::Forge && e.variants.active() {
+        if self.tab != Tab::Forge
+            && !(self.tab == Tab::Review && e.outputs.inspecting_forge())
+            && e.variants.active()
+        {
             e.variants.close(cx);
         }
         if self.tab != Tab::Review && e.outputs.root.is_some() {

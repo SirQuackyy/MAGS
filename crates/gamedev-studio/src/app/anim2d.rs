@@ -28,6 +28,7 @@ pub struct Anim2dUi {
     frame: Option<PathBuf>,
     packed_sheet: Option<sheet::PackedSheet>,
     sheet_pending: Option<String>,
+    sheet_staging: Option<String>,
     sheet_error: Option<(String, String)>,
     list: Vec<SpecEntry>,
     selected: Option<String>,

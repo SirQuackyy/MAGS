@@ -46,6 +46,7 @@ impl Take {
 
 pub(super) struct Set {
     pub detached: bool,
+    pub packed_sheet: bool,
     pub tiling: bool,
     pub tile_ready: bool,
     pub source: PathBuf,
@@ -164,6 +165,10 @@ fn tint_glb(source: &[u8], tint: [f32; 3]) -> Result<Vec<u8>> {
 }
 
 fn png(bytes: &[u8]) -> Result<image::RgbaImage> {
+    read_png(bytes, 4096, 96 * 1024 * 1024)
+}
+
+fn read_png(bytes: &[u8], max_side: u32, max_bytes: u64) -> Result<image::RgbaImage> {
     // APNG and high-bit-depth sources must not silently become single 8-bit frames.
     ensure!(
         bytes.get(24) == Some(&8) && matches!(bytes.get(25), Some(2 | 6)),
@@ -182,9 +187,9 @@ fn png(bytes: &[u8]) -> Result<image::RgbaImage> {
     }
     let mut reader = image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png);
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(4096);
-    limits.max_image_height = Some(4096);
-    limits.max_alloc = Some(96 * 1024 * 1024);
+    limits.max_image_width = Some(max_side);
+    limits.max_image_height = Some(max_side);
+    limits.max_alloc = Some(max_bytes);
     reader.limits(limits);
     let decoded = reader.decode()?;
     ensure!(
@@ -360,9 +365,18 @@ pub(super) fn build(
     if let Some(p) = pending {
         if let Ok(bytes) = original.as_ref() {
             if forge::digest(bytes) == p.origin.sha256 {
-                if let Ok(set) =
-                    decode_family(source.clone(), bytes, false, previous.as_deref(), tiling)
-                {
+                if p.is_sprite_sheet() {
+                    let atlas = forge::staged_preview(root, p)?;
+                    return decode_family(source, bytes, false, None, false, Some(&atlas));
+                }
+                if let Ok(set) = decode_family(
+                    source.clone(),
+                    bytes,
+                    false,
+                    previous.as_deref(),
+                    tiling,
+                    None,
+                ) {
                     if set.takes.iter().any(|t| t.sha == p.item.sha256) {
                         return Ok(set);
                     }
@@ -371,7 +385,7 @@ pub(super) fn build(
         }
         return decode(source, &forge::staged_preview(root, p)?, true, None);
     }
-    decode_family(source, &original?, false, previous.as_deref(), tiling)
+    decode_family(source, &original?, false, previous.as_deref(), tiling, None)
 }
 pub(super) fn decode(
     source: PathBuf,
@@ -379,7 +393,7 @@ pub(super) fn decode(
     detached: bool,
     previous: Option<&[u8]>,
 ) -> Result<Set> {
-    decode_family(source, bytes, detached, previous, false)
+    decode_family(source, bytes, detached, previous, false, None)
 }
 
 fn decode_family(
@@ -388,6 +402,7 @@ fn decode_family(
     detached: bool,
     previous: Option<&[u8]>,
     tiling: bool,
+    packed_atlas: Option<&[u8]>,
 ) -> Result<Set> {
     let ext = source
         .extension()
@@ -403,7 +418,7 @@ fn decode_family(
     let temp = tempfile::tempdir()?;
     let mut takes: Vec<Take> = vec![];
     let mut audio_scale = None;
-    let picture = if kind == AssetKind::Sprite {
+    let picture = if kind == AssetKind::Sprite && packed_atlas.is_none() {
         Some(png(&bytes)?)
     } else {
         None
@@ -415,6 +430,8 @@ fn decode_family(
     );
     let count = if detached {
         1
+    } else if packed_atlas.is_some() {
+        2
     } else {
         4 + usize::from(previous.is_some())
     };
@@ -440,6 +457,12 @@ fn decode_family(
                 }
                 .to_owned(),
                 std::borrow::Cow::Borrowed(bytes),
+            )
+        } else if let Some(atlas) = packed_atlas {
+            (
+                "Packed atlas",
+                "Sprite sheet · paired manifest".into(),
+                std::borrow::Cow::Borrowed(atlas),
             )
         } else if tiling {
             let (name, detail, data) =
@@ -475,7 +498,11 @@ fn decode_family(
         let mut mips = None;
         let preview = match kind {
             AssetKind::Sprite => {
-                let pixels = png(&body)?;
+                let pixels = if packed_atlas.is_some() {
+                    read_png(&body, 8192, 320 * 1024 * 1024)?
+                } else {
+                    png(&body)?
+                };
                 if tiling && (i != 4 || self::tile_ready(&pixels)) {
                     let (caption, preview) = repeat_view(pixels)?;
                     info = caption;
@@ -488,7 +515,7 @@ fn decode_family(
                     );
                     let picture = image::DynamicImage::ImageRgba8(pixels);
                     let preview = picture.thumbnail(1024, 768).into_rgba8();
-                    if !tiling {
+                    if !tiling && packed_atlas.is_none() {
                         mips = super::mips::Mips::prepare(picture.into_rgba8());
                     }
                     preview
@@ -586,6 +613,7 @@ fn decode_family(
         });
     }
     Ok(Set {
+        packed_sheet: packed_atlas.is_some(),
         tiling,
         tile_ready,
         detached,
