@@ -4167,6 +4167,8 @@ private struct WorkflowFilm:View {
                             Label("Watch · "+String(Int(cut.duration ?? 0))+"s · "+(cut.voice ?? ""),systemImage:"play.fill")
                         }.disabled(busy)
                     }
+                } else if cloud && cut.awaitingVerification {
+                    Label("Cloud video result could not be verified. MAGS will check this render again.",systemImage:"clock.badge.exclamationmark").font(.footnote)
                 } else if processing {
                     Label((cut.state=="rendering" ? "Rendering · ":"Queued · ")+(cloud ? "Cloud":studio.desktopName(feed)),systemImage:"clock")
                 } else {Text("The render stopped. A new request is needed.").font(.footnote)}

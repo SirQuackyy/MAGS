@@ -23,14 +23,14 @@ import Foundation
             objects[part.digest]=part
         }
         let blocks=objects
-        func transport(corrupt:String?=nil)->Transport {
+        func transport(corrupt:String?=nil,filmResponse:Data=receipt)->Transport {
             Transport(profile:profile,token:"offline-fixture") { request in
                 let path=request.url!.path
                 let bytes:Data
                 if path.hasSuffix("/desktop-requests/"+fixture.scope+"/"+fixture.feed) {
                     let body=try JSONSerialization.jsonObject(with:request.httpBody!) as! [String:String]
                     precondition(body["op"]=="cloud-film-get" && body["idea"]==cut.idea)
-                    bytes=receipt
+                    bytes=filmResponse
                 } else {
                     let part=request.url!.lastPathComponent
                     guard path.hasSuffix("/objects/"+fixture.scope+"/"+part),let block=blocks[part] else{throw Issue.invalid}
@@ -46,7 +46,14 @@ import Foundation
             }
         }
         let api=transport()
+        let pendingReceipt=try JSONSerialization.data(withJSONObject:[
+            "capable":true,"cut":["id":cut.id,"idea":cut.idea,"mode":"narrate",
+                                  "state":"rendering","receipt":"unverified"]
+        ])
+        let pending=try await transport(filmResponse:pendingReceipt).film(cut.idea,feed:fixture.feed,scope:fixture.scope,cloud:true)
+        precondition(pending.cut?.awaitingVerification==true)
         let live=try await api.film(cut.idea,feed:fixture.feed,scope:fixture.scope,cloud:true)
+        precondition(live.cut?.awaitingVerification==false)
         let movie=try await api.movie(live.cut!,scope:fixture.scope)
         defer { try? FileManager.default.removeItem(at:movie) }
         let downloaded=try Data(contentsOf:movie)

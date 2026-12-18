@@ -888,6 +888,8 @@ struct FilmFeed:Decodable {
     struct Cut:Decodable {
         let id:String,idea:String,state:String,mode:String
         let hash:String?,bytes:Int?,parts:[String]?,duration:Double?,voice:String?
+        let receipt:String?
+        var awaitingVerification:Bool {state=="rendering" && receipt=="unverified"}
         func valid(_ workflow:String)->Bool {
             guard id.isDigest, idea==workflow, ["preview","narrate"].contains(mode),
                   ["requested","queued","rendering","failed","interrupted","ready"].contains(state) else {return false}
