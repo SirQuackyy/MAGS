@@ -1,6 +1,8 @@
 //! Verify a hosted candidate from its pinned ref in an isolated bare store.
 use super::*;
 mod transfer;
+mod session;
+pub use session::HostedSession;
 pub use transfer::{fetch_hosted_candidate, HostedCandidate};
 
 #[derive(Debug, Deserialize)]

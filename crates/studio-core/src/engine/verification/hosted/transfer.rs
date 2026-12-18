@@ -9,7 +9,7 @@ impl HostedCandidate {
     }
 }
 
-fn github_remote(repository: &str) -> Result<String> {
+pub(super) fn github_remote(repository: &str) -> Result<String> {
     let (owner, name) = repository.split_once('/').context("Invalid registered repository")?;
     ensure!(
         [owner, name].into_iter().all(|part| {

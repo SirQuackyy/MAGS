@@ -650,13 +650,14 @@ pub(super) fn companion_grant(root: &Path, expected: &(String,String)) -> Result
     let (token, _)=authorize(None,false)?;
     let me=call(&token, "me",None)?;
     check_project(&me,&expected.0,&expected.1)?;
+    let repository=projects(&me)?.into_iter().find(|row|row.id==expected.1).context("unknown project")?.repo;
     let row=me["projects"].as_array().context("projects")?.iter()
         .find(|r| r["projectId"]==expected.1).context("unknown project")?;
     let name=row["workspace"].as_str().context("missing workspace")?;
     ensure!(super::valid_workspace(name));
     ensure!(me["devices"].as_array().context("devices")?.iter().any(|d|d["current"]==true));
     ensure!(binding(root).as_ref()==Some(expected) && !studio_core::config::account_migration_held(root));
-    Ok(json!({"owner":expected.0,"project":expected.1,"workspace":name,"access":token}))
+    Ok(json!({"owner":expected.0,"project":expected.1,"workspace":name,"access":token,"repository":repository}))
 }
 #[cfg(any(windows, target_os = "macos"))]
 pub fn sync(engine: Engine, rt: tokio::runtime::Handle) -> Result<()> {

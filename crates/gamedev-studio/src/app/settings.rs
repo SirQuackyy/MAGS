@@ -743,6 +743,7 @@ impl SessionHost {
 #[cfg(target_os="macos")]
 impl SessionHost {
     fn companion(&self,root:&std::path::Path) {
+        use anyhow::Context;
         let Some(studio)=self.backend.engines.get(root).filter(|s|s.paths.root==root && !s.draining()) else{return};
         let Some(expected)=account::binding(root) else{return};
         let Ok(exe)=std::env::current_exe() else{return};
@@ -776,6 +777,7 @@ impl SessionHost {
                 let mut report_job:Option<tokio::task::JoinHandle<serde_json::Value>>=None;
                 let mut next_report=std::time::Instant::now();
                 let mut sync_failures=crate::backend::preferences::Values::new();
+                let mut verifier=studio_core::engine::HostedSession::new(root.clone());
                 let mut lines=BufReader::new(child.stdout.take().unwrap()).lines();
                 loop {
                     let line=tokio::time::timeout(std::time::Duration::from_secs(3),lines.next_line()).await;
@@ -783,6 +785,7 @@ impl SessionHost {
                         && !studio_core::config::account_migration_held(&root)
                         && b.engines.get(&root).is_some_and(|v|std::sync::Arc::ptr_eq(&v,&studio)&&!v.draining())
                         && state.lock().unwrap().get(&root).is_some_and(|v|v.companion_open&&v.connected));
+                    verifier.configure(&studio.config().unity);
                     let Ok(line)=line else{continue};
                     let Some(line)=line? else{break};
                     if let Some(nonce)=line.strip_prefix("MAGS_ACCOUNT_TOKEN "){
@@ -790,6 +793,9 @@ impl SessionHost {
                         let key=expected.clone();
                         let folder=root.clone();
                         let mut grant=tokio::task::spawn_blocking(move||account::companion_grant(&folder,&key)).await??;
+                        let repository=grant.as_object_mut().and_then(|row|row.remove("repository"))
+                            .context("Missing authorized project repository")?;
+                        verifier.authorize_repository(repository.as_str().context("Invalid authorized project repository")?)?;
                         grant["request"]=serde_json::Value::String(nonce.into());
                         let mut bytes=serde_json::to_vec(&grant)?;
                         bytes.push(b'\n');
@@ -826,6 +832,12 @@ impl SessionHost {
                         }
                         continue;
                     }
+                    if line.starts_with("MAGS_VERIFICATION_") {
+                        if watching && verifier.handle_message(&line).await.is_err() {
+                            b.log(Level::Warn,"verification","Hosted verification command could not be applied.");
+                        }
+                        continue;
+                    }
                     if let Some(nonce) = line.strip_prefix("MAGS_DESKTOP_REVIEW ") {
                         // Transient, adapter-initiated exchange. Tool arguments must
                         // never become a project file, database entry, or log line.
@@ -833,6 +845,9 @@ impl SessionHost {
                             if let Some(pipe) = review_pipe.as_mut() {
                                 let mut response = serde_json::json!({"nonce":nonce, "tool":null});
                                 if let Some(active) = b.engines.get(&root).filter(|s| s.paths.root == root && std::sync::Arc::ptr_eq(s, &studio)) {
+                                    if watching {
+                                        if let Some(ready)=verifier.status().await {response["verification"]=ready;}
+                                    }
                                     response["cloudEdit"]=state.lock().unwrap().get(&root).and_then(|v|v.cloud_edit.clone()).unwrap_or_default();
                                     response["preferences"]=serde_json::json!(crate::backend::preferences::values(&b.config()));
                                     response["settingsFailed"]=serde_json::json!(&sync_failures);
@@ -962,6 +977,7 @@ impl SessionHost {
                     }
                 }
 
+                drop(verifier);
                 anyhow::ensure!(child.wait().await?.success());
                 Ok(())
             }.await;
