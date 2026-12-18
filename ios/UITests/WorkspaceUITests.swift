@@ -234,11 +234,40 @@ final class WorkspaceUITests:XCTestCase {
         button("Activity").tap()
         XCTAssertTrue(app.staticTexts["Latest update"].waitForExistence(timeout:10))
     }
+    func testProjectEngine(){
+        button("editor.tab.Files").tap()
+        button("Project graph").tap()
+        XCTAssertTrue(app.staticTexts["Checkpoint 17"].firstMatch.waitForExistence(timeout:12))
+        shot("Project graph")
+        let field=app.textFields.firstMatch
+        field.tap()
+        field.typeText("CrewMotor\n")
+        let hit=app.buttons.containing(NSPredicate(format:"label CONTAINS %@", "CrewMotor.cs")).firstMatch
+        XCTAssertTrue(hit.waitForExistence(timeout:10))
+        hit.tap()
+        XCTAssertTrue(app.navigationBars["Dependencies"].waitForExistence(timeout:10))
+        shot("File relationships")
+        let asset=app.buttons.containing(NSPredicate(format:"label CONTAINS %@", "Crew.prefab")).firstMatch
+        XCTAssertTrue(asset.waitForExistence(timeout:10))
+        asset.tap()
+        button("View saved hierarchy").tap()
+        let root=app.buttons.containing(NSPredicate(format:"label CONTAINS %@", "Crew")).firstMatch
+        XCTAssertTrue(root.waitForExistence(timeout:10))
+        root.tap()
+        XCTAssertTrue(app.staticTexts["CrewMotor"].firstMatch.waitForExistence(timeout:10))
+        shot("Saved object")
+        for _ in 0..<4 { app.navigationBars.buttons.firstMatch.tap() }
+        XCTAssertTrue(app.navigationBars["Project graph"].exists)
+        app.swipeUp()
+        XCTAssertFalse(app.buttons["Unity comparisons"].exists)
+    }
+
     func testConnections(){
         button("Project options").tap()
         button("Connections").tap()
         XCTAssertTrue(app.navigationBars["Connections"].waitForExistence(timeout:12))
         XCTAssertFalse(app.buttons["Approve Mac sign-in"].exists)
+        XCTAssertFalse(app.buttons["Unity comparisons"].exists)
         XCTAssertTrue(app.staticTexts["Mac connections"].exists)
         XCTAssertTrue(app.staticTexts["Cloud files can be up to date while Mac controls are unavailable."].exists)
         shot("Connections")
