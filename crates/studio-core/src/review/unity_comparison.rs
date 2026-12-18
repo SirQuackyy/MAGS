@@ -142,7 +142,7 @@ fn metadata(
     let target = format!("{}.meta", plan.files[index].destination);
     let staged = Path::new(&item.path);
     let read_meta = |path: &Path, sha: &str| read_exact(&item.worktree, path, sha, MAX_METADATA);
-    match plan.importer_for(index).context("Missing importer plan")? {
+    let supplied = match plan.importer_for(index).context("Missing importer plan")? {
         ImporterPlan::Generate => Ok(None),
         ImporterPlan::Retain(sha) => read_meta(Path::new(&target), sha).map(Some),
         ImporterPlan::Included(meta) if current => meta
@@ -155,7 +155,14 @@ fn metadata(
             &meta.proposed.sha256,
         )
         .map(Some),
-    }
+    }?;
+    let asset = &plan.files[index].destination;
+    // The Git plan retains the sidecar hash and GUID. A generated identity
+    // has no configured importer settings to replay at a different path.
+    Ok(supplied.filter(|bytes| {
+        !asset.starts_with("Assets/_Project/Art/Models/")
+            || !crate::unity_meta::is_generated_file_meta(asset, bytes)
+    }))
 }
 
 fn read_side(
@@ -331,6 +338,7 @@ pub fn read(
     let matches = |input: &Input, saved: &Measurement| {
         saved.resources == resource_hashes(&input.resources)
             && saved.copied_metadata == input.metadata.is_some()
+            && linked_measurements_match(&saved.properties, &saved.resources)
     };
     Ok((matches(&snapshot.proposed, &report.proposed)
         && snapshot
@@ -339,6 +347,12 @@ pub fn read(
             .zip(report.current.as_ref())
             .is_none_or(|(input, saved)| matches(input, saved)))
     .then_some(report))
+}
+
+fn linked_measurements_match(properties: &Value, resources: &BTreeMap<String, String>) -> bool {
+    properties["linkedTextures"].as_object().is_none_or(|textures| {
+        textures.keys().all(|name| resources.contains_key(name))
+    })
 }
 
 pub fn record(
@@ -366,6 +380,10 @@ pub fn record(
             (resources.is_empty() && result.get("resources").is_none())
                 || result["resources"] == serde_json::to_value(&resources)?,
             "Unity did not verify the reviewed linked files."
+        );
+        ensure!(
+            linked_measurements_match(&properties, &resources),
+            "Unity reported measurements for an unreviewed linked texture."
         );
         Ok(Measurement {
             properties,

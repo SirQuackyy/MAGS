@@ -325,13 +325,22 @@ fn topo_order(nodes: &[Node]) -> Vec<usize> {
 
 /// Load `.glb`, `.gltf` or `.fbx`.
 pub fn load_scene(path: &Path) -> Result<Scene> {
+    load_scene_inner(path, false)
+}
+
+/// Load a model already materialized with its verified sibling resources.
+pub fn load_reviewed_scene(path: &Path) -> Result<Scene> {
+    load_scene_inner(path, true)
+}
+
+fn load_scene_inner(path: &Path, linked_maps: bool) -> Result<Scene> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
     match ext.as_str() {
-        "gltf" | "glb" => load_gltf(path, None).with_context(|| format!("loading glTF {}", path.display())),
+        "gltf" | "glb" => load_gltf(path, None, linked_maps).with_context(|| format!("loading glTF {}", path.display())),
         "fbx" => load_fbx(path).with_context(|| format!("loading FBX {}", path.display())),
         other => bail!("unsupported mesh format '.{other}' (expected .glb, .gltf or .fbx)"),
     }
@@ -341,7 +350,7 @@ pub fn load_scene(path: &Path) -> Result<Scene> {
 // glTF
 // ---------------------------------------------------------------------------
 
-pub(crate) fn load_gltf(path: &Path, mut review: Option<&mut crate::topology::UvSets>) -> Result<Scene> {
+pub(crate) fn load_gltf(path: &Path, mut review: Option<&mut crate::topology::UvSets>, linked_maps: bool) -> Result<Scene> {
     let gltf::Gltf { document, blob } = gltf::Gltf::open(path)?;
     let base = path.parent();
     let format = if blob.is_some() { SourceFormat::Glb } else { SourceFormat::Gltf };
@@ -385,6 +394,9 @@ pub(crate) fn load_gltf(path: &Path, mut review: Option<&mut crate::topology::Uv
         .collect();
 
     let mut maps = crate::base_maps::Decoder::default();
+    if linked_maps {
+        maps.verified_folder = base.map(Path::to_path_buf);
+    }
     let mut first = 0;
     // Meshes (one Mesh per glTF mesh instance node; primitives merged)
     let mut meshes = Vec::new();
@@ -657,13 +669,13 @@ fn image_dims_from_file(path: &Path) -> Option<(u32, u32)> {
     image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_dimensions().ok()
 }
 
-fn percent_decode(s: &str) -> String {
+pub(super) fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+            if let Some(v) = std::str::from_utf8(&bytes[i + 1..i + 3]).ok().and_then(|digits| u8::from_str_radix(digits, 16).ok()) {
                 out.push(v);
                 i += 3;
                 continue;

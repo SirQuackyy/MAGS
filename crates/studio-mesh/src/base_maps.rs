@@ -1,10 +1,13 @@
-//! Bounded embedded glTF color maps. A primitive owns its UV stream even when
+//! Bounded embedded and reviewed linked glTF color maps. A primitive owns its UV stream even when
 //! multiple materials share a name, image or vertex accessor.
 mod filter;
 use glam::{Vec2, Vec4};
 use gltf::texture::{MagFilter, WrappingMode as Wrap};
 use image::{GenericImageView, RgbaImage};
-use std::{collections::HashMap, io::Cursor, ops::Range, sync::Arc};
+use std::{
+    borrow::Cow, collections::HashMap, fs::File, io::{Cursor, Read},
+    ops::Range, path::{Component, Path, PathBuf}, sync::Arc,
+};
 
 #[derive(Debug, Clone)]
 pub(crate) struct Surface {
@@ -26,6 +29,7 @@ pub(crate) struct Surface {
 
 #[derive(Default)]
 pub(crate) struct Decoder {
+    pub(super) verified_folder: Option<PathBuf>,
     chains: HashMap<usize, Arc<[RgbaImage]>>,
     images: HashMap<usize, Option<Arc<RgbaImage>>>,
     pixels: u64,
@@ -63,6 +67,43 @@ pub(crate) fn decode(data: &[u8], budget: &mut u64) -> Option<Arc<RgbaImage>> {
     Some(Arc::new(img.into_rgba8()))
 }
 
+fn image_bytes<'a>(
+    source: gltf::image::Source<'_>,
+    buffers: &'a [gltf::buffer::Data],
+    verified_folder: Option<&Path>,
+) -> Option<Cow<'a, [u8]>> {
+    match source {
+        gltf::image::Source::View { view, .. }
+            if matches!(view.buffer().source(), gltf::buffer::Source::Bin) =>
+        {
+            buffers.get(view.buffer().index())?
+                .get(view.offset()..view.offset().checked_add(view.length())?)
+                .map(Cow::Borrowed)
+        }
+        gltf::image::Source::Uri { uri, .. } => {
+            let folder = verified_folder?;
+            let name = super::scene::percent_decode(uri);
+            let mut parts = Path::new(&name)
+                .components()
+                .filter(|part| *part != Component::CurDir);
+            let Component::Normal(name) = parts.next()? else { return None };
+            if parts.next().is_some() {
+                return None;
+            }
+            let path = folder.join(name);
+            let meta = path.symlink_metadata().ok()?;
+            const MAX_BYTES: u64 = 32 * 1024 * 1024;
+            if !meta.is_file() || meta.len() > MAX_BYTES {
+                return None;
+            }
+            let mut bytes = Vec::new();
+            File::open(path).ok()?.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
+            Some(Cow::Owned(bytes))
+        }
+        _ => None,
+    }
+}
+
 impl Decoder {
     pub fn add(
         &mut self,
@@ -83,12 +124,6 @@ impl Decoder {
         let tex = info.texture();
         let source = tex.source();
         let index = source.index();
-        let gltf::image::Source::View { view, .. } = source.source() else {
-            return;
-        };
-        if !matches!(view.buffer().source(), gltf::buffer::Source::Bin) {
-            return;
-        }
         let transform = info.texture_transform();
         let channel = transform
             .as_ref()
@@ -100,16 +135,11 @@ impl Decoder {
         {
             return;
         }
-        let Some(data) = buffers
-            .get(view.buffer().index())
-            .and_then(|b| b.get(view.offset()..view.offset().saturating_add(view.length())))
-        else {
-            return;
-        };
-        let Some(pixels) = self
-            .images
-            .entry(index)
-            .or_insert_with(|| decode(data, &mut self.pixels))
+        let folder = self.verified_folder.as_deref();
+        let budget = &mut self.pixels;
+        let Some(pixels) = self.images.entry(index)
+            .or_insert_with(|| image_bytes(source.source(), buffers, folder)
+                .and_then(|data| decode(&data, budget)))
             .clone()
         else {
             return;
@@ -300,5 +330,26 @@ mod tests {
         assert!(decode(&bytes, &mut budget).is_none());
         assert_eq!(budget, 16_777_213);
         assert!(decode(&bytes, &mut 0).is_some());
+    }
+}
+
+#[cfg(test)]
+mod linked_tests {
+    use super::*;
+
+    #[test]
+    fn linked_texture_bytes_require_a_verified_folder_and_a_regular_sibling() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        std::fs::write(root.join("Swatch Color.png"), b"reviewed").unwrap();
+        let doc = gltf::Gltf::from_slice(
+            br#"{"asset":{"version":"2.0"},"images":[{"uri":"Swatch%20Color.png"},{"uri":"../Swatch%20Color.png"}]}"#,
+        ).unwrap();
+        let mut images = doc.images();
+        let source = images.next().unwrap().source();
+        assert!(image_bytes(source, &[], None).is_none());
+        let source = doc.images().next().unwrap().source();
+        assert_eq!(image_bytes(source, &[], Some(root)).unwrap().as_ref(), b"reviewed");
+        assert!(image_bytes(images.next().unwrap().source(), &[], Some(root)).is_none());
     }
 }

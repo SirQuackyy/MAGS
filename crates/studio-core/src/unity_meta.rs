@@ -20,6 +20,12 @@ pub(crate) fn meta_for_file(guid: &str) -> String {
     format!("fileFormatVersion: 2\nguid: {guid}\n")
 }
 
+pub(crate) fn is_generated_file_meta(rel: &str, bytes: &[u8]) -> bool {
+    let expected = meta_for_file(&deterministic_guid(rel));
+    bytes == expected.as_bytes()
+        || (bytes.len() == expected.len() + 2 && bytes == expected.replace('\n', "\r\n").as_bytes())
+}
+
 pub(crate) fn meta_for_folder(guid: &str) -> String {
     format!(
         "fileFormatVersion: 2\nguid: {guid}\nfolderAsset: yes\nDefaultImporter:\n  externalObjects: {{}}\n  userData: \n  assetBundleName: \n  assetBundleVariant: \n"

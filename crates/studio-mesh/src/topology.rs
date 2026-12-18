@@ -197,11 +197,25 @@ impl UvSource {
 pub fn load_for_inspection(
     path: &std::path::Path,
 ) -> anyhow::Result<(std::sync::Arc<crate::Scene>, UvSource)> {
+    inspect_scene(path, false)
+}
+
+/// Inspect a private Review snapshot with its verified sibling textures.
+pub fn load_reviewed_for_inspection(
+    path: &std::path::Path,
+) -> anyhow::Result<(std::sync::Arc<crate::Scene>, UvSource)> {
+    inspect_scene(path, true)
+}
+
+fn inspect_scene(
+    path: &std::path::Path,
+    linked_maps: bool,
+) -> anyhow::Result<(std::sync::Arc<crate::Scene>, UvSource)> {
     let mut sets = UvSets {
         materials: Some(materials::Maps::default()),
         ..UvSets::default()
     };
-    let scene = std::sync::Arc::new(crate::scene::load_gltf(path, Some(&mut sets))?);
+    let scene = std::sync::Arc::new(crate::scene::load_gltf(path, Some(&mut sets), linked_maps)?);
     let source = UvSource {
         scene: scene.clone(),
         sets: sets.complete(),
@@ -218,7 +232,7 @@ pub struct UvReview {
 /// The ordinary scene loader does not allocate review maps.
 pub fn load_for_review(path: &std::path::Path) -> anyhow::Result<(crate::Scene, UvReview)> {
     let mut sets = UvSets::default();
-    let scene = crate::scene::load_gltf(path, Some(&mut sets))?;
+    let scene = crate::scene::load_gltf(path, Some(&mut sets), false)?;
     let review = sets.inspect(&scene.meshes);
     Ok((scene, review))
 }

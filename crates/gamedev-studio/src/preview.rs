@@ -308,7 +308,7 @@ impl AssetPreview {
     }
 
     /// Preserve the review camera or audio cue while changing the previewed version.
-    pub(crate) fn switch_version(&mut self, path: PathBuf, kind: AssetKind, cx: &mut Context<Self>) {
+    pub(crate) fn switch_version(&mut self, path: PathBuf, kind: AssetKind, linked_maps: bool, cx: &mut Context<Self>) {
         if self.path.as_ref() == Some(&path) {
             return;
         }
@@ -328,7 +328,7 @@ impl AssetPreview {
             Content::Mesh(m) => Some(m.params.clone()),
             _ => self.review_view.clone(),
         };
-        self.load(path, kind, vec![], Value::Null, cx);
+        self.load_with_reference(path, kind, vec![], Value::Null, None, linked_maps, cx);
         if let Some(session) = &mut self.audio_session {
             session.initial_cue_s = cue;
         }
@@ -384,10 +384,10 @@ impl AssetPreview {
     }
 
     pub fn load(&mut self, path: PathBuf, kind: AssetKind, previews: Vec<PathBuf>, report: Value, cx: &mut Context<Self>) {
-        self.load_with_reference(path, kind, previews, report, None, cx);
+        self.load_with_reference(path, kind, previews, report, None, false, cx);
     }
 
-    pub(crate) fn load_with_reference(&mut self, path: PathBuf, kind: AssetKind, previews: Vec<PathBuf>, report: Value, peer: Option<PathBuf>, cx: &mut Context<Self>) {
+    pub(crate) fn load_with_reference(&mut self, path: PathBuf, kind: AssetKind, previews: Vec<PathBuf>, report: Value, peer: Option<PathBuf>, linked_maps: bool, cx: &mut Context<Self>) {
         if self.path.as_ref() == Some(&path) {
             return;
         }
@@ -405,8 +405,14 @@ impl AssetPreview {
                     let p = path.clone();
                     let loaded = cx.background_executor().spawn(async move {
                         let (scene, uv) = if inspect_uv {
-                            let (scene, source) = studio_mesh::topology::load_for_inspection(&p)?;
+                            let (scene, source) = if linked_maps {
+                                studio_mesh::topology::load_reviewed_for_inspection(&p)?
+                            } else {
+                                studio_mesh::topology::load_for_inspection(&p)?
+                            };
                             (scene, Some(Arc::new(source)))
+                        } else if linked_maps {
+                            (Arc::new(studio_mesh::scene::load_reviewed_scene(&p)?), None)
                         } else {
                             (Arc::new(studio_mesh::scene::load_scene(&p)?), None)
                         };
@@ -475,7 +481,7 @@ impl AssetPreview {
         if m.scene.preview_maps().0 != 0 && !p.wireframe {
             let sampling = m.scene.preview_sampling();
             toggles.push(Self::toggle(cx, "base-maps", "Textures", !p.hide_maps, |p| p.hide_maps = !p.hide_maps)
-                .tooltip(crate::app::tooltip(format!("{sampling} · Toggle embedded base color maps"))));
+                .tooltip(crate::app::tooltip(format!("{sampling} · Toggle base color maps"))));
         }
         if m.scene.nodes.iter().any(|n| n.is_joint) {
             toggles.push(Self::toggle(cx, "skel", "Skeleton", p.show_skeleton, |p| {

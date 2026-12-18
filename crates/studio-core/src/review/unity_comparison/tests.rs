@@ -162,6 +162,54 @@ const BUFFER: &str = "Lantern.bin";
 const SOURCE: &[u8] =
     br#"{"asset":{"version":"2.0"},"buffers":[{"uri":"Lantern.bin","byteLength":4}]}"#;
 
+#[test]
+fn generated_linked_sidecar_keeps_review_identity_without_replaying_importer_settings() -> Result<()> {
+    let repo = crate::worktree::tests::init_repo();
+    let root = repo.path().canonicalize()?;
+    let db = Db::open_in_memory()?;
+    let current = root.join(IMPORTED_MODEL);
+    let staged = root.join(MODEL);
+    fs::create_dir_all(current.parent().unwrap())?;
+    fs::create_dir_all(staged.parent().unwrap())?;
+    let template = br#"{"asset":{"version":"2.0"},"images":[{"uri":"Paint%20Swatch.png"}]}"#;
+    fs::write(&current, template)?;
+    fs::write(&staged, template)?;
+    fs::write(current.with_file_name("Paint Swatch.png"), b"left")?;
+    fs::write(staged.with_file_name("Paint Swatch.png"), b"new!")?;
+    let resource = format!("{}/Paint Swatch.png", IMPORTED_MODEL.rsplit_once('/').unwrap().0);
+    let metadata = current.with_file_name("Paint Swatch.png.meta");
+    let original = crate::unity_meta::meta_for_file(&crate::unity_meta::deterministic_guid(&resource));
+    fs::write(&metadata, &original)?;
+    let id = db.insert_review_item(
+        "fixture", None, AssetKind::Model, Role::Modeling3d, &root, MODEL,
+        &json!({}), true, "", &[], &sha256_file(&staged)?,
+    )?;
+    let row = db.review_item(id)?.unwrap();
+    let plan = import_plan(&row)?;
+    assert!(matches!(plan.importer_for(1), Some(ImporterPlan::Retain(_))));
+    let snapshot = prepare(&db, &row, &plan)?;
+    let measured = |side: &Input, width: u64| {
+        let mut reply = model_reply(side, 1.85);
+        reply["linkedTextures"] = json!({
+            "Paint Swatch.png":{"type":"Texture2D","width":width,"height":width,"bound":true}
+        });
+        reply
+    };
+    let left = snapshot.current.as_ref().unwrap();
+    assert!(!left.resources.contains_key("Paint Swatch.png.meta"));
+    assert!(!snapshot.proposed.resources.contains_key("Paint Swatch.png.meta"));
+    let current_reply = measured(left, 16);
+    let proposed_reply = measured(&snapshot.proposed, 32);
+    let mut foreign = proposed_reply.clone();
+    foreign["linkedTextures"]["Foreign.png"] = proposed_reply["linkedTextures"]["Paint Swatch.png"].clone();
+    assert!(record(&db, &row, &plan, &snapshot, Some(&current_reply), &foreign).is_err());
+    let saved = record(&db, &row, &plan, &snapshot, Some(&current_reply), &proposed_reply)?;
+    assert_eq!(saved.proposed.properties["linkedTextures"]["Paint Swatch.png"]["width"], 32);
+    fs::write(metadata, format!("{original}TextureImporter:\n  textureShape: 2\n"))?;
+    assert!(read(&db, &row, &import_plan(&row)?)?.is_none());
+    Ok(())
+}
+
 fn model_reply(input: &Input, width: f64) -> Value {
     json!({
         "type":"GameObject", "meshes":1, "uniqueMeshes":1, "importedTriangles":4,

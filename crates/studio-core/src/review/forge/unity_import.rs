@@ -27,6 +27,37 @@ fn metadata_digest(root: &Path, r: &ImportReceipt) -> Result<String> {
     Ok(digest(&read_source(root, &path)?))
 }
 
+fn linked_textures(value: &Value) -> Option<Value> {
+    let entries = value.as_object()?;
+    if entries.len() > 64 {
+        return None;
+    }
+    let mut textures = serde_json::Map::new();
+    for (name, texture) in entries {
+        let path = Path::new(name);
+        if path.file_name().and_then(|name| name.to_str()) != Some(name)
+            || name.contains(['/', '\\', ':', '?', '#', '%'])
+            || name.chars().any(char::is_control)
+            || !matches!(path.extension()?.to_str()?, "png" | "jpg" | "jpeg")
+        {
+            return None;
+        }
+        let kind = texture["type"].as_str()?;
+        let bound = texture["bound"].as_bool()?;
+        let info = match kind {
+            "Texture2D" => json!({
+                "type":kind, "bound":bound,
+                "width": texture["width"].as_u64().filter(|n| *n > 0)?,
+                "height": texture["height"].as_u64().filter(|n| *n > 0)?,
+            }),
+            "Cubemap" | "Unavailable" if !bound => json!({"type":kind, "bound":false}),
+            _ => return None,
+        };
+        textures.insert(name.clone(), info);
+    }
+    Some(Value::Object(textures))
+}
+
 pub(in crate::review) fn measured_properties(path: &Path, reply: &Value) -> Option<Value> {
     let positive = |field: &str| reply[field].as_u64().filter(|v| *v > 0);
     Some(match (path.extension()?.to_str()?, reply["type"].as_str()?) {
@@ -49,6 +80,9 @@ pub(in crate::review) fn measured_properties(path: &Path, reply: &Value) -> Opti
             }
             if let Some(width) = reply["widthMetres"].as_f64().filter(|v| v.is_finite() && *v >= 0.) {
                 out["widthMetres"] = json!(width);
+            }
+            if let Some(textures) = reply.get("linkedTextures") {
+                out["linkedTextures"] = linked_textures(textures)?;
             }
             out
         }

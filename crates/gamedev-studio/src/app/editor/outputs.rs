@@ -1169,7 +1169,7 @@ impl StudioApp {
                                         .and_then(|c| c.media.pair.as_ref())
                                         .filter(|pair| kind == AssetKind::Audio && pair.kind == kind)
                                         .map(|pair| pair.path(true).to_owned());
-                                    p.load_with_reference(path, kind, previews, report, audio_reference, cx);
+                                    p.load_with_reference(path, kind, previews, report, audio_reference, preview.is_some(), cx);
                                 }
                             });
                             if kind == AssetKind::Model {

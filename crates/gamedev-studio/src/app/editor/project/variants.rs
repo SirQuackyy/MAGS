@@ -159,7 +159,7 @@ impl Variants {
             }));
             viewer.update(cx, |v, cx| {
                 if v.path.as_ref() != Some(&take.path) {
-                    v.switch_version(take.path.clone(), set.kind, cx);
+                    v.switch_version(take.path.clone(), set.kind, false, cx);
                 }
             });
         }

@@ -140,6 +140,39 @@ fn imported_budget(report: &evidence::Report, limit: u64) -> Div {
         )
 }
 
+fn linked_imports(report: &evidence::Report) -> Option<Div> {
+    let current = report.current.as_ref()
+        .and_then(|side| side.properties["linkedTextures"].as_object());
+    let proposed = report.proposed.properties["linkedTextures"].as_object();
+    let names: std::collections::BTreeSet<_> = [current, proposed].into_iter()
+        .flatten().flat_map(|textures| textures.keys()).collect();
+    if names.is_empty() {
+        return None;
+    }
+    let side = |texture: Option<&Value>| {
+        let text = match texture {
+            Some(value) if value["type"] == "Texture2D" => format!(
+                "{} × {} · {}",
+                value["width"], value["height"],
+                if value["bound"] == true { "Bound" } else { "Unbound" }
+            ),
+            Some(value) if value["type"] == "Cubemap" => "Cubemap".to_owned(),
+            Some(_) => "Unavailable".to_owned(),
+            None => "—".to_owned(),
+        };
+        div().flex_1().min_w_0().text_xs().child(text)
+    };
+    Some(col().gap_1()
+        .child(label("Linked texture import").text_xs())
+        .children(names.into_iter().map(|name| {
+            col().child(label(name.clone()).text_xs().truncate()).child(
+                row().items_start().gap_2()
+                    .child(side(current.and_then(|items| items.get(name))))
+                    .child(side(proposed.and_then(|items| items.get(name))))
+            )
+        })))
+}
+
 impl StudioApp {
     pub(super) fn review_import_check(&self, item: &Item, cx: &mut Context<Self>) -> Option<Div> {
         let review = item.decision_target()?;
@@ -181,6 +214,7 @@ impl StudioApp {
                             Some(&report.proposed),
                         )),
                 )
+                .children(linked_imports(report))
                 .when_some(comparison.verified_triangle_limit(), |card, limit| {
                     card.child(imported_budget(report, limit))
                 })

@@ -158,6 +158,11 @@ namespace Studio.AgentBridge
             CheckScratchResources(path, resources);
             var result = VerifyVariant(verify, scratch: true);
             result["resources"] = CheckScratchResources(path, resources);
+            if (resources.Count > 0 && AssetDatabase.LoadMainAssetAtPath(path) is GameObject model)
+            {
+                var textures = MeasureLinkedTextures(path, model, resources);
+                if (textures.HasValues) result["linkedTextures"] = textures;
+            }
             var importer = AssetImporter.GetAtPath(path);
             if (!importer) throw new CliException("Unity did not load a candidate importer.");
             var package = UnityEditor.PackageManager.PackageInfo.FindForAssembly(importer.GetType().Assembly);
@@ -196,6 +201,39 @@ namespace Studio.AgentBridge
                 hashes[name] = hash;
             }
             return hashes;
+        }
+
+        static JObject MeasureLinkedTextures(string candidate, GameObject model, JObject resources)
+        {
+            string folder = Path.GetDirectoryName(candidate).Replace('\\', '/');
+            var names = resources.Properties().Select(p => p.Name)
+                .Where(name => new[]{".png", ".jpg", ".jpeg"}.Contains(Path.GetExtension(name)));
+            var bound = new System.Collections.Generic.HashSet<Texture>();
+            foreach (var material in model.GetComponentsInChildren<Renderer>(true)
+                .SelectMany(renderer => renderer.sharedMaterials).Where(material => material).Distinct())
+            {
+                foreach (string property in material.GetTexturePropertyNames())
+                {
+                    var texture = material.GetTexture(property);
+                    if (texture) bound.Add(texture);
+                }
+            }
+            var measured = new JObject();
+            foreach (string name in names)
+            {
+                var asset = AssetDatabase.LoadMainAssetAtPath(folder + "/" + name);
+                var info = new JObject { ["bound"] = false };
+                if (asset is Texture2D texture)
+                {
+                    info["type"] = "Texture2D";
+                    info["width"] = texture.width;
+                    info["height"] = texture.height;
+                    info["bound"] = bound.Contains(texture);
+                }
+                else info["type"] = asset is Cubemap ? "Cubemap" : "Unavailable";
+                measured[name] = info;
+            }
+            return measured;
         }
 
         static float? ImportedMeshWidth(GameObject model)

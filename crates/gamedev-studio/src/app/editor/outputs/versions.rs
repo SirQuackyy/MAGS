@@ -330,7 +330,7 @@ impl StudioApp {
             return;
         };
         let path = pair.path(current).to_owned();
-        viewer.update(cx, |v, cx| v.switch_version(path, pair.kind, cx));
+        viewer.update(cx, |v, cx| v.switch_version(path, pair.kind, true, cx));
         b.confirm = false;
         b.media_current = current;
         cx.notify();
