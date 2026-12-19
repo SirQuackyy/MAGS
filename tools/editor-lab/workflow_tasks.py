@@ -110,11 +110,15 @@ def trace(log, retry=False, recorded_tool=False, recorded_capture=False):
          and re.fullmatch("[a-f0-9]{64}", seed["plan"]), "Invalid Git or plan identity")
     if recorded_capture:
         steps = [("CLICK", "row-light"), ("CLICK", "timeline"), ("CLICK", "recorded-open-capture"),
-                 ("CAPTURE", "opened"), ("CLICK", "refresh-output"), ("CAPTURE", "rejected"),
-                 ("CAPTURE", "returned"), ("DONE", "")]
+                 ("CAPTURE", "opened")]
+        if recorded_capture == "1":
+            steps += [("CLICK", "saved-vfx-sample"), ("CAPTURE", "timed-sample")]
+        steps += [("CLICK", "refresh-output"), ("CAPTURE", "rejected"),
+                  ("CAPTURE", "returned"), ("DONE", "")]
         need(exact(events[1:], steps), "Wrong capture, replacement or return route")
         return dict(fixture=seed, clicks=[v for k, v in steps if k == "CLICK"],
                     exactCapture=True, changedFileRejected=True, returnedToRecordedEvent=True,
+                    fractionalSampleTiming=recorded_capture == "1",
                     execution="saved capture receipt fixture, no invocation")
     if recorded_tool:
         steps = [("CLICK", "row-light"), ("CLICK", "timeline"), ("CLICK", "recorded-open-tool"),
@@ -345,7 +349,7 @@ def run(binary, out, hold_ms, retry=False, recorded_tool=False, capture_inputs=N
     with log.open("x") as stream:
         subprocess.run([binary], cwd=out, env=env, stdout=stream, stderr=subprocess.STDOUT,
                        check=True, timeout=95)
-    result = trace(checked(log).read_text(), retry, recorded_tool, bool(capture_inputs))
+    result = trace(checked(log).read_text(), retry, recorded_tool, capture_kind if capture_inputs else False)
     need(identities(roots) == identity and not os.path.lexists(roots[0] / ".git"),
          "Replaced fixture, marker or repository")
     tree, blob = git_proof(roots[1], result["fixture"])

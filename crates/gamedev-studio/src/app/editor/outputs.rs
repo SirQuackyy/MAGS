@@ -562,6 +562,7 @@ pub(super) struct Browser {
     media_current: bool,
     scan: bool,
     tool_set: bool,
+    saved_vfx_times: Vec<f64>,
     atlas: atlas::State,
     sprite_task: Option<studio_core::engine::recorded_sprite::SpriteTask>,
     sheet_install: sheet_install::State,
@@ -714,6 +715,14 @@ impl Browser {
             self.close(cx);
             self.previous = previous;
         }
+    }
+
+    fn saved_vfx_sample(&self, item: &Item) -> Option<(usize, f64)> {
+        if self.saved_vfx_times.is_empty() {
+            return None;
+        }
+        let index = self.files.iter().position(|file| file.same(item))?;
+        index.checked_sub(1).and_then(|i| self.saved_vfx_times.get(i)).map(|time| (index, *time))
     }
 
     fn recorded_animation_frames(&self) -> bool {
@@ -1920,6 +1929,7 @@ impl StudioApp {
                     .children(filtered.iter().enumerate().map(|(i, it)| {
                         let item = (*it).clone();
                         let kind = it.display_kind();
+                        let sample = b.saved_vfx_sample(it);
                         let icon = match kind {
                             "Audio" => "♫",
                             "Image" => "▧",
@@ -1928,7 +1938,7 @@ impl StudioApp {
                             "Video" => "▷",
                             _ => "▤",
                         };
-                        row()
+                        let row = row()
                             .id(("output", i))
                             .h(px(54.))
                             .px_2()
@@ -1966,6 +1976,8 @@ impl StudioApp {
                                             } else {
                                                 format!("r{}  ·  {:?}", r.revision, r.status)
                                             }
+                                        } else if let Some((index, seconds)) = sample {
+                                            format!("Sample {index} · {seconds:.3} s")
                                         } else {
                                             format!("{}  ·  {kind}", it.source)
                                         },
@@ -1975,7 +1987,8 @@ impl StudioApp {
                                 w.focus(&s.focus, cx);
                                 s.select_output(item.clone(), cx);
                                 cx.notify()
-                            }))
+                            }));
+                        routes::measure_tool("saved-vfx-sample", sample.is_some_and(|(index, _)| index == 2), row, cx)
                     })),
             )
             .when_some(b.latest_receipt(), |d, (it, receipt)| {
@@ -2027,7 +2040,12 @@ impl StudioApp {
                 .child("Inspector")
                 .child(div().flex_1())
                 .child(label(entry.map(Item::display_kind).unwrap_or("Output"))),
-        ).children(detail_notice);
+        ).children(detail_notice)
+            .when_some(entry.and_then(|item| b.saved_vfx_sample(item)), |panel, (index, seconds)| {
+                panel.child(div().px_2().child(label(format!(
+                    "Sample {index} of {} · {seconds:.3} s", b.saved_vfx_times.len()
+                ))))
+            });
         let mut info = div().flex_none().p_3().flex().flex_col().gap_3();
         if let Some(install) = entry.and_then(|item| {
             Self::role_sheet_install_controls(b, self.editor.connected, item, &scope, cx)
@@ -3455,6 +3473,22 @@ impl StudioApp {
         if let Some(first) = list.first().cloned() {
             self.open_tool_set(root, list, first, cx);
         }
+    }
+
+    pub(in crate::app) fn set_saved_vfx_times(&mut self, times: Option<Vec<f64>>, cx: &mut Context<Self>) {
+        if self.editor.outputs.tool_set {
+            self.editor.outputs.saved_vfx_times = times.unwrap_or_default();
+            cx.notify();
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub(in crate::app) fn lab_saved_vfx_sample(&self) -> Option<(usize, f64)> {
+        let browser = &self.editor.outputs;
+        if browser.loading || browser.loaded.is_none() {
+            return None;
+        }
+        browser.saved_vfx_sample(browser.chosen.as_ref()?)
     }
 
     pub(in crate::app) fn set_output_atlas(

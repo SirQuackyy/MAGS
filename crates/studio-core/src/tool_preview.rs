@@ -290,6 +290,25 @@ impl Reference {
         }).collect())
     }
 
+    /// Read the saved timestamps from the ordered, receipt-verified file names.
+    /// Older captures store milliseconds. Ambiguous timelines remain browsable.
+    pub fn vfx_frame_times(&self, assets: &[Asset]) -> Option<Vec<f64>> {
+        if self.kind != Kind::Vfx {
+            return None;
+        }
+        let names = assets.iter()
+            .map(|asset| asset.relative.file_name()?.to_str())
+            .collect::<Option<Vec<_>>>()?;
+        let ["contact-sheet.png", frames @ ..] = names.as_slice() else { return None };
+        let frames = frames.strip_suffix(&["preview.gif"]).unwrap_or(frames);
+        let times = frames.iter().enumerate().map(|(index, name)| {
+            let time = name.strip_prefix(&format!("frame_{index:03}-"))?
+                .strip_suffix("s.png")?.parse::<f64>().ok()?;
+            (0.0..=60.0).contains(&time).then_some(time)
+        }).collect::<Option<Vec<_>>>()?;
+        (times.len() >= 2 && times.windows(2).all(|pair| pair[0] < pair[1])).then_some(times)
+    }
+
     pub fn is_atlas(&self) -> bool {
         self.kind == Kind::AnimationSheet || (self.kind == Kind::Sprite && self.effect == "pack_atlas")
     }
@@ -692,6 +711,15 @@ mod tests {
             .relative
             .ends_with("capture-old/contact-sheet.png"));
         assert_eq!(assets[0].sha256, sha(b"contact-sheet.png"));
+        assert_eq!(receipt.vfx_frame_times(&assets), Some(vec![0.5, 1.0]));
+        let mut samples = assets;
+        samples[1].relative.set_file_name("frame_000-0.500125s.png");
+        samples.push(Asset { relative: PathBuf::from("preview.gif"), sha256: sha(b"gif") });
+        assert_eq!(receipt.vfx_frame_times(&samples), Some(vec![0.500125, 1.0]));
+        samples[2].relative.set_file_name("frame_001-0.500125s.png");
+        assert_eq!(receipt.vfx_frame_times(&samples), None);
+        samples[2].relative.set_file_name("frame_002-1.0s.png");
+        assert_eq!(receipt.vfx_frame_times(&samples), None);
         assert!(receipt
             .resolve(project.path(), project.path(), "idea-01", Role::Modeling3d)
             .is_err());

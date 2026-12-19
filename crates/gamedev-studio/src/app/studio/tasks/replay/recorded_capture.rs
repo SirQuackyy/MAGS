@@ -38,7 +38,7 @@ pub(super) fn seed(studio: &Studio, idea: &str, home: &Path) -> Result<()> {
     let still = home.join("saved-scene.png");
     ensure!(still.canonicalize()? == still && still.metadata()?.len() < 16 * 1024 * 1024);
     std::fs::copy(still, shots.join("saved.png"))?;
-    let times = [0.5, 1.0];
+    let times = if kind() == tool_preview::Kind::Vfx { [0.5, 1.000125] } else { [0.5, 1.0] };
     let frames = times
         .iter()
         .enumerate()
@@ -151,9 +151,27 @@ pub(super) async fn run(lab: &Lab<'_>, cx: &mut AsyncApp, hold: u64) -> Result<(
         wait(cx, 100).await;
     }
     println!("MAGS_FLOW_CAPTURE opened");
+    let selected = if kind() == tool_preview::Kind::Vfx {
+        lab.click(cx, "saved-vfx-sample").await?;
+        let start = Instant::now();
+        loop {
+            ensure!(start.elapsed() < Duration::from_secs(8), "Recorded VFX sample did not load");
+            if lab.app.update(cx, |s, _| {
+                s.lab_saved_vfx_sample() == Some((2, 1.000125))
+                    && s.lab_tool_set(&paths, 2, kind().source()).is_some()
+            })? {
+                break;
+            }
+            wait(cx, 100).await;
+        }
+        println!("MAGS_FLOW_CAPTURE timed-sample");
+        2
+    } else {
+        0
+    };
     wait(cx, hold).await;
-    // Simulate an externally replaced contact sheet in the disposable cache.
-    std::fs::copy(&paths[1], &paths[0])?;
+    // Simulate an externally replaced selected image in the disposable cache.
+    std::fs::copy(&paths[1], &paths[selected])?;
     lab.click(cx, "refresh-output").await?;
     let start = Instant::now();
     loop {

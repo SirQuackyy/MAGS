@@ -185,7 +185,7 @@ pub(in crate::app) fn measure_tool(
         return favorite_check::sound::target(_name, row, _cx);
     }
     #[cfg(debug_assertions)]
-    let capture_refresh = _name == "refresh-output"
+    let capture_refresh = matches!(_name, "refresh-output" | "saved-vfx-sample")
         && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("workflow-tasks")
         && matches!(std::env::var("MAGS_WORKFLOW_RECORDED_CAPTURE").as_deref(), Ok("1" | "cutscene"));
     #[cfg(debug_assertions)]

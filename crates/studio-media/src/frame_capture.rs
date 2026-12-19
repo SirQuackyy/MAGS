@@ -202,7 +202,13 @@ impl Capture {
                 ""
             };
             let frame_name = if shot.is_empty() {
-                format!("frame_{index:03}-{seconds:.3}s.png")
+                let milliseconds = format!("{seconds:.3}");
+                let timestamp = if milliseconds.parse::<f64>().ok() == Some(seconds) {
+                    milliseconds
+                } else {
+                    seconds.to_string()
+                };
+                format!("frame_{index:03}-{timestamp}s.png")
             } else {
                 format!("frame_{index:03}-{shot}-{seconds:.3}s.png")
             };
@@ -415,11 +421,14 @@ mod tests {
     #[test]
     fn retains_ordered_independent_samples_and_releases_files() {
         let root = tempfile::tempdir().unwrap();
-        let (times, reply) = capture(root.path());
+        let (mut times, mut reply) = capture(root.path());
+        times[1] = 0.250125;
+        reply["frames"][1]["t"] = json!(times[1]);
         let preview = compose(root.path(), &times, &reply, false).unwrap();
         let files: Vec<_> = preview.files().collect();
         assert_eq!(files.len(), SAMPLES + 1);
         assert_eq!(files[0], preview.sheet);
+        assert!(files[2].ends_with("frame_001-0.250125s.png"));
         assert_eq!(preview.frames[2].seconds, 0.375);
         assert_eq!(preview.frames[2].particles, Some(6));
         assert!(files[3].ends_with("frame_002-0.375s.png"));

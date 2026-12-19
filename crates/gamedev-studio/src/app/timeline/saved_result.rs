@@ -249,7 +249,8 @@ impl StudioApp {
                             let sprite = sprite_owner.filter(|_| !is_atlas || atlas.is_some()).and_then(|(project, thread)| {
                                 project.upgrade()?.recorded_sprite_task(&idea, &thread, id).ok()
                             });
-                            Ok::<_, anyhow::Error>((assets, sprite, is_atlas, atlas))
+                            let vfx_times = receipt.vfx_frame_times(&assets);
+                            Ok::<_, anyhow::Error>((assets, sprite, is_atlas, atlas, vfx_times))
                         })
                         .await;
                     let _ = cx.update(|window, cx| app.update(cx, |app, cx| {
@@ -267,9 +268,10 @@ impl StudioApp {
                             && window.is_window_active()
                             && cx.active_window() == Some(window.window_handle())
                         {
-                            if let Ok((assets, sprite, is_atlas, atlas)) = result {
+                            if let Ok((assets, sprite, is_atlas, atlas, vfx_times)) = result {
                                 window.focus(&app.focus, cx);
                                 app.inspect_saved_capture(assets, source, cx);
+                                app.set_saved_vfx_times(vfx_times, cx);
                                 if is_atlas {
                                     app.set_output_atlas(atlas, cx);
                                 }
