@@ -450,13 +450,23 @@ async fn work(
                     if EditorSession::save_dialog(args) {
                         ensure!(save_origin(&root), "Project changed. Reconnect before saving.");
                         let action = if args["action"] == "save" { "save" } else { "saveAs" };
+                        let mut payload = args.clone();
+                        if scene_dispatch::scoped_save_as(args) {
+                            if !scene_focus.take_document(start) {
+                                tx.send(Reply::SceneAborted).await?;
+                                continue;
+                            }
+                            payload["issuedMs"] = json!(now());
+                        }
                         #[cfg(unix)]
                         preview_tx.send_replace(PreviewGate::saving());
-                        let receipt = history.observe(op.title(),start,editor.request("editor_objects", args.clone())).await;
+                        let receipt = history.observe(op.title(),start,editor.request("editor_objects", payload)).await;
                         let saved = receipt.is_ok();
                         let message = match &receipt {
                             Ok(_) => "Scene saved",
                             Err(e) if e.to_string().lines().next() == Some("unity bridge error: Save cancelled") => "Save cancelled",
+                            Err(e) if scene_dispatch::scoped_save_as(args) =>
+                                scene_dispatch::save_as_rejection(e).unwrap_or(SAVE_UNCONFIRMED),
                             Err(_) => SAVE_UNCONFIRMED,
                         };
                         tx.send(Reply::SaveReceipt { action, message, saved, start }).await?;
@@ -1163,6 +1173,7 @@ impl Editor {
                 message,
                 saved,
             } => {
+                self.document_watch = None;
                 self.busy = false;
                 self.preview_gate = preview;
                 self.state = state;

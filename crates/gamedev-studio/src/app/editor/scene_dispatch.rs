@@ -24,9 +24,21 @@ pub(super) fn snap_request(args: &Value) -> bool {
         || (args["action"] == "begin" && (args.get("snapProbe").is_some() || args.get("snapEdit").is_some()))
 }
 
+pub(super) fn scoped_save_as(args: &Value) -> bool {
+    args["action"] == "saveAs" && args["saveAsScope"] == 1
+}
+
+pub(super) fn save_as_rejection(error: &anyhow::Error) -> Option<&'static str> {
+    match error.to_string().lines().next()? {
+        "unity bridge error: Scene changed before Save As" => Some("Scene changed. Refresh before using Save As."),
+        "unity bridge error: Choose an unused path in Assets for Save As" => Some("Choose an unused path in Assets for Save As."),
+        _ => None,
+    }
+}
+
 pub(super) fn scoped(op: &Operation) -> bool {
     matches!(op, Operation::BuildOrder(_)) || matches!(op, Operation::Objects(args)
-        if snap_request(args) || matches!(args["action"].as_str(), Some("select" | "selectGroup" | "editGroupLights" | "editGroupBoolean" | "hierarchyView" | "hierarchyMove" | "pick" | "frame" | "handleMode" | "alignToView" | "inspect" | "reviewDelete" | "deleteObject"))
+        if scoped_save_as(args) || snap_request(args) || matches!(args["action"].as_str(), Some("select" | "selectGroup" | "editGroupLights" | "editGroupBoolean" | "hierarchyView" | "hierarchyMove" | "pick" | "frame" | "handleMode" | "alignToView" | "inspect" | "reviewDelete" | "deleteObject"))
         || matches!(args["action"].as_str(), Some("begin" | "commit")))
 }
 

@@ -552,6 +552,9 @@ namespace Studio.AgentBridge
                     throw new CliException("Animator cue lookup requires the attached desktop.");
                 if (req.Command=="forge_preflight" && (req.Role!="studio" || !exitOnComplete))
                     throw new CliException("Forge preflight requires a dedicated desktop scratch import.");
+                if (req.Command=="editor_objects" && (string)req.Args["action"]=="saveAs" &&
+                    req.Args["saveAsScope"]!=null && (req.Role!="studio" || exitOnComplete))
+                    throw new CliException("Scoped Save As requires the attached desktop.");
                 if (req.Command=="editor_objects" && req.Role!="studio" &&
                     ((string)req.Args["action"]=="newScene" || (string)req.Args["action"]=="openScene"))
                     throw new CliException("Scene dialogs require the desktop.");

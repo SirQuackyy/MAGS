@@ -278,6 +278,8 @@ impl EditorSession {
         } else {
             None
         };
+        let scene_scope = (dialog && args["action"] == "saveAs" && args["saveAsScope"] == 1)
+            .then(|| (args["sceneSet"].clone(), args["documentScene"].clone()));
         let opts = CallOptions {
             timeout: Duration::from_secs(match name {
                 // Unity's modal destination chooser waits for the user on the main thread.
@@ -318,6 +320,17 @@ impl EditorSession {
             ensure!(
                 value["epoch"].as_str() == self.epoch.as_deref()
                     && value["revision"].as_u64().is_some_and(|revision| revision > before),
+                "Save As unconfirmed. Check the scene in Unity before saving again."
+            );
+        }
+        if let Some((scope, source)) = scene_scope {
+            let destination = value["savedDocument"].as_str();
+            ensure!(
+                scope.is_string() && value["sourceSceneSet"] == scope && source.is_string()
+                    && destination.is_some_and(|path| path.starts_with("Assets/")
+                        && path.ends_with(".unity") && source.as_str() != Some(path))
+                    && (value["documentScene"].as_str() == destination
+                        || value["activeScene"].as_str() == destination),
                 "Save As unconfirmed. Check the scene in Unity before saving again."
             );
         }

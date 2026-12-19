@@ -1100,7 +1100,9 @@ impl StudioApp {
             self.resize_review(cx);
             return;
         }
-        if matches!(cmd, Command::NewScene | Command::OpenScene) {
+        if matches!(cmd, Command::NewScene | Command::OpenScene)
+            || (cmd == Command::SaveAs && self.editor.state["saveAsScope"] == 1)
+        {
             self.scene_document(cmd, cx);
             return;
         }

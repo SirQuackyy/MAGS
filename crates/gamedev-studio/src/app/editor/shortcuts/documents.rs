@@ -36,6 +36,19 @@ fn document_args(e: &Editor, tab: Tab) -> std::result::Result<Value, &'static st
     )
 }
 
+fn scoped_document_args(e: &Editor, tab: Tab, cmd: Command) -> std::result::Result<Value, &'static str> {
+    let mut args = document_args(e, tab)?;
+    if cmd == Command::SaveAs {
+        let scene = &e.state["documentScene"];
+        if e.state["saveAsScope"] != 1 || !scene.is_string() {
+            return Err("Select one scene object, or clear the selection to Save As the active scene.");
+        }
+        args["documentScene"] = scene.clone();
+        args["saveAsScope"] = json!(1);
+    }
+    Ok(args)
+}
+
 impl StudioApp {
     // Palette dispatch can follow a deferred focus restoration. Re-read both
     // the GPUI owner and the scope shown when the command was chosen.
@@ -47,7 +60,7 @@ impl StudioApp {
             return;
         };
         let e = &mut self.editor;
-        let args = match document_args(e, self.tab) {
+        let args = match scoped_document_args(e, self.tab, cmd) {
             Ok(args) => args,
             Err(reason) => {
                 if !e.save_unconfirmed {
@@ -76,7 +89,7 @@ impl StudioApp {
                         || !s.pane_focus(w).is_focused(w)
                         || s.editor.panel != panel
                         || !Arc::ptr_eq(&s.editor.keys, &session)
-                        || document_args(&s.editor, s.tab).as_ref() != Ok(&args)
+                        || scoped_document_args(&s.editor, s.tab, cmd).as_ref() != Ok(&args)
                     {
                         return;
                     }
@@ -93,10 +106,11 @@ impl StudioApp {
                     }
                     s.watch_document_focus(w, cx);
                     s.editor.object(
-                        if cmd == Command::NewScene {
-                            "newScene"
-                        } else {
-                            "openScene"
+                        match cmd {
+                            Command::NewScene => "newScene",
+                            Command::OpenScene => "openScene",
+                            Command::SaveAs => "saveAs",
+                            _ => unreachable!("other commands do not open a scene dialog"),
                         },
                         args,
                     );
@@ -164,6 +178,22 @@ mod tests {
             }
             assert!(document_args(&e, Tab::Home).is_err());
         }
+    }
+
+    #[test]
+    fn guarded_save_as_uses_the_displayed_target_and_refuses_an_ambiguous_scene() {
+        let mut e = scene();
+        assert!(scoped_document_args(&e, Tab::Home, Command::SaveAs).is_err());
+        e.state["saveAsScope"] = json!(1);
+        assert!(scoped_document_args(&e, Tab::Home, Command::SaveAs).is_err());
+        e.state["documentScene"] = json!("Assets/Selected Scene.unity");
+        let args = scoped_document_args(&e, Tab::Home, Command::SaveAs).unwrap();
+        assert_eq!(args["saveAsScope"], 1);
+        assert_eq!(args["documentScene"], "Assets/Selected Scene.unity");
+        assert_eq!(args["activeScene"], "");
+        assert!(args.get("path").is_none());
+        assert!(scoped_document_args(&e, Tab::Home, Command::OpenScene).unwrap()
+            .get("documentScene").is_none());
     }
 
     #[test]

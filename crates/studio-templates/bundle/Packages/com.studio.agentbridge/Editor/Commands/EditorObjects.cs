@@ -169,6 +169,7 @@ namespace Studio.AgentBridge
             lastProtected=issue!="";
             if (lastProtected) selected["hierarchyIssue"]=issue;
             var active=SceneManager.GetActiveScene();
+            var saveAs=EditorSceneDocuments.SaveAsTarget();
             string key=active.path+"|"+active.isDirty+"|"+(selected ?? group)?.ToString(Newtonsoft.Json.Formatting.None);
             if (Selection.activeGameObject && Selection.activeGameObject.scene.isLoaded)
             {
@@ -184,6 +185,7 @@ namespace Studio.AgentBridge
                 ["epoch"]=Bridge.Epoch, ["revision"]=revision, ["selection"]=selected,
                 ["groupSelection"]=1, ["selectionGroup"]=group, ["editGroupLights"]=1, ["editGroupBoolean"]=1,
                 ["sceneDocuments"]=1, ["sceneSet"]=EditorSceneDocuments.Scope(),
+                ["saveAsScope"]=1, ["documentScene"]=saveAs.IsValid() ? saveAs.path : null,
                 ["componentInspector"]=1, ["assetUsage"]=1, ["assetVerify"]=true, ["assetMoves"]=true, ["assetReceipt"]=2, ["assetRevision"]=EditorAssets.Revision,
                 ["assetSpritePivot"]=EditorAssets.SpritePivotAvailable,
                 ["assetThumbnails"]=true, ["propertyEditing"]=true, ["objectRename"]=true, ["objectDeleteReview"]=1, ["treeRevision"]=treeRevision, ["moveSnap"]=Vector(EditorSnapSettings.move),
@@ -561,6 +563,19 @@ namespace Studio.AgentBridge
                 var completed=State();
                 completed["documentAction"]=op;
                 completed["documentOutcome"]=outcome;
+                completed["sourceSceneSet"]=args["sceneSet"];
+                return completed;
+            }
+            if (op=="saveAs" && args["saveAsScope"]!=null)
+            {
+                if ((string)args["id"]!=(string)((state["selection"] as JObject)?["id"]))
+                    throw new CliException("Scene changed before Save As");
+                var path=EditorSceneDocuments.SaveAs(args,()=>revision,()=>treeRevision,
+                    name=>EditorUtility.SaveFilePanelInProject("Save Scene As",name,"unity","Choose a new scene path"));
+                objects.Clear(); transient.Clear(); previous=null;
+                revision++; treeRevision++;
+                var completed=State();
+                completed["savedDocument"]=path;
                 completed["sourceSceneSet"]=args["sceneSet"];
                 return completed;
             }

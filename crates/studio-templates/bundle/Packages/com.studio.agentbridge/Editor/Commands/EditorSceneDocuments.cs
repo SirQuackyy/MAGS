@@ -10,15 +10,17 @@ using UnityEngine.SceneManagement;
 
 namespace Studio.AgentBridge
 {
-    // Only called from Bridge.OnUpdate. No caller-supplied path, scene write,
-    // forced close or implicit answer to a Unity save prompt is permitted.
+    // Only called from Bridge.OnUpdate. Unity owns the chooser, scene writes
+    // and any save prompts. The caller never supplies a destination path.
     internal static class EditorSceneDocuments
     {
         static long generation;
         static bool inDialog;
+        static long selectionGeneration;
 
         static EditorSceneDocuments()
         {
+            Selection.selectionChanged += () => selectionGeneration++;
             EditorSceneManager.sceneDirtied += scene => generation++;
             EditorSceneManager.sceneOpened += (scene, mode) => generation++;
             EditorSceneManager.sceneClosed += scene => generation++;
@@ -35,13 +37,15 @@ namespace Studio.AgentBridge
                 StageUtility.GetCurrentStageHandle().Equals(StageUtility.GetMainStageHandle());
         }
 
-        internal static string Scope()
+        internal static string Scope() => ReadScope(false);
+
+        static string ReadScope(bool fromDialog)
         {
             // Document commands are optional. Never break normal polling in an
             // unsupported stage or during a scene transition.
             try
             {
-                if (inDialog || !Ready()) return "";
+                if ((inDialog && !fromDialog) || !Ready()) return "";
                 var key = new StringBuilder(Bridge.Epoch).Append('|').Append(generation);
                 var active = SceneManager.GetActiveScene();
                 for (int i = 0; i < SceneManager.sceneCount; i++)
@@ -70,6 +74,93 @@ namespace Studio.AgentBridge
                     p.EndsWith(".") || p.Trim() != p))
                 return null;
             return path;
+        }
+
+        internal static Scene SaveAsTarget()
+        {
+            if (Selection.count > 1) return default;
+            var selected = Selection.activeGameObject;
+            var scene = selected && selected.scene.isLoaded ? selected.scene : SceneManager.GetActiveScene();
+            return scene.IsValid() && scene.isLoaded && !EditorSceneManager.IsPreviewScene(scene) ? scene : default;
+        }
+
+        static bool Missing(string path)
+        {
+            try { File.GetAttributes(path); }
+            catch (FileNotFoundException) { return true; }
+            return false;
+        }
+
+        internal static string NewSceneAsset(string chosen)
+        {
+            if (string.IsNullOrEmpty(chosen) || Path.IsPathRooted(chosen)) return null;
+            var path = ProjectAsset(ProjectPaths.RootForward + "/" + chosen);
+            if (path == null) return null;
+            try
+            {
+                var full = ProjectPaths.Root;
+                var parts = path.Split('/');
+                foreach (var part in parts.Take(parts.Length - 1))
+                {
+                    full = Path.Combine(full, part);
+                    var attributes = File.GetAttributes(full);
+                    if ((attributes & FileAttributes.ReparsePoint) != 0 ||
+                        (attributes & FileAttributes.Directory) == 0) return null;
+                }
+                full = Path.Combine(full, parts.Last());
+                return Missing(full) && Missing(full + ".meta") &&
+                    string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(path, AssetPathToGUIDOptions.OnlyExistingAssets))
+                    ? path : null;
+            }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+        }
+
+        internal static string SaveAs(JObject args, Func<long> revision, Func<long> treeRevision,
+            Func<string, string> choose)
+        {
+            var scope = Scope();
+            var epoch = Bridge.Epoch;
+            var selectionStamp = selectionGeneration;
+            var scene = SaveAsTarget();
+            var originalPath = scene.path ?? "";
+            var issued = (long?)args["issuedMs"] ?? 0;
+            bool Timely(long limit)
+            {
+                var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                return issued >= now - limit && issued <= now + 1000;
+            }
+            bool Same(bool fromDialog) =>
+                Timely(fromDialog ? 110000 : 5000) && scope.Length != 0 &&
+                scope == ReadScope(fromDialog) && selectionStamp == selectionGeneration &&
+                scene.IsValid() && scene == SaveAsTarget() && scene.path == originalPath &&
+                (string)args["documentScene"] == originalPath && (string)args["sceneSet"] == scope &&
+                (string)args["expectedEpoch"] == epoch && (string)args["editorEpoch"] == epoch &&
+                epoch == Bridge.Epoch && (string)args["activeScene"] == SceneManager.GetActiveScene().path &&
+                (long?)args["revision"] == revision() && (long?)args["treeRevision"] == treeRevision();
+            if ((int?)args["sceneDocuments"] != 1 || (int?)args["saveAsScope"] != 1 ||
+                args.Properties().Any(p => !new[] { "action", "editorEpoch", "expectedEpoch", "issuedMs",
+                    "sceneDocuments", "saveAsScope", "sceneSet", "activeScene", "documentScene", "revision",
+                    "treeRevision", "id" }.Contains(p.Name)) || !Same(false))
+                throw new CliException("Scene changed before Save As");
+
+            inDialog = true;
+            try
+            {
+                var chosen = choose(scene.name);
+                if (string.IsNullOrEmpty(chosen)) throw new CliException("Save cancelled");
+                if (!Same(true)) throw new CliException("Scene changed before Save As");
+                var path = NewSceneAsset(chosen);
+                if (path == null) throw new CliException("Choose an unused path in Assets for Save As");
+                if (!EditorSceneManager.SaveScene(scene, path, false) || scene.path != path)
+                    throw new CliException("Check the saved scene in Unity");
+                return path;
+            }
+            finally
+            {
+                generation++;
+                inDialog = false;
+            }
         }
 
         static string Identity(string path)
