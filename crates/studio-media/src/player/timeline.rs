@@ -186,12 +186,33 @@ impl Mix {
     pub fn play(&self, position: f64, silent: bool, now: Instant) -> Result<Sink> {
         ensure!(position.is_finite() && position >= 0., "Invalid playhead");
         let frame = (position * RATE as f64).round() as usize;
-        ensure!(frame < self.frames(), "End of audio");
+        self.play_frames(frame, self.frames(), silent, now)
+    }
+
+    /// Audition one prepared cue on the timeline clock. Prepare the buffer
+    /// with only this cue so overlapping clips never contribute to the signal.
+    pub fn play_solo(&self, position: f64, silent: bool, now: Instant) -> Result<Sink> {
+        ensure!(position.is_finite() && position >= 0., "Invalid playhead");
+        let [cue] = self.ranges.as_slice() else {
+            anyhow::bail!("Expected one prepared cue");
+        };
+        let frame = (position * RATE as f64).round() as usize;
+        let start = if cue.contains(&frame) {
+            frame
+        } else {
+            cue.start
+        };
+        self.play_frames(start, cue.end, silent, now)
+    }
+
+    fn play_frames(&self, frame: usize, end: usize, silent: bool, now: Instant) -> Result<Sink> {
+        ensure!(frame < end, "End of audio");
         let clock = Arc::new(AtomicUsize::new(frame));
         let source = Stream {
             samples: self.samples.clone(),
             clock: clock.clone(),
             next: frame * 2,
+            end: end * 2,
             gain: self.gain,
         };
         let output = if silent {
@@ -215,11 +236,7 @@ impl Mix {
             #[cfg(not(any(windows, target_os = "macos")))]
             anyhow::bail!("Voice playback requires macOS or Windows")
         };
-        Ok(Sink {
-            output,
-            clock,
-            end: self.frames(),
-        })
+        Ok(Sink { output, clock, end })
     }
 }
 
@@ -227,12 +244,16 @@ struct Stream {
     samples: Arc<Vec<f32>>,
     clock: Arc<AtomicUsize>,
     next: usize,
+    end: usize,
     gain: f32,
 }
 impl Iterator for Stream {
     type Item = f32;
     fn next(&mut self) -> Option<f32> {
-        let sample = *self.samples.get(self.next)?;
+        if self.next >= self.end {
+            return None;
+        }
+        let sample = self.samples[self.next];
         self.next += 1;
         if self.next % 2 == 0 {
             self.clock.store(self.next / 2, Ordering::Relaxed);
@@ -253,7 +274,7 @@ impl rodio::Source for Stream {
     }
     fn total_duration(&self) -> Option<Duration> {
         Some(Duration::from_secs_f64(
-            self.samples.len() as f64 / (2 * RATE) as f64,
+            (self.end - self.next) as f64 / (2 * RATE) as f64,
         ))
     }
 }

@@ -1,5 +1,5 @@
 //! Explicit, voice-only audition. The regular storyboard remains silent.
-//! The mix uses the saved cue clock and opens no device until Play mix.
+//! The mix uses the saved cue clock and opens no device until explicit playback.
 use super::*;
 use anyhow::{ensure, Context as _, Result};
 use sha2::{Digest, Sha256};
@@ -33,6 +33,7 @@ fn prepare(
     script: String,
     text: Arc<str>,
     p: &CutscenePlan,
+    solo: Option<usize>,
     active: impl Fn() -> bool,
 ) -> Result<(Mix, Arc<Revision>)> {
     ensure!(active(), "Mix closed");
@@ -40,13 +41,17 @@ fn prepare(
         cutscene::plan(&cutscene::parse(&text)?, &p.name)? == *p,
         "Script changed before preparation"
     );
-    ensure!(p.audio.len() <= 128, "Mix supports up to 128 voice cues");
+    let cues = match solo {
+        Some(i) => std::slice::from_ref(p.audio.get(i).context("Voice cue changed")?),
+        None => p.audio.as_slice(),
+    };
+    ensure!(cues.len() <= 128, "Mix supports up to 128 voice cues");
     ensure!(active(), "Mix closed");
     let mut builder = Builder::new(p.duration)?;
     let mut remaining = 32 * 1024 * 1024;
     let mut assets = BTreeMap::new();
     let mut clips = BTreeMap::new();
-    for cue in &p.audio {
+    for cue in cues {
         ensure!(active(), "Mix closed");
         let bytes = match clips.entry(cue.path.clone()) {
             std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
@@ -80,6 +85,7 @@ fn prepare(
 pub(super) struct Monitor {
     pub open: bool,
     silent: bool,
+    pub(super) solo: Option<usize>,
     mix: Option<Mix>,
     receipt: Option<Arc<Revision>>,
     pending: Option<Arc<()>>,
@@ -176,7 +182,10 @@ impl Monitor {
                 m.checking_start = false;
                 m.check_due = Some(Instant::now() + Duration::from_secs(2));
                 if !good {
-                    m.fail("Source changed · Close mix and prepare again".into());
+                    m.fail(format!(
+                        "Source changed · {} and prepare again",
+                        m.close_label()
+                    ));
                     t.sync_voice_frame();
                     t.waves.refresh = true;
                     cx.notify();
@@ -184,7 +193,13 @@ impl Monitor {
                     let Some(buffer) = &m.mix else {
                         return;
                     };
-                    match buffer.play(seconds, m.silent, Instant::now()) {
+                    let now = Instant::now();
+                    let play = if m.solo.is_some() {
+                        buffer.play_solo(seconds, m.silent, now)
+                    } else {
+                        buffer.play(seconds, m.silent, now)
+                    };
+                    match play {
                         Ok(sink) => {
                             m.sink = Some(sink);
                             m.error = None;
@@ -199,12 +214,30 @@ impl Monitor {
     }
 
     pub(super) fn label(&self) -> &'static str {
-        if self.silent {
-            "Voice mix · Silent lab"
-        } else {
-            "Voice mix · Local"
+        match (self.solo.is_some(), self.silent) {
+            (true, true) => "Solo cue · Silent lab",
+            (true, false) => "Solo cue · Local",
+            (false, true) => "Voice mix · Silent lab",
+            (false, false) => "Voice mix · Local",
         }
     }
+
+    pub(super) fn play_label(&self) -> &'static str {
+        if self.solo.is_some() {
+            "Play cue"
+        } else {
+            "Play mix"
+        }
+    }
+
+    fn close_label(&self) -> &'static str {
+        if self.solo.is_some() {
+            "Close cue"
+        } else {
+            "Close mix"
+        }
+    }
+
     pub(super) fn checking(&self) -> bool {
         self.start_requested || self.checking_start
     }
@@ -267,7 +300,7 @@ impl Transport {
         let button = button(
             "story-audio",
             if self.mix.open {
-                "Close mix"
+                self.mix.close_label()
             } else {
                 "Mix voices"
             },
@@ -287,13 +320,18 @@ impl Transport {
         };
         button.on_click(cx.listener(|s, _, w, cx| {
             w.focus(&s.focus, cx);
-            s.open_story_mix(w, cx);
+            s.open_story_mix(None, w, cx);
         }))
     }
 }
 
 impl StudioApp {
-    fn open_story_mix(&mut self, w: &mut gpui::Window, cx: &mut Context<Self>) {
+    pub(super) fn open_story_mix(
+        &mut self,
+        cue: Option<(usize, &Arc<CutscenePlan>)>,
+        w: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
         let silent = self.backend.studio().is_none() || crate::app::editor::lab().is_some();
         if self.tab != crate::app::Tab::Cutscenes
             || self.palette_open
@@ -301,7 +339,19 @@ impl StudioApp {
         {
             return;
         }
+        let solo_visible = self.editor_visible() && w.is_window_active();
         let t = &mut self.cutscene_ui.transport;
+        if let Some((index, source)) = cue {
+            if !solo_visible
+                || t.solo_target() != Some(index)
+                || !t
+                    .source
+                    .as_ref()
+                    .is_some_and(|(_, _, p)| Arc::ptr_eq(p, source))
+            {
+                return;
+            }
+        }
         if t.draft.is_some() {
             return;
         }
@@ -324,9 +374,11 @@ impl StudioApp {
         };
         let request = Arc::new(());
         let token = Arc::downgrade(&request);
+        let solo = cue.map(|(index, _)| index);
         t.mix = Monitor {
             open: true,
             silent,
+            solo,
             pending: Some(request),
             window_active: w.is_window_active(),
             ..Monitor::default()
@@ -352,9 +404,9 @@ impl StudioApp {
             let pending = token.clone();
             let result = cx
                 .background_executor()
-                .spawn(
-                    async move { prepare(root, rel, text, &plan, || pending.strong_count() > 0) },
-                )
+                .spawn(async move {
+                    prepare(root, rel, text, &plan, solo, || pending.strong_count() > 0)
+                })
                 .await;
             let _ = owner.update(cx, |s, cx| {
                 let m = &mut s.cutscene_ui.transport.mix;
@@ -421,7 +473,16 @@ mod tests {
         let file = root.join("Assets/Tone.wav");
         fs::write(root.join(rel), script.as_bytes()).unwrap();
         let p = cutscene::plan(&cutscene::parse(&script).unwrap(), "voices").unwrap();
-        let build = || prepare(root.clone(), rel.to_owned(), script.clone(), &p, || true);
+        let build = || {
+            prepare(
+                root.clone(),
+                rel.to_owned(),
+                script.clone(),
+                &p,
+                None,
+                || true,
+            )
+        };
         assert!(build().is_err());
         fs::write(&file, "version https://git-lfs.github.com/spec/v1\n").unwrap();
         assert!(build().is_err());
@@ -450,9 +511,15 @@ mod tests {
         assert!(t.mix.playing() && t.mix.playable());
         t.mix.pause();
         t.mix.toggle();
-        assert!(!t.mix.start_requested, "An inactive window must reject a late Play");
+        assert!(
+            !t.mix.start_requested,
+            "An inactive window must reject a late Play"
+        );
         t.mix.window_active = true;
-        assert!(!t.mix.start_requested, "Activation must not resume the previous voice");
+        assert!(
+            !t.mix.start_requested,
+            "Activation must not resume the previous voice"
+        );
         let held = t.mix.pending.take();
         t.mix.toggle();
         assert!(t.mix.start_requested);
@@ -461,17 +528,27 @@ mod tests {
         assert!(t.retain_voice_owner(false));
         assert!(!t.mix.playing() && !t.mix.playable() && !t.mix.open);
         assert_eq!(pending.strong_count(), 0);
-        assert!(
-            prepare(root.clone(), rel.to_owned(), script.clone(), &p, || pending
-                .strong_count()
-                > 0)
-            .is_err()
-        );
+        assert!(prepare(
+            root.clone(),
+            rel.to_owned(),
+            script.clone(),
+            &p,
+            None,
+            || pending.strong_count() > 0
+        )
+        .is_err());
         let polls = std::cell::Cell::new(0);
-        let canceled = prepare(root.clone(), rel.to_owned(), script.clone(), &p, || {
-            polls.set(polls.get() + 1);
-            polls.get() < 4
-        });
+        let canceled = prepare(
+            root.clone(),
+            rel.to_owned(),
+            script.clone(),
+            &p,
+            None,
+            || {
+                polls.set(polls.get() + 1);
+                polls.get() < 4
+            },
+        );
         assert_eq!(canceled.err().unwrap().to_string(), "Mix closed");
         let partial = Arc::<str>::from(script.replace(
             "dialogue = [",
@@ -479,12 +556,40 @@ mod tests {
         ));
         fs::write(root.join(rel), partial.as_bytes()).unwrap();
         let partial_plan = cutscene::plan(&cutscene::parse(&partial).unwrap(), "voices").unwrap();
-        let error = prepare(root.clone(), rel.to_owned(), partial, &partial_plan, || {
-            true
-        })
+        let error = prepare(
+            root.clone(),
+            rel.to_owned(),
+            partial.clone(),
+            &partial_plan,
+            None,
+            || true,
+        )
         .err()
         .unwrap();
         assert!(error.to_string().contains("missing · Missing clip"));
+        let index = partial_plan
+            .audio
+            .iter()
+            .position(|cue| cue.path == "Assets/Tone.wav")
+            .unwrap();
+        let (solo, receipt) = prepare(
+            root.clone(),
+            rel.to_owned(),
+            partial,
+            &partial_plan,
+            Some(index),
+            || true,
+        )
+        .unwrap();
+        assert_eq!(receipt.assets.len(), 1);
+        assert_eq!(solo.count, 1);
+        let now = Instant::now();
+        let mut playback = solo.play_solo(3., true, now).unwrap();
+        assert_eq!(playback.position(now), (0.5, false));
+        assert_eq!(playback.position(now + Duration::from_secs(1)), (0.6, true));
+        assert!(playback.silent_peak().unwrap() > 0.);
+        fs::write(root.join("Assets/Unknown.wav"), b"Unrelated cue").unwrap();
+        assert!(receipt.valid());
         fs::write(root.join(rel), script.replace("Hero", "Lead")).unwrap();
         assert!(!r.valid());
         assert!(build().is_err());

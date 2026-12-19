@@ -27,7 +27,9 @@ impl Monitor {
     pub(in super::super) fn inspection(&self, plan: &CutscenePlan) -> Option<String> {
         let m = self.mix.as_ref()?;
         let p = self.inspected?;
-        let mut lines = m.overlapping(p.frame).filter_map(|i| plan.audio.get(i));
+        let mut lines = m
+            .overlapping(p.frame)
+            .filter_map(|i| plan.audio.get(self.solo.unwrap_or(i)));
         let mut names = lines
             .by_ref()
             .take(3)
@@ -47,7 +49,7 @@ impl Monitor {
         ))
     }
 
-    pub(in super::super) fn status(&self, cx: &mut Context<StudioApp>) -> Div {
+    pub(in super::super) fn status(&self, plan: &CutscenePlan, cx: &mut Context<StudioApp>) -> Div {
         let mut row = div()
             .flex()
             .flex_wrap()
@@ -55,6 +57,14 @@ impl Monitor {
             .gap_1()
             .text_xs()
             .text_color(rgb(MUTED));
+        if let Some(cue) = self.solo.and_then(|i| plan.audio.get(i)) {
+            row = row.child(
+                div()
+                    .max_w_full()
+                    .truncate()
+                    .child(format!("{} · {}", cue.line, cue.path)),
+            );
+        }
         if let Some(e) = &self.error {
             return row.text_color(rgb(WARN)).child(e.clone());
         }

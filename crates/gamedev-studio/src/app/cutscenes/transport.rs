@@ -138,6 +138,18 @@ impl Transport {
         })
     }
 
+    fn solo_target(&self) -> Option<usize> {
+        if self.mix.open || self.trim_active() || self.saved.is_none() {
+            return None;
+        }
+        let mark = self
+            .selected_event()
+            .filter(|mark| mark.lane == tracks::Lane::Voice)?;
+        let (_, _, plan) = self.source.as_ref()?;
+        self.waves.status(&plan.audio.get(mark.index)?.path).ok()?;
+        Some(mark.index)
+    }
+
     fn position(&self) -> f64 {
         if let Some(p) = self.mix.cursor {
             return p;
@@ -467,7 +479,10 @@ impl Transport {
         self.dragging = false;
         match action {
             Command::PreviewPlayback if self.mix.open => {
-                if !self.mix.playing() && self.mix.at_end(self.position()) {
+                if self.mix.solo.is_none()
+                    && !self.mix.playing()
+                    && self.mix.at_end(self.position())
+                {
                     self.seek(0);
                 }
                 self.mix.toggle();
@@ -719,6 +734,7 @@ impl StudioApp {
             .filter(|a| {
                 inspection.is_none()
                     && camera_key.is_none()
+                    && t.mix.solo.is_none()
                     && t.selected.is_none()
                     && a.shot == shot.id
                     && a.time <= t.position()
@@ -731,6 +747,15 @@ impl StudioApp {
             if let Some(card) = t.caption_card(plan, cx) {
                 details = card;
             }
+        }
+        if let Some(index) = t.solo_target().filter(|_| can_preview) {
+            let plan = plan.clone();
+            details = details.child(button("story-solo-cue", "Solo cue", ACCENT).on_click(
+                cx.listener(move |s, _, w, cx| {
+                    w.focus(&s.focus, cx);
+                    s.open_story_mix(Some((index, &plan)), w, cx);
+                }),
+            ));
         }
         let board = div()
             .w(relative(0.52))
@@ -763,7 +788,7 @@ impl StudioApp {
                 } else if t.mix.checking() {
                     "Checking"
                 } else if t.mix.open {
-                    "Play mix"
+                    t.mix.play_label()
                 } else {
                     "Play"
                 },
@@ -943,7 +968,7 @@ impl StudioApp {
                     .child(details),
             )
             .child(if t.mix.open {
-                t.mix.status(cx)
+                t.mix.status(plan, cx)
             } else {
                 t.shot_strip(
                     plan,
