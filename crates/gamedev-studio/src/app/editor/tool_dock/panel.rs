@@ -1,5 +1,6 @@
 //! Dock previews can inspect local result state while another pane owns the
 //! full tool controls. Every action is bound to the window and layout painted.
+mod links;
 use super::{Placement, tabs::TabGroup, *};
 use gpui::{Div, Window};
 use std::sync::Weak;
@@ -70,6 +71,7 @@ impl StudioApp {
             Tab::SceneDressing => Some(self.dressing_dock_preview(&scope, cx)),
             _ => None,
         };
+        let links = links::panel(&scope, &e.tool_list, preview.is_none(), cx);
         let title = routes::title(tab);
         let open = div().id(("open-dock-tool", group as usize)).tab_index(0).px_2().py_1().rounded_md()
             .cursor_pointer().hover(|d| d.bg(rgb(0x354868))).child("Open controls")
@@ -80,9 +82,7 @@ impl StudioApp {
                 }
             }));
         Some(shell::col().flex_1().child(shell::strip().child(title).child(div().flex_1()).child(open))
-            .when_some(preview, |panel, preview| {
-                panel.child(div().id(("tool-dock-preview", group as usize)).flex_1().min_h_0()
-                    .overflow_y_scroll().p_2().child(preview))
-            }))
+            .child(div().id(("tool-dock-preview", group as usize)).flex_1().min_h_0()
+                .overflow_y_scroll().p_2().children(preview).children(links)))
     }
 }
