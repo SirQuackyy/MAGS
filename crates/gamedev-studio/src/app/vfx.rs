@@ -713,10 +713,10 @@ impl StudioApp {
         if self.tab != Tab::Vfx || !self.editor_visible() {
             return None;
         }
+        let scope = OutputScope::capture(self)?;
         let n = self.vfx_ui.list.len();
         let view = DeskView::restored(self.vfx_ui.desk_view, n);
-        let scope = OutputScope::capture(self)?;
-        let mut switcher = div().flex().flex_wrap().flex_none().gap_2().px_3().py_1();
+        let mut switcher = div().flex().flex_wrap().flex_none().gap_2();
         for (id, label, target) in [
             ("vfx-desk-presets", "Presets".into(), DeskView::Presets),
             ("vfx-desk-effects", format!("Saved effects ({n})"), DeskView::Effects),
@@ -779,22 +779,38 @@ impl StudioApp {
             );
         }
 
-        // effects list
+        let selection_locked = self.vfx_ui.dirty || busy.is_some();
         let mut list = div().flex().flex_wrap().gap_1();
         for (ix, e) in self.vfx_ui.list.iter().enumerate() {
             let sel = self.vfx_ui.selected.as_deref() == Some(e.name.as_str());
             let n = e.name.clone();
+            let label = if e.problems.is_empty() {
+                e.name.clone()
+            } else {
+                format!("{} ({} problem(s))", e.name, e.problems.len())
+            };
+            let color = if sel { ACCENT } else if e.problems.is_empty() { MUTED } else { ERR };
+            let scope = OutputScope::capture(self);
             list = list.child(
-                button(("vfx-row", ix as u64), format!("{}{}", e.name, if e.problems.is_empty() { String::new() } else { format!(" ({} problem(s))", e.problems.len()) }), if sel { ACCENT } else if e.problems.is_empty() { MUTED } else { ERR }).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        if this.vfx_ui.dirty {
-                            this.backend.log(Level::Warn, "vfx", "unsaved changes to the previous effect were dropped");
-                        }
-                        this.vfx_ui.preset_preview.clear();
-                        this.select_vfx(n.clone());
-                        cx.notify();
+                button(("vfx-row", ix as u64), label, color)
+                    .when(sel || selection_locked, |row| row.cursor_default())
+                    .when(!sel && selection_locked, |row| row.opacity(0.6))
+                    .when(!sel && !selection_locked, |row| {
+                        row.on_click(cx.listener(move |app, _, _, cx| {
+                            if !scope.as_ref().is_some_and(|scope| scope.current(app))
+                                || app.tab != Tab::Vfx
+                                || app.vfx_ui.dirty
+                                || app.vfx_ui.busy.is_some()
+                                || app.vfx_ui.selected.as_ref() == Some(&n)
+                                || !app.vfx_ui.list.iter().any(|entry| entry.name == n)
+                            {
+                                return;
+                            }
+                            app.vfx_ui.preset_preview.clear();
+                            app.select_vfx(n.clone());
+                            cx.notify();
+                        }))
                     }),
-                ),
             );
         }
 
@@ -946,7 +962,7 @@ impl StudioApp {
                                     div()
                                         .flex()
                                         .flex_col()
-                                        .when(docked, |controls| controls.min_w(px(232.)).flex_grow(1.))
+                                        .when(docked, |controls| controls.w(px(232.)).min_w_0().flex_grow_1())
                                         .when(!docked, |controls| controls.min_w_0().flex_1())
                                         .max_w_full()
                                         .gap_1()
@@ -1013,7 +1029,9 @@ impl StudioApp {
                 sections.panel("Effects")
                 .child(section(SharedString::from(format!("EFFECTS ({n})"))))
                 .when(n == 0, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No effects saved yet.")))
-                .child(list),
+                .child(list)
+                .when(self.vfx_ui.dirty && n > 1, |d| d.child(div().text_xs().text_color(rgb(WARN))
+                    .child("Save or revert your changes before opening another effect."))),
                 sections.panel("Effect inspector")
                 .child(detail))))
     }

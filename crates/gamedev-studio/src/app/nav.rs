@@ -603,6 +603,7 @@ impl StudioApp {
             }))))
             .when(!compact, |d| d.child(symbol(t).0.draw(symbol(t).1, 19.))
                 .child(div().text_xl().font_weight(gpui::FontWeight::BOLD).text_color(rgb(TEXT)).child(label)))
+            .children(self.vfx_desk_switcher(cx))
             .when_some(self.nav.sections.anchor("Preview controls").filter(|_| compact), |d, controls| {
                 let scroll = self.nav.sections.scroll.clone();
                 d.child(crate::widgets::button("forge-short-preview", "Preview", MUTED)

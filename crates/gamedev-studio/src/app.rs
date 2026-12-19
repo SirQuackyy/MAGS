@@ -1056,7 +1056,6 @@ impl StudioApp {
     fn workspace_content(&mut self, cx: &mut Context<Self>, pane_height: Option<f32>) -> impl IntoElement {
         let short_forge = pane_height.filter(|&height| height < 460. && self.forge_has_preview());
         let compact = short_forge.is_some();
-        let header = (!compact).then(|| self.tab_header(cx, false).into_any_element());
         let key = if self.tab == Tab::Blueprint { self.model.selected_idea.as_deref().unwrap_or_default() } else { "" };
         let key = if self.tab == Tab::Workspace { self.workspace_section_key() } else { key };
         let tab_id = nav::meta(self.tab).id;
@@ -1150,7 +1149,7 @@ impl StudioApp {
             Tab::Devlog => self.devlog_tab(cx).into_any_element(),
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),
         };
-        let header = header.unwrap_or_else(|| self.tab_header(cx, compact).into_any_element());
+        let header = self.tab_header(cx, compact);
         let page = div().relative().flex_1().min_w_0().h_full().flex().flex_col()
             .children(self.paint_marker()).child(header);
         let (connections_above, connections_below) = if compact { (None, connections) } else { (connections, None) };
@@ -1158,7 +1157,7 @@ impl StudioApp {
         if self.tab == Tab::Activity {
             return page.child(body);
         }
-        page.children(self.workspace_rail(cx)).children(self.vfx_desk_switcher(cx))
+        page.children(self.workspace_rail(cx))
             .children(self.nav.sections.links(cx))
             .children(self.forge_decision_bar(cx, compact))
             .children(self.recorded_result_bar(cx))
