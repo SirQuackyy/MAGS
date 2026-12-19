@@ -13,6 +13,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use studio_core::editor_session::EditorSession;
 use studio_core::engine::Studio;
 use studio_core::events::{Level, StudioEvent};
 use studio_core::terrain::{self, noise::NoiseKind, preview, IslandSpec, NoteLevel, PerfNote, PlateauSpec, ScatterKind, TerrainSpec, TerrainStats};
@@ -250,23 +251,22 @@ fn require_new_destination(root: &Path, stem: &str, scene: Option<&str>) -> Resu
 }
 
 /// Export the data and build the terrain through the bridge (explicit click only).
-pub async fn build_in_unity(root: PathBuf, editor: Option<PathBuf>, spec: TerrainSpec, dedicated_scene: bool) -> Result<String> {
-    let bridge = UnityBridge::new(&root, editor);
-    if !bridge.is_online() {
-        bail!("Unity is not connected — open the project in the Editor, then build again");
+async fn build_in_unity(root: PathBuf, spec: TerrainSpec, dedicated_scene: bool) -> Result<String> {
+    let root = root.canonicalize()?;
+    let session = EditorSession::attach(&root).await.context("Connect the matching Unity Editor before building terrain")?;
+    if !session.supports("terrain_new_destination") || !session.supports("terrain_build_new") {
+        bail!("Update AgentBridge in this project to build safely from MAGS. You can still preview or save the terrain spec.");
     }
+    session.reconcile_pending_writes()?;
+    let bridge = UnityBridge::new(&root, None);
     let stem = spec.stem();
     let scene = dedicated_scene.then(|| build_scene_path(&stem));
     require_new_destination(&root, &stem, scene.as_deref())?;
-    let preflight = bridge.call("terrain_new_destination", json!({
+    let ready = bridge.call_live("terrain_new_destination", json!({
         "name": stem,
         "assetDir": build_asset_folder(&stem),
         "scenePath": scene,
-    }), &opts(5)).await?;
-    if preflight.error.as_deref().is_some_and(|error| error.starts_with("unknown command 'terrain_new_destination'")) {
-        bail!("Update AgentBridge in this project to build safely from MAGS. You can still preview or save the terrain spec.");
-    }
-    let ready = preflight.into_result()?;
+    }), &opts(5)).await?.into_result()?;
     let epoch = ready["editorEpoch"].as_str().filter(|epoch| !epoch.is_empty())
         .context("Unity did not identify the terrain build session")?;
     if !dedicated_scene && !ready["activeScene"].is_object() {
@@ -304,12 +304,13 @@ pub async fn build_in_unity(root: PathBuf, editor: Option<PathBuf>, spec: Terrai
     for detail in args["details"].as_array_mut().context("Terrain detail list is missing")? {
         stage(&mut detail["path"])?;
     }
-    let dispatch = bridge.call("terrain_build_new", args, &opts(900)).await;
+    session.validate().context("Unity changed before the build. Reconnect and review the destination")?;
+    let dispatch = bridge.call_interactive("terrain_build_new", args, &opts(900)).await;
     let r = match dispatch {
         Ok(response) => response.into_result()?,
         Err(error) => {
             let _ = staging.keep();
-            return Err(error).context("Terrain build confirmation was lost. Check the scene and assets in Unity before retrying");
+            return Err(error).context("Terrain build unconfirmed. Check the scene and assets in Unity, then reconnect to recover any pending receipt.");
         }
     };
     let warns = r["warnings"].as_array().map(|w| w.len()).unwrap_or(0);
@@ -394,12 +395,11 @@ impl StudioApp {
             return;
         }
         let spec = self.terrain.spec.clone();
-        let editor = self.backend.config().unity.editor_path.clone();
         if !self.terrain.pending_builds.insert(root.clone()) {
             return;
         }
         self.terrain.status = None;
-        self.env_bg(build_in_unity(root.clone(), editor, spec, dedicated), cx, move |app, r, _| {
+        self.env_bg(build_in_unity(root.clone(), spec, dedicated), cx, move |app, r, _| {
             app.terrain.pending_builds.remove(&root);
             if !build_owner.owns(app.backend.studio().as_ref()) {
                 return;

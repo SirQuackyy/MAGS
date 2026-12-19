@@ -107,6 +107,14 @@ impl EditorSession {
     pub fn validate(&self) -> Result<Heartbeat> {
         self.validate_for("", &Value::Null)
     }
+
+    /// Reconcile original receipts after attaching to the matching Editor.
+    /// A direct tool can use this before preparing inputs for a new write.
+    pub fn reconcile_pending_writes(&self) -> Result<()> {
+        self.validate()?;
+        diagnostics::receipt::reconcile(&self.bridge.mailbox())
+    }
+
     fn validate_for(&self, name: &str, args: &Value) -> Result<Heartbeat> {
         let h = self.bridge.heartbeat().context("Unity offline")?;
         // The exclusive bake itself occupies the Editor. Only a read of

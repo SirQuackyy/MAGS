@@ -362,9 +362,10 @@ impl UnityBridge {
         self.send_live(command, args, opts, check, false).await
     }
 
-    /// Every desktop session shares the same write barrier, including panels
-    /// with independent Tokio tasks and no connection-history subscriber.
-    pub(crate) async fn call_interactive(&self, command: &str, args: Value, opts: &CallOptions) -> Result<BridgeResponse> {
+    /// Send a desktop action to the attached Editor without a batch fallback.
+    /// Writes use the same receipt barrier across all desktop panels, even
+    /// when the caller has no connection-history subscriber.
+    pub async fn call_interactive(&self, command: &str, args: Value, opts: &CallOptions) -> Result<BridgeResponse> {
         self.send_live(command, args, opts, || Ok(()), true).await
     }
 
@@ -694,6 +695,61 @@ fn which_exists(prog: &str) -> bool {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn picked_up_terrain_build_holds_other_edits_until_original_receipt() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let bridge = UnityBridge::new(project.path().canonicalize()?, None);
+        let mailbox = bridge.mailbox();
+        let inbox = mailbox.join("inbox");
+        let opts = CallOptions {
+            timeout: Duration::from_secs(1),
+            allow_batch: false,
+            role: "studio".into(),
+        };
+        let claim = async {
+            loop {
+                if let Some(entry) = std::fs::read_dir(&inbox)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .find(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+                {
+                    let pending = entry.path();
+                    let request: Value = serde_json::from_slice(&std::fs::read(&pending)?)?;
+                    assert_eq!(request["command"], "terrain_build_new");
+                    let id = request["id"].as_str().context("Missing request ID")?.to_owned();
+                    std::fs::rename(&pending, pending.with_extension("json.taken"))?;
+                    return Ok::<_, anyhow::Error>(id);
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let (result, id) = tokio::join!(
+            bridge.call_interactive("terrain_build_new", json!({"name":"Meadow"}), &opts),
+            tokio::time::timeout(Duration::from_secs(2), claim),
+        );
+        let id = id??;
+        assert!(result.unwrap_err().to_string().contains("timed out"));
+        let status = mailbox.join("studio-receipts").join(format!("{id}.json"));
+        let marker = status.with_extension("pending");
+        assert!(marker.is_file());
+        for (command, args) in [
+            ("terrain_build_new", json!({"name":"Other"})),
+            ("editor_objects", json!({"action":"commit"})),
+        ] {
+            assert!(bridge.call_interactive(command, args, &opts).await
+                .unwrap_err().to_string().contains("original Unity receipt"));
+        }
+        assert_eq!(std::fs::read_dir(&inbox)?.count(), 1);
+        assert!(receipt::reconcile(&mailbox).is_err());
+        let original = json!({"id":id,"protocol":PROTOCOL,"ok":true});
+        atomic_write(&status, original.to_string().as_bytes())?;
+        receipt::reconcile(&mailbox)?;
+        assert!(!marker.exists() && !status.exists());
+        assert_eq!(std::fs::read_dir(inbox)?.count(), 1);
+        Ok(())
+    }
 
     #[test]
     fn mac_matches_project_editor_and_respects_explicit_bundles() {
