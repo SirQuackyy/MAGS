@@ -796,7 +796,7 @@ The first source-length trim now preserves the artist clip while changing the Ti
 
 - [ ] Verify audible playback and bidirectional editing of supported tracks. Keep unsupported clips intact and preserve Codex history.
 - [x] Open the selected output device with its supported buffer, advance a silent mix, change gains, stop and reopen it. Verify Space, pause, resume and release on focus change in GPUI.
-- [ ] Check the mix with audible stems, changed files, alternate bindings and a physical output device. P160 verified play and resume on the Mac’s built-in CoreAudio output, Space pause and hold, focus loss without auto-resume, and same-size same-mtime source invalidation. See `pass100/story-voice-device-p160/verified.json`. Listening or recorded signal and alternate bindings and devices remain open.
+- [ ] Check the mix with audible stems, changed files, alternate bindings and a physical output device. P160 verified play and resume on the Mac’s built-in CoreAudio output, Space pause and hold, focus loss without auto-resume, and same-size same-mtime source invalidation. See `pass100/story-voice-device-p160/verified.json`. P161 added Solo cue beside Scene and verified that the exact saved cue plays when a different clip is unavailable. Native Space replay began at 2.534 s, stopped at 6.534 s, and refused playback after a same-size, same-mtime source replacement. See `pass100/story-solo-p161/verified.json`. Listening or recorded signal and alternate bindings and devices remain open.
 
 Camera review can include selected axes while keeping script timing and interpolation. Twenty native observations exercised selective preview, staleness, Back and Discard using a simulated peer. Adjacent-frame inspection and moving a selected key are separate controls.
 
