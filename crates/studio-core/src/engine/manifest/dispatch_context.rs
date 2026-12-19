@@ -1,7 +1,7 @@
 //! Bind exactly the data rendered into a worker's prompt to its launch.
 //! Never hold a SQLite transaction across Git, remote sync or an agent turn.
 use super::*;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 #[derive(Debug, thiserror::Error)]
 #[error("Waiting for prerequisite {0}. Resume or finish it to continue from the saved checkout.")]
@@ -301,7 +301,10 @@ impl Studio {
             self.check_live_inputs(id, &node.id)?;
         }
         self.db.with(|db| {
-            let tx=db.unchecked_transaction()?;
+            // Acquire the writer before reading the ownership and approval
+            // rows. A deferred WAL snapshot cannot upgrade after another
+            // process writes, even with a busy timeout configured.
+            let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
             let decision=(|| -> Result<bool> {
                 let owned=tx.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND task_id=?2
                     AND status='running' AND attempts=?3 AND thread_id IS ?4
@@ -392,7 +395,21 @@ mod tests {
         assert!(s.db.reserve_task(&id, "core")?);
         let core = task("core")?;
         let (a, producer) = s.prepare_dispatch(&id, &core, &bp, plan.clone())?;
-        assert!(s.admit_task_turn(
+        // A separate process can have a write in progress when admission
+        // checks the approved rows and binds its worker thread.
+        let db_path = s.db.path().to_owned();
+        let (writer_ready, wait_for_writer) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || -> Result<()> {
+            let mut other = Connection::open(db_path)?;
+            let tx = other.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute("INSERT INTO meta(key,value) VALUES('contending-writer','saved')", [])?;
+            writer_ready.send(())?;
+            std::thread::sleep(std::time::Duration::from_millis(350));
+            tx.commit()?;
+            Ok(())
+        });
+        wait_for_writer.recv_timeout(std::time::Duration::from_secs(5))?;
+        let admitted = s.admit_task_turn(
             &id,
             &core,
             &bp,
@@ -401,7 +418,10 @@ mod tests {
             &[],
             None,
             "core-thread"
-        )?);
+        );
+        writer.join().expect("contending writer panicked")?;
+        assert!(admitted?);
+        assert_eq!(s.db.meta_get("contending-writer")?.as_deref(), Some("saved"));
         std::fs::write(a.join(FILE), "class FrozenFixture {}\n")?;
         commit_all(&a, "deliver fixture")?;
         s.seal_delivery(&id, &core, &a, "One saved delivery")

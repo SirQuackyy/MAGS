@@ -2621,7 +2621,8 @@ impl Studio {
         // Session creation and context assembly can take long enough for a
         // pause, replan, review or another generation to supersede our claim.
         if !self.admit_task_turn(idea, &node, &bp, &wt, frozen.as_ref(), &legacy_assets,
-            previous_thread.as_deref(), &s.thread_id)? {
+            previous_thread.as_deref(), &s.thread_id)
+            .with_context(|| format!("binding worker thread for {idea}/{task_id}"))? {
             return Ok(());
         }
         s.queue_skills(skills);
