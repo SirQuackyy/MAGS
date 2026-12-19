@@ -5,10 +5,29 @@ use crate::unity::BridgeResponse;
 use std::{fs, path::PathBuf};
 
 const DIRECTORY: &str = "studio-receipts";
-pub(super) const CONFLICT: &str =
+pub(crate) const CONFLICT: &str =
     "Unity returned conflicting receipts. Check the original action in Unity. Editing stays paused.";
 const WAIT: &str =
     "Waiting for the original Unity receipt. Check Unity and reconnect. No action was repeated.";
+
+/// A write reached the mailbox or is blocked behind an unresolved write. The
+/// caller needs the original outcome before it can enable editing again.
+#[derive(Debug)]
+pub(crate) struct Unconfirmed(pub(crate) &'static str);
+
+impl std::fmt::Display for Unconfirmed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Unconfirmed {}
+
+impl Unconfirmed {
+    pub(crate) fn waiting() -> Self {
+        Self(WAIT)
+    }
+}
 
 fn guarded(command: &str, args: &Value) -> bool {
     match command {
@@ -72,10 +91,10 @@ impl Ticket {
         }
         let dir = folder(mb)?;
         fs::create_dir_all(&dir)?;
-        ensure!(
-            folder(mb)? == dir && outstanding(&dir)?.is_empty(),
-            "{WAIT}"
-        );
+        ensure!(folder(mb)? == dir, "Invalid Unity receipt folder");
+        if !outstanding(&dir)?.is_empty() {
+            return Err(Unconfirmed::waiting().into());
+        }
         let marker = dir.join(format!("{id}.pending"));
         let file = fs::OpenOptions::new()
             .create_new(true)
@@ -85,7 +104,7 @@ impl Ticket {
         let ticket = Self { file, marker };
         if ticket.file.try_lock().is_err() || outstanding(&dir)?.len() != 1 {
             ticket.finish()?;
-            bail!("{WAIT}");
+            return Err(Unconfirmed::waiting().into());
         }
         Ok(Some(ticket))
     }

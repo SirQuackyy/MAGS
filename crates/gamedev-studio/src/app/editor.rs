@@ -462,6 +462,7 @@ async fn work(
                         preview_tx.send_replace(PreviewGate::saving());
                         let receipt = history.observe(op.title(),start,editor.request("editor_objects", payload)).await;
                         let saved = receipt.is_ok();
+                        let pending_receipt = receipt.as_ref().err().is_some_and(EditorSession::write_outcome_unconfirmed);
                         let message = match &receipt {
                             Ok(_) => "Scene saved",
                             Err(e) if e.to_string().lines().next() == Some("unity bridge error: Save cancelled") => "Save cancelled",
@@ -473,7 +474,13 @@ async fn work(
                         if rx.is_closed() { break; }
                         let minimum = receipt.as_ref().ok().and_then(|v| v["revision"].as_u64())
                             .or_else(|| args["revision"].as_u64()).unwrap_or_default();
-                        let status = history.observe("Check saved scene",Instant::now(),editor.status_after_save(minimum)).await;
+                        let status = history.observe("Check saved scene",Instant::now(),async {
+                            let state = editor.status_after_save(minimum).await?;
+                            if pending_receipt {
+                                editor.reconcile_pending_writes()?;
+                            }
+                            Ok(state)
+                        }).await;
                         match status {
                             Ok(state) if save_origin(&root) => {
                                 let preview = PreviewGate::resumed(now());
@@ -548,6 +555,9 @@ async fn work(
                 if scene_dispatch::scoped(&op) {
                     ensure!(save_origin(&root), "Project changed. Reconnect to refresh the selection.");
                 }
+                let unconfirmed = result.as_ref().err()
+                    .filter(|error| EditorSession::write_outcome_unconfirmed(error))
+                    .map(ToString::to_string);
                 let transition=matches!(op,Operation::Play("enter"|"exit")|Operation::Tests) && result.is_ok();
                 let reply = if measured {
                     let pin = match &op {
@@ -560,6 +570,10 @@ async fn work(
                     Reply::Measured(op, result, start, pin)
                 } else { Reply::Result(op, result, start) };
                 tx.send(reply).await?;
+                if let Some(message) = unconfirmed {
+                    tx.send(Reply::Lost(message)).await?;
+                    break;
+                }
                 if transition { break; }
             },
             _=interval.tick()=>{

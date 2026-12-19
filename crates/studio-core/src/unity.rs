@@ -2,7 +2,7 @@
 //! (`docs/agentbridge-protocol.md`), with a batch-mode fallback and the
 //! one-click Windows player build.
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -410,20 +410,38 @@ impl UnityBridge {
         let mut delay = Duration::from_millis(2);
         loop {
             if out.is_file() {
-                let s = std::fs::read_to_string(&out)?;
-                let response: BridgeResponse = serde_json::from_str(&s).context("bad live bridge response")?;
-                if response.id != id || response.protocol != PROTOCOL {
-                    bail!("Unity live response does not match this request or bridge protocol");
-                }
-                if let Some(lease)=&lease{lease.validate_reply(self)?;}
-                timeline::verify_reply(&self.project, command, &args, &response)?;
-                diagnostics::reply(response.duration_ms,response.ok);
+                let result = (|| {
+                    let s = std::fs::read_to_string(&out)?;
+                    let response: BridgeResponse = serde_json::from_str(&s).context("bad live bridge response")?;
+                    ensure!(response.id == id && response.protocol == PROTOCOL,
+                        "Unity live response does not match this request or bridge protocol");
+                    if let Some(lease) = &lease {
+                        lease.validate_reply(self)?;
+                    }
+                    timeline::verify_reply(&self.project, command, &args, &response)?;
+                    Ok::<_, anyhow::Error>(response)
+                })();
+                let response = if ticket.is_some() {
+                    result.context(receipt::Unconfirmed::waiting())?
+                } else {
+                    result?
+                };
                 if let Some(ticket)=ticket {
                     if receipt::interrupted(&response) {
-                        bail!("Unity was interrupted. Check the original receipt before editing again.");
+                        return Err(receipt::Unconfirmed(
+                            "Unity was interrupted. Check the original receipt before editing again.",
+                        ).into());
                     }
-                    ticket.confirm(&response)?;
+                    ticket.confirm(&response).map_err(|error| {
+                        let issue = if error.to_string() == receipt::CONFLICT {
+                            receipt::Unconfirmed(receipt::CONFLICT)
+                        } else {
+                            receipt::Unconfirmed::waiting()
+                        };
+                        error.context(issue)
+                    })?;
                 }
+                diagnostics::reply(response.duration_ms,response.ok);
                 let _ = std::fs::remove_file(&out);
                 return Ok(response);
             }
@@ -437,6 +455,10 @@ impl UnityBridge {
                 if std::fs::remove_file(&pending).is_ok() {
                     diagnostics::note("Withdrawn before pickup");
                     if let Some(ticket)=ticket { ticket.finish()?; }
+                } else if ticket.is_some() {
+                    return Err(receipt::Unconfirmed(
+                        "Unity timed out. Check the original receipt before editing again.",
+                    ).into());
                 }
                 bail!("unity bridge `{command}` timed out after {:?}", opts.timeout);
             }
@@ -747,7 +769,9 @@ pub(crate) mod tests {
             tokio::time::timeout(Duration::from_secs(2), claim),
         );
         let id = id??;
-        assert!(result.unwrap_err().to_string().contains("timed out"));
+        let timeout = result.unwrap_err();
+        assert!(timeout.to_string().contains("timed out"));
+        assert!(crate::editor_session::EditorSession::write_outcome_unconfirmed(&timeout));
         let status = mailbox.join("studio-receipts").join(format!("{id}.json"));
         let marker = status.with_extension("pending");
         assert!(marker.is_file());
@@ -756,8 +780,9 @@ pub(crate) mod tests {
             ("import_fix", json!({"platform":"Android","fixes":[{"path":"Assets/Beacon.png","kind":"texture","settings":{"maxSize":1024}}]})),
             ("editor_objects", json!({"action":"commit"})),
         ] {
-            assert!(bridge.call_interactive(command, args, &opts).await
-                .unwrap_err().to_string().contains("original Unity receipt"));
+            let error = bridge.call_interactive(command, args, &opts).await.unwrap_err();
+            assert!(error.to_string().contains("original Unity receipt"));
+            assert!(crate::editor_session::EditorSession::write_outcome_unconfirmed(&error));
         }
         assert_eq!(std::fs::read_dir(&inbox)?.count(), 1);
         assert!(receipt::reconcile(&mailbox).is_err());

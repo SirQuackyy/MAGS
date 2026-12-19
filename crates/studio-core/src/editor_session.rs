@@ -115,6 +115,10 @@ impl EditorSession {
         diagnostics::receipt::reconcile(&self.bridge.mailbox())
     }
 
+    pub fn write_outcome_unconfirmed(error: &anyhow::Error) -> bool {
+        error.downcast_ref::<diagnostics::receipt::Unconfirmed>().is_some()
+    }
+
     fn validate_for(&self, name: &str, args: &Value) -> Result<Heartbeat> {
         let h = self.bridge.heartbeat().context("Unity offline")?;
         // The exclusive bake itself occupies the Editor. Only a read of
