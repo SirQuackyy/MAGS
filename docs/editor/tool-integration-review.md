@@ -652,7 +652,7 @@ Start from string table, locale or screen. Keep language comparison and overflow
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
-| `l10n_visual_qa` | Screenshot matrix with locale expansion and clipping flags → string/source inspector |
+| `l10n_visual_qa` | Resolution-matched screenshot pair and clipping overlay beside Scene, with explicit missing-capture feedback verified on macOS fixtures → string/source inspector and live Unity capture acceptance |
 | `localization_string_extractor` | String preview with source links, duplicates and omissions → review export |
 | `unity_localization_tables` | Locale/key diff and missing translations → stage Unity tables |
 
