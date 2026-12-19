@@ -515,9 +515,9 @@ Start from profiler capture or build. Keep frame-time, memory and size compariso
 |---|---|
 | `build_size_report` | Size treemap with asset attribution and target → Project browser |
 | `perf_audit` | Frame-budget timeline and source-linked findings → Perf Fix draft |
-| `perf_fix` | Code/importer diff and exact before/after measurement proposal → fixes review |
+| `perf_fix` | Audit scene, operations, metrics and exact affected paths beside Scene → Apply in Unity (P140 signed review and Cancel) |
 | `perf_history` | Comparable runs with hardware, build and scene metadata → inspect run |
-| `perf_verify` | Candidate vs baseline metrics with threshold failures → performance review |
+| `perf_verify` | Explicit capture, compare, keep or revert review for the audited scene → Run verification (P140 signed preflight, attached run pending) |
 | `unity_profiler_gate` | Profiler samples, thresholds and failing frames → inspect capture |
 
 #### Accessibility · `accessibility`

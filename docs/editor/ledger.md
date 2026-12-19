@@ -2750,3 +2750,11 @@ Baseline `935f93aa`. Product revision `182e76ac17f326b1f95429b3db865d69a9827e7c`
 Before the fix, clicking a saved Scene and pressing Left changed the animation Review frame. The signed macOS replay opened a locally processed Beacon sheet through the task timeline. Right advanced to frame 2. Left kept frame 2 after a click in the saved Scene and returned to frame 1 after a click in Review. The saved Scene stayed visible for all four observations. All eleven project inputs retained their hashes, and no install, batch or bridge command artifacts were created. See `pass100/animation-sheet-focus-p139/{verified.json,sheet-second.png,scene-guard.png,sheet-first-again.png,replay.log,desktop.log,paint.log}`.
 
 The candidate passed 1,091 locked desktop tests and 396 GPUI paints. Signed payload SHA-256 `bc0021fea0f7abebc4e619a2aec484578afdc77ff7868a3df40672cf7974213d`. This input run used a saved Scene with streaming disabled. P101 provides the separate attached Unity install and tests. Coverage remains 129 of 175. Performance Fixer project ownership and preflight review are next.
+
+### Review Performance Fixer changes beside Scene · P140
+
+Baseline `3b3d153a`. Product revision `c66d33fb2051b801189c06033cbb06633fde4d24`. Apply and Verify each open a review for the current audit. The review shows the scene, operation, metric, and target paths. Changing findings or switching Studio instances invalidates the review. Completion from an earlier activation cannot update the current dock or launch a follow-up there.
+
+Signed macOS input opened the Harbor Apply review, checked both lantern paths, canceled, selected the finding, and opened the separate verification review. The saved Scene stayed visible. Twenty-five fixture inputs matched and the only changed file was the routine status heartbeat timestamp. The release passed 1,092 locked desktop tests and 396 GPUI paints. The native switch click was rejected by the window-focus check. The retirement test covers state invalidation, and native project switching and attached Unity Apply/Verify remain open. See `pass100/perf-fix-p140/{verified.json,harbor-plan.png,harbor-cancel.png,harbor-verify.png,desktop.log,paint.log}`.
+
+Coverage remains 129 of 175. Next, review import changes and recovery for the exact project and target in Size Analysis.
