@@ -291,7 +291,7 @@ impl Studio {
                     .map(|(_, v)| v.split("\n\nProposed fix").next().unwrap_or_default())
                     .unwrap_or_else(|| full.lines().last().unwrap_or_default())
                     .trim();
-                let queue = msg.starts_with("Agent blocked")
+                let queue = (msg.starts_with("Agent blocked") || msg.starts_with("Agent needs repair"))
                     && resource(msg) == Some("Unity verification slot");
                 let generated = policy.auto_resolve_conflicts && t.deps.iter().any(|dep| {
                     let Some(paths) = msg.strip_prefix(&format!("harness error: merge conflict pulling {dep} into {}: ", t.id))

@@ -2653,7 +2653,7 @@ impl Studio {
 
         let blocked = recovery::blocked_reason(&outcome.final_message);
         if outcome.status==TurnStatus::Completed && !self.budget.blocks_idea(idea) {
-            if let Some(reason)=blocked.as_deref() {
+            if let Some(reason)=blocked.as_ref().map(recovery::WorkerStop::reason) {
                 if let Some(producer) = repair_producer.filter(|p| recovery::requests_producer_repair(&outcome.final_message, p)) {
                     let finding = recovery::repair_finding(&outcome.final_message, reason);
                     if self.record_review_repair(idea, task_id, producer, &finding)? {
@@ -2705,8 +2705,11 @@ impl Studio {
             self.db.set_task_summary(idea, task_id, &final_summary)?;
             self.budget_pause_task(idea, task_id);
         } else {
-            let why = if let Some(reason) = blocked {
-                format!("Agent blocked — {reason}")
+            let why = if let Some(stop) = blocked {
+                match stop {
+                    recovery::WorkerStop::Blocked(reason) => format!("Agent blocked — {reason}"),
+                    recovery::WorkerStop::NeedsRepair(reason) => format!("Agent needs repair — {reason}"),
+                }
             } else if let Some(st) = &outcome.stall {
                 format!("stalled: {}", st.summary())
             } else {

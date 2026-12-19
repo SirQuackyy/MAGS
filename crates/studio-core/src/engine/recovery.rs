@@ -2,7 +2,21 @@
 use super::*;
 
 /// Only the final status block is authoritative. A summary may quote an earlier blocker.
-pub(super) fn blocked_reason(message: &str) -> Option<String> {
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum WorkerStop {
+    Blocked(String),
+    NeedsRepair(String),
+}
+
+impl WorkerStop {
+    pub(super) fn reason(&self) -> &str {
+        match self {
+            Self::Blocked(reason) | Self::NeedsRepair(reason) => reason,
+        }
+    }
+}
+
+pub(super) fn blocked_reason(message: &str) -> Option<WorkerStop> {
     let mut lines = message.lines().rev();
     let mut notes = None;
     for line in &mut lines {
@@ -20,7 +34,16 @@ pub(super) fn blocked_reason(message: &str) -> Option<String> {
         if state.eq_ignore_ascii_case("blocked") || state.eq_ignore_ascii_case("needs_repair") {
             let detail = value[state.len()..].trim_start_matches([' ', '-', '—', ':', '`']);
             let reason = if detail.is_empty() { notes.unwrap_or_default() } else { detail.to_owned() };
-            return Some(if reason.is_empty() { "Agent reported a blocker without a reason".into() } else { reason });
+            let reason = if reason.is_empty() {
+                "Agent reported a blocker without a reason".into()
+            } else {
+                reason
+            };
+            return Some(if state.eq_ignore_ascii_case("blocked") {
+                WorkerStop::Blocked(reason)
+            } else {
+                WorkerStop::NeedsRepair(reason)
+            });
         }
     }
     None
@@ -185,11 +208,11 @@ mod tests {
     fn final_status_is_distinct_from_quoted_history() {
         assert_eq!(blocked_reason("Previously STATUS: BLOCKED. Works now."), None);
         assert_eq!(blocked_reason("STATUS: BLOCKED\nSTATUS: DONE"), None);
-        assert_eq!(blocked_reason("**Status:** blocked — missing bridge"), Some("missing bridge".into()));
-        assert_eq!(blocked_reason("STATUS: BLOCKED\nCHANGED: none\nNOTES: sign in"), Some("sign in".into()));
+        assert_eq!(blocked_reason("**Status:** blocked — missing bridge"), Some(WorkerStop::Blocked("missing bridge".into())));
+        assert_eq!(blocked_reason("STATUS: BLOCKED\nCHANGED: none\nNOTES: sign in"), Some(WorkerStop::Blocked("sign in".into())));
         assert!(requests_producer_repair("STATUS: BLOCKED\nSTATUS: NEEDS_REPAIR\nNOTES: hatch overlaps charge", "map-cues"));
         assert!(!requests_producer_repair("STATUS: NEEDS_REPAIR\nSTATUS: BLOCKED", "map-cues"));
-        assert_eq!(blocked_reason("STATUS: NEEDS_REPAIR\nNOTES: hatch overlaps charge"), Some("hatch overlaps charge".into()));
+        assert_eq!(blocked_reason("STATUS: NEEDS_REPAIR\nNOTES: hatch overlaps charge"), Some(WorkerStop::NeedsRepair("hatch overlaps charge".into())));
     }
 
     #[test]
@@ -201,7 +224,7 @@ mod tests {
         assert!(!requests_producer_repair(named, "map"));
         assert!(!requests_producer_repair(named, "other"));
         let why = blocked_reason(report).unwrap();
-        assert_eq!(repair_finding(report, &why), format!("{why}\nContacts at steps 17 and 18."));
+        assert_eq!(repair_finding(report, why.reason()), format!("{}\nContacts at steps 17 and 18.", why.reason()));
         assert_eq!(repair_finding("STATUS: NEEDS_REPAIR", "reason"), "reason");
         assert!(requests_producer_repair("**Status:** blocked\n**Notes:** NEEDS_REPAIR: contacts", "map-cues"));
         for message in [
@@ -281,6 +304,25 @@ mod tests {
         let ids=["hook-model".into(), "extra".into()];
         assert_eq!(s.missing_submissions(&id,role,repo.path(),&ids).unwrap(),vec!["extra"]);
         assert_eq!(s.missing_submissions(&id,role,&repo.path().join("peer"),&ids).unwrap(),ids);
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn explicit_worker_block_is_saved_without_automatic_retry() {
+        let (_repo, s, id) = workflow().await;
+        s.cfg.write().autopilot.enabled = true;
+        s.cfg.write().autopilot.stop_on_failure = false;
+        s.db.set_task_status(&id, "wire", TaskStatus::Running).unwrap();
+        let reason = "Agent blocked — The signed encounter dimensions are absent.";
+        s.handle_failure(&id, "wire", reason, "Saved the measurements.").await.unwrap();
+
+        let tasks = s.db.tasks(&id).unwrap();
+        let (task, _, report) = tasks.iter().find(|(task, _, _)| task.id == "wire").unwrap();
+        assert_eq!(task.status, TaskStatus::Failed);
+        let report = report.as_deref().unwrap();
+        assert!(report.starts_with("Worker reported a blocker"));
+        assert!(report.contains(reason));
+        assert!(report.contains("Saved the measurements."));
         s.shutdown().await;
     }
 

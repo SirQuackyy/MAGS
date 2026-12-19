@@ -224,6 +224,7 @@ impl Studio {
         self.db.meta_set(&incident, &fingerprint)?;
         self.note_capacity(&reason);
         let resource = resource_wait::resource(&reason);
+        let explicit_block = why.starts_with("Agent blocked — ") && resource.is_none();
         let mut advice = fallback(&reason);
         let mut source = "Suggested recovery";
         let policy = self.team_autopilot_policy(self.cfg.read().autopilot.clone());
@@ -253,6 +254,15 @@ impl Studio {
                 needs_input: true,
             };
         }
+        if explicit_block && !input_conflict {
+            source = "Worker reported a blocker";
+            advice = Advice {
+                cause: "The worker stopped at a reported prerequisite.".into(),
+                repair: "Resolve the blocker shown under Reported error. Keep the saved work and required approvals.".into(),
+                verify: "Confirm that the prerequisite is satisfied before retrying the unfinished task.".into(),
+                needs_input: true,
+            };
+        }
         if interrupted_check {
             source = "Unity verification interrupted";
             advice = Advice {
@@ -262,7 +272,7 @@ impl Studio {
                 needs_input: true,
             };
         }
-        let allow_agent = !interrupted_check && !input_conflict && !self.draining() && resource.is_none()
+        let allow_agent = !interrupted_check && !input_conflict && !explicit_block && !self.draining() && resource.is_none()
             && !protected(&reason)
             && !self.budget.blocks_idea(idea)
             && !matches!(

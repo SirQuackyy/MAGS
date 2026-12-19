@@ -135,14 +135,15 @@ fn retry(
         (SELECT max(seq) FROM workflow_events WHERE idea=?1 AND task=?2 AND kind='task' AND state='failed')
         FROM tasks t WHERE idea_id=?1 AND task_id=?2 AND status='failed' AND deps=json_array(?3)",
         params![id,review,producer],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
-    let reason = super::super::recovery::blocked_reason(&message).context("No final blocker")?;
+    let stop = super::super::recovery::blocked_reason(&message).context("No final blocker")?;
+    let reason = stop.reason();
     ensure!(
         !reason.is_empty()
-            && summary.contains(&reason)
+            && summary.contains(reason)
             && super::super::recovery::requests_producer_repair(&message, producer),
         "No matching explicit producer repair finding"
     );
-    let finding = super::super::recovery::repair_finding(&message, &reason);
+    let finding = super::super::recovery::repair_finding(&message, reason);
     let request = format!("review-repair-v1:{id}:{review}:{}", old.commit);
     let history = format!("evidence-repair-history-v1:{id}:{producer}:{}", old.commit);
     let existing = meta(&request)?;
