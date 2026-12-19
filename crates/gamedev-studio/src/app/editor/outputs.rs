@@ -232,7 +232,7 @@ fn catalog(root: &Path) -> (Vec<Item>, bool) {
     )
 }
 
-pub(super) fn project_path(root: &Path, rel: &Path) -> Result<PathBuf> {
+pub(in crate::app) fn project_path(root: &Path, rel: &Path) -> Result<PathBuf> {
     Item {
         root: root.to_owned(),
         rel: rel.to_owned(),

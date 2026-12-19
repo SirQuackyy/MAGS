@@ -2,16 +2,20 @@
 //! namespace cycles, oversized classes, and the unused script / asset finder with a confirmed
 //! "Move to _Unused/" (file + `.meta`, so GUIDs and references survive a move back).
 
-use super::StudioApp;
+use super::{workspace::draft_owner::Owner, StudioApp};
 use crate::widgets::{button, chip, primary, theme::*};
 use gpui::{div, prelude::*, px, rgb, Context, SharedString};
 use std::sync::Arc;
+use std::time::SystemTime;
 use studio_core::code_health::{self, refs, HealthReport, Options, Severity};
+use studio_core::engine::Studio;
 use studio_core::events::Level;
 use studio_core::perf::fmt_bytes;
 
 /// Findings shown before "Show more".
 const PAGE: usize = 60;
+
+mod source;
 
 #[derive(Default)]
 pub(super) struct HealthUi {
@@ -24,6 +28,23 @@ pub(super) struct HealthUi {
     shown: usize,
     /// Paths waiting for the user to confirm "Move to _Unused/".
     confirm_move: Option<Vec<String>>,
+    owner: Owner<Studio>,
+    scan_started: Option<SystemTime>,
+    source: Option<Arc<source::Selection>>,
+    excerpt: Option<Result<Vec<source::Line>, &'static str>>,
+}
+
+impl HealthUi {
+    pub(super) fn retire(&mut self) {
+        *self = Self { include_unused: self.include_unused, ..Default::default() };
+    }
+
+    fn attach(&mut self, studio: &Arc<Studio>) {
+        if !self.owner.owns(Some(studio)) {
+            self.retire();
+            self.owner.bind(Some(studio));
+        }
+    }
 }
 
 pub(super) fn severity_color(s: Severity) -> u32 {
@@ -39,16 +60,26 @@ const CATEGORIES: &[&str] = &["performance", "allocation", "architecture", "styl
 impl StudioApp {
     fn run_code_health(&mut self, cx: &mut Context<Self>) {
         let Some(s) = self.backend.studio() else { return };
+        self.code_health.attach(&s);
         if self.code_health.running {
             return;
         }
         self.code_health.running = true;
         self.code_health.error = None;
+        self.code_health.confirm_move = None;
+        self.code_health.source = None;
+        self.code_health.excerpt = None;
+        self.code_health.report = None;
+        let started = SystemTime::now();
+        let owner = Arc::downgrade(&s);
         let root = s.paths.root.clone();
         let opts = Options { lints: true, architecture: true, unused: self.code_health.include_unused, ..Default::default() };
         cx.spawn(async move |this, cx| {
             let r = cx.background_executor().spawn(async move { code_health::analyze(&root, &opts) }).await;
             let _ = this.update(cx, |app, cx| {
+                if !app.code_health_current(&owner) {
+                    return;
+                }
                 app.code_health.running = false;
                 match r {
                     Ok(rep) => {
@@ -67,6 +98,7 @@ impl StudioApp {
                             ),
                         );
                         app.code_health.shown = PAGE;
+                        app.code_health.scan_started = Some(started);
                         app.code_health.report = Some(Arc::new(rep));
                     }
                     Err(e) => app.code_health.error = Some(format!("{e:#}")),
@@ -80,6 +112,9 @@ impl StudioApp {
 
     fn move_unused(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
         let Some(s) = self.backend.studio() else { return };
+        if !self.code_health.owner.owns(Some(&s)) || self.code_health.confirm_move.as_ref() != Some(&paths) {
+            return;
+        }
         match refs::move_to_unused(&s.paths.root, &paths) {
             Ok(moved) => {
                 self.backend.log(Level::Info, "code-health", format!("moved {} asset(s) (+ .meta) to Assets/_Unused/ — Unity re-imports them on focus; move them back the same way if something breaks", moved.len()));
@@ -95,8 +130,11 @@ impl StudioApp {
         let Some(studio) = self.backend.studio() else {
             return div().text_xs().text_color(rgb(MUTED)).child("Open a Unity project to analyse its code.").into_any_element();
         };
-        let root = studio.paths.root.clone();
+        self.code_health.attach(&studio);
         let ui = &self.code_health;
+        if ui.source.is_some() {
+            return self.code_health_source(cx).into_any_element();
+        }
         let mut col = div().flex().flex_col().gap_1();
         col = col.child(div().text_xs().text_color(rgb(MUTED)).child(
             "Static analysis of your C# and assets — nothing runs in Unity. Per-frame rules cover Update / FixedUpdate / LateUpdate and private helpers only they call. The merge gate reports findings a feature introduces (warn-only unless [code_health] gate = \"block-high\" in .gamedev-agent/project.toml).",
@@ -163,7 +201,8 @@ impl StudioApp {
             col = col.child(div().text_xs().text_color(rgb(OK)).child("Nothing matches these filters."));
         }
         for (i, f) in visible.iter().take(ui.shown.max(PAGE)).enumerate() {
-            let path = root.join(&f.file);
+            let finding = (*f).clone();
+            let report = Arc::downgrade(&rep);
             col = col.child(
                 div()
                     .flex()
@@ -189,7 +228,9 @@ impl StudioApp {
                                     .text_color(rgb(ACCENT))
                                     .cursor_pointer()
                                     .child(format!("{}:{}", f.file, f.line))
-                                    .on_click(cx.listener(move |_, _, _, cx| cx.open_with_system(&path))),
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        app.open_code_health_source(&report, &finding, cx);
+                                    })),
                             ),
                     )
                     .child(div().text_xs().text_color(rgb(TEXT)).child(f.message.clone()))

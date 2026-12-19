@@ -128,6 +128,7 @@ impl StudioApp {
             self.retire_output_browser(cx);
             self.perf_fixer.retire();
             self.size_ui.retire();
+            self.code_health.retire();
             self.vfx_ui = Default::default();
             self.workspace_ui.loaded_ms = 0;
             self.workspace_ui.share_epoch=self.workspace_ui.share_epoch.wrapping_add(1);
