@@ -161,7 +161,7 @@ Start from texture set, shader or selected mesh. Keep lit object, channel and sh
 | `shader_check` | Compiler messages by platform and source line → editor or shader preview |
 | `shader_create` | Source and render-pipeline validation with target path → stage shader |
 | `shader_preview` | Locked light, mesh and camera A/B, diagnostics when available → Stage |
-| `texture_upscale` | At-scale image zoom and channel/mip A/B → Stage |
+| `texture_upscale` | Workflow opens each verified source/result comparison beside Scene. At-scale image zoom and channel/mip A/B → Stage remain acceptance targets. |
 | `unity_create_material` | Swatch and exact texture/property bindings → staged Unity material |
 
 #### VFX · `vfx`
