@@ -32,12 +32,25 @@ pub struct VfxUi {
     draft_revision: Arc<()>,
     thumbs_ready: bool,
     preset_preview: preset::State,
+    desk_view: Option<DeskView>,
     loaded_ms: i64,
     busy: Option<&'static str>,
     last_build: Option<Value>,
     show_editor: bool,
     editor: Option<Entity<TextInput>>,
     editor_for: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeskView {
+    Presets,
+    Effects,
+}
+
+impl DeskView {
+    fn restored(explicit: Option<Self>, effects: usize) -> Self {
+        explicit.unwrap_or(if effects == 0 { Self::Presets } else { Self::Effects })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -691,11 +704,21 @@ impl StudioApp {
         col
     }
 
+    fn show_vfx_desk_view(&mut self, view: DeskView) {
+        self.vfx_ui.desk_view = Some(view);
+        self.nav.sections.scroll.set_offset(Default::default());
+    }
+
     pub(super) fn vfx_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = self.nav.sections.clone();
-        let wide = self.nav.window_width >= 1200.;
+        let docked = self.editor_visible();
+        let wide = !docked && self.nav.window_width >= 1200.;
         self.refresh_vfx(false);
-        let editor = if self.vfx_ui.show_editor { self.vfx_editor(cx) } else { None };
+        let n = self.vfx_ui.list.len();
+        let view = DeskView::restored(self.vfx_ui.desk_view, n);
+        let show_presets = !docked || view == DeskView::Presets;
+        let show_effects = !docked || view == DeskView::Effects;
+        let editor = if show_effects && self.vfx_ui.show_editor { self.vfx_editor(cx) } else { None };
         let root = self.backend.studio().map(|s| s.paths.root.clone());
         let busy = self.vfx_ui.busy;
 
@@ -749,7 +772,7 @@ impl StudioApp {
         }
 
         let mut detail = div().flex().flex_col().gap_1();
-        if let Some(spec) = self.vfx_ui.spec.clone() {
+        if let Some(spec) = self.vfx_ui.spec.clone().filter(|_| show_effects) {
             match vfx::plan(&spec) {
                 Ok(plan) => {
                     let base = base_plan(&spec).unwrap_or_else(|| plan.clone());
@@ -932,15 +955,37 @@ impl StudioApp {
             }
         }
 
-        let n = self.vfx_ui.list.len();
+        let desk_switcher = docked.then(|| {
+            let mut switcher = div().flex().flex_wrap().gap_2();
+            for (id, label, target) in [
+                ("vfx-desk-presets", "Presets".into(), DeskView::Presets),
+                ("vfx-desk-effects", format!("Saved effects ({n})"), DeskView::Effects),
+            ] {
+                let scope = OutputScope::capture(self);
+                switcher = switcher.child(
+                    button(id, label, if view == target { ACCENT } else { MUTED })
+                        .tab_index(0)
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            if app.tab == Tab::Vfx && app.editor_visible()
+                                && scope.as_ref().is_some_and(|scope| scope.current(app))
+                            {
+                                app.show_vfx_desk_view(target);
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+            switcher
+        });
         div()
             .flex()
             .flex_col()
             .gap_3()
-            .when_some(self.vfx_ui.preview.as_ref().filter(|capture| self.output_root().as_ref() == Some(&capture.root)), |pane, capture| {
+            .children(desk_switcher)
+            .when_some(self.vfx_ui.preview.as_ref().filter(|capture| show_effects && self.output_root().as_ref() == Some(&capture.root)), |pane, capture| {
                 pane.child(self.vfx_capture_panel(capture, cx))
             })
-            .child(sections.panel("Effect presets")
+            .when(show_presets, |pane| pane.child(sections.panel("Effect presets")
                 .child(div().text_xs().text_color(rgb(MUTED)).child(
                 "Preview a particle preset, then create an effect to edit its settings and build a Unity prefab.",
             ))
@@ -951,14 +996,14 @@ impl StudioApp {
                 }))).when_some(busy, |d, b| d.child(div().text_xs().text_color(rgb(WARN)).child(b))),
             )
                 .children(self.vfx_preset_panel(None, cx))
-                .child(gallery))
-            .child(crate::app::desk::pair(wide,
+                .child(gallery)))
+            .when(show_effects, |pane| pane.child(crate::app::desk::pair(wide,
                 sections.panel("Effects")
                 .child(section(SharedString::from(format!("EFFECTS ({n})"))))
                 .when(n == 0, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No effects saved yet.")))
                 .child(list),
                 sections.panel("Effect inspector")
-                .child(detail)))
+                .child(detail))))
     }
 }
 

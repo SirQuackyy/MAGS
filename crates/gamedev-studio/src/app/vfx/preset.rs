@@ -289,6 +289,9 @@ impl StudioApp {
                     .log(Level::Info, "vfx", format!("created {relative}"));
                 self.refresh_vfx(true);
                 self.select_vfx(name);
+                if self.editor_visible() && self.tab == Tab::Vfx {
+                    self.show_vfx_desk_view(DeskView::Effects);
+                }
             }
             Err(error) => self.vfx_ui.preset_preview.error = Some(error.to_string()),
         }
