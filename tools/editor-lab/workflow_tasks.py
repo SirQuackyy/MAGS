@@ -120,6 +120,9 @@ def trace(log, retry=False, recorded_tool=False, recorded_capture=False, motion_
                       ("CLICK", "saved-vfx-sample"), ("CAPTURE", "timed-sample")]
         if recorded_capture == "upscale":
             steps += [("CLICK", "saved-upscale-comparison"), ("CAPTURE", "second-comparison")]
+        if recorded_capture == "golden":
+            steps += [("CLICK", "saved-golden-actual"), ("CLICK", "saved-golden-difference"),
+                      ("CAPTURE", "golden-difference")]
         if recorded_capture == "motion":
             steps += [("CLICK", "saved-motion-sheet"), ("CAPTURE", "second-comparison")]
             if motion_layouts:
@@ -135,6 +138,7 @@ def trace(log, retry=False, recorded_tool=False, recorded_capture=False, motion_
                     verifiedSamplePlayback=recorded_capture == "1",
                     secondComparison=recorded_capture == "upscale",
                     secondMotionSheet=recorded_capture == "motion",
+                    goldenComparison=recorded_capture == "golden",
                     motionPose=motion_layouts,
                     execution="saved capture receipt fixture, no invocation")
     if recorded_tool:
@@ -295,7 +299,8 @@ def database(root, seed, tree, blob, revisions=None, recorded_tool=False, record
         rows = conn.execute("SELECT idea_id,task_id,role,status,deps,thread_id,attempts FROM tasks ORDER BY rowid")
         need([(i, t, r, s, parse(d), th, a) for i, t, r, s, d, th, a in rows] ==
              [(IDEA, t, r, s, deps, th, 0) for t, r, s, deps, th in tasks], "Tasks changed or restarted")
-        history_role = ("animation-rigging" if recorded_capture in ("cutscene", "motion") else
+        history_role = ("qa-telemetry" if recorded_capture == "golden" else
+                        "animation-rigging" if recorded_capture in ("cutscene", "motion") else
                         "3d-modeling" if recorded_capture or recorded_tool == "shader-check"
                         else "unity-systems")
         need(conn.execute("SELECT idea_id,task_id,thread_id,role,retired FROM threads ORDER BY thread_id").fetchall()
@@ -327,7 +332,7 @@ def database(root, seed, tree, blob, revisions=None, recorded_tool=False, record
         if recorded_capture:
             event = {"cutscene": "cutscene-capture-fixture", "upscale": "texture-upscale-fixture",
                      "shader": "shader-preview-fixture", "terrain": "terrain-preview-fixture",
-                     "motion": "motion-contact-fixture"}.get(
+                     "motion": "motion-contact-fixture", "golden": "golden-compare-fixture"}.get(
                 recorded_capture, "vfx-capture-fixture")
             expected_record = [("light-thread", event, "tool-call", "completed", 0)]
         need(recorded == expected_record, "A recorded tool event was changed or executed")
@@ -417,10 +422,12 @@ if __name__ == "__main__":
                       help="Check the exact recorded terrain map beside Scene and reject a replaced PNG")
     mode.add_argument("--recorded-motion", type=Path, nargs=3, metavar=("STILL", "CLIP_A", "CLIP_B"),
                       help="Select a second verified motion sheet beside Scene and refuse a replacement")
+    mode.add_argument("--recorded-golden", type=Path, nargs=3, metavar=("STILL", "EXPECTED", "ACTUAL"),
+                      help="Open the three reported Golden images beside Scene and reject a replacement")
     parser.add_argument("--motion-layouts", type=Path, help="Replay angle and sample selection using recorded layout metadata")
     args = parser.parse_args()
     capture_kind = next((kind for kind, selected in (
-        ("motion", args.recorded_motion), ("terrain", args.recorded_terrain), ("shader", args.recorded_shader), ("upscale", args.recorded_upscale),
+        ("golden", args.recorded_golden), ("motion", args.recorded_motion), ("terrain", args.recorded_terrain), ("shader", args.recorded_shader), ("upscale", args.recorded_upscale),
         ("cutscene", args.recorded_cutscene)) if selected), "1")
     run(args.binary, args.out, args.hold_ms, args.retry, "shader-check" if args.recorded_shader_check else args.recorded_tool,
-        args.recorded_motion or args.recorded_terrain or args.recorded_shader or args.recorded_upscale or args.recorded_cutscene or args.recorded_capture, capture_kind, args.motion_layouts)
+        args.recorded_golden or args.recorded_motion or args.recorded_terrain or args.recorded_shader or args.recorded_upscale or args.recorded_cutscene or args.recorded_capture, capture_kind, args.motion_layouts)
