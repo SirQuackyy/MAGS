@@ -31,6 +31,44 @@ pub struct TerrainView {
     pub preview_res: usize,
 }
 
+#[derive(Default)]
+enum TexturePicker {
+    #[default]
+    Idle,
+    Searching { layer: usize, request: u64 },
+    Results { layer: usize, request: u64, hits: Result<Vec<LibraryHit>, String> },
+    Importing { layer: usize, request: u64 },
+}
+
+impl TexturePicker {
+    fn finish_search(&mut self, request: u64, hits: Result<Vec<LibraryHit>, String>) {
+        if let Self::Searching { layer, request: current } = *self {
+            if current == request {
+                *self = Self::Results { layer, request, hits };
+            }
+        }
+    }
+
+    fn begin_import(&mut self, request: u64, index: usize) -> Option<LibraryHit> {
+        let Self::Results { layer, request: current, hits: Ok(hits) } = self else { return None };
+        if *current != request {
+            return None;
+        }
+        let hit = hits.get(index)?.clone();
+        *self = Self::Importing { layer: *layer, request };
+        Some(hit)
+    }
+
+    fn finish_import(&mut self, request: u64) -> Option<usize> {
+        let Self::Importing { layer, request: current } = *self else { return None };
+        if current != request {
+            return None;
+        }
+        *self = Self::Idle;
+        Some(layer)
+    }
+}
+
 pub struct TerrainUi {
     pub spec: TerrainSpec,
     pub view: Option<Result<TerrainView, String>>,
@@ -40,8 +78,8 @@ pub struct TerrainUi {
     pub gen: u64,
     pub scatter_sel: usize,
     pub asset_input: Entity<TextInput>,
-    pub search: Option<(usize, Result<Vec<LibraryHit>, String>)>,
-    pub searching: bool,
+    textures: TexturePicker,
+    texture_request: u64,
     pub dedicated_scene: bool,
     pub status: Option<(bool, String)>,
     pub building: bool,
@@ -58,8 +96,8 @@ impl TerrainUi {
             gen: 0,
             scatter_sel: 0,
             asset_input: cx.new(|cx| TextInput::new(cx, "Assets/… prefab (trees/props) or grass texture (details)", false)),
-            search: None,
-            searching: false,
+            textures: TexturePicker::default(),
+            texture_request: 0,
             dedicated_scene: true,
             status: None,
             building: false,
@@ -222,6 +260,8 @@ impl StudioApp {
         let gen = self.terrain.gen;
         let spec = self.terrain.spec.clone();
         self.terrain.view_owner.bind(self.backend.studio().as_ref());
+        // Every result is tied to the terrain draft that provided its layer.
+        self.terrain.textures = TexturePicker::Idle;
         self.terrain.busy = true;
         let task = cx.background_executor().spawn(async move { render_view(spec) });
         cx.spawn(async move |this, cx| {
@@ -295,33 +335,57 @@ impl StudioApp {
         });
     }
 
-    fn terrain_search(&mut self, layer: usize, cx: &mut Context<Self>) {
+    fn terrain_texture_scope(&self, reviewed: u64) -> bool {
+        self.terrain.gen == reviewed && self.terrain.view_owner.owns(self.backend.studio().as_ref())
+    }
+
+    fn terrain_texture_click(&self, reviewed: u64) -> bool {
+        self.tab == super::Tab::Terrain && (!self.editor_visible() || self.editor_unobstructed())
+            && self.terrain_texture_scope(reviewed)
+    }
+
+    fn terrain_search(&mut self, reviewed: u64, layer: usize, cx: &mut Context<Self>) {
+        if !self.terrain_texture_click(reviewed)
+            || matches!(self.terrain.textures, TexturePicker::Importing { .. })
+        {
+            return;
+        }
         let Some(l) = self.terrain.spec.layers.get(layer) else { return };
         let query = l.name.to_ascii_lowercase();
         let cfg = self.backend.config().asset_library.clone();
-        self.terrain.searching = true;
-        self.terrain.search = Some((layer, Ok(vec![])));
+        self.terrain.texture_request += 1;
+        let request = self.terrain.texture_request;
+        self.terrain.textures = TexturePicker::Searching { layer, request };
         self.env_bg(async move { tokio::task::spawn_blocking(move || search_textures(&cfg, &query)).await? }, cx, move |app, r, _| {
-            app.terrain.searching = false;
-            app.terrain.search = Some((layer, r.map_err(|e| format!("{e:#}"))));
+            if app.terrain_texture_scope(reviewed) {
+                app.terrain.textures.finish_search(request, r.map_err(|e| format!("{e:#}")));
+            }
         });
     }
 
-    fn terrain_use_texture(&mut self, layer: usize, hit: LibraryHit, cx: &mut Context<Self>) {
+    fn terrain_use_texture(&mut self, reviewed: u64, request: u64, index: usize, cx: &mut Context<Self>) {
+        if !self.terrain_texture_click(reviewed) {
+            return;
+        }
         let Some(root) = self.terrain_root() else { return };
+        let Some(hit) = self.terrain.textures.begin_import(request, index) else { return };
         let cfg = self.backend.config().asset_library.clone();
-        self.terrain.status = Some((true, format!("downloading {}…", hit.name)));
-        self.env_bg(async move { tokio::task::spawn_blocking(move || fetch_texture(&cfg, &root, &hit)).await? }, cx, move |app, r, cx| match r {
-            Ok((albedo, normal)) => {
-                if let Some(l) = app.terrain.spec.layers.get_mut(layer) {
+        self.terrain.status = None;
+        self.env_bg(async move { tokio::task::spawn_blocking(move || fetch_texture(&cfg, &root, &hit)).await? }, cx, move |app, r, cx| {
+            if !app.terrain_texture_scope(reviewed) {
+                return;
+            }
+            let Some(layer) = app.terrain.textures.finish_import(request) else { return };
+            match r {
+                Ok((albedo, normal)) => {
+                    let Some(l) = app.terrain.spec.layers.get_mut(layer) else { return };
                     l.texture = Some(albedo.clone());
                     l.normal = normal;
+                    app.terrain.status = Some((true, format!("layer uses {albedo} (credited in Docs/CREDITS.md)")));
+                    app.terrain_regenerate(cx);
                 }
-                app.terrain.search = None;
-                app.terrain.status = Some((true, format!("layer uses {albedo} (credited in Docs/CREDITS.md)")));
-                app.terrain_regenerate(cx);
+                Err(e) => app.terrain.status = Some((false, format!("{e:#}"))),
             }
-            Err(e) => app.terrain.status = Some((false, format!("{e:#}"))),
         });
     }
 
@@ -562,6 +626,7 @@ impl StudioApp {
 
         // ---- layers
         let mut layers = div().flex().flex_col().gap_1();
+        let texture_generation = ui.gen;
         for (i, l) in s.layers.iter().enumerate() {
             let tex = l.texture.clone().unwrap_or_else(|| "flat colour (no texture yet)".into());
             layers = layers.child(
@@ -572,16 +637,23 @@ impl StudioApp {
                     .child(div().w(px(16.)).h(px(16.)).rounded_sm().bg(rgb(hex_u32(&l.color))))
                     .child(div().w(px(70.)).text_xs().text_color(rgb(TEXT)).child(l.name.clone()))
                     .child(div().flex_1().text_xs().text_color(rgb(if l.texture.is_some() { TEXT } else { MUTED })).truncate().child(tex))
-                    .child(button(SharedString::from(format!("tr-find-{i}")), "🔍 Find CC0 texture", ACCENT).on_click(cx.listener(move |this, _, _, cx| this.terrain_search(i, cx)))),
+                    .when(!matches!(ui.textures, TexturePicker::Importing { .. }), |row| row
+                        .child(button(SharedString::from(format!("tr-find-{i}")), "Find CC0 texture", ACCENT)
+                            .on_click(cx.listener(move |this, _, _, cx| this.terrain_search(texture_generation, i, cx))))),
             );
-            if let Some((li, res)) = &ui.search {
-                if *li == i {
-                    match res {
-                        Ok(hits) if hits.is_empty() && ui.searching => layers = layers.child(div().text_xs().text_color(rgb(ACCENT)).child("searching Poly Haven, ambientCG and your local packs…")),
+            match &ui.textures {
+                TexturePicker::Searching { layer, .. } if *layer == i => {
+                    layers = layers.child(div().text_xs().text_color(rgb(ACCENT)).child("Searching texture library…"));
+                }
+                TexturePicker::Importing { layer, .. } if *layer == i => {
+                    layers = layers.child(div().text_xs().text_color(rgb(ACCENT)).child("Importing texture…"));
+                }
+                TexturePicker::Results { layer, request, hits } if *layer == i => {
+                    let request = *request;
+                    match hits {
                         Ok(hits) if hits.is_empty() => layers = layers.child(div().text_xs().text_color(rgb(MUTED)).child("no textures found — rename the layer (e.g. \"forest ground\") and search again")),
                         Ok(hits) => {
                             for (h, hit) in hits.iter().enumerate() {
-                                let hit2 = hit.clone();
                                 layers = layers.child(
                                     div()
                                         .flex()
@@ -589,13 +661,15 @@ impl StudioApp {
                                         .gap_2()
                                         .pl(px(24.))
                                         .child(div().flex_1().text_xs().text_color(rgb(TEXT)).truncate().child(format!("{} — {:?} · {}", hit.name, hit.source, hit.license)))
-                                        .child(button(SharedString::from(format!("tr-use-{i}-{h}")), "Use", OK).on_click(cx.listener(move |this, _, _, cx| this.terrain_use_texture(i, hit2.clone(), cx)))),
+                                        .child(button(SharedString::from(format!("tr-use-{i}-{h}")), "Import and use", OK)
+                                            .on_click(cx.listener(move |this, _, _, cx| this.terrain_use_texture(texture_generation, request, h, cx)))),
                                 );
                             }
                         }
                         Err(e) => layers = layers.child(div().text_xs().text_color(rgb(ERR)).child(e.clone())),
                     }
                 }
+                _ => {}
             }
         }
 
@@ -702,6 +776,36 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn texture_picker_ignores_superseded_searches_and_consumes_each_pick_once() {
+        let mut picker = TexturePicker::Searching { layer: 1, request: 2 };
+        picker.finish_search(1, Err("old failure".into()));
+        assert!(matches!(picker, TexturePicker::Searching { layer: 1, request: 2 }));
+        let hit = LibraryHit {
+            source: Source::Local,
+            id: "grass".into(),
+            name: "Grass".into(),
+            asset_type: AssetType::Texture,
+            tags: vec![],
+            authors: vec![],
+            license: "CC0".into(),
+            url: "grass.png".into(),
+            thumbnail: None,
+            score: 1.0,
+            details: json!(null),
+        };
+        picker.finish_search(2, Ok(vec![hit]));
+        assert!(picker.begin_import(1, 0).is_none());
+        assert!(picker.begin_import(2, 1).is_none());
+        assert_eq!(picker.begin_import(2, 0).unwrap().id, "grass");
+        assert!(picker.begin_import(2, 0).is_none());
+        assert_eq!(picker.finish_import(1), None);
+        assert_eq!(picker.finish_import(2), Some(1));
+        assert_eq!(picker.finish_import(2), None);
+        picker.finish_search(2, Ok(vec![]));
+        assert!(matches!(picker, TexturePicker::Idle));
+    }
 
     #[test]
     fn sliders_round_trip_and_preview_spec() {
