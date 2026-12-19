@@ -166,13 +166,13 @@ Start from texture set, shader or selected mesh. Keep lit object, channel and sh
 
 #### VFX · `vfx`
 
-Start from an emitter or effect preset. The built prefab preview has a contact sheet, individually selectable timed samples with particle counts and an optional GIF. The exact sample opens in Review alongside Scene. The opener scopes the result to the generating project and effect. Keep playback speed, the transparent background option, spawn bounds and performance follow-ups in view.
+Start from an emitter or effect preset. The built prefab preview has a contact sheet, individually selectable timed samples with particle counts and an optional GIF. The exact sample opens in Review alongside Scene. The opener scopes the result to the generating project and effect. The desktop built-prefab capture plays its saved samples at 0.5×, 1× and 2× in both VFX and its docked preview. Transparent background, effect lifetime bounds and live performance remain open.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
 | `vfx_build` | Looped effect with spawn/death bounds and dependency list → prefab review |
 | `vfx_presets` | Thumbnail or loop under a consistent exposure → VFX Preview |
-| `vfx_preview` | Per-request contact sheet, timed frames and looping GIF are available from the project output catalog and the saved agent event. Review checks the selected file against the receipt. Playback speed and transparent background controls remain open. |
+| `vfx_preview` | Per-request contact sheet, timed frames and looping GIF are available from the project output catalog and the saved agent event. Review checks the selected file against the receipt. Playback speed for these saved agent outputs and transparent background controls remain open. |
 
 ### Animation
 
