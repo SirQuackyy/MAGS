@@ -192,7 +192,7 @@ pub(in crate::app) fn measure_tool(
         && matches!(std::env::var("MAGS_WORKFLOW_RECORDED_CAPTURE").as_deref(), Ok("1" | "cutscene" | "upscale" | "shader"));
     #[cfg(debug_assertions)]
     let direct_shader = matches!(_name, "project-open-shader-preview" | "form-open" | "form-shader-material" | "form-shader-render"
-        | "form-shader-baseline" | "form-shader-compare" | "refresh-output")
+        | "form-shader-baseline" | "form-shader-compare" | "refresh-output" | "shader-a" | "shader-wipe" | "shader-b")
         && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("direct-shader");
     #[cfg(debug_assertions)]
     if _first && (matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(), Ok("favorite-tools" | "music-sources"))

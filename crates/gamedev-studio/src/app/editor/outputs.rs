@@ -968,6 +968,15 @@ impl StudioApp {
     }
 
     #[cfg(debug_assertions)]
+    pub(in crate::app) fn lab_shader_showing(&self, split: f32) -> bool {
+        let b = &self.editor.outputs;
+        self.tab == Tab::Review
+            && self.editor.review_with_scene()
+            && b.loaded.as_ref().is_some_and(|l| l.shader_reference.is_some())
+            && b.split == split
+    }
+
+    #[cfg(debug_assertions)]
     pub(in crate::app) fn lab_shader_rejected_baseline(&self) -> bool {
         self.tab == Tab::Review && self.editor.outputs.loaded.is_none()
             && self.editor.outputs.error.as_ref().is_some_and(|e| e.starts_with("Shader baseline changed"))
@@ -2133,6 +2142,7 @@ impl StudioApp {
             .unwrap_or_else(|| "Asset preview".into());
         let mut controls = row().h(px(36.)).px_2().flex_none();
         let photo = b.loaded.as_ref().and_then(|l| l.photo.as_ref());
+        let shader_pair = b.loaded.as_ref().is_some_and(|l| l.shader_reference.is_some());
         let mut detail = col().w(px(right)).flex_none().child(
             strip()
                 .px_2()
@@ -2572,6 +2582,26 @@ impl StudioApp {
             && entry.is_some_and(Item::unity_thumbnail);
         let body = if let Some(p) = photo {
             let view = texels::View::prepare(b, p, (w, h));
+            if shader_pair {
+                let mut modes = row().gap_1().pr_2().flex_none();
+                for (id, name, hint, ratio) in [
+                    ("shader-a", "A", "Show the baseline render", 1.),
+                    ("shader-wipe", "Wipe", "Compare the baseline and candidate with a divider", 0.5),
+                    ("shader-b", "B", "Show the candidate render", 0.),
+                ] {
+                    let selected = if ratio == 0.5 { b.split > 0. && b.split < 1. } else { b.split == ratio };
+                    modes = modes.child(routes::measure_tool(id, true,
+                        tool(id, name, selected)
+                            .tooltip(crate::app::perf::tip(hint))
+                            .on_click(OutputScope::click(&scope, cx, move |app, _, cx| {
+                                app.editor.outputs.split = ratio;
+                                cx.notify();
+                            })),
+                        cx,
+                    ));
+                }
+                controls = controls.child(modes);
+            }
             controls = controls
                 .child(repeat::measure(
                     "repeat-fit",
@@ -2624,21 +2654,7 @@ impl StudioApp {
                         "Proposed · See file comparison"
                     }));
                 }
-            } else if b.loaded.as_ref().is_some_and(|l| l.shader_reference.is_some()) {
-                for (id, name, ratio) in [
-                    ("shader-a", "Baseline", 1.),
-                    ("shader-wipe", "Wipe", 0.5),
-                    ("shader-b", "Candidate", 0.),
-                ] {
-                    let selected = if ratio == 0.5 { b.split > 0. && b.split < 1. } else { b.split == ratio };
-                    controls = controls.child(tool(id, name, selected).on_click(cx.listener(
-                        move |s, _, _, cx| {
-                            s.editor.outputs.split = ratio;
-                            cx.notify();
-                        },
-                    )));
-                }
-            } else {
+            } else if !shader_pair {
                 controls = controls.child(repeat::measure(
                     "repeat-pin",
                     tool(

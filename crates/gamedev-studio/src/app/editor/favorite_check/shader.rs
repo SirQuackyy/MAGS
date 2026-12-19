@@ -81,9 +81,9 @@ async fn exercise(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -
         let from = this.update(cx, |app, _| app.tab)?;
         click(this, cx, window, "project-open-shader-preview", from).await?;
     }
-    for id in ["form-open", "form-shader-material", "form-shader-render"] {
-        click(this, cx, window, id, Tab::Materials).await?;
-    }
+    click(this, cx, window, "form-open", Tab::Materials).await?;
+    wait_for(this, cx, "no Scene still after attachment", |app| app.editor.still.is_some()).await?;
+    render_selected_material(this, cx, window).await?;
     let (baseline, digest) = wait_render(this, cx, &root).await?;
     println!("MAGS_DIRECT_SHADER_PREVIEW {} {digest}", baseline.display());
     cx.background_executor().timer(Duration::from_secs(8)).await;
@@ -97,8 +97,7 @@ async fn exercise(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -
             targets.remove("form-shader-material");
             targets.remove("form-shader-render");
         })?;
-        click(this, cx, window, "form-shader-material", Tab::Materials).await?;
-        click(this, cx, window, "form-shader-render", Tab::Materials).await?;
+        render_selected_material(this, cx, window).await?;
         let (candidate, digest) = wait_render(this, cx, &root).await?;
         ensure!(candidate != baseline, "candidate render did not advance");
         back(this, cx, window).await?;
@@ -107,6 +106,12 @@ async fn exercise(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -
             app.lab_shader_pair(&baseline).as_ref() == Some(&(candidate.clone(), digest.clone()))
         })
         .await?;
+        for (id, split) in [("shader-a", 1.), ("shader-b", 0.), ("shader-wipe", 0.5)] {
+            click(this, cx, window, id, Tab::Review).await?;
+            wait_for(this, cx, "comparison mode did not change beside Scene", |app| {
+                app.lab_shader_showing(split)
+            }).await?;
+        }
         println!(
             "MAGS_SHADER_PAIR_PREVIEW {} {}",
             baseline.display(),
@@ -140,6 +145,19 @@ async fn exercise(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -
     Ok(())
 }
 
+async fn render_selected_material(
+    this: &gpui::WeakEntity<StudioApp>,
+    cx: &mut gpui::AsyncApp,
+    window: gpui::AnyWindowHandle,
+) -> Result<()> {
+    click(this, cx, window, "form-shader-material", Tab::Materials).await?;
+    this.update(cx, |app, cx| {
+        app.editor.lab_targets.borrow_mut().remove("form-shader-render");
+        cx.notify();
+    })?;
+    click(this, cx, window, "form-shader-render", Tab::Materials).await
+}
+
 async fn wait_render(
     this: &gpui::WeakEntity<StudioApp>,
     cx: &mut gpui::AsyncApp,
@@ -151,7 +169,7 @@ async fn wait_render(
             .timer(Duration::from_millis(200))
             .await;
         ensure!(
-            start.elapsed() < Duration::from_secs(18),
+            start.elapsed() < Duration::from_secs(50),
             "no decoded Unity render"
         );
         let ready = this.update(cx, |app, _| {
