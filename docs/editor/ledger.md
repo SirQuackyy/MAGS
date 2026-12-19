@@ -2774,3 +2774,11 @@ Baseline `61d62d59`. Product revision `0a85a50fcc9d8f0a1aca6261771066a90cc44c6f`
 Signed native input opened the 8 KB to 32 KB Beacon increase beside the saved Scene. An intervening WebGL report was skipped in favor of the previous Android report. The fixture showed two source links for Beacon and none for the package or parent-traversal entries. Six fixture inputs retained their hashes. The desktop passed 1,095 locked tests and 396 paint checks. Clicking the 1:1 control was rejected by macOS window focus, which also blocked checking the subsequent return. See `pass100/size-report-p142/{verified.json,moved-breakdown.png,source-preview.png,desktop.log,paint.log}`.
 
 Coverage remains 129 of 175. This used seeded reports and the signed native dock. Live build attribution and packed artifact equivalence remain open. Next, keep import audit and its confirmation within reach on the same Performance page.
+
+### Keep the import review visible · P143
+
+Baseline `0a85a50fcc9d8f0a1aca6261771066a90cc44c6f`. Product revision `062fc530ccf598cd20921c1912cd55858d4be723`. Performance has a direct Import audit section. Opening Fix, Fix all or Undo scrolls the exact review into view when the active audit accepts the request.
+
+Signed macOS input opened the audit and then displayed the Android values and Cancel alongside the saved Scene on the first Undo click. Cancel dismissed the review. Five fixture inputs retained their hashes and no bridge commands were written. The build passed 1,095 locked desktop tests and 396 GPUI paints. Signed payload SHA-256 `ce2a834a4f17cd02313553460de748b9f7d00c3c678e8e4eebb06e0da0b17c6e`. See `pass100/size-audit-navigation-p143/{verified.json,review-immediate.png,canceled.png,desktop.log,paint.log}`.
+
+Coverage remains 129 of 175. Next, exercise the Restore button against the installed Unity importer and compare fresh settings with the original.
