@@ -648,7 +648,7 @@ Manual or routing surface. Continue to `store-kit`, `release`.
 
 #### Localization · `localization`
 
-Start from string table, locale or screen. Keep language comparison and overflow captures in view. Inspector covers missing entries, RTL and fallback.
+Start from string table, locale or screen. Keep language comparison and overflow captures in view. Inspector covers missing entries, RTL and fallback. The signed desktop draft preview compares measured MAGS text wrapping at two widths and three subtitle limits. Smart-string fit depends on runtime values. Unity typography is still open.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
