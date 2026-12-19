@@ -313,16 +313,22 @@ mod tests {
         s.cfg.write().autopilot.enabled = true;
         s.cfg.write().autopilot.stop_on_failure = false;
         s.db.set_task_status(&id, "wire", TaskStatus::Running).unwrap();
-        let reason = "Agent blocked — The signed encounter dimensions are absent.";
-        s.handle_failure(&id, "wire", reason, "Saved the measurements.").await.unwrap();
+        let primary = "Saved the measurements. Fresh execution stopped before compile.";
+        let reason = format!("Agent blocked — {primary}");
+        let prerequisite = "The pinned checkout is missing the signed encounter dimensions.";
+        let report = format!(
+            "Earlier attempt mentioned a missing tool.\nSTATUS: BLOCKED\nCHANGED: none\nNOTES: {primary}\n{prerequisite}\n```\n{reason}"
+        );
+        s.handle_failure(&id, "wire", &reason, &report).await.unwrap();
 
         let tasks = s.db.tasks(&id).unwrap();
         let (task, _, report) = tasks.iter().find(|(task, _, _)| task.id == "wire").unwrap();
         assert_eq!(task.status, TaskStatus::Failed);
         let report = report.as_deref().unwrap();
         assert!(report.starts_with("Worker reported a blocker"));
-        assert!(report.contains(reason));
-        assert!(report.contains("Saved the measurements."));
+        let error = report.split_once("Reported error\n").unwrap().1
+            .split_once("\n\nProposed fix").unwrap().0;
+        assert_eq!(error, format!("{reason}\n{prerequisite}"));
         s.shutdown().await;
     }
 
