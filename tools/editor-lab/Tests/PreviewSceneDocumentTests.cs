@@ -88,10 +88,11 @@ public sealed class PreviewSceneDocumentTests
         {
             Assert.IsTrue(EditorSceneManager.SaveScene(active, activePath));
             secondary = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
-            Assert.IsTrue(SceneManager.SetActiveScene(secondary));
             var lantern = new GameObject("Lantern");
+            if (lantern.scene != secondary) SceneManager.MoveGameObjectToScene(lantern, secondary);
             Assert.IsTrue(EditorSceneManager.SaveScene(secondary, selectedPath));
-            Assert.IsTrue(SceneManager.SetActiveScene(active));
+            if (SceneManager.GetActiveScene() != active)
+                Assert.IsTrue(EditorSceneManager.SetActiveScene(active));
             var activeFile = File.ReadAllBytes(activePath);
             var selectedFile = File.ReadAllBytes(selectedPath);
             Assert.IsTrue(EditorSceneManager.MarkSceneDirty(active));
