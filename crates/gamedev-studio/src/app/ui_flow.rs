@@ -6,6 +6,8 @@
 //! matrix; "Wire into Unity" runs the bridge's `ui_flow_build`. Agents have the same operations
 //! as the `ui_flow` / `ui_screen_generate` tools.
 
+mod preview;
+
 use super::graph_view::graph_view;
 use super::StudioApp;
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
@@ -31,6 +33,7 @@ pub struct UiFlowUi {
     pub busy: Option<&'static str>,
     pub report: Option<String>,
     pub matrix: Vec<(String, bool, Vec<String>)>,
+    preview: preview::Preview,
     /// Elements before the last image proposal (one-step revert).
     pub before_proposal: Option<(String, Vec<Element>)>,
     pub new_screen: Entity<TextInput>,
@@ -58,6 +61,7 @@ impl UiFlowUi {
             busy: None,
             report: None,
             matrix: vec![],
+            preview: preview::Preview::default(),
             before_proposal: None,
             new_screen: cx.new(|cx| TextInput::new(cx, "New screen name (e.g. Level Select)", false)),
             title: cx.new(|cx| TextInput::new(cx, "Screen title", false)),
@@ -72,6 +76,10 @@ impl UiFlowUi {
 
     fn recheck(&mut self) {
         self.findings = self.flow.as_ref().map(uf::check).unwrap_or_default();
+    }
+
+    fn selected_screen(&self) -> Option<&Screen> {
+        self.flow.as_ref()?.screen(self.screen.as_deref()?)
     }
 
     fn screen_mut(&mut self) -> Option<&mut Screen> {
@@ -129,6 +137,7 @@ impl StudioApp {
             return;
         }
         self.ui_flow.root = Some(root.clone());
+        self.ui_flow.preview.clear();
         match uf::load(&root) {
             Ok(f) => {
                 self.ui_flow.screen = f.as_ref().map(|f| f.start.clone());
@@ -346,6 +355,7 @@ impl StudioApp {
                 .into_any_element();
         };
         let screen = self.ui_flow.screen.as_ref().and_then(|id| flow.screen(id)).cloned();
+        let preview = screen.as_ref().map(|s| self.ui_flow_preview(s, cx));
         let inspector = match screen {
             None => div().text_xs().text_color(rgb(MUTED)).child("Click a screen in the graph to edit it.").into_any_element(),
             Some(s) => self.ui_flow_inspector(&flow, &s, cx).into_any_element(),
@@ -429,6 +439,7 @@ impl StudioApp {
                 .child(actions)
                 .when_some(ui.report.clone(), |d, r| d.child(div().text_xs().text_color(rgb(OK)).child(r)))
                 .child(graph))
+            .children(preview)
             .child(sections.panel("Edit screens")
                 .child(div().flex().flex_wrap().gap_1().child(chip("start", OK)).child(chip("screen", ACCENT)).child(chip("modal", 0xcba6f7)).child(chip("hud", WARN)).child(chip("overlay", MUTED)))
                 .child(new_screen)
