@@ -276,6 +276,46 @@ impl Peek {
     pub(super) fn current(&self, token: &Weak<()>) -> bool {
         token.ptr_eq(&Arc::downgrade(&self.request))
     }
+    fn shader_tool(&self, editor: &Editor, cx: &mut Context<StudioApp>) -> Option<gpui::Stateful<Div>> {
+        let suffix = self.path.extension()?.to_str()?;
+        if !["mat", "shader"].iter().any(|kind| suffix.eq_ignore_ascii_case(kind))
+            || self.preview.is_none()
+            || matches!(self.preview, Some(Preview::Pointer(_)))
+        {
+            return None;
+        }
+        let (path, request) = editor.project.tool_selection()?;
+        if path != self.path || !self.current(&request) {
+            return None;
+        }
+        let root = editor.link.as_ref()?.root.clone();
+        let path = self.path.clone();
+        let button = div()
+            .id("project-open-shader-preview")
+            .px_1()
+            .h(px(22.))
+            .flex_none()
+            .text_xs()
+            .truncate()
+            .cursor_pointer()
+            .text_color(rgb(0x9bc1ff))
+            .hover(|d| d.bg(rgb(0x27416b)))
+            .child("Open Shader Preview ↗")
+            .tooltip(crate::app::perf::tip("Open Materials with this Project selection available as input"))
+            .on_click(cx.listener(move |app, _, w, cx| {
+                if !w.is_window_active()
+                    || !app.editor_visible()
+                    || !app.editor_unobstructed()
+                    || app.editor.link.as_ref().is_none_or(|link| link.root != root)
+                    || app.editor.project.current_tool_selection(&root, &request) != Some(path.as_path())
+                {
+                    return;
+                }
+                app.editor_command(Command::Locate(Tab::Materials, "shader_preview"), cx);
+            }));
+        Some(routes::measure_tool("project-open-shader-preview", true, button, cx))
+    }
+
     pub(super) fn render(&self, pinned: bool, can_move: bool, editor: &Editor, cx: &mut Context<StudioApp>) -> Div {
         let filename = self
             .path
@@ -447,6 +487,7 @@ impl Peek {
                 let status = shader_replay::measured("project-shader-status", status, cx);
                 d.child(status)
             })
+            .children(self.shader_tool(editor, cx))
             .child(preview)
             .child(
                 row()

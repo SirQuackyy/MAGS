@@ -45,6 +45,7 @@ impl StudioApp {
 }
 
 async fn exercise(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> Result<()> {
+    let from_project = std::env::var_os("MAGS_CHECK_SHADER_FROM_PROJECT").is_some();
     let start = Instant::now();
     let (window, root) = loop {
         cx.background_executor()
@@ -62,7 +63,11 @@ async fn exercise(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -
             let root = marked(app)?.clone();
             app.editor.inspect_asset(PathBuf::from(MATERIAL), cx);
             app.editor_command(Command::Still, cx);
-            app.editor_command(Command::Locate(Tab::Materials, "shader_preview"), cx);
+            if from_project {
+                app.editor_command(Command::Panel(Panel::Project), cx);
+            } else {
+                app.editor_command(Command::Locate(Tab::Materials, "shader_preview"), cx);
+            }
             Some((window, root))
         })? {
             break ready;
@@ -72,6 +77,10 @@ async fn exercise(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -
         cx.activate(true);
         w.activate_window();
     })?;
+    if from_project {
+        let from = this.update(cx, |app, _| app.tab)?;
+        click(this, cx, window, "project-open-shader-preview", from).await?;
+    }
     for id in ["form-open", "form-shader-material", "form-shader-render"] {
         click(this, cx, window, id, Tab::Materials).await?;
     }
