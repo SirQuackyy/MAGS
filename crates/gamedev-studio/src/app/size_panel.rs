@@ -4,6 +4,7 @@
 //!
 //! The audit and fixes talk to an Editor that already has the project open (never batch mode).
 
+use super::desk::Sections;
 use super::workspace::draft_owner::Owner;
 use super::StudioApp;
 use crate::widgets::{button, chip, primary, section, theme::*};
@@ -294,25 +295,26 @@ impl StudioApp {
         }, cx);
     }
 
-    fn size_review_fixes(&mut self, findings: &Arc<Vec<SizeFinding>>, label: String, fixes: Vec<ImportFix>, cx: &mut Context<Self>) {
-        let Some(studio) = self.size_owner() else { return };
+    fn size_review_fixes(&mut self, findings: &Arc<Vec<SizeFinding>>, label: String, fixes: Vec<ImportFix>, cx: &mut Context<Self>) -> bool {
+        let Some(studio) = self.size_owner() else { return false };
         if self.size_busy(&studio).is_some()
             || !self.size_ui.findings.as_ref().is_some_and(|current| Arc::ptr_eq(current, findings))
         {
-            return;
+            return false;
         }
         self.size_ui.confirm = Some(Arc::new(ImportReview {
             label, platform: self.size_ui.platform.unity_name().to_owned(), fixes, undo: None,
         }));
         cx.notify();
+        true
     }
 
-    fn size_undo(&mut self, cx: &mut Context<Self>) {
-        let Some(studio) = self.size_owner() else { return };
+    fn size_undo(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(studio) = self.size_owner() else { return false };
         if self.size_busy(&studio).is_some() {
-            return;
+            return false;
         }
-        let Some(entry) = size_audit::journal_entries(&studio.paths.root).pop() else { return };
+        let Some(entry) = size_audit::journal_entries(&studio.paths.root).pop() else { return false };
         let fixes = entry.undo_fixes();
         if fixes.is_empty() || fixes.len() != entry.items.len() {
             self.size_ui.error = Some("The newest recovery entry is incomplete and was kept.".into());
@@ -325,6 +327,7 @@ impl StudioApp {
             }));
         }
         cx.notify();
+        true
     }
 
     fn size_confirm(&mut self, review: Arc<ImportReview>, cx: &mut Context<Self>) {
@@ -371,7 +374,7 @@ impl StudioApp {
         }, cx);
     }
 
-    pub(super) fn size_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn size_panel(&mut self, sections: &Sections, cx: &mut Context<Self>) -> impl IntoElement {
         let studio = self.backend.studio();
         if !self.size_ui.owner.owns(studio.as_ref()) {
             self.size_ui.retire();
@@ -381,10 +384,7 @@ impl StudioApp {
         let Some(view) = self.size_build_view() else { return div() };
         let BuildView { latest, previous, delta, addressables: addr, journal } = view.as_ref();
         let ui = &self.size_ui;
-        let mut col = div().flex().flex_col().gap_1();
-
-        // ---- build breakdown
-        col = col.child(section("BUILD SIZE BREAKDOWN"));
+        let mut col = sections.panel("Size analysis");
         match latest {
             None => col = col.child(div().text_xs().text_color(rgb(MUTED))
                 .child("No size report for this project. Build from Studio to record per-asset sizes.")),
@@ -456,8 +456,10 @@ impl StudioApp {
             }
         }
 
-        // ---- import audit
-        col = col.child(section("IMPORT SETTINGS AUDIT"));
+        let report = col;
+        col = sections.panel("Import audit");
+        let audit_anchor = sections.anchor("Import audit").expect("import audit heading");
+
         let mut row = div().flex().flex_wrap().gap_1().items_center();
         for (i, p) in Platform::ALL.into_iter().enumerate() {
             let on = ui.platform == p;
@@ -470,7 +472,13 @@ impl StudioApp {
         }
         row = row.child(primary("sz-audit", busy.unwrap_or("Audit (Unity open)"), ACCENT).on_click(cx.listener(|this, _, _, cx| this.size_run_audit(cx))));
         if *journal > 0 {
-            row = row.child(button("sz-undo", format!("Undo last fix ({journal} in history)"), WARN).on_click(cx.listener(|this, _, _, cx| this.size_undo(cx))));
+            let anchor = audit_anchor.clone();
+            row = row.child(button("sz-undo", format!("Undo last fix ({journal} in history)"), WARN)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if this.size_undo(cx) {
+                        anchor.scroll_to(window, cx);
+                    }
+                })));
         }
         col = col.child(row);
         if let Some(e) = &ui.error {
@@ -528,6 +536,7 @@ impl StudioApp {
                 let fixes = size_audit::merge_fixes(items.iter().copied());
                 let label = format!("Fix all: {rule}");
                 let batch_source = f.clone();
+                let batch_anchor = audit_anchor.clone();
                 col = col.child(
                     div()
                         .flex()
@@ -537,14 +546,17 @@ impl StudioApp {
                         .child(chip(format!("{} × {rule}", items.len()), super::code_health::severity_color(items[0].severity)))
                         .child(div().flex_1().text_xs().text_color(rgb(MUTED)).child(format!("{desc}{}", if saving > 0 { format!(" · ~{}", fmt_bytes(saving as f64)) } else { String::new() })))
                         .when(!fixes.is_empty(), |d| {
-                            d.child(button(SharedString::from(format!("sz-all{gi}")), format!("Fix all ({})", fixes.len()), ACCENT).on_click(cx.listener(move |this, _, _, cx| {
-                                this.size_review_fixes(&batch_source, label.clone(), fixes.clone(), cx);
+                            d.child(button(SharedString::from(format!("sz-all{gi}")), format!("Fix all ({})", fixes.len()), ACCENT).on_click(cx.listener(move |this, _, window, cx| {
+                                if this.size_review_fixes(&batch_source, label.clone(), fixes.clone(), cx) {
+                                    batch_anchor.scroll_to(window, cx);
+                                }
                             })))
                         }),
                 );
                 for (ii, x) in items.iter().take(6).enumerate() {
                     let fix = x.fix.clone();
                     let fix_source = f.clone();
+                    let fix_anchor = audit_anchor.clone();
                     let lod_source = f.clone();
                     let lod_path = x.lod.then(|| x.path.clone());
                     let one = format!("Fix {}", x.path.rsplit('/').next().unwrap_or(&x.path));
@@ -557,8 +569,10 @@ impl StudioApp {
                             .child(div().flex_1().min_w_0().flex().flex_col().child(div().truncate().text_xs().font_family(MONO).text_color(rgb(TEXT)).child(x.path.clone())).child(div().text_xs().text_color(rgb(MUTED)).child(x.message.clone())))
                             .when_some(x.saving_bytes, |d, s| d.child(div().text_xs().font_family(MONO).text_color(rgb(OK)).child(format!("−{}", fmt_bytes(s as f64)))))
                             .when_some(fix, |d, fix| {
-                                d.child(button(SharedString::from(format!("sz-f{gi}-{ii}")), "Fix", ACCENT).on_click(cx.listener(move |this, _, _, cx| {
-                                    this.size_review_fixes(&fix_source, one.clone(), vec![fix.clone()], cx);
+                                d.child(button(SharedString::from(format!("sz-f{gi}-{ii}")), "Fix", ACCENT).on_click(cx.listener(move |this, _, window, cx| {
+                                    if this.size_review_fixes(&fix_source, one.clone(), vec![fix.clone()], cx) {
+                                        fix_anchor.scroll_to(window, cx);
+                                    }
                                 })))
                             })
                             .when_some(lod_path, |d, p| {
@@ -571,7 +585,7 @@ impl StudioApp {
                 }
             }
         }
-        col
+        div().flex().flex_col().gap_3().child(report).child(col)
     }
 }
 

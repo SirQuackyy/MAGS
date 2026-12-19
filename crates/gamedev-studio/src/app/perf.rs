@@ -365,7 +365,6 @@ impl StudioApp {
                 .children(builds.iter().enumerate().map(|(i, (target, runs))| build_card(i, target, runs, build, cx))))
             .child(sections.panel("Fixes")
                 .child(self.perf_fixer_panel(cx)))
-            .child(sections.panel("Size analysis")
-                .child(self.size_panel(cx)))
+            .child(self.size_panel(&sections, cx))
     }
 }
