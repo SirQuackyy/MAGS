@@ -76,7 +76,7 @@ pub async fn run_audit(project: PathBuf, editor: Option<PathBuf>, screenshot: Op
     let live = bridge.is_online();
     let mut notes = vec![];
     if !live {
-        notes.push("Unity is not open on this project: uGUI/TextMeshPro, screenshot and flash checks were skipped.".to_string());
+        notes.push("Unity is closed. Live uGUI/TextMeshPro, camera capture and flash checks were skipped.".to_string());
     }
     let mut ui_dump: Option<Value> = None;
     let mut image_source = screenshot.as_ref().and_then(|p| p.file_name())
