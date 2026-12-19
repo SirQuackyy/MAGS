@@ -481,7 +481,7 @@ impl Studio {
                         let pending = s.db.review_items(Some(ReviewStatus::Pending)).map(|v| v.len()).unwrap_or(0);
                         last_review = max;
                         s.emit(StudioEvent::ReviewQueueChanged);
-                        s.toast("Assets awaiting review", &format!("{pending} item(s) in the Tier-2 review queue"));
+                        s.toast(review::QUEUE_TOAST_TITLE, &format!("{pending} item(s) in the Tier-2 review queue"));
                         s.wake.notify_waiters();
                     }
                 }

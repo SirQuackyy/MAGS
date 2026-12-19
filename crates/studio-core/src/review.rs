@@ -22,6 +22,8 @@ use sha2::Digest;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+pub const QUEUE_TOAST_TITLE: &str = "Assets awaiting review";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "kebab-case")]
 pub enum ReviewDecision {

@@ -1696,6 +1696,7 @@ impl StudioApp {
     }
 
     fn toasts(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let show_queue_notice = self.tab != Tab::Review;
         div()
             .id("toasts")
             .on_click(cx.listener(|this, _, _, cx| {
@@ -1708,7 +1709,9 @@ impl StudioApp {
             .flex()
             .flex_col()
             .gap_1()
-            .children(self.model.toasts.iter().rev().take(2).map(|(t, b)| {
+            .children(self.model.toasts.iter().rev()
+                .filter(|(title, _)| show_queue_notice || title != studio_core::review::QUEUE_TOAST_TITLE)
+                .take(2).map(|(t, b)| {
                 div()
                     .w(px(300.))
                     .p_2()
