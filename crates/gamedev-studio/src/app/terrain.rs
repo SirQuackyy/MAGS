@@ -82,6 +82,7 @@ pub struct TerrainUi {
     pub gen: u64,
     pub scatter_sel: usize,
     pub asset_input: Entity<TextInput>,
+    name_input: Entity<TextInput>,
     textures: TexturePicker,
     texture_request: u64,
     texture_preview: Option<TexturePreview>,
@@ -101,6 +102,7 @@ impl TerrainUi {
             gen: 0,
             scatter_sel: 0,
             asset_input: cx.new(|cx| TextInput::new(cx, "Assets/… prefab (trees/props) or grass texture (details)", false)),
+            name_input: cx.new(|cx| TextInput::new(cx, "Name for a new terrain", false)),
             textures: TexturePicker::default(),
             texture_request: 0,
             texture_preview: None,
@@ -225,29 +227,91 @@ fn append_credit(root: &Path, c: &library::Credit, staged: &str) -> Result<()> {
     Ok(())
 }
 
+fn build_scene_path(stem: &str) -> String {
+    format!("Assets/_Project/Scenes/Terrain/{stem}.unity")
+}
+
+fn build_asset_folder(stem: &str) -> String {
+    format!("Assets/_Project/Terrain/{stem}")
+}
+
+/// Check both Unity destinations before writing a terrain export. Include orphaned metas.
+fn require_new_destination(root: &Path, stem: &str, scene: Option<&str>) -> Result<()> {
+    for path in std::iter::once(build_asset_folder(stem)).chain(scene.map(str::to_owned)) {
+        for entry in [&path, &format!("{path}.meta")] {
+            match std::fs::symlink_metadata(root.join(entry)) {
+                Ok(_) => bail!("{entry} already exists. Apply a new terrain name to build a separate copy."),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err).with_context(|| format!("checking {entry}")),
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Export the data and build the terrain through the bridge (explicit click only).
 pub async fn build_in_unity(root: PathBuf, editor: Option<PathBuf>, spec: TerrainSpec, dedicated_scene: bool) -> Result<String> {
     let bridge = UnityBridge::new(&root, editor);
     if !bridge.is_online() {
         bail!("Unity is not connected — open the project in the Editor, then build again");
     }
+    let stem = spec.stem();
+    let scene = dedicated_scene.then(|| build_scene_path(&stem));
+    require_new_destination(&root, &stem, scene.as_deref())?;
+    let preflight = bridge.call("terrain_new_destination", json!({
+        "name": stem,
+        "assetDir": build_asset_folder(&stem),
+        "scenePath": scene,
+    }), &opts(5)).await?;
+    if preflight.error.as_deref().is_some_and(|error| error.starts_with("unknown command 'terrain_new_destination'")) {
+        bail!("Update AgentBridge in this project to build safely from MAGS. You can still preview or save the terrain spec.");
+    }
+    let ready = preflight.into_result()?;
+    let epoch = ready["editorEpoch"].as_str().filter(|epoch| !epoch.is_empty())
+        .context("Unity did not identify the terrain build session")?;
+    if !dedicated_scene && !ready["activeScene"].is_object() {
+        bail!("Unity did not identify the active scene");
+    }
     let spec2 = spec.clone();
     let out = tokio::task::spawn_blocking(move || terrain::generate(&spec2)).await??;
     if let Some(e) = out.notes.iter().find(|n| n.level == NoteLevel::Error) {
         bail!("{}", e.message);
     }
-    for (p, bytes) in terrain::export_files(&spec, &out)? {
-        let abs = root.join(&p);
-        if let Some(d) = abs.parent() {
-            std::fs::create_dir_all(d)?;
-        }
-        std::fs::write(&abs, bytes)?;
-    }
-    let scene = dedicated_scene.then(|| format!("Assets/_Project/Scenes/Terrain/{}.unity", spec.stem()));
+    require_new_destination(&root, &stem, scene.as_deref())?;
     let mut args = terrain::build_args(&spec, &out, scene.as_deref());
-    args["replace"] = json!(true);
+    args["editorEpoch"] = json!(epoch);
+    args["expectedScene"] = ready["activeScene"].clone();
     args["save"] = json!(true);
-    let r = bridge.call("terrain_build", args, &opts(900)).await?.into_result()?;
+
+    // A timed-out request may still be reading its inputs. Give each dispatch its
+    // own files and let only the explicit Save spec action write the design draft.
+    let staging_parent = bridge.mailbox().join("terrain-input");
+    std::fs::create_dir_all(&staging_parent)?;
+    let staging = tempfile::Builder::new().prefix("build-").tempdir_in(staging_parent)?;
+    let exports = terrain::export_files(&spec, &out)?;
+    let stage = |path: &mut serde_json::Value| -> Result<()> {
+        let original = path.as_str().context("Terrain input path is missing")?;
+        let bytes = &exports.iter().find(|(export, _)| export == original)
+            .context("Terrain input was not generated")?.1;
+        let name = Path::new(original).file_name().context("Terrain input has no filename")?;
+        let staged = staging.path().join(name);
+        std::fs::write(&staged, bytes)?;
+        *path = json!(rel(&root, &staged));
+        Ok(())
+    };
+    stage(&mut args["heightsPath"])?;
+    stage(&mut args["alphamap"]["path"])?;
+    for detail in args["details"].as_array_mut().context("Terrain detail list is missing")? {
+        stage(&mut detail["path"])?;
+    }
+    let dispatch = bridge.call("terrain_build_new", args, &opts(900)).await;
+    let r = match dispatch {
+        Ok(response) => response.into_result()?,
+        Err(error) => {
+            let _ = staging.keep();
+            return Err(error).context("Terrain build confirmation was lost. Check the scene and assets in Unity before retrying");
+        }
+    };
     let warns = r["warnings"].as_array().map(|w| w.len()).unwrap_or(0);
     Ok(format!(
         "built {} in {}: {} trees, {} props, {} detail layers{}",
@@ -314,8 +378,9 @@ impl StudioApp {
         });
     }
 
-    fn terrain_build(&mut self, reviewed: u64, cx: &mut Context<Self>) {
+    fn terrain_build(&mut self, reviewed: u64, dedicated: bool, cx: &mut Context<Self>) {
         if !self.terrain_draft_click(reviewed) || self.terrain.busy
+            || self.terrain.dedicated_scene != dedicated
             || !matches!(self.terrain.view, Some(Ok(_)))
         {
             return;
@@ -330,7 +395,6 @@ impl StudioApp {
         }
         let spec = self.terrain.spec.clone();
         let editor = self.backend.config().unity.editor_path.clone();
-        let dedicated = self.terrain.dedicated_scene;
         if !self.terrain.pending_builds.insert(root.clone()) {
             return;
         }
@@ -367,6 +431,23 @@ impl StudioApp {
     fn terrain_draft_click(&self, reviewed: u64) -> bool {
         self.tab == super::Tab::Terrain && (!self.editor_visible() || self.editor_unobstructed())
             && self.terrain_draft_scope(reviewed)
+    }
+
+    fn terrain_rename(&mut self, reviewed: u64, cx: &mut Context<Self>) {
+        if !self.terrain_draft_click(reviewed) {
+            return;
+        }
+        let name = self.terrain.name_input.read(cx).text.trim().to_string();
+        if name.len() > 64 || !name.bytes().any(|b| b.is_ascii_alphanumeric())
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_' | b'-'))
+        {
+            self.terrain.status = Some((false, "Use up to 64 letters, digits, spaces, hyphens or underscores.".into()));
+            cx.notify();
+        } else if self.terrain.spec.name != name {
+            self.terrain.spec.name = name;
+            self.terrain.status = None;
+            self.terrain_regenerate(cx);
+        }
     }
 
     fn terrain_search(&mut self, reviewed: u64, layer: usize, cx: &mut Context<Self>) {
@@ -830,14 +911,17 @@ impl StudioApp {
         let building = root.as_ref().is_some_and(|root| ui.pending_builds.contains(root));
         let can_build = root.is_some() && !ui.busy && !building && matches!(&ui.view, Some(Ok(_)));
         let reviewed = ui.gen;
+        let dedicated = ui.dedicated_scene;
+        let stem = s.stem();
+        let destination = dedicated.then(|| build_scene_path(&stem));
         let build_row = div()
             .flex()
             .flex_wrap()
             .gap_1()
             .items_center()
-            .child(toggle("tr-scene".into(), if ui.dedicated_scene { format!("● New scene Scenes/Terrain/{}.unity", s.stem()) } else { "○ Build into the open scene".into() }, ui.dedicated_scene).on_click(cx.listener(move |this, _, _, cx| {
-                if this.terrain_draft_click(reviewed) {
-                    this.terrain.dedicated_scene = !this.terrain.dedicated_scene;
+            .child(toggle("tr-scene".into(), if dedicated { "● New scene".into() } else { "○ Active Unity scene".into() }, dedicated).on_click(cx.listener(move |this, _, _, cx| {
+                if this.terrain_draft_click(reviewed) && this.terrain.dedicated_scene == dedicated {
+                    this.terrain.dedicated_scene = !dedicated;
                     cx.notify();
                 }
             })))
@@ -845,7 +929,7 @@ impl StudioApp {
                 this.terrain_save(reviewed);
                 cx.notify();
             })))
-            .when(can_build, |d| d.child(primary("tr-build", "⛰ Build in Unity", OK).on_click(cx.listener(move |this, _, _, cx| this.terrain_build(reviewed, cx)))))
+            .when(can_build, |d| d.child(primary("tr-build", "⛰ Build in Unity", OK).on_click(cx.listener(move |this, _, _, cx| this.terrain_build(reviewed, dedicated, cx)))))
             .when(building, |d| d.child(div().text_xs().text_color(rgb(ACCENT)).child("building…")));
 
         div()
@@ -871,6 +955,11 @@ impl StudioApp {
                 .child(rules)
                 .child(rule_detail))
             .child(sections.panel("Build in Unity")
+                .child(div().flex().flex_wrap().items_center().gap_1()
+                    .child(div().w(px(230.)).max_w_full().child(ui.name_input.clone()))
+                    .child(button("tr-name", "Apply name", ACCENT).on_click(cx.listener(move |this, _, _, cx| this.terrain_rename(reviewed, cx)))))
+                .child(div().text_xs().text_color(rgb(TEXT)).child(destination.unwrap_or_else(|| "Add to the current saved Unity scene".into())))
+                .child(div().text_xs().text_color(rgb(MUTED)).child(format!("New assets in {}", build_asset_folder(&stem))))
                 .child(build_row)
                 .when_some(ui.status.clone(), |d, (ok, m)| d.child(div().text_xs().text_color(rgb(if ok { OK } else { ERR })).child(m))))
     }
@@ -879,6 +968,27 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_build_rejects_existing_scene_and_assets_before_export() {
+        let root = tempfile::tempdir().unwrap();
+        let scene = build_scene_path("Meadow");
+        let assets = build_asset_folder("Meadow");
+        require_new_destination(root.path(), "Meadow", Some(&scene)).unwrap();
+        let existing_scene = root.path().join(&scene);
+        std::fs::create_dir_all(existing_scene.parent().unwrap()).unwrap();
+        std::fs::write(&existing_scene, b"existing scene").unwrap();
+        assert!(require_new_destination(root.path(), "Meadow", Some(&scene)).is_err());
+        assert_eq!(std::fs::read(&existing_scene).unwrap(), b"existing scene");
+        require_new_destination(root.path(), "Meadow", None).unwrap();
+        let orphan_meta = root.path().join(format!("{assets}.meta"));
+        std::fs::create_dir_all(orphan_meta.parent().unwrap()).unwrap();
+        std::fs::write(&orphan_meta, b"existing GUID").unwrap();
+        assert!(require_new_destination(root.path(), "Meadow", None).is_err());
+        assert_eq!(std::fs::read(orphan_meta).unwrap(), b"existing GUID");
+        require_new_destination(root.path(), "MeadowV2", Some(&build_scene_path("MeadowV2"))).unwrap();
+        assert!(!root.path().join("Design").exists());
+    }
 
     #[test]
     fn texture_picker_ignores_superseded_searches_and_consumes_each_pick_once() {

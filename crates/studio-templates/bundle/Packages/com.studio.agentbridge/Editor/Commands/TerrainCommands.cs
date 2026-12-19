@@ -113,6 +113,60 @@ namespace Studio.AgentBridge
             return go;
         }
 
+        [CliCommand("terrain_new_destination", Description = "Check whether a new Unity Terrain can be created at the selected destination.")]
+        public static object NewDestination(JObject args)
+        {
+            if (EditorApplication.isPlayingOrWillChangePlaymode) throw new CliException("exit Play Mode before building a terrain");
+            string name = Clean(CliArgs.RequireStr(args, "name"));
+            string assetDir = ProjectPaths.NormalizeAssetPath(CliArgs.Str(args, "assetDir", "Assets/_Project/Terrain/" + name));
+            if (!assetDir.StartsWith("Assets/", StringComparison.Ordinal)) throw new CliException("assetDir must be under Assets/");
+            RequireUnusedAssetPath(assetDir);
+            string scenePath = CliArgs.Str(args, "scenePath");
+            if (!string.IsNullOrEmpty(scenePath))
+            {
+                scenePath = ProjectPaths.NormalizeAssetPath(scenePath);
+                if (!scenePath.EndsWith(".unity", StringComparison.OrdinalIgnoreCase)) throw new CliException("scenePath must end with .unity");
+                RequireUnusedAssetPath(scenePath);
+                for (int i = 0; i < SceneManager.sceneCount; i++)
+                    if (SceneManager.GetSceneAt(i).isDirty) throw new CliException("save or close unsaved scenes before creating a terrain scene");
+                return new { editorEpoch = Bridge.Epoch, activeScene = (JObject)null };
+            }
+            Scene scene = SceneManager.GetActiveScene();
+            if (!scene.IsValid() || !scene.isLoaded || string.IsNullOrEmpty(scene.path) || scene.isDirty)
+                throw new CliException("save the active Unity scene before adding a terrain");
+            foreach (GameObject root in scene.GetRootGameObjects())
+                if (root.name == "Terrain_" + name) throw new CliException("a terrain with this name is already in the active scene");
+#if UNITY_6000_5_OR_NEWER
+            string handle = scene.handle.GetRawData().ToString(System.Globalization.CultureInfo.InvariantCulture);
+#else
+            string handle = scene.handle.ToString(System.Globalization.CultureInfo.InvariantCulture);
+#endif
+            return new { editorEpoch = Bridge.Epoch, activeScene = new JObject { ["path"] = scene.path, ["handle"] = handle } };
+        }
+
+        static void RequireUnusedAssetPath(string assetPath)
+        {
+            string full = ProjectPaths.Full(assetPath);
+            if (File.Exists(full) || Directory.Exists(full) || File.Exists(full + ".meta")
+                || AssetDatabase.LoadMainAssetAtPath(assetPath) != null)
+                throw new CliException(assetPath + " already exists; choose a new terrain name");
+        }
+
+        [CliCommand("terrain_build_new", Description = "Create a terrain at a reviewed, unused destination without replacing Unity assets.")]
+        public static object BuildNew(JObject args)
+        {
+            if (CliArgs.Str(args, "editorEpoch") != Bridge.Epoch)
+                throw new CliException("Unity reconnected; review the destination and build again");
+            JObject destination = JObject.FromObject(NewDestination(args));
+            if (destination["activeScene"] is JObject active && !JToken.DeepEquals(active, args["expectedScene"]))
+                throw new CliException("the active Unity scene changed; review the destination and build again");
+            var buildArgs = (JObject)args.DeepClone();
+            buildArgs["replace"] = false;
+            buildArgs["force"] = false;
+            buildArgs["save"] = true;
+            return Build(buildArgs);
+        }
+
         // ------------------------------------------------------------------ terrain_build
 
         [CliCommand("terrain_build",
