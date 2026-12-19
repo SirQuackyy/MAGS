@@ -6,11 +6,13 @@
 //! before/after previews. The AI modes use Real-ESRGAN from the `ai-upscaler` capability; pixel and
 //! smooth modes need nothing. Agents do the same with `texture_upscale`.
 
+use super::editor::shortcuts::Command;
+use super::nav::Tab;
 use super::perf::tip;
 use super::StudioApp;
 use crate::widgets::{button, chip, primary, section, theme::*};
 use super::editor::routes::measure_tool;
-use gpui::{div, img, prelude::*, px, rgb, Context, Div, PathPromptOptions, SharedString};
+use gpui::{div, img, prelude::*, px, rgb, Context, Div, PathPromptOptions, SharedString, Window};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -150,6 +152,65 @@ impl StudioApp {
             ai.tile = (tile >= 32).then_some(tile as u32);
         }
         Some(ai)
+    }
+
+    pub(in crate::app) fn open_upscale_input(
+        &mut self,
+        root: &Path,
+        source: &Path,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_upscale_project();
+        if self.upscale_ui.root.as_deref() != Some(root) {
+            return;
+        }
+        let source = root.join(source);
+        if !self.upscale_ui.inputs.contains(&source) {
+            self.upscale_ui.inputs.push(source);
+        }
+
+        self.editor_command(Command::Locate(Tab::Materials, "texture_upscale"), cx);
+        let controls = Arc::downgrade(&self.upscale_ui.controls);
+        let root = root.to_path_buf();
+        cx.on_next_frame(w, move |app, w, cx| {
+            app.reveal_upscale_input(&root, controls, true, w, cx);
+        });
+    }
+
+    fn reveal_upscale_input(
+        &mut self,
+        root: &Path,
+        controls: Weak<()>,
+        retry: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tab != Tab::Materials
+            || !w.is_window_active()
+            || !self.editor_unobstructed()
+            || self.output_root().as_deref() != Some(root)
+            || !controls.ptr_eq(&Arc::downgrade(&self.upscale_ui.controls))
+        {
+            return;
+        }
+
+        if self.nav.page_key.as_deref() == Some("content-materials-") {
+            if let Some(anchor) = self.nav.sections.anchor("Upscaling") {
+                anchor.scroll_to(w, cx);
+                cx.notify();
+                return;
+            }
+        }
+
+        // The first frame can start before the newly opened page has section anchors.
+        if retry {
+            let root = root.to_path_buf();
+            cx.on_next_frame(w, move |app, w, cx| {
+                app.reveal_upscale_input(&root, controls, false, w, cx);
+            });
+            cx.notify();
+        }
     }
 
     fn ups_pick(&mut self, cx: &mut Context<Self>) {

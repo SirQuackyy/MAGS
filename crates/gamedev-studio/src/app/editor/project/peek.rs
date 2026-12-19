@@ -292,6 +292,38 @@ impl Peek {
         } else {
             ("project-open-shader-preview", "Open Shader Preview ↗", "shader_preview", "Open Materials with this Project selection available as input")
         };
+        self.tool_link(editor, id, title, tip, cx, move |app, _, _, _, cx| {
+            app.editor_command(Command::Locate(Tab::Materials, target), cx);
+        })
+    }
+
+    fn upscale_tool(&self, editor: &Editor, cx: &mut Context<StudioApp>) -> Option<gpui::Stateful<Div>> {
+        if !matches!(self.preview, Some(Preview::Photo(..)))
+            || !self.path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+        {
+            return None;
+        }
+        self.tool_link(
+            editor,
+            "project-open-texture-upscale",
+            "Add to Texture Upscale ↗",
+            "Add this PNG to Materials and compare a private preview before staging",
+            cx,
+            |app, root, source, window, cx| {
+                app.open_upscale_input(root, source, window, cx);
+            },
+        )
+    }
+
+    fn tool_link(
+        &self,
+        editor: &Editor,
+        id: &'static str,
+        title: &'static str,
+        tip: &'static str,
+        cx: &mut Context<StudioApp>,
+        activate: impl Fn(&mut StudioApp, &Path, &Path, &mut Window, &mut Context<StudioApp>) + 'static,
+    ) -> Option<gpui::Stateful<Div>> {
         let (path, request) = editor.project.tool_selection()?;
         if path != self.path || !self.current(&request) {
             return None;
@@ -311,15 +343,14 @@ impl Peek {
             .child(title)
             .tooltip(crate::app::perf::tip(tip))
             .on_click(cx.listener(move |app, _, w, cx| {
-                if !w.is_window_active()
-                    || !app.editor_visible()
-                    || !app.editor_unobstructed()
-                    || app.editor.link.as_ref().is_none_or(|link| link.root != root)
-                    || app.editor.project.current_tool_selection(&root, &request) != Some(path.as_path())
+                if w.is_window_active()
+                    && app.editor_visible()
+                    && app.editor_unobstructed()
+                    && app.editor.link.as_ref().is_some_and(|link| link.root == root)
+                    && app.editor.project.current_tool_selection(&root, &request) == Some(path.as_path())
                 {
-                    return;
+                    activate(app, &root, &path, w, cx);
                 }
-                app.editor_command(Command::Locate(Tab::Materials, target), cx);
             }));
         Some(routes::measure_tool(id, true, button, cx))
     }
@@ -497,6 +528,7 @@ impl Peek {
             })
             .children(self.shader_tool(editor, false, cx))
             .children(self.shader_tool(editor, true, cx))
+            .children(self.upscale_tool(editor, cx))
             .child(preview)
             .child(
                 row()
