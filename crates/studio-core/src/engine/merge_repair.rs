@@ -76,6 +76,8 @@ impl RepairView {
             "conflict"=>"Completed branches changed the same files. Compare the proposed resolutions before continuing.",
             "hosted-checks"=>"Unity reproduced the failure in these completed tasks. The repair requires fresh verification.",
             "plugins"=>"A project plugin failed. Fix its error before running checks again.",
+            "rules" if self.stage == "remaining" && self.files.is_empty() && !self.qa =>
+                "Merge approval is unavailable until the required checks pass on this candidate. Completed tasks stay saved.",
             "rules"=>"A required check blocked integration. Review the check results before rechecking the merge.",
             _=>"The merge queue needs attention. Check the desktop log and retry the checks."
         }
@@ -392,8 +394,11 @@ impl Studio {
     // check. Only reopen the exact diagnostic generated for this failure
     // and these task attempts. Unknown fields may be newer review decisions.
     pub(super) fn remaining_check_only(&self, id: &str, saved: &serde_json::Value) -> bool {
+        self.repair_seed(id).is_ok_and(|seed| Self::matches_check_note(seed, saved))
+    }
+
+    fn matches_check_note(mut seed: RepairView, saved: &serde_json::Value) -> bool {
         let Some(at) = saved["at"].as_i64().filter(|at| *at > 0) else { return false };
-        let Ok(mut seed) = self.repair_seed(id) else { return false };
         if seed.reason != "rules" || seed.qa || seed.validation.len() != 1 {
             return false;
         }
@@ -453,8 +458,9 @@ impl Studio {
 
     pub fn repair_view(&self, id: &str) -> Result<RepairView> {
         let mut seed = self.repair_seed(id)?;
-        let stored = self.db.meta_get(&format!("merge-repair:{id}"))?
-            .map(|raw| serde_json::from_str::<RepairView>(&raw))
+        let raw = self.db.meta_get(&format!("merge-repair:{id}"))?;
+        let stored = raw.as_deref()
+            .map(serde_json::from_str::<RepairView>)
             .transpose()?;
         if seed.reason == "rules" || stored.as_ref().is_some_and(|view| view.reason == "hosted-checks") {
             if let Ok(Some(mut hosted)) = self.hosted_repair_view(id) {
@@ -463,13 +469,21 @@ impl Studio {
                 seed = hosted;
             }
         }
-        let Some(mut v) = stored else { return Ok(seed) };
+        let Some((raw, mut v)) = raw.zip(stored) else { return Ok(seed) };
         if v.id != id || v.binding != seed.binding || v.qa != seed.qa {
             return Ok(seed);
         }
         // Never transfer a Unity draft or another recovery plan to new inputs.
         if v.reason != seed.reason || (v.reason == "hosted-checks" && v.snapshot != seed.snapshot) {
             return Ok(RepairView { backup: v.backup, ..seed });
+        }
+        // Reuse the current safe suite name for an exact legacy diagnostic.
+        // Compare the original JSON so unknown review fields still prevent it.
+        if v.stage == "remaining" && v.validation == [diagnostics::GENERIC_EXECUTABLE]
+            && v.validation != seed.validation
+            && Self::matches_check_note(seed.clone(), &serde_json::from_str(&raw)?)
+        {
+            v.validation = seed.validation;
         }
         if matches!(v.stage.as_str(), "working" | "checking") && !self.executing.lock().contains(id)
         {
