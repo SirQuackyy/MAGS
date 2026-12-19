@@ -2828,3 +2828,11 @@ Baseline `39491bf04d96107c35056041ff3a51ba80fed0f9`. Product revision `e1b6ef9a9
 Native macOS input applied SignalRange from 77 to 91 in the signed desktop beside the Scene still. An independent Unity read confirmed 91, and one Unity Undo restored 77. Both input file hashes matched and the attached Console returned zero errors. The signed Unity 6000.5.10f1 arm64 Editor passed four attached EditMode tests with one batch-only skip, and three batch EditMode tests with two attached-only skips. Stale Unity values, stale Editor identity, incorrect row identity and a changed draft were refused. The desktop passed 1,098 locked tests and 396 GPUI paints. Signed payload SHA-256 `7b95dc4bc19777eef9de6435932a05e85219dbbae19a556755e9f069e7329f0c`. See `pass100/balance-apply-p149/{verified.json,validated.png,applied.png,native-readback-undo.json,batch-editmode.xml,attached-editmode.json,desktop.log,paint.log}`.
 
 Coverage remains 129 of 175. The open sheet's refresh after an external Unity Undo, reconstruction after a lost successful receipt and custom setter side effects remain unverified. PlayMode was not rerun. Next, verify explicit snapshot export.
+
+### Export the Balance snapshot independently · P150
+
+Baseline `c9a6c35fe0df9d62f79321273c7a2457fd4c9e1a`. Product revision `7b4e95a96251266f1f223a1e53b715898001e459`. Export snapshot in the flagged Balance sheet opens the native Save dialog and writes the exact loaded Unity CSV to a new file. The destination must end in .csv. No existing file is replaced. Draft changes, Apply and export have separate controls.
+
+Signed macOS input canceled the picker without creating a file, then exported byte-for-byte matching data from attached Unity with Scene still visible. The canonical CSV and Unity asset retained their original hashes. The locked desktop suite passed 1,099 tests, including exact byte preservation, extension validation and existing-file rejection. The signed app passed all 396 GPUI paints. See `pass100/balance-export-p150/{verified.json,canceled.png,exported.png,desktop.log,paint.log}`.
+
+Coverage remains 129 of 175. Next, verify an explicit Unity refresh in the open sheet after an external Undo.
