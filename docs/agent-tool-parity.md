@@ -81,6 +81,15 @@ Status: **covered** (a tool existed), **added** (new in this pass), **human-only
 |---|---|---|---|---|
 | Inspect synced project reports | `companion_reports` (companion_reports.rs) | `usage_report`, `perf_history`, `crash_list`, `release_status`, `jam_status`, `scene_merge_status` | covered | Reports describe the last sync from the paired desktop. |
 | Start or approve a desktop workflow from Companion | `companion_request` (engine.rs) | — | human-only | A signed-in owner requests an action on a specific paired desktop. |
+| Open a project for review | `open_for_review` (engine.rs) | — | n/a | Loads project state for a review without taking scheduler ownership. |
+| Reconcile phone workflow intake | `pending_phone_launches`, `reserve_fenced_phone_workflow`, `reserve_phone_workflow` (cloud_dispatch.rs) | — | n/a | The paired host reads pending commands and reserves their identities to make retries safe. |
+| Start an authorized phone workflow plan | `plan_confirmed_phone_workflow`, `plan_fenced_phone_workflow` (engine.rs) | — | n/a | The paired host consumes a validated intake decision and keeps the Companion request tied to its reservation. |
+| Register linked repair adoption | `set_review_repair_adopter` (cloud_dispatch.rs) | — | n/a | The desktop binds its repair adoption callback. |
+| Retry a failed task branch | `retry_branch` (engine.rs) | — | human-only | The desktop passes the selected task and exact reviewed revision. |
+| Stage a verified QA follow-up | `stage_qa_followup` (followup.rs) | — | n/a | The integration helper validates the eligible merge hold and required QA bindings. |
+| Exchange hosted verification evidence | `hosted_verification_requests`, `record_hosted_verification`, `record_hosted_verification_if` (receipt.rs) | — | n/a | The host exchanges scoped receipts with the verification service and checks current ownership before applying results. |
+| Prepare a scheduler handoff | `checkpoint_ready`, `try_start_checkpoint_drain` (reliability.rs) | — | n/a | The current host can drain at an idle checkpoint. |
+| Show a linked repair task summary | `adopted_task_summary` (repair_draft.rs) | — | n/a | The desktop displays the summary associated with the adopted output. |
 | Open a project after acquiring the scheduler lock | `open_owned` (engine.rs) | — | n/a | Internal startup and recovery share the same project lock. |
 | Check integration again for a completed workflow | `check_finished_merge` (engine.rs) | — | human-only | The owner can repeat merge checks without repeating tasks. |
 | Pause or resume a workflow or task | `set_paused` (pause.rs) | — | human-only | The owner controls which tasks may run on the paired desktop. |
