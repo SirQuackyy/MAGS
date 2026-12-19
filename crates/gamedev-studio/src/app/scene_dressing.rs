@@ -9,9 +9,11 @@ use super::lighting::to_render_image;
 use super::StudioApp;
 use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use anyhow::{bail, Context as _, Result};
-use gpui::{div, img, prelude::*, px, rgb, Context, Div, Entity, RenderImage, SharedString};
+use gpui::{canvas, div, img, prelude::*, px, rgb, Bounds, ClickEvent, Context, Div, Entity, Pixels, Point, RenderImage, SharedString};
 use serde_json::{json, Value};
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::{Arc, Weak};
 use studio_core::editor_session::EditorSession;
 use studio_core::engine::Studio;
@@ -55,6 +57,7 @@ struct Probe {
     keywords: Vec<String>,
     scene: String,
     scope: Option<String>,
+    reviewed_writes: bool,
 }
 
 fn theme_keywords(theme: &DressTheme) -> Vec<String> {
@@ -153,16 +156,66 @@ fn dressing_map(room: &DressRoom, plan: Option<&DressPlan>, size: u32) -> image:
     placement_map(room, plan, None, size)
 }
 
+struct MapProjection {
+    width: u32,
+    height: u32,
+    scale: f32,
+    min: [f32; 2],
+}
+
+impl MapProjection {
+    fn new(room: &DressRoom, size: u32) -> Self {
+        let width = (room.max[0] - room.min[0]).max(0.1);
+        let height = (room.max[1] - room.min[1]).max(0.1);
+        let scale = size as f32 / width.max(height);
+        Self {
+            width: ((width * scale).round() as u32).max(8),
+            height: ((height * scale).round() as u32).max(8),
+            scale,
+            min: room.min,
+        }
+    }
+
+    fn pixel(&self, x: f32, z: f32) -> (f32, f32) {
+        ((x - self.min[0]) * self.scale, self.height as f32 - (z - self.min[1]) * self.scale)
+    }
+
+    fn pick(&self, room: &str, plan: &DressPlan, bounds: Bounds<Pixels>, point: Point<Pixels>) -> Option<usize> {
+        let width = self.width as f32;
+        let height = self.height as f32;
+        let (area_width, area_height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        let fit = (area_width / width).min(area_height / height);
+        if !fit.is_finite() || fit <= 0.0 {
+            return None;
+        }
+        let x = (f32::from(point.x - bounds.origin.x) - (area_width - width * fit) * 0.5) / fit;
+        let y = (f32::from(point.y - bounds.origin.y) - (area_height - height * fit) * 0.5) / fit;
+        if !(0.0..width).contains(&x) || !(0.0..height).contains(&y) {
+            return None;
+        }
+        plan.placements.iter().enumerate()
+            .filter(|(_, prop)| prop.room == room)
+            .filter_map(|(index, prop)| {
+                let (center_x, center_y) = self.pixel(prop.position[0], prop.position[2]);
+                let radius = (prop.radius * self.scale).max(5.0 / fit);
+                let distance = (x - center_x).hypot(y - center_y);
+                (distance <= radius).then_some((index, distance))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(index, _)| index)
+    }
+}
+
+const PLACEMENT_MAP_SIZE: u32 = 420;
+
 fn placement_map(
     room: &DressRoom, plan: Option<&DressPlan>, selected: Option<usize>, size: u32,
 ) -> image::RgbaImage {
-    let w_m = (room.max[0] - room.min[0]).max(0.1);
-    let h_m = (room.max[1] - room.min[1]).max(0.1);
-    let scale = size as f32 / w_m.max(h_m);
-    let (w, h) = (((w_m * scale).round() as u32).max(8), ((h_m * scale).round() as u32).max(8));
+    let projection = MapProjection::new(room, size);
+    let (w, h, scale) = (projection.width, projection.height, projection.scale);
     let mut im = image::RgbaImage::from_pixel(w, h, image::Rgba([33, 37, 47, 255]));
     // world (x, z) → pixel; z grows upwards on the map
-    let to_px = |x: f32, z: f32| -> (f32, f32) { ((x - room.min[0]) * scale, h as f32 - (z - room.min[1]) * scale) };
+    let to_px = |x, z| projection.pixel(x, z);
     let disc = |im: &mut image::RgbaImage, cx: f32, cy: f32, r: f32, c: [u8; 3], a: f32| {
         let r = r.max(1.5);
         for y in (cy - r).floor().max(0.0) as u32..((cy + r).ceil() as u32).min(h) {
@@ -293,7 +346,7 @@ impl StudioApp {
     fn dressing_redraw_map(&mut self, cx: &mut Context<Self>) {
         let ui = &mut self.dressing;
         let next = ui.room.as_ref()
-            .map(|room| to_render_image(placement_map(room, ui.plan.as_ref(), ui.selected, 420)));
+            .map(|room| to_render_image(placement_map(room, ui.plan.as_ref(), ui.selected, PLACEMENT_MAP_SIZE)));
         if let Some(old) = std::mem::replace(&mut ui.map, next) {
             cx.drop_image(old, None);
         }
@@ -358,12 +411,14 @@ impl StudioApp {
                                 app.dressing.catalog.len(),
                                 if v["navMesh"] == json!(true) { " · NavMesh" } else { " · no NavMesh (ray-cast samples)" }
                             ));
+                            let scope = reviewed_scope(&v["dressingScope"]);
                             app.dressing.probe = Some(Probe {
                                 target,
                                 target_id,
                                 keywords,
                                 scene: v["scene"].as_str().unwrap_or("").to_owned(),
-                                scope: reviewed_scope(&v["dressingScope"]),
+                                reviewed_writes: scope.is_some(),
+                                scope,
                             });
                             app.dressing.room = Some(room);
                             app.dressing_redraw_map(cx);
@@ -597,6 +652,41 @@ impl StudioApp {
         })
     }
 
+    fn dressing_map_view(&self, image: Arc<RenderImage>, height: f32, scope: Option<&PreviewScope>, cx: &Context<Self>) -> Div {
+        let map = Arc::downgrade(&image);
+        let view = dressing_image(image, height);
+        if self.dressing.plan.as_ref().is_none_or(|plan| plan.placements.is_empty()) {
+            return view;
+        }
+        let bounds = Rc::new(Cell::new(None));
+        let hit = bounds.clone();
+        let dock = scope.cloned();
+        view.child(canvas(|_, _, _| {}, move |area, _, _, _| hit.set(Some(area))).absolute().inset_0().size_full())
+            .child(div().id("dr-placement-map").absolute().inset_0().size_full().cursor_pointer()
+                .tooltip(super::tooltip("Select a proposed placement"))
+                .on_click(cx.listener(move |app, event, window, cx| {
+                    let (ClickEvent::Mouse(click), Some(area)) = (event, bounds.get()) else { return };
+                    let ui = &app.dressing;
+                    if !window.is_window_active()
+                        || dock.as_ref().is_some_and(|scope| !scope.current(app, window, cx))
+                        || !app.editor_unobstructed()
+                        || !app.dressing_owner().is_some_and(|owner| ui.owner.ptr_eq(&Arc::downgrade(&owner)))
+                        || !ui.matches_probe(ui.target.read(cx).text.trim())
+                        || !ui.map.as_ref().is_some_and(|current| map.ptr_eq(&Arc::downgrade(current)))
+                    {
+                        return;
+                    }
+                    let Some((room, plan)) = ui.room.as_ref().zip(ui.plan.as_ref()) else { return };
+                    let projection = MapProjection::new(room, PLACEMENT_MAP_SIZE);
+                    let down = projection.pick(&room.id, plan, area, click.down.position);
+                    let up = projection.pick(&room.id, plan, area, click.up.position);
+                    if let Some(index) = up.filter(|index| Some(*index) == down && Some(*index) != ui.selected) {
+                        app.dressing.selected = Some(index);
+                        app.dressing_redraw_map(cx);
+                    }
+                })))
+    }
+
     pub(super) fn dressing_dock_preview(&self, scope: &PreviewScope, cx: &Context<Self>) -> Div {
         let body = div().flex().flex_col().min_w_0().gap_2().text_xs();
         let ui = &self.dressing;
@@ -607,7 +697,7 @@ impl StudioApp {
         }
         body
             .when_some(ui.map.clone(), |d, map| d.child(
-                dressing_image(map, 166.)
+                self.dressing_map_view(map, 166., Some(scope), cx)
             ))
             .children(self.dressing_placement(Some(scope), cx))
             .when_some(ui.capture.clone(), |d, image| d
@@ -778,7 +868,11 @@ impl StudioApp {
         } else if ui.probe.is_none() {
             Some("Probe the room to preview placements.")
         } else if ui.probe.as_ref().is_some_and(|p| p.scope.is_none()) {
-            Some("Probe the active saved scene again before applying. An updated Unity bridge is required.")
+            if ui.probe.as_ref().is_some_and(|p| p.reviewed_writes) {
+                Some("Probe the room again to review another change or remove the applied dressing.")
+            } else {
+                Some("This probe couldn't verify the scene for editing. Use a saved active scene and the current Unity bridge.")
+            }
         } else if ui.plan.as_ref().is_none_or(|plan| plan.placements.is_empty()) {
             Some("Build a plan with at least one placement.")
         } else {
@@ -832,7 +926,7 @@ impl StudioApp {
                 .child(seed))
             .child(sections.panel("Placement plan")
                 .child(legend)
-                .when_some(ui.map.clone(), |d, map| d.child(dressing_image(map, 210.)))
+                .when_some(ui.map.clone(), |d, map| d.child(self.dressing_map_view(map, 210., None, cx)))
                 .children(placement)
                 .children(notes.into_iter().map(|n| div().text_xs().text_color(rgb(WARN)).child(n)))
                 .child(actions)
@@ -878,6 +972,14 @@ mod tests {
         assert!(px_[0].abs_diff(c[0]) < 90 && px_[1].abs_diff(c[1]) < 90, "placement colour {px_:?} vs {c:?}");
         let focused = placement_map(&room, Some(&plan), Some(0), 200);
         assert_ne!(im.as_raw(), focused.as_raw(), "selecting a prop must change the preview");
+        let projection = MapProjection::new(&room, 200);
+        let area = Bounds::new(gpui::point(px(30.), px(50.)), gpui::size(px(120.), px(140.)));
+        let (cx, cy) = projection.pixel(pl.position[0], pl.position[2]);
+        let center = gpui::point(px(30. + cx * 0.6), px(90. + cy * 0.6));
+        assert_eq!(projection.pick(&room.id, &plan, area, center), Some(0));
+        assert_eq!(projection.pick("another room", &plan, area, center), None);
+        let gutter = gpui::point(center.x, px(60.));
+        assert_eq!(projection.pick(&room.id, &plan, area, gutter), None);
         let empty = dressing_map(&room, None, 120);
         assert_eq!(empty.width(), 120);
     }
