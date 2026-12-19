@@ -1298,7 +1298,19 @@ impl StudioApp {
             .flex_1()
             .items_center()
             .justify_center()
-            .bg(rgb(0x14171c));
+            .bg(rgb(0x14171c))
+            .when(e.still.is_some() || e.cached.is_some(), |surface| {
+                surface.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|app, _, w, cx| {
+                        let focus = app.pane_focus(w);
+                        w.focus(&focus, cx);
+                        app.editor.dock.select_scene();
+                        app.editor.panel = Panel::Scene;
+                        cx.notify();
+                    }),
+                )
+            });
         let single = if let Some(path) = &e.still {
             viewport = viewport.child(
                 img(path.clone())
