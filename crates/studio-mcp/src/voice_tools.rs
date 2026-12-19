@@ -535,7 +535,10 @@ mod tests {
     fn ctx(root: &std::path::Path, role: Role) -> Arc<Ctx> {
         std::fs::create_dir_all(root.join(".gamedev-studio")).unwrap();
         let args = crate::Args { project: root.to_path_buf(), worktree: Some(PathBuf::from(root)), role: role.dir().into(), idea: Some("idea-0001-x".into()), persona: None };
-        Arc::new(Ctx::new(&args).unwrap())
+        let mut ctx = Ctx::new(&args).unwrap();
+        // These tests exercise local fixtures and must never start an Editor.
+        ctx.cfg.unity.allow_batch = false;
+        Arc::new(ctx)
     }
 
     #[test]

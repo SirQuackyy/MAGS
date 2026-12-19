@@ -96,6 +96,7 @@ Engine action rows total 293, including 37 added, 93 covered, 108 human-only and
 | Cutscenes tab | `cutscenes` (cutscene.rs) | `cutscene_script` | covered |  |
 | Difficulty: apply | `difficulty_apply` (difficulty.rs) | `difficulty_profile` | covered |  |
 | Dubbing | `dub_translations` (dubbing.rs) | `voice_dub` | covered |  |
+| Dubbing: attached Dialogue preview | `dub_translations_attached` (dubbing.rs) | — | n/a | Desktop preview reads the exact attached Editor. Voice tools resolve their translation source through their own plan. |
 | Lip-sync: bake | `lipsync_bake` (dubbing.rs) | `lipsync_bake` | covered |  |
 | Lip-sync: mapping | `lipsync_blendshapes` (dubbing.rs) | `lipsync_map` | covered |  |
 | voice library | `voice_library_build` (dubbing.rs) | `voice_dub` | covered |  |
