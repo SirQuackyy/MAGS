@@ -2726,3 +2726,11 @@ Signed macOS pointer and keyboard input selected a saved PNG through the system 
 Build stripping initially exhausted disk space. The release rebuilt with a complete executable after retiring inactive rebuildable test executables whose hashes matched the evidence. Evidence files and the candidate app are retained. See `pass100/accessibility-compare-p136/{build.log,build-retry.log,retired-lab-20261219.tsv}`.
 
 Coverage remains 129 of 175. Attached Game and flash capture, real displays and device verification remain open. Next, use the existing UI Flow navigation rules to let designers test draft directional focus without building or activating controls.
+
+### Preview draft keyboard focus beside Scene · P137
+
+Baseline `1bae92e0`. Product revision `adb7cab79d084dad7df60b28231559e6b3594305`. UI Flow shows the selected draft screen's focus positions, default control and directional targets using the same navigation rules as the generated router. Moving focus in the preview leaves buttons and authored content untouched.
+
+Signed macOS input tested Right and Left between Sail and Logbook, the right edge, the Down button, Reset, an arrow key with text focus, and Voyage HUD with no focusable controls. The saved Scene stayed visible. All eleven fixture checksums matched and the replay created no UI Flow output or Unity artifacts. The locked desktop suite passed 1,091 tests and the signed app passed 396 paint checks. Signed payload SHA-256 `3f2dd88e10ce8cb9f9bc20e902b0c1a365d9892294bc42992ba8bc52c5748eb7`. See `pass100/ui-flow-focus-p137/{verified.json,focus-right.png,focus-text-guard.png,focus-empty.png,fixture-after.log,desktop.log,paint.log}`.
+
+Coverage remains 129 of 175. Unity runtime focus and control activation, gamepad and device input are open. Next, make the Performance history inspectable from the dock, starting with exact scene captures and their recorded counters.
