@@ -1299,7 +1299,7 @@ Select a sprite or screen → preview sizes → inspect layout → compare → s
 
 Load a rig → audition clip → scrub contacts → compare variants → send back
 
-- [ ] Skeleton, motion path, root motion, blend, loop seam, contact markers and exact-frame notes. Recorded motion sheets support discrete angle and time inspection beside Scene. Live pose editing and revision-linked notes remain open.
+- [ ] Skeleton, motion path, root motion, blend, loop seam, contact markers and exact-frame notes. Recorded motion sheets support angle selection and pointer scrubbing across discrete samples beside Scene. P198 and P199 verified Workflow and Project entry points. Live pose editing and revision-linked notes remain open.
 - [ ] Select a footfall, attach feedback to the clip revision and recover the same frame after switching tabs.
 
 ### Lighting, VFX and environment
