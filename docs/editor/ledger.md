@@ -2852,3 +2852,11 @@ Baseline `30171dbc8bf54f925faa87e105edbcaaca7c9afc`. Product revision `5f93af5e9
 An attached Unity 6000.5.10f1 arm64 Editor emitted both diagnostics from a disposable fixture. Signed macOS input opened the exact compiler line 1 and runtime line 18 below the saved Scene still. After the file changed, the runtime entry refused the old line. Fixture removal and asset refresh finished with zero Console errors. The desktop passed 1,100 locked tests and 396 GPUI paints. A read-only registration check reproduced all 66 destinations, 191 tools and 444 grants across eight roles. The role inventory, input catalog and forms matched byte for byte. See `pass100/console-source-p152/{verified.json,runtime.png,compiler.png,stale.png,cleanup.json,desktop.log,paint.log,inventory.log}`.
 
 Coverage remains 129 of 175. This pass tested C# links from project-relative compiler warnings and runtime frames. Other diagnostic formats, non-Mac input and interactive cross-panel focus remain open. Next, extend previews for exact tool results without changing staged files or the active Scene.
+
+### Inspect texture channels beside Scene · P153
+
+Baseline `692774f9bca95646906a922013255b22ffb36a31`. Product revision `c134ee27c60b78c4f05ec52ca4ee61b7f9d632bf`. Review displays RGBA or one of the red, green, blue and alpha channels for the exact current still and its optional reference. Switching channels keeps the wipe, zoom and tile geometry. The original RGBA probe remains available. Each derived smooth preview is bounded to 4 MiB per side and its work is canceled when the selection changes.
+
+Signed macOS clicks compared both sides and exercised all five controls, restoration to RGBA, selection reset and a fully transparent pixel with stored RGB. The saved offline Scene stayed visible. Both source hashes matched. The desktop passed 1,102 locked tests and 396 GPUI paints. See `pass100/review-channels-p153/{verified.json,wipe-alpha.png,alpha-original-probe.png,wipe-restored-final.png,desktop.log,paint.log}`.
+
+Coverage remains 129 of 175. Wipe drag in channel mode was inconclusive. The direct Texture Upscale replay ended at its foreground guard before dispatch. P107 retains the prior direct generation evidence. Next, add an explicitly labeled source mip preview or verify the imported mip chain when the attached Unity importer can provide it.

@@ -1340,7 +1340,7 @@ Choose target → review preflight → run locally → inspect output → archiv
 
 Preserve the original file, generation settings, project, worktree, stable object identity, digest, destination, affected dependencies and review revision. Show what can be proven. Unverified previews carry a capability label. A file opened manually never acquires an approval action.
 
-- [ ] **Images and textures · Partial**. Image wipe, pin, zoom, pan, 1:1 and backgrounds. Add channel and mip controls, tiling, texture memory and matching-camera material comparisons.
+- [ ] **Images and textures · Partial**. Image wipe, pin, zoom, pan, 1:1, backgrounds and tiling. Signed macOS input verified RGBA and R/G/B/A in the still-image wipe beside Scene, with an unchanged original RGBA probe. See `pass100/review-channels-p153/verified.json`. Mip selection, imported texture memory and matching-camera material comparisons remain open.
 - [ ] **Models and prefabs · Partial**. Interactive GLB geometry, grid and imported Unity reference thumbnail. Add matched material rendering, dependency graph, pivot and LOD overlays, collision and per-platform budgets.
 - [ ] **Materials, shaders and lighting · Partial**. Light edit and Undo, loaded Unity material thumbnail, and verified comparable Unity captures with cached shader errors on built-in meshes. Verify additional render pipelines and A/B on the real bound object.
 - [ ] **Sprites, UI and fonts · Partial**. Image inspection and sampled animation. Add atlas region, pixel alignment, scaling, safe areas, missing glyphs, focus order and screen-size previews.
