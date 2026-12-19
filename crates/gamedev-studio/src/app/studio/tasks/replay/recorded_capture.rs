@@ -307,6 +307,8 @@ pub(super) async fn run(lab: &Lab<'_>, cx: &mut AsyncApp, hold: u64) -> Result<(
                 .copied().context("No motion ruler after selecting a sample")?;
             let start = bounds.center();
             let next = start + point(bounds.size.width / 4., px(0.));
+            window.blur(cx);
+            ensure!(!app.read(cx).focus.is_focused(window));
             window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
                 position: start,
                 button: MouseButton::Left,
@@ -319,6 +321,7 @@ pub(super) async fn run(lab: &Lab<'_>, cx: &mut AsyncApp, hold: u64) -> Result<(
                 pressed_button: Some(MouseButton::Left),
                 modifiers: Default::default(),
             }), cx);
+            ensure!(app.read(cx).focus.is_focused(window), "The ruler did not give Review keyboard focus");
             let held = app.read(cx).lab_motion_cell();
             window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
                 position: next,

@@ -168,6 +168,11 @@ impl Ruler {
                         && ev.modifiers == gpui::Modifiers::default()
                         && begin.current(app, w)
                     {
+                        // The ruler consumes the pointer event. Give Review the
+                        // same focus that its surrounding dock would claim.
+                        app.editor.dock.scene_focus = false;
+                        app.editor.dock.leave_asset_row();
+                        w.focus(&app.pane_focus(w), cx);
                         app.editor.outputs.motion.scrub =
                             Some(cx.observe_window_activation(w, |app, w, _| {
                                 if !w.is_window_active() {
