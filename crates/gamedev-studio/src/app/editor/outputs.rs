@@ -42,6 +42,10 @@ mod movie;
 const BLUE: u32 = 0x305ece;
 const LINE: u32 = 0x121519;
 
+fn adjacent_output(index: usize, count: usize, next: bool) -> usize {
+    (index + if next { 1 } else { count - 1 }) % count
+}
+
 #[derive(Clone)]
 struct Item {
     root: PathBuf,
@@ -707,6 +711,20 @@ impl Browser {
             self.close(cx);
             self.previous = previous;
         }
+    }
+
+    fn recorded_animation_frames(&self) -> bool {
+        self.tool_set && self.chosen.as_ref().is_some_and(|item| {
+            item.source == studio_core::tool_preview::Kind::AnimationFrames.source()
+                && item.expected_sha.is_some()
+        })
+    }
+
+    fn adjacent_recorded_frame(&self, next: bool) -> Option<Item> {
+        let current = self.chosen.as_ref()?;
+        let frames: Vec<_> = self.files.iter().filter(|item| self.filtered(item)).collect();
+        let index = frames.iter().position(|item| item.same(current))?;
+        (frames.len() > 1).then(|| frames[adjacent_output(index, frames.len(), next)].clone())
     }
 
     pub(super) fn close(&mut self, cx: &mut Context<StudioApp>) {
@@ -2626,11 +2644,18 @@ impl StudioApp {
             ));
         } else if let Some(i) = selected.filter(|_| count > 1) {
             for (id, txt, next) in [("prev-out", "‹", false), ("next-out", "›", true)] {
-                let it = filtered[(i + if next { 1 } else { count - 1 }) % count].clone();
+                let it = filtered[adjacent_output(i, count, next)].clone();
                 if next {
                     heading = heading.child(label(format!("{} / {count}", i + 1)))
                 }
-                let button = tool(id, txt, false).on_click(OutputScope::click(&scope, cx,
+                let button = tool(id, txt, false)
+                    .when(b.recorded_animation_frames(), |button| {
+                        let action = if next { "Next processed frame" } else { "Previous processed frame" };
+                        button.tooltip(crate::app::perf::tip(format!(
+                            "{action} · {}", shortcuts::key(Command::Branch(next))
+                        )))
+                    })
+                    .on_click(OutputScope::click(&scope, cx,
                     move |s, _, cx| {
                         s.select_output(it.clone(), cx);
                         cx.notify()

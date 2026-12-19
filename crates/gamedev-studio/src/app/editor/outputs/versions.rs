@@ -304,6 +304,12 @@ impl StudioApp {
                 b.split = if next { 0. } else { 1. };
                 cx.notify();
             }
+            Command::Branch(next) if b.recorded_animation_frames() => {
+                if let Some(frame) = b.adjacent_recorded_frame(next) {
+                    self.select_output(frame, cx);
+                    cx.notify();
+                }
+            }
             Command::PreviewPlayback if b.viewer.is_some() => {
                 if let Some(viewer) = &b.viewer {
                     viewer.update(cx, |v, cx| v.toggle_playback(cx));
