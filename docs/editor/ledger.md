@@ -2836,3 +2836,11 @@ Baseline `c9a6c35fe0df9d62f79321273c7a2457fd4c9e1a`. Product revision `7b4e95a96
 Signed macOS input canceled the picker without creating a file, then exported byte-for-byte matching data from attached Unity with Scene still visible. The canonical CSV and Unity asset retained their original hashes. The locked desktop suite passed 1,099 tests, including exact byte preservation, extension validation and existing-file rejection. The signed app passed all 396 GPUI paints. See `pass100/balance-export-p150/{verified.json,canceled.png,exported.png,desktop.log,paint.log}`.
 
 Coverage remains 129 of 175. Next, verify an explicit Unity refresh in the open sheet after an external Undo.
+
+### Refresh the open Balance sheet after Unity Undo · P151
+
+Baseline `5cf135bdabed6e75c568c66f7cdaf9f60be04772`. Product revision `550f05ddb287f7aced020fc77fb20bf5b9291166`. Refresh from Unity rereads the active ScriptableObject without leaving the dock. An unsubmitted cell edit or a committed draft prevents Refresh and Export from discarding that work. The sheet retains its column sort when the name survives the schema read. A failed read leaves the existing rows available.
+
+Signed macOS input verified that Refresh preserved a pending edit. The same visit then applied SignalRange from 77 to 91. An independent Unity Undo restored 77. Refresh displayed 77 beside the Scene still. The asset and canonical CSV hashes matched, and the attached Console returned zero errors. The desktop passed 1,099 locked tests and 396 GPUI paints. See `pass100/balance-refresh-p151/{verified.json,pending-protected.png,applied.png,refreshed.png,after-live.json,desktop.log,paint.log}`.
+
+Coverage remains 129 of 175. Automatic refresh, unit labels and expanded schema checks remain open. Next, connect Unity compiler and runtime Console diagnostics to their local source.
