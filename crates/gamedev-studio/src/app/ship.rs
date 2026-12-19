@@ -16,7 +16,7 @@ use std::sync::{Arc, Weak};
 use studio_core::engine::Studio;
 use studio_core::build_targets::{self, BuildTarget, ModuleStatus};
 use studio_core::events::Level;
-use studio_core::project_settings::ShipSettings;
+use studio_core::project_settings::{AndroidSettings, ShipSettings};
 use studio_core::publish::{PublishCredentials, PublishPlan, PublishRequest, Secret};
 use studio_core::webgl_preview::PreviewServer;
 use toolchain_manager::Platform;
@@ -72,6 +72,8 @@ pub struct ShipUi {
     pub gh_label: Entity<TextInput>,
     pub gh_sync: bool,
     pub app_bundle: bool,
+    android_saved: Option<AndroidSettings>,
+    android_feedback: Option<(u32, String)>,
     pub keystore: Entity<TextInput>,
     pub key_alias: Entity<TextInput>,
 }
@@ -122,6 +124,8 @@ impl ShipUi {
             gh_label: input(cx, "Issue label to sync (default: studio)", false),
             gh_sync: false,
             app_bundle: false,
+            android_saved: None,
+            android_feedback: None,
             keystore: input(cx, "Android keystore path (optional; passwords from the secret store)", false),
             key_alias: input(cx, "Android key alias", false),
         }
@@ -172,9 +176,19 @@ impl StudioApp {
         set(cx, &self.ship.gh_repo, st.github.repo.clone());
         set(cx, &self.ship.gh_label, st.github.label.clone());
         self.ship.gh_sync = st.github.sync_issues;
-        self.ship.app_bundle = st.build.android.app_bundle;
-        set(cx, &self.ship.keystore, st.build.android.keystore.clone());
-        set(cx, &self.ship.key_alias, st.build.android.key_alias.clone());
+        self.ship.android_feedback = None;
+        if self.editor_visible() {
+            match AndroidSettings::load(&s.paths.root) {
+                Ok(settings) => self.set_android_draft(settings, cx),
+                Err(error) => {
+                    self.set_android_draft(AndroidSettings::default(), cx);
+                    self.ship.android_saved = None;
+                    self.ship.android_feedback = Some((WARN, error.to_string()));
+                }
+            }
+        } else {
+            self.set_android_draft(st.build.android.clone(), cx);
+        }
         set(cx, &self.ship.version, s.default_publish_version());
         self.ship.steam = p.steam.configured();
         self.ship.itch = p.itch.configured() || !self.ship.steam;
@@ -182,7 +196,11 @@ impl StudioApp {
     }
 
     fn ship_form(&self, s: &Studio, cx: &Context<Self>) -> anyhow::Result<ShipSettings> {
-        let mut st = s.ship_settings();
+        let mut st = if self.editor_visible() {
+            ShipSettings::load(&s.paths.root)?
+        } else {
+            s.ship_settings()
+        };
         st.publish.itch.user = get(cx, &self.ship.itch_user);
         st.publish.itch.game = get(cx, &self.ship.itch_game);
         let appid = get(cx, &self.ship.steam_appid);
@@ -198,11 +216,71 @@ impl StudioApp {
         let label = get(cx, &self.ship.gh_label);
         st.github.label = if label.is_empty() { "studio".into() } else { label };
         st.github.sync_issues = self.ship.gh_sync;
-        st.build.android.app_bundle = self.ship.app_bundle;
-        st.build.android.keystore = get(cx, &self.ship.keystore);
-        st.build.android.key_alias = get(cx, &self.ship.key_alias);
+        if !self.editor_visible() {
+            st.build.android = self.android_draft(cx);
+        }
         st.validate()?;
         Ok(st)
+    }
+
+    fn android_draft(&self, cx: &Context<Self>) -> AndroidSettings {
+        AndroidSettings {
+            app_bundle: self.ship.app_bundle,
+            keystore: get(cx, &self.ship.keystore),
+            key_alias: get(cx, &self.ship.key_alias),
+        }
+    }
+
+    fn set_android_draft(&mut self, settings: AndroidSettings, cx: &mut Context<Self>) {
+        self.ship.app_bundle = settings.app_bundle;
+        set(cx, &self.ship.keystore, settings.keystore.clone());
+        set(cx, &self.ship.key_alias, settings.key_alias.clone());
+        self.ship.android_saved = Some(settings);
+    }
+
+    fn edit_android_settings(
+        &mut self,
+        owner: &super::editor::OutputScope,
+        save: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self.backend.studio().filter(|p| {
+            owner.current(self)
+                && !self.editor.in_lab()
+                && self.editor_visible()
+                && self.tab == super::Tab::Ship
+                && !self.build_picker_open()
+                && self.ship.target == Some(BuildTarget::Android)
+                && self.ship.loaded_for.as_ref() == Some(&p.paths.root)
+        }) else { return };
+        let root = &project.paths.root;
+        let result = if save {
+            let draft = self.android_draft(cx);
+            self.ship.android_saved.as_ref()
+                .ok_or_else(|| anyhow::anyhow!("Reload saved settings before editing."))
+                .and_then(|expected| draft.save_draft(root, expected))
+                .map(|()| draft)
+        } else {
+            AndroidSettings::load(root)
+        };
+        self.ship.android_feedback = Some(match result {
+            Ok(settings) => {
+                self.set_android_draft(settings, cx);
+                self.editor.invalidate_build_settings();
+                (OK, if save { "Android settings saved." } else { "Saved Android settings loaded." }.into())
+            }
+            Err(error) => (WARN, error.to_string()),
+        });
+        cx.notify();
+    }
+
+    fn save_ship_form(&self, studio: &Studio, cx: &Context<Self>) -> anyhow::Result<()> {
+        let settings = self.ship_form(studio, cx)?;
+        if self.editor_visible() {
+            settings.save_without_build(&studio.paths.root)
+        } else {
+            studio.save_ship_settings(&settings)
+        }
     }
 
     fn ship_save(&mut self, cx: &Context<Self>) {
@@ -210,7 +288,7 @@ impl StudioApp {
         if self.ship.loaded_for.as_deref() != Some(s.paths.root.as_path()) {
             return;
         }
-        if let Err(e) = self.ship_form(&s, cx).and_then(|st| s.save_ship_settings(&st)) {
+        if let Err(e) = self.save_ship_form(&s, cx) {
             self.backend.log(Level::Error, "ship", format!("{e:#}"));
         }
     }
@@ -370,7 +448,7 @@ impl StudioApp {
             return;
         }
         self.ship.retire_publish_review();
-        if let Err(e) = self.ship_form(&s, cx).and_then(|st| s.save_ship_settings(&st)) {
+        if let Err(e) = self.save_ship_form(&s, cx) {
             self.backend.log(Level::Error, "publish", format!("{e:#}"));
             return;
         }
@@ -556,7 +634,10 @@ impl StudioApp {
                     .when(selected == BuildTarget::Android, |d| {
                         d.child(button("bt-aab", toggle_label(self.ship.app_bundle, "App Bundle (.aab)"), if self.ship.app_bundle { ACCENT } else { MUTED }).on_click(cx.listener(|this, _, _, cx| {
                             this.ship.app_bundle = !this.ship.app_bundle;
-                            this.ship_save(cx);
+                            this.ship.android_feedback = None;
+                            if !this.editor_visible() {
+                                this.ship_save(cx);
+                            }
                             cx.notify();
                         })))
                     }),
@@ -566,7 +647,28 @@ impl StudioApp {
                 d.child(div().flex().gap_1().child(div().flex_1().child(self.ship.keystore.clone())).child(div().w_48().child(self.ship.key_alias.clone())))
                     .child(div().text_xs().text_color(rgb(MUTED)).child("Signed builds read ANDROID_KEYSTORE_PASS / ANDROID_KEYALIAS_PASS from the secret store and run headless (close the Editor); without a keystore Unity signs with its debug key."))
                     .when_some(return_scope, |d, scope| {
-                        d.child(button("android-back-to-profile", "Back to Build Profiles", MUTED)
+                        let reload_scope = scope.clone();
+                        let save_scope = scope.clone();
+                        let dirty = self.ship.android_saved.as_ref().is_some_and(|saved| saved != &self.android_draft(cx));
+                        d.child(div().flex().flex_wrap().gap_1()
+                            .when(dirty, |d| d.child(button("android-save-settings", "Save Android settings", OK)
+                                .on_click(cx.listener(move |app, _, window, cx| {
+                                    if window.is_window_active() {
+                                        app.edit_android_settings(&save_scope, true, cx);
+                                    }
+                                }))))
+                            .child(button("android-reload-settings", "Reload saved", MUTED)
+                                .on_click(cx.listener(move |app, _, window, cx| {
+                                    if window.is_window_active() {
+                                        app.edit_android_settings(&reload_scope, false, cx);
+                                    }
+                                }))))
+                        .when(dirty, |d| d.child(div().text_xs().text_color(rgb(WARN))
+                            .child("Android draft. Builds use saved settings.")))
+                        .when_some(self.ship.android_feedback.clone().filter(|(tone, _)| !dirty || *tone == WARN), |d, (tone, text)| {
+                            d.child(div().text_xs().text_color(rgb(tone)).child(text))
+                        })
+                        .child(button("android-back-to-profile", "Back to Build Profiles", MUTED)
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 if app.tab == super::Tab::Ship && !app.build_picker_open()
                                     && app.ship.target == Some(BuildTarget::Android) && scope.current(app)

@@ -175,6 +175,12 @@ fn select_detail(
     )
 }
 
+impl Editor {
+    pub(in crate::app) fn invalidate_build_settings(&mut self) {
+        self.profile_check.settings = None;
+    }
+}
+
 impl StudioApp {
     fn profile_player_actions(
         &self,

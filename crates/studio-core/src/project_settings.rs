@@ -113,6 +113,39 @@ pub struct AndroidSettings {
     pub key_alias: String,
 }
 
+impl AndroidSettings {
+    pub fn load(root: &Path) -> Result<Self> {
+        Self::from_capabilities(&ProjectCapabilities::load(root)?)
+    }
+
+    fn from_capabilities(caps: &ProjectCapabilities) -> Result<Self> {
+        caps.other
+            .get("build")
+            .cloned()
+            .map(|value| value.try_into().context("reading saved build settings"))
+            .transpose()
+            .map(|build: Option<BuildSettings>| build.unwrap_or_default().android)
+    }
+
+    /// Save only Android's known fields, keeping unrelated settings and
+    /// fields written by newer versions of the app.
+    pub fn save_draft(&self, root: &Path, expected: &Self) -> Result<()> {
+        let mut caps = ProjectCapabilities::load(root)?;
+        if &Self::from_capabilities(&caps)? != expected {
+            bail!("Android settings changed on disk. Reload the saved settings before editing.");
+        }
+        let build = caps.other.entry("build").or_insert_with(|| {
+            toml::Value::Table(toml::Table::new())
+        });
+        let android = build.as_table_mut().context("build settings must be a table")?
+            .entry("android").or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        let fields = android.as_table_mut().context("Android settings must be a table")?;
+        let values = toml::Value::try_from(self)?;
+        fields.extend(values.as_table().context("serializing Android settings")?.clone());
+        caps.save(root)
+    }
+}
+
 impl ItchSettings {
     pub fn channel(&self, t: BuildTarget) -> String {
         self.channels.get(t.id()).map(|c| c.trim().to_owned()).filter(|c| !c.is_empty()).unwrap_or_else(|| t.default_itch_channel().to_owned())
@@ -153,11 +186,22 @@ impl ShipSettings {
 
     /// Write the sections into `project.toml`, keeping capabilities and any other tables.
     pub fn save(&self, root: &Path) -> Result<()> {
+        self.save_sections(root, true)
+    }
+
+    /// Store publishing and issue settings without touching the build profile.
+    pub fn save_without_build(&self, root: &Path) -> Result<()> {
+        self.save_sections(root, false)
+    }
+
+    fn save_sections(&self, root: &Path, include_build: bool) -> Result<()> {
         self.validate()?;
         let mut caps = ProjectCapabilities::load(root)?;
         let toml::Value::Table(t) = toml::Value::try_from(self)? else { bail!("ship settings did not serialize to a table") };
         for (k, v) in t {
-            caps.other.insert(k, v);
+            if include_build || k != "build" {
+                caps.other.insert(k, v);
+            }
         }
         caps.save(root)
     }
@@ -203,6 +247,50 @@ impl ShipSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_draft_preserves_other_settings_and_refuses_stale_saved_fields() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let path = ProjectCapabilities::path(root);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "[publish.itch]\nuser = 'existing'\n[build]\nfuture_route = 'local'\n[build.android]\nfuture_flag = true\n").unwrap();
+        let before = AndroidSettings::load(root).unwrap();
+        let draft = AndroidSettings { app_bundle: true, ..before.clone() };
+        draft.save_draft(root, &before).unwrap();
+        assert_eq!(AndroidSettings::load(root).unwrap(), draft);
+        let bytes = std::fs::read_to_string(&path).unwrap();
+        let settings = bytes.parse::<toml::Table>().unwrap();
+        assert_eq!(settings["publish"]["itch"]["user"].as_str(), Some("existing"));
+        assert_eq!(settings["build"]["future_route"].as_str(), Some("local"));
+        assert_eq!(settings["build"]["android"]["future_flag"].as_bool(), Some(true));
+        assert!(before.save_draft(root, &before).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), bytes);
+
+        let mut ship = ShipSettings::load(root).unwrap();
+        ship.publish.itch.user = "edited".into();
+        ship.build.android = before;
+        ship.save_without_build(root).unwrap();
+        let saved = ProjectCapabilities::load(root).unwrap();
+        assert_eq!(saved.other["build"], settings["build"]);
+        assert_eq!(saved.other["publish"]["itch"]["user"].as_str(), Some("edited"));
+    }
+
+    #[test]
+    fn android_draft_can_be_saved_when_unrelated_publishing_fields_fail_to_decode() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let path = ProjectCapabilities::path(root);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "[publish.steam]\nappid = 'invalid'\n").unwrap();
+        assert!(ShipSettings::load(root).is_err());
+        let expected = AndroidSettings::load(root).unwrap();
+        let draft = AndroidSettings { app_bundle: true, ..expected.clone() };
+        draft.save_draft(root, &expected).unwrap();
+        assert_eq!(AndroidSettings::load(root).unwrap(), draft);
+        let caps = ProjectCapabilities::load(root).unwrap();
+        assert_eq!(caps.other["publish"]["steam"]["appid"].as_str(), Some("invalid"));
+    }
 
     #[test]
     fn roundtrip_keeps_capabilities_and_unknown_tables() {
