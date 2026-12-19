@@ -418,13 +418,13 @@ Start from profile or selected playtest. Keep challenge curves and cohort compar
 
 Start from diagnostic or changed file. Keep linked issue list and source excerpts in view. Inspector covers rule, severity and proposed fix.
 
-The native macOS Code Health fixture opened an exact C# finding beside the saved Scene, returned to the same report and refused a stale line after a file change. The excerpt is read-only and the external editor handoff is explicit. The attached compiler and Console routes remain separate. See [source-preview evidence](ledger.md#jump-from-a-code-health-finding-to-source-beside-scene--p145).
+The native macOS Code Health fixture opened an exact C# finding beside the saved Scene, returned to the same report and refused a stale line after a file change. The excerpt is read-only and the external editor handoff is explicit. The live Console separately opens the logged compiler or runtime C# line in a read-only excerpt underneath Scene. Signed native input verified both forms and stale source refusal. See [attached Console evidence](ledger.md#inspect-compiler-and-runtime-console-source-beside-scene--p152). See [source-preview evidence](ledger.md#jump-from-a-code-health-finding-to-source-beside-scene--p145).
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
 | `code_health` | File-linked code hotspots and baseline comparisons → inspect source |
 | `unity_compile` | Compiler messages by Editor and project with exact file/line → Console |
-| `unity_console` | Filterable live messages, stack traces and grouping → source file |
+| `unity_console` | Filterable live messages and stack traces with a read-only C# excerpt at the reported line. Verified against attached compiler and runtime warnings, including stale source refusal. Other diagnostic formats remain open. |
 | `unity_live_eval` | Code, target Editor, declared effects and explicit execution receipt → Console |
 
 #### Architecture · `architecture`

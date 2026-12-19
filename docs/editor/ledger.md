@@ -2844,3 +2844,11 @@ Baseline `5cf135bdabed6e75c568c66f7cdaf9f60be04772`. Product revision `550f05ddb
 Signed macOS input verified that Refresh preserved a pending edit. The same visit then applied SignalRange from 77 to 91. An independent Unity Undo restored 77. Refresh displayed 77 beside the Scene still. The asset and canonical CSV hashes matched, and the attached Console returned zero errors. The desktop passed 1,099 locked tests and 396 GPUI paints. See `pass100/balance-refresh-p151/{verified.json,pending-protected.png,applied.png,refreshed.png,after-live.json,desktop.log,paint.log}`.
 
 Coverage remains 129 of 175. Automatic refresh, unit labels and expanded schema checks remain open. Next, connect Unity compiler and runtime Console diagnostics to their local source.
+
+### Inspect compiler and runtime Console source beside Scene · P152
+
+Baseline `30171dbc8bf54f925faa87e105edbcaaca7c9afc`. Product revision `5f93af5e9d2afdfd6b91390c4aca4077ad48591e`. Expanded Console records show a read-only C# excerpt above the stack. The source reader limits path, size and context, reports edits after the diagnostic, and retires the request when the selection or Studio changes.
+
+An attached Unity 6000.5.10f1 arm64 Editor emitted both diagnostics from a disposable fixture. Signed macOS input opened the exact compiler line 1 and runtime line 18 below the saved Scene still. After the file changed, the runtime entry refused the old line. Fixture removal and asset refresh finished with zero Console errors. The desktop passed 1,100 locked tests and 396 GPUI paints. A read-only registration check reproduced all 66 destinations, 191 tools and 444 grants across eight roles. The role inventory, input catalog and forms matched byte for byte. See `pass100/console-source-p152/{verified.json,runtime.png,compiler.png,stale.png,cleanup.json,desktop.log,paint.log,inventory.log}`.
+
+Coverage remains 129 of 175. This pass tested C# links from project-relative compiler warnings and runtime frames. Other diagnostic formats, non-Mac input and interactive cross-panel focus remain open. Next, extend previews for exact tool results without changing staged files or the active Scene.
