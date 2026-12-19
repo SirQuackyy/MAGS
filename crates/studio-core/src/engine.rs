@@ -2107,7 +2107,13 @@ impl Studio {
         let mut read_failures = 0_u32;
         let mut registration = cloud_dispatch::RegistrationWait::default();
         let mut terminal = None;
+        let mut last_miss = None;
+        let mut retry_ms = 0u64;
         let (done,total) = loop {
+            // Register before reading eligibility. A producer can finish (or an
+            // owner can resume) while this loop is still authorizing a sibling.
+            // notify_waiters does not save a permit for a future subscriber.
+            let changed = self.wake.notified();
             if self.draining() || self.shutting_down.load(std::sync::atomic::Ordering::Acquire) {
                 return;
             }
@@ -2141,7 +2147,7 @@ impl Studio {
             if view.held {
                 registration=cloud_dispatch::RegistrationWait::default();
                 self.admission.lock().withdraw(&idea);
-                self.wait_at_checkpoint(&idea, self.wake.notified(), Duration::from_secs(3)).await;
+                self.wait_at_checkpoint(&idea, changed, Duration::from_secs(3)).await;
                 continue;
             }
             // One execution loop per workflow. Release the graph snapshot
@@ -2191,6 +2197,7 @@ impl Studio {
             // Do not pin a graph snapshot over an await. The next worker
             // can now apply a small transition without cloning the graph.
             drop(view);
+            let mut missed = ready.first().cloned();
             for t in ready {
                 match self.resource_ready(&idea,&t) {
                     Ok(true) => {}
@@ -2236,6 +2243,7 @@ impl Studio {
                     continue;
                 }
                 admission.admitted();
+                missed = None;
                 self.emit(StudioEvent::Task { idea: idea.clone(), task: t.clone(), status: TaskStatus::Running });
                 let worker=self.clone();
                 let current=idea.clone();
@@ -2280,7 +2288,22 @@ impl Studio {
                     }).await;
                 });
             }
-            self.wait_at_checkpoint(&idea, self.wake.notified(), reconcile).await;
+            // Releasing a nomination for cloud authorization wakes peers and
+            // ourselves. Reconsider new work immediately, but coalesce repeated
+            // misses on the same candidate so a lost race cannot spin.
+            retry_ms = if missed.is_some() && missed == last_miss {
+                (retry_ms * 2).clamp(25, 1000)
+            } else {
+                0
+            };
+            last_miss = missed;
+            let retry_at = tokio::time::Instant::now() + Duration::from_millis(retry_ms);
+            self.wait_at_checkpoint(&idea, async {
+                changed.await;
+                if retry_ms > 0 {
+                    tokio::time::sleep_until(retry_at).await;
+                }
+            }, reconcile).await;
         };
         self.admission.lock().withdraw(&idea);
         // Keep the execution reservation until the entire merge settles.
