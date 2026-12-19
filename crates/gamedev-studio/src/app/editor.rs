@@ -496,7 +496,7 @@ async fn work(
                             .and_then(|()| scene_focus.validate(args, start)) {Err(error)}
                         else {camera.request("editor_objects",payload).await}
                     }
-                    Operation::Objects(args) if args["action"]=="hierarchyView"=>{
+                    Operation::Objects(args) if matches!(args["action"].as_str(), Some("hierarchyView" | "hierarchyMove"))=>{
                         if scene_focus.take_document(start) {
                             editor.request("editor_objects",args.clone()).await
                         } else {
@@ -1224,7 +1224,7 @@ impl Editor {
                     if self.lab.is_some() && result.is_err() {
                         Self::report_group_failure(args, &result);
                     }
-                    if args["action"] == "hierarchyView"
+                    if matches!(args["action"].as_str(), Some("hierarchyView" | "hierarchyMove"))
                         || (matches!(args["action"].as_str(), Some("editGroupLights" | "editGroupBoolean")) && args["stage"] == "apply") {
                         self.document_watch = None;
                     }
@@ -1312,6 +1312,9 @@ impl Editor {
                         }
                         if args["action"] == "hierarchyView" {
                             self.hierarchy_view_receipt(&args);
+                        }
+                        if args["action"] == "hierarchyMove" {
+                            self.hierarchy_move_receipt(&args);
                         }
                         if args["action"] == "editGroupLights" {
                             self.group_light_receipt(&args);

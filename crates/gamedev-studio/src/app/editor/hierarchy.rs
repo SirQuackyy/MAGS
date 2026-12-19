@@ -1,6 +1,7 @@
 //! Projection of the bounded Editor snapshot. All commands still target an
 //! Editor ID and revision. Labels and indices are only for presentation.
 pub(super) mod group;
+pub(super) mod moves;
 mod visibility;
 use super::shell::{col, control, label, row, strip};
 use super::*;
@@ -73,6 +74,7 @@ pub(super) struct Hierarchy {
     snapshot: u64,
     light_review: Option<Arc<group::Review>>,
     boolean_review: Option<Arc<group::boolean::Review>>,
+    move_review: Option<moves::Review>,
 }
 
 fn key(v: &Value) -> &str {
@@ -84,6 +86,7 @@ impl Hierarchy {
         self.snapshot = self.snapshot.wrapping_add(1);
         self.light_review = None;
         self.boolean_review = None;
+        self.move_review = None;
         // Capture the highlighted ID from the previous snapshot. A reordered
         // result list must never turn Enter into selecting a different object.
         let highlighted = self
@@ -277,6 +280,7 @@ impl Hierarchy {
     pub(super) fn clear_requests(&mut self) {
         self.pending_select = None;
         self.frame_after_select = None;
+        self.cancel_move_review();
     }
     pub(super) fn delete_candidate(&self, id: &str) -> bool {
         if self.pending_select.is_some() || self.scene_cursor.is_some() || self.search.is_some()
@@ -432,6 +436,9 @@ impl Editor {
         }
     }
     pub(super) fn tree_nav(&mut self, cmd: Command, _cx: &mut Context<StudioApp>) {
+        if self.move_review_keys(cmd) {
+            return;
+        }
         if self.busy
             || self.drag.is_some()
             || !self.modern
@@ -867,6 +874,7 @@ impl StudioApp {
                     .h(px(23.))
                     .when(group::contains(&e.state, &id), |d| d.bg(rgb(0x203e6d)))
                     .when(!id.is_empty() && active == id, |d| d.bg(rgb(0x2858c9)))
+                    .when(tree.proposed_parent(&id), |d| d.bg(rgb(0x2c5068)))
                     .when(cursor, |d| d.border_1().border_color(rgb(0x98baff)))
                     .hover(|d| d.bg(rgb(0x394963)))
                     .child(div().id("fold").w(px(14.)).flex_none().text_center().when(
@@ -907,6 +915,9 @@ impl StudioApp {
                                 })
                             })
                             .on_click(cx.listener(move |s, ev: &gpui::ClickEvent, w, cx| {
+                                if s.choose_hierarchy_parent(&id, snapshot, ev, w, cx) {
+                                    return;
+                                }
                                 w.focus(&s.pane_focus(w), cx);
                                 let e = &mut s.editor;
                                 if e.drag.is_some() || e.tree.index(&id).is_none() {
@@ -952,6 +963,7 @@ impl StudioApp {
             .child(toolbar)
             .child(list)
             .children(visibility::bar(e, &visible, cx))
+            .children(moves::bar(e, &visible, cx))
             .when(tree.limited, |d| {
                 d.child(label("First 2,048 objects · Open Unity for all").px_2())
             })

@@ -11,7 +11,7 @@ fn hex32(v: &Value) -> bool {
         .is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-fn flags(e: &Editor) -> Result<&Value, &'static str> {
+pub(super) fn flags(e: &Editor) -> Result<&Value, &'static str> {
     let state = &e.state;
     let selection = &state["selection"];
     let id = key(selection);

@@ -1434,6 +1434,7 @@ impl StudioApp {
                     Tab::Home
                 });
             }
+            Command::Cancel if e.panel == Panel::Hierarchy && e.tree.cancel_move_review() => {}
             Command::Cancel if self.tab == Tab::Workspace && self.workspace_ui.browsing_repository() && !e.dock.scene_focus
                 && e.drag.is_none() && e.repo_browser.cancel_save_point() => {}
             Command::Cancel if self.tab == Tab::Review && e.drag.is_none() => {

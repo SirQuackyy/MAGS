@@ -188,6 +188,9 @@ namespace Studio.AgentBridge
                 ["assetSpritePivot"]=EditorAssets.SpritePivotAvailable,
                 ["assetThumbnails"]=true, ["propertyEditing"]=true, ["objectRename"]=true, ["objectDeleteReview"]=1, ["treeRevision"]=treeRevision, ["moveSnap"]=Vector(EditorSnapSettings.move),
                 ["rotationSnap"]=EditorSnapSettings.rotate, ["scaleSnap"]=EditorSnapSettings.scale,
+#if UNITY_2022_3_OR_NEWER
+                ["hierarchyMove"]=1,
+#endif
                 ["activeScene"]=active.path, ["dirty"]=active.isDirty,
                 ["playing"]=EditorApplication.isPlaying, ["paused"]=EditorApplication.isPaused
             };
@@ -300,7 +303,7 @@ namespace Studio.AgentBridge
             bool committing=(op=="commit" || op=="snapCommit") && gesture!=null && gesture==(string)args["gesture"];
             // A concurrent Inspector edit may still be queued for end of frame.
             // Let Unity record it in its original group before reading revision.
-            if (committing || op=="hierarchyView") Undo.FlushUndoRecordObjects();
+            if (committing || op=="hierarchyView" || op=="hierarchyMove") Undo.FlushUndoRecordObjects();
             var state=State();
             if (committing && (!target || gestureRevision!=revision || target.scene!=gestureScene ||
                 target.transform.parent!=gestureParent))
@@ -588,6 +591,18 @@ namespace Studio.AgentBridge
                 updated["hierarchyViewChanged"]=true;
                 return updated;
             }
+#if UNITY_2022_3_OR_NEWER
+            if (op=="hierarchyMove")
+            {
+                if (snapshotRevision!=treeRevision || !objects.TryGetValue((string)args["id"],out var listedMove) ||
+                    listedMove!=selected) throw new CliException("Refresh the Hierarchy before moving an object.");
+                var receipt=EditorHierarchyMove.Apply(selected,args,state,objects);
+                revision++; treeRevision++;
+                var updated=State();
+                updated["hierarchyMoveReceipt"]=receipt;
+                return updated;
+            }
+#endif
             if (op=="reviewDelete" || op=="deleteObject")
             {
                 if ((string)args["expectedEpoch"]!=Bridge.Epoch || (long?)args["treeRevision"]!=treeRevision ||

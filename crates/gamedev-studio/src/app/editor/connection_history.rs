@@ -33,6 +33,7 @@ impl Operation {
                 Some("redo") => "Redo",
                 Some("pick" | "select") => "Select object",
                 Some("deleteObject") => "Delete object",
+                Some("hierarchyMove") => "Move Hierarchy object",
                 Some("frame") => "Frame object",
                 Some("rename") => "Rename object",
                 _ => "Scene action",

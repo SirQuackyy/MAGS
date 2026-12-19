@@ -26,7 +26,7 @@ pub(super) fn snap_request(args: &Value) -> bool {
 
 pub(super) fn scoped(op: &Operation) -> bool {
     matches!(op, Operation::BuildOrder(_)) || matches!(op, Operation::Objects(args)
-        if snap_request(args) || matches!(args["action"].as_str(), Some("select" | "selectGroup" | "editGroupLights" | "editGroupBoolean" | "hierarchyView" | "pick" | "frame" | "handleMode" | "alignToView" | "inspect" | "reviewDelete" | "deleteObject"))
+        if snap_request(args) || matches!(args["action"].as_str(), Some("select" | "selectGroup" | "editGroupLights" | "editGroupBoolean" | "hierarchyView" | "hierarchyMove" | "pick" | "frame" | "handleMode" | "alignToView" | "inspect" | "reviewDelete" | "deleteObject"))
         || matches!(args["action"].as_str(), Some("begin" | "commit")))
 }
 
@@ -106,7 +106,8 @@ impl StudioApp {
                 if !w.is_window_active() {
                     app.editor.release_movement();
                     let tool_canceled = app.editor.dock.cancel_main_drag_from(w.window_handle());
-                    if app.editor.cancel_split_resize() || tool_canceled {
+                    let hierarchy_canceled = app.editor.tree.cancel_move_review();
+                    if app.editor.cancel_split_resize() || tool_canceled || hierarchy_canceled {
                         cx.notify();
                     }
                 }
