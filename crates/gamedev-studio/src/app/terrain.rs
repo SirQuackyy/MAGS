@@ -9,6 +9,7 @@ use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
 use anyhow::{bail, Context as _, Result};
 use gpui::{div, img, prelude::*, px, rgb, Context, Div, Entity, ObjectFit, RenderImage, SharedString};
 use serde_json::json;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -86,7 +87,7 @@ pub struct TerrainUi {
     texture_preview: Option<TexturePreview>,
     pub dedicated_scene: bool,
     pub status: Option<(bool, String)>,
-    pub building: bool,
+    pending_builds: HashSet<PathBuf>,
 }
 
 impl TerrainUi {
@@ -105,7 +106,7 @@ impl TerrainUi {
             texture_preview: None,
             dedicated_scene: true,
             status: None,
-            building: false,
+            pending_builds: HashSet::new(),
         }
     }
 }
@@ -291,7 +292,10 @@ impl StudioApp {
         self.backend.studio().map(|s| s.paths.root.clone())
     }
 
-    fn terrain_save(&mut self) {
+    fn terrain_save(&mut self, reviewed: u64) {
+        if !self.terrain_draft_click(reviewed) {
+            return;
+        }
         let Some(root) = self.terrain_root() else {
             self.terrain.status = Some((false, "open a project first".into()));
             return;
@@ -311,14 +315,15 @@ impl StudioApp {
     }
 
     fn terrain_build(&mut self, reviewed: u64, cx: &mut Context<Self>) {
-        if self.tab != super::Tab::Terrain || (self.editor_visible() && !self.editor_unobstructed())
-            || self.terrain.gen != reviewed || self.terrain.busy || self.terrain.building
-            || !self.terrain.view_owner.owns(self.backend.studio().as_ref())
+        if !self.terrain_draft_click(reviewed) || self.terrain.busy
             || !matches!(self.terrain.view, Some(Ok(_)))
         {
             return;
         }
-        let Some(root) = self.terrain_root() else { return };
+        let Some(studio) = self.backend.studio() else { return };
+        let root = studio.paths.root.clone();
+        let mut build_owner = Owner::default();
+        build_owner.bind(Some(&studio));
         if let Err(e) = self.terrain.spec.validate() {
             self.terrain.status = Some((false, format!("{e:#}")));
             return;
@@ -326,32 +331,46 @@ impl StudioApp {
         let spec = self.terrain.spec.clone();
         let editor = self.backend.config().unity.editor_path.clone();
         let dedicated = self.terrain.dedicated_scene;
-        self.terrain.building = true;
-        self.terrain.status = Some((true, format!("building {} in Unity ({}² heightmap)…", spec.name, spec.resolution)));
-        self.env_bg(build_in_unity(root, editor, spec, dedicated), cx, |app, r, _| {
-            app.terrain.building = false;
+        if !self.terrain.pending_builds.insert(root.clone()) {
+            return;
+        }
+        self.terrain.status = None;
+        self.env_bg(build_in_unity(root.clone(), editor, spec, dedicated), cx, move |app, r, _| {
+            app.terrain.pending_builds.remove(&root);
+            if !build_owner.owns(app.backend.studio().as_ref()) {
+                return;
+            }
+            let same_draft = app.terrain_draft_scope(reviewed);
             match r {
                 Ok(msg) => {
                     app.backend.log(Level::Info, "terrain", msg.clone());
                     let _ = app.backend.tx.try_send(StudioEvent::Toast { title: "Terrain built".into(), body: msg.clone() });
-                    app.terrain.status = Some((true, msg));
+                    if same_draft {
+                        app.terrain.status = Some((true, msg));
+                    }
                 }
-                Err(e) => app.terrain.status = Some((false, format!("{e:#}"))),
+                Err(e) => {
+                    let message = format!("{e:#}");
+                    app.backend.log(Level::Warn, "terrain", message.clone());
+                    if same_draft {
+                        app.terrain.status = Some((false, message));
+                    }
+                }
             }
         });
     }
 
-    fn terrain_texture_scope(&self, reviewed: u64) -> bool {
+    fn terrain_draft_scope(&self, reviewed: u64) -> bool {
         self.terrain.gen == reviewed && self.terrain.view_owner.owns(self.backend.studio().as_ref())
     }
 
-    fn terrain_texture_click(&self, reviewed: u64) -> bool {
+    fn terrain_draft_click(&self, reviewed: u64) -> bool {
         self.tab == super::Tab::Terrain && (!self.editor_visible() || self.editor_unobstructed())
-            && self.terrain_texture_scope(reviewed)
+            && self.terrain_draft_scope(reviewed)
     }
 
     fn terrain_search(&mut self, reviewed: u64, layer: usize, cx: &mut Context<Self>) {
-        if !self.terrain_texture_click(reviewed)
+        if !self.terrain_draft_click(reviewed)
             || matches!(self.terrain.textures, TexturePicker::Importing { .. })
         {
             return;
@@ -364,14 +383,14 @@ impl StudioApp {
         self.terrain.textures = TexturePicker::Searching { layer, request };
         self.terrain.texture_preview = None;
         self.env_bg(async move { tokio::task::spawn_blocking(move || search_textures(&cfg, &query)).await? }, cx, move |app, r, _| {
-            if app.terrain_texture_scope(reviewed) {
+            if app.terrain_draft_scope(reviewed) {
                 app.terrain.textures.finish_search(request, r.map_err(|e| format!("{e:#}")));
             }
         });
     }
 
     fn terrain_preview_texture(&mut self, reviewed: u64, search: u64, index: usize, cx: &mut Context<Self>) {
-        if !self.terrain_texture_click(reviewed) || self.terrain.texture_preview.as_ref().is_some_and(|preview| preview.index == index) {
+        if !self.terrain_draft_click(reviewed) || self.terrain.texture_preview.as_ref().is_some_and(|preview| preview.index == index) {
             return;
         }
         let TexturePicker::Results { request, hits: Ok(hits), .. } = &self.terrain.textures else { return };
@@ -386,7 +405,7 @@ impl StudioApp {
         self.env_bg(async move {
             tokio::task::spawn_blocking(move || texture_preview::images(&cfg, &hit)).await?
         }, cx, move |app, result, _| {
-            if !app.terrain_texture_scope(reviewed) {
+            if !app.terrain_draft_scope(reviewed) {
                 return;
             }
             if let Some(preview) = app.terrain.texture_preview.as_mut().filter(|preview| preview.request == request) {
@@ -398,7 +417,7 @@ impl StudioApp {
     }
 
     fn terrain_use_texture(&mut self, reviewed: u64, request: u64, index: usize, cx: &mut Context<Self>) {
-        if !self.terrain_texture_click(reviewed) {
+        if !self.terrain_draft_click(reviewed) {
             return;
         }
         let Some(root) = self.terrain_root() else { return };
@@ -407,7 +426,7 @@ impl StudioApp {
         self.terrain.texture_preview = None;
         self.terrain.status = None;
         self.env_bg(async move { tokio::task::spawn_blocking(move || fetch_texture(&cfg, &root, &hit)).await? }, cx, move |app, r, cx| {
-            if !app.terrain_texture_scope(reviewed) {
+            if !app.terrain_draft_scope(reviewed) {
                 return;
             }
             let Some(layer) = app.terrain.textures.finish_import(request) else { return };
@@ -437,7 +456,7 @@ impl StudioApp {
                     row.children([("tr-peek-single", "Single", false), ("tr-peek-tiled", "2 × 2", true)].into_iter().map(|(id, label, tiled)| {
                         button(id, label, if preview.tiled == tiled { ACCENT } else { MUTED })
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if this.terrain_texture_click(reviewed) {
+                                if this.terrain_draft_click(reviewed) {
                                     if let Some(active) = this.terrain.texture_preview.as_mut().filter(|active| active.request == request) {
                                         active.tiled = tiled;
                                         cx.notify();
@@ -448,7 +467,7 @@ impl StudioApp {
                 })
                 .child(button("tr-peek-close", "Close texture preview", MUTED)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.terrain_texture_click(reviewed) && this.terrain.texture_preview.as_ref().is_some_and(|active| active.request == request) {
+                        if this.terrain_draft_click(reviewed) && this.terrain.texture_preview.as_ref().is_some_and(|active| active.request == request) {
                             this.terrain.texture_preview = None;
                             cx.notify();
                         }
@@ -547,9 +566,14 @@ impl StudioApp {
     pub(super) fn terrain_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = self.nav.sections.clone();
         let wide = self.nav.window_width >= 1200.;
-        if !self.terrain.view_owner.owns(self.backend.studio().as_ref())
-            || (self.terrain.view.is_none() && !self.terrain.busy)
-        {
+        if !self.terrain.view_owner.owns(self.backend.studio().as_ref()) {
+            let mut fresh = TerrainUi::new(cx);
+            fresh.gen = self.terrain.gen;
+            // An accepted build still owns its worktree until the result arrives.
+            fresh.pending_builds = std::mem::take(&mut self.terrain.pending_builds);
+            self.terrain = fresh;
+            self.terrain_regenerate(cx);
+        } else if self.terrain.view.is_none() && !self.terrain.busy {
             self.terrain_regenerate(cx);
         }
         let root = self.terrain_root();
@@ -803,23 +827,26 @@ impl StudioApp {
                 .child(div().flex().gap_1().items_center().child(div().w(px(380.)).child(ui.asset_input.clone())).child(button("tr-set", "Set", ACCENT).on_click(cx.listener(|this, _, _, cx| this.terrain_set_asset(cx)))));
         }
 
-        let can_build = root.is_some() && !ui.busy && !ui.building && matches!(&ui.view, Some(Ok(_)));
+        let building = root.as_ref().is_some_and(|root| ui.pending_builds.contains(root));
+        let can_build = root.is_some() && !ui.busy && !building && matches!(&ui.view, Some(Ok(_)));
         let reviewed = ui.gen;
         let build_row = div()
             .flex()
             .flex_wrap()
             .gap_1()
             .items_center()
-            .child(toggle("tr-scene".into(), if ui.dedicated_scene { format!("● New scene Scenes/Terrain/{}.unity", s.stem()) } else { "○ Build into the open scene".into() }, ui.dedicated_scene).on_click(cx.listener(|this, _, _, cx| {
-                this.terrain.dedicated_scene = !this.terrain.dedicated_scene;
-                cx.notify();
+            .child(toggle("tr-scene".into(), if ui.dedicated_scene { format!("● New scene Scenes/Terrain/{}.unity", s.stem()) } else { "○ Build into the open scene".into() }, ui.dedicated_scene).on_click(cx.listener(move |this, _, _, cx| {
+                if this.terrain_draft_click(reviewed) {
+                    this.terrain.dedicated_scene = !this.terrain.dedicated_scene;
+                    cx.notify();
+                }
             })))
-            .child(button("tr-save", "Save spec", ACCENT).on_click(cx.listener(|this, _, _, cx| {
-                this.terrain_save();
+            .child(button("tr-save", "Save spec", ACCENT).on_click(cx.listener(move |this, _, _, cx| {
+                this.terrain_save(reviewed);
                 cx.notify();
             })))
             .when(can_build, |d| d.child(primary("tr-build", "⛰ Build in Unity", OK).on_click(cx.listener(move |this, _, _, cx| this.terrain_build(reviewed, cx)))))
-            .when(ui.building, |d| d.child(div().text_xs().text_color(rgb(ACCENT)).child("building…")));
+            .when(building, |d| d.child(div().text_xs().text_color(rgb(ACCENT)).child("building…")));
 
         div()
             .flex()
