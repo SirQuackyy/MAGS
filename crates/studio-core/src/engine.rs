@@ -1276,7 +1276,16 @@ impl Studio {
         self.apply_to_main(idea, false)
     }
 
+    /// Merge the same base and candidate the user saw in the desktop review.
+    pub fn merge_reviewed_to_main(&self, idea: &str, base: &str, head: &str) -> Result<String> {
+        self.apply_to_main_inner(idea, false, Some((base, head)))
+    }
+
     fn apply_to_main(&self, idea: &str, automatic: bool) -> Result<String> {
+        self.apply_to_main_inner(idea, automatic, None)
+    }
+
+    fn apply_to_main_inner(&self, idea: &str, automatic: bool, reviewed: Option<(&str, &str)>) -> Result<String> {
         self.require_upstream_merges(idea)?;
         self.team_merge_check(idea)?;
         let row = self.db.idea(idea)?.context("idea not found")?;
@@ -1288,6 +1297,9 @@ impl Studio {
                 "Automatic merging is disabled for this project");
         }
         let proof=self.verified(idea)?;
+        if let Some((base, head)) = reviewed {
+            anyhow::ensure!(proof.inputs.base == base && proof.head == head, "The candidate or destination changed. Refresh the diff and review it again.");
+        }
         let title = row.blueprint.as_ref().map(|b| b.title.clone()).unwrap_or(row.title.clone());
         let msg = format!("Merge {title} ({idea}) from MAGS");
         let root=&self.paths.root;

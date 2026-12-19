@@ -42,6 +42,10 @@ pub fn integration_branch(idea: &str) -> String {
     format!("studio/{idea}/integration")
 }
 
+pub fn candidate_branch(idea: &str) -> String {
+    format!("studio/{idea}/candidate")
+}
+
 #[derive(Debug, Clone)]
 pub struct WorktreeManager {
     repo_root: PathBuf,
@@ -111,7 +115,7 @@ impl WorktreeManager {
     /// Private working ref. Only the verifier may promote it to integration.
     pub(crate) fn candidate(&self,idea:&str)->Result<WorktreeInfo>{
         let base=self.ensure_integration_branch(idea)?;
-        self.ensure_named(&format!("candidate-{idea}"),&format!("studio/{idea}/candidate"),Some(&base),idea)
+        self.ensure_named(&format!("candidate-{idea}"), &candidate_branch(idea), Some(&base), idea)
     }
     /// Worktree on the integration branch itself (used by the merge queue).
     pub fn ensure_integration(&self, idea: &str) -> Result<WorktreeInfo> {

@@ -58,9 +58,12 @@ pub struct ReviewUi {
     full: HashMap<usize, Load<Arc<Vec<String>>>>,
     assets: HashMap<usize, Load<AssetView>>,
     confirm_revert: Option<String>,
+    merge_error: Option<String>,
     busy: bool,
     /// Files can be reverted until the feature is merged into your project.
     can_revert: bool,
+    /// A blocked workflow previews the candidate ref without allowing changes.
+    inspect_candidate: bool,
     /// Read-only review of an arbitrary `(base, head)` commit pair (an agent turn from the
     /// timeline) instead of an idea's integration branch: no merge / revert buttons.
     range: Option<(String, String)>,
@@ -398,8 +401,8 @@ fn asset_panel(v: &AssetView) -> gpui::Div {
 }
 
 /// "🔍 Review changes" for the selected idea (feature card and Quick Edit card).
-pub(super) fn review_button(cx: &mut Context<StudioApp>) -> Stateful<gpui::Div> {
-    button("review-diff", "🔍 Review changes", ACCENT).on_click(cx.listener(|this, _, _, cx| {
+pub(super) fn review_button(label: &'static str, cx: &mut Context<StudioApp>) -> Stateful<gpui::Div> {
+    button("review-diff", label, ACCENT).on_click(cx.listener(|this, _, _, cx| {
         if let Some(idea) = this.model.selected_idea.clone() {
             this.open_diff_review(idea, cx);
         }
@@ -411,7 +414,8 @@ impl StudioApp {
         let v = self.model.ideas.get(&idea);
         let title = v.and_then(|v| v.blueprint.as_ref().map(|b| b.title.clone())).filter(|t| !t.is_empty()).unwrap_or_else(|| idea.clone());
         let quick = v.is_some_and(|v| v.quick);
-        let can_revert = v.is_some_and(|v| v.merged_commit.is_none() && !v.discarded);
+        let inspect_candidate = v.and_then(|v| v.merge.as_ref()).is_some_and(|(_, ok)| !ok);
+        let can_revert = !inspect_candidate && v.is_some_and(|v| v.merged_commit.is_none() && !v.discarded);
         self.diff_review = Some(ReviewUi {
             idea,
             title,
@@ -427,8 +431,10 @@ impl StudioApp {
             full: HashMap::new(),
             assets: HashMap::new(),
             confirm_revert: None,
+            merge_error: None,
             busy: false,
             can_revert,
+            inspect_candidate,
             range: None,
         });
         self.reload_diff_review(cx);
@@ -453,8 +459,10 @@ impl StudioApp {
             full: HashMap::new(),
             assets: HashMap::new(),
             confirm_revert: None,
+            merge_error: None,
             busy: false,
             can_revert: false,
+            inspect_candidate: false,
             range: Some((base, head)),
         });
         self.reload_diff_review(cx);
@@ -488,17 +496,20 @@ impl StudioApp {
         let (Some(s), Some(rv)) = (self.backend.studio(), self.diff_review.as_mut()) else { return };
         rv.generation += 1;
         rv.diff = Load::Loading;
+        rv.merge_error = None;
         rv.full.clear();
         rv.assets.clear();
         rv.folded.clear();
         rv.expanded.clear();
         let idea = rv.idea.clone();
         let range = rv.range.clone();
+        let inspect_candidate = rv.inspect_candidate;
         self.review_task(
             cx,
             move || {
                 match range {
                     Some((base, head)) => rd::review_diff(&s.paths.root, &base, &head, &rd::GuidIndex::lazy(&s.paths.root)),
+                    None if inspect_candidate => rd::review_diff(&s.paths.root, "HEAD", &studio_core::worktree::candidate_branch(&idea), &rd::GuidIndex::lazy(&s.paths.root)),
                     None => s.review_diff(&idea),
                 }
                 .map(Arc::new)
@@ -538,8 +549,9 @@ impl StudioApp {
         }
         rv.assets.insert(i, Load::Loading);
         let root = s.paths.root.clone();
-        let head_file = s.worktrees.path_for(&format!("integration-{}", rv.idea)).join(&f.path);
-        self.review_task(cx, move || load_asset(&root, Some(head_file), &f), move |rv, r| {
+        let head_file = (rv.range.is_none() && !rv.inspect_candidate)
+            .then(|| s.worktrees.path_for(&format!("integration-{}", rv.idea)).join(&f.path));
+        self.review_task(cx, move || load_asset(&root, head_file, &f), move |rv, r| {
             rv.assets.insert(i, match r {
                 Ok(a) => Load::Ready(a.into_view()),
                 Err(e) => Load::Failed(e),
@@ -794,7 +806,7 @@ impl StudioApp {
             .when(f.lfs, |d| d.child(chip("LFS", WARN)))
             .child(div().flex_1().min_w_0().text_sm().text_color(rgb(TEXT)).child(f.display_path()))
             .when(f.binary || f.kind.is_media(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} → {}", size(f.old_size), size(f.new_size)))))
-            .when(f.status != "deleted", |d| {
+            .when(f.status != "deleted" && !rv.inspect_candidate, |d| {
                 d.child(button("rv-open", "Open in editor", ACCENT).on_click(cx.listener(move |this, _, _, cx| this.open_review_file(&p2, cx))))
             })
             .when(rv.can_revert && !confirm && !rv.busy, |d| {
@@ -884,6 +896,8 @@ impl StudioApp {
         let Some(rv) = self.diff_review.as_ref() else { return div() };
         let merged = self.model.ideas.get(&rv.idea).is_some_and(|v| v.merged_commit.is_some());
         let discarded = self.model.ideas.get(&rv.idea).is_some_and(|v| v.discarded);
+        let blocked = self.model.ideas.get(&rv.idea)
+            .and_then(|v| v.merge.as_ref()).filter(|(_, ok)| !ok).map(|(message, _)| message.clone());
         let headline = match &rv.diff {
             Load::Ready(d) => d.headline(),
             Load::Loading => "loading…".into(),
@@ -910,12 +924,25 @@ impl StudioApp {
                 cx.notify();
             })))
             .when(rv.range.is_some(), |d| d.child(chip("one agent turn · read-only", MUTED)))
-            .when(rv.range.is_none() && !merged && !discarded && matches!(rv.diff, Load::Ready(_)), |d| {
+            .when(rv.inspect_candidate, |d| d.child(chip("candidate preview · read-only", MUTED)))
+            .when(rv.range.is_none() && !rv.inspect_candidate && !merged && !discarded && blocked.is_none() && !rv.busy && matches!(rv.diff, Load::Ready(_)), |d| {
                 d.child(primary("rv-merge", if rv.quick { "✔ Apply to my project" } else { "⤵ Merge into my project" }, OK).on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(idea) = this.diff_review.as_ref().map(|r| r.idea.clone()) {
-                        this.merge_feature(idea.clone());
-                        if this.model.ideas.get(&idea).is_some_and(|v| v.merged_commit.is_some()) {
-                            this.diff_review = None;
+                    if let (Some(s), Some(rv), Some(diff)) = (this.backend.studio(), this.diff_review.as_ref(), this.review_ready()) {
+                        let idea = rv.idea.clone();
+                        if this.model.ideas.get(&idea).and_then(|v| v.merge.as_ref()).is_some_and(|(_, ok)| !ok) { return; }
+                        match s.merge_reviewed_to_main(&idea, &diff.base, &diff.head) {
+                            Ok(_) => {
+                                this.model.ideas.entry(idea.clone()).or_default().merged_commit = s.main_merge_commit(&idea);
+                                this.uncommitted = studio_core::bootstrap::uncommitted_changes(&s.paths.root);
+                                if this.tab == super::Tab::Upgrades {
+                                    this.backend.reconfigure_unity();
+                                    this.invalidate_upgrade_snapshot();
+                                }
+                                this.diff_review = None;
+                            }
+                            Err(e) => {
+                                if let Some(rv) = this.diff_review.as_mut() { rv.merge_error = Some(format!("{e:#}")); }
+                            }
                         }
                     }
                     cx.notify();
@@ -968,6 +995,8 @@ impl StudioApp {
                     .border_color(rgb(BORDER))
                     .occlude()
                     .child(top)
+                    .when_some(blocked, |d, reason| d.child(div().text_sm().text_color(rgb(WARN)).child(format!("Merge blocked — {reason}"))))
+                    .when_some(rv.merge_error.clone(), |d, error| d.child(div().text_sm().text_color(rgb(ERR)).child(error)))
                     .child(body),
             )
     }

@@ -93,7 +93,7 @@ pub fn entries() -> Vec<Entry> {
         e(Cmd::OpenUnity, "Open project in Unity", "Ctrl+Shift+U"),
         e(Cmd::OpenFeatureUnity, "Open selected feature in Unity", ""),
         e(Cmd::SavePoint, "Save point — commit my work so agents see it", "Ctrl+Shift+S"),
-        e(Cmd::MergeFeature, "Merge selected feature into my project / Apply quick edit", ""),
+        e(Cmd::MergeFeature, "Review selected feature before merging / applying quick edit", ""),
         e(Cmd::UndoMerge, "Undo merge of selected feature", ""),
         e(Cmd::DiscardQuick, "Discard selected quick edit", ""),
         e(Cmd::Autopilot, "Autopilot on/off", "Ctrl+Shift+A"),
@@ -306,7 +306,7 @@ impl StudioApp {
             Cmd::SavePoint => self.save_point(),
             Cmd::MergeFeature => {
                 if let Some(i) = idea {
-                    self.merge_feature(i);
+                    self.open_diff_review(i, cx);
                 }
             }
             Cmd::UndoMerge => {

@@ -750,15 +750,6 @@ impl StudioApp {
         }
     }
 
-    fn merge_feature(&mut self, idea: String) {
-        if let Some(s) = self.backend.studio() {
-            if let Ok(c) = s.merge_to_main(&idea).map(|_| s.main_merge_commit(&idea)) {
-                self.model.ideas.entry(idea).or_default().merged_commit = c;
-            }
-            self.uncommitted = studio_core::bootstrap::uncommitted_changes(&s.paths.root);
-        }
-    }
-
     fn undo_merge(&mut self, idea: String) {
         if let Some(s) = self.backend.studio() {
             if s.undo_merge(&idea).is_ok() {
@@ -1269,23 +1260,19 @@ impl StudioApp {
                     .child(div().text_xs().text_color(rgb(MUTED)).child("Enter adds the constraint and re-drafts the blueprint (with a fresh critique pass)."))
             })
                 .when_some(merge, |d, (msg, ok)| {
-                d.child(section("MERGE QUEUE")).child(div().text_xs().text_color(rgb(if ok { OK } else { ERR })).child(msg)).child(plugins::gate_results(&plugin_gates, !ok, cx)).when(ok, |d| {
+                d.child(section("MERGE QUEUE"))
+                    .child(div().text_xs().text_color(rgb(if ok { OK } else { ERR })).child(msg))
+                    .child(plugins::gate_results(&plugin_gates, !ok, cx))
+                    .when(!ok, |d| d.child(diff_view::review_button("Inspect candidate changes", cx)))
+                    .when(ok, |d| {
                     d.when_some(diff.clone(), |d, diff| d.child(diff_view(&diff)))
                         .child(
                             div()
                                 .flex()
                                 .flex_wrap()
                                 .gap_2()
-                                .when(diff.is_some(), |d| d.child(diff_view::review_button(cx)))
+                                .when(merged_commit.is_none() || diff.is_some(), |d| d.child(diff_view::review_button("Review changes", cx)))
                                 .when(merged_commit.is_some(), |d| d.child(ai_playtest::feature_button(cx)))
-                                .when(merged_commit.is_none(), |d| {
-                                    d.child(primary("merge-main", "⤵ Merge into my project", OK).on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(idea) = this.model.selected_idea.clone() {
-                                            this.merge_feature(idea);
-                                        }
-                                        cx.notify();
-                                    })))
-                                })
                                 .when_some(merged_commit.clone(), |d, c| {
                                     d.child(chip(format!("merged as {}", &c[..8.min(c.len())]), OK)).child(button("undo-merge", "↶ Undo merge", WARN).on_click(cx.listener(|this, _, _, cx| {
                                         if let Some(idea) = this.model.selected_idea.clone() {
@@ -1399,15 +1386,9 @@ impl StudioApp {
                         .flex()
                         .flex_wrap()
                         .gap_2()
-                        .when(v.is_some_and(|v| v.diff.is_some()), |d| d.child(diff_view::review_button(cx)))
+                        .when(v.is_some_and(|v| v.diff.is_some()), |d| d.child(diff_view::review_button("Review changes", cx)))
                         .when(merged.is_none() && v.is_some_and(|v| v.diff.is_some()), |d| {
-                            d.child(primary("qe-apply", "✔ Apply to my project", OK).on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(i) = this.model.selected_idea.clone() {
-                                    this.merge_feature(i);
-                                }
-                                cx.notify();
-                            })))
-                            .child(button("qe-open", "Try it in Unity first (worktree)", ACCENT).on_click(cx.listener(|this, _, _, _| {
+                            d.child(button("qe-open", "Try it in Unity first (worktree)", ACCENT).on_click(cx.listener(|this, _, _, _| {
                                 if let (Some(s), Some(i)) = (this.backend.studio(), this.model.selected_idea.clone()) {
                                     this.backend.spawn("unity", async move { s.open_in_unity(Some(i), None).await.map(|_| ()) });
                                 }

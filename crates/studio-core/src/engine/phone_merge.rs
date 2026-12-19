@@ -1487,7 +1487,11 @@ mod tests {
         git(root,&["update-ref",&green,&verified.head])?;
         git(root,&["update-ref",&project,&verified.inputs.base])?;
         *s.cfg.write()=initial;
-        s.merge_to_main(&id)?;
+        let diff = s.review_diff(&id)?;
+        assert!(s.merge_reviewed_to_main(&id, &diff.base, other.trim()).is_err());
+        assert!(s.merge_reviewed_to_main(&id, other.trim(), &diff.head).is_err());
+        assert_eq!(git(root, &["rev-parse", "HEAD"])?.trim(), verified.inputs.base);
+        s.merge_reviewed_to_main(&id, &diff.base, &diff.head)?;
         assert_eq!(git(root,&["rev-parse","HEAD^{tree}"])?.trim(),verified.tree);
         Ok(())
     }

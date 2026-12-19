@@ -57,6 +57,10 @@ pub fn newer_editors(installed: &[toolchain_manager::UnityEditor], project: Opti
 }
 
 impl StudioApp {
+    pub(super) fn invalidate_upgrade_snapshot(&mut self) {
+        self.upgrades_ui.cache = None;
+    }
+
     fn upgrades_snapshot(&mut self, force: bool) -> Option<&Snapshot> {
         let stale = self.upgrades_ui.cache.as_ref().is_none_or(|(t, _)| t.elapsed().as_millis() > 1500);
         if force || stale {
@@ -79,22 +83,17 @@ impl StudioApp {
         self.upgrades_ui.cache.as_ref().map(|(_, s)| s)
     }
 
-    /// Review / Apply / Discard for an upgrade or update idea.
+    /// Review and Discard for an upgrade or update idea.
     fn idea_actions(&self, key: &str, idea: &str, ready: bool, merged: bool, cx: &mut Context<Self>) -> Div {
         let mut row = div().flex().items_center().gap_1();
         if merged {
             return row.child(chip("applied", OK));
         }
         if ready {
-            let (i1, i2) = (idea.to_owned(), idea.to_owned());
-            row = row
-                .child(button(SharedString::from(format!("{key}-rev")), "🔍 Review changes", ACCENT).on_click(cx.listener(move |this, _, _, cx| this.open_diff_review(i1.clone(), cx))))
-                .child(primary(SharedString::from(format!("{key}-apply")), "Apply to my project", OK).on_click(cx.listener(move |this, _, _, cx| {
-                    this.merge_feature(i2.clone());
-                    this.backend.reconfigure_unity();
-                    this.upgrades_ui.cache = None;
-                    cx.notify();
-                })));
+            let id = idea.to_owned();
+            row = row.child(button(SharedString::from(format!("{key}-rev")), "Review changes", ACCENT).on_click(cx.listener(move |this, _, _, cx| {
+                this.open_diff_review(id.clone(), cx);
+            })));
         }
         let i3 = idea.to_owned();
         row.child(button(SharedString::from(format!("{key}-discard")), "Discard", MUTED).on_click(cx.listener(move |this, _, _, cx| {
