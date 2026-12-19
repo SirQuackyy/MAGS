@@ -3058,3 +3058,15 @@ Product `437d6255` scopes Save As to the displayed Unity scene and the loaded sc
 A foreground Unity 6000.5.10f1 arm64 compile reported no errors or warnings. The Unity Test Runner passed 18 EditMode cases at `8e8573c0`, including three Hierarchy cases and a multi-scene Save As test. The test kept the active scene active and dirty while saving a different loaded scene. It rejected a changed selection, stale scene scope and an already occupied destination. The test drove live scene APIs through a controlled picker. Pointer input through the native multi-scene Save As dialog remains open. Earlier authoring tests launched through the Bridge's own exclusive test job hit its write guard. The successful foreground run used Unity's Test Runner directly while the Bridge remained attached.
 
 The locked offline desktop suite passed 1,118 tests at `a15b1ed8`. See `pass100/scoped-save-as-p183/{desktop.log,unity-test-source.sha,unity-compile.json,unity-editmode.json}`. Coverage remains 129 of 175.
+
+### Restore a named layout through the normal menu · P177 acceptance
+
+The signed macOS candidate reopened a cross-dock layout on a cold launch. The normal Studio layout menu restored Art desk. The lower dock restored Lighting then Materials, with Materials in front. The named snapshot and cached Scene kept their original hashes. This used a saved Scene and normal pointer input. The build overlapped unrelated edits. See `pass100/dock-native-p177/manual-named/{verified.json,chooser.png,restored.png}` for the payload-bound receipt and screenshots.
+
+### Navigate read-only report fields with the keyboard · P184
+
+Product `a220c9d1` adds a focus group and visible focus for shared structured result navigation and fields. The signed macOS replay used three Tab presses and Return to open the exact Encounter detail on page three. The same journey passed separately with pointer input. Both sanitized source reports kept their original hashes and the old callback was rejected after switching files. The locked offline desktop suite passed all 1,118 tests. See `pass100/result-physical-keys-p184/native-run/{verified.json,after-key.png,native.log}` and `pass100/result-keyboard-p184/{desktop.log,pointer/verified.json}`.
+
+### Restore open dock tabs when Unity reconnects · P185
+
+Product `5e6578f6` keeps the active tab in each dock across same-project Unity reconnects. It checks membership in the current layout and does not carry gesture or focus ownership to the new session. Switching projects still starts with a fresh dock session. All 1,119 locked desktop tests passed, including a reconnect regression across the three presets. See `pass100/dock-reconnect-p185/{source.sha,desktop.log}`. Attached Unity and physical monitor recovery are separate checks.
