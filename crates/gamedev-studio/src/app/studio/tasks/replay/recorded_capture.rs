@@ -285,9 +285,9 @@ pub(super) async fn run(lab: &Lab<'_>, cx: &mut AsyncApp, hold: u64) -> Result<(
         })?);
         println!("MAGS_FLOW_CAPTURE motion-sheet-restored");
         let sheet_point = |x: f32, y: f32| move |bounds: gpui::Bounds<gpui::Pixels>| {
-            let scale = (f32::from(bounds.size.width) / 1024.)
-                .min(f32::from(bounds.size.height) / 536.);
-            bounds.center() + point(px((x - 512.) * scale), px((y - 268.) * scale))
+            let scale = (f32::from(bounds.size.width) / 1280.)
+                .min(f32::from(bounds.size.height) / 792.);
+            bounds.center() + point(px((x - 640.) * scale), px((y - 396.) * scale))
         };
         lab.click_at(cx, "motion-sheet-canvas", sheet_point(400., 12.)).await?;
         ensure!(lab.app.update(cx, |s, _| s.lab_motion_cell())?.is_none(),

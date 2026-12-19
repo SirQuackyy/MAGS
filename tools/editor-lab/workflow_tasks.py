@@ -128,7 +128,9 @@ def trace(log, retry=False, recorded_tool=False, recorded_capture=False, motion_
             if motion_layouts:
                 steps += [("CLICK", "motion-angle-second"), ("CLICK", "motion-sample-fourth"),
                           ("CAPTURE", "motion-pose"), ("CLICK", "motion-full-sheet"),
-                          ("CAPTURE", "motion-sheet-restored")]
+                          ("CAPTURE", "motion-sheet-restored"),
+                          ("CLICK", "motion-sheet-canvas"), ("CLICK", "motion-sheet-canvas"),
+                          ("CAPTURE", "motion-clicked-pose"), ("CLICK", "motion-full-sheet")]
         steps += [("CLICK", "refresh-output"), ("CAPTURE", "rejected"),
                   ("CAPTURE", "returned"), ("DONE", "")]
         need(exact(events[1:], steps), "Wrong capture, replacement or return route")
@@ -140,6 +142,7 @@ def trace(log, retry=False, recorded_tool=False, recorded_capture=False, motion_
                     secondMotionSheet=recorded_capture == "motion",
                     goldenComparison=recorded_capture == "golden",
                     motionPose=motion_layouts,
+                    motionPointerPose=motion_layouts,
                     execution="saved capture receipt fixture, no invocation")
     if recorded_tool:
         steps = [("CLICK", "row-light"), ("CLICK", "timeline"), ("CLICK", "recorded-open-tool"),
