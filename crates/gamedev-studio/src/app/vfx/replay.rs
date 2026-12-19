@@ -78,6 +78,7 @@ fn sample(root: &Path) -> Result<preview::Preview> {
         &times,
         json!({
             "prefab": prefab, "size": preview::SIZE, "frames": frames,
+            "bounds": { "size": [1.25, 2.5, 0.75] },
         }),
         false,
     )

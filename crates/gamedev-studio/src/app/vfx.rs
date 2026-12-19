@@ -92,6 +92,12 @@ fn vfx_sample_image(capture: &preview::Preview, sample: usize) -> gpui::Div {
         .child(img(image).w_full().h(px(192.)).object_fit(ObjectFit::Contain))
 }
 
+fn vfx_framing_size([x, y, z]: [f64; 3]) -> gpui::Div {
+    div().text_xs().text_color(rgb(MUTED)).child(format!(
+        "Camera framing at last sample · X {x:.2} · Y {y:.2} · Z {z:.2} units"
+    ))
+}
+
 fn studio_dir(root: &Path) -> PathBuf {
     root.join(".gamedev-studio").join("vfx")
 }
@@ -569,6 +575,7 @@ impl StudioApp {
         };
         div().flex().flex_col().gap_1()
             .child(div().text_xs().text_color(rgb(MUTED)).truncate().child(capture.prefab.clone()))
+            .when_some(capture.framing_size, |panel, size| panel.child(vfx_framing_size(size)))
             .child(self.vfx_transport(capture, Some(scope), cx))
             .child(vfx_sample_image(capture, self.vfx_ui.preview_sample))
     }
@@ -579,6 +586,7 @@ impl StudioApp {
             .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
                 "{} · {} samples", capture.prefab, capture.frames.len()
             )))
+            .when_some(capture.framing_size, |panel, size| panel.child(vfx_framing_size(size)))
             .child(self.vfx_transport(capture, None, cx))
             .when(self.editor_visible(), |panel| {
                 let overview = button("inspect-vfx", "Inspect all frames", ACCENT)

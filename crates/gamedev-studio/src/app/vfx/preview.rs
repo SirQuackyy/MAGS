@@ -15,6 +15,7 @@ pub(super) struct Preview {
     pub(super) prefab: String,
     pub(super) root: PathBuf,
     pub(super) timeline: Option<Timeline>,
+    pub(super) framing_size: Option<[f64; 3]>,
     pub(super) source: &'static str,
 }
 
@@ -34,6 +35,7 @@ impl Preview {
         reply: Value,
         gif: bool,
     ) -> Result<Self> {
+        let framing_size = framing_size(&reply);
         let capture = Capture::compose(
             root,
             root,
@@ -51,11 +53,20 @@ impl Preview {
         Ok(Self {
             capture,
             timeline,
+            framing_size,
             prefab,
             root: root.to_path_buf(),
             source: "Unity VFX preview",
         })
     }
+}
+
+// The bridge reports the box it used to frame the camera at the latest sample.
+fn framing_size(reply: &Value) -> Option<[f64; 3]> {
+    let axes = reply.pointer("/bounds/size")?.as_array()?;
+    let [x, y, z] = axes.as_slice() else { return None };
+    let size = [x.as_f64()?, y.as_f64()?, z.as_f64()?];
+    size.iter().all(|axis| axis.is_finite() && *axis > 0.).then_some(size)
 }
 
 /// The final sample is displayed for one more sampling interval before looping.
@@ -157,6 +168,22 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn framing_size_is_optional_and_requires_three_positive_dimensions() {
+        use serde_json::json;
+        assert_eq!(framing_size(&json!({"bounds": {"size": [1.5, 2, 3]}})), Some([1.5, 2., 3.]));
+        for reply in [
+            json!({}),
+            json!({"bounds": {"size": [1, 2]}}),
+            json!({"bounds": {"size": [1, 2, 3, 4]}}),
+            json!({"bounds": {"size": ["1", 2, 3]}}),
+            json!({"bounds": {"size": [0, 2, 3]}}),
+            json!({"bounds": {"size": [1, -2, 3]}}),
+        ] {
+            assert_eq!(framing_size(&reply), None, "{reply}");
+        }
+    }
 
     #[test]
     fn sampled_playback_preserves_nonuniform_spacing_and_late_loop() {
