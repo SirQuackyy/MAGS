@@ -51,7 +51,6 @@ impl StudioApp {
                 .flex_1()
                 .min_w_0()
                 .text_xs()
-                .truncate()
                 .text_color(rgb(if line.kind == LineKind::Choice {
                     ACCENT
                 } else {

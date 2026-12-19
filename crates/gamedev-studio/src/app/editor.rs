@@ -1543,6 +1543,17 @@ impl StudioApp {
                 Ok("review") => self.tab = Tab::Review,
                 Ok("materials") => self.tab = Tab::Materials,
                 Ok("storyboard") => self.tab = Tab::Cutscenes,
+                #[cfg(debug_assertions)]
+                Ok("narrative") if std::env::var("MAGS_CHECK_DIALOGUE_BRANCHES").as_deref() == Ok("1")
+                    && std::env::var("MAGS_DISABLE_STREAM").as_deref() == Ok("1") =>
+                {
+                    if let Some(root) = self.editor.lab.as_ref().filter(|root| {
+                        root.join(".mags-disposable").is_file() && root.join(".mags-dialogue-branches").is_file()
+                    }) {
+                        self.backend.open_project(root);
+                        self.tab = Tab::Narrative;
+                    }
+                }
                 _ => {}
             }
         }
@@ -1555,6 +1566,24 @@ impl StudioApp {
             }
         }));
     }
+    #[cfg(debug_assertions)]
+    pub(super) fn dialogue_replay_scene(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<(gpui::AnyWindowHandle, bool)> {
+        let window = self.editor.windows.main?;
+        if self.editor.connected || self.editor.link.is_none() {
+            return Some((window, false));
+        }
+        if self.editor.cached.is_some() {
+            return Some((window, true));
+        }
+        if self.editor.cache_request.is_none() {
+            self.editor.show_cached(cx);
+        }
+        Some((window, false))
+    }
+
     fn present_frames(&mut self, cx: &mut Context<Self>) {
         let e = &mut self.editor;
         // Hidden windows may not paint for minutes. Retire superseded frames

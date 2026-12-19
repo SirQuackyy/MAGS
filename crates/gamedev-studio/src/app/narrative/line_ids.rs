@@ -23,7 +23,16 @@ impl StudioApp {
             _ => false,
         };
         if !same {
-            self.narrative_ui.voice_take = Default::default();
+            let ui = &mut self.narrative_ui;
+            ui.loaded = false;
+            ui.scanning = false;
+            ui.report = None;
+            ui.story = 0;
+            ui.selected = None;
+            ui.plan = None;
+            ui.status = None;
+            ui.generating = false;
+            ui.voice_take = Default::default();
             self.narrative_ui.ids = State {
                 owner,
                 ..Default::default()
