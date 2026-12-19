@@ -452,7 +452,9 @@ impl StudioApp {
         let mut line = div().flex().items_center().gap_2().flex_wrap()
             .child(title(pending.unwrap_or(status)));
         if !busy && total>0 {
-            line = line.child(chip(format!("{total} files  ·  {different} differ"),BLUE));
+            let count = if plan.reason=="hosted-checks" {format!("{total} affected files")}
+                else {format!("{total} files  ·  {different} differ")};
+            line = line.child(chip(count,BLUE));
         }
         if plan.qa { line = line.child(chip("QA failed",WARN)); }
         panel=panel.child(line);
@@ -465,7 +467,8 @@ impl StudioApp {
         if busy { return panel.child(hint("You can leave this view. Completed tasks stay saved.")); }
         panel=panel.child(hint(if reviewing {
             if plan.agent=="patch" {
-                if plan.reason=="edits" {"Compare the draft with the next task. Local files are backed up first. Approval updates the role branch only."}
+                if plan.reason=="hosted-checks" {"Approval stages the reviewed patch and requests fresh Unity checks. Completed tasks stay done."}
+                else if plan.reason=="edits" {"Compare the draft with the next task. Local files are backed up first. Approval updates the role branch only."}
                 else if plan.role=="integration" {"Approval updates only the integration branch. All role commits are kept and the merge checks will run again."}
                 else {"Compare the draft with the current role branch. Approval keeps both parents and rechecks the merge."}
             } else if plan.agent=="resolve" { "Check each proposed version. Both parent commits will be kept. Final merge requires separate approval." }
@@ -485,13 +488,13 @@ impl StudioApp {
         else if !plan.advice.is_empty(){panel=panel.child(hint(plan.advice.join(" · ")));}
         let mut buttons=div().flex().gap_2().flex_wrap().items_center();
         let manual = plan.agent=="question";
-        let diagnostic = plan.agent=="desktop" || !matches!(plan.reason.as_str(),"conflict"|"edits")
+        let diagnostic = plan.agent=="desktop" || !matches!(plan.reason.as_str(),"conflict"|"edits"|"hosted-checks")
             || (total==0 && !matches!(plan.stage.as_str(),"blocked"|"failed"|"interrupted"));
         if diagnostic {
             buttons=buttons.child(action("repair-recheck","Recheck after resolving",true,cx));
         } else if !reviewing && !manual {
             buttons=buttons.child(if matches!(plan.stage.as_str(),"blocked"|"failed"|"interrupted") {
-                action("repair-inspect","Inspect conflicts",true,cx)
+                action("repair-inspect",if plan.reason=="hosted-checks" {"Inspect failed check"} else {"Inspect conflicts"},true,cx)
             } else if plan.agent=="recheck" || (plan.stage=="remaining" && plan.reason=="rules" && total==0) {
                 action("repair-recheck","Recheck merge",true,cx)
             } else { action("repair-plan","Fix with agent",true,cx) });
@@ -509,7 +512,7 @@ impl StudioApp {
             buttons=buttons.child(action("repair-plan","Rebuild with remaining tasks",false,cx));
         }
         let editor=self.nav.repair_note.as_ref().filter(|(k,d,_)|k==id && d==&digest);
-        if plan.agent!="desktop" && total>0 && matches!(plan.reason.as_str(),"edits"|"conflict") {
+        if plan.agent!="desktop" && total>0 && matches!(plan.reason.as_str(),"edits"|"conflict"|"hosted-checks") {
             let (idea,revision)=(id.to_string(),digest.clone());
             let tag=SharedString::from(format!("draft-note-{id}"));
             let show=editor.is_none();

@@ -41,7 +41,16 @@ impl Studio {
     }
 
     pub(in crate::engine) fn finish_hosted_repair(&self, id: &str) -> Result<()> {
-        self.db.meta_delete(&staged_key(id))
+        self.db.with(|conn| {
+            conn.execute(
+                "DELETE FROM meta
+                 WHERE EXISTS (SELECT 1 FROM meta WHERE key=?3)
+                   AND (key=?1 OR (key=?2 AND CASE WHEN json_valid(value)
+                       THEN json_extract(value,'$.reason')='hosted-checks' ELSE 0 END))",
+                [&staged_key(id), &format!("merge-repair:{id}"), &format!("merge-done:{id}")],
+            )?;
+            Ok(())
+        })
     }
 
     /// The publisher writes this private file only after checking the trusted
@@ -50,13 +59,6 @@ impl Studio {
         if self.pending_hosted_repair(id)? {
             return Ok(None);
         }
-        let Ok(plan) = self.current_handoff(id) else {
-            return Ok(None);
-        };
-        if plan["isolation"].is_null() {
-            return Ok(None);
-        }
-        let mut view = self.repair_seed(id)?;
         let repo = Repository::open(&self.paths.root)?;
         let path = repo
             .commondir()
@@ -75,6 +77,13 @@ impl Studio {
         if result["state"] != "reproducing-group" {
             return Ok(None);
         }
+        let Ok(plan) = self.current_handoff(id) else {
+            return Ok(None);
+        };
+        if plan["isolation"].is_null() {
+            return Ok(None);
+        }
+        let mut view = self.repair_seed(id)?;
         let source = wire["sourceReceipt"]
             .as_str()
             .filter(|value| hash(value))
@@ -281,6 +290,56 @@ impl Studio {
             .meta_set(&staged_key(&plan.id), &serde_json::to_string(&staged)?)
     }
 
+    fn save_hosted_proposal(&self, attempt: &str, view: &RepairView) -> Result<()> {
+        let key = format!("merge-repair:{}", view.id);
+        let value = serde_json::to_string(view)?;
+        let receipt = view.digest();
+        // The review and its automatic provenance must survive together.
+        let saved = self.db.with(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            if tx.execute(
+                "UPDATE meta SET value=?1 WHERE key=?2 AND value='started'",
+                [&receipt, attempt],
+            )? != 1
+                || tx.execute("UPDATE meta SET value=?1 WHERE key=?2", [&value, &key])? != 1
+            {
+                return Ok(false);
+            }
+            tx.commit()?;
+            Ok(true)
+        })?;
+        ensure!(saved, "Unity repair attempt or review changed");
+        self.log(Level::Info, "merge", format!("{} · repair {}", view.id, view.stage));
+        Ok(())
+    }
+
+    pub(in crate::engine) async fn resume_staged_hosted_repair(
+        self: &Arc<Self>,
+        id: &str,
+    ) -> Result<bool> {
+        let Some(staged) = self.staged_hosted_repair(id)? else {
+            return Ok(false);
+        };
+        if self.current_handoff(id).is_ok_and(|plan| plan["commit"] == staged.repaired)
+            || !self.session_ready() || self.db.manually_paused(id, None)?
+            || !self.qa_allows_automatic_merge(id) || !self.reserve_execution(id)
+        {
+            return Ok(false);
+        }
+        let _slot = self.executing_reservation(id);
+        self.repair_seed(id)?;
+        if self.checked_inputs_at_head(id)? != staged.inputs {
+            return Ok(false);
+        }
+        for task in &staged.tasks {
+            if self.db.manually_paused(id, Some(task))? {
+                return Ok(false);
+            }
+        }
+        self.clone().merge_queue(id, false).await;
+        Ok(true)
+    }
+
     pub(in crate::engine) async fn service_hosted_repair(
         self: &Arc<Self>,
         id: &str,
@@ -288,52 +347,58 @@ impl Studio {
         if self.executing.lock().contains(id) {
             return Ok(false);
         }
-        let staged = self.staged_hosted_repair(id)?;
-        let view = if let Some(staged) = &staged {
-            if self
-                .current_handoff(id)
-                .is_ok_and(|plan| plan["commit"] == staged.repaired)
-            {
-                return Ok(false);
-            }
-            None
-        } else {
-            let Some(view) = self.hosted_repair_view(id)? else {
-                return Ok(false);
-            };
-            if view.qa || !self.qa_allows_automatic_merge(id) || self.manual_apply_only(id) {
-                return Ok(false);
-            }
-            Some(view)
+        let Some(mut view) = self.hosted_repair_view(id)? else {
+            return Ok(false);
         };
-        if !self.executing.lock().insert(id.into()) {
+        if view.qa || !self.qa_allows_automatic_merge(id) || self.manual_apply_only(id) {
+            return Ok(false);
+        }
+        if !self.reserve_execution(id) {
             return Ok(false);
         }
         let _slot = self.executing_reservation(id);
-        if let Some(mut view) = view {
-            let key = format!("hosted-repair-attempt:{}:{}", id, view.snapshot);
-            if self.db.with(|db| {
-                db.execute(
-                    "INSERT OR IGNORE INTO meta(key,value) VALUES(?1,'started')",
-                    [key],
-                )
-            })? == 0
-            {
-                return Ok(false);
-            }
-            let prior = view.clone();
-            self.propose(&mut view, &prior, "", true).await?;
-            self.save_repair(&view)?;
-            if view.agent != "patch" {
-                return Ok(true);
-            }
-            let policy = self.can_automate()?;
-            ensure!(
-                policy.auto_resolve_conflicts && !policy.stop_on_failure,
-                "Automatic repair stopped"
-            );
-            self.stage_hosted_repair(&view)?;
+        let policy = self.can_automate()?;
+        if !policy.auto_resolve_conflicts || policy.stop_on_failure {
+            return Ok(false);
         }
+        self.auto_allowed(id)?;
+        let key = format!("hosted-repair-attempt:{id}:{}", view.snapshot);
+        let saved = self.db.meta_get(&format!("merge-repair:{id}"))?
+            .map(|raw| serde_json::from_str::<RepairView>(&raw))
+            .transpose()?
+            .filter(|prior| prior.binding == view.binding && prior.snapshot == view.snapshot);
+        match self.db.meta_get(&key)? {
+            Some(receipt) => {
+                let Some(prior) = saved.filter(|prior| {
+                    prior.reason == "hosted-checks" && prior.stage == "review"
+                        && prior.agent == "patch" && receipt == prior.digest()
+                }) else {
+                    return Ok(false);
+                };
+                view = prior;
+            }
+            None => {
+                // A user proposal or decision always takes precedence.
+                if saved.is_some_and(|prior| prior.stage != "inspected") {
+                    return Ok(false);
+                }
+                let prior = view.clone();
+                view.mark("working");
+                self.begin_ticketed_repair(&view, Some(&key))?;
+                self.propose(&mut view, &prior, "", true).await?;
+                self.save_hosted_proposal(&key, &view)?;
+                if view.agent != "patch" {
+                    return Ok(true);
+                }
+            }
+        }
+        let policy = self.can_automate()?;
+        ensure!(
+            policy.auto_resolve_conflicts && !policy.stop_on_failure,
+            "Automatic repair stopped"
+        );
+        self.auto_allowed(id)?;
+        self.stage_hosted_repair(&view)?;
         self.clone().merge_queue(id, false).await;
         Ok(true)
     }
@@ -346,13 +411,18 @@ mod tests {
 
     #[tokio::test]
     async fn hosted_repair_requires_a_new_passing_receipt_for_the_exact_candidate() -> Result<()> {
-        exercise_repair(None, false).await
+        exercise_repair(None, false, true).await
+    }
+
+    #[tokio::test]
+    async fn hosted_repair_accepts_a_reviewed_patch_from_the_shared_command() -> Result<()> {
+        exercise_repair(None, false, false).await
     }
 
     #[tokio::test]
     #[ignore = "Uses an explicit live provider binary and a synthetic verification receipt"]
     async fn live_provider_draft_is_staged_behind_a_new_verification_gate() -> Result<()> {
-        exercise_repair(Some(provider_executable()?), false).await
+        exercise_repair(Some(provider_executable()?), false, false).await
     }
 
     #[cfg(target_os = "macos")]
@@ -363,7 +433,7 @@ mod tests {
             std::env::var_os("MAGS_LIVE_RECEIPT_QA_REPOSITORY").is_some(),
             "Set MAGS_LIVE_RECEIPT_QA_REPOSITORY to the registered Cloud Orchard repository ID"
         );
-        exercise_repair(Some(provider_executable()?), true).await
+        exercise_repair(Some(provider_executable()?), true, false).await
     }
 
     #[cfg(target_os = "macos")]
@@ -459,7 +529,7 @@ mod tests {
         Ok(PathBuf::from(executable).canonicalize()?)
     }
 
-    async fn exercise_repair(provider: Option<PathBuf>, hosted: bool) -> Result<()> {
+    async fn exercise_repair(provider: Option<PathBuf>, hosted: bool, automatic: bool) -> Result<()> {
         use crate::engine::manifest::{
             prepare_hosted_fixture, verify_hosted_fixture, NAMED_CASE,
         };
@@ -495,6 +565,15 @@ mod tests {
                 ),
                 "public sealed class Reviewed { public int Value => \"42\"; }\n",
                 None,
+            ).await?
+        } else if automatic {
+            let mut config = StudioConfig::default();
+            config.autopilot.enabled = true;
+            config.autopilot.auto_resolve_conflicts = true;
+            config.autopilot.stop_on_failure = false;
+            crate::engine::manifest::parked_hosted_workflow_with_source(
+                root, "Hosted repair", None, "Fix the reviewed implementation",
+                "class Reviewed {}\n", Some(config),
             ).await?
         } else {
             crate::engine::manifest::parked_hosted_workflow(root, "Hosted repair", None).await?
@@ -548,8 +627,11 @@ mod tests {
             let mut config = studio.config();
             config.codex.path = Some(executable);
             studio.set_config(config);
-            let prior = view.clone();
-            studio.propose(&mut view, &prior, "", false).await?;
+            let prior = studio.repair_view(&id)?;
+            studio.clone().repair_command(
+                id.clone(), "repair-plan".into(), prior.digest(), String::new(), None,
+            ).await?;
+            view = studio.repair_view(&id)?;
             assert_eq!(view.agent, "patch", "Live provider did not return an applicable patch");
         } else {
             // The model returns only data. Exercise the real materializer, staging,
@@ -560,8 +642,36 @@ mod tests {
                           "edits":[{"find":"class Reviewed {}", "replace":"class Reviewed { public int Value => 42; }"}]}]
             }))?, vec![])?;
         }
-        studio.stage_hosted_repair(&view)?;
-        studio.clone().merge_queue(&id, false).await;
+        assert_eq!(studio.repair_view(&id)?.reason, "hosted-checks");
+        assert_eq!(studio.repair_view(&id)?.digest(), studio.repair_view(&id)?.digest());
+        let before = studio.db.tasks(&id)?[0].0.attempts;
+        if !automatic {
+            studio.save_repair(&view)?;
+            studio.clone().repair_command(
+                id.clone(), "repair-apply".into(), studio.repair_view(&id)?.digest(),
+                String::new(), None,
+            ).await?;
+        } else {
+            studio.set_session_ready(true);
+            let key = format!("hosted-repair-attempt:{id}:{}", view.snapshot);
+            let mut started = view.clone();
+            started.draft = None;
+            started.agent.clear();
+            started.mark("working");
+            studio.begin_ticketed_repair(&started, Some(&key))?;
+            assert_eq!(studio.repair_view(&id)?.stage, "interrupted");
+            assert!(!studio.service_hosted_repair(&id).await?);
+            studio.save_hosted_proposal(&key, &view)?;
+            assert_eq!(studio.repair_view(&id)?.stage, "review");
+            assert!(studio.integration_candidates("merge-blocked")?.contains(&id));
+            assert_eq!(studio.db.meta_get(&key)?.as_deref(), Some(view.digest().as_str()));
+            // Resume from durable state with no active repair execution or provider.
+            assert!(studio.service_hosted_repair(&id).await?);
+            assert!(!studio.service_hosted_repair(&id).await?);
+        }
+        let task = &studio.db.tasks(&id)?[0].0;
+        assert_eq!(task.status, TaskStatus::Done);
+        assert_eq!(task.attempts, before);
         let repaired_plan: Value = serde_json::from_slice(&fs::read(&handoff)?)?;
         let repaired = repaired_plan["commit"]
             .as_str()
@@ -618,6 +728,7 @@ mod tests {
         assert!(studio.resume_recorded_hosted_verification().await?);
         assert_eq!(studio.verified(&id)?.head, repaired);
         assert!(!studio.pending_hosted_repair(&id)?);
+        assert!(studio.integration_candidates("merge-done")?.contains(&id));
         assert_eq!(git(root, &["rev-parse", "HEAD"])?, project_tip);
         if let Some((_, evidence)) = hosted_fixture {
             fs::write(

@@ -452,17 +452,23 @@ impl Studio {
     }
 
     pub fn repair_view(&self, id: &str) -> Result<RepairView> {
-        let seed = self.repair_seed(id)?;
-        let Some(raw) = self.db.meta_get(&format!("merge-repair:{id}"))? else {
-            return Ok(seed);
-        };
-        let mut v: RepairView = serde_json::from_str(&raw)?;
+        let mut seed = self.repair_seed(id)?;
+        let stored = self.db.meta_get(&format!("merge-repair:{id}"))?
+            .map(|raw| serde_json::from_str::<RepairView>(&raw))
+            .transpose()?;
+        if seed.reason == "rules" || stored.as_ref().is_some_and(|view| view.reason == "hosted-checks") {
+            if let Ok(Some(mut hosted)) = self.hosted_repair_view(id) {
+                hosted.at = 0;
+                hosted.composer = true;
+                seed = hosted;
+            }
+        }
+        let Some(mut v) = stored else { return Ok(seed) };
         if v.id != id || v.binding != seed.binding || v.qa != seed.qa {
             return Ok(seed);
         }
-        // Older clients inferred conflicts from quoted plugin or rule output.
-        // Never reuse a draft for another stage, even with the same message.
-        if v.reason != seed.reason {
+        // Never transfer a Unity draft or another recovery plan to new inputs.
+        if v.reason != seed.reason || (v.reason == "hosted-checks" && v.snapshot != seed.snapshot) {
             return Ok(RepairView { backup: v.backup, ..seed });
         }
         if matches!(v.stage.as_str(), "working" | "checking") && !self.executing.lock().contains(id)
@@ -861,6 +867,11 @@ impl Studio {
                 "Proposal expired. Inspect the changes again."
             );
         }
+        if prior.reason == "hosted-checks" {
+            v = prior.clone();
+            v.draft = None;
+            v.agent.clear();
+        }
         v.backup = prior.backup.clone();
         v.mark(if op == "repair-dismiss" {
             "blocked"
@@ -898,16 +909,20 @@ impl Studio {
             if op == "repair-plan" {
                 scan.mark("working");
                 self.save_repair(&scan)?;
-                if matches!(scan.reason.as_str(), "edits" | "conflict") && !scan.files.is_empty() {
+                if matches!(scan.reason.as_str(), "edits" | "conflict" | "hosted-checks")
+                    && !scan.files.is_empty()
+                {
                     let planner = self.clone();
                     let mut candidate=scan.clone();
                     let outcome=async {
-                        scan=tokio::task::spawn_blocking(move || -> Result<_> {
-                            planner.expand_review(&mut candidate)?;
-                            Ok(candidate)
-                        }).await??;
-                        scan.mark("working");
-                        self.save_repair(&scan)?;
+                        if scan.reason != "hosted-checks" {
+                            scan=tokio::task::spawn_blocking(move || -> Result<_> {
+                                planner.expand_review(&mut candidate)?;
+                                Ok(candidate)
+                            }).await??;
+                            scan.mark("working");
+                            self.save_repair(&scan)?;
+                        }
                         self.propose(&mut scan, prior, feedback, automatic).await
                     }.await;
                     if outcome.is_err() || self.scan_repair(id)?.snapshot != scan.snapshot {
@@ -926,6 +941,7 @@ impl Studio {
                         bail!("Files changed during review")
                     }
                     if scan.agent == "patch"
+                        && scan.reason != "hosted-checks"
                         && self.paths.is_unity_project()
                         && (automatic || self.cfg.read().autopilot.validate_unity_drafts)
                     {
@@ -955,6 +971,13 @@ impl Studio {
                     },
                 );
                 return self.save_repair(&scan);
+            }
+            if scan.reason == "hosted-checks" && prior.agent == "patch" {
+                self.stage_hosted_repair(prior)?;
+                scan.mark("checking");
+                self.save_repair(&scan)?;
+                self.clone().merge_queue(id, false).await;
+                return Ok(());
             }
             if automatic {
                 self.authorize_auto(prior)?;

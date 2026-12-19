@@ -2274,7 +2274,7 @@ private struct MergeRecovery:View {
             if let batch=v.batch {
                 Label("Combined review · \(batch.tasks.count) "+(v.integrationConflict ? "roles":"tasks"),systemImage:"arrow.triangle.merge").font(.subheadline.bold())
                 Text(batch.tasks.compactMap{$0.first}.joined(separator:" · ")).font(.caption).foregroundStyle(Color.quiet)
-            } else if !v.task.isEmpty {
+            } else if !v.task.isEmpty && !v.hostedCheckRepair {
                 Text(v.integrationConflict && v.task=="project-base" ? "Current project branch" : (v.integrationConflict ? "Incoming role · ":"Task · ")+v.task).font(.caption).foregroundStyle(Color.quiet)
             }
             ForEach(v.validation ?? [], id:\.self) { line in
@@ -2341,7 +2341,7 @@ private struct MergeRecovery:View {
                     switch v.primaryAction {
                     case "files":Label("Review \(v.files.count) files",systemImage:"doc.on.doc")
                     case "review":Label(v.draft?.userSelection==true ? "Review your choices":"Review proposed changes",systemImage:"checklist")
-                    case "repair-inspect":Label(v.missingConflictDetails ? "Refresh branch comparison":"Inspect conflicts",systemImage:"doc.text.magnifyingglass")
+                    case "repair-inspect":Label(v.hostedCheckRepair ? "Inspect failed check" : v.missingConflictDetails ? "Refresh branch comparison" : "Inspect conflicts",systemImage:"doc.text.magnifyingglass")
                     case "repair-recheck":Label("Recheck merge",systemImage:"arrow.triangle.2.circlepath")
                     default:Label("Fix with agent",systemImage:"wand.and.stars")
                     }
@@ -2350,7 +2350,7 @@ private struct MergeRecovery:View {
                     .font(.caption).foregroundStyle(Color.quiet)
             }.padding(.vertical,3)
         }
-        if reviewing && v.agent=="patch" && !v.integrationConflict && v.batch==nil && !open {
+        if reviewing && v.agent=="patch" && !v.hostedCheckRepair && !v.integrationConflict && v.batch==nil && !open {
             Button { send("repair-plan",feedback:"Combine all remaining completed task branches for this role. Keep compatible fixes from the previous review and show the full conflict resolution together.") }
             label:{ Label("Rebuild with remaining tasks",systemImage:"arrow.triangle.merge") }
                 .buttonStyle(.borderless).disabled(!canSend)

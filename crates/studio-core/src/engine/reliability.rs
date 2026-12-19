@@ -385,8 +385,10 @@ impl Studio {
                   AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('main-merge:'||i.id,
                     'main-merge-undone:'||i.id,'discarded:'||i.id,'mags-cancelled:'||i.id,
                     'mags-deleted:'||i.id,'mags-pause:'||i.id,'merge-recheck:'||i.id,
-                    'mags-drain:'||i.id) OR (key='merge-repair:'||i.id AND
-                      CASE WHEN json_valid(value) THEN coalesce(json_extract(value,'$.stage'),'')!='passed' ELSE 1 END))
+                    'mags-drain:'||i.id) OR (key='merge-repair:'||i.id AND ?1!='hosted-repair-staged'
+                      AND CASE WHEN json_valid(value) THEN coalesce(json_extract(value,'$.stage'),'')!='passed'
+                        AND NOT (?1='merge-blocked' AND coalesce(json_extract(value,'$.reason'),'')='hosted-checks')
+                        ELSE 1 END))
                 ORDER BY w.releases DESC,w.downstream DESC,w.affected DESC,i.seq")?;
             let ids=q.query_map([marker], |r| r.get::<_,String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -441,6 +443,13 @@ impl Studio {
             return Ok(());
         }
         if crate::config::account_migration_held(&self.paths.root) { return Ok(()); }
+        for id in self.integration_candidates("hosted-repair-staged")? {
+            match self.resume_staged_hosted_repair(&id).await {
+                Ok(true) => return Ok(()),
+                Ok(false) => (),
+                Err(error) => self.log(Level::Warn, "verification", format!("{id} · Staged Unity repair: {error:#}")),
+            }
+        }
         match self.service_repair_returns() {
             Ok(true) => return Ok(()),
             Ok(false) => {}
