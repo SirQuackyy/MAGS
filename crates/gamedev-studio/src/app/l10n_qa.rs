@@ -4,20 +4,24 @@
 //! element / add fallback font → quick task).
 
 use super::StudioApp;
-use crate::widgets::{button, chip, primary, section, theme::*};
-use gpui::{div, img, prelude::*, px, rgb, Context, Div, SharedString};
+use crate::widgets::{button, chip, primary, theme::*};
+use gpui::{div, img, prelude::*, px, relative, rgb, Context, Div, SharedString};
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
+use studio_core::engine::Studio;
 use studio_core::engine::l10n_qa::l10n_qa_running;
 use studio_core::l10n_qa::{self, Issue, IssueKind, Mode, QaAction, QaRun, RunRequest, Severity};
 
 #[derive(Default)]
 pub struct L10nQaUi {
+    owner: Option<Weak<Studio>>,
     run: Option<QaRun>,
     loaded_ms: i64,
     pseudo: bool,
     /// Selected cell (screen path, locale).
     sel: Option<(String, String)>,
+    resolution: Option<String>,
     picked: BTreeSet<String>,
     last: Option<String>,
 }
@@ -49,16 +53,44 @@ fn kind_color(k: IssueKind) -> u32 {
     }
 }
 
+fn capture_path(root: &Path, run: &QaRun, screen: &str, locale: &str, resolution: &str) -> Option<PathBuf> {
+    let shot = l10n_qa::shot_for(run, screen, locale, Some(resolution))?;
+    let path = Path::new(&shot.png);
+    if path.extension()?.to_str()? != "png"
+        || !path.components().all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    let root = root.canonicalize().ok()?;
+    let shots = root.join(l10n_qa::shots_rel(l10n_qa::safe_run_id(&run.id).ok()?));
+    let path = root.join(path).canonicalize().ok()?;
+    (path.starts_with(shots) && path.is_file()).then_some(path)
+}
+
 impl StudioApp {
     fn refresh_l10n_qa(&mut self, force: bool) {
+        let studio = self.backend.studio();
+        let ui = &mut self.l10n_qa_ui;
+        let changed = match (ui.owner.as_ref(), studio.as_ref()) {
+            (Some(owner), Some(studio)) => !owner.ptr_eq(&Arc::downgrade(studio)),
+            (None, None) => false,
+            _ => true,
+        };
+        if changed {
+            *ui = L10nQaUi { owner: studio.as_ref().map(Arc::downgrade), ..Default::default() };
+        }
         let now = studio_core::db::now_ms();
-        if !force && now - self.l10n_qa_ui.loaded_ms < 4000 {
+        if !force && now - ui.loaded_ms < 4000 {
             return;
         }
-        self.l10n_qa_ui.loaded_ms = now;
-        if let Some(s) = self.backend.studio() {
-            self.l10n_qa_ui.run = s.l10n_qa_latest();
+        ui.loaded_ms = now;
+        let run = studio.and_then(|studio| studio.l10n_qa_latest());
+        if ui.run.as_ref().map(|run| &run.id) != run.as_ref().map(|run| &run.id) {
+            ui.sel = None;
+            ui.resolution = None;
+            ui.picked.clear();
         }
+        ui.run = run;
     }
 
     fn start_l10n_qa(&mut self, offline: bool, cx: &mut Context<Self>) {
@@ -67,8 +99,13 @@ impl StudioApp {
             return;
         }
         let req = RunRequest { pseudo: self.l10n_qa_ui.pseudo, offline, ..Default::default() };
-        self.run_bg("l10n-qa", s.l10n_qa_run(req), cx, |app, run: QaRun| {
+        let owner = Arc::downgrade(&s);
+        self.run_bg("l10n-qa", s.l10n_qa_run(req), cx, move |app, run: QaRun| {
+            if !app.backend.studio().is_some_and(|studio| owner.ptr_eq(&Arc::downgrade(&studio))) {
+                return;
+            }
             app.l10n_qa_ui.sel = None;
+            app.l10n_qa_ui.resolution = None;
             app.l10n_qa_ui.picked.clear();
             app.l10n_qa_ui.run = Some(run);
         });
@@ -100,7 +137,7 @@ impl StudioApp {
             .flex()
             .flex_col()
             .gap_1()
-            .child(section("LOCALIZATION QA (every screen × locale)"))
+            .child(self.nav.sections.heading("Visual QA", "Localization QA (every screen × locale)"))
             .child(div().text_xs().text_color(rgb(MUTED)).child(
                 "Renders each UI screen (UI flow screens, UXML under Assets/_Project/UI, scenes listed in [l10n_qa]) in every locale with its translations and flags text that overflows or is cut off (…), characters the font cannot draw, right-to-left text without RTL shaping, and elements pushed out of their parent. With the Unity Editor open it captures in Play Mode (real fonts); otherwise it estimates with the studio's layout and your .ttf/.otf files.",
             ))
@@ -171,8 +208,12 @@ impl StudioApp {
                     (format!("✖ {}", c.errors + c.warnings), ERR)
                 } else if c.warnings > 0 {
                     (format!("⚠ {}", c.warnings), WARN)
+                } else if !run.resolutions.is_empty() && run.resolutions.iter().all(|res| {
+                    l10n_qa::shot_for(&run, &sc.path, l, Some(res)).is_some()
+                }) {
+                    ("No findings".into(), OK)
                 } else {
-                    ("✓".to_string(), OK)
+                    ("Incomplete".into(), MUTED)
                 };
                 let (p, lc) = (sc.path.clone(), l.clone());
                 row = row.child(
@@ -202,36 +243,67 @@ impl StudioApp {
         let Some((screen, locale)) = ui.sel.clone() else {
             return out.child(div().text_xs().text_color(rgb(MUTED)).child("Click a cell to compare the source and the locale and act on its issues."));
         };
-        let issues: Vec<&Issue> = run.issues.iter().filter(|i| i.screen == screen && i.locale == locale).collect();
-        let res = issues.first().map(|i| i.resolution.clone()).or_else(|| run.resolutions.first().cloned()).unwrap_or_else(|| "1920x1080".into());
-        let shot = |l: &str| -> Option<std::path::PathBuf> {
-            let sh = l10n_qa::shot_for(&run, &screen, l, Some(&res)).or_else(|| l10n_qa::shot_for(&run, &screen, l, None))?;
-            root.as_ref().map(|r| r.join(&sh.png)).filter(|p| p.is_file())
+        let Some(res) = ui.resolution.as_ref().filter(|res| run.resolutions.contains(res))
+            .or_else(|| run.resolutions.first())
+        else {
+            return out.child(div().text_xs().text_color(rgb(MUTED)).child("No resolutions recorded for this run."));
         };
-        let (w, h) = res_dims(&res);
-        let disp_h = SHOT_W * h / w.max(1.0);
+        let issues: Vec<&Issue> = run.issues.iter()
+            .filter(|i| i.screen == screen && i.locale == locale && &i.resolution == res)
+            .collect();
+        out = out.child(div().flex().flex_wrap().gap_1()
+            .children(run.resolutions.iter().enumerate().map(|(index, candidate)| {
+                let selected = candidate == res;
+                let candidate = candidate.clone();
+                button(("l10nqa-resolution", index as u64), candidate.clone(), if selected { MUTED } else { ACCENT })
+                    .when(!selected, |button| button.on_click(cx.listener(move |app, _, _, cx| {
+                        app.l10n_qa_ui.resolution = Some(candidate.clone());
+                        app.l10n_qa_ui.picked.clear();
+                        cx.notify();
+                    })))
+            })));
+        let shot = |locale: &str| capture_path(root.as_ref()?, &run, &screen, locale, res);
+        let source = shot(&run.source_locale);
+        let localized = shot(&locale);
+        let has_localized = localized.is_some();
+        let (w, h) = res_dims(res);
         let pane = |title: String, p: Option<std::path::PathBuf>, boxes: Vec<([f32; 4], u32)>| -> Div {
-            let mut frame = div().relative().w(px(SHOT_W)).h(px(disp_h)).bg(rgb(BG)).rounded_sm();
+            let display_height = SHOT_W * h / w;
+            let mut frame = div().relative().w_full().aspect_ratio(w / h)
+                .overflow_hidden().bg(rgb(BG)).rounded_sm();
             frame = match p {
-                Some(p) => frame.child(img(p).w(px(SHOT_W)).h(px(disp_h))),
-                None => frame.child(div().p_2().text_xs().text_color(rgb(MUTED)).child("no capture")),
+                Some(p) => frame.child(img(p).absolute().top_0().left_0().size_full()),
+                None => frame.child(div().p_2().text_xs().text_color(rgb(MUTED)).child("Capture unavailable at this resolution")),
             };
             for (b, color) in boxes {
-                frame = frame.child(div().absolute().left(px(b[0])).top(px(b[1])).w(px(b[2])).h(px(b[3])).border_2().border_color(rgb(color)));
+                frame = frame.child(div().absolute()
+                    .left(relative(b[0] / SHOT_W)).top(relative(b[1] / display_height))
+                    .w(relative(b[2] / SHOT_W)).h(relative(b[3] / display_height))
+                    .border_2().border_color(rgb(color)));
             }
-            div().flex().flex_col().gap_1().child(div().text_xs().text_color(rgb(MUTED)).child(title)).child(frame)
+            div().w(px(SHOT_W)).max_w_full().flex().flex_col().gap_1()
+                .child(div().text_xs().text_color(rgb(MUTED)).child(title)).child(frame)
         };
-        let boxes: Vec<([f32; 4], u32)> = issues.iter().filter(|i| i.resolution == res).filter_map(|i| overlay_box(i.rect, &i.resolution).map(|b| (b, kind_color(i.kind)))).collect();
+        let boxes: Vec<([f32; 4], u32)> = if has_localized {
+            issues.iter().filter_map(|i| overlay_box(i.rect, res).map(|b| (b, kind_color(i.kind)))).collect()
+        } else {
+            Vec::new()
+        };
         out = out.child(
             div()
                 .flex()
                 .flex_wrap()
                 .gap_2()
-                .child(pane(format!("{} · source ({})", Path::new(&screen).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(), run.source_locale), shot(&run.source_locale), vec![]))
-                .child(pane(format!("{locale} · {res} · {} issue(s)", issues.len()), shot(&locale), boxes)),
+                .child(pane(format!("{} · source ({})", Path::new(&screen).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(), run.source_locale), source, vec![]))
+                .child(pane(format!("{locale} · {res} · {} issue(s)", issues.len()), localized, boxes)),
         );
         if issues.is_empty() {
-            return out.child(div().text_xs().text_color(rgb(OK)).child("No issues on this screen in this locale."));
+            let (message, color) = if has_localized {
+                ("No findings at this resolution.", OK)
+            } else {
+                ("No findings recorded. The locale capture is unavailable.", MUTED)
+            };
+            return out.child(div().text_xs().text_color(rgb(color)).child(message));
         }
         let picked: Vec<&Issue> = issues.iter().copied().filter(|i| ui.picked.contains(&i.id)).collect();
         let actions = common_actions(&picked);
@@ -341,5 +413,32 @@ mod tests {
         assert_eq!(common_actions(&[&g]), vec![QaAction::FontFallback]);
         assert_eq!(common_actions(&[&o, &g]), vec![QaAction::Shorten, QaAction::Widen, QaAction::FontFallback]);
         assert!(common_actions(&[]).is_empty());
+    }
+
+    #[test]
+    fn capture_comparison_requires_the_exact_resolution_and_run_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let mut run: QaRun = serde_json::from_value(serde_json::json!({
+            "id": "fixture", "startedMs": 1, "finishedMs": 2, "mode": "unity",
+            "sourceLocale": "en", "locales": ["en", "de"],
+            "resolutions": ["1920x1080", "2560x1080"],
+            "screens": [], "shots": [], "issues": [], "warnings": []
+        })).unwrap();
+        let png = PathBuf::from(l10n_qa::shots_rel(&run.id)).join("capture.png");
+        std::fs::create_dir_all(root.join(png.parent().unwrap())).unwrap();
+        std::fs::write(root.join(&png), b"fixture").unwrap();
+        run.shots.push(l10n_qa::Shot {
+            screen: "menu".into(), locale: "de".into(), resolution: "1920x1080".into(),
+            png: png.to_string_lossy().into_owned(),
+        });
+        assert_eq!(capture_path(&root, &run, "menu", "de", "1920x1080"), Some(root.join(&png)));
+        assert!(capture_path(&root, &run, "menu", "de", "2560x1080").is_none());
+        assert!(capture_path(&root, &run, "menu", "en", "1920x1080").is_none());
+        std::fs::remove_file(root.join(&png)).unwrap();
+        assert!(capture_path(&root, &run, "menu", "de", "1920x1080").is_none());
+        run.shots[0].png = "unrelated.png".into();
+        std::fs::write(root.join("unrelated.png"), b"fixture").unwrap();
+        assert!(capture_path(&root, &run, "menu", "de", "1920x1080").is_none());
     }
 }

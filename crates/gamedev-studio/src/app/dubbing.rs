@@ -7,7 +7,7 @@
 //! Agents do the same through `voice_dub` / `voice_dub_status`.
 
 use super::StudioApp;
-use crate::widgets::{button, chip, primary, section, theme::*};
+use crate::widgets::{button, chip, primary, theme::*};
 use gpui::{div, prelude::*, rgb, Context, SharedString};
 use std::collections::BTreeMap;
 use studio_core::dubbing::{self, CellStatus, DubFilter, DubMethod, DubPending, DubPlan, DubSettings, Matrix, Translations};
@@ -160,7 +160,7 @@ impl StudioApp {
             self.dub_refresh(false, cx);
         }
         let ui = &self.dub_ui;
-        let mut root = div().flex().flex_col().gap_2().child(section("VOICE DUBBING — voiced lines in every target locale (ElevenLabs)"));
+        let mut root = div().flex().flex_col().gap_2().child(self.nav.sections.heading("Voice Dubbing", "Voice dubbing — voiced lines in every target locale (ElevenLabs)"));
         if !has_project {
             return root.child(div().text_xs().text_color(rgb(MUTED)).child("Open a project first."));
         }
