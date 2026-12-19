@@ -176,7 +176,7 @@ Start from an emitter or effect preset. The built prefab preview has a contact s
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
 | `vfx_build` | Looped effect with spawn/death bounds and dependency list → prefab review |
-| `vfx_presets` | Thumbnail or loop under a consistent exposure → VFX Preview |
+| `vfx_presets` | The desktop gallery opens timed offline sketches with fixed framing and particle counts beside Scene. Create effect publishes the reviewed spec once. A name conflict keeps the preview open and preserves the existing file. Signed macOS verified sampling, conflict handling, explicit creation and saved effects after restart. |
 | `vfx_preview` | Per-request contact sheet, timed frames and looping GIF are available from the project output catalog and the saved agent event. Review checks the selected file against the receipt. Playback speed for these saved agent outputs and transparent background controls remain open. |
 
 ### Animation
