@@ -265,6 +265,10 @@ pub struct NavUi {
     pub(super) notes: super::desk::Notes,
     pub(super) page_key: Option<SharedString>,
     pub(super) sections: super::desk::Sections,
+    pub(super) section_project: super::workspace::draft_owner::Owner<studio_core::engine::Studio>,
+    pub(super) section_tracks_tool: bool,
+    pub(super) related_return: Option<(Tab, Tab)>,
+    pub(super) section_scrolls: std::collections::HashMap<&'static str, gpui::ScrollHandle>,
     pub(super) modules: super::path::ModulePath,
     pub prefs: UiPrefs,
     /// The user expanded the sidebar on a narrow window.

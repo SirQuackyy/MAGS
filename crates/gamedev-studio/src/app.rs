@@ -1057,13 +1057,31 @@ impl StudioApp {
         let short_forge = pane_height.filter(|&height| height < 460. && self.forge_has_preview());
         let compact = short_forge.is_some();
         let header = (!compact).then(|| self.tab_header(cx, false).into_any_element());
-        let connections = self.connections(cx);
         let key = if self.tab == Tab::Blueprint { self.model.selected_idea.as_deref().unwrap_or_default() } else { "" };
         let key = if self.tab == Tab::Workspace { self.workspace_section_key() } else { key };
-        let id = SharedString::from(format!("content-{}-{key}", nav::meta(self.tab).id));
-        let changed = self.nav.page_key.as_ref() != Some(&id);
+        let tab_id = nav::meta(self.tab).id;
+        let id = SharedString::from(format!("content-{tab_id}-{key}"));
+        let studio = self.backend.studio();
+        let project_changed = !self.nav.section_project.owns(studio.as_ref());
+        if project_changed {
+            self.nav.section_project.bind(studio.as_ref());
+            self.nav.section_scrolls.clear();
+            self.nav.related_return = None;
+        }
+        if self.nav.related_return.is_some_and(|(_, target)| target != self.tab) {
+            self.nav.related_return = None;
+        }
+        let connections = self.connections(cx);
+        let remember_scroll = self.editor_visible()
+            && !matches!(self.tab, Tab::Blueprint | Tab::Workspace | Tab::Lane(_));
+        let changed = project_changed || self.nav.page_key.as_ref() != Some(&id)
+            || self.nav.section_tracks_tool != remember_scroll;
         self.nav.page_key = Some(id.clone());
-        self.nav.sections.begin(changed);
+        self.nav.section_tracks_tool = remember_scroll;
+        if remember_scroll {
+            self.nav.sections.scroll = self.nav.section_scrolls.entry(tab_id).or_default().clone();
+        }
+        self.nav.sections.begin(changed && !remember_scroll);
         let guide = self.guide_panel(cx);
         let body = match self.tab {
             Tab::Home => self.home_tab(cx).into_any_element(),

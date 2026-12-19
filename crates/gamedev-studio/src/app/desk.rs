@@ -270,15 +270,25 @@ impl StudioApp {
         let steps = self.nav.modules.steps();
         let position = steps.iter().position(|step| *step == t);
         let mut links = div().flex().items_center().flex_wrap().gap_2();
-        let jump = |target: Tab, label: String, cx: &mut Context<Self>| {
+        let jump = |target: Tab, label: String, remember_return: bool, cx: &mut Context<Self>| {
             button(
                 SharedString::from(format!("desk-link-{}", meta(target).id)),
                 label,
                 MUTED,
             )
             .on_click(cx.listener(move |this, _, _, cx| {
+                if this.tab != t {
+                    return;
+                }
                 if this.editor_visible() {
+                    let active = this.backend.studio();
+                    if !this.nav.section_project.owns(active.as_ref()) {
+                        return;
+                    }
                     this.editor_command(super::editor::shortcuts::Command::Page(target), cx);
+                    if this.tab == target {
+                        this.nav.related_return = (remember_return && t != target).then_some((t, target));
+                    }
                 } else {
                     this.go_tab(target);
                 }
@@ -308,13 +318,14 @@ impl StudioApp {
                 links = links.child(jump(
                     steps[i - 1],
                     format!("‹  {}", meta(steps[i - 1]).label),
+                    false,
                     cx,
                 ));
             }
             if let Some(next) = steps.get(i + 1) {
-                links = links.child(jump(*next, format!("{}  ›", meta(*next).label), cx));
+                links = links.child(jump(*next, format!("{}  ›", meta(*next).label), false, cx));
             }
-            links = links.child(jump(Tab::Tools, "Edit steps".into(), cx));
+            links = links.child(jump(Tab::Tools, "Edit steps".into(), false, cx));
             if let Some(action) = path::handoff(t) {
                 links = links.child(
                     div()
@@ -364,8 +375,13 @@ impl StudioApp {
         } else {
             links = links.child(div().text_xs().text_color(rgb(MUTED))
                 .child(route.map(|r|format!("{}  /  Continue in", r.group)).unwrap_or_else(||"Related".into())));
+            if let Some((from, _)) = self.nav.related_return.filter(|&(_, target)| target == t) {
+                links = links.child(jump(from, format!("Back to {}", meta(from).label), false, cx));
+            }
             for next in related {
-                links = links.child(jump(next, meta(next).label.into(), cx));
+                if self.nav.related_return != Some((next, t)) {
+                    links = links.child(jump(next, meta(next).label.into(), true, cx));
+                }
             }
             bar = bar.child(links);
         }
