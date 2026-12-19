@@ -920,10 +920,27 @@ impl Studio {
             Some(idea) => self.db.meta_get(&approvals_key(idea))?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
             None => BTreeMap::new(),
         };
+        let capture_dir = run_dir(root, &run.id);
+        let read_capture = |view: &ViewResult| -> Result<Vec<u8>> {
+            let file = view.capture.as_ref().context("missing Golden capture")?;
+            let recorded = view.capture_sha.as_deref().with_context(|| {
+                format!("Capture for {} has no recorded digest. Re-run Golden tests.", view.key)
+            })?;
+            let bytes = std::fs::read(capture_dir.join(file))?;
+            if sha256_hex(&bytes) != recorded {
+                bail!("Capture for {} changed since this run. Re-run Golden tests.", view.key);
+            }
+            Ok(bytes)
+        };
+        let selected = |view: &ViewResult| keys.contains(&view.key) && view.capture.is_some();
+        // Check the entire selection before writing the first baseline. Check again
+        // on each read so a concurrent replacement cannot become approved bytes.
+        for view in run.views.iter().filter(|view| selected(view)) {
+            read_capture(view)?;
+        }
         let mut written = vec![];
-        for v in run.views.iter_mut().filter(|v| keys.contains(&v.key)) {
-            let Some(cap) = v.capture.clone() else { continue };
-            let bytes = std::fs::read(run_dir(root, &run.id).join(&cap))?;
+        for v in run.views.iter_mut().filter(|view| selected(view)) {
+            let bytes = read_capture(v)?;
             let dst = target.join(&v.baseline_rel);
             std::fs::create_dir_all(dst.parent().context("path")?)?;
             std::fs::write(&dst, &bytes)?;
@@ -1250,6 +1267,19 @@ mode = "play"
         let run = s.golden_gate_run(&idea).unwrap();
         assert_eq!(run.views[0].status, ViewStatus::Fail);
         assert!(run.views[0].heatmap.as_ref().is_some_and(|h| run.file(&root, h).is_file()));
+
+        let capture = run.file(&root, run.views[0].capture.as_deref().unwrap());
+        let baseline = integ.path.join(&run.views[0].baseline_rel);
+        let original_capture = std::fs::read(&capture).unwrap();
+        let original_baseline = std::fs::read(&baseline).unwrap();
+        let prior_head = crate::worktree::git(&integ.path, &["rev-parse", "HEAD"]).unwrap();
+        std::fs::write(&capture, &original_baseline).unwrap();
+        let err = s.golden_accept(&run.id, &[run.views[0].key.clone()]).unwrap_err();
+        assert!(err.to_string().contains("changed since this run"));
+        assert_eq!(std::fs::read(&baseline).unwrap(), original_baseline);
+        assert_eq!(crate::worktree::git(&integ.path, &["rev-parse", "HEAD"]).unwrap(), prior_head);
+        assert_eq!(s.golden_run(&run.id).unwrap().views, run.views);
+        std::fs::write(&capture, original_capture).unwrap();
 
         // accept → committed on the feature branch + approved → the next gate run passes
         let msg = s.golden_accept(&run.id, &["Main/main@32x16".into()]).unwrap();

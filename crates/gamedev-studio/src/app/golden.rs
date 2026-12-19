@@ -2,7 +2,7 @@
 //! a baseline | capture | diff viewer per view, Accept new baseline / Reject (each confirmed),
 //! runs from the merge gate and from "Run golden tests", and baseline management.
 
-use super::StudioApp;
+use super::{editor::OutputScope, StudioApp};
 use crate::widgets::{button, chip, primary, section, theme::*};
 use gpui::{div, img, prelude::*, px, rgb, Context, Div, SharedString};
 use std::collections::BTreeSet;
@@ -65,6 +65,13 @@ impl StudioApp {
     fn golden_selected(&self) -> Option<&GoldenRun> {
         let id = self.golden_ui.selected_run.as_ref()?;
         self.golden_ui.runs.iter().find(|r| &r.id == id)
+    }
+
+    fn golden_selected_view<'a>(&self, run: &'a GoldenRun) -> Option<&'a ViewResult> {
+        if let Some(key) = &self.golden_ui.selected_view {
+            return run.views.iter().find(|view| &view.key == key);
+        }
+        run.views.iter().find(|view| view.status.blocks(false) || view.status == ViewStatus::New)
     }
 
     fn golden_run_now(&mut self, cx: &mut Context<Self>) {
@@ -178,6 +185,22 @@ impl StudioApp {
         let confirm = self.golden_ui.confirm.clone();
         let can_decide = v.capture.is_some() && !matches!(v.status, ViewStatus::Pass);
         let feature = run.idea.clone();
+        let compare = v.capture.is_some().then(|| {
+            let scope = OutputScope::capture(self);
+            let run_id = run.id.clone();
+            let view = v.clone();
+            button("gd-review", "Open in Review beside Scene", ACCENT).on_click(cx.listener(
+                move |app, _, _, cx| {
+                    if scope.as_ref().is_some_and(|scope| scope.current(app))
+                        && app.golden_selected().is_some_and(|run| {
+                            run.id == run_id && app.golden_selected_view(run) == Some(&view)
+                        })
+                    {
+                        app.inspect_golden_view(&run_id, &view, cx);
+                    }
+                },
+            ))
+        }).filter(|_| self.editor_visible());
         div()
             .flex()
             .flex_col()
@@ -204,11 +227,18 @@ impl StudioApp {
                     .child(pane("CAPTURE (now)", v.capture.as_ref().map(|c| run.file(&root, c)), "not captured"))
                     .child(pane("DIFF (red = changed · teal = edge jitter forgiven · blue = ignored)", v.heatmap.as_ref().map(|h| run.file(&root, h)), "—")),
             )
+            .children(compare)
             .when_some(v.diff.as_ref(), |d, diff| {
-                d.child(div().text_xs().text_color(rgb(TEXT)).child(diff.describe())).child(div().text_xs().text_color(rgb(MUTED)).child(format!(
-                    "{} of {} px differ · max ΔE {:.1} · {} px masked",
-                    diff.changed_pixels, diff.compared_pixels, diff.max_delta_e, diff.masked_pixels
-                )))
+                d.child(div().text_xs().text_color(rgb(TEXT)).child(diff.describe()))
+                    .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+                        "{} of {} px differ · max ΔE {:.1} · {} px masked",
+                        diff.changed_pixels, diff.compared_pixels, diff.max_delta_e, diff.masked_pixels
+                    )))
+                    .when_some(diff.bbox, |d, (x, y, width, height)| {
+                        d.child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+                            "Changed region {width} × {height} px at ({x}, {y})"
+                        )))
+                    })
             })
             .when_some(v.note.clone(), |d, n| d.child(div().text_xs().text_color(rgb(if v.status.blocks(false) { WARN } else { MUTED })).child(n)))
             .when(can_decide, |d| match confirm.as_ref().filter(|(_, k)| *k == keys) {
@@ -355,8 +385,7 @@ impl StudioApp {
             for (i, v) in r.views.iter().enumerate() {
                 grid.push(self.golden_view_card(r, i, v, cx).into_any_element());
             }
-            let sel = self.golden_ui.selected_view.clone().or_else(|| r.views.iter().find(|v| v.status.blocks(false) || v.status == ViewStatus::New).map(|v| v.key.clone()));
-            if let Some(v) = sel.and_then(|k| r.views.iter().find(|v| v.key == k)) {
+            if let Some(v) = self.golden_selected_view(r) {
                 detail = Some(self.golden_detail(r, v, cx));
             }
             let changed: Vec<String> = r.views.iter().filter(|v| v.capture.is_some() && matches!(v.status, ViewStatus::Fail | ViewStatus::New | ViewStatus::NeedsApproval)).map(|v| v.key.clone()).collect();

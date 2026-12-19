@@ -3621,6 +3621,68 @@ impl StudioApp {
     }
 }
 
+fn golden_view_items(
+    root: &Path,
+    run_id: &str,
+    view: &studio_core::golden::ViewResult,
+) -> Vec<Item> {
+    let mut run_components = Path::new(run_id).components();
+    if !matches!(run_components.next(), Some(Component::Normal(id)) if id == run_id)
+        || run_components.next().is_some()
+    {
+        return Vec::new();
+    }
+    let run = Path::new(studio_core::golden::RUNS_DIR).join(run_id);
+    [
+        ("baseline", &view.baseline, "Golden baseline", None),
+        ("capture", &view.capture, "Golden capture", view.capture_sha.clone()),
+        ("diff", &view.heatmap, "Golden difference", None),
+    ]
+    .into_iter()
+    .filter_map(|(folder, record, source, expected_sha)| {
+        let path = Path::new(record.as_ref()?);
+        let mut components = path.components();
+        if !matches!(components.next(), Some(Component::Normal(name)) if name == folder)
+            || !matches!(components.next(), Some(Component::Normal(_)))
+            || components.next().is_some()
+            || path.extension().and_then(|ext| ext.to_str()) != Some("png")
+        {
+            return None;
+        }
+        Some(Item {
+            root: root.to_owned(),
+            rel: run.join(path),
+            source,
+            review: None,
+            expected_sha,
+        })
+    })
+    .collect()
+}
+
+#[test]
+fn golden_review_keeps_view_roles_and_rejects_unscoped_paths() {
+    let mut view: studio_core::golden::ViewResult = serde_json::from_value(serde_json::json!({
+        "key": "cam", "scene": "Scene", "view": "Game", "width": 1280, "height": 720,
+        "baselineRel": "Tests/Golden/cam.png", "status": "fail",
+        "baseline": "baseline/cam.png", "capture": "capture/cam.png", "heatmap": "diff/cam.png",
+        "captureSha": "a".repeat(64)
+    })).unwrap();
+    let root = Path::new("fixture");
+    let items = golden_view_items(root, "run-1", &view);
+    assert_eq!(items.iter().map(|item| item.source).collect::<Vec<_>>(),
+        ["Golden baseline", "Golden capture", "Golden difference"]);
+    assert_eq!(items[1].expected_sha, view.capture_sha);
+    assert_eq!(items[1].rel, Path::new(".gamedev-studio/golden/run-1/capture/cam.png"));
+    assert!(items.iter().all(|item| item.decision_target().is_none()));
+    assert!(golden_view_items(root, "../run-1", &view).is_empty());
+    view.heatmap = Some("diff/../capture/cam.png".into());
+    view.baseline = Some("capture/cam.png".into());
+    let items = golden_view_items(root, "run-1", &view);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].source, "Golden capture");
+}
+
 // Open a tool's actual results as one read-only set. A review id, when
 // present, is resolved against the current project's database, never inferred
 // from a filename or from the last submission shown by another workspace.
@@ -3710,6 +3772,24 @@ impl StudioApp {
         }).collect();
         if let Some(first) = list.first().cloned() {
             self.open_tool_set(root, list, first, cx);
+        }
+    }
+
+    pub(in crate::app) fn inspect_golden_view(
+        &mut self,
+        run_id: &str,
+        view: &studio_core::golden::ViewResult,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.output_root().filter(|_| self.editor_visible()) else {
+            return;
+        };
+        let list = golden_view_items(&root, run_id, view);
+        if let Some(first) = list.iter().find(|item| item.source == "Golden capture").cloned() {
+            self.open_tool_set(root, list, first, cx);
+        } else {
+            self.editor.message = "This view has no valid recorded capture".into();
+            cx.notify();
         }
     }
 
