@@ -4,6 +4,8 @@ use super::*;
 use gpui::ImageId;
 use std::sync::Weak;
 
+mod mip;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Plane {
     #[default]
@@ -35,18 +37,24 @@ impl Plane {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Display {
+    plane: Plane,
+    mip: u8,
+}
+
 type Pair = (ImageId, Option<ImageId>);
 
 #[derive(Default)]
 pub(super) struct Channels {
     ready: Option<View>,
-    pending: Option<(Plane, Arc<()>)>,
+    pending: Option<Arc<()>>,
     failed: bool,
 }
 
 struct View {
     pair: Pair,
-    plane: Plane,
+    display: Display,
     layers: [Option<Arc<RenderImage>>; 2],
 }
 
@@ -55,8 +63,23 @@ impl Channels {
         self.ready.as_ref().filter(|view| Some(view.pair) == pair)
     }
 
-    pub(super) fn plane(&self, pair: Option<Pair>) -> Plane {
-        self.view(pair).map_or(Plane::Color, |view| view.plane)
+    fn display(&self, pair: Option<Pair>) -> Display {
+        self.view(pair)
+            .map_or_else(Display::default, |view| view.display)
+    }
+
+    pub(super) fn point_image(
+        &self,
+        pair: Option<Pair>,
+        p: &Photo,
+        side: usize,
+    ) -> (Arc<RenderImage>, Plane) {
+        let display = self.display(pair);
+        if display.mip > 0 {
+            (self.image(pair, p, side), Plane::Color)
+        } else {
+            (p.image.clone(), display.plane)
+        }
     }
 
     pub(super) fn image(&self, pair: Option<Pair>, p: &Photo, side: usize) -> Arc<RenderImage> {
@@ -107,33 +130,40 @@ fn layer(image: &RenderImage, offset: usize, ticket: &Weak<()>) -> Option<Arc<Re
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(result)])))
 }
 
-fn select(app: &mut StudioApp, pair: Pair, plane: Plane, cx: &mut Context<StudioApp>) {
+fn select(
+    app: &mut StudioApp,
+    pair: Pair,
+    expected: Display,
+    display: Display,
+    cx: &mut Context<StudioApp>,
+) {
     let Some(scope) = OutputScope::capture(app) else {
         return;
     };
     let b = &mut app.editor.outputs;
     if b.channels.pending.is_some()
         || b.pick_sources() != Some(pair)
-        || b.channels.plane(Some(pair)) == plane
+        || b.channels.display(Some(pair)) != expected
+        || expected == display
     {
         return;
     }
     let Some(p) = b.loaded.as_ref().and_then(|loaded| loaded.photo.as_ref()) else {
         return;
     };
-    if !available(b, p) {
+    if !available(b, p) || display.mip > mip::max_level(b, p) {
         return;
     }
-    let Some(offset) = plane.offset() else {
+    if display == Display::default() {
         b.channels.clear(cx);
         cx.notify();
         return;
-    };
+    }
     let reference = b.reference_photo(p).map(|r| r.image.clone());
     let proposed = p.image.clone();
     let ticket = Arc::new(());
     let current = Arc::downgrade(&ticket);
-    b.channels.pending = Some((plane, ticket));
+    b.channels.pending = Some(ticket);
     b.channels.failed = false;
     cx.notify();
     cx.spawn(async move |app, cx| {
@@ -141,14 +171,19 @@ fn select(app: &mut StudioApp, pair: Pair, plane: Plane, cx: &mut Context<Studio
         let result = cx
             .background_executor()
             .spawn(async move {
-                let right = layer(&proposed, offset, &worker)?;
+                let prepare = |image: &RenderImage| match (display.mip, display.plane.offset()) {
+                    (0, Some(offset)) => layer(image, offset, &worker),
+                    (0, None) => None,
+                    (level, offset) => mip::layer(image, level, offset, &worker),
+                };
+                let right = prepare(&proposed)?;
                 let left = match reference {
-                    Some(reference) => Some(layer(&reference, offset, &worker)?),
+                    Some(reference) => Some(prepare(&reference)?),
                     None => None,
                 };
                 Some(View {
                     pair,
-                    plane,
+                    display,
                     layers: [left, Some(right)],
                 })
             })
@@ -162,7 +197,7 @@ fn select(app: &mut StudioApp, pair: Pair, plane: Plane, cx: &mut Context<Studio
                 .channels
                 .pending
                 .as_ref()
-                .is_some_and(|(_, t)| current.as_ptr() == Arc::as_ptr(t))
+                .is_some_and(|t| current.as_ptr() == Arc::as_ptr(t))
             {
                 return;
             }
@@ -187,12 +222,16 @@ pub(super) fn controls(
     b: &Browser,
     scope: &Option<OutputScope>,
     cx: &mut Context<StudioApp>,
-) -> Div {
-    let mut bar = row().gap(px(2.)).px_1();
+) -> impl IntoElement {
+    let mut bar = row()
+        .id("still-display-controls")
+        .gap(px(2.))
+        .px_1()
+        .overflow_x_scroll();
     let Some(pair) = b.pick_sources() else {
         return bar;
     };
-    let active = b.channels.plane(Some(pair));
+    let active = b.channels.display(Some(pair));
     let busy = b.channels.pending.is_some();
     for (p, id, title, tip, width) in [
         (
@@ -215,7 +254,7 @@ pub(super) fn controls(
     ] {
         bar = bar.child(repeat::measure(
             id,
-            tool(id, title, p == active)
+            tool(id, title, p == active.plane)
                 .px_0()
                 .w(px(width))
                 .justify_center()
@@ -223,15 +262,56 @@ pub(super) fn controls(
                 .opacity(if busy { 0.6 } else { 1. })
                 .tooltip(crate::app::perf::tip(tip))
                 .on_click(OutputScope::click(scope, cx, move |app, _, cx| {
-                    select(app, pair, p, cx)
+                    select(app, pair, active, Display { plane: p, ..active }, cx)
                 })),
             cx,
         ));
     }
+    let max_level = b
+        .loaded
+        .as_ref()
+        .and_then(|d| d.photo.as_ref())
+        .map_or(0, |p| mip::max_level(b, p));
+    if max_level > 0 {
+        let mut step = |id, title, level, allowed| {
+            repeat::measure(
+                id,
+                tool(id, title, false)
+                    .w(px(19.))
+                    .px_0()
+                    .justify_center()
+                    .flex_none()
+                    .opacity(if allowed && !busy { 1. } else { 0.4 })
+                    .tooltip(crate::app::perf::tip(
+                        "Source mip estimate · Box-filtered preview before Unity import. The pixel probe and 1:1 refer to the original image.",
+                    ))
+                    .on_click(OutputScope::click(scope, cx, move |app, _, cx| {
+                        if allowed {
+                            select(app, pair, active, Display { mip: level, ..active }, cx)
+                        }
+                    })),
+                cx,
+            )
+        };
+        bar = bar
+            .child(step(
+                "preview-mip-previous",
+                "−",
+                active.mip.saturating_sub(1),
+                active.mip > 0,
+            ))
+            .child(label(format!("Source mip {}", active.mip)).flex_none())
+            .child(step(
+                "preview-mip-next",
+                "+",
+                active.mip + 1,
+                active.mip < max_level,
+            ));
+    }
     if busy {
-        bar = bar.child(label("Preparing channel…").min_w_0().truncate());
+        bar = bar.child(label("Preparing…").min_w_0().truncate());
     } else if b.channels.failed {
-        bar = bar.child(label("Channel unavailable").min_w_0().truncate());
+        bar = bar.child(label("Preview unavailable").min_w_0().truncate());
     }
     bar
 }
@@ -282,12 +362,15 @@ mod tests {
         let state = Channels {
             ready: Some(View {
                 pair,
-                plane: Plane::Alpha,
+                display: Display {
+                    plane: Plane::Alpha,
+                    mip: 0,
+                },
                 layers: [Some(reduced), None],
             }),
             ..Default::default()
         };
-        assert_eq!(state.plane(Some(pair)), Plane::Alpha);
-        assert_eq!(state.plane(Some((image.id, None))), Plane::Color);
+        assert_eq!(state.display(Some(pair)).plane, Plane::Alpha);
+        assert_eq!(state.display(Some((image.id, None))).plane, Plane::Color);
     }
 }

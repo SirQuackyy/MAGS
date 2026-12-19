@@ -68,19 +68,17 @@ struct Layer {
 
 impl Layer {
     fn new(
-        p: &Photo,
+        image: Arc<RenderImage>,
         grid: Grid,
         clip: (f32, f32),
         height: f32,
         budget: &mut usize,
         plane: channels::Plane,
     ) -> Option<Self> {
-        let size = p.image.size(0);
+        let size = image.size(0);
         let (w, h) = (usize::from(size.width), usize::from(size.height));
         let stride = w.checked_mul(4)?;
-        if !matches!(p.source, PixelSource::Image)
-            || p.image.as_bytes(0)?.len() != stride.checked_mul(h)?
-        {
+        if image.as_bytes(0)?.len() != stride.checked_mul(h)? {
             return None;
         }
         let (xs, ys) = grid.edges();
@@ -88,7 +86,7 @@ impl Layer {
         let y = spans(ys, h, (0., height))?;
         *budget = budget.checked_sub(x.len().checked_mul(y.len())?)?;
         Some(Self {
-            image: p.image.clone(),
+            image,
             x,
             y,
             stride,
@@ -142,13 +140,17 @@ impl View {
         {
             return None;
         }
-        let plane = b.channels.plane(b.pick_sources());
+        let pair = b.pick_sources();
         let mut budget = MAX_CELLS;
         let mut layers = [None, None];
         for (side, photo, clip) in [(0, other, (0., split)), (1, Some(p), (split, area.0))] {
             if clip.1 > clip.0 {
-                let image = photo?;
-                let grid = Grid::new(image, area, zoom, offset, mode)?;
+                let photo = photo?;
+                if !matches!(photo.source, PixelSource::Image) {
+                    return None;
+                }
+                let grid = Grid::new(photo, area, zoom, offset, mode)?;
+                let (image, plane) = b.channels.point_image(pair, photo, side);
                 layers[side] = Some(Layer::new(image, grid, clip, area.1, &mut budget, plane)?);
             }
         }
