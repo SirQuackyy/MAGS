@@ -15,7 +15,7 @@ pub(super) struct Preview {
     pub(super) prefab: String,
     pub(super) root: PathBuf,
     pub(super) timeline: Option<Timeline>,
-    pub(super) framing_size: Option<[f64; 3]>,
+    pub(super) framing: Option<Framing>,
     pub(super) source: &'static str,
 }
 
@@ -35,7 +35,7 @@ impl Preview {
         reply: Value,
         gif: bool,
     ) -> Result<Self> {
-        let framing_size = framing_size(&reply);
+        let framing = Framing::from_reply(&reply);
         let capture = Capture::compose(
             root,
             root,
@@ -53,7 +53,7 @@ impl Preview {
         Ok(Self {
             capture,
             timeline,
-            framing_size,
+            framing,
             prefab,
             root: root.to_path_buf(),
             source: "Unity VFX preview",
@@ -61,12 +61,36 @@ impl Preview {
     }
 }
 
-// The bridge reports the box it used to frame the camera at the latest sample.
-fn framing_size(reply: &Value) -> Option<[f64; 3]> {
-    let axes = reply.pointer("/bounds/size")?.as_array()?;
-    let [x, y, z] = axes.as_slice() else { return None };
-    let size = [x.as_f64()?, y.as_f64()?, z.as_f64()?];
-    size.iter().all(|axis| axis.is_finite() && *axis > 0.).then_some(size)
+pub(super) struct Framing {
+    size: [f64; 3],
+    requested_samples: bool,
+    radius_limited: bool,
+}
+
+impl Framing {
+    fn from_reply(reply: &Value) -> Option<Self> {
+        let bounds = reply.get("bounds")?;
+        let [x, y, z] = bounds.get("size")?.as_array()?.as_slice() else { return None };
+        let size = [x.as_f64()?, y.as_f64()?, z.as_f64()?];
+        let scope = bounds.get("scope").and_then(Value::as_str);
+        if !size.iter().all(|axis| axis.is_finite() && *axis > 0.)
+            || !matches!(scope, None | Some("requested_samples"))
+        {
+            return None;
+        }
+        Some(Self {
+            size,
+            requested_samples: scope == Some("requested_samples"),
+            radius_limited: bounds.get("radius_limited").and_then(Value::as_bool).unwrap_or(false),
+        })
+    }
+
+    pub(super) fn caption(&self) -> String {
+        let [x, y, z] = self.size;
+        let scope = if self.requested_samples { "across sampled frames" } else { "at last sample" };
+        let limit = if self.radius_limited { " · wide effects may be cropped" } else { "" };
+        format!("Camera framing {scope} · X {x:.2} · Y {y:.2} · Z {z:.2} units{limit}")
+    }
 }
 
 /// The final sample is displayed for one more sampling interval before looping.
@@ -172,7 +196,16 @@ mod tests {
     #[test]
     fn framing_size_is_optional_and_requires_three_positive_dimensions() {
         use serde_json::json;
-        assert_eq!(framing_size(&json!({"bounds": {"size": [1.5, 2, 3]}})), Some([1.5, 2., 3.]));
+        let legacy = Framing::from_reply(&json!({"bounds": {"size": [1.5, 2, 3]}})).unwrap();
+        assert_eq!(legacy.caption(), "Camera framing at last sample · X 1.50 · Y 2.00 · Z 3.00 units");
+        let sampled = Framing::from_reply(&json!({
+            "bounds": {"size": [1.5, 2, 3], "scope": "requested_samples", "radius_limited": true}
+        })).unwrap();
+        assert_eq!(sampled.caption(),
+            "Camera framing across sampled frames · X 1.50 · Y 2.00 · Z 3.00 units · wide effects may be cropped");
+        assert!(Framing::from_reply(&json!({
+            "bounds": {"size": [1, 2, 3], "scope": "unknown"}
+        })).is_none());
         for reply in [
             json!({}),
             json!({"bounds": {"size": [1, 2]}}),
@@ -181,7 +214,7 @@ mod tests {
             json!({"bounds": {"size": [0, 2, 3]}}),
             json!({"bounds": {"size": [1, -2, 3]}}),
         ] {
-            assert_eq!(framing_size(&reply), None, "{reply}");
+            assert!(Framing::from_reply(&reply).is_none(), "{reply}");
         }
     }
 

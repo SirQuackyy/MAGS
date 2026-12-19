@@ -388,7 +388,20 @@ namespace Studio.AgentBridge
             {
                 inst = (GameObject)PrefabUtility.InstantiatePrefab(prefab, scene);
                 ParticleSystem[] systems = inst.GetComponentsInChildren<ParticleSystem>(true);
-                ParticleSystem top = systems.FirstOrDefault(p => p.transform.parent == null || p.transform == inst.transform) ?? systems[0];
+                var renderers = inst.GetComponentsInChildren<ParticleSystemRenderer>(true);
+                for (int i = 0; i < systems.Length; i++)
+                {
+                    var system = systems[i];
+                    if (!system.useAutoRandomSeed) continue;
+                    // Restart both passes from the same seed without changing the prefab.
+                    system.useAutoRandomSeed = false;
+                    system.randomSeed = (uint)i + 1;
+                }
+                var roots = systems.Where(system =>
+                {
+                    var parent = system.transform.parent;
+                    return parent == null || parent.GetComponentInParent<ParticleSystem>(true) == null;
+                }).ToArray();
                 camGo = EditorUtility.CreateGameObjectWithHideFlags("VfxPreviewCamera", HideFlags.HideAndDontSave, typeof(Camera));
                 SceneManager.MoveGameObjectToScene(camGo, scene);
                 Camera cam = camGo.GetComponent<Camera>();
@@ -399,11 +412,20 @@ namespace Studio.AgentBridge
                 cam.backgroundColor = bg;
                 cam.fieldOfView = 45f;
 
-                // frame on the effect around its longest sample
-                top.Simulate(times.Max(), true, true, true);
+                // Keep a single camera across the requested samples, including an empty tail.
                 Bounds b = new Bounds(inst.transform.position, Vector3.one * 0.5f);
-                foreach (var r in inst.GetComponentsInChildren<ParticleSystemRenderer>(true)) b.Encapsulate(r.bounds);
-                float radius = Mathf.Clamp(b.extents.magnitude, 0.5f, 30f);
+                foreach (float time in times)
+                {
+                    Simulate(roots, time);
+                    foreach (var renderer in renderers)
+                    {
+                        if (renderer.enabled && renderer.gameObject.activeInHierarchy)
+                            b.Encapsulate(renderer.bounds);
+                    }
+                }
+                float measuredRadius = b.extents.magnitude;
+                const float maxRadius = 30f;
+                float radius = Mathf.Clamp(measuredRadius, 0.5f, maxRadius);
                 float dist = radius / Mathf.Sin(cam.fieldOfView * 0.5f * Mathf.Deg2Rad) * 1.1f;
                 Quaternion view = Quaternion.Euler(15f, -25f, 0f);
                 cam.transform.SetPositionAndRotation(b.center - view * Vector3.forward * dist, view);
@@ -412,7 +434,7 @@ namespace Studio.AgentBridge
 
                 for (int i = 0; i < times.Count; i++)
                 {
-                    top.Simulate(times[i], true, true, true);
+                    Simulate(roots, times[i]);
                     string outPath = Path.Combine(BridgePaths.Shots, id + "_" + i.ToString("D2") + ".png");
                     AtomicFile.TryDelete(outPath);
                     ScreenshotCommand.RenderToPng(cam, size, size, outPath);
@@ -423,7 +445,13 @@ namespace Studio.AgentBridge
                     ["prefab"] = prefabPath,
                     ["frames"] = frames,
                     ["size"] = size,
-                    ["bounds"] = new JObject { ["center"] = new JArray(b.center.x, b.center.y, b.center.z), ["size"] = new JArray(b.size.x, b.size.y, b.size.z) },
+                    ["bounds"] = new JObject
+                    {
+                        ["center"] = new JArray(b.center.x, b.center.y, b.center.z),
+                        ["size"] = new JArray(b.size.x, b.size.y, b.size.z),
+                        ["scope"] = "requested_samples",
+                        ["radius_limited"] = measuredRadius > maxRadius,
+                    },
                     ["textures"] = TextureSizes(inst),
                 };
             }
@@ -433,6 +461,11 @@ namespace Studio.AgentBridge
                 if (camGo != null) UnityEngine.Object.DestroyImmediate(camGo);
                 EditorSceneManager.ClosePreviewScene(scene);
             }
+        }
+
+        static void Simulate(ParticleSystem[] roots, float time)
+        {
+            foreach (var system in roots) system.Simulate(time, true, true, true);
         }
 
         static JArray TextureSizes(GameObject inst)
