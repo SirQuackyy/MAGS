@@ -93,7 +93,26 @@ def report(text):
     return result
 
 
+def sustained_motion(paints, target_fps):
+    # Release and wrong-focus phases should be still. Opposed keys cancel
+    # translation, but the mouse continues to rotate during that phase.
+    moving = ("forward", "diagonal", "strafe", "back", "left", "opposed", "forward-again", "held")
+    rates = {phase: paints[phase]["min_rolling_second"] for phase in moving}
+    passed = all(rate is not None and rate >= target_fps for rate in rates.values())
+    return dict(target_fps=target_fps, rolling_second_floors=rates, passed=passed)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
-    print(json.dumps(report(parser.parse_args().log.read_text()), indent=2))
+    parser.add_argument("--minimum-fps", type=int, help="Require this many changed paints in every rolling second of motion")
+    args = parser.parse_args()
+    if args.minimum_fps is not None and args.minimum_fps < 1:
+        parser.error("--minimum-fps must be positive")
+    paints = report(args.log.read_text())
+    if args.minimum_fps is None:
+        print(json.dumps(paints, indent=2))
+    else:
+        acceptance = sustained_motion(paints, args.minimum_fps)
+        print(json.dumps(dict(acceptance=acceptance, phases=paints), indent=2))
+        raise SystemExit(0 if acceptance["passed"] else 1)

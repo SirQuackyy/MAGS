@@ -530,12 +530,12 @@ python3 -B "$fly/check.py" stop "$lab" --pid "$pid" || exit 1
 for mode in home lighting; do
   dir="$out/$mode"
   python3 -B "$fly/flight.py" "$lab" --pid "$pid" --log "$dir/input.log" > "$dir/verified.json" || exit 1
-  python3 -B "$fly/paints.py" "$dir/input.log" > "$dir/paints.json" || exit 1
+  python3 -B "$fly/paints.py" "$dir/input.log" --minimum-fps 30 > "$dir/paints.json" || exit 1
 done
 python3 -B -m unittest discover -s "$fly" -p 'test_*.py'
 ~~~
 
-The pose check matches Unity sequence, capture time and camera acknowledgement to GPUI observations. The paint check counts only distinct byte-changing frames, with one rolling window per millisecond. Keep the first and last gaps, age, input acknowledgement latency, dropped sequence numbers and peak process memory alongside the minimum frame rate. A changed GPUI paint is a software measurement. Physical input-to-display latency and uniform refresh timing require separate evidence.
+The pose check matches Unity sequence, capture time and camera acknowledgement to GPUI observations. The paint check counts only distinct byte-changing frames, with one rolling window per millisecond. The threshold check retains its report on failure. It checks each moving phase and the complete hold. Keep the first and last gaps, age, input acknowledgement latency, dropped sequence numbers and peak process memory alongside the minimum frame rate. A changed GPUI paint is a software measurement. Physical input-to-display latency and uniform refresh timing require separate evidence.
 
 ## Linked model comparison
 

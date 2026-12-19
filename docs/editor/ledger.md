@@ -3082,3 +3082,26 @@ A signed native macOS replay at P186 followed the recorded Workflow event to the
 ### Save the selected additive scene through the native picker · P187 acceptance
 
 Signed P186 macOS product `f41d1cec` dispatched Cmd+Shift+S to live Unity 6000.5.10f1 arm64 in the disposable lab. The first attempt timed out while Unity's native panel held its main thread. An independently targeted macOS accessibility press later cancelled that original panel and produced the original cancellation receipt. A separate explicit Save As then accepted a unique name through the native panel and returned a successful MAGS receipt in 16.7 s. A Unity main-thread read verified that North Pier stayed active and dirty, the selected additive scene saved cleanly under the new name with the edited object, and both original scene files retained their exact hashes. See `pass100/hierarchy-move-p182/native-scene-save/fresh/{verified.json,app.log}`. This passes the covered native Save As action. The all-scenes prompts and the other M08 cases remain open.
+
+### Pause attached Unity writes until the original receipt is known · P188
+
+Baseline `88415102`. Product `f4814dba2b3949a72e454fff1d5bf9f006fe50c5`. Integrated verification and signed macOS payload from `0770caa2db33eff9f85c4e7ea20fba4290ba2f4a`. A guarded write reaches an unresolved state after a picked-up timeout, an interrupted or malformed receipt, or contradictory full and minimal receipts. Active editing stays paused. Recheck reads the original result under the same project and Unity session. A successful pre-pickup withdrawal or an explicit rejection keeps its normal error path. Scene Save waits for the same attachment and original receipt.
+
+The locked offline core suite passed 1,381 tests with 10 ignored, plus one scheduler ownership integration test. The locked desktop suite passed 1,120 tests. Five signed macOS input replays with a synthetic protocol-1 peer read the original receipt, exercised timeout and conflict, scope change on reload and Editor restart. The conflict, timeout and receipt scenarios each issued one Unity write. Reload and restart issued zero. See `pass100/receipt-p188/{combined-source.sha,core-final.log,combined-desktop.log,payload.json,connection-input}`. The enclosing runner rejected an unrelated motion hold above its allowed duration before running the five cases. The case reports carry separate results. Live Editor receipt conflicts and cross-platform IPC remain open.
+
+### Inspect an animation pose by clicking its sheet beside Scene · P189
+
+Product `c346c550aab22e20397b00eef5c2434ccf38c4d1`. The same verified sheet supports full-sheet inspection, angle and time controls, and choosing a pose directly. Click coordinates follow the zoomed image and letterboxing. Headers, gutters, inactive focus and panning preserve the prior selection. Review links back to the producing Workflow event.
+
+Signed macOS input at `0770caa2db33eff9f85c4e7ea20fba4290ba2f4a` selected the exact side-view pose through the angle and time controls, then selected a different exact pose through a sheet click. The header click preserved the sheet, a replaced PNG was refused on refresh, and Close returned to the same saved event. The original fixture Git records, archived images and SQLite records matched. This used recorded captures and a saved offline Scene. It started no render, Unity command or agent. See `pass100/receipt-p188/motion-input/{verified.json,clicked-pose-beside-scene.png,input.log}`. Continuous scrub and application to the live Animator remain separate. Coverage remains 129 of 175.
+
+### Enforce the Scene flight frame floor with tools open · P190
+
+The signed macOS payload built from `0770caa2db33eff9f85c4e7ea20fba4290ba2f4a` attached to Unity 6000.5.10f1 arm64, URP 17.5.0 and Input System 1.20.0 in a fresh North Pier clone. Two independent sessions held right-click and moved with WASD while changing camera orientation for 36 seconds each. One used the Studio layout and one kept Lighting docked beside Scene. Each credited paint had a changed 1280 × 720 frame, a matched Unity camera receipt and a completed GPUI paint.
+
+| Active layout | Changed paints per second, average | Minimum in a rolling second | Longest change gap | p95 frame age | p95 motion receipt to paint | Dropped sequence numbers |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Studio | 46.97 | 43 | 50 ms | 26 ms | 41 ms | 3 |
+| Scene with Lighting | 46.55 | 43 | 51 ms | 26 ms | 46 ms | 4 |
+
+The two tests also exercised release and focus guards. Their Unity pose, capture and paint receipts passed the explicit 30 fps gate. The original scene and prefab file hashes matched. Peak sampled desktop RSS was 158.2 MiB and 160.6 MiB. Peak Unity RSS was 1,737.0 MiB and 1,767.4 MiB. See `pass100/performance-p190/{home,lighting}/{accepted.json,verified.json,payload.json,rss.log}` and `observer-seal.json`. This measures native GPUI-dispatched input through a real local Editor, with display scan-out and hardware input separately unverified. Two longer object sweeps stopped before recording a valid edit. See `endurance/handles/report.json` and `endurance-retry/handles/report.json`. The combined motion and performance group remains open.

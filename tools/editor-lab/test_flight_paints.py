@@ -1,5 +1,5 @@
 import unittest
-from fly.paints import report, minimum_second
+from fly.paints import minimum_second, report, sustained_motion
 
 
 class FrameTests(unittest.TestCase):
@@ -14,3 +14,17 @@ class FrameTests(unittest.TestCase):
                     "MAGS_DELTA 0 1 1\nMAGS_DELTA 1 2 1\nMAGS_FLIGHT_DONE"):
             with self.assertRaises(ValueError):
                 report(log)
+
+    def test_floor_uses_every_moving_phase_and_ignores_release(self):
+        moving = ("forward", "diagonal", "strafe", "back", "left", "opposed", "forward-again", "held")
+        paints = {phase: {"min_rolling_second": 30} for phase in moving}
+        paints["keys-up"] = {"min_rolling_second": None}
+        paints["escape"] = {"min_rolling_second": 0}
+        self.assertTrue(sustained_motion(paints, 30)["passed"])
+        paints["opposed"]["min_rolling_second"] = 29
+        result = sustained_motion(paints, 30)
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["rolling_second_floors"]["opposed"], 29)
+        paints["opposed"]["min_rolling_second"] = 30
+        paints["held"]["min_rolling_second"] = None
+        self.assertFalse(sustained_motion(paints, 30)["passed"])
