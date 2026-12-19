@@ -24,6 +24,7 @@ pub struct SoakUi {
     replay: Option<String>,
     runs: Vec<SoakRun>,
     selected: Option<String>,
+    exact_recording: bool,
     samples: Vec<SoakSample>,
     samples_available: bool,
     events: Vec<SoakEvent>,
@@ -46,6 +47,7 @@ impl Default for SoakUi {
             replay: None,
             runs: Vec::new(),
             selected: None,
+            exact_recording: false,
             samples: Vec::new(),
             samples_available: false,
             events: Vec::new(),
@@ -129,6 +131,18 @@ fn chart(id: &str, title: &str, unit: &str, series: &Series, color: u32) -> Div 
 }
 
 impl StudioApp {
+    pub(super) fn select_recorded_soak(&mut self, id: &str) {
+        let studio = self.backend.studio();
+        if !self.soak_ui.owner.owns(studio.as_ref()) {
+            self.soak_ui = SoakUi::default();
+            self.soak_ui.owner.bind(studio.as_ref());
+        }
+        self.soak_ui.exact_recording = true;
+        self.soak_ui.selected = Some(id.to_owned());
+        self.soak_ui.focused_finding = None;
+        self.refresh_soak(true);
+    }
+
     fn refresh_soak(&mut self, force: bool) {
         let now = studio_core::db::now_ms();
         let studio = self.backend.studio();
@@ -149,7 +163,9 @@ impl StudioApp {
                 self.soak_ui.selected = Some(cur);
             }
         }
-        if self.soak_ui.selected.as_ref().is_none_or(|id| !self.soak_ui.runs.iter().any(|r| &r.id == id)) {
+        if !self.soak_ui.exact_recording && self.soak_ui.selected.as_ref()
+            .is_none_or(|id| !self.soak_ui.runs.iter().any(|r| &r.id == id))
+        {
             self.soak_ui.selected = self.soak_ui.runs.first().map(|r| r.id.clone());
         }
         if let Some(run) = self.soak_ui.selected.as_ref().and_then(|id| self.soak_ui.runs.iter().find(|r| &r.id == id)) {
@@ -202,6 +218,7 @@ impl StudioApp {
             app.soak_ui.pending_start = None;
             match r {
                 Ok(id) => {
+                    app.soak_ui.exact_recording = false;
                     app.soak_ui.selected = Some(id.clone());
                     app.soak_ui.message = Some((ACCENT, format!("soak test {id} started — leave it running; this tab updates live")));
                 }
@@ -357,6 +374,7 @@ impl StudioApp {
                     .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} · {}", r.options.mode.label(), soak::fmt_dur(r.options.duration_min as f64 * 60.0))))
                     .when_some(worst, |d, w| d.child(chip(format!("worst: {w:?}").to_lowercase(), sev_color(w))))
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        this.soak_ui.exact_recording = false;
                         this.soak_ui.selected = Some(id.clone());
                         this.refresh_soak(true);
                         cx.notify();
@@ -476,6 +494,10 @@ impl StudioApp {
                     cx.notify();
                 }
             }))))
+            .when(ui.exact_recording && sel.is_none(), |d| {
+                d.child(sections.panel("Run review").child(div().text_xs().text_color(rgb(MUTED))
+                    .child("The recorded run is unavailable in this project. Choose a run from history to inspect it.")))
+            })
             .when_some(header, |d, h| {
                 d.child(sections.panel("Run review")
                     .child(h)

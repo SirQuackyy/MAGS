@@ -3,7 +3,7 @@
 use super::*;
 use crate::app::{
     editor::{
-        result_report::{recorded_result, recorded_tool, Document, Request},
+        result_report::{recorded_result, recorded_tool, soak_run, Document, Request},
         routes,
         shortcuts::Command,
         OutputScope,
@@ -30,6 +30,7 @@ pub(super) struct Recorded {
     submission_loading: bool,
     submission_error: bool,
     opened_tool: Option<(Tab, &'static str)>,
+    soak_run: Option<String>,
 }
 
 impl Recorded {
@@ -141,8 +142,15 @@ impl StudioApp {
             // Decode once per selection. The stored timeline cap is 12 KiB.
             // Do not infer a successful job from the transport status.
             let tool = recorded_tool(&e.title, thread.role);
-            let report = recorded_result(&e.title, &e.body, e.truncated, e.status.as_deref()==Some("completed"), thread.role)
-                .map_err(str::to_owned)
+            let result = recorded_result(
+                &e.title, &e.body, e.truncated, e.status.as_deref() == Some("completed"), thread.role,
+            );
+            let soak_run = if tool == Some("soak_report") {
+                result.ok().and_then(soak_run)
+            } else {
+                None
+            };
+            let report = result.map_err(str::to_owned)
                 .and_then(|body| Document::history(body, tool).map_err(|why| {
                     format!("Recorded text · {} bytes · {} lines. {why} Inputs and free text are hidden.",
                         body.len(), body.lines().count())
@@ -173,6 +181,7 @@ impl StudioApp {
                 submission_loading: false,
                 submission_error: false,
                 opened_tool: None,
+                soak_run,
             });
         }
         match &self.timeline_ui.saved_result.as_ref().unwrap().report {
@@ -387,13 +396,16 @@ impl StudioApp {
         let open_tool =
             route.map(|(tab, tool)| {
                 let ticket = ticket.clone();
-                let button = result_button("recorded-open-tool", "Open tool", MUTED);
+                let exact_soak = recorded.soak_run.clone();
+                let label = if exact_soak.is_some() { "Open recorded Soak run" } else { "Open tool" };
+                let button = result_button("recorded-open-tool", label, MUTED);
                 #[cfg(debug_assertions)]
                 let button =
                     crate::app::studio::tasks::mark_replay_target("recorded-open-tool", button, cx);
                 button.on_click(cx.listener(move |app, _, w, cx| {
                     if w.pending_input().is_some()
                         || !app.editor_unobstructed()
+                        || exact_soak.is_some() && (!w.is_window_active() || cx.active_window() != Some(w.window_handle()))
                         || !app.timeline_ui.saved_result.as_ref().is_some_and(|r| {
                             r.id == id && ticket.ptr_eq(&r.controls) && r.current(app)
                         })
@@ -403,6 +415,9 @@ impl StudioApp {
                     w.focus(&app.focus, cx);
                     app.editor_command(Command::Locate(tab, tool), cx);
                     if app.tool_is_open(tab, tool) {
+                        if let Some(run) = exact_soak.as_deref() {
+                            app.select_recorded_soak(run);
+                        }
                         if let Some(recorded) = &mut app.timeline_ui.saved_result {
                             recorded.opened_tool = Some((tab, tool));
                         }

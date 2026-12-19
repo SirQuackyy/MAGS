@@ -76,6 +76,31 @@ pub(in crate::app) fn recorded_tool(title: &str, role: studio_core::Role) -> Opt
         .filter(|id| studio_core::capability_catalog::tools().any(|known| known == *id) && role.may_call(id))
 }
 
+pub(in crate::app) fn soak_run(result: &str) -> Option<String> {
+    let value = unique_value(result)?;
+    let id = value.get("run")?.as_str()?;
+    if !value.get("stats").is_some_and(|stats| stats.is_null() || stats.is_object())
+        || !value.get("findings").is_some_and(serde_json::Value::is_array)
+    {
+        return None;
+    }
+    (!id.is_empty() && id.len() <= 128 && id.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).then(|| id.to_owned())
+}
+
+#[test]
+fn saved_soak_link_requires_one_local_run_identity_and_a_report() {
+    assert_eq!(soak_run(r#"{"run":"1797688800000-idle","stats":null,"findings":[]}"#).as_deref(), Some("1797688800000-idle"));
+    for rejected in [
+        r#"{"runs":[{"id":"1797688800000-idle"}]}"#,
+        r#"{"run":"../previous","stats":{},"findings":[]}"#,
+        r#"{"run":"a","run":"b","stats":{},"findings":[]}"#,
+        r#"{"run":"a","status":"failed"}"#,
+    ] {
+        assert!(soak_run(rejected).is_none());
+    }
+}
+
 fn bounded(s: &str, limit: usize) -> String {
     let mut chars = s.chars();
     let mut clipped: String = chars.by_ref().take(limit).collect();
