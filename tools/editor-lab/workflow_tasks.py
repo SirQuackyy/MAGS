@@ -290,7 +290,7 @@ def database(root, seed, tree, blob, revisions=None, recorded_tool=False, record
         rows = conn.execute("SELECT idea_id,task_id,role,status,deps,thread_id,attempts FROM tasks ORDER BY rowid")
         need([(i, t, r, s, parse(d), th, a) for i, t, r, s, d, th, a in rows] ==
              [(IDEA, t, r, s, deps, th, 0) for t, r, s, deps, th in tasks], "Tasks changed or restarted")
-        history_role = ("animation-rigging" if recorded_capture == "cutscene" else
+        history_role = ("animation-rigging" if recorded_capture in ("cutscene", "motion") else
                         "3d-modeling" if recorded_capture or recorded_tool == "shader-check"
                         else "unity-systems")
         need(conn.execute("SELECT idea_id,task_id,thread_id,role,retired FROM threads ORDER BY thread_id").fetchall()
