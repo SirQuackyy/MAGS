@@ -144,6 +144,7 @@ Status: **covered** (a tool existed), **added** (new in this pass), **human-only
 | open PR / GitHub issues | `list_issues` (engine.rs) | — | human-only | GitHub writes with the user's auth |
 | engine plumbing (startup, config, sessions, reports) | `main_merge_commit` (engine.rs) | — | n/a | not a user action |
 | discard / undo merge / merge into project / rewind / save point | `merge_to_main` (engine.rs) | — | human-only | destructive or commits on the user's branch |
+| Approve the displayed desktop merge | `merge_reviewed_to_main` (engine.rs) | — | human-only | Requires the base and head from the displayed diff and current merge evidence. |
 | engine plumbing (startup, config, sessions, reports) | `open` (engine.rs) | — | n/a | not a user action |
 | Open in Unity | `open_in_unity` (engine.rs) | — | n/a | opens the Editor GUI |
 | open PR / GitHub issues | `open_pr` (engine.rs) | — | human-only | GitHub writes with the user's auth |
