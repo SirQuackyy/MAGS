@@ -11,7 +11,7 @@ use anyhow::{bail, Context as _, Result};
 use gpui::{div, prelude::*, px, relative, rgb, Context, SharedString};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use studio_core::engine::Studio;
@@ -23,7 +23,21 @@ use studio_core::size_audit::lod::{self, LodPlan};
 use studio_core::size_audit::{self, ImportData, ImportFix, JournalEntry, Platform, SizeFinding};
 use studio_core::unity::{CallOptions, UnityBridge};
 
-type BuildView = (Option<BuildSizeReport>, Option<SizeDelta>, AddrReport, usize);
+struct BuildView {
+    latest: Option<BuildSizeReport>,
+    previous: Option<BuildSizeReport>,
+    delta: Option<SizeDelta>,
+    addressables: AddrReport,
+    journal: usize,
+}
+
+fn build_asset_path(path: &str) -> Option<PathBuf> {
+    let path = Path::new(path);
+    (path.starts_with("Assets")
+        && path.components().count() > 1
+        && path.components().all(|component| matches!(component, Component::Normal(_))))
+        .then(|| path.to_owned())
+}
 
 pub(super) struct SizeUi {
     platform: Platform,
@@ -31,7 +45,7 @@ pub(super) struct SizeUi {
     audited: Option<String>,
     error: Option<String>,
     confirm: Option<Arc<ImportReview>>,
-    build: Option<(Instant, BuildView)>,
+    build: Option<(Instant, Arc<BuildView>)>,
     owner: Owner<Studio>,
     activation: Arc<()>,
     in_flight: BTreeMap<PathBuf, &'static str>,
@@ -163,24 +177,59 @@ fn signed(d: i64) -> String {
 }
 
 impl StudioApp {
-    fn size_build_view(&mut self) -> Option<BuildView> {
-        let s = self.backend.studio()?;
-        if let Some((at, v)) = &self.size_ui.build {
+    fn size_build_view(&mut self) -> Option<Arc<BuildView>> {
+        let studio = self.size_owner()?;
+        if let Some((at, view)) = &self.size_ui.build {
             if at.elapsed() < Duration::from_secs(5) {
-                return Some(v.clone());
+                return Some(view.clone());
             }
         }
-        let root = s.paths.root.clone();
-        let latest = build_report::latest(&root, None);
-        let delta = latest.as_ref().and_then(|l| {
-            let same = build_report::load_reports(&root, Some(&l.target));
-            (same.len() >= 2).then(|| build_report::delta(&same[same.len() - 2], l, 8))
+        let root = &studio.paths.root;
+        // The user's global Unity Editor.log can describe another project.
+        let mut reports = build_report::load_reports(root, None);
+        let latest = reports.pop();
+        let previous = latest.as_ref().and_then(|report| {
+            reports.into_iter().rev().find(|earlier| earlier.target == report.target)
         });
-        let addr = addressables::report(&root, None);
-        let journal = size_audit::journal_entries(&root).len();
-        let v = (latest, delta, addr, journal);
-        self.size_ui.build = Some((Instant::now(), v.clone()));
-        Some(v)
+        let delta = previous.as_ref().zip(latest.as_ref()).map(|(before, after)| {
+            build_report::delta(before, after, 8)
+        });
+        let view = Arc::new(BuildView {
+            latest,
+            previous,
+            delta,
+            addressables: addressables::report(root, None),
+            journal: size_audit::journal_entries(root).len(),
+        });
+        self.size_ui.build = Some((Instant::now(), view.clone()));
+        Some(view)
+    }
+
+    fn size_asset_row(
+        &self,
+        view: &Arc<BuildView>,
+        id: (&'static str, usize),
+        path: &str,
+        value: String,
+        color: u32,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let source = view.clone();
+        let preview = self.editor_visible().then(|| build_asset_path(path)).flatten();
+        div().flex().items_center().flex_wrap().gap_2()
+            .child(div().text_xs().font_family(MONO).text_color(rgb(color)).child(value))
+            .child(div().flex_1().min_w_0().text_xs().font_family(MONO).text_color(rgb(TEXT)).child(path.to_owned()))
+            .when_some(preview, |row, path| {
+                row.child(button(id, "Preview source", ACCENT).on_click(cx.listener(move |app, _, _, cx| {
+                    if !app.size_ui.build.as_ref().is_some_and(|(_, current)| Arc::ptr_eq(current, &source)) {
+                        return;
+                    }
+                    let Some(studio) = app.size_owner() else { return };
+                    if app.output_root().as_ref() == Some(&studio.paths.root) {
+                        app.inspect_tool_files_at(vec![path.clone()], Some(0), "Current project source", cx);
+                    }
+                })))
+            })
     }
 
     fn size_owner(&self) -> Option<Arc<Studio>> {
@@ -329,22 +378,24 @@ impl StudioApp {
             self.size_ui.owner.bind(studio.as_ref());
         }
         let busy = studio.as_ref().and_then(|studio| self.size_busy(studio));
-        let Some((latest, delta, addr, journal)) = self.size_build_view() else { return div() };
+        let Some(view) = self.size_build_view() else { return div() };
+        let BuildView { latest, previous, delta, addressables: addr, journal } = view.as_ref();
         let ui = &self.size_ui;
         let mut col = div().flex().flex_col().gap_1();
 
         // ---- build breakdown
         col = col.child(section("BUILD SIZE BREAKDOWN"));
-        match &latest {
-            None => col = col.child(div().text_xs().text_color(rgb(MUTED)).child("No build report yet — build from the studio (per-asset sizes) or from Unity once (Editor.log Build Report).")),
+        match latest {
+            None => col = col.child(div().text_xs().text_color(rgb(MUTED))
+                .child("No size report for this project. Build from Studio to record per-asset sizes.")),
             Some(r) => {
                 col = col.child(div().text_xs().text_color(rgb(TEXT)).child(format!(
-                    "{} · {} · {} total · {} user assets · from {}",
+                    "{} · {} · {} · {} total · {} packed assets",
                     r.target,
                     super::perf::when(r.ts_ms),
-                    if r.total_bytes > 0 { fmt_bytes(r.total_bytes as f64) } else { "?".into() },
-                    fmt_bytes(r.assets_bytes as f64),
-                    if r.source == "bridge" { "the studio build" } else { "Editor.log" }
+                    if r.result.is_empty() { "Result unavailable" } else { &r.result },
+                    if r.total_bytes > 0 { fmt_bytes(r.total_bytes as f64) } else { "size unavailable".into() },
+                    fmt_bytes(r.assets_bytes as f64)
                 )));
                 let max = r.categories.values().copied().max().unwrap_or(1).max(1);
                 let mut cats: Vec<(&String, &u64)> = r.categories.iter().filter(|(_, b)| **b > 0).collect();
@@ -360,32 +411,33 @@ impl StudioApp {
                             .child(div().w(px(72.)).text_xs().font_family(MONO).text_color(rgb(TEXT)).child(fmt_bytes(*b as f64))),
                     );
                 }
-                for a in r.assets.iter().take(12) {
-                    col = col.child(
-                        div()
-                            .flex()
-                            .gap_1()
-                            .child(div().w(px(72.)).text_xs().font_family(MONO).text_color(rgb(TEXT)).child(fmt_bytes(a.bytes as f64)))
-                            .child(div().flex_1().min_w_0().truncate().text_xs().font_family(MONO).text_color(rgb(MUTED)).child(a.path.clone())),
-                    );
+                if !r.assets.is_empty() {
+                    col = col.child(div().text_xs().text_color(rgb(MUTED))
+                        .child("Largest packed assets · previews show the current project file."));
                 }
-                if let Some(d) = &delta {
-                    let color = if d.assets_delta > 0 { WARN } else { OK };
+                for (i, asset) in r.assets.iter().take(12).enumerate() {
+                    col = col.child(self.size_asset_row(&view, ("size-asset", i), &asset.path,
+                        fmt_bytes(asset.bytes as f64), MUTED, cx));
+                }
+                if let Some((before, change)) = previous.as_ref().zip(delta.as_ref()) {
+                    let color = if change.assets_delta > 0 { WARN } else { OK };
                     col = col.child(div().text_xs().text_color(rgb(color)).child(format!(
-                        "vs previous {} build: total {}, user assets {}{}",
-                        r.target,
-                        signed(d.total_delta),
-                        signed(d.assets_delta),
-                        d.categories.iter().take(3).map(|(c, v)| format!(" · {c} {}", signed(*v))).collect::<String>()
+                        "vs {} build from {} · total {} · packed assets {}{}",
+                        before.target, super::perf::when(before.ts_ms),
+                        signed(change.total_delta), signed(change.assets_delta),
+                        change.categories.iter().take(3).map(|(c, v)| format!(" · {c} {}", signed(*v))).collect::<String>()
                     )));
-                    for (p, before, after) in d.grown.iter().take(5) {
-                        col = col.child(div().text_xs().font_family(MONO).text_color(rgb(WARN)).child(format!("▲ {} → {}  {p}", fmt_bytes(*before as f64), fmt_bytes(*after as f64))));
+                    for (i, (path, old, new)) in change.grown.iter().take(5).enumerate() {
+                        col = col.child(self.size_asset_row(&view, ("size-grown", i), path,
+                            format!("{} → {} · {}", fmt_bytes(*old as f64), fmt_bytes(*new as f64), signed((*new - *old) as i64)), WARN, cx));
                     }
-                    for a in d.added.iter().take(5) {
-                        col = col.child(div().text_xs().font_family(MONO).text_color(rgb(WARN)).child(format!("+ {}  {}", fmt_bytes(a.bytes as f64), a.path)));
+                    for (i, asset) in change.added.iter().take(5).enumerate() {
+                        col = col.child(self.size_asset_row(&view, ("size-added", i), &asset.path,
+                            format!("Added · {}", fmt_bytes(asset.bytes as f64)), WARN, cx));
                     }
-                    for a in d.removed.iter().take(3) {
-                        col = col.child(div().text_xs().font_family(MONO).text_color(rgb(OK)).child(format!("− {}  {}", fmt_bytes(a.bytes as f64), a.path)));
+                    for asset in change.removed.iter().take(3) {
+                        col = col.child(div().text_xs().font_family(MONO).text_color(rgb(OK))
+                            .child(format!("Removed · {} · {}", fmt_bytes(asset.bytes as f64), asset.path)));
                     }
                 }
             }
@@ -417,7 +469,7 @@ impl StudioApp {
             })));
         }
         row = row.child(primary("sz-audit", busy.unwrap_or("Audit (Unity open)"), ACCENT).on_click(cx.listener(|this, _, _, cx| this.size_run_audit(cx))));
-        if journal > 0 {
+        if *journal > 0 {
             row = row.child(button("sz-undo", format!("Undo last fix ({journal} in history)"), WARN).on_click(cx.listener(|this, _, _, cx| this.size_undo(cx))));
         }
         col = col.child(row);
@@ -554,6 +606,14 @@ mod tests {
         assert!(ui.confirm.is_none());
         assert!(!Arc::ptr_eq(&previous, &ui.activation));
         assert_eq!(ui.in_flight.get(&root), Some(&"Auditing"));
+    }
+
+    #[test]
+    fn build_size_preview_only_accepts_project_asset_paths() {
+        assert_eq!(build_asset_path("Assets/Harbor/Beacon.png"), Some(PathBuf::from("Assets/Harbor/Beacon.png")));
+        for path in ["Assets", "Packages/com.example/Beacon.png", "Assets/../Secrets", "/Assets/Beacon.png"] {
+            assert_eq!(build_asset_path(path), None);
+        }
     }
 
     #[test]
