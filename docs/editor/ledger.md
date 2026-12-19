@@ -3115,3 +3115,14 @@ A separate 67.22-second GO/Undo/Cancel sweep selected the exact non-collider Pie
 The parallel-view split Game check verified GPUI focus and key capture, W and release, pause, single step, resume and stop against the local Unity Editor. Scene and Game had rolling paint floors of 35 and 26 during W. The corresponding floors during split activation were 21 and 17, and the first frame took 435 ms. See `pass100/performance-p190/split-current/{input.log,verified.json}`. The short Inspector sweep completed translation, rotation and orbit phases, then lost window focus during pan. The incomplete report carries no pass for sustained Inspector motion. See `pass100/performance-p190/sweep-short/inspector/report.json`.
 
 Separately, Unity 6000.5.10f1 arm64 compiled with zero errors or warnings. The actual Editor Console was log-only before and after testing. Triggering tests via the attached bridge produced 411 EditMode passes, four failures and 14 skips, plus two PlayMode passes. Three hierarchy assertions and one Save As assertion hit the Editor document guard while the exclusive bridge test job owned the Editor. The current direct Test Runner attempt did not start and provided no result. See `pass100/performance-p190/unity-verification/current-*.json`. Keep the longer Scene motion, Inspector, Game transport and platform gates open. Coverage remains 129 of 175.
+
+### Measure sustained local Scene motion · P191 follow-up
+
+The extended runs used the signed macOS build from `e5c31304459dfb7b3c03ce5319c60a7df5a55f94` attached to Unity 6000.5.10f1 arm64 with URP 17.5.0. The 47-object lab had two loaded scenes. Both runs recorded changed 1280 × 720 GPUI paints from gesture startup and verified the exact Unity object, camera poses, Undo and Cancel. Scene and prefab hashes matched after the runs.
+
+| Input route | Active duration | Lowest rolling second | Longest change gap | Max p95 frame age | Max p95 input or receipt to paint | Dropped sequences | Peak MAGS / Unity RSS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Scene handles and camera | 660.135 s | 34 | 87 ms | 31 ms | 48 ms | 13 | 174 / 2,082 MiB |
+| Inspector and camera | 577.553 s | 40 | 79 ms | 28 ms | 47 ms | 2 | 170 / 2,089 MiB |
+
+The individual rolling floors for Scene handles were Translate 34, Rotate 42, Scale 42, Orbit 43, Pan 44, Look 44, Fly 40 and Docked 42. For Inspector they were Translate 41, Rotate 42, Orbit 44, Pan 41, Look 42, Fly 40 and Docked 44. The longest Pan gaps including startup were 58 ms and 50 ms. The two Inspector commits took 211 ms and 90 ms, measured separately from paint cadence. Evidence is in `pass100/performance-p190/sweep-full/{handles,inspector}/report.json` and `pass100/performance-p190/sweep-full/verified-hashes.txt`. Sustained rolling motion passed in this project. Heavy-project stress, physical display timing, mixed DPI and the split Game gate remain open. Checklist coverage is 129 of 175.
