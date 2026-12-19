@@ -938,6 +938,36 @@ impl OutputScope {
             });
         }
     }
+
+    // These controls can activate from the keyboard as well as pointer input.
+    // Expire them whenever the displayed file changes, even within one set.
+    fn inspect<F>(
+        scope: &Option<Self>,
+        browser: &Browser,
+        cx: &Context<StudioApp>,
+        apply: F,
+    ) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static + use<F>
+    where
+        F: Fn(&mut StudioApp, &mut Window, &mut Context<StudioApp>) + 'static,
+    {
+        let visit = Arc::downgrade(&browser.decision_visit);
+        let scope = scope.clone();
+        let app = cx.weak_entity();
+        move |event, window, cx| {
+            let _ = app.update(cx, |app, cx| {
+                let outputs = &app.editor.outputs;
+                if scope.as_ref().is_some_and(|scope| scope.reviewing(app))
+                    && !outputs.confirm
+                    && outputs.pending.is_none()
+                    && visit.ptr_eq(&Arc::downgrade(&outputs.decision_visit))
+                    && (!matches!(event, gpui::ClickEvent::Keyboard(_))
+                        || window.is_window_active() && app.editor_unobstructed())
+                {
+                    apply(app, window, cx);
+                }
+            });
+        }
+    }
 }
 
 #[cfg(debug_assertions)]
@@ -1455,6 +1485,16 @@ fn tool(id: &'static str, title: impl Into<SharedString>, active: bool) -> gpui:
         .hover(|d| d.bg(rgb(0x405887)))
         .child(title.into())
 }
+
+fn inspect_control(control: gpui::Stateful<Div>, enabled: bool) -> gpui::Stateful<Div> {
+    control.when(enabled, |control| {
+        control.tab_index(0).focus(|d| {
+            d.bg(rgb(0x405887))
+                .border_1()
+                .border_color(rgb(0x95bbff))
+        })
+    })
+}
 fn transport(playing: bool, cx: &mut Context<StudioApp>) -> Div {
     let mut buttons = row().flex_none();
     for (id, title, command) in [
@@ -1933,7 +1973,9 @@ impl StudioApp {
             .and_then(|item| self.review_import_check(item, cx));
         let sprite_owner = self.editor.outputs.sprite_task.as_ref()
             .and_then(|_| crate::app::decisions::Owner::capture(self));
+        let unobstructed = self.editor_unobstructed();
         let b = &mut self.editor.outputs;
+        let inspect_enabled = unobstructed && b.pending.is_none() && !b.confirm;
         let left = if width < 970. { 166. } else { 216. };
         let right = if width < 970. { 210. } else { 267. };
         // In a side dock the file list and metadata share one slot. Use
@@ -2181,7 +2223,7 @@ impl StudioApp {
                     "Sample {index} of {} · {seconds:.3} s", b.saved_vfx_times.len()
                 ))))
             });
-        let mut info = div().flex_none().p_3().flex().flex_col().gap_3();
+        let mut info = div().tab_group().flex_none().p_3().flex().flex_col().gap_3();
         if let Some(install) = entry.and_then(|item| {
             Self::role_sheet_install_controls(b, self.editor.connected, item, &scope, cx)
         }) {
@@ -2194,7 +2236,6 @@ impl StudioApp {
         if let Some(item) = entry {
             if let Some(parent) = item.parent_submission() {
                 let saved = parent.review.as_ref().is_some_and(|r| r.status == ReviewStatus::Imported);
-                let visit=Arc::downgrade(&b.decision_visit);
                 let back=tool("return-submission", if saved { "‹  Back to import" } else { "‹  Back to submission" }, true);
                 #[cfg(debug_assertions)]
                 let back=b.order_hits.mark(back,0);
@@ -2205,11 +2246,8 @@ impl StudioApp {
                     } else {
                         "Read-only · Review the complete set on the submission."
                     }))
-                    .child(back.on_click(OutputScope::click(&scope, cx, move |s, _, cx| {
-                        let b=&s.editor.outputs;
-                        if visit.ptr_eq(&Arc::downgrade(&b.decision_visit)) && b.pending.is_none() && !b.confirm {
-                            s.select_output(parent.clone(),cx)
-                        }
+                    .child(inspect_control(back, inspect_enabled).on_click(OutputScope::inspect(&scope, b, cx, move |s, _, cx| {
+                        s.select_output(parent.clone(),cx)
                     })));
                 if let Some(owner) = item.parent_submission() {
                     if let Some(files) = owner
@@ -2220,21 +2258,19 @@ impl StudioApp {
                         let indices = b.loaded.as_ref().and_then(|l|l.comparison.as_ref())
                             .and_then(|c|c.sibling_order(&files)).unwrap_or_else(|| (0..files.len()).collect());
                         for idx in indices {
-                            let visit=Arc::downgrade(&b.decision_visit);
                             let next = owner.attachment(&files[idx]);
                             let current = next.same(item);
                             info = info.child(
-                                row()
+                                inspect_control(row()
                                     .id(("set-sibling", idx))
                                     .rounded_md()
                                     .p_2()
                                     .cursor_pointer()
                                     .bg(rgb(if current { BLUE } else { 0x303640 }))
                                     .hover(|d| d.bg(rgb(0x405887)))
-                                    .child(div().truncate().child(next.name()))
-                                    .on_click(OutputScope::click(&scope, cx, move |s, _, cx| {
-                                        let b=&s.editor.outputs;
-                                        if !current && visit.ptr_eq(&Arc::downgrade(&b.decision_visit)) && b.pending.is_none() && !b.confirm {
+                                    .child(div().truncate().child(next.name())), inspect_enabled && !current)
+                                    .on_click(OutputScope::inspect(&scope, b, cx, move |s, _, cx| {
+                                        if !current {
                                             s.select_output(next.clone(), cx)
                                         }
                                     })),
@@ -2438,13 +2474,12 @@ impl StudioApp {
                         let link = comparison.and_then(|c| c.media.link_label(&file.name));
                         let action = compared.map_or("Inspect", |v| v.action());
                         let change = compared.map(comparison::impact::difference).unwrap_or_default();
-                        let visit = Arc::downgrade(&b.decision_visit);
                         let attachment = item.attachment(file);
                         let entry = col().id(("included-file", i));
                         #[cfg(debug_assertions)]
                         let entry = b.order_hits.mark(entry, i + 2);
                         info = info.child(
-                            entry.p_2()
+                            inspect_control(entry.p_2()
                                 .rounded_md()
                                 .bg(rgb(0x303640))
                                 .cursor_pointer()
@@ -2459,12 +2494,9 @@ impl StudioApp {
                                     comparison::impact::size(u128::from(file.bytes)),
                                     file.sha256.chars().take(12).collect::<String>()
                                 )))
-                                .when_some(link, |row, link| row.child(label(link)))
-                                .on_click(OutputScope::click(&scope, cx, move |s, _, cx| {
-                                    let b = &s.editor.outputs;
-                                    if visit.ptr_eq(&Arc::downgrade(&b.decision_visit)) && b.pending.is_none() && !b.confirm {
-                                        s.select_output(attachment.clone(), cx)
-                                    }
+                                .when_some(link, |row, link| row.child(label(link))), inspect_enabled)
+                                .on_click(OutputScope::inspect(&scope, b, cx, move |s, _, cx| {
+                                    s.select_output(attachment.clone(), cx)
                                 })),
                         );
                     }
@@ -2673,8 +2705,9 @@ impl StudioApp {
                         } else {
                             b.split == ratio
                         };
-                        actions = actions.child(tool(id, name, selected).on_click(cx.listener(
-                            move |s, _, _, cx| {
+                        actions = actions.child(inspect_control(tool(id, name, selected), inspect_enabled)
+                            .on_click(OutputScope::inspect(&scope, b, cx,
+                            move |s, _, cx| {
                                 s.editor.outputs.split = ratio;
                                 cx.notify()
                             },
@@ -2845,7 +2878,7 @@ impl StudioApp {
                 })
                 .into_any_element()
         };
-        let mut heading = row().px_3().h(px(44.)).flex_none().child(
+        let mut heading = row().tab_group().px_3().h(px(44.)).flex_none().child(
             div()
                 .min_w_0()
                 .flex_1()
@@ -2860,8 +2893,8 @@ impl StudioApp {
         if let Some(owner) = parent {
             heading = heading.child(repeat::measure(
                 "source-output",
-                tool("source-output", format!("‹  {}", owner.name()), true)
-                    .on_click(OutputScope::click(&scope, cx, move |s, _, cx| s.select_output(owner.clone(), cx))),
+                inspect_control(tool("source-output", format!("‹  {}", owner.name()), true), inspect_enabled)
+                    .on_click(OutputScope::inspect(&scope, b, cx, move |s, _, cx| s.select_output(owner.clone(), cx))),
                 cx,
             ));
         } else if let Some(i) = selected.filter(|_| count > 1) {
@@ -2870,14 +2903,20 @@ impl StudioApp {
                 if next {
                     heading = heading.child(label(format!("{} / {count}", i + 1)))
                 }
-                let button = tool(id, txt, false)
-                    .when(b.recorded_animation_frames(), |button| {
-                        let action = if next { "Next processed frame" } else { "Previous processed frame" };
-                        button.tooltip(crate::app::perf::tip(format!(
-                            "{action} · {}", shortcuts::key(Command::Branch(next))
-                        )))
-                    })
-                    .on_click(OutputScope::click(&scope, cx,
+                let title = match (next, b.recorded_animation_frames()) {
+                    (true, true) => "Next processed frame",
+                    (false, true) => "Previous processed frame",
+                    (true, false) => "Next output",
+                    (false, false) => "Previous output",
+                };
+                let hint = if b.recorded_animation_frames() {
+                    format!("{title} · {}", shortcuts::key(Command::Branch(next)))
+                } else {
+                    title.to_owned()
+                };
+                let button = inspect_control(tool(id, txt, false), inspect_enabled)
+                    .tooltip(crate::app::perf::tip(hint))
+                    .on_click(OutputScope::inspect(&scope, b, cx,
                     move |s, _, cx| {
                         s.select_output(it.clone(), cx);
                         cx.notify()
@@ -2921,7 +2960,7 @@ impl StudioApp {
         }
         if compact && !b.confirm {
             heading = heading.child(
-                tool(
+                inspect_control(tool(
                     "asset-details",
                     if b.show_details {
                         "Files"
@@ -2931,8 +2970,8 @@ impl StudioApp {
                         "Details"
                     },
                     b.show_details,
-                )
-                .on_click(cx.listener(|s, _, _, cx| {
+                ), inspect_enabled)
+                .on_click(OutputScope::inspect(&scope, b, cx, |s, _, cx| {
                     let b = &mut s.editor.outputs;
                     b.show_details = !b.show_details;
                     b.drag = None;
