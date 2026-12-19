@@ -377,6 +377,7 @@ impl StudioApp {
                 e.layouts = fresh;
                 e.install_layout(fresh.active);
                 e.library.remember(old, fresh, &e.dock);
+                fresh.restore_dock_pages(&mut e.dock);
                 e.library.unsaved = false;
                 if old.active != fresh.active {
                     e.panel = if fresh.active == Mode::Playtest {
@@ -495,10 +496,10 @@ impl StudioApp {
                 // even when restoring a different snapshot of the same mode.
                 e.reconcile(false, cx);
                 target.apply(&mut e.layouts);
-                e.switch_layout(target.mode, false);
                 if !matches!(action, Action::Preset(_)) {
                     target.restore_dock_pages(&mut e.dock);
                 }
+                e.switch_layout(target.mode, false);
                 e.library.previous = if matches!(action, Action::Revert) {
                     None
                 } else {

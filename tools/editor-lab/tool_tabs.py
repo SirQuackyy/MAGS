@@ -27,6 +27,14 @@ def script(phase):
     return initial + [("tabs", s) for s in ("remove-materials", "removed", "restored", "switch-lighting", "visited")]
 
 
+def expect_front(layout, tool):
+    ids = layout["tools"][0].get("tabs", [])
+    if tool in ids[1:]:
+        layout["frontTabs"] = [[tool] + [None]*6, [None]*7, [None]*7]
+    else:
+        layout.pop("frontTabs", None)
+
+
 def named(layout):
     return dict(version=1, rows=[dict(name="Art desk", mode="Studio", activeTool="materials", ratios=layout["ratios"][0],
                 tool=layout["tools"][0], swapped=layout["swapped"][0], stacked=layout["stacked"][0],
@@ -86,6 +94,7 @@ def verify(phase, rows, previous, keys):
         layout = deepcopy(stable)
         if ids:
             layout["tools"][0]["tabs"] = list(ids)
+        expect_front(layout, "materials")
         if step == "saved":
             shelf = named(layout)
         if step in ("saved", "restored"):
@@ -156,6 +165,10 @@ def run(args, binary, out, root, previous, exe, before):
     for phase in KEYS:
         rows = base.launch(args, binary, out, root, phase)
         log = (out/f"{phase}.log").read_text(errors="replace")
+        if phase == "tabs-cold":
+            fronts = [json.loads(line.split(" ", 1)[1]) for line in log.splitlines()
+                      if line.startswith("MAGS_COLD_FRONTS ")]
+            need(fronts == [["materials"] + [None]*6], "Cold launch lost the pinned Materials page")
         keys = read_keys(phase, log)
         previous = verify(phase, rows, previous, keys)
         count += len(rows)
@@ -196,6 +209,7 @@ def keyboard_transfer(args, binary, out, root, previous, exe, before):
     after_layout = deepcopy(before_layout)
     after_layout["tools"][0]["tabs"] = ["materials"]
     after_layout["tools"][0]["contextTabs"] = ["lighting"]
+    expect_front(after_layout, "lighting")
     prefix = "MAGS_TOOL_TRANSFER_PREVIEW "
     previews = [json.loads(line.removeprefix(prefix))
                 for line in (out/f"{phase}.log").read_text().splitlines() if line.startswith(prefix)]
@@ -250,6 +264,8 @@ def pointer_reorder(args, binary, out, root, previous, exe, before, cross=False,
                 layout["tools"][0]["tabs"] = ["materials"] if cross else list(reversed(IDS))
                 if cross:
                     layout["tools"][0][destination] = ["lighting"]
+            if lower or reordered:
+                expect_front(layout, "lighting")
             need(row["layout"] == row["saved"] == event["layout"] == layout, "Unexpected layout write")
             need(event["tabs"] == layout["tools"][0]["tabs"], "Changed tab order")
             need((event["modified"] != start) == reordered, "Unexpected save during drag")

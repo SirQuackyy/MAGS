@@ -103,6 +103,7 @@ def verify(raw, phase, previous):
              and type(row["visit"]) is int and row["visit"] == visit, f"Wrong tool or visit at {where}")
         if step in CHANGES:
             order.reverse()
+            tabs.expect_front(layout, page)
         changed = row["modified"] != stamp
         need(type(row["modified"]) is str and row["modified"].isdigit()
              and changed == (step in CHANGES), f"Missing or unexpected preference write at {where}")

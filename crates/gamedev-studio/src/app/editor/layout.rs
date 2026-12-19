@@ -4,6 +4,7 @@ use super::*;
 pub(super) mod library;
 pub(super) mod rail;
 mod storage;
+mod pages;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -37,6 +38,8 @@ pub(super) struct Layouts {
     ratios: [Ratios; 3],
     #[serde(default)]
     pub(super) tools: [tool_dock::Placement; 3],
+    #[serde(default, rename = "frontTabs", skip_serializing_if = "pages::empty")]
+    front_tabs: [pages::FrontTabs; 3],
     #[serde(default)]
     swapped: [bool; 3],
     #[serde(default)]
@@ -101,6 +104,7 @@ impl Default for Layouts {
             windows: Default::default(),
             previews: Default::default(),
             tools: Default::default(),
+            front_tabs: Default::default(),
             swapped: [false; 3],
             stacked: [false; 3],
             wide_assets: false,
@@ -240,6 +244,7 @@ impl Editor {
             (Some(local), Some(template)) if local != template => inherited_layout(&local, &template),
             _ => Layouts::read(),
         };
+        self.layouts.restore_dock_pages(&mut self.dock);
         self.install_layout(self.layouts.active);
     }
 
@@ -247,6 +252,17 @@ impl Editor {
         self.persist_layout(true);
     }
     pub(super) fn persist_layout(&mut self, remember: bool) {
+        self.persist_with_front(remember, None);
+    }
+
+    // A drop can move the active tool before the next paint. Keep the old
+    // live pages intact until layout Undo has captured the outgoing groups.
+    pub(super) fn save_tab_drop(&mut self, tab: Tab) {
+        self.persist_with_front(true, Some(tab));
+        self.dock.remember_page(self.mode, self.layouts.tools[self.mode as usize], tab);
+    }
+
+    fn persist_with_front(&mut self, remember: bool, front: Option<Tab>) {
         let ratios = Ratios {
             left: self.split,
             right: self.right,
@@ -258,6 +274,7 @@ impl Editor {
         }
         self.layouts.ratios[self.mode as usize] = ratios;
         self.layouts.active = self.mode;
+        self.layouts.capture_dock_pages(&self.dock, front);
         match self.layout_path().and_then(|p| self.layouts.write(&p, false).ok()) {
             Some(previous) => {
                 if remember {
@@ -291,6 +308,9 @@ impl Editor {
         }
         self.install_layout(mode);
         self.save_layout();
+        if reset {
+            self.dock.restore_pages(mode, Default::default(), Default::default());
+        }
     }
     fn install_layout(&mut self, mode: Mode) {
         self.mode = mode;

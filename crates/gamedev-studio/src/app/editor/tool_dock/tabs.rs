@@ -758,7 +758,11 @@ fn apply_drop(
     e.dock.moving_tab = None;
     e.layouts.tools[e.mode as usize] = updated;
     target.group.scroll(&e.dock).scroll_to_item(index);
-    e.save_layout();
+    if app.tab == source.tab {
+        e.save_tab_drop(source.tab);
+    } else {
+        e.save_layout();
+    }
     cx.notify();
     true
 }

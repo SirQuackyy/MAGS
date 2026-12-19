@@ -37,6 +37,10 @@ def make():
             if step == "restored":
                 state["tools"][0]["tabs"].append("materials")
                 modified += 1
+            if state["tools"][0].get("tabs") == ["lighting", "materials"]:
+                state["frontTabs"] = [["materials"] + [None]*6, [None]*7, [None]*7]
+            else:
+                state.pop("frontTabs", None)
             shown = step in ("activate", "hover", "release")
             n = len(state["tools"][0].get("tabs", []))*2
             row = deepcopy(prior)
@@ -73,6 +77,15 @@ class ToolTabs(unittest.TestCase):
         self.assertEqual(final["page"], "lighting")
         self.assertEqual(final["named"]["rows"][0]["activeTool"], "materials")
         self.assertEqual(final["named"]["rows"][0]["name"], "Art desk")
+
+    def test_missing_front_on_disk_even_when_named_snapshot_is_intact(self):
+        for phase, step in [("tabs-pair", "placed"), ("tabs-cold", "initial"), ("tabs-cold", "restored")]:
+            with self.subTest(phase=phase, step=step), self.assertRaises(ValueError):
+                initial, phases = make()
+                row = next(r for r in phases[phase] if r["step"] == step)
+                for field in ("layout", "saved"):
+                    del row[field]["frontTabs"]
+                verify(initial, phases)
 
     def test_stale_tab_and_press_identity(self):
         for phase, step, patch in [

@@ -34,6 +34,11 @@ def sample():
                 current["modified"] = str(int(current["modified"]) + 1)
                 for name in ("layout", "saved"):
                     current[name]["tools"][0]["tabs"].reverse()
+                    if step == "restored" or current[name]["tools"][0]["tabs"][0] == "materials":
+                        active = "materials" if step == "restored" else "lighting"
+                        current[name]["frontTabs"] = [[active] + [None]*6, [None]*7, [None]*7]
+                    else:
+                        current[name].pop("frontTabs", None)
             row = deepcopy(current)
             first = row["layout"]["tools"][0]["tabs"][0] == "lighting"
             page = "materials" if step == "restored" else "lighting"

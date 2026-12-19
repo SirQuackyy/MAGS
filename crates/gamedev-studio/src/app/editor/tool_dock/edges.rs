@@ -317,7 +317,7 @@ pub(in crate::app::editor) fn overlay(
                     e.dock.moving = None;
                     if e.layouts.tools[e.mode as usize].can_keep_tab(tab)
                         && e.layouts.tools[e.mode as usize].tabs.set(tab, true) {
-                        e.save_layout();
+                        e.save_tab_drop(tab);
                     }
                     w.focus(&app.pane_focus(w), cx);
                     cx.notify();

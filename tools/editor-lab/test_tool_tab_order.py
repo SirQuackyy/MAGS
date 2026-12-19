@@ -25,6 +25,11 @@ def fixture():
                 current["modified"] = str(int(current["modified"]) + 1)
                 for name in ("layout", "saved"):
                     current[name]["tools"][0]["tabs"].reverse()
+                    if step == "restored" or current[name]["tools"][0]["tabs"][0] == "materials":
+                        active = "materials" if step == "restored" else "lighting"
+                        current[name]["frontTabs"] = [[active] + [None]*6, [None]*7, [None]*7]
+                    else:
+                        current[name].pop("frontTabs", None)
             row = deepcopy(current)
             row.update(phase=phase, edge="tabs", step=step, visit=visit, page=page, tool=page.title(),
                        tabs=hits if row["layout"]["tools"][0]["tabs"] == normal else hits[2:]+hits[:2],

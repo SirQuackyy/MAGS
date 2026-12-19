@@ -76,6 +76,12 @@ fn clean(root: &Path) -> bool {
 
 impl StudioApp {
     pub(super) fn check_tool_drag(&mut self, cx: &mut Context<Self>) {
+        // Sample before MAGS_EDITOR_START routes to Lighting on the first paint.
+        if std::env::var("MAGS_TOOL_DRAG_PHASE").as_deref() == Ok("tabs-cold") {
+            let e = &self.editor;
+            let fronts = e.dock.remembered_pages(e.mode, e.layouts.tools[e.mode as usize]);
+            println!("MAGS_COLD_FRONTS {}", json!(fronts.map(|t| t.map(|t| crate::app::nav::meta(t).id))));
+        }
         self._tasks.push(cx.spawn(async move |app, cx| {
             match replay(app, cx).await {
                 Ok(()) => println!("MAGS_TOOL_DRAG_DONE"),

@@ -848,7 +848,10 @@ impl Editor {
             layout::Layouts::default()
         };
         let ratios = layouts.current();
+        let mut dock = tool_dock::Dock::default();
+        layouts.restore_dock_pages(&mut dock);
         Self {
+            dock,
             enabled: enabled(),
             lab: lab(),
             preview_size: if lab().is_some() && std::env::var("MAGS_PREVIEW_SIZE").as_deref() == Ok("960x540") {
@@ -1782,6 +1785,8 @@ impl StudioApp {
                 next.layouts = e.layouts;
                 if !owner_changed {
                     next.dock.recover_front_tabs(&e.dock, next.layouts.tools);
+                } else {
+                    next.layouts.restore_dock_pages(&mut next.dock);
                 }
                 next.maximized = e.maximized;
                 next.bottom = e.bottom;
