@@ -796,7 +796,7 @@ The first source-length trim now preserves the artist clip while changing the Ti
 
 - [ ] Verify audible playback and bidirectional editing of supported tracks. Keep unsupported clips intact and preserve Codex history.
 - [x] Open the selected output device with its supported buffer, advance a silent mix, change gains, stop and reopen it. Verify Space, pause, resume and release on focus change in GPUI.
-- [ ] Check the mix with audible stems, changed files, alternate bindings and a physical output device. P160 verified play and resume on the Mac’s built-in CoreAudio output, Space pause and hold, focus loss without auto-resume, and same-size same-mtime source invalidation. See `pass100/story-voice-device-p160/verified.json`. P161 added Solo cue beside Scene and verified that the exact saved cue plays when a different clip is unavailable. Native Space replay began at 2.534 s, stopped at 6.534 s, and refused playback after a same-size, same-mtime source replacement. See `pass100/story-solo-p161/verified.json`. Listening or recorded signal and alternate bindings and devices remain open.
+- [ ] Check the mix with audible stems, changed files, alternate bindings and a physical output device. P160 verified play and resume on the Mac’s built-in CoreAudio output, Space pause and hold, focus loss without auto-resume, and same-size same-mtime source invalidation. See `pass100/story-voice-device-p160/verified.json`. P161 added Solo cue beside Scene and verified that the exact saved cue plays when a different clip is unavailable. Native Space replay began at 2.534 s, stopped at 6.534 s, and refused playback after a same-size, same-mtime source replacement. See `pass100/story-solo-p161/verified.json`. P162 replayed Shift+V on the signed Mac app, held the playhead under palette focus, and refused stale audio. See `pass100/story-solo-p161/remap/verified.json`. Listening or recorded signal and alternate devices remain open.
 
 Camera review can include selected axes while keeping script timing and interpolation. Twenty native observations exercised selective preview, staleness, Back and Discard using a simulated peer. Adjacent-frame inspection and moving a selected key are separate controls.
 
@@ -1021,6 +1021,8 @@ Space controls the native audio decoder in focused Review. Left and Right switch
 - [ ] Cover Timeline, Music, Codex and captured Game. Keep Ctrl/Cmd+K for palette, Shift+P with the primary modifier for Pause and Shift+S for Save As. Keep Git save point explicit.
 
 Camera key dragging passed the native control and capture runs on AZ. The first interrupted drag on AT remains recorded. BA adds six remappable shortcuts for frames, cues and keys. Cross-platform and full focus coverage remain open.
+
+P162 verified the Cutscenes Shift+V override with native key input. Space stayed idle after remapping. Palette focus and stale audio refused the mapped chord. See `pass100/story-solo-p161/remap/verified.json`.
 
 One native keyboard replay passed 60 observations with an in-memory clipboard and simulated IME. A second passed 65 routing observations and eight offline snap and cancellation cases. The separate direct tool key run stopped at Undo when the window deactivated. Do not credit that interrupted sequence or a physical IME.
 

@@ -2924,3 +2924,9 @@ Signed macOS input on disposable Git head `b2d1506b9760cf4f3e60efa5e6b6e95cc9772
 All 1,106 desktop tests and 216 executed media tests passed under the locked workspace and local release test profile. Twelve media tests were ignored. The signed desktop passed 396 native GPUI paint checks. See `pass100/story-solo-p161/{verified.json,run/solo-prepared.png,run/solo-playing.png,run/solo-changed.png,run/mutation.json,desktop-final.log,media.log,paint.log}`. The initial desktop result with the incorrect expected time and the first early waveform replacement observation are retained in the evidence directory.
 
 Coverage remains 129 of 175. Next, verify a non-default playback chord in the same tool, including wrong focus and disabled playback.
+
+### Remapped Cutscenes audition shortcut · P162
+
+Signed product `549cd148e21394be9e51546a7472d3c95af62c5d` on fixture `b2d1506b9760cf4f3e60efa5e6b6e95cc977249b`. With the fixture profile’s Space binding changed to Shift+V, native Space held the cue at 2.534 s, Shift+V started the built-in CoreAudio route and the second press held 5.188 s. The palette kept the key from resuming playback. Removing the selected fixture WAV produced the stale-source message, after which the remapped chord held its time and the device stayed idle. The first missing-file attempt used a copied fixture while preferences still resolved the original disposable root. The replay verified the open database’s project root before repeating the step. Restored WAV hashes and Git matched, and the saved Scene capture remained visible.
+
+See `pass100/story-solo-p161/remap/{verified.json,verify.py,playing.png,palette.png,refused.png}`. Coverage remains 129 of 175. Next, make retained Animator contact sheets easier to inspect beside Scene through verified angle and frame selection.
