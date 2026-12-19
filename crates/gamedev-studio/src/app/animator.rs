@@ -28,6 +28,7 @@ pub struct AnimatorUi {
     show_editor: bool,
     import: Option<Entity<TextInput>>,
     import_review: Option<ControllerReview>,
+    import_error: Option<String>,
     loaded_ms: i64,
     busy: Option<&'static str>,
     last: Option<Value>,
@@ -174,31 +175,46 @@ impl StudioApp {
     }
 
     fn review_controller(&mut self, cx: &mut Context<Self>) {
-        let Some(studio) = self.backend.studio() else { return };
+        self.animator_ui.import_error = None;
+        self.animator_ui.import_review = None;
+        let Some(studio) = self.backend.studio() else {
+            self.animator_ui.import_error = Some("Open a project before reviewing a controller.".into());
+            return;
+        };
         let source = self.animator_ui.import.as_ref().map(|e| e.read(cx).text.trim().to_owned()).unwrap_or_default();
         if !controller_source(&source) {
-            self.backend.log(Level::Warn, "animator", "Enter a controller path under Assets ending in .controller");
+            self.animator_ui.import_error = Some("Enter a controller path under Assets ending in .controller.".into());
             return;
         }
-        self.animator_ui.import_review = None;
+
         let owner = Arc::downgrade(&studio);
-        self.run_animator_job(
-            "Reading controller…",
-            async move {
+        self.animator_ui.busy = Some("Reading controller…");
+        self.run_bg("animator", async move {
+            let result = async {
                 let name = next_import_name(&studio.paths.root, &source)?;
                 let mut spec = studio.animator_inspect(&source, &name).await?;
                 spec.name = name;
-                Ok(ControllerReview { owner, source, spec })
-            },
-            cx,
-            |app, review: ControllerReview| {
-                if app.backend.studio().is_some_and(|s| Weak::ptr_eq(&review.owner, &Arc::downgrade(&s))) {
+                anyhow::Ok(spec)
+            }.await;
+            Ok((owner, source, result))
+        }, cx, |app, (owner, source, result)| {
+            app.animator_ui.busy = None;
+            if !app.backend.studio().is_some_and(|s| Weak::ptr_eq(&owner, &Arc::downgrade(&s))) {
+                return;
+            }
+            match result {
+                Ok(spec) => {
                     app.animator_ui.layer = 0;
                     app.animator_ui.node = None;
-                    app.animator_ui.import_review = Some(review);
+                    app.animator_ui.import_review = Some(ControllerReview { owner, source, spec });
                 }
-            },
-        );
+                Err(error) => {
+                    let message = format!("Could not read the controller. {error:#}");
+                    app.backend.log(Level::Error, "animator", message.clone());
+                    app.animator_ui.import_error = Some(message);
+                }
+            }
+        });
     }
 
     fn save_controller_review(&mut self, cx: &mut Context<Self>) {
@@ -212,12 +228,17 @@ impl StudioApp {
         match save_reviewed_controller(&studio.paths.root, &review.spec) {
             Ok(()) => {
                 self.backend.log(Level::Info, "animator", format!("Saved {}", animator::spec_rel(&review.spec.name)));
+                self.animator_ui.import_error = None;
                 self.animator_ui.selected = Some(review.spec.name.clone());
                 self.animator_ui.import_review = None;
                 self.animator_ui.editor_for = None;
                 self.refresh_animator(true);
             }
-            Err(error) => self.backend.log(Level::Error, "animator", format!("Could not save the reviewed spec. Review again if its destination is taken. {error}")),
+            Err(error) => {
+                let message = format!("Could not save the reviewed spec. Review again if its destination is taken. {error}");
+                self.backend.log(Level::Error, "animator", message.clone());
+                self.animator_ui.import_error = Some(message);
+            }
         }
     }
 
@@ -402,6 +423,7 @@ impl StudioApp {
                                     })))
                                     .child(button("an-dismiss-review", "Close review", MUTED).on_click(cx.listener(|this, _, _, cx| {
                                         this.animator_ui.import_review = None;
+                                        this.animator_ui.import_error = None;
                                         this.animator_ui.layer = 0;
                                         this.animator_ui.node = None;
                                         cx.notify();
@@ -526,14 +548,21 @@ impl StudioApp {
                         cx.notify();
                     })))
                     .when_some(busy, |d, b| d.child(div().text_xs().text_color(rgb(WARN)).child(b))),
-            ))
-            .child(crate::app::desk::pair(wide && !reviewing,
+                )
+                .when_some(ui.import_error.as_ref(), |panel, error| {
+                    panel.child(div().text_xs().text_color(rgb(ERR)).child(error.clone()))
+                }))
+
+            .child(if reviewing {
+                sections.panel("Layers and parameters").child(detail)
+            } else {
+                crate::app::desk::pair(wide,
                 sections.panel("Animators")
                 .child(section(SharedString::from(format!("ANIMATORS ({})", ui.list.len()))))
                 .when(ui.list.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No specs under Design/animation/ yet — click New animator for a humanoid starter, or review an existing controller.")))
                 .children(list),
-                sections.panel("Layers and parameters")
-                .child(detail)))
+                sections.panel("Layers and parameters").child(detail))
+            })
     }
 }
 
