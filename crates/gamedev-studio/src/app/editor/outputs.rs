@@ -1943,9 +1943,12 @@ impl StudioApp {
                 left + right + 2.
             })
         .max(128.);
-        // The lower dock can shrink to 190 points including its 31-point
-        // header. Keep its pin/copy footer visible at that minimum.
-        let h = (height - 37. - 31. - 44. - 36. - 33.).max(40.);
+        let photo = b.loaded.as_ref().and_then(|l| l.photo.as_ref());
+        // Give a tall, narrow image dock a second toolbar row. Keep the
+        // canvas and its probe footer usable in the short lower dock.
+        let split_toolbar = photo.is_some() && (220.0..510.0).contains(&w) && height >= 385.;
+        let toolbar_height = if split_toolbar { 68. } else { 36. };
+        let h = (height - 37. - 31. - 44. - toolbar_height - 33.).max(40.);
         let entry = b.chosen.as_ref();
         let filtered = b
             .files
@@ -2147,7 +2150,7 @@ impl StudioApp {
             .map(Item::name)
             .unwrap_or_else(|| "Asset preview".into());
         let mut controls = row().h(px(36.)).px_2().flex_none();
-        let photo = b.loaded.as_ref().and_then(|l| l.photo.as_ref());
+        let mut extra_controls = None;
         let shader_pair = b.loaded.as_ref().is_some_and(|l| l.shader_reference.is_some());
         let mut detail = col().w(px(right)).flex_none().child(
             strip()
@@ -2617,14 +2620,18 @@ impl StudioApp {
                     })),
                     cx,
                 ))
-                .child(texels::controls(b, p, (w, h), view.is_some(), cx))
-                .when(matches!(p.source, PixelSource::Image), |bar| {
+                .child(texels::controls(b, p, (w, h), view.is_some(), cx));
+            let image = matches!(p.source, PixelSource::Image);
+            let tiled = image && b.repeat_for(p) != repeat::Repeat::Single;
+            let mut actions = row()
+                .when(split_toolbar, |d| d.flex_none())
+                .when(!split_toolbar, |d| d.flex_1())
+                .when(image, |bar| {
                     let reviewing = b.loaded.as_ref().is_some_and(|l| l.comparison.is_some());
                     bar.child(repeat::controls(b, p, if reviewing && w < 780. { 0. } else { w }, cx))
-                        .when(b.repeat_for(p) != repeat::Repeat::Single, |bar|
-                            bar.child(seams::controls(b,p,(w,h),cx)))
                 })
-                .child(div().flex_1())
+                .when(tiled && !split_toolbar, |bar| bar.child(seams::controls(b, p, (w, h), cx)))
+                .when(!split_toolbar, |d| d.child(div().flex_1()))
                 .child(
                     tool("backdrop", ["Dark", "Light", "Grid"][b.background], false).on_click(
                         cx.listener(|s, _, _, cx| {
@@ -2646,7 +2653,7 @@ impl StudioApp {
                         } else {
                             b.split == ratio
                         };
-                        controls = controls.child(tool(id, name, selected).on_click(cx.listener(
+                        actions = actions.child(tool(id, name, selected).on_click(cx.listener(
                             move |s, _, _, cx| {
                                 s.editor.outputs.split = ratio;
                                 cx.notify()
@@ -2654,14 +2661,14 @@ impl StudioApp {
                         )));
                     }
                 } else {
-                    controls = controls.child(label(if change.selected().current.is_none() {
+                    actions = actions.child(label(if change.selected().current.is_none() {
                         "New file · Proposed"
                     } else {
                         "Proposed · See file comparison"
                     }));
                 }
             } else if !shader_pair {
-                controls = controls.child(repeat::measure(
+                actions = actions.child(repeat::measure(
                     "repeat-pin",
                     tool(
                         "compare-output",
@@ -2693,6 +2700,13 @@ impl StudioApp {
                     })),
                     cx,
                 ));
+            }
+            if split_toolbar {
+                extra_controls = Some(row().h(px(32.)).px_2().child(
+                    actions.when(tiled, |bar| bar.child(seams::controls(b, p, (w, h), cx))),
+                ));
+            } else {
+                controls = controls.child(actions);
             }
             photographic(b, p, w, h, view, cx).into_any_element()
         } else if let Some(viewer) = &b.viewer {
@@ -2986,8 +3000,11 @@ impl StudioApp {
                     .h(px(36.))
                     .flex_none()
                     .overflow_x_scroll()
-                    .child(controls.min_w(px(controls_width))),
+                    .child(controls.min_w(px(if split_toolbar { 292. } else { controls_width }))),
             )
+            .when_some(extra_controls, |center, actions| {
+                center.child(div().id("asset-image-actions").h(px(32.)).flex_none().overflow_x_scroll().child(actions))
+            })
             .child(body)
             .child(footer);
         row()
