@@ -393,7 +393,7 @@ pub fn project_status(entry: &ProjectEntry, loaded: Option<(&Studio, bool, i64)>
             Some(&s.db)
         }
         None if db_path.is_file() => {
-            opened = Db::open(&db_path).ok();
+            opened = Db::open_read_only(&db_path).ok();
             opened.as_ref()
         }
         None => None,
@@ -942,6 +942,31 @@ mod tests {
         }
         assert!(matches!(background_event("P", &StudioEvent::Gate { idea: "i".into(), state: GateState::AwaitingApproval }), Some(StudioEvent::Log { .. })));
         assert!(background_event("P", &StudioEvent::Gate { idea: "i".into(), state: GateState::Drafting }).is_none());
+    }
+
+    #[test]
+    fn unloaded_project_status_reads_during_rollback_mode_transaction() -> anyhow::Result<()> {
+        let project = tempfile::tempdir()?;
+        let db_path = project.path().join(".gamedev-studio/studio.db");
+        {
+            let db = Db::open(&db_path)?;
+            let idea = db.create_idea("Grapple", "Add a grapple", "full-feature", None)?;
+            db.set_gate(&idea, GateState::AwaitingApproval)?;
+        }
+        let reader = rusqlite::Connection::open(&db_path)?;
+        reader.pragma_update(None, "journal_mode", "DELETE")?;
+        reader.execute_batch("BEGIN")?;
+        let count: i64 = reader.query_row("SELECT COUNT(*) FROM ideas", [], |row| row.get(0))?;
+        assert_eq!(count, 1);
+
+        let entry = ProjectEntry { name: "Grapple lab".into(), path: project.path().into() };
+        let status = project_status(&entry, None, 0, false);
+        assert_eq!(status.open_gates, 1);
+        assert!(status.last_activity_ms.is_some());
+        reader.execute_batch("COMMIT")?;
+        let mode: String = reader.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+        assert_eq!(mode, "delete");
+        Ok(())
     }
 
     #[test]
