@@ -12,6 +12,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 use studio_core::balance::{self, BalanceModel, Percentiles, SimOptions, SimReport};
 use studio_core::data_table::{self as dt, Table};
+use studio_core::editor_session::EditorSession;
 use studio_core::engine::Studio;
 use studio_core::events::Level;
 use studio_core::unity::{CallOptions, UnityBridge};
@@ -31,6 +32,8 @@ pub struct Sheet {
     pub type_name: String,
     /// Project-relative CSV path (Design/balance/tables/<Type>.csv).
     pub csv_rel: String,
+    baseline: String,
+    review: Option<BalanceReview>,
     pub original: Table,
     pub table: Table,
     pub sort: Option<(usize, bool)>,
@@ -41,6 +44,12 @@ pub struct Sheet {
     pub errors: Vec<String>,
     pub validation_changes: Vec<String>,
     pub skipped: Vec<String>,
+}
+
+struct BalanceReview {
+    csv: String,
+    token: String,
+    epoch: String,
 }
 
 pub struct BalanceUi {
@@ -241,7 +250,7 @@ impl StudioApp {
         .detach();
     }
 
-    /// Export a type to `Design/balance/tables/<Name>.csv` and open it in the grid.
+    /// Read the current Unity table without writing the project's CSV.
     fn open_data_sheet(&mut self, full: String, name: String, cx: &mut Context<Self>) {
         let Some(studio) = self.backend.studio() else { return };
         if self.balance.loading_types {
@@ -263,7 +272,7 @@ impl StudioApp {
                 .as_array()
                 .map(|a| a.iter().map(|s| format!("{} ({})", s["column"].as_str().unwrap_or("?"), s["reason"].as_str().unwrap_or("?"))).collect())
                 .unwrap_or_default();
-            Ok::<_, String>((table, skipped))
+            Ok::<_, String>((table, skipped, studio_core::golden::sha256_hex(csv.as_bytes())))
         });
         cx.spawn(async move |this, cx| {
             let r = h.await.unwrap_or_else(|e| Err(format!("worker failed: {e}")));
@@ -273,7 +282,7 @@ impl StudioApp {
                 }
                 app.balance.loading_types = false;
                 match r {
-                    Ok((table, skipped)) => {
+                    Ok((table, skipped, baseline)) => {
                         app.balance.cell.update(cx, |input, cx| {
                             input.text.clear();
                             cx.notify();
@@ -282,6 +291,8 @@ impl StudioApp {
                             visit: Arc::new(()),
                             type_name: full,
                             csv_rel,
+                            baseline,
+                            review: None,
                             original: table.clone(),
                             table,
                             sort: None,
@@ -309,6 +320,7 @@ impl StudioApp {
         }
         if let Some(cell) = sh.table.rows.get_mut(r).and_then(|row| row.get_mut(c)).filter(|cell| **cell != value) {
             *cell = value;
+            sh.review = None;
             sh.result = None;
             sh.errors.clear();
             sh.validation_changes.clear();
@@ -322,16 +334,19 @@ impl StudioApp {
         self.balance.cell.update(cx, |i, _| i.text = v);
     }
 
-    /// Validate a draft or explicitly save and import it through the bridge.
+    /// Validate a draft or explicitly apply it through the bridge.
     fn import_sheet(&mut self, dry: bool, cx: &mut Context<Self>) {
         let Some(studio) = self.backend.studio() else { return };
         let root = studio.paths.root.clone();
         let owner = Arc::downgrade(&studio);
         let editor = self.backend.config().unity.editor_path.clone();
+        let docked = self.editor_visible();
         let Some(sh) = self.balance.sheet.as_mut() else { return };
-        if sh.busy {
+        if sh.busy || (docked && !dry && sh.review.is_none()) {
             return;
         }
+        let review = sh.review.take();
+        let baseline = sh.baseline.clone();
         sh.busy = true;
         sh.result = None;
         sh.errors.clear();
@@ -339,6 +354,37 @@ impl StudioApp {
         let visit = sh.visit.clone();
         let (csv, rel, ty) = (dt::to_csv(&sh.table), sh.csv_rel.clone(), sh.type_name.clone());
         let h = self.backend.rt.spawn(async move {
+            if docked {
+                let session = EditorSession::attach(&root).await.map_err(|e| format!("{e:#}"))?;
+                if session.supports("data_table_reviewed") {
+                    let epoch = session.epoch.clone().ok_or("Update AgentBridge for reviewed Apply.")?;
+                    let (candidate, args) = if dry {
+                        let args = serde_json::json!({"op": "validate", "type": ty, "baseline": baseline, "csv": csv});
+                        (csv, args)
+                    } else {
+                        let review = review.ok_or("Validate the Balance draft before applying.")?;
+                        if review.epoch != epoch {
+                            return Err("Unity reconnected. Validate the draft again.".into());
+                        }
+                        session.reconcile_pending_writes().map_err(|e| format!("{e:#}"))?;
+                        let args = serde_json::json!({"op": "apply", "type": ty, "baseline": baseline, "csv": review.csv, "review": review.token});
+                        (review.csv, args)
+                    };
+                    if candidate.len() > 4 * 1024 * 1024 {
+                        return Err("The Balance draft exceeds 4 MiB.".into());
+                    }
+                    let result = session.request("data_table_reviewed", args).await.map_err(|e| format!("{e:#}"))?;
+                    let review = if dry {
+                        result["review"].as_str().map(|token| BalanceReview { csv: candidate, token: token.to_owned(), epoch })
+                    } else {
+                        None
+                    };
+                    return Ok((result, review));
+                }
+                if !dry {
+                    return Err("Update AgentBridge for reviewed Apply.".into());
+                }
+            }
             let b = live_bridge(&root, editor)?;
             let (_scratch, path) = if dry {
                 let (file, path) = validation_csv(&root, &csv).map_err(|e| format!("Preparing validation draft: {e}"))?;
@@ -352,7 +398,7 @@ impl StudioApp {
                 (None, rel)
             };
             let args = serde_json::json!({"action": "import", "type": ty, "path": path, "dryRun": dry});
-            b.call_live("data_table", args, &opts(300)).await.map_err(|e| format!("{e:#}"))?.into_result().map_err(|e| format!("{e:#}"))
+            b.call_live("data_table", args, &opts(300)).await.map_err(|e| format!("{e:#}"))?.into_result().map(|value| (value, None)).map_err(|e| format!("{e:#}"))
         });
         cx.spawn(async move |this, cx| {
             let r = h.await.unwrap_or_else(|e| Err(format!("worker failed: {e}")));
@@ -363,7 +409,8 @@ impl StudioApp {
                 let Some(sh) = app.balance.sheet.as_mut().filter(|sh| Arc::ptr_eq(&sh.visit, &visit)) else { return };
                 sh.busy = false;
                 match r {
-                    Ok(v) => {
+                    Ok((v, review)) => {
+                        sh.review = review;
                         let cells = v["changedCells"].as_u64().unwrap_or(0);
                         let assets = v["changedAssets"].as_array().map(|a| a.len()).unwrap_or(0);
                         sh.errors = v["errors"]
@@ -389,11 +436,30 @@ impl StudioApp {
                             }
                         }
                         sh.result = Some(if dry {
-                            format!("dry run: {cells} cell(s) in {assets} asset(s) would change, {} error(s)", sh.errors.len())
+                            let status = format!("Validation: {cells} cell(s) in {assets} asset(s) would change, {} error(s)", sh.errors.len());
+                            if docked && cells > 0 && sh.errors.is_empty() && sh.review.is_none() {
+                                format!("{status}. Update AgentBridge to apply reviewed edits.")
+                            } else {
+                                status
+                            }
+                        } else if docked {
+                            format!("Applied in Unity: {cells} cell(s) in {assets} asset(s). Use Unity to save or undo.")
                         } else {
                             format!("imported: {cells} cell(s) in {assets} asset(s) changed (Ctrl+Z in Unity undoes it), {} error(s)", sh.errors.len())
                         });
-                        if !dry && sh.errors.is_empty() {
+                        if !dry && docked {
+                            if let Some((csv, table)) = v["csv"].as_str().and_then(|csv| dt::parse_csv(csv).ok().map(|table| (csv, table))) {
+                                sh.baseline = studio_core::golden::sha256_hex(csv.as_bytes());
+                                sh.original = table.clone();
+                                if sh.errors.is_empty() {
+                                    sh.table = table;
+                                    sh.sel = None;
+                                    sh.sort = None;
+                                }
+                            } else {
+                                sh.errors.push("Unity accepted Apply but readback is unavailable. Reopen the table to inspect it.".into());
+                            }
+                        } else if !dry && sh.errors.is_empty() {
                             sh.original = sh.table.clone();
                         }
                     }
@@ -528,7 +594,7 @@ impl StudioApp {
                     .overflow_hidden()
                     .child(format!("{}{arrow}", t.header[c]))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(sh) = this.balance.sheet.as_mut() {
+                        if let Some(sh) = this.balance.sheet.as_mut().filter(|sheet| !sheet.busy) {
                             let desc = matches!(sh.sort, Some((sc, false)) if sc == c);
                             sh.table.sort_by(c, desc);
                             sh.sort = Some((c, desc));
@@ -584,7 +650,11 @@ impl StudioApp {
             .items_center()
             .gap_2()
             .child(div().text_lg().child(format!("Data table — {}", sh.type_name)))
-            .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} asset(s) · {}", t.rows.len(), sh.csv_rel)))
+            .child(div().text_xs().text_color(rgb(MUTED)).child(if docked {
+                format!("{} Unity asset(s)", t.rows.len())
+            } else {
+                format!("{} asset(s) · {}", t.rows.len(), sh.csv_rel)
+            }))
             .when(changes > 0, |d| d.child(chip(format!("{changes} unsaved change(s)"), WARN)))
             .child(div().flex_1())
             .when(!busy, |d| {
@@ -592,13 +662,15 @@ impl StudioApp {
                     this.import_sheet(true, cx);
                     cx.notify();
                 })))
-                .child(primary("sh-save", "💾 Save & import into Unity", OK).on_click(cx.listener(|this, _, _, cx| {
+                .when(!docked || sh.review.is_some(), |d| d.child(primary("sh-save", if docked { "Apply in Unity" } else { "Save & import into Unity" }, OK).on_click(cx.listener(|this, _, _, cx| {
                     this.import_sheet(false, cx);
                     cx.notify();
-                })))
+                }))))
+                .when(docked && changes > 0 && sh.review.is_none(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Validate the draft to enable Apply.")))
                 .child(button("sh-revert", "Revert edits", WARN).on_click(cx.listener(|this, _, _, cx| {
                     if let Some(sh) = this.balance.sheet.as_mut() {
                         sh.table = sh.original.clone();
+                        sh.review = None;
                         sh.sort = None;
                         sh.sel = None;
                         sh.result = None;
@@ -620,15 +692,19 @@ impl StudioApp {
             .gap_2()
             .child(div().text_xs().text_color(rgb(MUTED)).child(editing.unwrap_or_else(|| "Select a cell to edit".into())))
             .when(!busy, |d| d.child(div().flex_1().min_w_0().child(self.balance.cell.clone())));
-        let footer = div()
+        let feedback = div()
+            .id("balance-validation")
+            .max_h(px(150.))
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap_1()
             .when_some(sh.result.clone(), |d, r| d.child(div().text_xs().text_color(rgb(if sh.errors.is_empty() { OK } else { WARN })).child(r)))
             .children(sh.validation_changes.iter().map(|change| div().text_xs().text_color(rgb(TEXT)).child(change.clone())))
-            .children(sh.errors.iter().take(30).map(|e| div().text_xs().text_color(rgb(ERR)).child(e.clone())))
+            .children(sh.errors.iter().take(30).map(|e| div().text_xs().text_color(rgb(ERR)).child(e.clone())));
+        let footer = div().flex().flex_col().gap_1()
             .when(!sh.skipped.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child(format!("not editable here: {}", sh.skipped.join(", ")))))
-            .when(more > 0, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child(format!("{more} more row(s) — available in the CSV after saving"))));
+            .when(more > 0, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child(format!("{more} more row(s) in the Unity table"))));
         let width = NAME_W + CELL_W * cols.len() as f32;
         let sheet = div()
             .id("balance-sheet")
@@ -644,6 +720,7 @@ impl StudioApp {
             .border_color(rgb(BORDER))
             .child(top)
             .child(editor)
+            .when(sh.result.is_some() || !sh.errors.is_empty(), |d| d.child(feedback))
             .child(
                 div()
                     .id("sheet-grid")

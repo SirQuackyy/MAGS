@@ -542,6 +542,8 @@ namespace Studio.AgentBridge
                     (req.Command=="lighting_snapshot" && (req.Args["reviewPlan"]!=null || req.Args["reviewFrame"]!=null))) &&
                     (req.Role!="studio" || exitOnComplete))
                     throw new CliException("Lighting comparison requires the attached desktop.");
+                if (req.Command=="data_table_reviewed" && (req.Role!="studio" || exitOnComplete))
+                    throw new CliException("Balance review requires the attached desktop.");
                 if (req.Command=="cutscene_cue_read" && (req.Role!="studio" || exitOnComplete))
                     throw new CliException("Cue timing readback requires the attached desktop.");
                 if (req.Command=="cutscene_camera_read" && (req.Role!="studio" || exitOnComplete))

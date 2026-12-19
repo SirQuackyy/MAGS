@@ -970,3 +970,12 @@ Use `snapQuery` with `kind: "sourceVertex"` on a newer delivered frame. Carry th
 A writable lease can review a destination through `snapQuery` and `planMove: 1`. The review reports a candidate local pose and retains the verified source for the separate release. For a surface, Unity uses the chosen visible face to solve contact on the active axis and verifies visibility again at the contact. The candidate includes the normalized `contact` used for the desktop marker. Vertex release still requires the exact matching vertex on the active axis.
 
 The release consumes the gesture and applies exactly one supported Move through Unity Undo. A successful reply includes `snappedSequence` and an advanced revision for that same object and camera session. A duplicate release cannot apply again. After an uncertain acknowledgement, read the selected object's actual position before any further write. These operations require an attached desktop request. The read-only probe cannot authorize a write through either commit route.
+
+### Reviewed Balance tables
+
+The attached desktop can use `data_table_reviewed` when it is advertised by `ping`. Requests include the current `editorEpoch`, the ScriptableObject `type`, the draft `csv`, and a `baseline` SHA-256 of the exact UTF-8 CSV returned by a prior inline `data_table` export. The command accepts drafts up to 4 MiB and reviews up to 500 changed cells. Unity verifies the current export, column order, row identity and value types on the main thread.
+
+- `op: "validate"` returns the proposed changes and field errors. If the draft has changes and passes validation, the response includes a `review` digest. Validation leaves Unity's Undo group and files alone.
+- `op: "apply"` requires the exact draft and digest. Unity recomputes the baseline and review before applying the changes in one Editor Undo group, then returns a normalized table in `csv`. The changed Unity assets are dirty for the user to save in the Editor. The desktop preserves the existing project CSV. An uncertain acknowledgement uses the desktop receipt barrier.
+
+The unflagged Balance sheet and existing role tools retain the `data_table` interface. Older bridges can validate a temporary project-local draft from the new dock.

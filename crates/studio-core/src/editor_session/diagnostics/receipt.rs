@@ -18,6 +18,7 @@ fn guarded(command: &str, args: &Value) -> bool {
         "lighting_bake_reviewed" | "sprite_sheet_install_reviewed"
         | "sprite_sheet_install_role_reviewed" => args["op"] != "review",
         "lighting_study" => args["op"] != "compare",
+        "data_table_reviewed" => args["op"] != "validate",
         "play_mode" => args["action"] != "status",
         "editor_objects" => match args["action"].as_str() {
             Some(
