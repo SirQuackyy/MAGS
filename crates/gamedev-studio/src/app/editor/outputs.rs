@@ -2000,6 +2000,7 @@ impl StudioApp {
         let sprite_owner = self.editor.outputs.sprite_task.as_ref()
             .and_then(|_| crate::app::decisions::Owner::capture(self));
         let unobstructed = self.editor_unobstructed();
+        let show_motion_ruler = self.editor.enabled;
         let b = &mut self.editor.outputs;
         let inspect_enabled = unobstructed && b.pending.is_none() && !b.confirm;
         let left = if width < 970. { 166. } else { 216. };
@@ -2027,7 +2028,7 @@ impl StudioApp {
         let toolbar_height = if split_toolbar { 68. } else { 36. };
         let toolbar_height = toolbar_height + if channel_controls { 28. } else { 0. };
         let (motion_controls, motion_crop, motion_height) = photo
-            .and_then(|photo| motion::view(b, photo, &scope, cx))
+            .and_then(|photo| motion::view(b, photo, &scope, show_motion_ruler, cx))
             .map_or((None, None, 0.), |(controls, crop, height)| (Some(controls), crop, height));
         let showing_motion_crop = motion_crop.is_some();
         let h = (height - 37. - 31. - 44. - toolbar_height - motion_height - 33.).max(40.);

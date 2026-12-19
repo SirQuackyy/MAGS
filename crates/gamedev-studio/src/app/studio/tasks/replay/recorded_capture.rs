@@ -297,6 +297,47 @@ pub(super) async fn run(lab: &Lab<'_>, cx: &mut AsyncApp, hold: u64) -> Result<(
             "Clicked the wrong angle or sample");
         println!("MAGS_FLOW_CAPTURE motion-clicked-pose");
         wait(cx, hold).await;
+        lab.click_at(cx, "motion-time-ruler", |bounds| bounds.center()).await?;
+        ensure!(lab.app.update(cx, |s, _| s.lab_motion_cell())? == Some([512, 280, 256, 256]));
+        cx.update_window(lab.window, |_, window, cx| -> Result<()> {
+            ensure!(window.is_window_active() && cx.active_window() == Some(lab.window));
+            let app = lab.app.upgrade().context("Capture view closed before scrubbing")?;
+            lab.check(app.read(cx))?;
+            let bounds = app.read(cx).editor.lab_targets.borrow().get("motion-time-ruler")
+                .copied().context("No motion ruler after selecting a sample")?;
+            let start = bounds.center();
+            let next = start + point(bounds.size.width / 4., px(0.));
+            window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
+                position: start,
+                button: MouseButton::Left,
+                click_count: 1,
+                first_mouse: false,
+                modifiers: Default::default(),
+            }), cx);
+            window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent {
+                position: next,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Default::default(),
+            }), cx);
+            let held = app.read(cx).lab_motion_cell();
+            window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
+                position: next,
+                button: MouseButton::Left,
+                click_count: 1,
+                modifiers: Default::default(),
+            }), cx);
+            ensure!(held == Some([768, 280, 256, 256]), "Scrubbing did not update the side pose while held");
+            ensure!(app.read(cx).lab_motion_cell() == held);
+            window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent {
+                position: start,
+                pressed_button: None,
+                modifiers: Default::default(),
+            }), cx);
+            ensure!(app.read(cx).lab_motion_cell() == held, "Hover changed the released pose");
+            Ok(())
+        })??;
+        println!("MAGS_FLOW_CAPTURE motion-scrubbed-pose");
+        wait(cx, hold).await;
         lab.click(cx, "motion-full-sheet").await?;
     }
     wait(cx, hold).await;

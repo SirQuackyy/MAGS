@@ -1,18 +1,24 @@
 //! Read-only views into the exact decoded motion sheet beside Scene.
 use super::*;
+use std::{cell::Cell, rc::Rc, sync::Weak};
 use studio_core::tool_preview::MotionLayout;
+
+const RULER_HEIGHT: f32 = 20.;
+const RULER_INSET: f32 = 8.;
 
 #[derive(Default)]
 pub(super) struct State {
     pub layouts: Vec<MotionLayout>,
     pub(super) selection: Option<(usize, usize)>,
     pub(super) press: Option<gpui::Point<Pixels>>,
+    scrub: Option<gpui::Subscription>,
 }
 
 impl State {
     pub(super) fn reset(&mut self) {
         self.selection = None;
         self.press = None;
+        self.scrub = None;
     }
 }
 
@@ -41,7 +47,13 @@ impl Region {
             return None;
         }
         Some(Self {
-            grid: repeat::Grid::new(photo, area, browser.zoom, browser.offset, repeat::Repeat::Single)?,
+            grid: repeat::Grid::new(
+                photo,
+                area,
+                browser.zoom,
+                browser.offset,
+                repeat::Repeat::Single,
+            )?,
             layout: layout.clone(),
         })
     }
@@ -58,13 +70,171 @@ fn sample_at(layout: &MotionLayout, (x, y): (usize, usize)) -> Option<(usize, us
     }
     let col = x / layout.cell_width as usize;
     let row = y.checked_sub(layout.header_height as usize)? / layout.cell_height as usize;
-    Some(if layout.clip.is_some() { (row, col) } else { (col, 0) })
+    Some(if layout.clip.is_some() {
+        (row, col)
+    } else {
+        (col, 0)
+    })
+}
+
+#[derive(Clone)]
+struct Ruler {
+    scope: OutputScope,
+    visit: Weak<()>,
+    times: Rc<[f32]>,
+    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+impl Ruler {
+    fn current(&self, app: &StudioApp, window: &Window) -> bool {
+        let b = &app.editor.outputs;
+        window.is_window_active()
+            && app.editor_unobstructed()
+            && self.scope.reviewing(app)
+            && self.visit.ptr_eq(&Arc::downgrade(&b.decision_visit))
+            && !b.confirm
+            && b.pending.is_none()
+    }
+
+    fn select(&self, app: &mut StudioApp, x: Pixels, cx: &mut Context<StudioApp>) {
+        let Some(bounds) = self.bounds.get() else {
+            return;
+        };
+        let width = f32::from(bounds.size.width) - 2. * RULER_INSET;
+        if width <= 0. {
+            return;
+        }
+        let fraction = (f32::from(x - bounds.origin.x) - RULER_INSET) / width;
+        let state = &mut app.editor.outputs.motion;
+        let angle = state.selection.map_or(0, |(angle, _)| angle);
+        let next = Some((angle, nearest_sample(&self.times, fraction)));
+        if state.selection != next {
+            state.selection = next;
+            cx.notify();
+        }
+    }
+
+    fn view(&self, selected: Option<usize>, cx: &mut Context<StudioApp>) -> gpui::Stateful<Div> {
+        let paint = self.clone();
+        let begin = self.clone();
+        let drag = self.clone();
+        let release = self.clone();
+        let ruler = div()
+            .id("motion-time-ruler")
+            .relative()
+            .mx_1()
+            .h(px(RULER_HEIGHT))
+            .flex_none()
+            .bg(rgb(BG))
+            .cursor_pointer()
+            .tooltip(crate::app::perf::tip(
+                "Drag to scrub captured poses. Use the time buttons with the keyboard.",
+            ))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), w, _| {
+                        paint.bounds.set(Some(bounds));
+                        let bar = |x, y, width, height, color| {
+                            gpui::fill(
+                                Bounds::new(
+                                    bounds.origin + point(px(x), px(y)),
+                                    gpui::size(px(width), px(height)),
+                                ),
+                                rgb(color),
+                            )
+                        };
+                        let width = (f32::from(bounds.size.width) - 2. * RULER_INSET).max(0.);
+                        w.paint_quad(bar(RULER_INSET, 9., width, 2., PANEL2));
+                        let start = paint.times[0];
+                        let duration = paint.times[paint.times.len() - 1] - start;
+                        let position = |time| RULER_INSET + width * ((time - start) / duration);
+                        for &time in paint.times.iter() {
+                            let x = position(time);
+                            w.paint_quad(bar(x - 0.5, 6., 1., 8., MUTED));
+                        }
+                        if let Some(&time) = selected.and_then(|index| paint.times.get(index)) {
+                            w.paint_quad(bar(position(time) - 2., 3., 4., 14., ACCENT));
+                        }
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |app, ev: &MouseDownEvent, w, cx| {
+                    if !ev.first_mouse
+                        && ev.modifiers == gpui::Modifiers::default()
+                        && begin.current(app, w)
+                    {
+                        app.editor.outputs.motion.scrub =
+                            Some(cx.observe_window_activation(w, |app, w, _| {
+                                if !w.is_window_active() {
+                                    app.editor.outputs.motion.scrub = None;
+                                }
+                            }));
+                        begin.select(app, ev.position.x, cx);
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            .on_mouse_move(cx.listener(move |app, ev: &MouseMoveEvent, w, cx| {
+                if app.editor.outputs.motion.scrub.is_none() {
+                    return;
+                }
+                if ev.dragging()
+                    && ev.modifiers == gpui::Modifiers::default()
+                    && drag.current(app, w)
+                {
+                    drag.select(app, ev.position.x, cx);
+                    cx.stop_propagation();
+                } else {
+                    app.editor.outputs.motion.scrub = None;
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |app, ev: &gpui::MouseUpEvent, w, cx| {
+                    if app.editor.outputs.motion.scrub.take().is_some()
+                        && ev.modifiers == gpui::Modifiers::default()
+                        && release.current(app, w)
+                    {
+                        release.select(app, ev.position.x, cx);
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|app, _, _, _| {
+                    app.editor.outputs.motion.scrub = None;
+                }),
+            );
+        routes::measure_tool("motion-time-ruler", true, ruler, cx)
+    }
+}
+
+fn nearest_sample(times: &[f32], fraction: f32) -> usize {
+    let start = f64::from(times[0]);
+    let end = f64::from(times[times.len() - 1]);
+    let time = start + f64::from(fraction.clamp(0., 1.)) * (end - start);
+    times
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| {
+            (f64::from(**a) - time)
+                .abs()
+                .total_cmp(&(f64::from(**b) - time).abs())
+        })
+        .map_or(0, |(index, _)| index)
 }
 
 pub(super) fn view(
     browser: &Browser,
     photo: &Photo,
     scope: &Option<OutputScope>,
+    show_ruler: bool,
     cx: &mut Context<StudioApp>,
 ) -> Option<(Div, Option<Div>, f32)> {
     let layout = layout(browser, photo)?;
@@ -75,10 +245,16 @@ pub(super) fn view(
             .flex_none()
             .tab_index(0)
             .focus(|d| d.bg(rgb(PANEL2)).border_color(rgb(ACCENT)))
-            .on_click(OutputScope::inspect(scope, browser, cx, move |app, _, cx| {
-                app.editor.outputs.motion.selection = next;
-                cx.notify();
-            }));
+            .on_click(OutputScope::inspect(
+                scope,
+                browser,
+                cx,
+                move |app, _, cx| {
+                    app.editor.outputs.motion.scrub = None;
+                    app.editor.outputs.motion.selection = next;
+                    cx.notify();
+                },
+            ));
         routes::measure_tool(id, true, action, cx)
     };
     let mut angles = row().gap_1().p_1().child(button(
@@ -105,6 +281,7 @@ pub(super) fn view(
         .flex_none()
         .bg(rgb(PANEL2))
         .child(div().id("motion-angles").overflow_x_scroll().child(angles));
+    let mut height = 33.;
     if layout.clip.is_some() {
         let mut samples = row().gap_1().px_1().pb_1();
         for (index, time) in layout.times_s.iter().enumerate() {
@@ -126,6 +303,20 @@ pub(super) fn view(
                 .overflow_x_scroll()
                 .child(samples),
         );
+        height = 62.;
+        if let Some(scope) = scope
+            .clone()
+            .filter(|_| show_ruler && layout.times_s.first() < layout.times_s.last())
+        {
+            let ruler = Ruler {
+                scope,
+                visit: Arc::downgrade(&browser.decision_visit),
+                times: Rc::from(layout.times_s.as_slice()),
+                bounds: Rc::new(Cell::new(None)),
+            };
+            controls = controls.child(ruler.view(selected.map(|(_, index)| index), cx));
+            height += RULER_HEIGHT;
+        }
     }
     let crop = selected.and_then(|(angle, sample)| {
         let source = layout.cell(angle, sample)?;
@@ -145,10 +336,18 @@ pub(super) fn view(
                 .child(crop_view(photo, source)),
         )
     });
-    // The angle row is 25 px with 8 px of padding. The sample row
-    // adds 25 px with 4 px of bottom padding.
-    let height = if layout.clip.is_some() { 62. } else { 33. };
     Some((controls, crop, height))
+}
+
+#[test]
+fn time_ruler_uses_recorded_times_and_prefers_the_first_equal_sample() {
+    let times = [0.25, 0.375, 0.375, 1.25];
+    assert_eq!(nearest_sample(&times, -0.25), 0);
+    assert_eq!(nearest_sample(&times, 0.0625), 0);
+    assert_eq!(nearest_sample(&times, 0.125), 1);
+    assert_eq!(nearest_sample(&times, 0.50), 1);
+    assert_eq!(nearest_sample(&times, 0.75), 3);
+    assert_eq!(nearest_sample(&times, 1.50), 3);
 }
 
 #[test]
