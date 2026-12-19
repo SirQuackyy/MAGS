@@ -871,6 +871,8 @@ A verified `editor_objects` thumbnail for an imported material can include optio
 
 The desktop shows diagnostics only for the matching attached Editor epoch and asset revision. Opening a material preview reads the current compiler report. Use the explicit `shader_check` tool when a reimport or updated check is needed. A preview cannot establish that every variant and platform compiled.
 
+An attached desktop `shader_preview` request supplies `editorEpoch`. Unity verifies the epoch and Edit Mode, renders the PNG under `Library/AgentBridge/shader-previews/`, and may include the same `shaderStatus` report from the shader used in that render. Review identifies that report as an observation at capture time. It verifies both PNG digests again when comparing or refreshing two captures. A bridge that omits `shaderStatus` still supplies the image preview. Managed role calls without `editorEpoch` retain the existing reply shape.
+
 ### Project asset organization
 
 The desktop enables move and rename only in a connected, idle Edit Mode session advertising `assetMoves` and `assetReceipt=2` in `editor_objects` status. An updated `assetRevision` triggers a fresh Project index. The following desktop operations use role `studio`, the current `editorEpoch` and the existing main-thread dispatcher. They are unavailable to role tools and batch mode.
