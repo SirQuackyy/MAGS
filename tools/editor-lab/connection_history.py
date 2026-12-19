@@ -12,7 +12,8 @@ from scene_documents import state
 
 CASES = {"wrong": "Wrong project or version", "stale": "Stale heartbeat", "busy": "Editor busy",
          "unsupported": "Unsupported command", "reload": "Editor reloaded", "restart": "Editor restarted",
-         "timeout": "Timed out", "receipt": "Timed out"}
+         "timeout": "Timed out", "receipt": "Timed out",
+         "conflict": "Conflicting Unity receipts · edits paused"}
 
 
 def run(case, out, binary, capture):
@@ -25,6 +26,7 @@ def run(case, out, binary, capture):
     identity = dict(protocol=1, projectPath=str(root), unityVersion="Studio protocol fixture", pid=os.getpid())
     recovered = False
     dropped = None
+    conflict_at = None
     claimed = []
     ids = set()
     report = root / "report.json"
@@ -57,6 +59,12 @@ def run(case, out, binary, capture):
                 if now - last >= .1:
                     heartbeat()
                     last = now
+                if conflict_at is not None and now >= conflict_at:
+                    reply = f"{dropped}.json"
+                    publish(bridge / "studio-receipts" / reply, dict(protocol=1, id=dropped, ok=False))
+                    publish(bridge / "outbox" / reply,
+                            dict(protocol=1, id=dropped, ok=True, durationMs=1, result=state(0)))
+                    conflict_at = None
                 for path in (bridge / "inbox").glob("*.json"):
                     request = json.loads(path.read_text())
                     key = request["id"]
@@ -80,9 +88,11 @@ def run(case, out, binary, capture):
                         value["epoch"] = ("next-session" if case == "reload" and not recovered
                                           and (root / ".reload").exists() else "session")
                     else:
-                        need(not recovered and not dropped and (case, name) in
-                             (("timeout", "undo"), ("receipt", "undo")), "Unexpected write or retry")
+                        need(not recovered and not dropped and name == "undo"
+                             and case in ("timeout", "receipt", "conflict"), "Unexpected write or retry")
                         dropped = key
+                        if case == "conflict":
+                            conflict_at = now + .25
                         continue
                     publish(bridge / "outbox" / path.name, dict(protocol=1, id=key, ok=True,
                                                                durationMs=1, result=value))
@@ -92,8 +102,11 @@ def run(case, out, binary, capture):
                     need(row["open"] and row["desktop"] is not None, "Missing displayed history")
                     need(row["issue"] == CASES[case], f"Incorrect reason {row}")
                     if dropped:
-                        need(row["id"] == dropped and row["editor"] is None and row["desktop"] >= 6000
+                        need(not row["connected"], "Editing stayed enabled with an unresolved receipt")
+                        need(row["id"] == dropped and row["editor"] is None
                              and row["steps"][-1][1] == "Claimed by Unity", "Lost partial history")
+                        if case != "conflict":
+                            need(row["desktop"] >= 6000, "The write expired before its deadline")
                     if case in ("wrong", "busy", "stale"):
                         need(not claimed, "Attempt before heartbeat validation")
                     if case == "unsupported":
@@ -101,9 +114,10 @@ def run(case, out, binary, capture):
                     if dropped:
                         marker = bridge / "studio-receipts" / f"{dropped}.pending"
                         need(marker.is_file(), "No barrier after timeout")
-                        reply = marker.with_suffix(".json") if case == "receipt" else bridge / "outbox" / f"{dropped}.json"
+                        reply = (marker.with_suffix(".json") if case in ("receipt", "conflict")
+                                 else bridge / "outbox" / f"{dropped}.json")
                         publish(reply, dict(protocol=1, id=dropped, ok=True))
-                    if capture and case in ("receipt", "wrong"):
+                    if capture and case in ("receipt", "wrong", "conflict"):
                         subprocess.run([capture, str(proc.pid), str(root / "history.png")], check=True, timeout=5)
                     recovered = True
                     heartbeat()

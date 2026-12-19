@@ -320,7 +320,7 @@ mod check {
                     let test=std::env::var("MAGS_CONNECTION_CASE")?;
                     let key=match test.as_str() {
                         "unsupported"=>Some("ctrl-shift-c"),
-                        "receipt"|"timeout"=>Some("ctrl-z"),
+                        "receipt"|"timeout"|"conflict"=>Some("ctrl-z"),
                         "busy"|"stale"|"wrong"|"reload"|"restart"=>None,
                         _=>anyhow::bail!("Invalid lab case"),
                     };
@@ -374,6 +374,7 @@ mod check {
                             dispatched=true;
                         }
                         let Some(r)=records.first() else {continue};
+                        if !report && test == "conflict" && connected { continue; }
                         if !report && ((r.issue.is_some() && r.desktop_ms.is_some()) ||
                                 (matches!(test.as_str(),"reload"|"restart")&&dispatched&&!connected)) {
                             let data=json!({"title":r.title,"steps":r.steps,"issue":r.issue,"desktop":r.desktop_ms,
