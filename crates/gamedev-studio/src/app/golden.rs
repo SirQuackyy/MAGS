@@ -185,22 +185,6 @@ impl StudioApp {
         let confirm = self.golden_ui.confirm.clone();
         let can_decide = v.capture.is_some() && !matches!(v.status, ViewStatus::Pass);
         let feature = run.idea.clone();
-        let compare = v.capture.is_some().then(|| {
-            let scope = OutputScope::capture(self);
-            let run_id = run.id.clone();
-            let view = v.clone();
-            button("gd-review", "Open in Review beside Scene", ACCENT).on_click(cx.listener(
-                move |app, _, _, cx| {
-                    if scope.as_ref().is_some_and(|scope| scope.current(app))
-                        && app.golden_selected().is_some_and(|run| {
-                            run.id == run_id && app.golden_selected_view(run) == Some(&view)
-                        })
-                    {
-                        app.inspect_golden_view(&run_id, &view, cx);
-                    }
-                },
-            ))
-        }).filter(|_| self.editor_visible());
         div()
             .flex()
             .flex_col()
@@ -227,7 +211,6 @@ impl StudioApp {
                     .child(pane("CAPTURE (now)", v.capture.as_ref().map(|c| run.file(&root, c)), "not captured"))
                     .child(pane("DIFF (red = changed · teal = edge jitter forgiven · blue = ignored)", v.heatmap.as_ref().map(|h| run.file(&root, h)), "—")),
             )
-            .children(compare)
             .when_some(v.diff.as_ref(), |d, diff| {
                 d.child(div().text_xs().text_color(rgb(TEXT)).child(diff.describe()))
                     .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
@@ -380,6 +363,7 @@ impl StudioApp {
 
         let mut grid = vec![];
         let mut detail = None;
+        let mut review_action = None;
         let mut bulk = None;
         if let Some(r) = &run {
             for (i, v) in r.views.iter().enumerate() {
@@ -387,6 +371,24 @@ impl StudioApp {
             }
             if let Some(v) = self.golden_selected_view(r) {
                 detail = Some(self.golden_detail(r, v, cx));
+                if let Some(scope) = OutputScope::capture(self)
+                    .filter(|_| self.editor_visible() && v.capture.is_some())
+                {
+                    let run_id = r.id.clone();
+                    let view = v.clone();
+                    review_action = Some(
+                        div().flex().flex_wrap().items_center().gap_2()
+                            .child(button("gd-review", "Open in Review beside Scene", ACCENT)
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    if scope.current(app) && app.golden_selected().is_some_and(|run| {
+                                        run.id == run_id && app.golden_selected_view(run) == Some(&view)
+                                    }) {
+                                        app.inspect_golden_view(&run_id, &view, cx);
+                                    }
+                                })))
+                            .child(div().text_xs().text_color(rgb(MUTED)).child(v.key.clone())),
+                    );
+                }
             }
             let changed: Vec<String> = r.views.iter().filter(|v| v.capture.is_some() && matches!(v.status, ViewStatus::Fail | ViewStatus::New | ViewStatus::NeedsApproval)).map(|v| v.key.clone()).collect();
             let picked: Vec<String> = self.golden_ui.picked.iter().cloned().collect();
@@ -475,6 +477,7 @@ impl StudioApp {
                 .when(run_rows.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No runs yet — Run golden tests, or merge a feature that changes visuals.")))
                 .children(run_rows))
             .child(sections.panel("Compare")
+                .children(review_action)
                 .when_some(run.as_ref(), |d, r| {
                 d.child(section(SharedString::from(format!(
                     "VIEWS — {}{}",

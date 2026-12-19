@@ -27,6 +27,8 @@ const UPSCALE_PREFIX: &str = "studio-upscale-preview: ";
 const CONTACT_SHEET_PREFIX: &str = "studio-motion-contact-sheets: ";
 const TERRAIN_PREFIX: &str = "studio-terrain-preview: ";
 const SHADER_PREFIX: &str = "studio-shader-preview: ";
+const GOLDEN_COMPARE_PREFIX: &str = "studio-golden-comparison: ";
+const GOLDEN_IMAGES: [&str; 3] = ["expected.png", "actual.png", "difference.png"];
 const MAX_SPRITES: usize = 64;
 pub const MAX_ANIMATION_PREVIEW_FRAMES: usize = MAX_SPRITES;
 const SPRITE_RECEIPT_LIMIT: u64 = 64 * 1024;
@@ -45,12 +47,14 @@ pub enum Kind {
     ShaderPreview,
     TerrainGenerate,
     MotionContactSheets,
+    GoldenCompare,
 }
 
 impl Kind {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Vfx, Self::Cutscene, Self::Sprite, Self::AnimationSheet, Self::AnimationFrames,
         Self::TextureUpscale, Self::ShaderPreview, Self::TerrainGenerate, Self::MotionContactSheets,
+        Self::GoldenCompare,
     ];
 
     pub fn for_tool(tool: &str) -> Option<Self> {
@@ -68,6 +72,7 @@ impl Kind {
             Self::ShaderPreview => "shaders",
             Self::TerrainGenerate => "terrain",
             Self::MotionContactSheets => "motion-contact-sheets",
+            Self::GoldenCompare => "golden-comparisons",
         }
     }
 
@@ -82,6 +87,7 @@ impl Kind {
             Self::ShaderPreview => "shader_preview",
             Self::TerrainGenerate => "terrain_generate",
             Self::MotionContactSheets => "animation_contact_sheet_renderer",
+            Self::GoldenCompare => "golden_compare",
         }
     }
 
@@ -96,6 +102,7 @@ impl Kind {
             Self::ShaderPreview => "Recorded Unity shader render",
             Self::TerrainGenerate => "Recorded terrain map",
             Self::MotionContactSheets => "Recorded motion contact sheets",
+            Self::GoldenCompare => "Recorded Golden comparison",
         }
     }
 
@@ -118,6 +125,7 @@ impl Kind {
             Self::ShaderPreview => SHADER_PREFIX,
             Self::TerrainGenerate => TERRAIN_PREFIX,
             Self::MotionContactSheets => CONTACT_SHEET_PREFIX,
+            Self::GoldenCompare => GOLDEN_COMPARE_PREFIX,
         }
     }
 
@@ -443,6 +451,7 @@ impl Reference {
             Kind::Sprite | Kind::AnimationFrames | Kind::TextureUpscale | Kind::MotionContactSheets => (1..=MAX_SPRITES).contains(&manifest.files.len()),
             Kind::AnimationSheet => manifest.files.len() == 1 && manifest.atlas.is_some(),
             Kind::ShaderPreview | Kind::TerrainGenerate => manifest.files.len() == 1,
+            Kind::GoldenCompare => manifest.files.len() == GOLDEN_IMAGES.len(),
         };
         ensure!(valid_count, "Unexpected saved capture size");
         for (index, file) in manifest.files.iter().enumerate() {
@@ -454,6 +463,7 @@ impl Reference {
                 "Invalid file in saved capture"
             );
             let expected_name = match self.kind {
+                Kind::GoldenCompare => file.name == format!("{:02}-{}", index + 1, GOLDEN_IMAGES[index]),
                 Kind::Sprite | Kind::AnimationSheet | Kind::AnimationFrames | Kind::TextureUpscale | Kind::ShaderPreview | Kind::TerrainGenerate | Kind::MotionContactSheets => png_name(name)
                     && file.name.starts_with(&format!("{:02}-", index + 1)),
                 Kind::Vfx | Kind::Cutscene => {
@@ -634,6 +644,22 @@ pub fn write_terrain_preview(
     write_png_preview(project, worktree, idea, role, PngPreview::Terrain { source: scratch.path() })
 }
 
+/// Archive the exact decoded inputs and heat-map used by a managed QA comparison.
+pub fn write_golden_comparison(
+    project: &Path,
+    worktree: &Path,
+    idea: &str,
+    role: Role,
+    images: [&image::RgbaImage; 3],
+) -> Result<Reference> {
+    ensure!(role.may_call("golden_compare"), "This role cannot record Golden comparisons");
+    let scratch = tempfile::tempdir()?;
+    for (name, pixels) in GOLDEN_IMAGES.iter().zip(images) {
+        pixels.save(scratch.path().join(name))?;
+    }
+    write_png_preview(project, worktree, idea, role, PngPreview::Golden { source: scratch.path() })
+}
+
 fn shader_shot(worktree: &Path, request: &str, reported_path: &Path) -> Result<String> {
     ensure!(component(request), "Invalid shader preview request");
     ensure!(reported_path.is_absolute(), "Shader preview path is not absolute");
@@ -677,6 +703,7 @@ enum PngPreview<'a> {
     Shader { path: &'a str },
     Motion { source: &'a Path, paths: &'a [&'a str], layouts: &'a [MotionLayout] },
     Terrain { source: &'a Path },
+    Golden { source: &'a Path },
 }
 
 fn write_png_preview(
@@ -700,6 +727,7 @@ fn write_png_preview(
         PngPreview::Frames { source, paths } => (Kind::AnimationFrames, "process", source, paths),
         PngPreview::Motion { source, paths, .. } => (Kind::MotionContactSheets, "render", source, paths),
         PngPreview::Terrain { source } => (Kind::TerrainGenerate, "map", source, &["terrain.png"][..]),
+        PngPreview::Golden { source } => (Kind::GoldenCompare, "compare", source, GOLDEN_IMAGES.as_slice()),
         PngPreview::Shader { path } => {
             image_path = [path];
             (Kind::ShaderPreview, "render", worktree, image_path.as_slice())

@@ -228,10 +228,36 @@ async fn golden_compare(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
             opts.masks.push([v[0], v[1], v[2], v[3]]);
         }
     }
-    let heat = ctx.previews_dir("golden").join(format!("compare-{}.png", studio_core::db::now_ms()));
-    let h2 = heat.clone();
-    let d = tokio::task::spawn_blocking(move || studio_media::golden::compare_files(&base, &cap, &opts, Some(&h2))).await??;
-    Ok(json!({"pass": d.pass, "summary": d.describe(), "reasons": d.reasons, "diff": d, "heatmap": heat.to_string_lossy(), "__image": heat.to_string_lossy()}))
+    tokio::task::spawn_blocking(move || {
+        let expected = image::open(&base).context("Reading the Golden baseline")?.to_rgba8();
+        let actual = image::open(&cap).context("Reading the Golden capture")?.to_rgba8();
+        let comparison = studio_media::golden::compare(&expected, &actual, &opts);
+        let directory = ctx.previews_dir("golden");
+        std::fs::create_dir_all(&directory)?;
+        let heat = tempfile::Builder::new()
+            .prefix("compare-")
+            .suffix(".png")
+            .tempfile_in(directory)?;
+        comparison.heatmap.save(heat.path())?;
+        let (_, heat) = heat.keep()?;
+        let diff = comparison.diff;
+        let mut result = json!({
+            "pass": diff.pass, "summary": diff.describe(), "reasons": diff.reasons,
+            "diff": diff, "heatmap": heat.to_string_lossy(), "__image": heat.to_string_lossy(),
+        });
+        if let Some(idea) = ctx.idea.as_deref() {
+            match studio_core::tool_preview::write_golden_comparison(
+                &ctx.project, &ctx.worktree, idea, ctx.role, [&expected, &actual, &comparison.heatmap],
+            ) {
+                Ok(receipt) => result["previewReceipt"] = json!(receipt),
+                Err(error) => {
+                    tracing::warn!(%error, "Could not save Golden comparison preview");
+                    result["previewStatus"] = json!("The comparison completed, but its three-image preview could not be saved.");
+                }
+            }
+        }
+        Ok(result)
+    }).await?
 }
 
 async fn golden_accept(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
@@ -295,6 +321,67 @@ fn soak_report(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn managed_golden_compare_records_read_only_images_for_workflow_review() -> Result<()> {
+        use studio_core::{timeline, tool_preview};
+        let scratch = tempfile::tempdir()?;
+        let project = scratch.path();
+        let worktree = project.join("qa");
+        std::fs::create_dir(&worktree)?;
+        let expected = image::RgbaImage::from_pixel(8, 8, image::Rgba([30, 60, 90, 255]));
+        let actual = image::RgbaImage::from_pixel(8, 8, image::Rgba([209, 140, 24, 255]));
+        let base = worktree.join("expected.png");
+        let capture = worktree.join("actual.png");
+        expected.save(&base)?;
+        actual.save(&capture)?;
+        let role = Role::QaTelemetry;
+        let ctx = Arc::new(Ctx::new(&crate::Args {
+            project: project.to_owned(), worktree: Some(worktree.clone()), role: role.dir().to_owned(),
+            idea: Some("i1".to_owned()), persona: None,
+        })?);
+        let reply = crate::tools::call(ctx.clone(), "golden_compare", json!({
+            "baseline": "expected.png", "capture": "actual.png"
+        })).await;
+        let result: Value = serde_json::from_str(reply["content"][0]["text"].as_str().unwrap())?;
+        assert_eq!(result["pass"], false);
+        assert!(reply["content"].as_array().unwrap().iter().any(|part| part["type"] == "image"));
+        let reference = tool_preview::Reference::parse(result["previewReceipt"].clone())
+            .context("Missing Golden comparison receipt")?;
+        assert_eq!(reference.kind(), tool_preview::Kind::GoldenCompare);
+        assert_eq!(reference.kind().submission_kind(role), None);
+        timeline::Recorder::new(ctx.db.clone()).on_notification(
+            studio_core::codex::protocol::method::ITEM_COMPLETED,
+            &json!({
+                "threadId": "qa-thread", "turnId": "test-turn",
+                "item": {"type": "mcpToolCall", "id": "golden", "status": "completed",
+                    "server": studio_core::codex::agent::STUDIO_MCP_SERVER, "tool": "golden_compare",
+                    "result": reply}
+            }),
+        );
+        let events = timeline::events(&ctx.db, "qa-thread")?;
+        assert_eq!(events.len(), 1);
+        assert_eq!(tool_preview::Reference::in_event(&events[0].body), Some(reference.clone()));
+        let expected_diff = image::open(result["heatmap"].as_str().context("Missing heat-map")?)?.to_rgba8();
+        actual.save(&base)?;
+        std::fs::remove_file(capture)?;
+        let assets = reference.resolve(project, &worktree, "i1", role)?;
+        for ((asset, name), pixels) in assets.iter().zip([
+            "01-expected.png", "02-actual.png", "03-difference.png",
+        ]).zip([expected, actual, expected_diff]) {
+            assert_eq!(asset.relative.file_name().and_then(|part| part.to_str()), Some(name));
+            assert_eq!(image::open(project.join(&asset.relative))?.to_rgba8(), pixels);
+        }
+        assert!(reference.resolve(project, &worktree, "i2", role).is_err());
+        assert!(reference.resolve(project, &worktree, "i1", Role::AudioSound).is_err());
+        assert!(!worktree.join("Tests/Golden").exists());
+        let archived = project.join(&assets[0].relative);
+        std::fs::write(&archived, b"replacement")?;
+        let resolved = reference.resolve(project, &worktree, "i1", role)?;
+        assert_eq!(resolved[0].sha256, assets[0].sha256);
+        assert_ne!(studio_core::review::sha256_file(&archived)?, resolved[0].sha256);
+        Ok(())
+    }
 
     #[test]
     fn narrowing_by_scene_and_key() {
