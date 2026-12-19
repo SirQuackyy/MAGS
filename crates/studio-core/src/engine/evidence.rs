@@ -2,6 +2,7 @@
 use super::*;
 mod recovery;
 mod journals;
+pub(super) mod phone_notes;
 pub(super) fn project_ready(root: &Path, base: Oid, head: Oid) -> Result<()> {
     journals::plan(root, base, head).map(drop)
 }
@@ -455,6 +456,7 @@ fn advance_inner(root: &Path, branch: &str, old: &str, new: &str, project: bool)
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn check_checkout(root: &Path, old: &str, new: &str) -> Result<()> {
     prepare_checkout(root, old, new, false).map(drop)
 }
@@ -500,10 +502,6 @@ thread_local! {
 /// replace an ignored file created while another path is being verified.
 /// Never let the worktree-writing command see an added path. Materialize
 /// additions privately and install them with atomic no-replace links.
-pub(super) fn checkout(root: &Path, old: &str, new: &str) -> Result<()> {
-    install(root, old, new, &[], false)
-}
-
 fn install(root: &Path, old: &str, new: &str, notes: &[journals::Append], rollback: bool) -> Result<()> {
     // An index-only installation (including a previous interrupted merge)
     // has no stat cache. Refresh it without staging any worktree contents.

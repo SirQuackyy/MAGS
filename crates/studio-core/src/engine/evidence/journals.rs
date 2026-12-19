@@ -1,46 +1,52 @@
-//! Only the automatic project publisher may reconcile a dirty role journal.
-//! Never stage local notes or replace the live file. Other checkouts and the
-//! phone's exact-file approval path continue to reject every overlap.
+//! Project publications may reconcile a strictly additive role journal.
+//! Preserve local bullets in the working tree. Phone approvals additionally
+//! pin the private snapshot before any write.
 use super::*;
 const CONFLICT: &str =
     "Overlapping local edits in a role journal. Check both copies on the desktop.";
+#[derive(Serialize)]
 pub(super) struct Append {
     pub(super) name: String,
     before: String,
-    suffix: String,
+    pub(super) suffix: String,
 }
 
 pub(super) fn plan(root: &Path, base: Oid, head: Oid) -> Result<Vec<Append>> {
     let mut notes = Vec::new();
     gitops::inspect_worktree(root, base, head, |name| {
-        ensure!(
-            crate::roles::ALL_ROLES
-                .iter()
-                .any(|r| name == format!(".gamedev-agent/{}/MEMORY.md", r.dir())),
-            "Overlapping local edits"
-        );
-        let repo = Repository::open(root)?;
-        let read = |id| -> Result<String> {
-            let entry = repo.find_commit(id)?.tree()?.get_path(Path::new(name))?;
-            ensure!(
-                entry.filemode() == 0o100644 && entry.name()? == "MEMORY.md",
-                CONFLICT
-            );
-            let blob = repo.find_blob(entry.id())?;
-            ensure!(blob.size() <= LIMIT, CONFLICT);
-            Ok(std::str::from_utf8(blob.content())?.to_owned())
-        };
-        let (old, next) = (read(base)?, read(head)?);
-        let (_, before) = snapshot(root, name, false)?;
-        let suffix = addition(&old, &before, &next).context(CONFLICT)?.to_owned();
-        notes.push(Append {
-            name: name.to_owned(),
-            before,
-            suffix,
-        });
+        notes.push(read_append(root, base, head, name)?);
         Ok(())
     })?;
+    notes.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(notes)
+}
+
+pub(super) fn read_append(root: &Path, base: Oid, head: Oid, name: &str) -> Result<Append> {
+    ensure!(
+        crate::roles::ALL_ROLES
+            .iter()
+            .any(|r| name == format!(".gamedev-agent/{}/MEMORY.md", r.dir())),
+        "Overlapping local edits"
+    );
+    let repo = Repository::open(root)?;
+    let read = |id| -> Result<String> {
+        let entry = repo.find_commit(id)?.tree()?.get_path(Path::new(name))?;
+        ensure!(
+            entry.filemode() == 0o100644 && entry.name()? == "MEMORY.md",
+            CONFLICT
+        );
+        let blob = repo.find_blob(entry.id())?;
+        ensure!(blob.size() <= LIMIT, CONFLICT);
+        Ok(std::str::from_utf8(blob.content())?.to_owned())
+    };
+    let (old, next) = (read(base)?, read(head)?);
+    let (_, before) = snapshot(root, name, false)?;
+    let suffix = addition(&old, &before, &next).context(CONFLICT)?.to_owned();
+    Ok(Append {
+        name: name.to_owned(),
+        before,
+        suffix,
+    })
 }
 
 const LIMIT: usize = 1024 * 1024;

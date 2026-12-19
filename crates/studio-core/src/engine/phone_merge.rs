@@ -8,6 +8,7 @@ use serde::Serialize;
 use std::path::Path;
 
 mod publication;
+mod preview;
 
 const LIMIT: usize = 1500000;
 
@@ -30,6 +31,8 @@ struct FileChange {
 struct Offer {
     #[serde(skip)]
     acceptance: verification::Accepted,
+    #[serde(skip)]
+    local_notes: Option<String>,
     id: String,
     title: String,
     branch: String,
@@ -58,7 +61,7 @@ fn branch_head(repo: &Repository, idea: &str) -> Result<String> {
         .to_string())
 }
 
-fn clean(root: &Path, repo: &Repository, base: git2::Oid, head: git2::Oid) -> Result<()> {
+fn clean(root: &Path, repo: &Repository, base: git2::Oid, head: git2::Oid) -> Result<Option<String>> {
     ensure!(
         repo.state() == RepositoryState::Clean && !repo.is_bare() && !repo.is_worktree(),
         "Finish the current Git operation on the desktop"
@@ -71,7 +74,7 @@ fn clean(root: &Path, repo: &Repository, base: git2::Oid, head: git2::Oid) -> Re
             "Run configured Git hooks on the desktop"
         );
     }
-    gitops::preserve_worktree(root, base, head)
+    evidence::phone_notes::snapshot(root, base, head)
 }
 
 // Mirror the relay's conservative assignment filter. Withhold values even
@@ -185,6 +188,7 @@ fn changes(
             ));
             continue;
         }
+        preview::path(path)?;
         let (patch, insertions, deletions, binary) = match git2::Patch::from_diff(&diff, i)? {
             Some(mut patch) if !patch.delta().flags().is_binary() => {
                 let (_, plus, minus) = patch.line_stats()?;
@@ -194,11 +198,11 @@ fn changes(
                 (
                     Some({
                         let raw = std::str::from_utf8(&bytes)?;
-                        let safe = preview_text(raw);
+                        let safe = preview::render(raw, preview::prose(path))?;
                         if safe != raw {
                             masked += 1;
                         }
-                        safe.into_owned()
+                        safe
                     }),
                     plus,
                     minus,
@@ -222,7 +226,7 @@ fn changes(
     ensure!(!files.is_empty(), "No public project changes");
     if masked > 0 {
         notices.push(format!(
-            "Private assignments hidden in {masked} file(s). Approval includes the full changes."
+            "Private assignments or local paths hidden in {masked} file(s). Approval includes the full changes."
         ));
     }
     Ok((files, notices))
@@ -418,8 +422,20 @@ impl Studio {
             repo.graph_descendant_of(h, b)?,
             "Resolve diverged branches on the desktop"
         );
-        clean(root, &repo, b, h)?;
-        let (files, notices) = changes(root, &repo, b, h)?;
+        let local_notes = clean(root, &repo, b, h)?;
+        let (files, mut notices) = changes(root, &repo, b, h)?;
+        if let Some(pin) = &local_notes {
+            notices.push(format!("Keep extra desktop journal entries unstaged · {pin}"));
+        }
+        let mut masked_qa = false;
+        for summary in &mut qa {
+            let safe = preview::render(summary, true)?;
+            masked_qa |= safe != *summary;
+            *summary = safe;
+        }
+        if masked_qa {
+            notices.push("Local paths or private assignments hidden in QA text.".to_owned());
+        }
         if !notices.is_empty() {
             let mut notice = notices.join("\n");
             if let Some(first) = qa.first_mut() {
@@ -435,8 +451,11 @@ impl Studio {
             !title.trim().is_empty() && title.len() <= 400 && !title.chars().any(char::is_control),
             "Invalid title"
         );
+        preview::label(&title)?;
+        preview::label(&branch)?;
         Ok(Offer {
             acceptance,
+            local_notes,
             id: idea.to_owned(),
             title,
             branch,
@@ -458,7 +477,7 @@ impl Studio {
             "Resolve diverged branches on the desktop" => "diverged",
             "Branches changed since the checks" => "changed",
             "Staged changes" => "staged",
-            "Overlapping local edits" => "overlap",
+            e if e.starts_with("Overlapping local edits") => "overlap",
             "An untracked or ignored file is in the way" => "untracked",
             "Team approval required" => "team",
             "Resolve pending reviews first" => "reviews",
@@ -570,6 +589,11 @@ mod tests {
     const REMOVED: &str = "Assets/_Project/Scripts/Removed.cs";
     const SCRIPT: &str = "Assets/_Project/Scripts/A.cs";
     const EXTRA: &str = "Assets/_Project/Scripts/Orchard.cs";
+    const JOURNAL: &str = ".gamedev-agent/qa-telemetry/MEMORY.md";
+    const JOURNAL_BASE: &str = "## Findings\n- initially committed\n";
+    const JOURNAL_INCOMING: &str = "- incoming private journal\n";
+    const REVIEW_DOC: &str = "Docs/Execution.md";
+    const REVIEW_BODY: &str = "Checkout: /Users/fixture/Private Files/record\nVerified the orchard round.\n";
 
     async fn fixture() -> (tempfile::TempDir, Arc<Studio>, String) {
         fixture_with_qa(false).await
@@ -854,8 +878,21 @@ mod tests {
     }
 
     async fn fixture_variant(signed: bool, deletion: bool) -> (tempfile::TempDir, Arc<Studio>, String) {
+        fixture_with_review(signed, deletion, false).await
+    }
+
+    async fn fixture_with_review(
+        signed: bool,
+        deletion: bool,
+        journal: bool,
+    ) -> (tempfile::TempDir, Arc<Studio>, String) {
         let dir = init_repo();
         if deletion { fs::write(dir.path().join(REMOVED),"class Removed {}").unwrap(); }
+        if journal {
+            let path = dir.path().join(JOURNAL);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, JOURNAL_BASE).unwrap();
+        }
         fs::write(
             dir.path().join(".gitignore"),
             "/worktrees/\n/.gamedev-studio/\n/Library/\n/_Staging/\n",
@@ -909,6 +946,11 @@ mod tests {
         studio.worktrees.ensure(Role::QaTelemetry,&id).unwrap();
         let wt = studio.worktrees.ensure_integration(&id).unwrap();
         if deletion { fs::remove_file(wt.path.join(REMOVED)).unwrap(); }
+        if journal {
+            fs::write(wt.path.join(JOURNAL), format!("{JOURNAL_BASE}{JOURNAL_INCOMING}")).unwrap();
+            fs::create_dir_all(wt.path.join("Docs")).unwrap();
+            fs::write(wt.path.join(REVIEW_DOC), REVIEW_BODY).unwrap();
+        }
         fs::write(
             wt.path.join(SCRIPT),
             "class A { public const int Goal = 10; }\n",
@@ -923,6 +965,61 @@ mod tests {
         // but application still needs independent native verification.
         studio.db.meta_delete(&format!("merge-evidence:{id}")).unwrap();
         (dir, studio, id)
+    }
+
+    #[tokio::test]
+    async fn approval_keeps_local_journal_through_checkout_recovery() -> Result<()> {
+        let (dir, studio, id) = fixture_with_review(false, false, true).await;
+        let root = dir.path();
+        let journal = root.join(JOURNAL);
+        let base = git(root, &["rev-parse", "HEAD"])?;
+        let notes = format!("{JOURNAL_BASE}- local note one\n");
+        fs::write(&journal, &notes)?;
+
+        let review = encode(&studio.merge_offer(&id)?)?;
+        assert!(review.contains("[local path hidden]"));
+        assert!(review.contains("Verified the orchard round."));
+        for private in ["/Users/fixture", JOURNAL, "local note one", "incoming private journal"] {
+            assert!(!review.contains(private), "Private text in merge review");
+        }
+        let notes = notes + "- local note two\n";
+        fs::write(&journal, &notes)?;
+        let stale = "mags-desktop-run:old-notes";
+        studio.approve_phone_merge(&id, &crate::phone_assets::digest(&review), stale)?;
+        assert_eq!(studio.db.meta_get(stale)?.as_deref(), Some("stale"));
+        assert_eq!(git(root, &["rev-parse", "HEAD"])?, base);
+
+        let plan = studio.merge_offer(&id)?;
+        let digest = crate::phone_assets::digest(&encode(&plan)?);
+        let interrupted = "mags-desktop-run:journal-interrupted";
+        {
+            let _guard = studio.write_guard("project")?;
+            let intent = studio.prepare_phone_merge(&plan, &digest, interrupted)?
+                .context("Journal publication was not prepared")?;
+            publication::STOP.set(Some("checkout"));
+            let result = studio.apply_phone_publication(&intent);
+            publication::STOP.set(None);
+            assert_eq!(result.unwrap_err().to_string(), "interrupted after checkout");
+        }
+        studio.shutdown().await;
+        drop(studio);
+
+        let studio = reopen(root).await?;
+        assert!(studio.db.phone_publication()?.is_none());
+        assert_eq!(studio.db.meta_get(interrupted)?.as_deref(), Some("stale"));
+        assert_eq!(git(root, &["rev-parse", "HEAD"])?, base);
+        assert!(git(root, &["diff", "--cached", "--name-only"])?.is_empty());
+        let preserved = format!("{notes}{JOURNAL_INCOMING}");
+        assert_eq!(fs::read_to_string(&journal)?, preserved);
+        let fresh = crate::phone_assets::digest(&encode(&studio.merge_offer(&id)?)?);
+        studio.approve_phone_merge(&id, &fresh, "mags-desktop-run:journal-reviewed")?;
+        assert!(studio.main_merge_commit(&id).is_some());
+        let committed = git(root, &["show", &format!("HEAD:{JOURNAL}")])?;
+        assert_eq!(committed.trim_end(), format!("{JOURNAL_BASE}{JOURNAL_INCOMING}").trim_end());
+        assert_eq!(fs::read_to_string(journal)?, preserved);
+        assert_eq!(fs::read_to_string(root.join(REVIEW_DOC))?, REVIEW_BODY);
+        studio.shutdown().await;
+        Ok(())
     }
 
 

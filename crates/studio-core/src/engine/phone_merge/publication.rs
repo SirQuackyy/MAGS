@@ -204,6 +204,7 @@ fn rollback_checkout(root: &Path, repo: &Repository, p: &Intent) -> Result<()> {
         (1..=600).contains(&delta.deltas().len()),
         "Unexpected checkout delta"
     );
+    let mut notes = evidence::phone_notes::Recovery::default();
     for change in delta.deltas() {
         let path = change.new_file().path().context("Invalid checkout path")?;
         let name = path.to_str().context("Invalid checkout path")?;
@@ -246,11 +247,12 @@ fn rollback_checkout(root: &Path, repo: &Repository, p: &Intent) -> Result<()> {
                     "A checked file changed mode"
                 );
             }
-            ensure!(
-                git(root, &["hash-object", "--no-filters", "--", name])?.trim()
-                    == change.new_file().id().to_string(),
-                "A checked file has local edits"
-            );
+            if git(root, &["hash-object", "--no-filters", "--", name])?.trim()
+                != change.new_file().id().to_string()
+            {
+                ensure!(change.status() == Delta::Modified, "A checked file has local edits");
+                notes.preserve(root, p.base.parse()?, p.commit.parse()?, name)?;
+            }
         }
     }
     // Recheck under the prepared target lock. Git takes the index lock and
@@ -260,7 +262,7 @@ fn rollback_checkout(root: &Path, repo: &Repository, p: &Intent) -> Result<()> {
         index_matches(root, &p.commit)?,
         "The staged checkout changed during recovery"
     );
-    super::super::evidence::checkout(root, &p.commit, &p.base)?;
+    notes.rollback(root, &p.commit, &p.base)?;
     ensure!(
         index_matches(root, &p.base)?,
         "Inspect the recovered checkout before approving again"
@@ -345,10 +347,12 @@ impl Studio {
                 )? == p.head.parse::<Oid>()?,
                 "The integration changed"
             );
-            clean(root, &repo, from, p.head.parse()?)?;
-            super::super::evidence::check_checkout(root, &p.base, &p.commit)?;
-            plan.acceptance.recheck(root)?;
-            super::super::evidence::checkout(root, &p.base, &p.commit)?;
+            ensure!(
+                clean(root, &repo, from, p.head.parse()?)? == plan.local_notes,
+                "The local notes changed"
+            );
+            evidence::phone_notes::publish(root, &p.base, &p.commit, &plan.local_notes,
+                || plan.acceptance.recheck(root))?;
             #[cfg(test)]
             ensure!(STOP.get() != Some("checkout"), "interrupted after checkout");
             checked_out(&repo, &target, from)?;
