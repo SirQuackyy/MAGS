@@ -2758,3 +2758,11 @@ Baseline `3b3d153a`. Product revision `c66d33fb2051b801189c06033cbb06633fde4d24`
 Signed macOS input opened the Harbor Apply review, checked both lantern paths, canceled, selected the finding, and opened the separate verification review. The saved Scene stayed visible. Twenty-five fixture inputs matched and the only changed file was the routine status heartbeat timestamp. The release passed 1,092 locked desktop tests and 396 GPUI paints. The native switch click was rejected by the window-focus check. The retirement test covers state invalidation, and native project switching and attached Unity Apply/Verify remain open. See `pass100/perf-fix-p140/{verified.json,harbor-plan.png,harbor-cancel.png,harbor-verify.png,desktop.log,paint.log}`.
 
 Coverage remains 129 of 175. Next, review import changes and recovery for the exact project and target in Size Analysis.
+
+### Review import settings and exact Undo history · P141
+
+Baseline `f02f46d159dce9e9725623d08fab7a95ef71a027`. Product revision `20b6a85b4cb650f8cb059c19de25af8e7fabe3b3`. Switching projects or targets retires pending import reviews. Undo shows the recorded platform and prior values. The recovery entry survives partial receipts or an intervening journal write, with conditional removal after a complete, matching Unity receipt.
+
+Signed native input opened the recorded Android Undo beside the saved Scene, switched to WebGL to clear it, reopened the Android values and canceled. All five fixture inputs and journal data matched their original hashes. The locked desktop suite passed 1,094 tests, the focused Core journal test passed and the signed payload painted 396 views. Evidence is in `pass100/size-review-p141/{verified.json,webgl-cleared.png,android-confirm.png,canceled.png,core-journal.log,desktop.log,paint.log}`. Two more inactive rebuildable signed labs were retired after verifying their payload hashes and checking open processes. Their screenshots, logs and manifests remain available.
+
+Coverage remains 129 of 175. Live restore and delivery recovery remain open. The undo review can initially land below the visible fold. Next, link the same-target size delta to current project source and improve import-audit navigation.
