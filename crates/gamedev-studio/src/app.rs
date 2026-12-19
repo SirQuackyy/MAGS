@@ -1066,11 +1066,9 @@ impl StudioApp {
         if project_changed {
             self.nav.section_project.bind(studio.as_ref());
             self.nav.section_scrolls.clear();
-            self.nav.related_return = None;
+            self.nav.related_tools.clear();
         }
-        if self.nav.related_return.is_some_and(|(_, target)| target != self.tab) {
-            self.nav.related_return = None;
-        }
+        self.nav.related_tools.retain_at(self.tab);
         let connections = self.connections(cx);
         let remember_scroll = self.editor_visible()
             && !matches!(self.tab, Tab::Blueprint | Tab::Workspace | Tab::Lane(_));

@@ -8,6 +8,45 @@ use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 pub(super) type Notes = BTreeMap<&'static str, Entity<TextInput>>;
 
+/// The route followed through related tool links, ending at the active tool.
+#[derive(Default)]
+pub(super) struct RelatedTools(Vec<Tab>);
+
+impl RelatedTools {
+    pub(super) fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub(super) fn retain_at(&mut self, current: Tab) {
+        if self.0.last() != Some(&current) {
+            self.clear();
+        }
+    }
+
+    fn previous(&self) -> Option<Tab> {
+        self.0.iter().rev().nth(1).copied()
+    }
+
+    fn visit(&mut self, from: Tab, to: Tab) {
+        self.retain_at(from);
+        if self.0.is_empty() {
+            self.0.push(from);
+        }
+        if let Some(index) = self.0.iter().position(|tab| *tab == to) {
+            self.0.truncate(index + 1);
+        } else {
+            self.0.push(to);
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Link {
+    Related,
+    Back,
+    Module,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Sections {
     pub scroll: ScrollHandle,
@@ -265,17 +304,19 @@ impl StudioApp {
 
     pub(super) fn connections(&mut self, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
         let t = self.tab;
-        let route = self.editor_visible().then(|| super::editor::routes::route(t)).flatten();
-        let related = route.map(|r|r.next).or_else(||related(t))?;
+        let editor = self.editor_visible();
+        let route = editor.then(|| super::editor::routes::route(t)).flatten();
+        let related = route.map(|r| r.next).or_else(|| related(t));
+        let previous = editor.then(|| self.nav.related_tools.previous()).flatten();
+        if related.is_none() && previous.is_none() {
+            return None;
+        }
         let steps = self.nav.modules.steps();
         let position = steps.iter().position(|step| *step == t);
         let mut links = div().flex().items_center().flex_wrap().gap_2();
-        let jump = |target: Tab, label: String, remember_return: bool, cx: &mut Context<Self>| {
-            button(
-                SharedString::from(format!("desk-link-{}", meta(target).id)),
-                label,
-                MUTED,
-            )
+        let jump = |target: Tab, label: String, link: Link, cx: &mut Context<Self>| {
+            let prefix = if link == Link::Back { "desk-back" } else { "desk-link" };
+            button(SharedString::from(format!("{prefix}-{}", meta(target).id)), label, MUTED)
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.tab != t {
                     return;
@@ -285,10 +326,19 @@ impl StudioApp {
                     if !this.nav.section_project.owns(active.as_ref()) {
                         return;
                     }
+                    if link == Link::Back && this.nav.related_tools.previous() != Some(target) {
+                        return;
+                    }
+                    let mut trail = std::mem::take(&mut this.nav.related_tools);
                     this.editor_command(super::editor::shortcuts::Command::Page(target), cx);
                     if this.tab == target {
-                        this.nav.related_return = (remember_return && t != target).then_some((t, target));
+                        match link {
+                            Link::Related | Link::Back => trail.visit(t, target),
+                            Link::Module => trail.clear(),
+                        }
                     }
+                    trail.retain_at(this.tab);
+                    this.nav.related_tools = trail;
                 } else {
                     this.go_tab(target);
                 }
@@ -308,6 +358,9 @@ impl StudioApp {
             .border_b_1()
             .border_color(rgb(BORDER))
             .bg(rgb(RAIL));
+        if let Some(from) = previous {
+            links = links.child(jump(from, format!("Back to {}", meta(from).label), Link::Back, cx));
+        }
         if let Some(i) = position {
             links = links.child(div().text_xs().text_color(rgb(ACCENT)).child(format!(
                 "Step {} of {}",
@@ -318,14 +371,14 @@ impl StudioApp {
                 links = links.child(jump(
                     steps[i - 1],
                     format!("‹  {}", meta(steps[i - 1]).label),
-                    false,
+                    Link::Module,
                     cx,
                 ));
             }
             if let Some(next) = steps.get(i + 1) {
-                links = links.child(jump(*next, format!("{}  ›", meta(*next).label), false, cx));
+                links = links.child(jump(*next, format!("{}  ›", meta(*next).label), Link::Module, cx));
             }
-            links = links.child(jump(Tab::Tools, "Edit steps".into(), false, cx));
+            links = links.child(jump(Tab::Tools, "Edit steps".into(), Link::Module, cx));
             if let Some(action) = path::handoff(t) {
                 links = links.child(
                     div()
@@ -375,12 +428,9 @@ impl StudioApp {
         } else {
             links = links.child(div().text_xs().text_color(rgb(MUTED))
                 .child(route.map(|r|format!("{}  /  Continue in", r.group)).unwrap_or_else(||"Related".into())));
-            if let Some((from, _)) = self.nav.related_return.filter(|&(_, target)| target == t) {
-                links = links.child(jump(from, format!("Back to {}", meta(from).label), false, cx));
-            }
-            for next in related {
-                if self.nav.related_return != Some((next, t)) {
-                    links = links.child(jump(next, meta(next).label.into(), true, cx));
+            for next in related.into_iter().flatten() {
+                if previous != Some(next) {
+                    links = links.child(jump(next, meta(next).label.into(), Link::Related, cx));
                 }
             }
             bar = bar.child(links);
@@ -392,6 +442,27 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn related_tool_trail_retraces_multiple_steps_and_retires_on_an_unrelated_page() {
+        let mut trail = RelatedTools::default();
+        trail.visit(Tab::Terrain, Tab::Environment);
+        trail.visit(Tab::Environment, Tab::Lighting);
+        assert_eq!(trail.previous(), Some(Tab::Environment));
+
+        trail.visit(Tab::Lighting, Tab::Environment);
+        assert_eq!(trail.previous(), Some(Tab::Terrain));
+        trail.visit(Tab::Environment, Tab::Terrain);
+        assert_eq!(trail.previous(), None);
+
+        trail.visit(Tab::Terrain, Tab::Environment);
+        trail.visit(Tab::Environment, Tab::Lighting);
+        trail.visit(Tab::Lighting, Tab::Terrain);
+        assert_eq!(trail.previous(), None);
+        trail.visit(Tab::Terrain, Tab::Environment);
+        trail.retain_at(Tab::Home);
+        assert!(trail.0.is_empty());
+    }
+
     #[test]
     fn every_module_has_two_distinct_exits() {
         for &t in super::super::nav::ALL {

@@ -267,7 +267,7 @@ pub struct NavUi {
     pub(super) sections: super::desk::Sections,
     pub(super) section_project: super::workspace::draft_owner::Owner<studio_core::engine::Studio>,
     pub(super) section_tracks_tool: bool,
-    pub(super) related_return: Option<(Tab, Tab)>,
+    pub(super) related_tools: super::desk::RelatedTools,
     pub(super) section_scrolls: std::collections::HashMap<&'static str, gpui::ScrollHandle>,
     pub(super) modules: super::path::ModulePath,
     pub prefs: UiPrefs,
@@ -402,6 +402,9 @@ impl StudioApp {
     }
 
     pub(super) fn go_tab(&mut self, t: Tab) {
+        if self.tab != t {
+            self.nav.related_tools.clear();
+        }
         self.tab = t;
         if t == Tab::Setup {
             self.scan_toolchain();
