@@ -3034,3 +3034,15 @@ Coverage remains 129 of 175. Exact desktop, native Soak recording input and live
 Product changes `fb8b7c86` and `645e86bc` keep Android format and signing edits in an explicit Build Profiles draft. Save changes the known Android fields after comparing the last loaded values. Reload discards the draft and refreshes the profile read. Build Profiles and build dispatch use the same independent saved Android settings reader.
 
 The locked offline desktop suite passed all 1,114 tests on the integrated product. Four focused project-settings tests and five focused build-profile dispatch tests passed. Tests cover unrelated malformed publishing data, unknown Android fields and a draft whose saved fields have changed. See `pass100/android-draft-p180/{integrated-source.sha,desktop.log,core.log,dispatch.log}`. A signed pointer replay, installed Android runner and distribution signing are separate checks.
+
+The exact signed macOS P180 app also passed native input. Changing Android to App Bundle left the project file untouched until Save. Save preserved the scene, Git revision and unrelated project settings. See `pass100/android-draft-p180/{verified.json,run/android-saved.png}`. Android build and distribution signing remain open.
+
+### Navigate saved Soak runs and move Unity Hierarchy objects · P181–P182
+
+P181 product `f40a9761` adds previous and next saved runs within the Soak viewer, beside the Scene and charts. Six focused desktop tests passed. See `pass100/soak-neighbors-p181/desktop.log`. Native input through the corrected chart fixture remains open.
+
+P182 product `4b58da6f` adds guarded sibling moves, reparent, and Move to Scene Root. The picker shows the proposed target before submission and uses the displayed object identity, hierarchy revision and originating window. Unsupported parents and layouts remain in Unity. The locked desktop suite passed 1,117 tests at `81c5f754`, whose only newer change was in the Unity test fixture.
+
+The foreground Unity 6000.5.10f1 arm64 compile had zero errors and warnings. Protocol-1 input to the disposable attached Editor rejected a stale hierarchy revision, moved the exact saved object up and under another object, and restored the same identity, sibling order and parent with Unity Undo. The saved scene digest stayed identical. Unity kept its dirty flag after Undo. See `pass100/hierarchy-move-p182/{desktop-rerun.sha,desktop-final.log,compile.json,mailbox-moves.log,mailbox-up-restored.json,mailbox-under-restored.json}`. This is an attached Editor receipt. Independent native desktop input and the Unity EditMode suite remain open. The first two EditMode attempts stopped in disposable fixture setup.
+
+Coverage remains 129 of 175. The M08 acceptance also includes mixed values, overrides, Save As across loaded scenes, and unsupported-case handoff.

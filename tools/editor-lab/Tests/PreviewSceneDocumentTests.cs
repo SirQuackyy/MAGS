@@ -1,10 +1,15 @@
 using System;
+using System.IO;
 using System.Linq;
 using System.Reflection;
+using Newtonsoft.Json.Linq;
 using NUnit.Framework;
+using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
-// Pure parser and consent tests. No scene replacement, save or native dialog.
+// Parser, consent and isolated scene-scope tests. No native dialog is opened.
 public sealed class PreviewSceneDocumentTests
 {
     const BindingFlags Internal = BindingFlags.Static | BindingFlags.NonPublic;
@@ -64,4 +69,88 @@ public sealed class PreviewSceneDocumentTests
         Assert.AreEqual(consent ? 1 : 0, validations);
         Assert.AreEqual(writes, replacements);
     }
+    [Test]
+    public void SaveAsKeepsAnotherLoadedSceneDirtyAndRejectsChangedSelectionAndExistingPath()
+    {
+        if (!File.Exists(".mags-disposable") || !File.Exists("Assets/Editor/PierLab.cs"))
+            Assert.Ignore("Disposable North Pier only.");
+        var active = SceneManager.GetActiveScene();
+        Assert.IsTrue(active.IsValid() && active.isLoaded && string.IsNullOrEmpty(active.path) &&
+            !EditorSceneManager.IsPreviewScene(active) && SceneManager.sceneCount == 1 &&
+            !EditorApplication.isPlayingOrWillChangePlaymode && PrefabStageUtility.GetCurrentPrefabStage() == null);
+        var suffix = Guid.NewGuid().ToString("N");
+        var activePath = $"Assets/Active-{suffix}.unity";
+        var selectedPath = $"Assets/Selected-{suffix}.unity";
+        var destination = $"Assets/Saved As-{suffix}.unity";
+        var selection = Selection.objects;
+        Scene secondary = default;
+        try
+        {
+            Assert.IsTrue(EditorSceneManager.SaveScene(active, activePath));
+            secondary = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+            Assert.IsTrue(SceneManager.SetActiveScene(secondary));
+            var lantern = new GameObject("Lantern");
+            Assert.IsTrue(EditorSceneManager.SaveScene(secondary, selectedPath));
+            Assert.IsTrue(SceneManager.SetActiveScene(active));
+            var activeFile = File.ReadAllBytes(activePath);
+            var selectedFile = File.ReadAllBytes(selectedPath);
+            Assert.IsTrue(EditorSceneManager.MarkSceneDirty(active));
+            Assert.IsTrue(EditorSceneManager.MarkSceneDirty(secondary));
+            Selection.activeGameObject = lantern;
+
+            var bridge = documents.Assembly.GetType("Studio.AgentBridge.Bridge");
+            var epoch = (string)bridge.GetProperty("Epoch", Internal).GetValue(null);
+            JObject Request() => new JObject {
+                ["action"]="saveAs", ["sceneDocuments"]=1, ["saveAsScope"]=1,
+                ["expectedEpoch"]=epoch, ["editorEpoch"]=epoch,
+                ["documentScene"]=selectedPath, ["activeScene"]=activePath, ["revision"]=2, ["treeRevision"]=3,
+                ["sceneSet"]=(string)documents.GetMethod("Scope", Internal).Invoke(null, null),
+                ["issuedMs"]=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            };
+            object Submit(JObject args, Func<string, string> choose) =>
+                documents.GetMethod("SaveAs", Internal)
+                    .Invoke(null, new object[] {args, (Func<long>)(() => 2), (Func<long>)(() => 3), choose});
+            void Refuse(string reason, Func<string, string> choose)
+            {
+                var error = Assert.Throws<TargetInvocationException>(() => Submit(Request(), choose));
+                Assert.AreEqual(reason, error.InnerException?.Message);
+                Assert.IsFalse(File.Exists(destination));
+                Assert.AreEqual(selectedPath, secondary.path);
+            }
+
+            var stale = Request();
+            stale["sceneSet"] = new string('0', 32);
+            Assert.Throws<TargetInvocationException>(() => Submit(stale,
+                _ => throw new Exception("Stale scope opened the chooser")));
+            Refuse("Save cancelled", _ => "");
+            Refuse("Choose an unused path in Assets for Save As", _ => activePath);
+            Refuse("Scene changed before Save As", _ => {
+                Selection.activeGameObject = null;
+                return destination;
+            });
+            Selection.activeGameObject = lantern;
+            Assert.AreEqual(destination, Submit(Request(), _ => destination));
+            Assert.AreEqual(destination, secondary.path);
+            Assert.AreEqual(active, SceneManager.GetActiveScene());
+            Assert.IsTrue(active.isDirty);
+            Assert.IsFalse(secondary.isDirty);
+            Assert.AreSame(lantern, Selection.activeGameObject);
+            CollectionAssert.AreEqual(activeFile, File.ReadAllBytes(activePath));
+            CollectionAssert.AreEqual(selectedFile, File.ReadAllBytes(selectedPath));
+            Assert.IsTrue(File.Exists(destination));
+        }
+        finally
+        {
+            Selection.objects = selection;
+            if (secondary.IsValid() && secondary.isLoaded) EditorSceneManager.CloseScene(secondary, true);
+            if (active.IsValid() && active.path == activePath)
+            {
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                EditorSceneManager.CloseScene(active, true);
+            }
+            foreach (var fixture in new[] {destination, selectedPath, activePath})
+                if (File.Exists(fixture)) Assert.IsTrue(AssetDatabase.DeleteAsset(fixture));
+        }
+    }
+
 }
