@@ -8,7 +8,7 @@ use super::{editor::PreviewScope, workspace::draft_owner::Owner, StudioApp};
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
 use anyhow::{bail, Context as _, Result};
 use gpui::{div, img, prelude::*, px, rgb, Context, Div, Entity, ObjectFit, RenderImage, SharedString};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -74,6 +74,41 @@ impl TexturePicker {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ActiveTerrainScene {
+    epoch: String,
+    path: String,
+    handle: String,
+}
+
+impl ActiveTerrainScene {
+    fn parse(destination: &Value) -> Result<Self> {
+        let read = |value: &Value| value.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+        let scene = &destination["activeScene"];
+        Ok(Self {
+            epoch: read(&destination["editorEpoch"]).context("Unity did not identify the terrain build session")?,
+            path: read(&scene["path"]).context("Unity did not identify a saved active scene")?,
+            handle: read(&scene["handle"]).context("Unity did not identify the active scene handle")?,
+        })
+    }
+
+    fn verify(&self, destination: &Value) -> Result<()> {
+        if &Self::parse(destination)? != self {
+            bail!("The active Unity scene or Editor session changed. Review the active scene and build again.");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+enum ActiveSceneReview {
+    #[default]
+    Idle,
+    Checking(Arc<()>),
+    Ready(ActiveTerrainScene),
+    Failed(String),
+}
+
 pub struct TerrainUi {
     pub spec: TerrainSpec,
     pub view: Option<Result<TerrainView, String>>,
@@ -88,6 +123,7 @@ pub struct TerrainUi {
     texture_request: u64,
     texture_preview: Option<TexturePreview>,
     pub dedicated_scene: bool,
+    active_scene_review: ActiveSceneReview,
     pub status: Option<(bool, String)>,
     pending_builds: HashSet<PathBuf>,
 }
@@ -108,6 +144,7 @@ impl TerrainUi {
             texture_request: 0,
             texture_preview: None,
             dedicated_scene: true,
+            active_scene_review: ActiveSceneReview::Idle,
             status: None,
             pending_builds: HashSet::new(),
         }
@@ -250,27 +287,36 @@ fn require_new_destination(root: &Path, stem: &str, scene: Option<&str>) -> Resu
     Ok(())
 }
 
-/// Export the data and build the terrain through the bridge (explicit click only).
-async fn build_in_unity(root: PathBuf, spec: TerrainSpec, dedicated_scene: bool) -> Result<String> {
-    let root = root.canonicalize()?;
-    let session = EditorSession::attach(&root).await.context("Connect the matching Unity Editor before building terrain")?;
+async fn attach_terrain_editor(root: &Path) -> Result<EditorSession> {
+    let session = EditorSession::attach(root).await.context("Connect the matching Unity Editor before building terrain")?;
     if !session.supports("terrain_new_destination") || !session.supports("terrain_build_new") {
         bail!("Update AgentBridge in this project to build safely from MAGS. You can still preview or save the terrain spec.");
     }
+    Ok(session)
+}
+
+async fn check_destination(bridge: &UnityBridge, stem: &str, scene: Option<&str>) -> Result<Value> {
+    require_new_destination(&bridge.project, stem, scene)?;
+    bridge.call_live("terrain_new_destination", json!({
+        "name": stem,
+        "assetDir": build_asset_folder(stem),
+        "scenePath": scene,
+    }), &opts(5)).await?.into_result()
+}
+
+/// Export the data and build the terrain through the bridge (explicit click only).
+async fn build_in_unity(root: PathBuf, spec: TerrainSpec, active_scene: Option<ActiveTerrainScene>) -> Result<String> {
+    let root = root.canonicalize()?;
+    let session = attach_terrain_editor(&root).await?;
     session.reconcile_pending_writes()?;
     let bridge = UnityBridge::new(&root, None);
     let stem = spec.stem();
-    let scene = dedicated_scene.then(|| build_scene_path(&stem));
-    require_new_destination(&root, &stem, scene.as_deref())?;
-    let ready = bridge.call_live("terrain_new_destination", json!({
-        "name": stem,
-        "assetDir": build_asset_folder(&stem),
-        "scenePath": scene,
-    }), &opts(5)).await?.into_result()?;
+    let scene = active_scene.is_none().then(|| build_scene_path(&stem));
+    let ready = check_destination(&bridge, &stem, scene.as_deref()).await?;
     let epoch = ready["editorEpoch"].as_str().filter(|epoch| !epoch.is_empty())
         .context("Unity did not identify the terrain build session")?;
-    if !dedicated_scene && !ready["activeScene"].is_object() {
-        bail!("Unity did not identify the active scene");
+    if let Some(expected) = active_scene {
+        expected.verify(&ready)?;
     }
     let spec2 = spec.clone();
     let out = tokio::task::spawn_blocking(move || terrain::generate(&spec2)).await??;
@@ -334,6 +380,7 @@ impl StudioApp {
         // Every result is tied to the terrain draft that provided its layer.
         self.terrain.textures = TexturePicker::Idle;
         self.terrain.texture_preview = None;
+        self.terrain.active_scene_review = ActiveSceneReview::Idle;
         self.terrain.busy = true;
         let task = cx.background_executor().spawn(async move { render_view(spec) });
         cx.spawn(async move |this, cx| {
@@ -379,12 +426,51 @@ impl StudioApp {
         });
     }
 
-    fn terrain_build(&mut self, reviewed: u64, dedicated: bool, cx: &mut Context<Self>) {
+    fn terrain_review_active_scene(&mut self, reviewed: u64, cx: &mut Context<Self>) {
+        if !self.terrain_draft_click(reviewed)
+            || self.terrain.dedicated_scene
+            || self.terrain.busy
+            || matches!(self.terrain.active_scene_review, ActiveSceneReview::Checking(_))
+        {
+            return;
+        }
+        let Some(root) = self.terrain_root() else { return };
+        if self.terrain.pending_builds.contains(&root) {
+            return;
+        }
+        let request = Arc::new(());
+        self.terrain.active_scene_review = ActiveSceneReview::Checking(request.clone());
+        let stem = self.terrain.spec.stem();
+        self.env_bg(async move {
+            let root = root.canonicalize()?;
+            let session = attach_terrain_editor(&root).await?;
+            let bridge = UnityBridge::new(&root, None);
+            let scene = ActiveTerrainScene::parse(&check_destination(&bridge, &stem, None).await?)?;
+            session.validate()?;
+            Ok(scene)
+        }, cx, move |app, result, _| {
+            if app.terrain_draft_scope(reviewed)
+                && matches!(&app.terrain.active_scene_review, ActiveSceneReview::Checking(current) if Arc::ptr_eq(current, &request))
+            {
+                app.terrain.active_scene_review = match result {
+                    Ok(scene) => ActiveSceneReview::Ready(scene),
+                    Err(error) => ActiveSceneReview::Failed(format!("{error:#}")),
+                };
+            }
+        });
+    }
+
+    fn terrain_build(&mut self, reviewed: u64, active_scene: Option<ActiveTerrainScene>, cx: &mut Context<Self>) {
         if !self.terrain_draft_click(reviewed) || self.terrain.busy
-            || self.terrain.dedicated_scene != dedicated
+            || self.terrain.dedicated_scene != active_scene.is_none()
             || !matches!(self.terrain.view, Some(Ok(_)))
         {
             return;
+        }
+        if let Some(expected) = &active_scene {
+            if !matches!(&self.terrain.active_scene_review, ActiveSceneReview::Ready(current) if current == expected) {
+                return;
+            }
         }
         let Some(studio) = self.backend.studio() else { return };
         let root = studio.paths.root.clone();
@@ -399,7 +485,8 @@ impl StudioApp {
             return;
         }
         self.terrain.status = None;
-        self.env_bg(build_in_unity(root.clone(), spec, dedicated), cx, move |app, r, _| {
+        self.terrain.active_scene_review = ActiveSceneReview::Idle;
+        self.env_bg(build_in_unity(root.clone(), spec, active_scene), cx, move |app, r, _| {
             app.terrain.pending_builds.remove(&root);
             if !build_owner.owns(app.backend.studio().as_ref()) {
                 return;
@@ -408,7 +495,9 @@ impl StudioApp {
             match r {
                 Ok(msg) => {
                     app.backend.log(Level::Info, "terrain", msg.clone());
-                    let _ = app.backend.tx.try_send(StudioEvent::Toast { title: "Terrain built".into(), body: msg.clone() });
+                    if !same_draft || app.tab != super::Tab::Terrain {
+                        let _ = app.backend.tx.try_send(StudioEvent::Toast { title: "Terrain built".into(), body: msg.clone() });
+                    }
                     if same_draft {
                         app.terrain.status = Some((true, msg));
                     }
@@ -452,6 +541,7 @@ impl StudioApp {
                 // Keep the current map and dock position. The name changes the
                 // export path, so actions for the previous draft must still expire.
                 self.terrain.gen += 1;
+                self.terrain.active_scene_review = ActiveSceneReview::Idle;
                 self.terrain.textures = TexturePicker::Idle;
                 self.terrain.texture_preview = None;
                 cx.notify();
@@ -918,11 +1008,19 @@ impl StudioApp {
         }
 
         let building = root.as_ref().is_some_and(|root| ui.pending_builds.contains(root));
-        let can_build = root.is_some() && !ui.busy && !building && matches!(&ui.view, Some(Ok(_)));
+        let can_prepare = root.is_some() && !ui.busy && !building && matches!(&ui.view, Some(Ok(_)));
         let reviewed = ui.gen;
         let dedicated = ui.dedicated_scene;
         let stem = s.stem();
-        let destination = dedicated.then(|| build_scene_path(&stem));
+        let (destination, color, active_scene) = match (&ui.active_scene_review, dedicated) {
+            (_, true) => (build_scene_path(&stem), TEXT, None),
+            (ActiveSceneReview::Ready(scene), false) => (scene.path.clone(), TEXT, Some(scene.clone())),
+            (ActiveSceneReview::Checking(_), false) => ("Checking the saved active Unity scene…".into(), MUTED, None),
+            (ActiveSceneReview::Failed(err), false) => (err.clone(), ERR, None),
+            (ActiveSceneReview::Idle, false) => ("Review the saved active Unity scene before building.".into(), MUTED, None),
+        };
+        let can_review = can_prepare && !dedicated && !matches!(ui.active_scene_review, ActiveSceneReview::Checking(_));
+        let can_build = can_prepare && (dedicated || active_scene.is_some());
         let build_row = div()
             .flex()
             .flex_wrap()
@@ -931,6 +1029,7 @@ impl StudioApp {
             .child(toggle("tr-scene".into(), if dedicated { "● New scene".into() } else { "○ Active Unity scene".into() }, dedicated).on_click(cx.listener(move |this, _, _, cx| {
                 if this.terrain_draft_click(reviewed) && this.terrain.dedicated_scene == dedicated {
                     this.terrain.dedicated_scene = !dedicated;
+                    this.terrain.active_scene_review = ActiveSceneReview::Idle;
                     cx.notify();
                 }
             })))
@@ -938,7 +1037,8 @@ impl StudioApp {
                 this.terrain_save(reviewed);
                 cx.notify();
             })))
-            .when(can_build, |d| d.child(primary("tr-build", "⛰ Build in Unity", OK).on_click(cx.listener(move |this, _, _, cx| this.terrain_build(reviewed, dedicated, cx)))))
+            .when(can_review, |d| d.child(button("tr-review-active", "Review active scene", ACCENT).on_click(cx.listener(move |this, _, _, cx| this.terrain_review_active_scene(reviewed, cx)))))
+            .when(can_build, |d| d.child(primary("tr-build", "⛰ Build in Unity", OK).on_click(cx.listener(move |this, _, _, cx| this.terrain_build(reviewed, active_scene.clone(), cx)))))
             .when(building, |d| d.child(div().text_xs().text_color(rgb(ACCENT)).child("building…")));
 
         div()
@@ -967,7 +1067,7 @@ impl StudioApp {
                 .child(div().flex().flex_wrap().items_center().gap_1()
                     .child(div().w(px(230.)).max_w_full().child(ui.name_input.clone()))
                     .child(button("tr-name", "Apply name", ACCENT).on_click(cx.listener(move |this, _, _, cx| this.terrain_rename(reviewed, cx)))))
-                .child(div().text_xs().text_color(rgb(TEXT)).child(destination.unwrap_or_else(|| "Add to the current saved Unity scene".into())))
+                .child(div().text_xs().text_color(rgb(color)).child(destination))
                 .child(div().text_xs().text_color(rgb(MUTED)).child(format!("New assets in {}", build_asset_folder(&stem))))
                 .child(build_row)
                 .when_some(ui.status.clone(), |d, (ok, m)| d.child(div().text_xs().text_color(rgb(if ok { OK } else { ERR })).child(m))))
@@ -977,6 +1077,26 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn active_build_rejects_a_different_scene_path_handle_or_editor_epoch() {
+        let reviewed = json!({
+            "editorEpoch": "session",
+            "activeScene": {"path": "Assets/Meadow.unity", "handle": "12"},
+        });
+        let scene = ActiveTerrainScene::parse(&reviewed).unwrap();
+        assert!(scene.verify(&reviewed).is_ok());
+        for (path, handle, epoch) in [
+            ("Assets/Elsewhere.unity", "12", "session"),
+            ("Assets/Meadow.unity", "13", "session"),
+            ("Assets/Meadow.unity", "12", "reconnected"),
+        ] {
+            assert!(scene.verify(&json!({
+                "editorEpoch": epoch, "activeScene": {"path": path, "handle": handle},
+            })).is_err());
+        }
+        assert!(scene.verify(&json!({"editorEpoch": "session", "activeScene": null})).is_err());
+    }
 
     #[test]
     fn new_build_rejects_existing_scene_and_assets_before_export() {
