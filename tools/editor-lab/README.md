@@ -179,6 +179,8 @@ python3 tools/editor-lab/load_motion.py "$P" target/debug/gamedev-studio "$E/loa
 
 The runner attaches a uniquely named, nonserialized group of 768 mesh renderers behind the edit target via the Editor main thread. It captures a before and loaded camera still, runs the eight docked gestures, removes its own group and verifies the final camera bytes, selection and 47 original rows. An in-frustum count includes potentially occluded meshes. This stresses rendering while leaving the normal hierarchy size unchanged. Keep the receipt in `cleanup.json` and inspect any interruption before another edit. Neither the game nor a new Editor is launched by the runner.
 
+To isolate direct trace file writes, repeat with the same signed desktop and duration in a new evidence directory, adding `--buffered-trace`. The runner drains the same trace into a bounded 32 MiB buffer and writes it after motion stops. This comparison still includes the desktop's logging and the scheduler. The report records which capture mode was used.
+
 A separate synthetic probe can be run on macOS without Unity or GPUI.
 
 ```sh

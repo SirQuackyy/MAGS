@@ -1,11 +1,13 @@
 """Add a transient renderer load to the marked Pier lab for a docked GPUI sweep."""
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
+import threading
 import time
 import uuid
 
@@ -89,7 +91,40 @@ return count;
 )
 
 
-def run(project, desktop, evidence, duration):
+@contextmanager
+def traced_desktop(desktop, env, trace, buffered):
+    # Keep direct file capture as the comparable baseline. The buffered mode
+    # drains the child immediately and writes the trace only after it stops.
+    if not buffered:
+        with trace.open("xb") as log:
+            with subprocess.Popen([desktop], env=env, stdout=log, stderr=subprocess.STDOUT) as child:
+                yield child
+        return
+
+    limit = 32 * 1024 * 1024
+    data = bytearray()
+    discarded = 0
+    with subprocess.Popen([desktop], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
+        def drain():
+            nonlocal discarded
+            for chunk in iter(lambda: child.stdout.read1(65536), b""):
+                room = limit - len(data)
+                data.extend(chunk[:room])
+                discarded += max(0, len(chunk) - room)
+
+        reader = threading.Thread(target=drain, name="scene-trace", daemon=True)
+        reader.start()
+        try:
+            yield child
+        finally:
+            reader.join(timeout=6)
+            require(not reader.is_alive(), "trace pipe did not close")
+            with trace.open("xb") as log:
+                log.write(data)
+    require(discarded == 0, "buffered trace exceeded 32 MiB")
+
+
+def run(project, desktop, evidence, duration, buffered=False):
     project = project.resolve(strict=True)
     desktop = desktop.resolve(strict=True)
     evidence = evidence.resolve()
@@ -177,8 +212,8 @@ def run(project, desktop, evidence, duration):
             )
             return int(result.stdout.strip() or "0")
 
-        with trace.open("x") as log, (evidence / "memory.jsonl").open("x") as samples:
-            with subprocess.Popen([desktop], env=env, stdout=log, stderr=subprocess.STDOUT) as child:
+        with (evidence / "memory.jsonl").open("x") as samples:
+            with traced_desktop(desktop, env, trace, buffered) as child:
                 started = time.monotonic()
                 try:
                     while child.poll() is None:
@@ -209,6 +244,7 @@ def run(project, desktop, evidence, duration):
                             child.kill()
         report = measure(trace.read_text())
         report.update(
+            trace_capture="buffered pipe" if buffered else "direct file",
             extra_renderers=768,
             in_initial_frustum=inside,
             peak_kib=peak,
@@ -255,5 +291,8 @@ if __name__ == "__main__":
     parser.add_argument("desktop", type=Path)
     parser.add_argument("evidence", type=Path)
     parser.add_argument("--phase-ms", type=int, default=15200)
+    parser.add_argument("--buffered-trace", action="store_true",
+                        help="Drain trace into memory and write it after the motion run")
     args = parser.parse_args()
-    raise SystemExit(0 if run(args.project, args.desktop, args.evidence, args.phase_ms) else 1)
+    passed = run(args.project, args.desktop, args.evidence, args.phase_ms, args.buffered_trace)
+    raise SystemExit(0 if passed else 1)
