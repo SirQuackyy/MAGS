@@ -330,7 +330,7 @@ Start from search term or project topic. Keep ranked passages and sources in vie
 
 #### Narrative · `narrative`
 
-Start from dialogue file or line. Keep branch map with voiced line playback in view. Inspector covers speaker, localization and validation.
+Open Narrative beside Scene and choose the story by its project-relative path. Browse branches and references from the selected transcript and use Story start to return to the root. The map reads the script. Executing Ink conditions, checking localized line overflow and previewing speaker timing remain open.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
