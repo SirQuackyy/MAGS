@@ -2812,3 +2812,11 @@ Baseline `e6e15359d46a153b43193d4b0dbae87ec0fec2fe`. Product revision `b975c70f3
 The signed macOS replay loaded one Beacon Balance asset from the attached Unity 6000.5.10f1 lab, edited SignalRange from 77 to 91 with native pointer and keyboard input, marked one unsaved change and returned to Balance with the camera still visible. The asset hash and the CSV's exported value stayed at the original revision. The direct Scene-focus click was blocked by an overlapping macOS window. A native workspace-switch replay is still pending. The desktop passed 1,096 locked tests and 396 GPUI paints. See `pass100/balance-dock-p147/{verified.json,sheet.png,edited-draft.png,balance-return.png,desktop.log,paint.log}`.
 
 Coverage remains 129 of 175. Next, isolate validation from the tracked CSV and show the exact Unity-calculated changes before import.
+
+### Validate Balance edits without changing saved data · P148
+
+Baseline `f7d9f36ecec4dcbf4e42a47afbe434a62a61cc35`. Product revision `6d31cdfa23d1ff54cff9171e01f026d5d3e832eb`. Balance opens from an inline Unity export. Validation stages a unique CSV inside Library and removes it after the call. Unity returns exact changed values and per-cell errors without opening an Undo group.
+
+The signed macOS desktop validated SignalRange from 77 to 91 beside the Scene still, rejected an invalid integer, withdrew the earlier preview and reverted the draft. The attached Editor read the live value back as 77 and reported zero Console errors. The Unity asset and canonical CSV retained their original SHA-256 hashes. No scratch files remained. Unity passed two batch EditMode tests and the same two independently attached EditMode tests for bytes, dirty state and Undo. The desktop passed 1,098 locked tests and 396 GPUI paints. See `pass100/balance-validate-p148/{verified.json,validated.png,invalid-report.png,reverted.png,targeted-editmode.xml,attached-editmode.json,desktop.log,paint.log}`.
+
+Coverage remains 129 of 175. This run used the saved Scene still and did not rerun PlayMode. Guard reviewed Apply against changed Unity values and missing receipts next.
