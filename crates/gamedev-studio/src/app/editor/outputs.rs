@@ -42,6 +42,7 @@ pub(super) use versions::embedded_glb;
 use studio_core::review::{ImportReceipt, Recovery};
 #[cfg(target_os = "macos")]
 mod movie;
+mod motion;
 const BLUE: u32 = 0x305ece;
 const LINE: u32 = 0x121519;
 
@@ -597,6 +598,7 @@ pub(super) struct Browser {
     vfx_loading: bool,
     vfx_playback: Option<vfx_playback::Playback>,
     atlas: atlas::State,
+    motion: motion::State,
     sprite_task: Option<studio_core::engine::recorded_sprite::SpriteTask>,
     sheet_install: sheet_install::State,
     reference: Option<Photo>,
@@ -740,6 +742,7 @@ impl Browser {
         self.advance_at = None;
         self.vfx_loading = false;
         self.vfx_playback = None;
+        self.motion.reset();
         self.media_current = false;
         self.linked_clip = false;
         self.frame = 0;
@@ -1954,7 +1957,11 @@ impl StudioApp {
         let channel_controls = photo.is_some_and(|p| channels::available(b, p));
         let toolbar_height = if split_toolbar { 68. } else { 36. };
         let toolbar_height = toolbar_height + if channel_controls { 28. } else { 0. };
-        let h = (height - 37. - 31. - 44. - toolbar_height - 33.).max(40.);
+        let (motion_controls, motion_crop, motion_height) = photo
+            .and_then(|photo| motion::view(b, photo, &scope, cx))
+            .map_or((None, None, 0.), |(controls, crop, height)| (Some(controls), crop, height));
+        let showing_motion_crop = motion_crop.is_some();
+        let h = (height - 37. - 31. - 44. - toolbar_height - motion_height - 33.).max(40.);
         let entry = b.chosen.as_ref();
         let filtered = b
             .files
@@ -2595,7 +2602,10 @@ impl StudioApp {
             && self.editor.state["playing"] == false
             && self.editor.state["assetThumbnails"] == true
             && entry.is_some_and(Item::unity_thumbnail);
-        let body = if let Some(p) = photo {
+
+        let body = if let Some(crop) = motion_crop {
+            crop.into_any_element()
+        } else if let Some(p) = photo {
             let view = texels::View::prepare(b, p, (w, h));
             if shader_pair {
                 let mut modes = row().gap_1().pr_2().flex_none();
@@ -2944,7 +2954,9 @@ impl StudioApp {
             "Preview only   ·   No project changes"
         };
         let mut footer = row().h(px(33.)).flex_none();
-        if let Some(pick) = &b.picked {
+        if showing_motion_crop {
+            footer = footer.px_2().child(label("Recorded sample · Cropped from the verified sheet").truncate());
+        } else if let Some(pick) = &b.picked {
             footer = footer.px_1().child(pick.controls(cx));
         } else if let Some(l) = b.loaded.as_ref().filter(|l| compact && l.sequence.len() > 1) {
             // The compact Inspector shares a slot with Files. Transport must
@@ -3001,20 +3013,21 @@ impl StudioApp {
         let center = col()
             .flex_1()
             .child(heading)
-            .child(
+            .when(!showing_motion_crop, |center| center.child(
                 div()
                     .id("asset-controls")
                     .h(px(36.))
                     .flex_none()
                     .overflow_x_scroll()
                     .child(controls.min_w(px(if split_toolbar { 292. } else { controls_width }))),
-            )
+            ))
             .when_some(extra_controls, |center, actions| {
                 center.child(div().id("asset-image-actions").h(px(32.)).flex_none().overflow_x_scroll().child(actions))
             })
-            .when(channel_controls, |center| {
+            .when(channel_controls && !showing_motion_crop, |center| {
                 center.child(div().h(px(28.)).flex_none().child(channels::controls(b, &scope, cx)))
             })
+            .children(motion_controls)
             .child(body)
             .child(footer);
         row()
@@ -3753,6 +3766,27 @@ impl StudioApp {
             return None;
         }
         browser.saved_vfx_sample(browser.chosen.as_ref()?)
+    }
+
+    #[cfg(debug_assertions)]
+    pub(in crate::app) fn lab_motion_cell(&self) -> Option<[u32; 4]> {
+        let browser = &self.editor.outputs;
+        let chosen = browser.chosen.as_ref()?;
+        browser.loaded.as_ref()?.photo.as_ref()?;
+        let index = browser.files.iter().position(|item| item.same(chosen))?;
+        let (angle, sample) = browser.motion.selection?;
+        browser.motion.layouts.get(index)?.cell(angle, sample)
+    }
+
+    pub(in crate::app) fn set_saved_motion_layouts(
+        &mut self,
+        layouts: Vec<studio_core::tool_preview::MotionLayout>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor.outputs.tool_set {
+            self.editor.outputs.motion.layouts = layouts;
+            cx.notify();
+        }
     }
 
     pub(in crate::app) fn set_output_atlas(

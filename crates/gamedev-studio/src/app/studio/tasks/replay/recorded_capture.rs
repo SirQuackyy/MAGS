@@ -59,8 +59,13 @@ pub(super) fn seed(studio: &Studio, idea: &str, home: &Path) -> Result<()> {
             ensure!(source.canonicalize()? == source && source.metadata()?.len() < 8 * 1024 * 1024);
             std::fs::copy(source, directory.path().join(name))?;
         }
+        let layouts = match std::fs::read(home.join("motion-layouts.json")) {
+            Ok(data) => serde_json::from_slice::<Vec<tool_preview::MotionLayout>>(&data)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(error.into()),
+        };
         let receipt = tool_preview::write_motion_contact_sheets(
-            root, root, idea, role(), directory.path(), &filenames,
+            root, root, idea, role(), directory.path(), &filenames, &layouts,
         )?;
         return record(studio, "motion-contact-fixture", "Fixture motion", kind(), json!({"previewReceipt":receipt}));
     }
@@ -234,6 +239,21 @@ pub(super) async fn run(lab: &Lab<'_>, cx: &mut AsyncApp, hold: u64) -> Result<(
     } else {
         0
     };
+    if kind() == tool_preview::Kind::MotionContactSheets
+        && lab.hub.parent().is_some_and(|home| home.join("motion-layouts.json").is_file())
+    {
+        lab.click(cx, "motion-angle-second").await?;
+        ensure!(lab.app.update(cx, |s, _| s.lab_motion_cell())? == Some([0, 280, 256, 256]));
+        lab.click(cx, "motion-sample-fourth").await?;
+        ensure!(lab.app.update(cx, |s, _| s.lab_motion_cell())? == Some([768, 280, 256, 256]));
+        println!("MAGS_FLOW_CAPTURE motion-pose");
+        wait(cx, hold).await;
+        lab.click(cx, "motion-full-sheet").await?;
+        ensure!(lab.app.update(cx, |s, _| {
+            s.lab_motion_cell().is_none() && s.lab_tool_set(&paths, 1, kind().source()).is_some()
+        })?);
+        println!("MAGS_FLOW_CAPTURE motion-sheet-restored");
+    }
     wait(cx, hold).await;
     // Simulate an externally replaced selected image in the disposable cache.
     let replacement = if matches!(kind(), tool_preview::Kind::ShaderPreview | tool_preview::Kind::TerrainGenerate) {

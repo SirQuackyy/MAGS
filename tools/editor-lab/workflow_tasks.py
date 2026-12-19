@@ -90,7 +90,7 @@ def retry_script(before, after):
     ]
 
 
-def trace(log, retry=False, recorded_tool=False, recorded_capture=False):
+def trace(log, retry=False, recorded_tool=False, recorded_capture=False, motion_layouts=False):
     for pattern in ("MAGS_RECEIPT", "MAGS_FLOW_FAILED", "panicked at", "MAGS_CHECK_FAILED"):
         need(pattern not in log, "Unexpected command, failed replay or panic")
     events = []
@@ -122,6 +122,10 @@ def trace(log, retry=False, recorded_tool=False, recorded_capture=False):
             steps += [("CLICK", "saved-upscale-comparison"), ("CAPTURE", "second-comparison")]
         if recorded_capture == "motion":
             steps += [("CLICK", "saved-motion-sheet"), ("CAPTURE", "second-comparison")]
+            if motion_layouts:
+                steps += [("CLICK", "motion-angle-second"), ("CLICK", "motion-sample-fourth"),
+                          ("CAPTURE", "motion-pose"), ("CLICK", "motion-full-sheet"),
+                          ("CAPTURE", "motion-sheet-restored")]
         steps += [("CLICK", "refresh-output"), ("CAPTURE", "rejected"),
                   ("CAPTURE", "returned"), ("DONE", "")]
         need(exact(events[1:], steps), "Wrong capture, replacement or return route")
@@ -131,6 +135,7 @@ def trace(log, retry=False, recorded_tool=False, recorded_capture=False):
                     verifiedSamplePlayback=recorded_capture == "1",
                     secondComparison=recorded_capture == "upscale",
                     secondMotionSheet=recorded_capture == "motion",
+                    motionPose=motion_layouts,
                     execution="saved capture receipt fixture, no invocation")
     if recorded_tool:
         steps = [("CLICK", "row-light"), ("CLICK", "timeline"), ("CLICK", "recorded-open-tool"),
@@ -328,7 +333,7 @@ def database(root, seed, tree, blob, revisions=None, recorded_tool=False, record
         need(recorded == expected_record, "A recorded tool event was changed or executed")
 
 
-def run(binary, out, hold_ms, retry=False, recorded_tool=False, capture_inputs=None, capture_kind="1"):
+def run(binary, out, hold_ms, retry=False, recorded_tool=False, capture_inputs=None, capture_kind="1", motion_layouts=None):
     need(sys.platform == "darwin" and 0 <= hold_ms <= 3500, "Use a Mac and a hold of 0–3500 ms")
     binary = binary.resolve(strict=True)
     need(binary.is_file() and os.access(binary, os.X_OK), "Missing development desktop")
@@ -365,11 +370,16 @@ def run(binary, out, hold_ms, retry=False, recorded_tool=False, capture_inputs=N
             need(data.startswith(b"\x89PNG\r\n\x1a\n") and len(data) <= 16 * 1024 * 1024,
                  "Use disposable Scene and VFX PNGs")
             (out / name).write_bytes(data)
+    if motion_layouts is not None:
+        need(capture_kind == "motion", "Motion layouts require the motion capture replay")
+        layout_data = motion_layouts.read_bytes()
+        need(len(layout_data) <= 64 * 1024, "Oversized motion fixture manifest")
+        (out / "motion-layouts.json").write_bytes(layout_data)
     log = out / "input.log"
     with log.open("x") as stream:
         subprocess.run([binary], cwd=out, env=env, stdout=stream, stderr=subprocess.STDOUT,
                        check=True, timeout=95)
-    result = trace(checked(log).read_text(), retry, recorded_tool, capture_kind if capture_inputs else False)
+    result = trace(checked(log).read_text(), retry, recorded_tool, capture_kind if capture_inputs else False, motion_layouts is not None)
     need(identities(roots) == identity and not os.path.lexists(roots[0] / ".git"),
          "Replaced fixture, marker or repository")
     tree, blob = git_proof(roots[1], result["fixture"])
@@ -407,9 +417,10 @@ if __name__ == "__main__":
                       help="Check the exact recorded terrain map beside Scene and reject a replaced PNG")
     mode.add_argument("--recorded-motion", type=Path, nargs=3, metavar=("STILL", "CLIP_A", "CLIP_B"),
                       help="Select a second verified motion sheet beside Scene and refuse a replacement")
+    parser.add_argument("--motion-layouts", type=Path, help="Replay angle and sample selection using recorded layout metadata")
     args = parser.parse_args()
     capture_kind = next((kind for kind, selected in (
         ("motion", args.recorded_motion), ("terrain", args.recorded_terrain), ("shader", args.recorded_shader), ("upscale", args.recorded_upscale),
         ("cutscene", args.recorded_cutscene)) if selected), "1")
     run(args.binary, args.out, args.hold_ms, args.retry, "shader-check" if args.recorded_shader_check else args.recorded_tool,
-        args.recorded_motion or args.recorded_terrain or args.recorded_shader or args.recorded_upscale or args.recorded_cutscene or args.recorded_capture, capture_kind)
+        args.recorded_motion or args.recorded_terrain or args.recorded_shader or args.recorded_upscale or args.recorded_cutscene or args.recorded_capture, capture_kind, args.motion_layouts)

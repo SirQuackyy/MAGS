@@ -357,9 +357,17 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
                 let names = report.sheets.iter().map(|sheet| {
                     sheet.png_path.file_name().and_then(|name| name.to_str()).context("Invalid motion contact sheet filename")
                 }).collect::<Result<Vec<_>>>()?;
+                let layouts: Vec<_> = report.sheets.iter().map(|sheet| studio_core::tool_preview::MotionLayout {
+                    clip: sheet.clip.clone(),
+                    angles: sheet.angle_names.clone(),
+                    times_s: sheet.frame_times_s.clone(),
+                    cell_width: sheet.cell_width,
+                    cell_height: sheet.cell_height,
+                    header_height: studio_mesh::contact_sheet::HEADER_HEIGHT,
+                }).collect();
                 let idea = ctx.idea.as_deref().unwrap_or("adhoc");
                 let archived = studio_core::tool_preview::write_motion_contact_sheets(
-                    &ctx.project, &ctx.worktree, idea, ctx.role, scratch.path(), &names,
+                    &ctx.project, &ctx.worktree, idea, ctx.role, scratch.path(), &names, &layouts,
                 ).and_then(|receipt| {
                     let files = receipt.resolve(&ctx.project, &ctx.worktree, idea, ctx.role)?;
                     anyhow::ensure!(files.len() == report.sheets.len(), "Incomplete motion contact sheets");

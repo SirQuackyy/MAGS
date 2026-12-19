@@ -11,7 +11,9 @@ use studio_media::frame_capture::Capture;
 
 use crate::{blueprint::AssetKind, review::IncludedFile, Role};
 
+mod motion;
 mod sprite_atlas;
+pub use motion::MotionLayout;
 pub use sprite_atlas::AtlasLayout;
 
 const RECEIPT: &str = ".preview.json";
@@ -145,6 +147,8 @@ struct Manifest {
     files: Vec<File>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     atlas: Option<IncludedFile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    motion: Vec<MotionLayout>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -324,6 +328,16 @@ impl Reference {
         }).collect())
     }
 
+    pub fn motion_layouts(
+        &self, project: &Path, worktree: &Path, idea: &str, role: Role,
+    ) -> Result<Vec<MotionLayout>> {
+        if self.kind != Kind::MotionContactSheets {
+            return Ok(Vec::new());
+        }
+        let (_, manifest) = self.open_manifest(project, worktree, idea, role)?;
+        Ok(manifest.motion)
+    }
+
     /// Read the saved timestamps from the ordered, receipt-verified file names.
     /// Older captures store milliseconds. Ambiguous timelines remain browsable.
     pub fn vfx_frame_times(&self, assets: &[Asset]) -> Option<Vec<f64>> {
@@ -457,6 +471,13 @@ impl Reference {
         if manifest.atlas.is_some() {
             ensure!(self.is_atlas() && manifest.files.len() == 1, "Unexpected rectangle manifest");
         }
+        ensure!(
+            manifest.motion.is_empty()
+                || (self.kind == Kind::MotionContactSheets
+                    && manifest.motion.len() == manifest.files.len()
+                    && manifest.motion.iter().all(|layout| layout.extent().is_some())),
+            "Invalid motion contact sheet layout"
+        );
         Ok((folder, manifest))
     }
 }
@@ -496,6 +517,7 @@ pub fn write(
         worktree: crate::guard::normalize_canonical_path(worktree.canonicalize()?),
         files,
         atlas: None,
+        motion: Vec::new(),
     };
     let bytes = serde_json::to_vec(&manifest)?;
     ensure!(
@@ -574,9 +596,10 @@ pub fn write_motion_contact_sheets(
     role: Role,
     source: &Path,
     paths: &[&str],
+    layouts: &[MotionLayout],
 ) -> Result<Reference> {
     ensure!(role.may_call("animation_contact_sheet_renderer"), "This role cannot record motion contact sheets");
-    write_png_preview(project, worktree, idea, role, PngPreview::Motion { source, paths })
+    write_png_preview(project, worktree, idea, role, PngPreview::Motion { source, paths, layouts })
 }
 
 /// Persist the PNG from this matched mailbox response in the Workflow's preview cache.
@@ -652,7 +675,7 @@ enum PngPreview<'a> {
     Frames { source: &'a Path, paths: &'a [&'a str] },
     Upscale { source: &'a Path, paths: &'a [&'a str] },
     Shader { path: &'a str },
-    Motion { source: &'a Path, paths: &'a [&'a str] },
+    Motion { source: &'a Path, paths: &'a [&'a str], layouts: &'a [MotionLayout] },
     Terrain { source: &'a Path },
 }
 
@@ -663,12 +686,19 @@ fn write_png_preview(
     role: Role,
     mode: PngPreview<'_>,
 ) -> Result<Reference> {
+    let motion = match &mode {
+        PngPreview::Motion { paths, layouts, .. } => {
+            ensure!(layouts.is_empty() || paths.len() == layouts.len(), "Missing motion sheet layout");
+            *layouts
+        }
+        _ => &[],
+    };
     let image_path;
     let (kind, operation, source, paths) = match mode {
         PngPreview::Sprites { operation, paths } => (Kind::Sprite, operation, worktree, paths),
         PngPreview::Upscale { source, paths } => (Kind::TextureUpscale, "compare", source, paths),
         PngPreview::Frames { source, paths } => (Kind::AnimationFrames, "process", source, paths),
-        PngPreview::Motion { source, paths } => (Kind::MotionContactSheets, "render", source, paths),
+        PngPreview::Motion { source, paths, .. } => (Kind::MotionContactSheets, "render", source, paths),
         PngPreview::Terrain { source } => (Kind::TerrainGenerate, "map", source, &["terrain.png"][..]),
         PngPreview::Shader { path } => {
             image_path = [path];
@@ -718,6 +748,9 @@ fn write_png_preview(
         let copied = std::io::copy(&mut source.take(remaining + 1), &mut output)?;
         ensure!(copied <= remaining, "Sprite preview exceeds the byte limit");
         remaining -= copied;
+        if let Some(layout) = motion.get(index) {
+            ensure!(layout.extent() == Some(image::image_dimensions(&target)?), "Motion layout does not match its PNG");
+        }
         let original = kind.submission_kind(role).filter(|kind| {
             relative.len() <= 640
                 && relative.starts_with(&format!("_Staging/{idea}/{}/", kind.staging_dir()))
@@ -738,7 +771,7 @@ fn write_png_preview(
     let manifest = Manifest {
         kind, idea: idea.to_owned(), role,
         worktree: crate::guard::normalize_canonical_path(worktree.canonicalize()?),
-        files, atlas,
+        files, atlas, motion: motion.to_vec(),
     };
     let bytes = serde_json::to_vec(&manifest)?;
     ensure!(bytes.len() as u64 <= SPRITE_RECEIPT_LIMIT, "Preview receipt exceeds its size limit");
@@ -878,6 +911,7 @@ mod tests {
             worktree: worktree.path().canonicalize().unwrap(),
             files,
             atlas: None,
+            motion: Vec::new(),
         };
         let bytes = serde_json::to_vec(&manifest).unwrap();
         let path = folder.join(RECEIPT);
@@ -931,6 +965,43 @@ mod tests {
     }
 
     #[test]
+    fn motion_receipt_binds_layout_and_rejects_incorrect_png_extent() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let source = tempfile::tempdir()?;
+        let png = source.path().join("recorded.png");
+        image::RgbaImage::new(96, 66).save(&png)?;
+        let layout = MotionLayout {
+            clip: Some("Walk".into()),
+            angles: vec!["Front".into(), "Side".into()],
+            times_s: vec![0.0, 0.5, 1.0],
+            cell_width: 32,
+            cell_height: 32,
+            header_height: 2,
+        };
+        let role = Role::AnimationRigging;
+        let write = |layouts| write_motion_contact_sheets(
+            project.path(), project.path(), "motion", role, source.path(), &["recorded.png"], layouts,
+        );
+        let read = |receipt: &Reference, role| receipt.motion_layouts(project.path(), project.path(), "motion", role);
+        assert!(read(&write(&[])?, role)?.is_empty());
+        let receipt = write(std::slice::from_ref(&layout))?;
+        let layouts = read(&receipt, role)?;
+        assert_eq!(layouts[0].cell(1, 2), Some([64, 34, 32, 32]));
+        assert_eq!(layouts[0].cell(2, 0), None);
+        assert!(read(&receipt, Role::Modeling3d).is_err());
+        let (folder, _) = receipt.open_manifest(project.path(), project.path(), "motion", role)?;
+        let manifest = project.path().join(folder).join(RECEIPT);
+        let altered = fs::read_to_string(&manifest)?.replace("Front", "Rear");
+        fs::write(manifest, altered)?;
+        assert!(read(&receipt, role).is_err());
+        let bad = MotionLayout { cell_width: 33, ..layout.clone() };
+        assert!(write(&[bad]).is_err());
+        let turntable = MotionLayout { clip: None, times_s: vec![0.0], ..layout };
+        assert_eq!(turntable.cell(1, 0), Some([32, 2, 32, 32]));
+        Ok(())
+    }
+
+    #[test]
     fn motion_contact_sheets_archive_separate_requests_and_refuse_other_roles() -> Result<()> {
         let project = tempfile::tempdir()?;
         let worktree = tempfile::tempdir()?;
@@ -938,7 +1009,7 @@ mod tests {
         let names = ["first.png", "second.png"];
         let role = Role::AnimationRigging;
         let write = |role| write_motion_contact_sheets(
-            project.path(), worktree.path(), "motion", role, source.path(), &names,
+            project.path(), worktree.path(), "motion", role, source.path(), &names, &[],
         );
         let resolve = |receipt: &Reference| receipt.resolve(project.path(), worktree.path(), "motion", role);
         let png = |label: &str| [b"\x89PNG\r\n\x1a\n".as_slice(), label.as_bytes()].concat();

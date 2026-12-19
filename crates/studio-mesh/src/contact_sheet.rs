@@ -89,6 +89,9 @@ pub struct SheetInfo {
     pub height: u32,
     pub duration_s: f32,
     pub frame_times_s: Vec<f32>,
+    pub angle_names: Vec<String>,
+    pub cell_width: u32,
+    pub cell_height: u32,
     pub loop_seam_error: Option<LoopSeamError>,
 }
 
@@ -155,6 +158,9 @@ pub fn render_contact_sheets_for_scene(
             height: h,
             duration_s: 0.0,
             frame_times_s: vec![0.0],
+            angle_names: angles.iter().map(|angle| angle.name.clone()).collect(),
+            cell_width: cw,
+            cell_height: ch,
             loop_seam_error: None,
         });
     }
@@ -211,6 +217,9 @@ pub fn render_contact_sheets_for_scene(
             height: h,
             duration_s: clip.duration_s,
             frame_times_s: times,
+            angle_names: opts.angles.iter().map(|angle| angle.name.clone()).collect(),
+            cell_width: cw,
+            cell_height: ch,
             loop_seam_error: Some(seam),
         });
     }
