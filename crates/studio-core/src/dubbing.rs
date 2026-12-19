@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::path::Path;
 use std::time::Duration;
 
@@ -193,6 +194,22 @@ pub fn translations_from_csv(text: &str, source: &str) -> Result<Translations> {
         }
     }
     Ok(out)
+}
+
+/// Read the saved Dialogue export without contacting Unity.
+pub fn saved_dialogue_translations(root: &Path) -> Result<Translations> {
+    const MAX_CSV_BYTES: u64 = 8 * 1024 * 1024;
+    let root = root.canonicalize()?;
+    let csv = root.join(l10n::csv_rel(crate::narrative::SUBTITLE_TABLE)).canonicalize()?;
+    if !csv.starts_with(&root) || !csv.is_file() {
+        bail!("Dialogue export must be a file inside the current project");
+    }
+    let mut text = String::new();
+    std::fs::File::open(csv)?.take(MAX_CSV_BYTES + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > MAX_CSV_BYTES {
+        bail!("Dialogue export exceeds the 8 MiB preview limit");
+    }
+    translations_from_csv(&text, &l10n::L10nSettings::load(&root).source)
 }
 
 // ------------------------------------------------------------------ index
@@ -774,6 +791,12 @@ impl Studio {
         }
     }
 
+    /// Read the current Dialogue table from the attached Editor without batch fallback.
+    pub async fn dub_translations_attached(&self) -> Result<Translations> {
+        let source = l10n::L10nSettings::load(&self.paths.root).source;
+        Ok(translations_from_tables(&self.l10n_export_attached().await?, &source))
+    }
+
     /// Register every accepted voice clip (source + dubs) in the starter kit's `VoiceLibrary`
     /// asset and — when com.unity.localization is installed and `asset_table` is set — in the
     /// `VoiceLines` Asset Table, so runtime playback picks the active locale's clip.
@@ -948,6 +971,33 @@ mod tests {
         let csv = "key,en,fr\nk_1,\"Ann: Hello.\",\"Ann: Bonjour.\"\n";
         let tr = translations_from_csv(csv, "en").unwrap();
         assert_eq!(tr["k_1"]["fr"], "Bonjour.");
+    }
+
+    #[test]
+    fn saved_dialogue_preview_reads_local_export_and_bounds_its_size() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let missing = saved_dialogue_translations(root).unwrap_err();
+        assert_eq!(missing.downcast_ref::<std::io::Error>().unwrap().kind(), std::io::ErrorKind::NotFound);
+
+        let csv = root.join(l10n::csv_rel(crate::narrative::SUBTITLE_TABLE));
+        std::fs::create_dir_all(csv.parent().unwrap()).unwrap();
+        std::fs::write(&csv, "key,en,fr\nk_1,Ann: Hello.,Ann: Bonjour.\n").unwrap();
+        assert_eq!(saved_dialogue_translations(root).unwrap()["k_1"]["fr"], "Bonjour.");
+
+        std::fs::OpenOptions::new().write(true).open(csv).unwrap().set_len(8 * 1024 * 1024 + 1).unwrap();
+        assert!(saved_dialogue_translations(root).unwrap_err().to_string().contains("preview limit"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_dialogue_preview_rejects_an_export_outside_the_project() {
+        let project = tempfile::tempdir().unwrap();
+        let external = tempfile::NamedTempFile::new().unwrap();
+        let csv = project.path().join(l10n::csv_rel(crate::narrative::SUBTITLE_TABLE));
+        std::fs::create_dir_all(csv.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(external.path(), csv).unwrap();
+        assert!(saved_dialogue_translations(project.path()).unwrap_err().to_string().contains("inside the current project"));
     }
 
     #[test]

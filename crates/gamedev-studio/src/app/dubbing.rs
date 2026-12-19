@@ -10,11 +10,22 @@ use super::StudioApp;
 use crate::widgets::{button, chip, primary, theme::*};
 use gpui::{div, prelude::*, rgb, Context, SharedString};
 use std::collections::BTreeMap;
+use std::io;
+use std::sync::{Arc, Weak};
+use studio_core::engine::Studio;
 use studio_core::dubbing::{self, CellStatus, DubFilter, DubMethod, DubPending, DubPlan, DubSettings, Matrix, Translations};
 use studio_core::events::Level;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Refresh {
+    Passive,
+    Saved,
+    Unity,
+}
+
 #[derive(Default)]
 pub struct DubUi {
+    owner: Option<Weak<Studio>>,
     loaded_ms: i64,
     loading: bool,
     translations: Option<Translations>,
@@ -23,6 +34,7 @@ pub struct DubUi {
     settings: DubSettings,
     pending: DubPending,
     plan: Option<DubPlan>,
+    plan_inputs: Arc<()>,
     running: bool,
     status: Option<String>,
     player: Option<studio_media::player::AudioPlayer>,
@@ -56,46 +68,82 @@ pub fn status_short(s: CellStatus) -> &'static str {
 }
 
 impl StudioApp {
-    fn dub_refresh(&mut self, force: bool, cx: &mut Context<Self>) {
+    fn dub_refresh(&mut self, refresh: Refresh, cx: &mut Context<Self>) {
+        let studio = self.backend.studio();
+        let owner = studio.as_ref().map(Arc::downgrade);
+        let changed = match (&self.dub_ui.owner, &owner) {
+            (Some(old), Some(new)) => !old.ptr_eq(new),
+            (None, None) => false,
+            _ => true,
+        };
+        if changed {
+            self.dub_ui = DubUi { owner: owner.clone(), ..Default::default() };
+        }
+        let (Some(studio), Some(owner)) = (studio, owner) else { return };
         let now = studio_core::db::now_ms();
-        if self.dub_ui.loading || (!force && now - self.dub_ui.loaded_ms < 5000) {
+        if self.dub_ui.loading || (refresh == Refresh::Passive && now - self.dub_ui.loaded_ms < 5000) {
             return;
         }
-        let Some(s) = self.backend.studio() else { return };
         self.dub_ui.loaded_ms = now;
         self.dub_ui.loading = true;
-        let root = s.paths.root.clone();
-        let cached = if force { None } else { self.dub_ui.translations.clone() };
+        let root = studio.paths.root.clone();
+        let cached = if refresh == Refresh::Passive {
+            self.dub_ui.translations.clone().zip(self.dub_ui.translations_note.clone())
+        } else {
+            self.dub_ui.plan = None;
+            self.dub_ui.plan_inputs = Arc::new(());
+            None
+        };
         self.run_bg(
             "dubbing",
             async move {
-                let (tr, note) = match cached {
-                    Some(t) => (t, None),
-                    None => match s.dub_translations().await {
-                        Ok(t) => (t, None),
-                        Err(e) => (BTreeMap::new(), Some(format!("translations unavailable: {e:#}"))),
-                    },
+                let from_unity = if refresh == Refresh::Unity {
+                    Some(studio.dub_translations_attached().await)
+                } else {
+                    None
                 };
-                let tr2 = tr.clone();
-                let (m, settings, pending) = tokio::task::spawn_blocking(move || {
+                Ok(tokio::task::spawn_blocking(move || {
+                    let (tr, note) = match (cached, from_unity) {
+                        (Some(cached), _) => cached,
+                        (_, Some(Ok(translations))) => (translations, "Dialogue loaded from Unity".into()),
+                        (None, unity_result) => {
+                            let from_disk = dubbing::saved_dialogue_translations(&root);
+                            let (tr, mut note) = match from_disk {
+                                Ok(translations) => (translations, String::from("Dialogue from saved CSV")),
+                                Err(error) if error.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == io::ErrorKind::NotFound) => (
+                                    BTreeMap::new(),
+                                    "No saved Dialogue CSV. Export Dialogue or load tables from the attached Editor.".into(),
+                                ),
+                                Err(error) => (BTreeMap::new(), format!("Unable to read saved Dialogue CSV: {error:#}")),
+                            };
+                            if let Some(Err(error)) = unity_result {
+                                note = format!("Unity tables unavailable. {note} · {error:#}");
+                            }
+                            (tr, note)
+                        }
+                    };
                     let snap = dubbing::Snapshot::load(&root);
-                    let none = dubbing::empty_durations();
-                    let m = dubbing::matrix(&snap.inputs(&tr2, &none));
-                    (m, snap.settings.clone(), snap.pending.clone())
-                })
-                .await?;
-                Ok((tr, note, m, settings, pending))
+                    let matrix = dubbing::matrix(&snap.inputs(&tr, &dubbing::empty_durations()));
+                    (tr, note, matrix, snap.settings, snap.pending)
+                }).await)
             },
             cx,
-            |app, (tr, note, m, settings, pending): (Translations, Option<String>, Matrix, DubSettings, DubPending)| {
-                app.dub_ui.loading = false;
-                if note.is_some() || app.dub_ui.translations.is_none() {
-                    app.dub_ui.translations_note = note;
+            move |app, loaded| {
+                if !app.backend.studio().is_some_and(|studio| owner.ptr_eq(&Arc::downgrade(&studio))) {
+                    return;
                 }
-                app.dub_ui.translations = Some(tr);
-                app.dub_ui.matrix = Some(m);
-                app.dub_ui.settings = settings;
-                app.dub_ui.pending = pending;
+                let ui = &mut app.dub_ui;
+                ui.loading = false;
+                match loaded {
+                    Ok((tr, note, matrix, settings, pending)) => {
+                        ui.translations_note = Some(note);
+                        ui.translations = Some(tr);
+                        ui.matrix = Some(matrix);
+                        ui.settings = settings;
+                        ui.pending = pending;
+                    }
+                    Err(error) => ui.status = Some(format!("Could not load dubbing preview: {error}")),
+                }
             },
         );
     }
@@ -120,6 +168,9 @@ impl StudioApp {
     }
 
     fn dub_set_method(&mut self, m: DubMethod, cx: &mut Context<Self>) {
+        if self.dub_ui.loading || self.dub_ui.running {
+            return;
+        }
         let Some(s) = self.backend.studio() else { return };
         let mut st = DubSettings::load(&s.paths.root);
         st.method = m;
@@ -127,10 +178,12 @@ impl StudioApp {
             Ok(()) => {
                 self.dub_ui.settings = st;
                 self.dub_ui.plan = None;
+                self.dub_ui.plan_inputs = Arc::new(());
             }
             Err(e) => self.backend.log(Level::Error, "dubbing", format!("{e:#}")),
         }
-        self.dub_refresh(true, cx);
+        self.dub_ui.loaded_ms = 0;
+        self.dub_refresh(Refresh::Passive, cx);
     }
 
     fn dub_decide(&mut self, line: Option<String>, locale: String, accept: bool) {
@@ -155,10 +208,12 @@ impl StudioApp {
     }
 
     pub(super) fn dubbing_section(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let has_project = self.backend.studio().is_some();
-        if has_project {
-            self.dub_refresh(false, cx);
-        }
+        let studio = self.backend.studio();
+        let has_project = studio.is_some();
+        let attached = studio.as_ref().is_some_and(|studio| {
+            studio_core::unity::UnityBridge::new(&studio.paths.root, None).is_online()
+        });
+        self.dub_refresh(Refresh::Passive, cx);
         let ui = &self.dub_ui;
         let mut root = div().flex().flex_col().gap_2().child(self.nav.sections.heading("Voice Dubbing", "Voice dubbing — voiced lines in every target locale (ElevenLabs)"));
         if !has_project {
@@ -201,16 +256,29 @@ impl StudioApp {
                 .gap_1()
                 .flex_wrap()
                 .child(primary("dub-plan", if ui.running { "Dubbing…" } else { "Plan dubs…" }, if ui.running { MUTED } else { OK }).on_click(cx.listener(|this, _, _, cx| {
-                    let (Some(s), false) = (this.backend.studio(), this.dub_ui.running) else { return };
+                    let Some(s) = this.backend.studio() else { return };
+                    let owner = Arc::downgrade(&s);
+                    if this.dub_ui.running || this.dub_ui.loading
+                        || !this.dub_ui.owner.as_ref().is_some_and(|current| owner.ptr_eq(current))
+                    {
+                        return;
+                    }
                     let root = s.paths.root.clone();
                     let tr = this.dub_ui.translations.clone().unwrap_or_default();
+                    let plan_inputs = this.dub_ui.plan_inputs.clone();
                     this.run_bg("dubbing", async move {
                         Ok(tokio::task::spawn_blocking(move || {
                             let snap = dubbing::Snapshot::load(&root);
                             let durs = crate::backend::voice_dub::source_durations(&root, &snap);
                             dubbing::plan(&snap.inputs(&tr, &durs), &DubFilter::default())
                         }).await?)
-                    }, cx, |app, p: DubPlan| {
+                    }, cx, move |app, p: DubPlan| {
+                        if !app.backend.studio().is_some_and(|studio| owner.ptr_eq(&Arc::downgrade(&studio)))
+                            || !Arc::ptr_eq(&app.dub_ui.plan_inputs, &plan_inputs)
+                            || app.dub_ui.running
+                        {
+                            return;
+                        }
                         if p.jobs.is_empty() {
                             app.dub_ui.status = Some(dubbing::estimate(&p));
                             app.dub_ui.plan = None;
@@ -232,10 +300,14 @@ impl StudioApp {
                     }
                     cx.notify();
                 })))
-                .child(button("dub-refresh", "Refresh", MUTED).on_click(cx.listener(|this, _, _, cx| {
-                    this.dub_refresh(true, cx);
+                .child(button("dub-refresh", "Read saved Dialogue", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                    this.dub_refresh(Refresh::Saved, cx);
                     cx.notify();
-                }))),
+                })))
+                .when(attached, |row| row.child(button("dub-load-unity", "Load Unity tables", ACCENT).on_click(cx.listener(|this, _, _, cx| {
+                    this.dub_refresh(Refresh::Unity, cx);
+                    cx.notify();
+                })))),
         );
         if let Some(p) = ui.plan.clone() {
             let n = p.jobs.len();
@@ -259,10 +331,18 @@ impl StudioApp {
                             .flex()
                             .gap_1()
                             .child(primary("dub-go", format!("Generate {n} clip(s)"), OK).on_click(cx.listener(|this, _, _, cx| {
-                                let (Some(s), Some(p)) = (this.backend.studio(), this.dub_ui.plan.take()) else { return };
+                                let Some(s) = this.backend.studio() else { return };
+                                let owner = Arc::downgrade(&s);
+                                if !this.dub_ui.owner.as_ref().is_some_and(|current| owner.ptr_eq(current)) {
+                                    return;
+                                }
+                                let Some(p) = this.dub_ui.plan.take() else { return };
                                 this.dub_ui.running = true;
                                 let fut = this.backend.run_dubs(s.paths.root.clone(), p);
-                                this.run_bg("dubbing", fut, cx, |app, r: crate::backend::voice_dub::DubRun| {
+                                this.run_bg("dubbing", fut, cx, move |app, r: crate::backend::voice_dub::DubRun| {
+                                    if !app.backend.studio().is_some_and(|studio| owner.ptr_eq(&Arc::downgrade(&studio))) {
+                                        return;
+                                    }
                                     app.dub_ui.running = false;
                                     app.dub_ui.loaded_ms = 0;
                                     let msg = format!(

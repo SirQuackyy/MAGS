@@ -707,8 +707,22 @@ impl Studio {
     /// All string tables (Editor open, or batch mode when allowed).
     pub async fn l10n_export(&self) -> Result<Tables> {
         let (b, o) = self.l10n_bridge(true);
-        let r = b.call("localization_tables", json!({ "action": "export" }), &o).await?.into_result()?;
-        let t: Tables = serde_json::from_value(r).context("unexpected localization_tables result")?;
+        let result = b.call("localization_tables", json!({ "action": "export" }), &o).await?;
+        Self::read_localization_export(result.into_result()?)
+    }
+
+    pub(crate) async fn l10n_export_attached(&self) -> Result<Tables> {
+        let (b, mut o) = self.l10n_bridge(false);
+        o.timeout = Duration::from_secs(15);
+        if !b.is_online() {
+            bail!("Attach the Unity Editor to load string tables");
+        }
+        let result = b.call_live("localization_tables", json!({ "action": "export" }), &o).await?;
+        Self::read_localization_export(result.into_result()?)
+    }
+
+    fn read_localization_export(value: serde_json::Value) -> Result<Tables> {
+        let t: Tables = serde_json::from_value(value).context("unexpected localization_tables result")?;
         if !t.available {
             bail!("com.unity.localization is not installed in this project — add it (Package Manager) and create Localization Settings first");
         }
