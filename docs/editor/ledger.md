@@ -2892,3 +2892,11 @@ Product `c2349eecfb37d9f221d658cebd66a22638895ed1` uses a read-only connection f
 All 1,369 executed locked core tests and 1,105 locked desktop tests passed. Ten core tests were ignored. Signed macOS GPUI painted 66 destinations at three sizes in two modes. Real pointer input on a fresh disposable project opened the Camera still choice in the redesigned editor. A separate launch with a six-second SQLite reader showed the redesigned editor at the longer observation. A shorter run still showed “no project.” Both completed native cases reported WAL and passed the integrity check. See `pass100/workspace-db-open-p157/{verified.json,regression-before.log,core.log,desktop.log,paint.log,held-after-long.log,held-after-final.log,after-cold-final/saved-scene.png}`.
 
 Coverage remains 129 of 175. Unity was offline during this run. The original intermittent P156 error has not been attributed to a specific call, and the historical startup-stall group remains open.
+
+### Stage exact Texture Upscale outputs · P158
+
+Baseline `e6a757eae51c62c178c29b8377fa5612361f91b2`. Product `9b45b6bec6b29cc4bd524004cbcc7ef78c89782d`. Project upscales use private comparison files. Stage binds the exact PNG, provenance and optional licence to the current branch and revision. The existing Forge receipt and journal govern approval. External exports still write alongside their sources.
+
+Signed macOS input generated a 256 × 256 nearest-neighbour preview from a 128 × 128 fixture. The preview and saved Scene stayed visible. The operator inspected the exact PNG, provenance and licence, switched to the original and observed the approval control disable, canceled confirmation, restarted the app and resumed the same pending revision. Confirming once created one receipt and one disposable commit, `3639ee1904df2b485607b43cb53b18275d629dce`. The original files stayed byte-identical. All 1,370 executed locked core tests and 1,106 desktop tests passed. Ten core tests were ignored. All 396 native GPUI paints passed. See `pass100/upscale-stage-p158/{verified.json,run/staged.png,run/resumed.png,run/imported-final.png,core.log,desktop.log,paint.log,pack.log}`.
+
+Coverage remains 129 of 175. This run used the local scaler and a saved offline Scene. Unity import and optional GPU scaling need separate verification. Next, send the selected Project PNG directly to the Upscale batch.
