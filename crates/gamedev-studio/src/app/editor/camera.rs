@@ -92,6 +92,7 @@ impl Drag {
 impl Editor {
     // The movement timer runs independently of a window paint. Retire both
     // the held axes and any unsent delta as soon as the input owner blurs.
+    #[track_caller]
     pub(super) fn release_movement(&mut self) {
         self.cancel_camera();
         if self.capture {
@@ -100,9 +101,11 @@ impl Editor {
     }
 
     pub(super) fn fly_boost(&mut self, shift: bool) -> bool {
-        let Some(d) = self.camera_drag.as_mut().filter(|d| {
-            d.gesture == CameraGesture::Look && d.boost != shift
-        }) else {
+        let Some(d) = self
+            .camera_drag
+            .as_mut()
+            .filter(|d| d.gesture == CameraGesture::Look && d.boost != shift)
+        else {
             return false;
         };
         d.boost = shift;
@@ -163,6 +166,7 @@ impl Editor {
         if d.gesture == CameraGesture::Look {
             self.activity.motion.release_axes(d.stream, 0);
         }
+        self.trace_camera_end("button-up");
         self.camera_drag = None;
     }
 
@@ -176,7 +180,11 @@ impl Editor {
         else {
             return false;
         };
-        if !active || ev.pressed_button != Some(MouseButton::Right) {
+        if !active {
+            self.cancel_camera();
+            return false;
+        }
+        if ev.pressed_button != Some(MouseButton::Right) {
             self.cancel_camera();
             return false;
         }
@@ -217,9 +225,39 @@ impl Editor {
             self.move_camera(d.stream, CameraGesture::Look, 0., 0.);
         }
     }
+    #[track_caller]
     pub(super) fn cancel_camera(&mut self) {
+        self.trace_camera_end("cancel");
         self.camera_drag = None;
         self.activity.motion.clear();
+    }
+
+    #[track_caller]
+    fn trace_camera_end(&self, event: &str) {
+        let Some(drag) = self.camera_drag.as_ref().filter(|_| self.lab.is_some()) else {
+            return;
+        };
+        if std::env::var("MAGS_TRACE_STREAM").as_deref() != Ok("1") {
+            return;
+        }
+        let caller = std::panic::Location::caller();
+        let file = caller
+            .file()
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("unknown");
+        let stamp = now();
+        let age = self
+            .picture
+            .as_ref()
+            .map(|frame| stamp.saturating_sub(frame.capture));
+        println!(
+            "MAGS_CAMERA_END {stamp} {event} {:?} {} {file}:{} axes={} frame_age={age:?}",
+            drag.gesture,
+            drag.stream,
+            caller.line(),
+            drag.axes(),
+        );
     }
     pub(super) fn navigable(&self, stream: u64) -> bool {
         self.connected
