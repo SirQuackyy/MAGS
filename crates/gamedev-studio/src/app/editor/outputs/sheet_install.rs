@@ -112,7 +112,7 @@ impl StudioApp {
                         Ok(ResultView::Installed(clips)) => {
                             b.sheet_install.installed = true;
                             b.sheet_install.message =
-                                Some(format!("Installed {clips} clips in Unity."));
+                                Some(format!("Installed {clips} {} in Unity.", if clips == 1 { "clip" } else { "clips" }));
                             app.editor.refresh_project(cx);
                         }
                         Err(error) => {
@@ -173,9 +173,11 @@ impl StudioApp {
             let controller = *controller;
             let token = plan.token.clone();
             panel = panel.child(label(format!(
-                "{} sprites · {} clips",
+                "{} {} · {} {}",
                 plan.sprites,
-                plan.clips.len()
+                if plan.sprites == 1 { "sprite" } else { "sprites" },
+                plan.clips.len(),
+                if plan.clips.len() == 1 { "clip" } else { "clips" }
             )));
             for clip in &plan.clips {
                 let name = Path::new(&clip.path)

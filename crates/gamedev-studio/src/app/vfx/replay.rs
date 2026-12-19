@@ -32,7 +32,7 @@ impl StudioApp {
         match sample(&root) {
             Ok(mut preview) => {
                 preview.source = SOURCE;
-                self.vfx_ui.preview = Some(Arc::new(preview));
+                self.vfx_ui.replace_capture(Some(Arc::new(preview)));
             }
             Err(error) => {
                 eprintln!("MAGS_VFX_FAILED {error:#}");
@@ -99,11 +99,24 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: &Path) -> Res
     cx.background_executor()
         .timer(Duration::from_millis(700))
         .await;
-    for step in ["vfx-frame", "refresh-output", "return", "finish"] {
+    for (step, control) in [
+        ("play", "vfx-playback"),
+        ("speed", "vfx-double-speed"),
+        ("pause", "vfx-playback"),
+        ("sample", "vfx-sample"),
+        ("held", ""),
+        ("vfx-frame", "vfx-frame"),
+        ("refresh-output", "refresh-output"),
+        ("return", ""),
+        ("finish", ""),
+    ] {
         if step == "return" {
             cx.background_executor()
                 .timer(Duration::from_millis(1600))
                 .await;
+        }
+        if step == "held" {
+            cx.background_executor().timer(Duration::from_millis(450)).await;
         }
         let started = Instant::now();
         loop {
@@ -139,9 +152,20 @@ async fn run(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp, root: &Path) -> Res
                     .editor
                     .lab_targets
                     .borrow()
-                    .get(step)
+                    .get(control)
                     .map(|b| b.center());
+                let player = app.vfx_ui.player;
+                let sample = app.vfx_ui.preview_sample;
                 let ready = match step {
+                    "play" => hit.is_some() && !player.playing() && sample == 0,
+                    "speed" => hit.is_some() && player.playing() && sample > 1,
+                    "pause" => hit.is_some() && player.playing() && player.rate() == 2.,
+                    "sample" => hit.is_some() && !player.playing(),
+                    "held" => {
+                        ensure!(sample == FRAME && !player.playing() && player.rate() == 2.,
+                            "Manual sample did not stay selected");
+                        true
+                    }
                     "vfx-frame" => app.tab == Tab::Vfx && hit.is_some(),
                     "refresh-output" => {
                         original = app.lab_tool_set(&paths, FRAME, SOURCE);

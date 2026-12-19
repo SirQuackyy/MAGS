@@ -17,26 +17,31 @@ pub(in crate::app) struct PreviewScope {
 }
 
 impl PreviewScope {
-    pub(in crate::app) fn current(&self, app: &StudioApp, w: &Window, cx: &gpui::App) -> bool {
+    pub(in crate::app) fn visible(&self, app: &StudioApp) -> bool {
         let e = &app.editor;
         let placement = e.layouts.tools[e.mode as usize];
-        self.window == w.window_handle()
-            && self.viewport == w.viewport_size()
-            && Group::tool(self.group).filter(|&group| e.detached(group))
-                .map_or(e.windows.main == Some(self.window), |group| e.owns_pane(group, self.window))
-            && w.is_window_active() && cx.active_window() == Some(self.window)
+        Group::tool(self.group).filter(|&group| e.detached(group))
+            .map_or(e.windows.main == Some(self.window), |group| e.owns_pane(group, self.window))
             && app.editor_unobstructed()
             && self.layout == e.layouts
             && self.visit.ptr_eq(&Arc::downgrade(&e.dock.visit_token))
             && app.tab != self.tab
             && e.dock.page(e.mode, placement, self.group) == Some(self.tab)
-            && !e.capture && e.drag.is_none() && e.camera_drag.is_none()
-            && e.resizing.is_none() && e.dock.moving.is_none() && e.dock.moving_tab.is_none()
             && match (&self.owner, app.backend.studio()) {
                 (None, None) => true,
                 (Some(old), Some(now)) => old.ptr_eq(&Arc::downgrade(&now)),
                 _ => false,
             }
+    }
+
+    pub(in crate::app) fn current(&self, app: &StudioApp, w: &Window, cx: &gpui::App) -> bool {
+        let e = &app.editor;
+        self.window == w.window_handle()
+            && self.viewport == w.viewport_size()
+            && w.is_window_active() && cx.active_window() == Some(self.window)
+            && !e.capture && e.drag.is_none() && e.camera_drag.is_none()
+            && e.resizing.is_none() && e.dock.moving.is_none() && e.dock.moving_tab.is_none()
+            && self.visible(app)
     }
 }
 

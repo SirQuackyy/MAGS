@@ -1,4 +1,4 @@
-"""Check the native VFX frame picker and its retained Review selection."""
+"""Check native VFX playback, sample selection and the retained Review result."""
 import argparse
 import hashlib
 import json
@@ -34,7 +34,8 @@ def run(binary, still, out):
     need("MAGS_VFX_FAILED" not in text and "panicked at" not in text, "VFX replay failed")
     observed = [line.removeprefix("MAGS_VFX_REPLAY ") for line in text.splitlines()
                 if line.startswith("MAGS_VFX_REPLAY ")]
-    need(observed == ["vfx-frame", "refresh-output", "return", "finish"],
+    need(observed == ["play", "speed", "pause", "sample", "held", "vfx-frame",
+                      "refresh-output", "return", "finish"],
          "Missing or out-of-order native input")
     need("MAGS_TOOL_OUTPUT count=9 selected=3 kind=Image" in text,
          "Review did not select the third captured frame")
@@ -49,7 +50,7 @@ def run(binary, still, out):
               "scene": "decoded saved Scene matches the supplied capture byte for byte", "refresh": "same files and decoded image SHA-256",
               "assetsChanged": False, "binarySha256": digest}
     (out / "verified.json").write_text(json.dumps(report, indent=2) + "\n")
-    print("Passed native VFX sample selection, exact Review Refresh and Escape return")
+    print("Passed native VFX playback, timing controls, exact Review Refresh and Escape return")
 
 
 if __name__ == "__main__":
