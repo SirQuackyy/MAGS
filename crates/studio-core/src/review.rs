@@ -111,6 +111,8 @@ pub(crate) fn submission_report(root: &Path, rel: &str, report: &serde_json::Val
         obj.remove(IMPORT_FILES);
         obj.remove(EXCLUDE_ALTERNATE_MODELS);
     }
+    let atlas: Option<IncludedFile> = report.get("recordedSpriteAtlas")
+        .cloned().map(serde_json::from_value).transpose()?;
     let (src, _) = resolve_in_root(root, rel)?;
     // Some history-only records have no local source. They cannot be imported without verification.
     if src.try_exists()? {
@@ -119,6 +121,9 @@ pub(crate) fn submission_report(root: &Path, rel: &str, report: &serde_json::Val
         }
         let exclude_alternate_models = mesh_file(rel);
         let files = adjacent(&src, exclude_alternate_models, &resources::submission_siblings(&src)?)?;
+        if atlas.as_ref().is_some_and(|atlas| !files.contains(atlas)) {
+            bail!("Recorded atlas manifest changed before review");
+        }
         if exclude_alternate_models || !files.is_empty() {
             let report = report.as_object_mut().context("missing review report")?;
             if exclude_alternate_models {
@@ -128,6 +133,8 @@ pub(crate) fn submission_report(root: &Path, rel: &str, report: &serde_json::Val
                 report.insert(IMPORT_FILES.to_owned(), serde_json::to_value(files)?);
             }
         }
+    } else if atlas.is_some() {
+        bail!("Recorded atlas is missing");
     }
     Ok(report)
 }

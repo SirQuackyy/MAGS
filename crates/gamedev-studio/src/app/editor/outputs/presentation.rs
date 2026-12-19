@@ -21,7 +21,7 @@ impl Browser {
         self.presentation = Presentation::default();
     }
 
-    fn present(&mut self, with_scene: bool) {
+    pub(super) fn present(&mut self, with_scene: bool) {
         self.presentation = Presentation {
             with_scene: Some(with_scene),
             ..Default::default()
@@ -29,6 +29,7 @@ impl Browser {
         // Hover and pan starts belong to the previous viewport. The zoom,
         // offset, wipe, pinned colors and any pending decode stay with the file.
         self.drag = None;
+        self.atlas.press = None;
         self.probe = None;
     }
 }
@@ -36,7 +37,8 @@ impl Browser {
 impl Editor {
     pub(in crate::app::editor) fn review_with_scene(&self) -> bool {
         self.outputs.presentation.resolved(
-            self.connected
+            self.outputs.tool_set
+                || self.connected
                 || self.picture.is_some()
                 || self.still.is_some()
                 || self.cached.is_some(),

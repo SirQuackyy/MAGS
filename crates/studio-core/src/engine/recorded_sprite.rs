@@ -133,9 +133,10 @@ impl Studio {
         let verified =
             selection.verify(&self.paths.root, &shown.checkout, &shown.idea, role, source)?;
         ensure!(
-            (verified.relative.as_path(), verified.sha256.as_str()) == expected_preview,
+            (verified.image.relative.as_path(), verified.image.sha256.as_str()) == expected_preview,
             "The selected preview changed"
         );
+        let atlas = serde_json::to_value(&verified.atlas)?;
         let selection = serde_json::to_value(selection)?;
         let mut child = studio_proc::tokio_command(self.config().studio_mcp_exe())
             .arg("--project")
@@ -205,8 +206,9 @@ impl Studio {
             ensure!(
                 item.asset_id.as_deref() == Some(asset)
                     && item.path == source
-                    && item.sha256 == verified.sha256
-                    && item.auto_report["recordedSprite"] == selection,
+                    && item.sha256 == verified.image.sha256
+                    && item.auto_report["recordedSprite"] == selection
+                    && item.auto_report["recordedSpriteAtlas"] == atlas,
                 "Submission receipt does not match the selected sprite"
             );
             Ok(item)

@@ -235,10 +235,12 @@ impl StudioApp {
                         .background_executor()
                         .spawn(async move {
                             let assets = receipt.resolve(&root, &worktree, &idea, role)?;
-                            let sprite = sprite_owner.and_then(|(project, thread)| {
+                            let is_atlas = receipt.is_atlas();
+                            let atlas = receipt.atlas_layout(&root, &worktree, &idea, role).ok().flatten();
+                            let sprite = sprite_owner.filter(|_| !is_atlas || atlas.is_some()).and_then(|(project, thread)| {
                                 project.upgrade()?.recorded_sprite_task(&idea, &thread, id).ok()
                             });
-                            Ok::<_, anyhow::Error>((assets, sprite))
+                            Ok::<_, anyhow::Error>((assets, sprite, is_atlas, atlas))
                         })
                         .await;
                     let _ = cx.update(|window, cx| app.update(cx, |app, cx| {
@@ -256,9 +258,12 @@ impl StudioApp {
                             && window.is_window_active()
                             && cx.active_window() == Some(window.window_handle())
                         {
-                            if let Ok((assets, sprite)) = result {
+                            if let Ok((assets, sprite, is_atlas, atlas)) = result {
                                 window.focus(&app.focus, cx);
                                 app.inspect_saved_capture(assets, source, cx);
+                                if is_atlas {
+                                    app.set_output_atlas(atlas, cx);
+                                }
                                 app.set_recorded_sprite_task(sprite, cx);
                             }
                         }

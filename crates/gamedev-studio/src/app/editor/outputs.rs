@@ -27,6 +27,7 @@ mod presentation;
 mod repeat;
 mod seams;
 mod sprite_submission;
+mod atlas;
 pub(super) mod shader;
 mod texels;
 mod texture_impact;
@@ -556,6 +557,7 @@ pub(super) struct Browser {
     media_current: bool,
     scan: bool,
     tool_set: bool,
+    atlas: atlas::State,
     sprite_task: Option<studio_core::engine::recorded_sprite::SpriteTask>,
     reference: Option<Photo>,
     repeat: repeat::Repeat,
@@ -660,6 +662,7 @@ impl Browser {
         self.drag = None;
     }
     fn release(&mut self, cx: &mut Context<StudioApp>) {
+        self.atlas = Default::default();
         self.report = Default::default();
         self.importer_check = Default::default();
         self.picked = None;
@@ -1084,6 +1087,7 @@ impl StudioApp {
         let token = Arc::new(());
         let current = Arc::downgrade(&token);
         b.request = Some(token);
+        let project_root = scope.root.clone();
         let review_db = scope.studio.as_ref().and_then(std::sync::Weak::upgrade)
             .map(|studio| studio.db.clone());
         cx.spawn(async move |this, cx| {
@@ -1102,7 +1106,15 @@ impl StudioApp {
                             comparison.unity = importer_check::saved(db, review, &comparison.plan);
                         }
                     }
-                    Ok::<_, anyhow::Error>(selection)
+                    let atlas = input.review.as_deref()
+                        .filter(|review| input.source == "Review" && input.parent_submission().is_none()
+                            && review.auto_report.get("recordedSpriteAtlas").is_some())
+                        .map(|review| match &selection {
+                            file_report::Selection::Loaded(data) if data.sha == review.sha256 =>
+                                studio_core::tool_preview::review_atlas(&project_root, review).ok().flatten(),
+                            _ => None,
+                        });
+                    Ok::<_, anyhow::Error>((selection, atlas))
                 })
                 .await;
             let _ = this.update(cx, |s, cx| {
@@ -1119,11 +1131,14 @@ impl StudioApp {
                 }
                 b.loading = false;
                 match result {
-                    Ok(file_report::Selection::Oversized(bytes)) => {
+                    Ok((file_report::Selection::Oversized(bytes), _)) => {
                         b.report.oversized = Some(bytes);
                         b.error = Some(format!("Over {} MiB · file contents unchecked", file_report::LIMIT_MIB));
                     }
-                    Ok(file_report::Selection::Loaded(mut data)) => {
+                    Ok((file_report::Selection::Loaded(mut data), atlas)) => {
+                        if let Some(atlas) = atlas {
+                            b.atlas = atlas::State::new(atlas);
+                        }
                         if let Some(comparison)=data.comparison.as_mut() {
                             comparison.impact_first=previous_plan.as_ref()==Some(&comparison.plan);
                         }
@@ -1415,6 +1430,10 @@ fn photographic(
         None => repeat::Grid::display(b, image, (w, h), repeat),
     };
     stage = stage.child(display(p, 1));
+    let atlas_region = atlas::Region::for_photo(b, p, (w, h), repeat, compare.is_some());
+    if let Some(region) = atlas_region.as_ref() {
+        stage = stage.child(region.overlay(&b.atlas));
+    }
     if let Some(r) = compare.filter(|_| b.split > 0. && b.split < 1.) {
         stage = stage
             .child(
@@ -1490,6 +1509,8 @@ fn photographic(
                 MouseButton::Left,
                 cx.listener(move |s, ev: &MouseDownEvent, _, cx| {
                     let b = &mut s.editor.outputs;
+                    b.atlas.press = (ev.click_count == 1 && ev.modifiers == gpui::Modifiers::default())
+                        .then_some(ev.position);
                     if let Some(images) = still.filter(|_| ev.modifiers == gpui::Modifiers::shift()) {
                         let point = (f32::from(ev.position.x), f32::from(ev.position.y));
                         b.pick_pixel(images, (w, h), point);
@@ -1547,11 +1568,27 @@ fn photographic(
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|s, _, _, _| s.editor.outputs.drag = None),
+                cx.listener(move |s, ev: &gpui::MouseUpEvent, _, cx| {
+                    let b = &mut s.editor.outputs;
+                    b.drag = None;
+                    let press = b.atlas.press.take();
+                    if let Some(region) = atlas_region.as_ref() {
+                        if let Some(press) = press.filter(|p|
+                            (f32::from(p.x - ev.position.x).abs() + f32::from(p.y - ev.position.y).abs()) < 3.
+                        ) {
+                            let (x, y) = b.origin.get();
+                            region.select(&mut b.atlas, (f32::from(press.x) - x, f32::from(press.y) - y));
+                            cx.notify();
+                        }
+                    }
+                }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|s, _, _, _| s.editor.outputs.drag = None),
+                cx.listener(|s, _, _, _| {
+                    s.editor.outputs.drag = None;
+                    s.editor.outputs.atlas.press = None;
+                }),
             )
             .on_scroll(cx.listener(|s, ev: &ScrollEvent, _, cx| {
                 let b = &mut s.editor.outputs;
@@ -1951,6 +1988,9 @@ impl StudioApp {
                 .child(label(entry.map(Item::display_kind).unwrap_or("Output"))),
         );
         let mut info = div().flex_none().p_3().flex().flex_col().gap_3();
+        if let Some(atlas) = b.atlas.inspector(&scope, cx) {
+            info = info.child(atlas);
+        }
         let mut decision_controls = None;
         if let Some(item) = entry {
             if let Some(parent) = item.parent_submission() {
@@ -3364,6 +3404,17 @@ impl StudioApp {
         }
     }
 
+    pub(in crate::app) fn set_output_atlas(
+        &mut self,
+        layout: Option<studio_core::tool_preview::AtlasLayout>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor.outputs.tool_set {
+            self.editor.outputs.atlas = atlas::State::new(layout);
+            cx.notify();
+        }
+    }
+
     fn open_tool_set(&mut self, root: PathBuf, list: Vec<Item>, first: Item, cx: &mut Context<Self>) {
         self.editor.release();
         let b = &mut self.editor.outputs;
@@ -3395,8 +3446,12 @@ impl StudioApp {
             review: Some(Box::new(r)),
             expected_sha: None,
         };
+        let with_scene = self.editor.outputs.tool_set.then(|| self.editor.review_with_scene());
         let browser = &mut self.editor.outputs;
         browser.leave_tool_set(cx);
+        if let Some(with_scene) = with_scene {
+            browser.present(with_scene);
+        }
         browser.release(cx);
         browser.choose(it, cx);
         browser.exact_on_scan = true;

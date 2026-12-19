@@ -9,7 +9,10 @@ use std::{
 };
 use studio_media::frame_capture::Capture;
 
-use crate::Role;
+use crate::{review::IncludedFile, Role};
+
+mod sprite_atlas;
+pub use sprite_atlas::AtlasLayout;
 
 const RECEIPT: &str = ".preview.json";
 const LIMIT: u64 = 16 * 1024;
@@ -86,6 +89,8 @@ struct Manifest {
     role: Role,
     worktree: PathBuf,
     files: Vec<File>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    atlas: Option<IncludedFile>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -100,6 +105,11 @@ struct File {
 pub struct Asset {
     pub relative: PathBuf,
     pub sha256: String,
+}
+
+pub struct VerifiedSprite {
+    pub image: Asset,
+    pub atlas: Option<IncludedFile>,
 }
 
 /// An exact image selected from a Sprite Tools result, in its role checkout.
@@ -120,10 +130,13 @@ impl SpriteSelection {
         idea: &str,
         role: Role,
     ) -> Result<Vec<Option<String>>> {
-        ensure!(receipt.kind == Kind::Sprite && receipt.effect != "pack_atlas",
-            "This result requires the atlas and its manifest");
-        let (_, files) = receipt.open_manifest(project, worktree, idea, role)?;
-        Ok(files.into_iter().map(|file| file.original).collect())
+        ensure!(receipt.kind == Kind::Sprite, "Select a recorded sprite result");
+        let (_, manifest) = receipt.open_manifest(project, worktree, idea, role)?;
+        ensure!(
+            !receipt.is_atlas() || manifest.atlas.is_some(),
+            "This older atlas preview has no verified rectangle manifest"
+        );
+        Ok(manifest.files.into_iter().map(|file| file.original).collect())
     }
 
     pub fn verify(
@@ -133,22 +146,49 @@ impl SpriteSelection {
         idea: &str,
         role: Role,
         expected_path: &str,
-    ) -> Result<Asset> {
+    ) -> Result<VerifiedSprite> {
         let r = &self.receipt;
         ensure!(Reference::parse(serde_json::to_value(r)?).is_some() && r.kind == Kind::Sprite,
             "Select a recorded sprite result");
-        ensure!(r.effect != "pack_atlas", "Review a packed atlas together with its manifest");
-        let (folder, files) = r.open_manifest(project, worktree, idea, role)?;
-        let record = files.get(self.index).context("Selected sprite is missing from its receipt")?;
+        let (folder, manifest) = r.open_manifest(project, worktree, idea, role)?;
+        let record = manifest.files.get(self.index).context("Selected sprite is missing from its receipt")?;
         let original = record.original.as_deref().context("This older sprite preview has no verified staging source")?;
         let expected_prefix = format!("_Staging/{idea}/sprites/");
         ensure!(original == expected_path && original.starts_with(&expected_prefix)
             && png_name(Path::new(original)), "Selected sprite belongs to a different staging file");
-        let cached = folder.join(&record.name);
-        exact_image(project, &cached, &record.sha256)?;
-        exact_image(worktree, Path::new(original), &record.sha256)?;
-        Ok(Asset { relative: cached, sha256: record.sha256.clone() })
+        let image = Asset { relative: folder.join(&record.name), sha256: record.sha256.clone() };
+        if r.is_atlas() {
+            let atlas = manifest.atlas.as_ref()
+                .context("This older atlas preview has no verified rectangle manifest")?;
+            sprite_atlas::read(project, &folder, &image, atlas)?;
+            sprite_atlas::verify_staging(worktree, Path::new(original), atlas)?;
+        } else {
+            exact_image(project, &image.relative, &image.sha256)?;
+        }
+        exact_image(worktree, Path::new(original), &image.sha256)?;
+        Ok(VerifiedSprite { image, atlas: manifest.atlas })
     }
+}
+
+/// The overlay for a pending or historical Review row must describe the exact
+/// proposed PNG and the companion file covered by that revision.
+pub fn review_atlas(project: &Path, row: &crate::db::ReviewItem) -> Result<Option<AtlasLayout>> {
+    let Some(expected) = row.auto_report.get("recordedSpriteAtlas") else { return Ok(None) };
+    let expected: IncludedFile = serde_json::from_value(expected.clone())?;
+    let selection: SpriteSelection = serde_json::from_value(row.auto_report["recordedSprite"].clone())?;
+    let receipt = &selection.receipt;
+    let (folder, manifest) = receipt.open_manifest(project, &row.worktree, &row.idea_id, row.role)?;
+    let file = manifest.files.get(selection.index).context("Missing atlas in review receipt")?;
+    ensure!(
+        receipt.is_atlas()
+            && manifest.atlas.as_ref() == Some(&expected)
+            && file.original.as_deref() == Some(&row.path)
+            && file.sha256 == row.sha256
+            && crate::review::included_files(row)?.contains(&expected),
+        "Atlas layout does not match this review revision"
+    );
+    let image = Asset { relative: folder.join(&file.name), sha256: file.sha256.clone() };
+    sprite_atlas::read(project, &folder, &image, &expected).map(Some)
 }
 
 fn exact_image(root: &Path, relative: &Path, sha256: &str) -> Result<()> {
@@ -223,10 +263,33 @@ impl Reference {
         idea: &str,
         role: Role,
     ) -> Result<Vec<Asset>> {
-        let (folder, files) = self.open_manifest(project, worktree, idea, role)?;
-        Ok(files.into_iter().map(|file| Asset {
+        let (folder, manifest) = self.open_manifest(project, worktree, idea, role)?;
+        Ok(manifest.files.into_iter().map(|file| Asset {
             relative: folder.join(file.name), sha256: file.sha256,
         }).collect())
+    }
+
+    pub fn is_atlas(&self) -> bool {
+        self.kind == Kind::Sprite && self.effect == "pack_atlas"
+    }
+
+    /// Older receipts remain viewable as an image. Rectangle inspection and
+    /// submission require a manifest recorded with the image.
+    pub fn atlas_layout(
+        &self,
+        project: &Path,
+        worktree: &Path,
+        idea: &str,
+        role: Role,
+    ) -> Result<Option<AtlasLayout>> {
+        if !self.is_atlas() {
+            return Ok(None);
+        }
+        let (folder, manifest) = self.open_manifest(project, worktree, idea, role)?;
+        let Some(atlas) = manifest.atlas else { return Ok(None) };
+        let file = &manifest.files[0]; // Checked by open_manifest for atlas receipts.
+        let image = Asset { relative: folder.join(&file.name), sha256: file.sha256.clone() };
+        sprite_atlas::read(project, &folder, &image, &atlas).map(Some)
     }
 
     fn open_manifest(
@@ -235,7 +298,7 @@ impl Reference {
         worktree: &Path,
         idea: &str,
         role: Role,
-    ) -> Result<(PathBuf, Vec<File>)> {
+    ) -> Result<(PathBuf, Manifest)> {
         ensure!(component(idea), "Invalid preview workflow");
         let folder = PathBuf::from(".gamedev-studio/previews")
             .join(idea)
@@ -281,7 +344,7 @@ impl Reference {
             manifest.kind == self.kind
                 && manifest.role == role
                 && manifest.idea == idea
-                && crate::guard::normalize_canonical_path(manifest.worktree)
+                && crate::guard::normalize_canonical_path(manifest.worktree.clone())
                     == crate::guard::normalize_canonical_path(recorded_worktree),
             "Saved capture belongs to another workflow or worktree"
         );
@@ -315,7 +378,10 @@ impl Reference {
                 "Duplicate saved capture file"
             );
         }
-        Ok((folder, manifest.files))
+        if manifest.atlas.is_some() {
+            ensure!(self.is_atlas() && manifest.files.len() == 1, "Unexpected rectangle manifest");
+        }
+        Ok((folder, manifest))
     }
 }
 
@@ -353,6 +419,7 @@ pub fn write(
         role,
         worktree: crate::guard::normalize_canonical_path(worktree.canonicalize()?),
         files,
+        atlas: None,
     };
     let bytes = serde_json::to_vec(&manifest)?;
     ensure!(
@@ -381,6 +448,7 @@ pub fn write_sprites(
 ) -> Result<Reference> {
     ensure!(component(idea) && component(operation), "Invalid sprite preview identity");
     ensure!((1..=MAX_SPRITES).contains(&paths.len()), "Sprite preview supports up to {MAX_SPRITES} images");
+    ensure!(operation != "pack_atlas" || paths.len() == 1, "Expected one atlas PNG");
     let root = crate::guard::normalize_canonical_path(worktree.canonicalize()?);
     let mut folder = project.canonicalize()?;
     for name in [".gamedev-studio", "previews", idea, Kind::Sprite.folder(), operation] {
@@ -421,7 +489,17 @@ pub fn write_sprites(
             .then_some(relative);
         files.push(File { name, sha256: crate::review::sha256_file(&target)?, original });
     }
-    let manifest = Manifest { kind: Kind::Sprite, idea: idea.to_owned(), role, worktree: root, files };
+    let atlas = if operation == "pack_atlas" {
+        Some(sprite_atlas::capture(
+            &root,
+            Path::new(paths[0]),
+            &staged.path().join(&files[0].name),
+            staged.path(),
+        )?)
+    } else {
+        None
+    };
+    let manifest = Manifest { kind: Kind::Sprite, idea: idea.to_owned(), role, worktree: root, files, atlas };
     let bytes = serde_json::to_vec(&manifest)?;
     ensure!(bytes.len() as u64 <= SPRITE_RECEIPT_LIMIT, "Preview receipt exceeds its size limit");
     fs::write(staged.path().join(RECEIPT), &bytes)?;
@@ -481,7 +559,7 @@ mod tests {
         let receipt = write_sprites(project.path(), worktree.path(), "idea", role, "outline", &[source])?;
         let selection = SpriteSelection { receipt, index: 0 };
         let verify = |source| selection.verify(project.path(), worktree.path(), "idea", role, source);
-        let asset = verify(source)?;
+        let asset = verify(source)?.image;
         assert_eq!(asset.sha256, sha(bytes));
         assert!(verify("_Staging/idea/sprites/Other.png").is_err());
         fs::write(&path, b"\x89PNG\r\n\x1a\n sprite PIXELS")?;
@@ -518,6 +596,7 @@ mod tests {
             role: Role::Modeling3d,
             worktree: worktree.path().canonicalize().unwrap(),
             files,
+            atlas: None,
         };
         let bytes = serde_json::to_vec(&manifest).unwrap();
         let path = folder.join(RECEIPT);

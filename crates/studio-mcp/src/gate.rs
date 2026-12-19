@@ -166,7 +166,7 @@ pub async fn submit(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
     } else {
         None
     };
-    let audited_sprite = recorded.as_ref().map(|asset| ctx.project.join(&asset.relative));
+    let audited_sprite = recorded.as_ref().map(|asset| ctx.project.join(&asset.image.relative));
     let style_dir = ctx.worktree.join(".gamedev-agent/style-bible");
     let previews_root = ctx.previews_dir(&format!("review/{}", studio_core::db::slugify(&rel, 80)));
     let tier_s = a.get("tier").and_then(Value::as_str).map(str::to_owned);
@@ -313,7 +313,10 @@ pub async fn submit(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
     let sha = if let Some(selection) = selection {
         let candidate = verify_selection(&selection)?;
         report["recordedSprite"] = json!(selection);
-        candidate.sha256
+        if let Some(atlas) = candidate.atlas {
+            report["recordedSpriteAtlas"] = json!(atlas);
+        }
+        candidate.image.sha256
     } else {
         studio_core::review::sha256_file(&abs)?
     };

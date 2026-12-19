@@ -408,7 +408,24 @@ pub async fn sprite_tool(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
         "pack_atlas" => {
             let out = output.context("pack_atlas needs `output` (…/Name.png; Name.json is written next to it)")?;
             let (out_abs, out_rel) = png_out(&ctx, Some(&out), "", "")?;
-            ctx.write_path(&out_rel.replace(".png", ".json"))?;
+            let sidecar = Path::new(&out_rel).with_extension("json");
+            let (allowed, rel) = ctx.write_path(sidecar.to_str().context("Invalid atlas manifest path")?)?;
+            anyhow::ensure!(
+                Path::new(&rel) == sidecar && allowed == out_abs.with_extension("json"),
+                "Invalid atlas manifest path"
+            );
+            for path in [&out_abs, &allowed] {
+                match path.symlink_metadata() {
+                    Ok(meta) => anyhow::ensure!(meta.is_file(), "Atlas output is redirected"),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+                let parent = path.parent().context("Invalid atlas output directory")?;
+                anyhow::ensure!(
+                    studio_core::guard::dunce_canonical(parent) == parent,
+                    "Atlas output directory is redirected"
+                );
+            }
             let opts = ops::AtlasOptions {
                 padding: u("padding", 2) as u32,
                 power_of_two: b("powerOfTwo", true),
