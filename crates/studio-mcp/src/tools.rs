@@ -31,7 +31,7 @@ const TOOLS: &[ToolDef] = &[
     ToolDef { name: "unity_live_eval", description: "Execute a C# snippet inside the running Unity Editor without a domain reload (uses `unity command eval` if configured, else the bridge's Roslyn eval). Return a value with `return ...;`.", schema: || obj(json!({"code": {"type":"string"}, "timeoutSec": {"type":"integer"}}), &["code"]) },
     ToolDef { name: "unity_run_tests", description: "Run Unity Test Framework tests (PlayMode or EditMode) and return pass/fail with failure messages.", schema: || obj(json!({"mode": {"type":"string","enum":["PlayMode","EditMode"]}, "filter": {"type":"string"}, "assemblies": {"type":"array","items":{"type":"string"}}}), &["mode"]) },
     ToolDef { name: "unity_input_replay", description: "Replay a deterministic JSON input sequence (Tests/Replays/*.json) in Play Mode and return sampled position/velocity curves for game-feel verification.", schema: || obj(json!({"replayPath": {"type":"string"}, "scenePath": {"type":"string"}, "probeObjectPath": {"type":"string"}, "timeScale": {"type":"number"}}), &["replayPath"]) },
-    ToolDef { name: "unity_profiler_gate", description: "Run a headless Play Mode profiler capture (default 5 s) and gate frame time (< 16.6 ms p95), draw calls and GC allocations per frame.", schema: || obj(json!({"scenePath": {"type":"string"}, "seconds": {"type":"number"}, "maxFrameMsP95": {"type":"number"}, "maxDrawCalls": {"type":"number"}, "maxGcAllocBytesPerFrame": {"type":"number"}}), &[]) },
+    ToolDef { name: "unity_profiler_gate", description: "Run a headless Play Mode profiler capture (default 5 s) and gate frame time (default p95 budget 16.6 ms) and optional per-frame maxima for draw calls and GC allocation. Requested counters must be available.", schema: || obj(json!({"scenePath": {"type":"string"}, "seconds": {"type":"number"}, "maxFrameMsP95": {"type":"number"}, "maxDrawCalls": {"type":"number"}, "maxGcAllocBytesPerFrame": {"type":"number"}}), &[]) },
     ToolDef { name: "mesh_budget_and_rig_auditor", description: "Validate a .glb/.gltf/.fbx before import: triangles, UVs, materials, scale (1,1,1), bottom-center pivot, bones/humanoid map, clip durations and loop seams against a tier budget.", schema: || obj(json!({"path": {"type":"string"}, "tier": {"type":"string","enum":["prop","character","hero","environment","animation"]}, "budget": {"type":"object"}}), &["path"]) },
     ToolDef { name: "animation_contact_sheet_renderer", description: "Render multi-angle keyframe contact sheets (0/25/50/75/100%) for every animation clip in a .glb/.fbx (headless wgpu with CPU fallback).", schema: || obj(json!({"path": {"type":"string"}, "clips": {"type":"array","items":{"type":"string"}}, "rootMotion": {"type":"boolean"}, "showSkeleton": {"type":"boolean"}}), &["path"]) },
     ToolDef { name: "style_bible_checker", description: "Heuristic style pre-check of an image or a rendered model preview against .gamedev-agent/style-bible (palette ΔE, value/saturation histograms, edge density). Not CLIP.", schema: || obj(json!({"path": {"type":"string"}, "threshold": {"type":"number"}}), &["path"]) },
@@ -643,8 +643,6 @@ pub fn profiler_gate(r: &Value, a: &Value) -> Value {
     let max_dc = a.get("maxDrawCalls").and_then(Value::as_f64);
     let max_gc = a.get("maxGcAllocBytesPerFrame").and_then(Value::as_f64);
     let p95 = r.pointer("/frameTimeMs/p95").and_then(Value::as_f64);
-    let dc = r.pointer("/drawCalls/avg").and_then(Value::as_f64);
-    let gc = r.pointer("/gcAllocBytesPerFrame/avg").and_then(Value::as_f64);
     let mut failures = vec![];
     if r.get("frames").and_then(Value::as_u64) == Some(0) {
         failures.push("capture recorded 0 frames".to_string());
@@ -657,14 +655,22 @@ pub fn profiler_gate(r: &Value, a: &Value) -> Value {
         None => failures.push("frame time unavailable".to_string()),
         _ => {}
     }
-    if let (Some(v), Some(m)) = (dc, max_dc) {
-        if v > m {
-            failures.push(format!("draw calls avg {v:.0} > {m}"));
-        }
-    }
-    if let (Some(v), Some(m)) = (gc, max_gc) {
-        if v > m {
-            failures.push(format!("GC alloc/frame avg {v:.0} B > {m} B"));
+    for (metric, label, unit, budget) in [
+        ("drawCalls", "draw calls", "", max_dc),
+        ("gcAllocBytesPerFrame", "GC alloc/frame", " B", max_gc),
+    ] {
+        if let Some(limit) = budget {
+            let counter = &r[metric];
+            let maximum = counter["max"]
+                .as_f64()
+                .filter(|_| counter["available"].as_bool() != Some(false));
+            match maximum {
+                Some(value) if value > limit => {
+                    failures.push(format!("{label} max {value:.0}{unit} > {limit}{unit}"));
+                }
+                None => failures.push(format!("{label} unavailable")),
+                _ => {}
+            }
         }
     }
     json!({ "pass": failures.is_empty(), "failures": failures, "budgets": { "maxFrameMsP95": max_ms, "maxDrawCalls": max_dc, "maxGcAllocBytesPerFrame": max_gc } })
@@ -899,7 +905,7 @@ mod tests {
 
     #[test]
     fn profiler_budget() {
-        let r = json!({"frameTimeMs": {"p95": 18.2}, "drawCalls": {"avg": 900.0}, "gcAllocBytesPerFrame": {"avg": 0.0}});
+        let r = json!({"frameTimeMs": {"p95": 18.2}, "drawCalls": {"avg": 900.0, "max": 990.0}});
         let g = profiler_gate(&r, &json!({"maxDrawCalls": 1000}));
         assert_eq!(g["pass"], false);
         assert!(g["failures"][0].as_str().unwrap().contains("18.20"));
@@ -907,5 +913,35 @@ mod tests {
         assert_eq!(ok["pass"], true);
         let empty = profiler_gate(&json!({"frameTimeMs": {"p95": 0.0}, "frames": 0}), &json!({}));
         assert_eq!(empty["pass"], false, "an empty capture must not pass");
+    }
+
+    #[test]
+    fn profiler_maximum_budgets_reject_spikes_and_missing_counters() {
+        let budgets = json!({"maxDrawCalls": 1000, "maxGcAllocBytesPerFrame": 0});
+        let mut capture = json!({
+            "frames": 300,
+            "frameTimeMs": {"p95": 12.0},
+            "drawCalls": {"avg": 900, "max": 1100},
+            "gcAllocBytesPerFrame": {"avg": 0, "max": 8},
+        });
+        let gate = profiler_gate(&capture, &budgets);
+        assert_eq!(gate["pass"], false);
+        assert_eq!(
+            gate["failures"],
+            json!(["draw calls max 1100 > 1000", "GC alloc/frame max 8 B > 0 B"])
+        );
+
+        capture["drawCalls"] = json!({"avg": 0, "max": 0, "available": false});
+        capture.as_object_mut().unwrap().remove("gcAllocBytesPerFrame");
+        let gate = profiler_gate(&capture, &budgets);
+        assert_eq!(gate["pass"], false);
+        assert_eq!(
+            gate["failures"],
+            json!(["draw calls unavailable", "GC alloc/frame unavailable"])
+        );
+
+        capture["drawCalls"] = json!({"avg": 900, "max": 1000});
+        capture["gcAllocBytesPerFrame"] = json!({"avg": 0, "max": 0});
+        assert_eq!(profiler_gate(&capture, &budgets)["pass"], true);
     }
 }
