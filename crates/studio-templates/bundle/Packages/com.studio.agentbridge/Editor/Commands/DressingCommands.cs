@@ -25,12 +25,31 @@ namespace Studio.AgentBridge
         const int MaxItems = 600;
         static readonly string[] DefaultSurfaceKeywords = { "table", "desk", "counter", "shelf", "bench", "workbench", "bar" };
 
+        static long revision;
+
+        static DressingCommands()
+        {
+            ObjectChangeEvents.changesPublished += (ref ObjectChangeEventStream stream) => revision++;
+            EditorApplication.projectChanged += () => revision++;
+            Undo.undoRedoPerformed += () => revision++;
+        }
+
+        static string ActiveScope()
+        {
+            string document = EditorSceneDocuments.Scope();
+            if (string.IsNullOrEmpty(document) || string.IsNullOrEmpty(SceneManager.GetActiveScene().path))
+                return "";
+            return Hash128.Compute(document + ":" + revision).ToString();
+        }
+
         static JArray V2(float x, float z) => new JArray(Math.Round(x, 3), Math.Round(z, 3));
 
         static Bounds TargetBounds(Scene scene, JObject args)
         {
             if (args["bounds"] is JObject b && b["min"] is JArray mn && b["max"] is JArray mx && mn.Count >= 3 && mx.Count >= 3)
             {
+                if (!string.IsNullOrEmpty(CliArgs.Str(args, "targetId")))
+                    throw new CliException("Use the selected room or manual bounds.");
                 var min = new Vector3((float)JUtil.Double(mn[0], 0), (float)JUtil.Double(mn[1], 0), (float)JUtil.Double(mn[2], 0));
                 var max = new Vector3((float)JUtil.Double(mx[0], 0), (float)JUtil.Double(mx[1], 0), (float)JUtil.Double(mx[2], 0));
                 var bounds = new Bounds();
@@ -39,7 +58,18 @@ namespace Studio.AgentBridge
             }
             string target = CliArgs.Str(args, "target");
             if (string.IsNullOrEmpty(target)) throw new CliException("pass bounds {min:[x,y,z], max:[x,y,z]} or target (a room object / volume)");
-            GameObject go = SceneContainer.ForScene(scene).Find(target);
+            GameObject go;
+            string targetId = CliArgs.Str(args, "targetId");
+            if (string.IsNullOrEmpty(targetId))
+                go = SceneContainer.ForScene(scene).Find(target);
+            else
+            {
+                if (!GlobalObjectId.TryParse(targetId, out var id) ||
+                    !(GlobalObjectId.GlobalObjectIdentifierToObjectSlow(id) is GameObject exact) ||
+                    exact.scene != scene || exact.name != target)
+                    throw new CliException("The selected room changed. Select it again in the active scene.");
+                go = exact;
+            }
             bool found = false;
             Bounds result = new Bounds(go.transform.position, Vector3.zero);
             foreach (Collider c in go.GetComponentsInChildren<Collider>(false))
@@ -266,6 +296,8 @@ namespace Studio.AgentBridge
                 ["solidSides"] = solidSides,
                 ["prefabs"] = prefabs,
                 ["scene"] = scene.path,
+                ["targetId"] = CliArgs.Str(args, "targetId"),
+                ["dressingScope"] = scene == SceneManager.GetActiveScene() ? ActiveScope() : "",
             };
         }
 
@@ -312,13 +344,59 @@ namespace Studio.AgentBridge
 
         // ------------------------------------------------------------------ apply / remove / list
 
+        [CliCommand("dress_scene_reviewed",
+            Description = "Apply or remove a reviewed dressing plan in the same active scene without saving.")]
+        public static object DressReviewed(JObject args)
+        {
+            string action = CliArgs.Str(args, "action");
+            if (string.IsNullOrEmpty(CliArgs.Str(args, "expectedDressingScope")) ||
+                (action != "apply" && action != "remove"))
+                throw new CliException("A reviewed plan and action are required.");
+            return Dress(args);
+        }
+
         [CliCommand("dress_scene",
             Description = "Instantiate a scene-dressing plan under Dressing_<id> (Undo-able), remove a dressing group, or list the dressing groups in the scene.")]
         public static object Dress(JObject args)
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode) throw new CliException("exit Play Mode before dressing the scene");
-            Scene scene = LightingCommands.ResolveScene(args);
             string action = CliArgs.Str(args, "action", "apply");
+            if (action != "apply" && action != "remove" && action != "list")
+                throw new CliException("action must be apply, remove or list");
+
+            bool guarded = args.Property("expectedDressingScope") != null;
+            var cache = new Dictionary<string, GameObject>(StringComparer.Ordinal);
+            JArray items = args["items"] as JArray;
+            if (action == "apply" && (items == null || items.Count > MaxItems))
+                throw new CliException("items are required, with at most " + MaxItems + " entries");
+            if (guarded)
+            {
+                string scope = ActiveScope();
+                if (string.IsNullOrEmpty(scope) || scope != CliArgs.Str(args, "expectedDressingScope") ||
+                    args.Property("scenePath") != null || CliArgs.Bool(args, "save", true))
+                    throw new CliException("The scene changed. Probe the active scene again before applying the plan.");
+                if (action == "apply")
+                {
+                    if (items.Count == 0) throw new CliException("The reviewed plan has no placements.");
+                    foreach (JToken item in items)
+                    {
+                        if (!(item is JObject entry) || !(entry["position"] is JArray position) ||
+                            position.Count != 3 || !Finite(position[0], -float.MaxValue, float.MaxValue) ||
+                            !Finite(position[1], -float.MaxValue, float.MaxValue) ||
+                            !Finite(position[2], -float.MaxValue, float.MaxValue) ||
+                            !Finite(entry["yaw"], -float.MaxValue, float.MaxValue) ||
+                            !Finite(entry["scale"], 0.01f, 100f))
+                            throw new CliException("A planned transform is invalid. Review the plan again.");
+                        string path = ProjectPaths.NormalizeAssetPath(CliArgs.Str(entry, "prefab", ""));
+                        if (cache.ContainsKey(path)) continue;
+                        GameObject prefab = string.IsNullOrEmpty(path) ? null : AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                        if (prefab == null || !PrefabUtility.IsPartOfPrefabAsset(prefab))
+                            throw new CliException("A planned prefab is missing. Probe and review the plan again.");
+                        cache.Add(path, prefab);
+                    }
+                }
+            }
+            Scene scene = LightingCommands.ResolveScene(args);
             if (action == "list")
             {
                 var list = new JArray();
@@ -331,33 +409,84 @@ namespace Studio.AgentBridge
             }
             string id = SafeId(CliArgs.RequireStr(args, "id"));
             string groupName = GroupPrefix + id;
+            var previous = new List<GameObject>();
+            foreach (GameObject root in scene.GetRootGameObjects())
+                if (root.name == groupName) previous.Add(root);
+            if (guarded && action == "apply" && previous.Count != 0)
+                throw new CliException("That dressing group already exists. Review a new plan to add another group.");
+            if (guarded && action == "remove" &&
+                (previous.Count != 1 || GroupIdentity(previous[0]) != CliArgs.Str(args, "expectedGroup", "") ||
+                    CliArgs.Str(args, "expectedEpoch") != Bridge.Epoch))
+                throw new CliException("The applied dressing group no longer matches this Unity session.");
+            // Consume the witness before mutating Unity. Both requests cannot
+            // replace a group against the same reviewed scene.
+            if (guarded) revision++;
             Undo.IncrementCurrentGroup();
             Undo.SetCurrentGroupName(action == "remove" ? "Studio remove dressing" : "Studio scene dressing");
             int undoGroup = Undo.GetCurrentGroup();
-            int removed = 0;
-            foreach (GameObject root in scene.GetRootGameObjects())
+            int removed = 0, placed = 0;
+            string groupInstance = null;
+            var missing = new JArray();
+            bool saved;
+            try
             {
-                if (root.name != groupName) continue;
-                removed += root.GetComponentsInChildren<Transform>(true).Length - 1;
-                Undo.DestroyObjectImmediate(root);
-            }
-            if (action == "remove")
-            {
+                if (action == "apply")
+                    placed = PlaceItems(scene, groupName, items, cache, missing, out groupInstance);
+                foreach (GameObject root in previous)
+                {
+                    removed += root.GetComponentsInChildren<Transform>(true).Length - 1;
+                    Undo.DestroyObjectImmediate(root);
+                }
                 Undo.CollapseUndoOperations(undoGroup);
                 EditorSceneManager.MarkSceneDirty(scene);
-                bool savedR = CliArgs.Bool(args, "save", true) && !string.IsNullOrEmpty(scene.path) && EditorSceneManager.SaveScene(scene);
-                return new JObject { ["removed"] = removed, ["group"] = groupName, ["saved"] = savedR, ["assets"] = string.IsNullOrEmpty(scene.path) ? new JArray() : new JArray(scene.path) };
+                saved = CliArgs.Bool(args, "save", true) && !string.IsNullOrEmpty(scene.path) && EditorSceneManager.SaveScene(scene);
             }
-            if (action != "apply") throw new CliException("action must be apply, remove or list");
-            if (!(args["items"] is JArray items)) throw new CliException("items are required");
-            if (items.Count > MaxItems) throw new CliException("too many items (max " + MaxItems + ")");
+            catch
+            {
+                if (guarded) Undo.RevertAllDownToGroup(undoGroup);
+                throw;
+            }
+            if (action == "remove")
+                return new JObject { ["removed"] = removed, ["scene"] = scene.path, ["group"] = groupName, ["saved"] = saved, ["assets"] = string.IsNullOrEmpty(scene.path) ? new JArray() : new JArray(scene.path) };
+            return new JObject
+            {
+                ["placed"] = placed,
+                ["scene"] = scene.path,
+                ["groupInstance"] = groupInstance,
+                ["epoch"] = Bridge.Epoch,
+                ["replaced"] = removed,
+                ["missing"] = missing,
+                ["group"] = groupName,
+                ["saved"] = saved,
+                ["undo"] = "Edit > Undo 'Studio scene dressing' removes the whole group; dress_scene {action:\"remove\", id} does the same.",
+                ["assets"] = string.IsNullOrEmpty(scene.path) ? new JArray() : new JArray(scene.path),
+            };
+        }
 
-            var group = new GameObject(groupName);
+        static string GroupIdentity(GameObject value)
+        {
+#if UNITY_6000_5_OR_NEWER
+            return value.GetEntityId().ToString();
+#else
+            return value.GetInstanceID().ToString(System.Globalization.CultureInfo.InvariantCulture);
+#endif
+        }
+
+        static bool Finite(JToken token, float min, float max)
+        {
+            if (token == null || (token.Type != JTokenType.Float && token.Type != JTokenType.Integer))
+                return false;
+            float value = (float)JUtil.Double(token, double.NaN);
+            return value >= min && value <= max;
+        }
+
+        static int PlaceItems(Scene scene, string name, JArray items, Dictionary<string, GameObject> cache, JArray missing, out string groupInstance)
+        {
+            var group = new GameObject(name);
+            groupInstance = GroupIdentity(group);
             SceneManager.MoveGameObjectToScene(group, scene);
             Undo.RegisterCreatedObjectUndo(group, "Studio scene dressing");
             var sets = new Dictionary<string, Transform>(StringComparer.Ordinal);
-            var cache = new Dictionary<string, GameObject>(StringComparer.Ordinal);
-            var missing = new JArray();
             int placed = 0;
             foreach (JToken t in items)
             {
@@ -375,6 +504,7 @@ namespace Studio.AgentBridge
                 {
                     parent = new GameObject(setName).transform;
                     parent.SetParent(group.transform, false);
+                    Undo.RegisterCreatedObjectUndo(parent.gameObject, "Studio scene dressing");
                     sets[setName] = parent;
                 }
                 Vector3 pos = Vector3.zero;
@@ -385,21 +515,11 @@ namespace Studio.AgentBridge
                 go.transform.SetParent(parent, true);
                 go.transform.SetPositionAndRotation(pos, Quaternion.Euler(0f, yaw, 0f) * prefab.transform.rotation);
                 go.transform.localScale = prefab.transform.localScale * scale;
+                PrefabUtility.RecordPrefabInstancePropertyModifications(go.transform);
+                Undo.RegisterCreatedObjectUndo(go, "Studio scene dressing");
                 placed++;
             }
-            Undo.CollapseUndoOperations(undoGroup);
-            EditorSceneManager.MarkSceneDirty(scene);
-            bool saved = CliArgs.Bool(args, "save", true) && !string.IsNullOrEmpty(scene.path) && EditorSceneManager.SaveScene(scene);
-            return new JObject
-            {
-                ["placed"] = placed,
-                ["replaced"] = removed,
-                ["missing"] = missing,
-                ["group"] = groupName,
-                ["saved"] = saved,
-                ["undo"] = "Edit > Undo 'Studio scene dressing' removes the whole group; dress_scene {action:\"remove\", id} does the same.",
-                ["assets"] = string.IsNullOrEmpty(scene.path) ? new JArray() : new JArray(scene.path),
-            };
+            return placed;
         }
 
         static string SafeId(string id)

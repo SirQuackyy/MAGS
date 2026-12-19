@@ -67,6 +67,7 @@ impl StudioApp {
             Tab::Music => Some(self.music_dock_preview(&scope, cx)),
             Tab::SurfaceAudio => Some(self.surface_dock_preview(&scope, cx)),
             Tab::Terrain => Some(self.terrain_dock_preview(&scope, cx)),
+            Tab::SceneDressing => Some(self.dressing_dock_preview(&scope, cx)),
             _ => None,
         };
         let title = routes::title(tab);

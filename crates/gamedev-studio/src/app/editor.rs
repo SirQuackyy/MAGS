@@ -4,6 +4,7 @@ use super::*;
 use anyhow::{ensure, Result};
 use gpui::{img, KeyDownEvent, MouseButton, RenderImage};
 use serde_json::{json, Value};
+use std::path::Path;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use studio_core::editor_session::{EditorSession, Frame, PreviewGate, PreviewSize, HEIGHT, WIDTH};
@@ -1548,6 +1549,20 @@ fn save_uses_the_selected_scene_before_the_active_scene() {
 }
 
 impl StudioApp {
+    pub(super) fn dressing_room_selection(&self, root: &Path) -> Option<(String, String)> {
+        let e = &self.editor;
+        let selected = &e.state["selection"];
+        if !e.connected || !e.modern || e.busy || e.state["playing"] != false
+            || e.link.as_ref().is_none_or(|link| link.root != root)
+            || selected["scene"] != e.state["activeScene"]
+        {
+            return None;
+        }
+        let id = selected["id"].as_str()?.to_owned();
+        let name = selected["name"].as_str()?.to_owned();
+        id.starts_with("GlobalObjectId_V1-").then_some((name, id))
+    }
+
     pub(super) fn start_editor(&mut self, cx: &mut Context<Self>) {
         if !self.editor.enabled {
             return;
@@ -1575,6 +1590,34 @@ impl StudioApp {
                 Ok("review") => self.tab = Tab::Review,
                 Ok("materials") => self.tab = Tab::Materials,
                 Ok("storyboard") => self.tab = Tab::Cutscenes,
+                #[cfg(debug_assertions)]
+                Ok("dressing") => {
+                    if let Some(root) = self.editor.lab.as_ref().filter(|root| {
+                        !root.join(".git").exists()
+                            && std::fs::read_to_string(root.join(".mags-dressing-lab"))
+                                .is_ok_and(|marker| marker.trim() == "p192-dressing")
+                    }) {
+                        let root = root.clone();
+                        let backend = self.backend.clone();
+                        self.tab = Tab::SceneDressing;
+                        self.backend.rt.spawn(async move {
+                            use studio_core::workspace::BackgroundPolicy;
+                            let engine_root = root.clone();
+                            let config = backend.config();
+                            let events = backend.tx.clone();
+                            match backend.engines.activate(
+                                &root, BackgroundPolicy::KeepRunning, 1,
+                                |_| async move { studio_core::engine::Studio::open(&engine_root, config, events).await },
+                            ).await {
+                                Ok((studio, _)) => {
+                                    *backend.studio.lock().unwrap() = Some(studio);
+                                    let _ = backend.tx.try_send(studio_core::events::StudioEvent::SetupChanged);
+                                }
+                                Err(error) => eprintln!("MAGS_DRESSING_LAB_ENGINE_ERROR {error:#}"),
+                            }
+                        });
+                    }
+                }
                 #[cfg(debug_assertions)]
                 Ok("narrative") if std::env::var("MAGS_CHECK_DIALOGUE_BRANCHES").as_deref() == Ok("1")
                     && std::env::var("MAGS_DISABLE_STREAM").as_deref() == Ok("1") =>
