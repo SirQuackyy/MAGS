@@ -148,7 +148,7 @@ Approved home **Tools / World** · Pages 02 11 · M14 M16
 
 - **Ground materials** Inspect a local or provider sample before import. Toggle Single or 2×2 to check detail and seams while Scene stays visible. Use texture imports and assigns the selected source separately.
 - **Saved output** Open Inspect terrain map from Workflow to compare the exact generated PNG beside Scene. Refresh checks the saved receipt and Escape returns to the same tool event.
-- **Build in Unity** The direct default produced a separate saved Meadow scene and a TerrainData asset in the attached disposable Editor. The live scene graph verified Terrain and TerrainCollider. The original scene file kept its bytes.
+- **Build in Unity** Apply a terrain name and review the exact new scene and asset folder. To add to the active Unity scene, save it first. Existing destinations are rejected. Save spec is a separate action. The attached Unity checks verified a fresh saved Terrain and TerrainCollider, rejected a repeated build, and preserved the original scene and asset bytes and GUID files.
 - [ ] Validate this panel with its own source selection and a preview. Continue to Environment or Scene dressing, then return with selection, draft and scroll restored.
 
 ### Lighting · lighting
