@@ -46,6 +46,7 @@ mod resource_wait;
 mod diagnosis;
 mod dispatch;
 mod parallel_tasks;
+pub mod recorded_sprite;
 mod evidence;
 mod slots;
 mod project_graph;

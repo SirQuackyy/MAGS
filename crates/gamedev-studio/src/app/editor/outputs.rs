@@ -1,5 +1,5 @@
-//! Read-only browser for generated and existing outputs. A file picked here
-//! never becomes a submission. Decisions always go through the existing gate.
+//! Browser for generated and existing outputs. Recorded task submissions and
+//! review decisions go through the existing gate.
 use super::shell::{col, label, row, strip};
 use super::*;
 use anyhow::Context as _;
@@ -26,6 +26,7 @@ mod probe;
 mod presentation;
 mod repeat;
 mod seams;
+mod sprite_submission;
 pub(super) mod shader;
 mod texels;
 mod texture_impact;
@@ -555,6 +556,7 @@ pub(super) struct Browser {
     media_current: bool,
     scan: bool,
     tool_set: bool,
+    sprite_task: Option<studio_core::engine::recorded_sprite::SpriteTask>,
     reference: Option<Photo>,
     repeat: repeat::Repeat,
     crisp: bool,
@@ -1744,6 +1746,8 @@ impl StudioApp {
         let scope = OutputScope::capture(self);
         let importer = self.editor.outputs.chosen.as_ref()
             .and_then(|item| self.review_import_check(item, cx));
+        let sprite_owner = self.editor.outputs.sprite_task.as_ref()
+            .and_then(|_| crate::app::decisions::Owner::capture(self));
         let b = &mut self.editor.outputs;
         let left = if width < 970. { 166. } else { 216. };
         let right = if width < 970. { 210. } else { 267. };
@@ -2314,10 +2318,11 @@ impl StudioApp {
             } else {
                 info = info
                     .child(section("SOURCE"))
-                    .child(item.source)
-                    .child(label(
-                        "Read-only preview. Only a submitted asset can be accepted or sent back.",
-                    ));
+                    .child(item.source);
+                decision_controls = b.sprite_submission_controls(item, &scope, sprite_owner, cx);
+                if decision_controls.is_none() {
+                    info = info.child(label("Read-only preview. Only a submitted asset can be accepted or sent back."));
+                }
             }
         }
         if let Some(err) = &b.error {

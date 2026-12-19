@@ -67,7 +67,7 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Reference {
     #[serde(default, skip_serializing_if = "Kind::is_vfx")]
@@ -111,6 +111,21 @@ pub struct SpriteSelection {
 }
 
 impl SpriteSelection {
+    /// Read the authoritative source mapping from the catalog, never an event's
+    /// arguments or result paths. File contents are checked by `verify`.
+    pub(crate) fn sources(
+        receipt: &Reference,
+        project: &Path,
+        worktree: &Path,
+        idea: &str,
+        role: Role,
+    ) -> Result<Vec<Option<String>>> {
+        ensure!(receipt.kind == Kind::Sprite && receipt.effect != "pack_atlas",
+            "This result requires the atlas and its manifest");
+        let (_, files) = receipt.open_manifest(project, worktree, idea, role)?;
+        Ok(files.into_iter().map(|file| file.original).collect())
+    }
+
     pub fn verify(
         &self,
         project: &Path,

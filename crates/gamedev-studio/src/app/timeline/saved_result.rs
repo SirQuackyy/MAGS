@@ -223,6 +223,8 @@ impl StudioApp {
                 let ticket = recorded.controls.clone();
                 let receipt = receipt.clone();
                 let source = receipt.kind().source();
+                let sprite_owner = (receipt.kind() == PreviewKind::Sprite)
+                    .then(|| (recorded.project.clone(), recorded.thread.clone()));
                 let (root, worktree, idea) = (root.clone(), worktree.clone(), idea.clone());
                 if let Some(recorded) = app.timeline_ui.saved_result.as_mut() {
                     recorded.preview_loading = true;
@@ -231,7 +233,13 @@ impl StudioApp {
                 cx.spawn_in(w, async move |app, cx| {
                     let result = cx
                         .background_executor()
-                        .spawn(async move { receipt.resolve(&root, &worktree, &idea, role) })
+                        .spawn(async move {
+                            let assets = receipt.resolve(&root, &worktree, &idea, role)?;
+                            let sprite = sprite_owner.and_then(|(project, thread)| {
+                                project.upgrade()?.recorded_sprite_task(&idea, &thread, id).ok()
+                            });
+                            Ok::<_, anyhow::Error>((assets, sprite))
+                        })
                         .await;
                     let _ = cx.update(|window, cx| app.update(cx, |app, cx| {
                         if !app.timeline_ui.saved_result.as_ref().is_some_and(|r| {
@@ -248,9 +256,10 @@ impl StudioApp {
                             && window.is_window_active()
                             && cx.active_window() == Some(window.window_handle())
                         {
-                            if let Ok(assets) = result {
+                            if let Ok((assets, sprite)) = result {
                                 window.focus(&app.focus, cx);
                                 app.inspect_saved_capture(assets, source, cx);
+                                app.set_recorded_sprite_task(sprite, cx);
                             }
                         }
                         cx.notify();
