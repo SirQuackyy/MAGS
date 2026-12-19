@@ -379,7 +379,7 @@ Start from table, row or simulation seed. Keep distributions and before/after ch
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
 | `balance_simulate` | Distribution plot and scenario/seed comparisons → compare data draft |
-| `data_table` | Sortable table with column statistics and editable values inside the Balance dock beside Scene. Signed macOS input verified loading an attached Unity table and changing a draft cell without changing the ScriptableObject. Signed macOS input verified exact before-and-after values, invalid draft handling and unchanged asset and CSV bytes. Attached and batch EditMode confirmed unchanged Undo and dirty state. Guarded Apply and stale data handling remain open. |
+| `data_table` | Sortable table with column statistics and editable values inside the Balance dock beside Scene. Signed macOS input verified loading an attached Unity table and changing a draft cell without changing the ScriptableObject. Signed macOS input verified exact before-and-after values, invalid draft handling and unchanged asset and CSV bytes. Attached and batch EditMode confirmed unchanged Undo and dirty state. Signed macOS input applied the reviewed change beside Scene and an independent read confirmed the value and its reversal with one Unity Undo. Attached EditMode refused a changed asset and a modified draft. Unit labels, expanded schema checks and sheet refresh after external Undo remain open. |
 
 #### Items · `items`
 
