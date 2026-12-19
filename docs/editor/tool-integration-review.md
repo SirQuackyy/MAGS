@@ -199,7 +199,7 @@ Start from sprite or image sequence. Keep onion skin, atlas and animation previe
 |---|---|
 | `rig2d_setup` | Poseable layered sprite and joint hierarchy → stage rig |
 | `sprite_frames_generate` | Frame scrubber with onion skin and source contact sheet → pack or review |
-| `sprite_tool` | The producing task opens exact saved PNGs with pixel and transparency inspection beside Scene. Native input opened the exact atlas and selected the fourth image from the ordered four-frame slice result. The role submission can stage an exact recorded sprite through Tier 2. Connect the desktop preview control to that verified handoff. Verify atlas overlays, reversible crop and playback edits, and staging the atlas with its manifest. |
+| `sprite_tool` | The producing task opens exact saved PNGs with pixel and transparency inspection beside Scene. Native input opened the exact atlas and selected the fourth image from the ordered four-frame slice result. For an assigned sprite, the desktop preview submits the verified selection directly to Tier 2 and opens its pending Review revision. Replaced staged bytes are refused. Atlas overlays, reversible crop and playback edits, and staging the atlas with its manifest remain open. |
 | `spritesheet_import` | Source atlas with detected rectangles and pivots → stage import |
 | `spritesheet_pack` | Pack utilization and zoomable padded borders → compare atlas |
 | `unity_sprite_animation` | Loop, event markers and pivot overlay → stage clip |

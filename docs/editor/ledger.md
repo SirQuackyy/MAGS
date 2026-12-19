@@ -2422,3 +2422,9 @@ Core passed five preview tests and 105 filtered Review tests with two ignored. T
 Coverage remains 129 of 175 action groups. The next desktop step is to submit the selected preview through the same typed role gate after verifying that the installed MCP binary advertises the new input and that the selected task still owns the asset. Preserve the explicit Tier 2 decision and open the verified pending receipt on success.
 
 The final locked desktop rerun passed 1,073. The regenerated form and tool-access tests passed with 940 fields and five Python checks. See `impact54/studio100p93-desktop-final.log` and `studio100p93-tool-access-final.log`.
+
+### Submit the recorded sprite directly from its preview
+
+Baseline `b9499a8f86ff85d4a1107b132aaa7f7a157fd55b`, implementation `aaa6d7112d6a43f4268e7f08bddf86ce5fb6b0b7`. The desktop checks the installed tool schema and current producing task before calling the local role gate. The signed native candidate opened the sprite result from a controlled Workflow event around actual local tool output, refused a same-size staging replacement, and opened pending revision #1 after the exact bytes returned. Two fresh local role-tool processes returned that same receipt. The disposable role and project heads stayed at their original revisions. No import occurred. Live Scene, native repeat after restart, and the rebuilt higher-contrast button remain unverified. See `pass100/desktop-sprite-submit-p94/verified.json`.
+
+The prior candidate passed 1,073 desktop and five focused preview tests. The exact rebuild was interrupted at the user-requested pause. Coverage remains 129 of 175 action groups.
