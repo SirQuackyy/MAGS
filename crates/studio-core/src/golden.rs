@@ -516,6 +516,10 @@ pub struct ViewResult {
     pub diff: Option<GoldenDiff>,
     #[serde(default)]
     pub capture_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heatmap_sha: Option<String>,
     #[serde(default)]
     pub note: Option<String>,
 }
@@ -646,6 +650,8 @@ pub fn evaluate(
             heatmap: None,
             diff: None,
             capture_sha: None,
+            baseline_sha: None,
+            heatmap_sha: None,
             note: None,
         };
         let name = v.file_name();
@@ -667,29 +673,56 @@ pub fn evaluate(
         };
         r.capture = Some(cap_rel);
         r.capture_sha = Some(sha256_hex(&cap_bytes));
-        let compare = |base: &[u8], heat: Option<&Path>| -> Result<GoldenDiff> {
-            let img = studio_media::image_diff::decode(base)?;
-            studio_media::golden::compare_with_bytes(&img, &cap, &v.compare, heat)
+        let capture = studio_media::image_diff::decode(&cap_bytes);
+        let compare = |base: &[u8]| -> Result<studio_media::golden::GoldenComparison> {
+            let baseline = studio_media::image_diff::decode(base)?;
+            let capture = capture.as_ref().map_err(|e| anyhow::anyhow!("decoding capture: {e:#}"))?;
+            Ok(studio_media::golden::compare(&baseline, capture, &v.compare))
+        };
+        let write_evidence = |folder: &str, bytes: &[u8]| -> Result<(String, String)> {
+            let relative = format!("{folder}/{name}");
+            let parent = run_dir.join(folder);
+            std::fs::create_dir_all(&parent)?;
+            let mut pending = tempfile::NamedTempFile::new_in(parent)?;
+            std::io::Write::write_all(&mut pending, bytes)?;
+            pending.persist(run_dir.join(&relative))?;
+            Ok((relative, sha256_hex(bytes)))
+        };
+        let mut archive_warnings = Vec::new();
+        let mut archive_baseline = |result: &mut ViewResult, bytes| match write_evidence("baseline", bytes) {
+            Ok((file, digest)) => {
+                result.baseline = Some(file);
+                result.baseline_sha = Some(digest);
+            }
+            Err(e) => archive_warnings.push(format!("baseline preview unavailable: {e:#}")),
         };
         let base = base_of(v);
         let proposed = proposed_of(v).filter(|p| base.as_deref() != Some(p.as_slice()));
         let approved_proposal = proposed.as_ref().filter(|p| approvals.get(&v.key).is_some_and(|sha| *sha == sha256_hex(p)));
         if let Some(b) = &base {
-            let base_rel = format!("baseline/{name}");
-            let _ = std::fs::create_dir_all(run_dir.join("baseline")).and_then(|_| std::fs::write(run_dir.join(&base_rel), b));
-            r.baseline = Some(base_rel);
-            let heat_rel = format!("diff/{name}");
-            match compare(b, Some(&run_dir.join(&heat_rel))) {
-                Ok(d) => {
-                    r.heatmap = Some(heat_rel);
+            archive_baseline(&mut r, b);
+            match compare(b) {
+                Ok(comparison) => {
+                    let mut png = std::io::Cursor::new(Vec::new());
+                    let heatmap = comparison.heatmap.write_to(&mut png, image::ImageFormat::Png)
+                        .map_err(anyhow::Error::from)
+                        .and_then(|()| write_evidence("diff", &png.into_inner()));
+                    match heatmap {
+                        Ok((file, digest)) => {
+                            r.heatmap = Some(file);
+                            r.heatmap_sha = Some(digest);
+                        }
+                        Err(e) => archive_warnings.push(format!("difference preview unavailable: {e:#}")),
+                    }
+                    let d = comparison.diff;
                     let pass = d.pass;
                     r.note = (!pass).then(|| d.reasons.join("; "));
                     r.diff = Some(d);
                     r.status = if pass {
                         ViewStatus::Pass
                     } else if let Some(p) = approved_proposal {
-                        match compare(p, None) {
-                            Ok(d2) if d2.pass => {
+                        match compare(p) {
+                            Ok(next) if next.diff.pass => {
                                 r.note = Some("matches the new baseline you approved".into());
                                 ViewStatus::Approved
                             }
@@ -708,19 +741,21 @@ pub fn evaluate(
                 }
             }
         } else if let Some(p) = &proposed {
-            r.status = match approved_proposal.map(|ap| compare(ap, None)) {
-                Some(Ok(d)) if d.pass => ViewStatus::Approved,
+            r.status = match approved_proposal.map(|ap| compare(ap)) {
+                Some(Ok(next)) if next.diff.pass => ViewStatus::Approved,
                 _ => {
                     r.note = Some("new baseline added by the feature — approve it to accept".into());
                     ViewStatus::NeedsApproval
                 }
             };
-            let base_rel = format!("baseline/{name}");
-            let _ = std::fs::create_dir_all(run_dir.join("baseline")).and_then(|_| std::fs::write(run_dir.join(&base_rel), p));
-            r.baseline = Some(base_rel);
+            archive_baseline(&mut r, p);
         } else {
             r.status = ViewStatus::New;
             r.note = Some("no baseline yet — Accept to create it".into());
+        }
+        if !archive_warnings.is_empty() {
+            archive_warnings.splice(0..0, r.note.take());
+            r.note = Some(archive_warnings.join("; "));
         }
         out.push(r);
     }
@@ -1153,7 +1188,14 @@ mode = "play"
         let r = evaluate(&plan(), &caps, &base_of, &proposed_of, &approvals, &run_dir);
         let st: Vec<ViewStatus> = r.iter().map(|v| v.status).collect();
         assert_eq!(st, [ViewStatus::Pass, ViewStatus::Fail, ViewStatus::New, ViewStatus::Fail, ViewStatus::Approved, ViewStatus::Missing]);
-        assert!(r[1].heatmap.as_ref().is_some_and(|h| run_dir.join(h).is_file()));
+        for (path, digest) in [
+            (&r[1].baseline, &r[1].baseline_sha),
+            (&r[1].capture, &r[1].capture_sha),
+            (&r[1].heatmap, &r[1].heatmap_sha),
+        ] {
+            let recorded = std::fs::read(run_dir.join(path.as_ref().unwrap())).unwrap();
+            assert_eq!(digest.as_deref(), Some(sha256_hex(&recorded).as_str()));
+        }
         assert!(r[1].diff.as_ref().is_some_and(|d| !d.pass && d.changed_pct > 40.0));
         assert!(r[3].note.as_deref().unwrap_or("").contains("approve it"), "{:?}", r[3].note);
         assert!(r[0].capture.as_ref().is_some_and(|c| run_dir.join(c).is_file()));
@@ -1167,6 +1209,27 @@ mode = "play"
         assert_eq!(evaluate(&plan()[2..3], &caps, &|_| None, &only_new, &ok, &run_dir)[0].status, ViewStatus::Approved);
         assert!(ViewStatus::Fail.blocks(false) && ViewStatus::NeedsApproval.blocks(false) && !ViewStatus::New.blocks(false));
         assert!(!ViewStatus::Missing.blocks(false) && ViewStatus::Missing.blocks(true));
+    }
+
+    #[test]
+    fn archive_failure_reports_missing_preview_without_changing_the_comparison() {
+        let t = tempfile::tempdir().unwrap();
+        let grey = RgbaImage::from_pixel(32, 16, Rgba([128, 128, 128, 255]));
+        let source = png(t.path(), "original.png", &grey);
+        let run = t.path().join("run");
+        std::fs::create_dir(&run).unwrap();
+        std::fs::write(run.join("baseline"), b"blocked").unwrap();
+        std::fs::write(run.join("diff"), b"blocked").unwrap();
+        let plan = plan();
+        let captures = BTreeMap::from([(plan[0].key.clone(), source)]);
+        let results = evaluate(&plan[..1], &captures, &|_| Some(bytes(&grey)), &|_| None, &BTreeMap::new(), &run);
+        let result = &results[0];
+        assert_eq!(result.status, ViewStatus::Pass);
+        assert!(result.baseline.is_none() && result.baseline_sha.is_none());
+        assert!(result.heatmap.is_none() && result.heatmap_sha.is_none());
+        let note = result.note.as_deref().unwrap();
+        assert!(note.contains("baseline preview unavailable"));
+        assert!(note.contains("difference preview unavailable"));
     }
 
     #[test]

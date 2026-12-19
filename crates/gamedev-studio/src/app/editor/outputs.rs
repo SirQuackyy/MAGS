@@ -3637,9 +3637,9 @@ fn golden_view_items(
     }
     let run = Path::new(studio_core::golden::RUNS_DIR).join(run_id);
     [
-        ("baseline", &view.baseline, "Golden baseline", None),
+        ("baseline", &view.baseline, "Golden baseline", view.baseline_sha.clone()),
         ("capture", &view.capture, "Golden capture", view.capture_sha.clone()),
-        ("diff", &view.heatmap, "Golden difference", None),
+        ("diff", &view.heatmap, "Golden difference", view.heatmap_sha.clone()),
     ]
     .into_iter()
     .filter_map(|(folder, record, source, expected_sha)| {
@@ -3669,13 +3669,15 @@ fn golden_review_keeps_view_roles_and_rejects_unscoped_paths() {
         "key": "cam", "scene": "Scene", "view": "Game", "width": 1280, "height": 720,
         "baselineRel": "Tests/Golden/cam.png", "status": "fail",
         "baseline": "baseline/cam.png", "capture": "capture/cam.png", "heatmap": "diff/cam.png",
-        "captureSha": "a".repeat(64)
+        "captureSha": "a".repeat(64), "baselineSha": "b".repeat(64), "heatmapSha": "c".repeat(64)
     })).unwrap();
     let root = Path::new("fixture");
     let items = golden_view_items(root, "run-1", &view);
     assert_eq!(items.iter().map(|item| item.source).collect::<Vec<_>>(),
         ["Golden baseline", "Golden capture", "Golden difference"]);
+    assert_eq!(items[0].expected_sha, view.baseline_sha);
     assert_eq!(items[1].expected_sha, view.capture_sha);
+    assert_eq!(items[2].expected_sha, view.heatmap_sha);
     assert_eq!(items[1].rel, Path::new(".gamedev-studio/golden/run-1/capture/cam.png"));
     assert!(items.iter().all(|item| item.decision_target().is_none()));
     assert!(golden_view_items(root, "../run-1", &view).is_empty());
