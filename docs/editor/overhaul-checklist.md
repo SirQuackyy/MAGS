@@ -810,6 +810,8 @@ The native key-copy replay previewed a new camera pose and tested one local Undo
 
 The separate saved-controller run at cf9d5e98 verified Beacon’s Idle → Lit transition, 0.25 second duration, normalized offset 0.125 and interruption order. Thirteen GPUI clicks covered 12 observed states without changing the source. Runtime Animator playback remains open.
 
+Signed native Animator Review read the attached controller beside Scene, showed its intended spec path and saved a new spec only after a separate click. Closing the review wrote nothing. The new spec matched the attached controller's state and clip. Existing spec, controller and metadata hashes stayed stable. See [attached controller checks](ledger.md#review-an-attached-unity-controller-before-saving-a-spec--p128). Multi-layer import and runtime transitions still need acceptance.
+
 The disconnected storyboard replay moved a camera key, cancelled a gesture and stepped through localized subtitles. Attached partial motion edits require separate evidence.
 
 The camera graph passed 18 local interval observations including two-key easing, exact quarter points and unchanged script data. The Scene pane used a saved capture. The separate attached Timeline length-only test preserved the animation, authored track and scene, checked Undo and Redo, and refused stale state.
