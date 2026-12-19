@@ -345,7 +345,8 @@ pub(super) async fn run(lab: &Lab<'_>, cx: &mut AsyncApp, hold: u64) -> Result<(
         const FOOTFALL: &str = "Left foot slides at contact";
         cx.update_window(lab.window, |_, window, cx| -> Result<()> {
             use gpui::EntityInputHandler;
-            let input = lab.app.read(cx).lab_motion_note().context("Motion note missing")?;
+            let app = lab.app.upgrade().context("Capture view closed before typing")?;
+            let input = app.read(cx).lab_motion_note().context("Motion note missing")?;
             ensure!(window.is_window_active() && input.read(cx).focus_handle().is_focused(window));
             input.update(cx, |field, cx| field.replace_text_in_range(None, FOOTFALL, window, cx));
             Ok(())
