@@ -80,7 +80,7 @@ fn reference(
                         .truncate()
                         .text_color(rgb(0x98baff))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(name),
+                        .child(if name == "shader_check" { "Shader Check" } else { name }),
                 )
                 .child(
                     div()
@@ -196,7 +196,37 @@ impl StudioApp {
         files
     }
 
-    pub(super) fn tool_inspector(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn shader_check_workspace(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if self.tab != Tab::Materials
+            || self.editor.tool_detail != Some((Tab::Materials, "shader_check"))
+        {
+            return None;
+        }
+        let spec = schema(Tab::Materials, "shader_check")?;
+        Some(
+            col().flex_1().child(
+                div()
+                    .id("shader-check-workspace")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p_2()
+                    .child(reference(
+                        self,
+                        Tab::Materials,
+                        spec,
+                        self.editor.tool_list.pinned(spec.id),
+                        cx,
+                    )),
+            ),
+        )
+    }
+
+    pub(super) fn tool_inspector(
+        &self,
+        focused_tool_in_dock: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let tab = self.tab;
         let route = routes::route(tab)?;
         let detail = self
@@ -287,13 +317,15 @@ impl StudioApp {
             if spec.id == "mesh_budget_and_rig_auditor" {
                 contents = contents.child(self.audit_link(cx));
             }
-            contents = contents.child(reference(
-                self,
-                tab,
-                spec,
-                self.editor.tool_list.pinned(spec.id),
-                cx,
-            ))
+            if !focused_tool_in_dock {
+                contents = contents.child(reference(
+                    self,
+                    tab,
+                    spec,
+                    self.editor.tool_list.pinned(spec.id),
+                    cx,
+                ));
+            }
         }
         if let Some(stems) = music.as_ref() {
             contents = contents.child(

@@ -1,4 +1,4 @@
-//! A live Editor input exercise scoped to a disposable project.
+//! Shader input exercises scoped to attached and offline disposable projects.
 use super::*;
 use anyhow::{Context as _, Result, ensure};
 use std::path::Path;
@@ -30,6 +30,23 @@ fn attached(app: &StudioApp) -> bool {
     })
 }
 
+fn offline_source() -> bool {
+    std::env::var_os("MAGS_CHECK_SHADER_SOURCE").is_some()
+        && std::env::var("MAGS_CHECK_SHADER_SOURCE_OFFLINE").as_deref() == Ok("1")
+}
+
+fn ready(app: &StudioApp) -> bool {
+    if offline_source() {
+        marked(app).is_some_and(|root| {
+            !app.editor.connected
+                && app.editor.peer.is_none()
+                && app.editor.link.as_ref().is_some_and(|link| &link.root == root)
+        })
+    } else {
+        attached(app)
+    }
+}
+
 impl StudioApp {
     pub(in crate::app::editor) fn check_direct_shader(&mut self, cx: &mut Context<Self>) {
         if marked(self).is_none() {
@@ -56,10 +73,10 @@ async fn exercise(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -
             .await;
         ensure!(
             start.elapsed() < Duration::from_secs(20),
-            "fixture did not attach"
+            "fixture did not become ready"
         );
         if let Some(ready) = this.update(cx, |app, cx| {
-            if !attached(app) || !app.editor.files.iter().any(|p| p == Path::new(asset)) {
+            if !ready(app) || !app.editor.files.iter().any(|p| p == Path::new(asset)) {
                 return None;
             }
             let window = app.editor.windows.main?;
@@ -87,9 +104,18 @@ async fn exercise(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -
         click(this, cx, window, "project-file", Tab::Materials).await?;
         click(this, cx, window, "form-shader-check", Tab::Materials).await?;
         wait_for(this, cx, "source check or Scene still unavailable", |app| {
-            app.editor.still.is_some() && app.editor.tool_form.as_ref()
-                .and_then(|form| form.lab_shader_source()) == Some((true, 2))
+            let has_scene = if offline_source() {
+                ready(app) && app.lab_cached_scene_bytes().is_some_and(|bytes| !bytes.is_empty())
+            } else {
+                attached(app) && app.editor.still.is_some()
+            };
+            has_scene
+                && app.editor.tool_form.as_ref().and_then(|form| form.lab_shader_source())
+                    == Some((true, 2))
         }).await?;
+        if offline_source() {
+            println!("MAGS_SHADER_SOURCE_OFFLINE_PASS");
+        }
         println!("MAGS_SHADER_SOURCE_PREVIEW");
         cx.background_executor().timer(Duration::from_secs(8)).await;
         println!("MAGS_SHADER_SOURCE_PASS");
@@ -229,7 +255,7 @@ async fn click(
             "control unavailable: {id}"
         );
         if let Some(hit) = this.update(cx, |app, _| {
-            (attached(app) && app.tab == tab)
+            (ready(app) && app.tab == tab)
                 .then(|| app.editor.lab_targets.borrow_mut().remove(id))
                 .flatten()
         })? {

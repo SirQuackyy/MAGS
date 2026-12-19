@@ -395,7 +395,6 @@ impl Form {
             })
             .child(self.preview_control(&payload, cx))
             .children(self.shader_control(app, &payload, cx))
-            .children(self.shader_check_control(app, &payload, cx))
             .child(label(
                 "Only filled fields are included. Leave credentials out.",
             ));
@@ -453,6 +452,7 @@ impl Form {
         {
             panel = panel.child(label("Pagination stays in the signed-in tool."));
         }
+        panel = panel.children(self.shader_check_control(app, &payload, cx));
         let Ok(payload) = payload else { return panel };
         if self.shown.as_ref() != Some(&payload) {
             return panel;

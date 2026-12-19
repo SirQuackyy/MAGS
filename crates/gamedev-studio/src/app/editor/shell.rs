@@ -395,6 +395,7 @@ impl StudioApp {
             .map(|(_, height)| height)
             .or_else(|| tool_row.filter(|_| active_in_lower))
             .unwrap_or(if geometry.below && !active_in_context { geometry.tool_height } else { tool_window_height });
+        let mut focused_tool_in_dock = false;
         let page = docked.then(|| {
             let outer = self.nav.window_width;
             self.nav.window_width = page_width;
@@ -415,6 +416,9 @@ impl StudioApp {
                     cx,
                 )
                 .into_any_element()
+            } else if let Some(tool) = self.shader_check_workspace(cx) {
+                focused_tool_in_dock = true;
+                tool.into_any_element()
             } else {
                 self.workspace_content(cx, Some(page_height)).into_any_element()
             };
@@ -451,7 +455,7 @@ impl StudioApp {
                     && (self.tab == Tab::Home || self.editor.dock.tree || stacked.is_some())
                     && !self.editor.detached(Group::Hierarchy)),
         );
-        let tool_inspector = self.tool_inspector(cx);
+        let tool_inspector = self.tool_inspector(focused_tool_in_dock, cx);
         let components = if self.editor.state["selectionGroup"].is_object() {
             self.group_inspector(cx)
         } else {

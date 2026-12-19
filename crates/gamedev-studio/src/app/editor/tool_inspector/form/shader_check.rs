@@ -76,8 +76,11 @@ impl Report {
         let budget = &self.budget;
         let name = lint.shader_name.as_deref().unwrap_or("Shader source");
         let mut panel = col()
-            .gap_1()
-            .child(label(name.to_owned()))
+            .gap_2()
+            .p_2()
+            .rounded_md()
+            .bg(rgb(0x111721))
+            .child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).child(name.to_owned()))
             .child(
                 label(if lint.ok {
                     "Source lint passed"
@@ -86,32 +89,42 @@ impl Report {
                 })
                 .text_color(rgb(if lint.ok { OK } else { WARN })),
             )
-            .child(label(format!(
-                "{} passes · {} estimated variants · {} texture samples per program",
-                budget.passes, budget.variants, budget.texture_samples
-            )));
-        panel = messages(panel, &lint.errors, WARN);
-        panel = messages(panel, &lint.warnings, MUTED);
+            .child(
+                row().flex_wrap().gap_2()
+                    .child(metric(budget.passes, "Passes"))
+                    .child(metric(budget.variants, "Estimated variants"))
+                    .child(metric(budget.texture_samples, "Texture samples per program")),
+            );
         for platform in &budget.platforms {
             let target = match platform.platform {
                 Platform::Mobile => "Mobile",
                 Platform::Desktop => "Desktop",
             };
             let verdict = if platform.pass {
-                "within estimate"
+                "Within budget estimate"
             } else {
-                "over estimate"
+                "Over budget estimate"
             };
-            panel =
-                panel.child(
-                    label(format!("{target} budget · {verdict}"))
-                        .text_color(rgb(if platform.pass { OK } else { WARN })),
-                );
+            panel = panel.child(
+                row().flex_wrap().gap_1()
+                    .child(div().flex_1().child(target))
+                    .child(label(verdict).text_color(rgb(if platform.pass { OK } else { WARN }))),
+            );
+        }
+        panel = messages(panel, &lint.errors, WARN);
+        panel = messages(panel, &lint.warnings, MUTED);
+        for platform in &budget.platforms {
             panel = messages(panel, &platform.failures, WARN);
             panel = messages(panel, &platform.warnings, MUTED);
         }
         panel
     }
+}
+
+fn metric(value: impl std::fmt::Display, title: &'static str) -> Div {
+    col().flex_grow(1.).p_1().rounded_sm().bg(rgb(0x222b39))
+        .child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).child(value.to_string()))
+        .child(label(title))
 }
 
 fn messages(mut panel: Div, messages: &[String], color: u32) -> Div {
@@ -173,7 +186,6 @@ impl Form {
                                 || app.editor.windows.main != Some(w.window_handle())
                                 || !app.editor_unobstructed()
                                 || w.pending_input().is_some()
-                                || unavailable(app).is_some()
                                 || app
                                     .editor
                                     .link
