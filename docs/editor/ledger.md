@@ -3012,3 +3012,15 @@ P173 product `cc70a5c6791bde6033bcb81206123fc654c8b825` binds Soak samples to th
 P174 product `e776c79666639882e7089d9e873e324f6de968c2` saves the visible tab in each dock by stable destination ID. Apply, Revert and layout Undo recover the visible tabs. Restoration drops unknown tab IDs and pages belonging to another group. Older named layouts still load. Inactive dock tools without a passive viewer offer Open controls while Scene remains visible. The locked desktop suite passed 1,111 tests. The focused regression covers reloading a named layout with multiple front tabs, stale membership and legacy snapshots. Native cold restore at this revision remains open. See `pass100/layout-front-tabs-p174/{source.sha,desktop.log}`.
 
 Coverage remains 129 of 175. Next macOS checks are a signed named-layout cold restore and native input on the corrected Soak fixture. Keep physical display and live Unity checks distinct from offline and paint results.
+
+### Keep archived QA evidence bound to its run · P175–P179
+
+P175 product `0f133f5db4c63be58e581d66bdad3606faec0532` archives and verifies the exact baseline, capture and difference bytes for new Golden comparisons. Missing or modified images prevent opening the evidence set and preserve the stored verdict. Older receipts remain readable. All nine focused locked core tests passed. See `pass100/golden-evidence-p175/{source.sha,core.log}`.
+
+P176 product `ac6d1ac5` opens a saved Workflow Soak report in the run it identifies. The action checks the active project, role and exact run ID. Unavailable exact evidence stays unavailable. The QA MCP suite passed all 121 locked offline tests in `pass100/combined-review-p176/mcp.log`.
+
+P177 product `72bbefef` extends the native drag and restore lab to assert visible tabs after pointer drag, named layout save and cold restore. Forty-four Python verifier tests passed. The signed native replay is separate.
+
+P178 product `2956ba5a` moves Soak history reads off the UI thread and retires stale reads when the project or run selection changes. P179 product `34bfdab2` binds Stop to the published run ID and the active project. A stale Stop control cannot cancel another project or a replacement run. The corrected disposable chart fixture includes complete run metadata. See `pass100/soak-scoped-p179/` for the product pin and recorded acceptance outputs.
+
+Coverage remains 129 of 175. Exact desktop, native replay and live Soak verification remain open for this series.

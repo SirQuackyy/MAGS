@@ -454,6 +454,8 @@ The signed Tweak panel showed two proposed changes under the exact clean Play so
 
 **Acceptance**  Pass split target on reference machine. No repeated inputs. Distinguish runtime and persistent changes. No HUD claim for preview.
 
+Saved QA output now opens its exact Golden comparison or recorded Soak run beside Scene. Golden verifies archived baseline, capture and difference bytes. Soak reads history in the background, scopes sample files to the current project and rejects stale Stop actions. Native Soak recording input and live-run verification remain open. See `pass100/golden-evidence-p175/core.log` and `pass100/combined-review-p176/mcp.log`.
+
 The North Pier PlayMode run uses virtual input. Unity reported temporary allocation warnings during the 330-case run. Physical controller and audio checks remain open.
 
 **Evidence**  pass100/tweak-identity-p32/native-verified.json · pass100/tweak-identity-p32/review-verified.json · pass100/tweak-identity-p32/observations.json · pass100/qa-capture-p29/verified.json · pass100/qa-capture-p29/linked-after-reload.png · pass100/qa-capture-p29/reopened-qa.png · pass100/qa-capture-p29/reopened-event.png · pass100/qa-capture-p29/closing.json · pass100/qa-reload-ad/verified.json · pass100/split-event-z-lab/review-pixels.json · pass100/qa-z-lab/verified.json · pass100/north117/PlayMode.json · pass100/north117/console-PlayMode.json · pass100/north115/PlayMode.json · pass100/north114/console-PlayMode.json · pages62/mesh/unity/retest.log · pages62/mesh/unity/attached-PlayMode.json · split4.log · split4-check.json · split4-small.png · scene30/split-comparison.json · final16-split.log · final16-replay.log · ruler24.log · scene30/ruler24-rate.json

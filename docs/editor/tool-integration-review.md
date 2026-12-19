@@ -485,7 +485,7 @@ Start from run or gameplay cohort. Keep spatial overlay and event density in vie
 
 #### Golden tests · `golden`
 
-Start from baseline and new capture. Keep expected, actual and image difference in view. Inspector covers threshold, renderer and revision. The desktop Golden Compare panel opens the exact baseline, capture and difference beside Scene with shared zoom, pan and pixel inspection. Signed macOS fixture input verified view selection, return to Compare and rejection of a modified capture. The current run checks recorded capture bytes. Historical baseline and difference files have no recorded digest.
+Start from baseline and new capture. Keep expected, actual and image difference in view. Inspector covers threshold, renderer and revision. The desktop Golden Compare panel opens the exact baseline, capture and difference beside Scene with shared zoom, pan and pixel inspection. Signed macOS fixture input verified view selection, return to Compare and rejection of a modified capture. New runs archive and check the bytes for all three images. Legacy receipts can have missing hashes or archives. Golden keeps the recorded comparison verdict and reports unavailable preview evidence. A saved Workflow result opens the comparison as a read-only receipt.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
@@ -496,7 +496,7 @@ Start from baseline and new capture. Keep expected, actual and image difference 
 
 #### Soak tests · `soak`
 
-Start from scenario and target machine. Keep frame, memory and error timelines in view. Inspector covers duration, thresholds and stop conditions.
+Start from scenario and target machine. Keep frame, memory and error timelines in view. Inspector covers duration, thresholds and stop conditions. Recorded findings focus the frame, memory, object and error charts. History is read in the background and scoped to the selected project and run. A saved Workflow report opens its exact run, and a stale Stop control cannot affect a replacement run.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
