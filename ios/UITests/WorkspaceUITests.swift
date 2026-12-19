@@ -7,6 +7,7 @@ final class WorkspaceUITests:XCTestCase {
         app.launchArguments=["--check-workspace","-phone.appearance","Studio","-phone.start","Inbox"]
         if name.contains("testAutomaticReconnect") {app.launchArguments.append("--check-reconnect")}
         if name.contains("testLiveList") {app.launchArguments.append("--check-live-list")}
+        if name.contains("testRunActions") {app.launchArguments.append("--check-run-actions")}
         if name.contains("testQuarantinedTaskReceipt") {app.launchArguments.append("--check-quarantined")}
         if name.contains("testRepairNeededTaskReceipt") {app.launchArguments.append("--check-repair-needed")}
         if name.contains("testDevlogReceiptRecovery") {app.launchEnvironment["MAGS_TEST_VIDEO_RECEIPT"]="pending"}
@@ -146,13 +147,15 @@ final class WorkspaceUITests:XCTestCase {
         button("Run details and actions").tap()
         XCTAssertTrue(app.staticTexts["2 of 4 tasks done"].firstMatch.waitForExistence(timeout:12))
         _=button("Pause run")
-        _=button("Cancel run")
+        let cancelWorkflow=button("Cancel workflow")
+        let ready=NSPredicate(format:"enabled == true")
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:ready,object:cancelWorkflow)],timeout:8),.completed)
         XCTAssertFalse(app.staticTexts["Task graph"].exists)
         shot("Run actions")
-        button("Cancel run").tap()
+        cancelWorkflow.tap()
         let alert=app.alerts.firstMatch
         XCTAssertTrue(alert.buttons["Keep run"].waitForExistence(timeout:8))
-        XCTAssertTrue(alert.buttons["Cancel run"].exists)
+        XCTAssertTrue(alert.buttons["Cancel workflow"].exists)
         shot("Confirm cancellation")
         alert.buttons["Keep run"].tap()
         XCTAssertTrue(alert.waitForNonExistence(timeout:8))

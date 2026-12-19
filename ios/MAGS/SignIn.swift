@@ -279,6 +279,13 @@ import SwiftUI
     @Published private(set) var runners=[AccountRunner]()
     @Published private(set) var runnerCheck:Date?
     @Published private(set) var studioDevice:String?
+    #if DEBUG && targetEnvironment(simulator)
+    func attachStudyWorkspace(_ studio:Studio) {
+        owner=SimulatorStudy.owner
+        workspace=studio
+        studioDevice=SimulatorStudy.phone
+    }
+    #endif
     private var recoveringStudio=false
     private var submittingStudio=Set<String>()
     private func studioScope(_ project:String,_ subject:String,_ target:String) throws -> StudioLedger.Scope {

@@ -5,6 +5,9 @@ import Foundation
 /// No account credentials, production reads, or live control requests.
 enum SimulatorStudy {
     static let enabled=ProcessInfo.processInfo.arguments.contains("--check-workspace")
+    static let checkRunActions=ProcessInfo.processInfo.arguments.contains("--check-run-actions")
+    static let owner="5d6f2c91-1883-4ab5-97c7-69f799843050"
+    static let phone="5d6f2c91-1883-4ab5-97c7-69f799843051"
     static let mac="18c9dfaf-1883-4ab5-97c7-69f799843041"
     static let session="2d6f2c91-1883-4ab5-97c7-69f799843044"
     static let brief="Make dropped modules easier to spot in a crowded fight."
@@ -196,7 +199,12 @@ enum SimulatorStudy {
 import SwiftUI
 @MainActor struct SimulatorWorkspace:View {
     @StateObject private var studio=Studio.studyWorkspace()
-    var body:some View {WorkspaceTabs().environmentObject(studio)}
+    @EnvironmentObject private var account:AccountCloud
+    var body:some View {
+        WorkspaceTabs().environmentObject(studio).onAppear {
+            if SimulatorStudy.checkRunActions {account.attachStudyWorkspace(studio)}
+        }
+    }
 }
 #endif
 

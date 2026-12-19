@@ -1284,6 +1284,10 @@ extension Studio {
     static func studyWorkspace()->Studio {
         let result=Studio()
         let mac=SimulatorStudy.mac,session=SimulatorStudy.session
+        if SimulatorStudy.checkRunActions {
+            result.credentials=Credential(subject:SimulatorStudy.owner,access:"offline-ui-check",expires:.distantFuture)
+            result.journal=Journal(file:FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".json"))
+        }
         result.workspaceName="Heartjack";result.profile=SimulatorStudy.profile
         result.paired=true
         result.space=SimulatorStudy.space
