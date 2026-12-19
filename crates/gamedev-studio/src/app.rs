@@ -1158,7 +1158,8 @@ impl StudioApp {
         if self.tab == Tab::Activity {
             return page.child(body);
         }
-        page.children(self.workspace_rail(cx)).children(self.nav.sections.links(cx))
+        page.children(self.workspace_rail(cx)).children(self.vfx_desk_switcher(cx))
+            .children(self.nav.sections.links(cx))
             .children(self.forge_decision_bar(cx, compact))
             .children(self.recorded_result_bar(cx))
             .child(div().id(id).flex_1().min_h_0().overflow_scroll().track_scroll(&self.nav.sections.scroll)

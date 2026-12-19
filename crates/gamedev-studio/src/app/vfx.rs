@@ -5,7 +5,7 @@
 
 use super::{editor::{OutputScope, PreviewScope}, StudioApp, Tab};
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
-use gpui::{div, img, prelude::*, px, rgb, Context, Entity, ObjectFit, SharedString, Task};
+use gpui::{div, img, prelude::*, px, rgb, Context, Div, Entity, ObjectFit, SharedString, Task};
 use serde_json::Value;
 use std::{path::{Path, PathBuf}, sync::{Arc, Weak}, time::Instant};
 use studio_core::events::Level;
@@ -709,6 +709,33 @@ impl StudioApp {
         self.nav.sections.scroll.set_offset(Default::default());
     }
 
+    pub(super) fn vfx_desk_switcher(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if self.tab != Tab::Vfx || !self.editor_visible() {
+            return None;
+        }
+        let n = self.vfx_ui.list.len();
+        let view = DeskView::restored(self.vfx_ui.desk_view, n);
+        let scope = OutputScope::capture(self)?;
+        let mut switcher = div().flex().flex_wrap().flex_none().gap_2().px_3().py_1();
+        for (id, label, target) in [
+            ("vfx-desk-presets", "Presets".into(), DeskView::Presets),
+            ("vfx-desk-effects", format!("Saved effects ({n})"), DeskView::Effects),
+        ] {
+            let scope = scope.clone();
+            switcher = switcher.child(
+                button(id, label, if view == target { ACCENT } else { MUTED })
+                    .tab_index(0)
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if app.tab == Tab::Vfx && app.editor_visible() && scope.current(app) {
+                            app.show_vfx_desk_view(target);
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        Some(switcher)
+    }
+
     pub(super) fn vfx_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = self.nav.sections.clone();
         let docked = self.editor_visible();
@@ -829,6 +856,7 @@ impl StudioApp {
                     let looping = plan.main.looping;
                     let toggles = div()
                         .flex()
+                        .flex_wrap()
                         .gap_1()
                         .child(button("vfx-blend", if additive { "Blend: additive (glow)" } else { "Blend: alpha (smoke, dust)" }, ACCENT).on_click(cx.listener(move |this, _, _, cx| {
                             let v = toml::Value::String(if additive { "alpha" } else { "additive" }.into());
@@ -842,6 +870,7 @@ impl StudioApp {
 
                     let sketch = self.vfx_ui.sketch.clone().filter(|p| p.is_file());
                     let tex_px: Option<u32> = None;
+                    let sketch_size = px(if docked { 156. } else { 280. });
                     let dirty = self.vfx_ui.dirty;
                     detail = detail
                         .child(
@@ -897,23 +926,29 @@ impl StudioApp {
                         .child(
                             div()
                                 .flex()
+                                .when(docked, |row| row.flex_wrap())
                                 .gap_3()
                                 .child(
                                     div()
                                         .flex()
                                         .flex_col()
+                                        .w(sketch_size)
+                                        .max_w_full()
                                         .gap_1()
                                         .child(match sketch {
-                                            Some(p) => div().w(px(280.)).h(px(280.)).rounded_md().overflow_hidden().child(img(p).w(px(280.)).h(px(280.))),
-                                            None => div().w(px(280.)).h(px(280.)).rounded_md().bg(rgb(BG)),
+                                            Some(p) => div().w_full().h(sketch_size).rounded_md().overflow_hidden()
+                                                .child(img(p).size_full().object_fit(ObjectFit::Contain)),
+                                            None => div().w_full().h(sketch_size).rounded_md().bg(rgb(BG)),
                                         })
-                                        .child(div().text_xs().text_color(rgb(MUTED)).child("Sketch (side view, approximate) — Preview in Unity renders the real effect.")),
+                                        .child(div().text_xs().text_color(rgb(MUTED)).child("Offline sketch")),
                                 )
                                 .child(
                                     div()
                                         .flex()
                                         .flex_col()
-                                        .flex_1()
+                                        .when(docked, |controls| controls.min_w(px(232.)).flex_grow(1.))
+                                        .when(!docked, |controls| controls.min_w_0().flex_1())
+                                        .max_w_full()
                                         .gap_1()
                                         .child(section("SHAPE OF THE EFFECT"))
                                         .child(knobs)
@@ -955,33 +990,10 @@ impl StudioApp {
             }
         }
 
-        let desk_switcher = docked.then(|| {
-            let mut switcher = div().flex().flex_wrap().gap_2();
-            for (id, label, target) in [
-                ("vfx-desk-presets", "Presets".into(), DeskView::Presets),
-                ("vfx-desk-effects", format!("Saved effects ({n})"), DeskView::Effects),
-            ] {
-                let scope = OutputScope::capture(self);
-                switcher = switcher.child(
-                    button(id, label, if view == target { ACCENT } else { MUTED })
-                        .tab_index(0)
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            if app.tab == Tab::Vfx && app.editor_visible()
-                                && scope.as_ref().is_some_and(|scope| scope.current(app))
-                            {
-                                app.show_vfx_desk_view(target);
-                                cx.notify();
-                            }
-                        })),
-                );
-            }
-            switcher
-        });
         div()
             .flex()
             .flex_col()
             .gap_3()
-            .children(desk_switcher)
             .when_some(self.vfx_ui.preview.as_ref().filter(|capture| show_effects && self.output_root().as_ref() == Some(&capture.root)), |pane, capture| {
                 pane.child(self.vfx_capture_panel(capture, cx))
             })
