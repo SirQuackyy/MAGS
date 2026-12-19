@@ -22,6 +22,7 @@ const SPRITE_PREFIX: &str = "studio-sprite-preview: ";
 const ANIMATION_FRAMES_PREFIX: &str = "studio-animation-frames-preview: ";
 const ANIMATION_SHEET_PREFIX: &str = "studio-animation-sheet-preview: ";
 const UPSCALE_PREFIX: &str = "studio-upscale-preview: ";
+const SHADER_PREFIX: &str = "studio-shader-preview: ";
 const MAX_SPRITES: usize = 64;
 pub const MAX_ANIMATION_PREVIEW_FRAMES: usize = MAX_SPRITES;
 const SPRITE_RECEIPT_LIMIT: u64 = 64 * 1024;
@@ -37,11 +38,13 @@ pub enum Kind {
     AnimationSheet,
     AnimationFrames,
     TextureUpscale,
+    ShaderPreview,
 }
 
 impl Kind {
-    const ALL: [Self; 6] = [
-        Self::Vfx, Self::Cutscene, Self::Sprite, Self::AnimationSheet, Self::AnimationFrames, Self::TextureUpscale,
+    const ALL: [Self; 7] = [
+        Self::Vfx, Self::Cutscene, Self::Sprite, Self::AnimationSheet, Self::AnimationFrames,
+        Self::TextureUpscale, Self::ShaderPreview,
     ];
 
     pub fn for_tool(tool: &str) -> Option<Self> {
@@ -56,6 +59,7 @@ impl Kind {
             Self::AnimationSheet => "animation-sheets",
             Self::AnimationFrames => "animation-frames",
             Self::TextureUpscale => "texture-upscale",
+            Self::ShaderPreview => "shaders",
         }
     }
 
@@ -67,6 +71,7 @@ impl Kind {
             Self::AnimationSheet => "spritesheet_pack",
             Self::AnimationFrames => "sprite_frames_generate",
             Self::TextureUpscale => "texture_upscale",
+            Self::ShaderPreview => "shader_preview",
         }
     }
 
@@ -78,6 +83,7 @@ impl Kind {
             Self::AnimationSheet => "Recorded animation sheet",
             Self::AnimationFrames => "Recorded animation frames",
             Self::TextureUpscale => "Recorded upscale · Source left, result right",
+            Self::ShaderPreview => "Recorded Unity shader render",
         }
     }
 
@@ -97,6 +103,7 @@ impl Kind {
             Self::AnimationSheet => ANIMATION_SHEET_PREFIX,
             Self::AnimationFrames => ANIMATION_FRAMES_PREFIX,
             Self::TextureUpscale => UPSCALE_PREFIX,
+            Self::ShaderPreview => SHADER_PREFIX,
         }
     }
 
@@ -408,6 +415,7 @@ impl Reference {
             Kind::Cutscene => (2..=crate::cutscene::MAX_SHOTS + 1).contains(&manifest.files.len()),
             Kind::Sprite | Kind::AnimationFrames | Kind::TextureUpscale => (1..=MAX_SPRITES).contains(&manifest.files.len()),
             Kind::AnimationSheet => manifest.files.len() == 1 && manifest.atlas.is_some(),
+            Kind::ShaderPreview => manifest.files.len() == 1,
         };
         ensure!(valid_count, "Unexpected saved capture size");
         for (index, file) in manifest.files.iter().enumerate() {
@@ -419,7 +427,7 @@ impl Reference {
                 "Invalid file in saved capture"
             );
             let expected_name = match self.kind {
-                Kind::Sprite | Kind::AnimationSheet | Kind::AnimationFrames | Kind::TextureUpscale => png_name(name)
+                Kind::Sprite | Kind::AnimationSheet | Kind::AnimationFrames | Kind::TextureUpscale | Kind::ShaderPreview => png_name(name)
                     && file.name.starts_with(&format!("{:02}-", index + 1)),
                 Kind::Vfx | Kind::Cutscene => {
                     (index == 0 && file.name == "contact-sheet.png")
@@ -544,11 +552,33 @@ pub fn write_upscale_comparisons(
     write_png_preview(project, worktree, idea, role, PngPreview::Upscale { source, paths })
 }
 
+/// Persist the PNG from this matched mailbox response in the Workflow's preview cache.
+pub fn write_shader_preview(
+    project: &Path,
+    worktree: &Path,
+    idea: &str,
+    role: Role,
+    request: &str,
+    reported_path: &Path,
+) -> Result<Reference> {
+    ensure!(role.may_call("shader_preview"), "This role cannot record shader previews");
+    ensure!(component(request), "Invalid shader preview request");
+    let relative = format!("Library/AgentBridge/shots/{request}.png");
+    let root = crate::guard::normalize_canonical_path(worktree.canonicalize()?);
+    let expected = root.join(&relative);
+    ensure!(reported_path.is_absolute()
+        && crate::guard::normalize_canonical_path(reported_path.canonicalize()?) == expected
+        && crate::guard::dunce_canonical(&expected) == expected,
+        "Shader preview does not belong to this Unity reply");
+    write_png_preview(project, worktree, idea, role, PngPreview::Shader { path: &relative })
+}
+
 enum PngPreview<'a> {
     Sprites { operation: &'a str, paths: &'a [&'a str] },
     Sheet { source: &'a Path, png: &'a str },
     Frames { source: &'a Path, paths: &'a [&'a str] },
     Upscale { source: &'a Path, paths: &'a [&'a str] },
+    Shader { path: &'a str },
 }
 
 fn write_png_preview(
@@ -563,6 +593,10 @@ fn write_png_preview(
         PngPreview::Sprites { operation, paths } => (Kind::Sprite, operation, worktree, paths),
         PngPreview::Upscale { source, paths } => (Kind::TextureUpscale, "compare", source, paths),
         PngPreview::Frames { source, paths } => (Kind::AnimationFrames, "process", source, paths),
+        PngPreview::Shader { path } => {
+            image_path = [path];
+            (Kind::ShaderPreview, "render", worktree, image_path.as_slice())
+        }
         PngPreview::Sheet { source, png } => {
             image_path = [png];
             (Kind::AnimationSheet, "pack", source, image_path.as_slice())
@@ -645,6 +679,35 @@ fn write_png_preview(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn shader_preview_requires_the_matching_reply_and_preserves_its_pixels() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let worktree = tempfile::tempdir()?;
+        let shots = worktree.path().join("Library/AgentBridge/shots");
+        fs::create_dir_all(&shots)?;
+        let render = shots.join("matched.png");
+        let other = shots.join("other.png");
+        let original = b"\x89PNG\r\n\x1a\n exact shader pixels";
+        fs::write(&render, original)?;
+        fs::write(&other, b"\x89PNG\r\n\x1a\n another reply")?;
+        let save = |role, id, path: &Path| {
+            write_shader_preview(project.path(), worktree.path(), "idea", role, id, path)
+        };
+        let role = Role::Modeling3d;
+        assert!(save(role, "matched", &other).is_err());
+        assert!(save(role, "../matched", &render).is_err());
+        assert!(save(Role::AudioSound, "matched", &render).is_err());
+        let receipt = save(role, "matched", &render)?;
+        assert!(save(Role::UiDesign2d, "matched", &render).is_ok());
+        fs::remove_file(render)?;
+        let assets = receipt.resolve(project.path(), worktree.path(), "idea", role)?;
+        assert_eq!(assets.len(), 1);
+        assert_eq!(fs::read(project.path().join(&assets[0].relative))?, original);
+        assert_eq!(assets[0].sha256, sha(original));
+        assert!(receipt.resolve(project.path(), worktree.path(), "idea", Role::UiDesign2d).is_err());
+        Ok(())
+    }
 
     #[test]
     fn sprite_receipt_retains_exact_outputs_in_order_and_binds_the_owner() -> Result<()> {
@@ -780,7 +843,7 @@ mod tests {
 
     #[test]
     fn timeline_capture_uses_the_typed_history_marker() {
-        for kind in [Kind::Cutscene, Kind::AnimationFrames, Kind::TextureUpscale] {
+        for kind in [Kind::Cutscene, Kind::AnimationFrames, Kind::TextureUpscale, Kind::ShaderPreview] {
             let reference = json!({
                 "kind":kind, "effect":"Pier", "capture":"capture-test", "sha256":sha(b"manifest")
             });

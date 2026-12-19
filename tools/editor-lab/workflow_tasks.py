@@ -312,7 +312,8 @@ def database(root, seed, tree, blob, revisions=None, recorded_tool=False, record
         recorded = conn.execute("SELECT thread_id,item_id,kind,status,truncated FROM thread_events").fetchall()
         expected_record = [("light-thread", "console-fixture", "tool-call", "completed", 0)] if recorded_tool else []
         if recorded_capture:
-            event = {"cutscene": "cutscene-capture-fixture", "upscale": "texture-upscale-fixture"}.get(
+            event = {"cutscene": "cutscene-capture-fixture", "upscale": "texture-upscale-fixture",
+                     "shader": "shader-preview-fixture"}.get(
                 recorded_capture, "vfx-capture-fixture")
             expected_record = [("light-thread", event, "tool-call", "completed", 0)]
         need(recorded == expected_record, "A recorded tool event was changed or executed")
@@ -389,7 +390,11 @@ if __name__ == "__main__":
                       help="Open a saved Timeline camera set from Workflow and reject a replacement")
     mode.add_argument("--recorded-upscale", type=Path, nargs=3, metavar=("STILL", "TEXTURE_A", "TEXTURE_B"),
                       help="Select a second saved texture comparison beside Scene and reject a replacement")
+    mode.add_argument("--recorded-shader", type=Path, nargs=3, metavar=("STILL", "RENDER", "REPLACEMENT"),
+                      help="Check a saved shader image beside Scene and reject a replaced PNG")
     args = parser.parse_args()
-    capture_kind = "upscale" if args.recorded_upscale else "cutscene" if args.recorded_cutscene else "1"
+    capture_kind = next((kind for kind, selected in (
+        ("shader", args.recorded_shader), ("upscale", args.recorded_upscale),
+        ("cutscene", args.recorded_cutscene)) if selected), "1")
     run(args.binary, args.out, args.hold_ms, args.retry, args.recorded_tool,
-        args.recorded_upscale or args.recorded_cutscene or args.recorded_capture, capture_kind)
+        args.recorded_shader or args.recorded_upscale or args.recorded_cutscene or args.recorded_capture, capture_kind)

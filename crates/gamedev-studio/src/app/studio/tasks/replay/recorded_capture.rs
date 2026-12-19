@@ -8,7 +8,7 @@ const PREFAB: &str = "Assets/SavedEmbers.prefab";
 pub(super) fn enabled() -> bool {
     matches!(
         std::env::var("MAGS_WORKFLOW_RECORDED_CAPTURE").as_deref(),
-        Ok("1" | "cutscene" | "upscale")
+        Ok("1" | "cutscene" | "upscale" | "shader")
     )
 }
 
@@ -16,6 +16,7 @@ fn kind() -> tool_preview::Kind {
     match std::env::var("MAGS_WORKFLOW_RECORDED_CAPTURE").as_deref() {
         Ok("cutscene") => tool_preview::Kind::Cutscene,
         Ok("upscale") => tool_preview::Kind::TextureUpscale,
+        Ok("shader") => tool_preview::Kind::ShaderPreview,
         _ => tool_preview::Kind::Vfx,
     }
 }
@@ -47,6 +48,14 @@ pub(super) fn seed(studio: &Studio, idea: &str, home: &Path) -> Result<()> {
         }
         let receipt = tool_preview::write_upscale_comparisons(root, root, idea, role(), directory.path(), &filenames)?;
         return record(studio, "texture-upscale-fixture", "Fixture textures", kind(), json!({"previewReceipt":receipt}));
+    }
+    if kind() == tool_preview::Kind::ShaderPreview {
+        let source = home.join("sample-0.png");
+        ensure!(source.canonicalize()? == source && source.metadata()?.len() < 1024 * 1024);
+        let path = shots.join("fixture-shader.png");
+        std::fs::copy(source, &path)?;
+        let receipt = tool_preview::write_shader_preview(root, root, idea, role(), "fixture-shader", &path)?;
+        return record(studio, "shader-preview-fixture", "Fixture shader", kind(), json!({"previewReceipt":receipt}));
     }
     let times = if kind() == tool_preview::Kind::Vfx { [0.5, 1.000125] } else { [0.5, 1.0] };
     let frames = times
@@ -201,7 +210,12 @@ pub(super) async fn run(lab: &Lab<'_>, cx: &mut AsyncApp, hold: u64) -> Result<(
     };
     wait(cx, hold).await;
     // Simulate an externally replaced selected image in the disposable cache.
-    std::fs::copy(&paths[usize::from(selected == 0)], &paths[selected])?;
+    let replacement = if kind() == tool_preview::Kind::ShaderPreview {
+        lab.hub.parent().context("Missing fixture parent")?.join("sample-1.png")
+    } else {
+        paths[usize::from(selected == 0)].clone()
+    };
+    std::fs::copy(replacement, &paths[selected])?;
     lab.click(cx, "refresh-output").await?;
     let start = Instant::now();
     loop {
