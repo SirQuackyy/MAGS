@@ -124,10 +124,41 @@ impl StudioApp {
             guard!(foreground, "window inactive before input");
             cx.update_window(window, |_, w, cx| key("ctrl-1", true, w, cx))
                 .unwrap();
-            wait!(600);
-            cx.update_window(window, |_, w, cx| click(74., 183., w, cx))
-                .unwrap();
-            wait!(900);
+            let mut lantern = None;
+            for _ in 0..36 {
+                wait!(75);
+                lantern = this
+                    .update(cx, |s, _| {
+                        s.editor
+                            .lab_targets
+                            .borrow()
+                            .get("sweep-lantern")
+                            .filter(|bounds| bounds.size.height > px(0.))
+                            .map(|bounds| bounds.center())
+                    })
+                    .unwrap_or(None);
+                if lantern.is_some() {
+                    break;
+                }
+            }
+            guard!(lantern.is_some(), "lantern row has no painted bounds");
+            let at = lantern.unwrap();
+            cx.update_window(window, |_, w, cx| {
+                click(f32::from(at.x), f32::from(at.y), w, cx)
+            })
+            .unwrap();
+            for _ in 0..60 {
+                wait!(75);
+                if this
+                    .update(cx, |s, _| {
+                        clean(&s.editor)
+                            && s.editor.state["selection"]["id"] == s.editor.rows[3]["id"]
+                    })
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+            }
             let original = this
                 .update(cx, |s, _| s.editor.state["selection"].clone())
                 .unwrap();
@@ -222,14 +253,41 @@ impl StudioApp {
                         );
                     })
                     .unwrap();
-                    wait!(350);
-                    let geometry = this
-                        .update(cx, |s, _| {
-                            let e = &s.editor;
-                            let g = e.gizmo(e.picture.as_ref()?)?;
-                            g.test_handle(bounds, usize::from(rotating))
-                        })
-                        .unwrap();
+                    let mut geometry = None;
+                    for _ in 0..50 {
+                        wait!(60);
+                        geometry = this
+                            .update(cx, |s, _| {
+                                let e = &s.editor;
+                                let frame = e.picture.as_ref()?;
+                                let painted = e.align_paint.get()?;
+                                let bounds = e.camera_bounds.get()?;
+                                let g = e.gizmo(frame)?;
+                                if painted.stream != frame.stream
+                                    || painted.projection != g.revision()
+                                    || now().saturating_sub(painted.captured) >= 250
+                                {
+                                    return None;
+                                }
+                                let geometry = g.test_handle(bounds, usize::from(rotating))?;
+                                let ([x, y], _) = geometry;
+                                let at = point(px(x), px(y));
+                                let field = if rotating {
+                                    "rotation"
+                                } else if scaling {
+                                    "scale"
+                                } else {
+                                    "position"
+                                };
+                                (shell::pick_point(bounds, at).is_some()
+                                    && g.hit(bounds, at).is_some_and(|hit| hit.field == field))
+                                .then_some(geometry)
+                            })
+                            .unwrap_or(None);
+                        if geometry.is_some() {
+                            break;
+                        }
+                    }
                     guard!(geometry.is_some(), "no projected handle");
                     let (start, unit) = geometry.unwrap();
                     dir = unit;

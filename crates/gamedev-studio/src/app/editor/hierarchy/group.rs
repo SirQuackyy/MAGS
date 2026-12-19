@@ -18,6 +18,18 @@ pub(super) fn measured_member(
     button: gpui::Stateful<Div>,
 ) -> gpui::Stateful<Div> {
     #[cfg(debug_assertions)]
+    if !_inspector
+        && _editor.lab.is_some()
+        && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("sweep")
+        && _editor.rows.get(3).is_some_and(|row| {
+            row["name"] == "Pier Lantern"
+                && row["scene"] == "Assets/North Pier.unity"
+                && row["id"] == _id
+        })
+    {
+        return measured(_editor, "sweep-lantern", button);
+    }
+    #[cfg(debug_assertions)]
     if _editor.lab.is_some()
         && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("hierarchy-selection")
     {

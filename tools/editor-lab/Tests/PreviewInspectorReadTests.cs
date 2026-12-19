@@ -673,7 +673,7 @@ public sealed class PreviewInspectorReadTests
     }
 
     [Test]
-    public void ChildPagesFollowVisibleOrdinalsOnlyAndCannotEnterManagedOrHiddenFields()
+    public void ChildPagesFollowVisibleOrdinalsAndKeepManagedFieldsReadOnly()
     {
         var sample = ScriptableObject.CreateInstance<CollectionFields>();
         try
@@ -704,7 +704,19 @@ public sealed class PreviewInspectorReadTests
                 Refused(() => Browse(so, route));
             }
             var rows = Pages(so, true);
-            Assert.That(rows["managed"]["browseChildren"], Is.Null);
+            Assert.That((bool?)rows["managed"]["browseChildren"], Is.True);
+            Assert.That((bool)rows["managed"]["editable"], Is.False);
+            var managed = BrowseRoute(so, "managed");
+            var managedChildren = Browse(so, managed)["properties"];
+            CollectionAssert.AreEqual(new[] { "managed.settings", "managed.levels" },
+                managedChildren.Select(field => (string)field["path"]));
+            Assert.That(managedChildren.All(field => !(bool)field["editable"]), Is.True);
+            managed["trail"] = new JArray(0);
+            var managedSamples = Browse(so, managed)["properties"].Single();
+            Assert.That((string)managedSamples["path"], Is.EqualTo("managed.settings.samples"));
+            Assert.That((int)managedSamples["value"], Is.EqualTo(sample.managed.settings.samples));
+            Assert.That((bool)managedSamples["editable"], Is.False);
+            Assert.That((bool)Call("Visible", so, "managed.settings.samples"), Is.False);
             Assert.That(rows["empty"]["browseChildren"], Is.Null);
             Assert.That(rows.Keys.Any(path => path.EndsWith(".hidden", StringComparison.Ordinal)), Is.False);
             Assert.That(so.hasModifiedProperties, Is.False);

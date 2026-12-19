@@ -1,6 +1,6 @@
 # MAGS desktop overhaul checklist
 
-**14–18 December 2026 · engine-redesign · local development**
+**14–19 December 2026 · engine-redesign · local development**
 
 The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 129 locally verified and 46 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
 
@@ -100,7 +100,7 @@ The 17 December desktop checkpoint passed 2,196 locked Rust tests with 20 ignore
 
 ## Stop conditions for rollout
 
-The default stream remains 1280 × 720. On f4cb3b9, Lighting stayed at or above 39 changed frames per rolling second across eight movements. The longest gap was 88 ms. Display sleep interrupted the Inspector run during Pan. It did not pass. In an earlier full-size test series the Lighting run fell to 20 during Move and the Inspector run held at least 36. The earlier long sessions on 05b768b cleared all 15 actions, with a floor of 37. Every compact run is evaluated separately. Local GPUI paints do not prove physical display timing.
+The default stream remains 1280 × 720. On the signed P190 candidate, 36 seconds of simultaneous right-click look and WASD each cleared a 43 changed-paint rolling floor in Studio and with Lighting docked. See [flight evidence](ledger.md#enforce-the-scene-flight-frame-floor-with-tools-open--p190). On f4cb3b9, Lighting stayed at or above 39 changed frames per rolling second across eight movements. The longest gap was 88 ms. Display sleep interrupted the Inspector run during Pan. It did not pass. In an earlier full-size test series the Lighting run fell to 20 during Move and the Inspector run held at least 36. The earlier long sessions on 05b768b cleared all 15 actions, with a floor of 37. Every compact run is evaluated separately. Local GPUI paints do not prove physical display timing.
 
 Split Playtest on 44897fd received one confirmation each for Enter, Pause, Step, Resume and Stop. During W, Scene averaged 32.05 new frames per second with a floor of 31. Game averaged 27.7 with a floor of 26. The split test counts fresh frames without comparing image contents. Prior runs verified a trigger, final HUD and listener samples. Capture can stall when Game is hidden.
 
