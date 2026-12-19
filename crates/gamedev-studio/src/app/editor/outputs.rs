@@ -3014,6 +3014,8 @@ impl StudioApp {
         let center = col()
             .flex_1()
             .child(heading)
+            // Keep sample buttons in place when the image toolbar disappears.
+            .children(motion_controls)
             .when(!showing_motion_crop, |center| center.child(
                 div()
                     .id("asset-controls")
@@ -3028,7 +3030,6 @@ impl StudioApp {
             .when(channel_controls && !showing_motion_crop, |center| {
                 center.child(div().h(px(28.)).flex_none().child(channels::controls(b, &scope, cx)))
             })
-            .children(motion_controls)
             .child(body)
             .child(footer);
         row()
