@@ -38,6 +38,18 @@ pub enum Next {
     SignedIn(Login),
 }
 pub struct Login(Value, Clock);
+
+#[derive(Debug)]
+pub(super) struct SignInRequired;
+
+impl std::fmt::Display for SignInRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Your saved sign-in expired or was revoked. Sign in again to reconnect.")
+    }
+}
+
+impl std::error::Error for SignInRequired {}
+
 fn field(data: &Value, key: &str) -> Result<String> {
     Ok(data[key]
         .as_str()
@@ -73,6 +85,9 @@ fn cognito(action: &str, body: Value) -> Result<Value> {
             .next_back()
             .unwrap_or("");
         match kind {
+            "NotAuthorizedException" if action == "GetTokensFromRefreshToken" => {
+                return Err(SignInRequired.into());
+            }
             "UserNotConfirmedException" => bail!("unverified"),
             "InvalidPasswordException" => bail!("policy"),
             "CodeMismatchException" | "ExpiredCodeException" => bail!("invalid-code"),
@@ -269,8 +284,21 @@ fn exchange(fields: &[(&str, &str)]) -> Result<Value> {
     let mut r = agent()
         .post(format!("{AUTH}/oauth2/token"))
         .header("Content-Type", "application/x-www-form-urlencoded")
+        .config()
+        .http_status_as_error(false)
+        .build()
         .send(body)?;
-    ensure!(r.status() == 200);
+    let status = r.status().as_u16();
+    if status != 200 {
+        if status == 400 {
+            let details = r.body_mut().with_config().limit(4096).read_to_string()?;
+            let error = serde_json::from_str::<Value>(&details).ok();
+            if error.as_ref().and_then(|v| v["error"].as_str()) == Some("invalid_grant") {
+                return Err(SignInRequired.into());
+            }
+        }
+        return Err(ureq::Error::StatusCode(status).into());
+    }
     Ok(serde_json::from_str(&r.body_mut().read_to_string()?)?)
 }
 fn call_once<T>(
@@ -999,9 +1027,11 @@ fn check_project(me: &Value, a: &str, p: &str) -> Result<()> {
 pub fn verify(root: &Path) -> Result<()> {
     let session_epoch = epoch();
     let (a, p) = binding(root).context("Select a project on the Projects page")?;
-    let (token, _) = authorize(None, false)?;
-    check_project(&call(&token, "me", None)?, &a, &p)?;
-    let state = call(&token, &format!("projects/{p}/studio"), None)?;
+    let (token, _) = authorize(None, false).context("Renewing the saved MAGS sign-in")?;
+    let account = call(&token, "me", None).context("Reading the MAGS account")?;
+    check_project(&account, &a, &p).context("Checking the linked cloud project")?;
+    let state = call(&token, &format!("projects/{p}/studio"), None)
+        .context("Checking the project’s cloud connection")?;
     ensure!(state["projectId"] == p && epoch()==session_epoch && binding(root)==Some((a,p)));
     Ok(())
 }

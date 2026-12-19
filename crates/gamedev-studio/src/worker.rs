@@ -518,7 +518,8 @@ pub fn command() -> Result<bool> {
     }
     let pinned = SessionHost::identity(&root);
     b.rt.block_on(preflight(&b, &root))?;
-    b.rt.block_on(probe_companion(&root))?;
+    b.rt.block_on(probe_companion(&root))
+        .context("Checking the Companion connection")?;
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     if action == "--mags-verify-activity" {
         ensure!(args.next().is_none(), "Unexpected activity argument");

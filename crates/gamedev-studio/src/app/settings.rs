@@ -558,7 +558,26 @@ impl StudioApp {
                         s.account_note.clear();
                         if signing_out||creating {s.account_name.update(cx,|t,cx|{t.text.clear();cx.notify()});}
                     },
-                    Err(_) if silent=>s.account_note.clear(),
+                    Err(error) if !signing_out && error.is::<account::SignInRequired>() => {
+                        s.resume.cancel();
+                        if s.account.signed_in {
+                            s.step = account::Step::SignIn;
+                        }
+                        s.account.signed_in = false;
+                        s.account_note = account::SignInRequired.to_string();
+                    }
+                    Err(error) if silent => {
+                        if let Some(status) = error.downcast_ref::<ureq::Error>()
+                            .and_then(|e| match e {
+                                ureq::Error::StatusCode(status) => Some(status),
+                                _ => None,
+                            })
+                        {
+                            s.account_note = format!("Couldn’t restore your MAGS session (HTTP {status}). Try signing in again.");
+                        } else {
+                            s.account_note.clear();
+                        }
+                    }
                     Err(_)=>s.account_note=if signing_out {"Couldn’t confirm sign-out. Remove this device from another session."}else if model_edit.is_some(){"Couldn’t save the model. Refresh to review recent changes and check the model ID."}else{"Couldn’t sync this account. Check your connection or sign in again."}.into(),
                 }
                 if refresh_jobs {
