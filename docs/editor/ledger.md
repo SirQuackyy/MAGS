@@ -3023,4 +3023,8 @@ P177 product `72bbefef` extends the native drag and restore lab to assert visibl
 
 P178 product `2956ba5a` moves Soak history reads off the UI thread and retires stale reads when the project or run selection changes. P179 product `34bfdab2` binds Stop to the published run ID and the active project. A stale Stop control cannot cancel another project or a replacement run. The corrected disposable chart fixture includes complete run metadata. See `pass100/soak-scoped-p179/` for the product pin and recorded acceptance outputs.
 
-Coverage remains 129 of 175. Exact desktop, native replay and live Soak verification remain open for this series.
+The combined locked desktop passed 1,114 tests, including exact Soak linking and two asynchronous selection regressions. The compilation overlapped source changes. The pinned P179 focused core then passed all 14 Soak tests. See `pass100/combined-review-p176/desktop.log` and `pass100/soak-scoped-p179/{source.sha,core.log}`.
+
+The signed macOS dock replay moved Lighting from the bottom Tool dock into the Context dock while keeping the saved Scene visible. It rejected a late release after blur, persisted Materials in the originating dock and reopened both placements. The following named restore phase lost foreground focus before dispatch. Two targeted retries also stopped on the focus guard. See `pass100/dock-native-p177/input/{tabs-cross.log,tabs-cross-cold.log,tabs-cross-restored.log}` and `pass100/dock-native-p177/{retry-named,focus-named}/tabs-cross-restored.log`. The compilation overlapped unrelated source changes, so this is a payload-bound cross-dock receipt. Exact named restore through input remains open.
+
+Coverage remains 129 of 175. Exact desktop, native Soak recording input and live Soak verification remain open for this series.
