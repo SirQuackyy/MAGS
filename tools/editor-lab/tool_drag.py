@@ -268,11 +268,13 @@ def run(args):
         need(all(image.find(k) >= 0 for k in (b"MAGS_TOOL_DRAG_DONE", b".mags-tool-drag",
              b"tool-drag-title", b"tool-drag-scene", b"tool-drag-panel", b"tool-edge-left")),
              "Use the integrated development binary with measured tool dock targets")
+        # Optimized binaries may inline short phase comparisons. Check emitted
+        # diagnostics here and verify the actual cold runs in tool_tab_order.
         if getattr(args, "tab_keys", False):
-            need(all(image.find(k) >= 0 for k in (b"tabs-keys-cold", b"tool-key-scene",
+            need(all(image.find(k) >= 0 for k in (b"MAGS_TOOL_TAB_FOCUS", b"tool-key-scene",
                  b"Move active tool tab right", b"ctrl-shift-alt-right")), "Missing direct tab key rehearsal")
         if getattr(args, "tab_order", False):
-            need(all(image.find(k) >= 0 for k in (b"tabs-order-cold", b"MAGS_TOOL_ORDER_PREVIEW")),
+            need(all(image.find(k) >= 0 for k in (b"MAGS_TOOL_TAB_KEY", b"MAGS_TOOL_ORDER_PREVIEW")),
                  "Missing the keyboard tab movement rehearsal")
         if getattr(args, "tabs", False):
             need(all(image.find(k) >= 0 for k in (b"MAGS_TOOL_TAB_KEY", b".mags-tool-tabs",
