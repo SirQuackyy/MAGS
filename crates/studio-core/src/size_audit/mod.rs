@@ -513,12 +513,26 @@ fn journal_path(project: &Path) -> PathBuf {
     project.join(".gamedev-studio").join("import-fixes.jsonl")
 }
 
+fn lock_journal(path: &Path) -> Result<std::fs::File> {
+    std::fs::create_dir_all(path.parent().context("journal dir")?)?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path.with_extension("lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 pub fn journal_append(project: &Path, e: &JournalEntry) -> Result<()> {
     use std::io::Write;
-    let p = journal_path(project);
-    std::fs::create_dir_all(p.parent().context("journal dir")?)?;
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&p)?;
-    writeln!(f, "{}", serde_json::to_string(e)?)?;
+    let path = journal_path(project);
+    let _lock = lock_journal(&path)?;
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    let line = serde_json::to_string(e)? + "\n";
+    file.write_all(line.as_bytes())?;
+    file.sync_data()?;
     Ok(())
 }
 
@@ -528,11 +542,39 @@ pub fn journal_entries(project: &Path) -> Vec<JournalEntry> {
 
 /// Remove and return the newest entry.
 pub fn journal_pop(project: &Path) -> Result<Option<JournalEntry>> {
-    let mut all = journal_entries(project);
-    let last = all.pop();
-    let body: String = all.iter().filter_map(|e| serde_json::to_string(e).ok()).map(|l| l + "\n").collect();
-    std::fs::write(journal_path(project), body)?;
-    Ok(last)
+    remove_latest(project, None)
+}
+
+/// A new entry may have arrived while Unity restored the reviewed batch.
+pub fn journal_pop_if_latest(project: &Path, expected: &JournalEntry) -> Result<bool> {
+    Ok(remove_latest(project, Some(expected))?.is_some())
+}
+
+fn remove_latest(project: &Path, expected: Option<&JournalEntry>) -> Result<Option<JournalEntry>> {
+    use std::io::Write;
+    let path = journal_path(project);
+    let _lock = lock_journal(&path)?;
+    let body = match std::fs::read_to_string(&path) {
+        Ok(body) => body,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let body = body.trim_end_matches(['\r', '\n']);
+    if body.is_empty() {
+        return Ok(None);
+    }
+    let (previous, line) = body.rsplit_once('\n').unwrap_or(("", body));
+    let last: JournalEntry = serde_json::from_str(line).context("newest import fix entry is incomplete")?;
+    if expected.is_some_and(|entry| entry != &last) {
+        return Ok(None);
+    }
+    let mut replacement = tempfile::NamedTempFile::new_in(path.parent().context("journal dir")?)?;
+    if !previous.is_empty() {
+        writeln!(replacement, "{previous}")?;
+    }
+    replacement.as_file().sync_all()?;
+    replacement.persist(&path)?;
+    Ok(Some(last))
 }
 
 #[cfg(test)]
@@ -640,8 +682,11 @@ mod tests {
         journal_append(d.path(), &e).unwrap();
         journal_append(d.path(), &JournalEntry { ts_ms: 2, ..e.clone() }).unwrap();
         assert_eq!(journal_entries(d.path()).len(), 2);
-        let last = journal_pop(d.path()).unwrap().unwrap();
+        assert!(!journal_pop_if_latest(d.path(), &e).unwrap());
+        assert_eq!(journal_entries(d.path()).len(), 2);
+        let last = journal_entries(d.path()).pop().unwrap();
         assert_eq!(last.ts_ms, 2);
+        assert!(journal_pop_if_latest(d.path(), &last).unwrap());
         let undo = last.undo_fixes();
         assert_eq!(undo[0].settings["maxSize"], 4096);
         assert_eq!(journal_entries(d.path()).len(), 1);

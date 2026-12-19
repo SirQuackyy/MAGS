@@ -4,15 +4,17 @@
 //!
 //! The audit and fixes talk to an Editor that already has the project open (never batch mode).
 
+use super::workspace::draft_owner::Owner;
 use super::StudioApp;
 use crate::widgets::{button, chip, primary, section, theme::*};
-use anyhow::{bail, Result};
+use anyhow::{bail, Context as _, Result};
 use gpui::{div, prelude::*, px, relative, rgb, Context, SharedString};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use studio_core::engine::Studio;
 use studio_core::events::Level;
 use studio_core::perf::fmt_bytes;
 use studio_core::size_audit::addressables::{self, AddrReport};
@@ -27,16 +29,55 @@ pub(super) struct SizeUi {
     platform: Platform,
     findings: Option<Arc<Vec<SizeFinding>>>,
     audited: Option<String>,
-    busy: Option<&'static str>,
     error: Option<String>,
-    /// (label, fixes) waiting for the user to confirm.
-    confirm: Option<(String, Vec<ImportFix>)>,
+    confirm: Option<Arc<ImportReview>>,
     build: Option<(Instant, BuildView)>,
+    owner: Owner<Studio>,
+    activation: Arc<()>,
+    in_flight: BTreeMap<PathBuf, &'static str>,
 }
 
 impl Default for SizeUi {
     fn default() -> Self {
-        Self { platform: Platform::Standalone, findings: None, audited: None, busy: None, error: None, confirm: None, build: None }
+        Self {
+            platform: Platform::Standalone,
+            findings: None,
+            audited: None,
+            error: None,
+            confirm: None,
+            build: None,
+            owner: Owner::default(),
+            activation: Arc::default(),
+            in_flight: BTreeMap::new(),
+        }
+    }
+}
+
+struct ImportReview {
+    label: String,
+    platform: String,
+    fixes: Vec<ImportFix>,
+    undo: Option<JournalEntry>,
+}
+
+impl SizeUi {
+    pub(super) fn retire(&mut self) {
+        *self = Self {
+            platform: self.platform,
+            in_flight: std::mem::take(&mut self.in_flight),
+            ..Self::default()
+        };
+    }
+
+    fn select_platform(&mut self, platform: Platform) {
+        if self.platform == platform {
+            return;
+        }
+        self.platform = platform;
+        self.findings = None;
+        self.audited = None;
+        self.confirm = None;
+        self.error = None;
     }
 }
 
@@ -55,18 +96,46 @@ async fn audit(project: PathBuf, editor: Option<PathBuf>, platform: Platform) ->
     Ok((data, f))
 }
 
-async fn apply(project: PathBuf, editor: Option<PathBuf>, platform: String, fixes: Vec<ImportFix>, journal: bool) -> Result<(usize, Vec<String>)> {
+async fn apply(project: PathBuf, editor: Option<PathBuf>, review: Arc<ImportReview>) -> Result<(usize, Vec<String>)> {
     let bridge = UnityBridge::new(&project, editor);
     if !bridge.is_online() {
         bail!("open the project in Unity first");
     }
-    let r = bridge.call_live("import_fix", json!({"platform": platform, "fixes": fixes}), &opts(900)).await?.into_result()?;
-    let items: Vec<Value> = r["applied"].as_array().cloned().unwrap_or_default();
-    let errors: Vec<String> = r["errors"].as_array().map(|a| a.iter().map(|e| format!("{}: {}", e["path"].as_str().unwrap_or("?"), e["error"].as_str().unwrap_or(""))).collect()).unwrap_or_default();
-    if journal && !items.is_empty() {
-        size_audit::journal_append(&project, &JournalEntry { ts_ms: studio_core::db::now_ms(), platform, items: items.clone() })?;
+    if let Some(entry) = &review.undo {
+        if size_audit::journal_entries(&project).last() != Some(entry) {
+            bail!("import fix history changed; review the newest entry again");
+        }
+    }
+    let r = bridge.call_live("import_fix", json!({"platform": review.platform, "fixes": review.fixes}), &opts(900)).await?.into_result()?;
+    let items = r["applied"].as_array().context("Unity did not return an import fix receipt")?;
+    let errors: Vec<String> = r["errors"].as_array().context("Unity did not return import fix errors")?
+        .iter().map(|e| format!("{}: {}", e["path"].as_str().unwrap_or("?"), e["error"].as_str().unwrap_or(""))).collect();
+    if let Some(entry) = &review.undo {
+        if !errors.is_empty() || !restored_all(items, &review.fixes) {
+            bail!("Unity reported {} of {} restores; kept the recovery entry. {}", items.len(), review.fixes.len(), errors.join("; "));
+        }
+        if !size_audit::journal_pop_if_latest(&project, entry)? {
+            bail!("Unity restored {} assets while import fix history changed. The recovery entry was kept.", items.len());
+        }
+    } else if !items.is_empty() {
+        let entry = JournalEntry {
+            ts_ms: studio_core::db::now_ms(),
+            platform: review.platform.clone(),
+            items: items.clone(),
+        };
+        size_audit::journal_append(&project, &entry).map_err(|error| {
+            anyhow::anyhow!("Unity updated {} assets but the Undo history could not be recorded: {error:#}", items.len())
+        })?;
     }
     Ok((items.len(), errors))
+}
+
+fn restored_all(items: &[Value], fixes: &[ImportFix]) -> bool {
+    items.len() == fixes.len() && items.iter().zip(fixes).all(|(item, fix)| {
+        item["path"].as_str() == Some(fix.path.as_str())
+            && item["kind"].as_str() == Some(fix.kind.as_str())
+            && item["applied"].as_object() == Some(&fix.settings)
+    })
 }
 
 async fn make_lods(project: PathBuf, editor: Option<PathBuf>, rel: String, mode: String) -> Result<String> {
@@ -114,85 +183,132 @@ impl StudioApp {
         Some(v)
     }
 
-    fn size_run_audit(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
-        if self.size_ui.busy.is_some() {
+    fn size_owner(&self) -> Option<Arc<Studio>> {
+        let current = self.backend.studio()?;
+        self.size_ui.owner.owns(Some(&current)).then_some(current)
+    }
+
+    fn size_busy(&self, studio: &Studio) -> Option<&'static str> {
+        self.size_ui.in_flight.get(&studio.paths.root).copied()
+    }
+
+    fn size_spawn<T: Send + 'static>(
+        &mut self,
+        studio: &Studio,
+        busy: &'static str,
+        work: impl std::future::Future<Output = Result<T>> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if self.size_busy(studio).is_some() {
             return;
         }
-        self.size_ui.busy = Some("Auditing import settings…");
+        let root = studio.paths.root.clone();
+        let activation = self.size_ui.activation.clone();
+        self.size_ui.in_flight.insert(root.clone(), busy);
         self.size_ui.error = None;
-        let (project, editor, platform) = (s.paths.root.clone(), s.config().unity.editor_path.clone(), self.size_ui.platform);
-        let h = self.backend.rt.spawn(audit(project, editor, platform));
+        self.size_ui.confirm = None;
+        let worker = self.backend.rt.spawn(work);
         cx.spawn(async move |this, cx| {
-            let r = h.await.map_err(|e| anyhow::anyhow!("worker failed: {e}")).and_then(|r| r);
+            let result = worker.await.map_err(|e| anyhow::anyhow!("worker failed: {e}")).and_then(|r| r);
             let _ = this.update(cx, |app, cx| {
-                app.size_ui.busy = None;
-                match r {
-                    Ok((data, f)) => {
-                        let saving: u64 = f.iter().filter_map(|x| x.saving_bytes).sum();
-                        app.size_ui.audited = Some(format!(
-                            "{} textures, {} audio clips, {} models audited for {}{} — {} finding(s), ~{} to save",
-                            data.textures.len(),
-                            data.audio.len(),
-                            data.models.len(),
-                            platform.label(),
-                            if data.truncated { " (truncated)" } else { "" },
-                            f.len(),
-                            fmt_bytes(saving as f64)
-                        ));
-                        app.size_ui.findings = Some(Arc::new(f));
+                app.size_ui.in_flight.remove(&root);
+                if Arc::ptr_eq(&activation, &app.size_ui.activation) && app.size_owner().is_some() {
+                    match result {
+                        Ok(value) => done(app, value, cx),
+                        Err(error) => app.size_ui.error = Some(format!("{error:#}")),
                     }
-                    Err(e) => app.size_ui.error = Some(format!("{e:#}")),
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }).detach();
         cx.notify();
     }
 
-    fn size_apply(&mut self, fixes: Vec<ImportFix>, platform: String, journal: bool, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
-        self.size_ui.confirm = None;
-        self.size_ui.busy = Some(if journal { "Applying import settings…" } else { "Undoing…" });
-        let (project, editor) = (s.paths.root.clone(), s.config().unity.editor_path.clone());
-        let h = self.backend.rt.spawn(apply(project.clone(), editor, platform, fixes, journal));
-        cx.spawn(async move |this, cx| {
-            let r = h.await.map_err(|e| anyhow::anyhow!("worker failed: {e}")).and_then(|r| r);
-            let _ = this.update(cx, |app, cx| {
-                app.size_ui.busy = None;
-                match r {
-                    Ok((n, errors)) => {
-                        if !journal {
-                            let _ = size_audit::journal_pop(&project);
-                        }
-                        app.backend.log(Level::Info, "size", format!("{} {n} asset(s){}", if journal { "updated import settings of" } else { "restored import settings of" }, if errors.is_empty() { String::new() } else { format!("; {} error(s): {}", errors.len(), errors.join("; ")) }));
-                        app.size_ui.build = None;
-                        app.size_run_audit(cx);
-                    }
-                    Err(e) => app.size_ui.error = Some(format!("{e:#}")),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+    fn size_run_audit(&mut self, cx: &mut Context<Self>) {
+        let Some(studio) = self.size_owner() else { return };
+        if self.size_busy(&studio).is_some() {
+            return;
+        }
+        self.size_ui.findings = None;
+        self.size_ui.audited = None;
+        let platform = self.size_ui.platform;
+        let work = audit(studio.paths.root.clone(), studio.config().unity.editor_path.clone(), platform);
+        self.size_spawn(&studio, "Auditing import settings…", work, move |app, (data, findings), _| {
+            let saving: u64 = findings.iter().filter_map(|f| f.saving_bytes).sum();
+            app.size_ui.audited = Some(format!(
+                "{} textures, {} audio clips, {} models audited for {}{} · {} finding(s), ~{} to save",
+                data.textures.len(), data.audio.len(), data.models.len(), platform.label(),
+                if data.truncated { " (truncated)" } else { "" }, findings.len(), fmt_bytes(saving as f64)
+            ));
+            app.size_ui.findings = Some(Arc::new(findings));
+        }, cx);
+    }
+
+    fn size_review_fixes(&mut self, findings: &Arc<Vec<SizeFinding>>, label: String, fixes: Vec<ImportFix>, cx: &mut Context<Self>) {
+        let Some(studio) = self.size_owner() else { return };
+        if self.size_busy(&studio).is_some()
+            || !self.size_ui.findings.as_ref().is_some_and(|current| Arc::ptr_eq(current, findings))
+        {
+            return;
+        }
+        self.size_ui.confirm = Some(Arc::new(ImportReview {
+            label, platform: self.size_ui.platform.unity_name().to_owned(), fixes, undo: None,
+        }));
         cx.notify();
     }
 
     fn size_undo(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
-        match size_audit::journal_entries(&s.paths.root).pop() {
-            Some(e) => {
-                let fixes = e.undo_fixes();
-                self.size_apply(fixes, e.platform, false, cx);
-            }
-            None => self.backend.log(Level::Info, "size", "nothing to undo"),
+        let Some(studio) = self.size_owner() else { return };
+        if self.size_busy(&studio).is_some() {
+            return;
         }
+        let Some(entry) = size_audit::journal_entries(&studio.paths.root).pop() else { return };
+        let fixes = entry.undo_fixes();
+        if fixes.is_empty() || fixes.len() != entry.items.len() {
+            self.size_ui.error = Some("The newest recovery entry is incomplete and was kept.".into());
+        } else {
+            self.size_ui.confirm = Some(Arc::new(ImportReview {
+                label: "Restore previous import settings".into(),
+                platform: entry.platform.clone(),
+                fixes,
+                undo: Some(entry),
+            }));
+        }
+        cx.notify();
     }
 
-    fn size_lods(&mut self, rel: String, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
-        let caps = studio_core::capabilities::ProjectCapabilities::load(&s.paths.root).unwrap_or_default();
+    fn size_confirm(&mut self, review: Arc<ImportReview>, cx: &mut Context<Self>) {
+        let Some(studio) = self.size_owner() else { return };
+        if self.size_busy(&studio).is_some()
+            || !self.size_ui.confirm.as_ref().is_some_and(|current| Arc::ptr_eq(current, &review))
+        {
+            return;
+        }
+        self.size_ui.findings = None;
+        self.size_ui.audited = None;
+        let undo = review.undo.is_some();
+        let work = apply(studio.paths.root.clone(), studio.config().unity.editor_path.clone(), review);
+        self.size_spawn(&studio, if undo { "Restoring import settings…" } else { "Applying import settings…" }, work, move |app, (count, errors), cx| {
+            let message = format!("{} {count} asset(s)", if undo { "Restored import settings for" } else { "Updated import settings for" });
+            app.backend.log(if errors.is_empty() { Level::Info } else { Level::Warn }, "size", message);
+            app.size_ui.build = None;
+            if errors.is_empty() {
+                app.size_run_audit(cx);
+            } else {
+                app.size_ui.error = Some(format!("Updated {count} asset(s); {} failed. {}", errors.len(), errors.join("; ")));
+            }
+        }, cx);
+    }
+
+    fn size_lods(&mut self, findings: &Arc<Vec<SizeFinding>>, rel: String, cx: &mut Context<Self>) {
+        let Some(studio) = self.size_owner() else { return };
+        if self.size_busy(&studio).is_some()
+            || !self.size_ui.findings.as_ref().is_some_and(|current| Arc::ptr_eq(current, findings))
+        {
+            return;
+        }
+        let caps = studio_core::capabilities::ProjectCapabilities::load(&studio.paths.root).unwrap_or_default();
         let plan = lod::plan(&rel, caps.is_enabled("meshoptimizer"), studio_core::capabilities::gltfpack_exe().is_some());
         match plan {
             LodPlan::Gltfpack { .. } => {}
@@ -200,25 +316,19 @@ impl StudioApp {
             LodPlan::Unsupported { reason } => return self.backend.log(Level::Warn, "size", reason),
         }
         let mode = caps.settings("meshoptimizer").str_opt("compression_mode").unwrap_or("cc").to_owned();
-        self.size_ui.busy = Some("Generating LODs…");
-        let (project, editor) = (s.paths.root.clone(), s.config().unity.editor_path.clone());
-        let h = self.backend.rt.spawn(make_lods(project, editor, rel, mode));
-        cx.spawn(async move |this, cx| {
-            let r = h.await.map_err(|e| anyhow::anyhow!("worker failed: {e}")).and_then(|r| r);
-            let _ = this.update(cx, |app, cx| {
-                app.size_ui.busy = None;
-                match r {
-                    Ok(msg) => app.backend.log(Level::Info, "size", msg),
-                    Err(e) => app.size_ui.error = Some(format!("{e:#}")),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
+        let work = make_lods(studio.paths.root.clone(), studio.config().unity.editor_path.clone(), rel, mode);
+        self.size_spawn(&studio, "Generating LODs…", work, |app, message, _| {
+            app.backend.log(Level::Info, "size", message);
+        }, cx);
     }
 
     pub(super) fn size_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let studio = self.backend.studio();
+        if !self.size_ui.owner.owns(studio.as_ref()) {
+            self.size_ui.retire();
+            self.size_ui.owner.bind(studio.as_ref());
+        }
+        let busy = studio.as_ref().and_then(|studio| self.size_busy(studio));
         let Some((latest, delta, addr, journal)) = self.size_build_view() else { return div() };
         let ui = &self.size_ui;
         let mut col = div().flex().flex_col().gap_1();
@@ -300,13 +410,13 @@ impl StudioApp {
         for (i, p) in Platform::ALL.into_iter().enumerate() {
             let on = ui.platform == p;
             row = row.child(button(SharedString::from(format!("sz-p{i}")), p.label(), if on { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
-                this.size_ui.platform = p;
-                this.size_ui.findings = None;
-                this.size_ui.audited = None;
-                cx.notify();
+                if this.size_owner().is_some_and(|studio| this.size_busy(&studio).is_none()) {
+                    this.size_ui.select_platform(p);
+                    cx.notify();
+                }
             })));
         }
-        row = row.child(primary("sz-audit", ui.busy.unwrap_or("Audit (Unity open)"), ACCENT).on_click(cx.listener(|this, _, _, cx| this.size_run_audit(cx))));
+        row = row.child(primary("sz-audit", busy.unwrap_or("Audit (Unity open)"), ACCENT).on_click(cx.listener(|this, _, _, cx| this.size_run_audit(cx))));
         if journal > 0 {
             row = row.child(button("sz-undo", format!("Undo last fix ({journal} in history)"), WARN).on_click(cx.listener(|this, _, _, cx| this.size_undo(cx))));
         }
@@ -317,24 +427,41 @@ impl StudioApp {
         if let Some(a) = &ui.audited {
             col = col.child(div().text_xs().text_color(rgb(MUTED)).child(a.clone()));
         }
-        if let Some((label, fixes)) = ui.confirm.clone() {
-            let platform = ui.platform.unity_name().to_owned();
-            col = col.child(
-                div()
-                    .flex()
-                    .gap_1()
-                    .items_center()
-                    .p_1()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(rgb(WARN))
-                    .child(div().flex_1().text_xs().text_color(rgb(TEXT)).child(format!("{label} — {} asset(s) on {}. Previous values are kept for Undo.", fixes.len(), ui.platform.label())))
-                    .child(primary("sz-ok", "Apply", WARN).on_click(cx.listener(move |this, _, _, cx| this.size_apply(fixes.clone(), platform.clone(), true, cx))))
-                    .child(button("sz-no", "Cancel", MUTED).on_click(cx.listener(|this, _, _, cx| {
-                        this.size_ui.confirm = None;
-                        cx.notify();
+        if let Some(review) = ui.confirm.clone() {
+            let restoring = review.undo.is_some();
+            let mut preview = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_2()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(WARN))
+                .child(div().text_sm().text_color(rgb(TEXT)).child(review.label.clone()))
+                .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+                    "{} asset(s) · {} · {}", review.fixes.len(), review.platform,
+                    if restoring { "restore values from the last fix" } else { "record previous settings for Undo" }
+                )));
+            for fix in review.fixes.iter().take(8) {
+                let settings = fix.settings.iter().map(|(key, value)| format!("{key} = {value}")).collect::<Vec<_>>().join(" · ");
+                preview = preview.child(div().text_xs().font_family(MONO).text_color(rgb(TEXT)).child(fix.path.clone()))
+                    .child(div().text_xs().text_color(rgb(MUTED)).child(settings));
+            }
+            if review.fixes.len() > 8 {
+                preview = preview.child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} more assets in this reviewed batch", review.fixes.len() - 8)));
+            }
+            let cancel = review.clone();
+            col = col.child(preview.child(
+                div().flex().gap_1()
+                    .child(primary("sz-ok", if restoring { "Restore in Unity" } else { "Apply in Unity" }, WARN)
+                        .on_click(cx.listener(move |this, _, _, cx| this.size_confirm(review.clone(), cx))))
+                    .child(button("sz-no", "Cancel", MUTED).on_click(cx.listener(move |this, _, _, cx| {
+                        if this.size_ui.confirm.as_ref().is_some_and(|current| Arc::ptr_eq(current, &cancel)) {
+                            this.size_ui.confirm = None;
+                            cx.notify();
+                        }
                     }))),
-            );
+            ));
         }
         if let Some(f) = ui.findings.clone() {
             let mut by_rule: BTreeMap<&str, Vec<&SizeFinding>> = BTreeMap::new();
@@ -348,6 +475,7 @@ impl StudioApp {
                 let desc = size_audit::RULES.iter().find(|r| r.0 == rule).map(|r| r.1).unwrap_or("");
                 let fixes = size_audit::merge_fixes(items.iter().copied());
                 let label = format!("Fix all: {rule}");
+                let batch_source = f.clone();
                 col = col.child(
                     div()
                         .flex()
@@ -358,13 +486,14 @@ impl StudioApp {
                         .child(div().flex_1().text_xs().text_color(rgb(MUTED)).child(format!("{desc}{}", if saving > 0 { format!(" · ~{}", fmt_bytes(saving as f64)) } else { String::new() })))
                         .when(!fixes.is_empty(), |d| {
                             d.child(button(SharedString::from(format!("sz-all{gi}")), format!("Fix all ({})", fixes.len()), ACCENT).on_click(cx.listener(move |this, _, _, cx| {
-                                this.size_ui.confirm = Some((label.clone(), fixes.clone()));
-                                cx.notify();
+                                this.size_review_fixes(&batch_source, label.clone(), fixes.clone(), cx);
                             })))
                         }),
                 );
                 for (ii, x) in items.iter().take(6).enumerate() {
                     let fix = x.fix.clone();
+                    let fix_source = f.clone();
+                    let lod_source = f.clone();
                     let lod_path = x.lod.then(|| x.path.clone());
                     let one = format!("Fix {}", x.path.rsplit('/').next().unwrap_or(&x.path));
                     col = col.child(
@@ -377,12 +506,11 @@ impl StudioApp {
                             .when_some(x.saving_bytes, |d, s| d.child(div().text_xs().font_family(MONO).text_color(rgb(OK)).child(format!("−{}", fmt_bytes(s as f64)))))
                             .when_some(fix, |d, fix| {
                                 d.child(button(SharedString::from(format!("sz-f{gi}-{ii}")), "Fix", ACCENT).on_click(cx.listener(move |this, _, _, cx| {
-                                    this.size_ui.confirm = Some((one.clone(), vec![fix.clone()]));
-                                    cx.notify();
+                                    this.size_review_fixes(&fix_source, one.clone(), vec![fix.clone()], cx);
                                 })))
                             })
                             .when_some(lod_path, |d, p| {
-                                d.child(button(SharedString::from(format!("sz-l{gi}-{ii}")), "Generate LODs", ACCENT).on_click(cx.listener(move |this, _, _, cx| this.size_lods(p.clone(), cx))))
+                                d.child(button(SharedString::from(format!("sz-l{gi}-{ii}")), "Generate LODs", ACCENT).on_click(cx.listener(move |this, _, _, cx| this.size_lods(&lod_source, p.clone(), cx))))
                             }),
                     );
                 }
@@ -392,5 +520,50 @@ impl StudioApp {
             }
         }
         col
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texture_fix() -> ImportFix {
+        ImportFix {
+            path: "Assets/Harbor/Beacon.png".into(),
+            kind: "texture".into(),
+            settings: json!({"maxSize": 1024}).as_object().unwrap().clone(),
+        }
+    }
+
+    #[test]
+    fn changing_platform_and_project_retire_reviews_but_preserve_worker_ownership() {
+        let review = Arc::new(ImportReview {
+            label: "Beacon".into(),
+            platform: Platform::Standalone.unity_name().into(),
+            fixes: vec![texture_fix()],
+            undo: None,
+        });
+        let root = PathBuf::from("harbor");
+        let mut ui = SizeUi { confirm: Some(review.clone()), ..SizeUi::default() };
+        ui.select_platform(Platform::Android);
+        assert!(ui.confirm.is_none());
+        ui.in_flight.insert(root.clone(), "Auditing");
+        ui.confirm = Some(review);
+        let previous = ui.activation.clone();
+        ui.retire();
+        assert!(ui.confirm.is_none());
+        assert!(!Arc::ptr_eq(&previous, &ui.activation));
+        assert_eq!(ui.in_flight.get(&root), Some(&"Auditing"));
+    }
+
+    #[test]
+    fn recovery_requires_receipts_for_the_exact_assets_and_values() {
+        let fixes = [texture_fix()];
+        let target = &fixes[0];
+        let mut receipt = json!({"path": target.path, "kind": target.kind, "applied": target.settings});
+        assert!(restored_all(&[receipt.clone()], &fixes));
+        assert!(!restored_all(&[], &fixes));
+        receipt["applied"]["maxSize"] = json!(512);
+        assert!(!restored_all(&[receipt], &fixes));
     }
 }
