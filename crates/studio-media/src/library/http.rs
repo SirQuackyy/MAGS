@@ -105,12 +105,16 @@ pub fn encode(s: &str) -> String {
 
 impl Http {
     pub fn new(max_bytes: u64) -> Self {
+        Self::with_timeout(max_bytes, Duration::from_secs(900))
+    }
+
+    fn with_timeout(max_bytes: u64, timeout: Duration) -> Self {
         let config = ureq::Agent::config_builder()
             .https_only(true)
             .max_redirects(0)
             .user_agent(USER_AGENT)
             .timeout_connect(Some(Duration::from_secs(20)))
-            .timeout_global(Some(Duration::from_secs(900)))
+            .timeout_global(Some(timeout))
             .tls_config(tls())
             .build();
         Self { agent: config.into(), max_bytes }
@@ -144,6 +148,13 @@ impl Http {
         let (u, mut resp) = self.get(url)?;
         let bytes = resp.body_mut().with_config().limit(64 << 20).read_to_vec().map_err(|e| anyhow!("reading {u}: {e}"))?;
         serde_json::from_slice(&bytes).with_context(|| format!("{u} did not return JSON"))
+    }
+
+    /// Read a small provider thumbnail in memory using the existing HTTPS allowlist.
+    pub fn thumbnail(url: &str, max_bytes: u64) -> Result<Vec<u8>> {
+        let http = Self::with_timeout(max_bytes, Duration::from_secs(10));
+        let (_, mut response) = http.get(url)?;
+        Ok(response.body_mut().with_config().limit(http.max_bytes).read_to_vec()?)
     }
 
     /// Stream a download to `dest` (via `<dest>.part`), enforcing `max_bytes` and an optional expected size.

@@ -18,6 +18,9 @@ use studio_core::terrain::{self, noise::NoiseKind, preview, IslandSpec, NoteLeve
 use studio_core::unity::{CallOptions, UnityBridge};
 use studio_media::library::{self, AssetType, LibraryHit, Source};
 
+mod texture_preview;
+use texture_preview::TexturePreview;
+
 const CELLS: usize = 20;
 /// Interactive previews are generated at most at this resolution (the build uses the spec's).
 const PREVIEW_RES: usize = 257;
@@ -80,6 +83,7 @@ pub struct TerrainUi {
     pub asset_input: Entity<TextInput>,
     textures: TexturePicker,
     texture_request: u64,
+    texture_preview: Option<TexturePreview>,
     pub dedicated_scene: bool,
     pub status: Option<(bool, String)>,
     pub building: bool,
@@ -98,6 +102,7 @@ impl TerrainUi {
             asset_input: cx.new(|cx| TextInput::new(cx, "Assets/… prefab (trees/props) or grass texture (details)", false)),
             textures: TexturePicker::default(),
             texture_request: 0,
+            texture_preview: None,
             dedicated_scene: true,
             status: None,
             building: false,
@@ -262,6 +267,7 @@ impl StudioApp {
         self.terrain.view_owner.bind(self.backend.studio().as_ref());
         // Every result is tied to the terrain draft that provided its layer.
         self.terrain.textures = TexturePicker::Idle;
+        self.terrain.texture_preview = None;
         self.terrain.busy = true;
         let task = cx.background_executor().spawn(async move { render_view(spec) });
         cx.spawn(async move |this, cx| {
@@ -356,9 +362,37 @@ impl StudioApp {
         self.terrain.texture_request += 1;
         let request = self.terrain.texture_request;
         self.terrain.textures = TexturePicker::Searching { layer, request };
+        self.terrain.texture_preview = None;
         self.env_bg(async move { tokio::task::spawn_blocking(move || search_textures(&cfg, &query)).await? }, cx, move |app, r, _| {
             if app.terrain_texture_scope(reviewed) {
                 app.terrain.textures.finish_search(request, r.map_err(|e| format!("{e:#}")));
+            }
+        });
+    }
+
+    fn terrain_preview_texture(&mut self, reviewed: u64, search: u64, index: usize, cx: &mut Context<Self>) {
+        if !self.terrain_texture_click(reviewed) || self.terrain.texture_preview.as_ref().is_some_and(|preview| preview.index == index) {
+            return;
+        }
+        let TexturePicker::Results { request, hits: Ok(hits), .. } = &self.terrain.textures else { return };
+        if *request != search {
+            return;
+        }
+        let Some(hit) = hits.get(index).cloned() else { return };
+        let cfg = self.backend.config().asset_library.clone();
+        self.terrain.texture_request += 1;
+        let request = self.terrain.texture_request;
+        self.terrain.texture_preview = Some(TexturePreview { request, index, tiled: false, image: None });
+        self.env_bg(async move {
+            tokio::task::spawn_blocking(move || texture_preview::images(&cfg, &hit)).await?
+        }, cx, move |app, result, _| {
+            if !app.terrain_texture_scope(reviewed) {
+                return;
+            }
+            if let Some(preview) = app.terrain.texture_preview.as_mut().filter(|preview| preview.request == request) {
+                preview.image = Some(result.map(|images| images.map(to_render_image)).map_err(|_| {
+                    "This texture preview could not be read. Check the source and try again.".into()
+                }));
             }
         });
     }
@@ -370,6 +404,7 @@ impl StudioApp {
         let Some(root) = self.terrain_root() else { return };
         let Some(hit) = self.terrain.textures.begin_import(request, index) else { return };
         let cfg = self.backend.config().asset_library.clone();
+        self.terrain.texture_preview = None;
         self.terrain.status = None;
         self.env_bg(async move { tokio::task::spawn_blocking(move || fetch_texture(&cfg, &root, &hit)).await? }, cx, move |app, r, cx| {
             if !app.terrain_texture_scope(reviewed) {
@@ -387,6 +422,42 @@ impl StudioApp {
                 Err(e) => app.terrain.status = Some((false, format!("{e:#}"))),
             }
         });
+    }
+
+    fn terrain_texture_card(&self, reviewed: u64, preview: &TexturePreview, source: Source, cx: &mut Context<Self>) -> Div {
+        let request = preview.request;
+        let caption = match source {
+            Source::Local => "Local texture sample",
+            Source::Polyhaven | Source::Ambientcg => "Provider thumbnail",
+        };
+        div().ml(px(24.)).p_2().rounded_md().bg(rgb(PANEL2)).flex().flex_col().gap_2()
+            .child(div().flex().flex_wrap().items_center().gap_2()
+                .child(div().text_xs().text_color(rgb(TEXT)).child(caption))
+                .when(preview.image.as_ref().is_some_and(Result::is_ok), |row| {
+                    row.children([("tr-peek-single", "Single", false), ("tr-peek-tiled", "2 × 2", true)].into_iter().map(|(id, label, tiled)| {
+                        button(id, label, if preview.tiled == tiled { ACCENT } else { MUTED })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.terrain_texture_click(reviewed) {
+                                    if let Some(active) = this.terrain.texture_preview.as_mut().filter(|active| active.request == request) {
+                                        active.tiled = tiled;
+                                        cx.notify();
+                                    }
+                                }
+                            }))
+                    }))
+                })
+                .child(button("tr-peek-close", "Close texture preview", MUTED)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.terrain_texture_click(reviewed) && this.terrain.texture_preview.as_ref().is_some_and(|active| active.request == request) {
+                            this.terrain.texture_preview = None;
+                            cx.notify();
+                        }
+                    }))))
+            .child(match &preview.image {
+                Some(Ok(images)) => div().child(img(images[usize::from(preview.tiled)].clone()).w(px(184.)).h(px(184.)).object_fit(ObjectFit::Contain)),
+                Some(Err(message)) => div().text_xs().text_color(rgb(ERR)).child(message.clone()),
+                None => div().text_xs().text_color(rgb(MUTED)).child("Loading texture preview…"),
+            })
     }
 
     fn terrain_set_asset(&mut self, cx: &mut Context<Self>) {
@@ -661,9 +732,14 @@ impl StudioApp {
                                         .gap_2()
                                         .pl(px(24.))
                                         .child(div().flex_1().text_xs().text_color(rgb(TEXT)).truncate().child(format!("{} — {:?} · {}", hit.name, hit.source, hit.license)))
+                                        .child(button(SharedString::from(format!("tr-peek-{i}-{h}")), "Preview texture", ACCENT)
+                                            .on_click(cx.listener(move |this, _, _, cx| this.terrain_preview_texture(texture_generation, request, h, cx))))
                                         .child(button(SharedString::from(format!("tr-use-{i}-{h}")), "Import and use", OK)
                                             .on_click(cx.listener(move |this, _, _, cx| this.terrain_use_texture(texture_generation, request, h, cx)))),
                                 );
+                                if let Some(preview) = ui.texture_preview.as_ref().filter(|preview| preview.index == h) {
+                                    layers = layers.child(self.terrain_texture_card(texture_generation, preview, hit.source, cx));
+                                }
                             }
                         }
                         Err(e) => layers = layers.child(div().text_xs().text_color(rgb(ERR)).child(e.clone())),
