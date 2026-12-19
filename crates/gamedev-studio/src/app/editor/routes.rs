@@ -187,10 +187,11 @@ pub(in crate::app) fn measure_tool(
     #[cfg(debug_assertions)]
     let capture_control = matches!(_name,
         "refresh-output" | "saved-vfx-sample" | "saved-upscale-comparison" | "saved-motion-sheet" | "play-vfx-samples" | "vfx-sample-rate"
+        | "saved-golden-actual" | "saved-golden-difference"
         | "vfx-sample-sheet" | "play-animation" | "next-animation"
         | "motion-angle-second" | "motion-sample-fourth" | "motion-full-sheet")
         && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("workflow-tasks")
-        && matches!(std::env::var("MAGS_WORKFLOW_RECORDED_CAPTURE").as_deref(), Ok("1" | "cutscene" | "upscale" | "shader" | "terrain" | "motion"));
+        && matches!(std::env::var("MAGS_WORKFLOW_RECORDED_CAPTURE").as_deref(), Ok("1" | "cutscene" | "upscale" | "shader" | "terrain" | "motion" | "golden"));
     #[cfg(debug_assertions)]
     let direct_shader = matches!(_name, "project-open-shader-preview" | "form-open" | "form-shader-material" | "form-shader-render"
         | "form-shader-baseline" | "form-shader-compare" | "refresh-output" | "shader-a" | "shader-wipe" | "shader-b"

@@ -2114,6 +2114,9 @@ impl StudioApp {
                             row,
                             cx,
                         );
+                        let golden = it.source == studio_core::tool_preview::Kind::GoldenCompare.source();
+                        let row = routes::measure_tool("saved-golden-actual", i == 1 && golden, row, cx);
+                        let row = routes::measure_tool("saved-golden-difference", i == 2 && golden, row, cx);
                         routes::measure_tool(
                             "saved-motion-sheet",
                             i == 1 && it.source == studio_core::tool_preview::Kind::MotionContactSheets.source(),

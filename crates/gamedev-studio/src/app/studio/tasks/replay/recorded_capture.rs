@@ -8,7 +8,7 @@ const PREFAB: &str = "Assets/SavedEmbers.prefab";
 pub(super) fn enabled() -> bool {
     matches!(
         std::env::var("MAGS_WORKFLOW_RECORDED_CAPTURE").as_deref(),
-        Ok("1" | "cutscene" | "upscale" | "shader" | "terrain" | "motion")
+        Ok("1" | "cutscene" | "upscale" | "shader" | "terrain" | "motion" | "golden")
     )
 }
 
@@ -18,16 +18,17 @@ fn kind() -> tool_preview::Kind {
         Ok("upscale") => tool_preview::Kind::TextureUpscale,
         Ok("terrain") => tool_preview::Kind::TerrainGenerate,
         Ok("motion") => tool_preview::Kind::MotionContactSheets,
+        Ok("golden") => tool_preview::Kind::GoldenCompare,
         Ok("shader") => tool_preview::Kind::ShaderPreview,
         _ => tool_preview::Kind::Vfx,
     }
 }
 
 pub(super) fn role() -> Role {
-    if matches!(kind(), tool_preview::Kind::Cutscene | tool_preview::Kind::MotionContactSheets) {
-        Role::AnimationRigging
-    } else {
-        Role::Modeling3d
+    match kind() {
+        tool_preview::Kind::GoldenCompare => Role::QaTelemetry,
+        tool_preview::Kind::Cutscene | tool_preview::Kind::MotionContactSheets => Role::AnimationRigging,
+        _ => Role::Modeling3d,
     }
 }
 
@@ -68,6 +69,22 @@ pub(super) fn seed(studio: &Studio, idea: &str, home: &Path) -> Result<()> {
             root, root, idea, role(), directory.path(), &filenames, &layouts,
         )?;
         return record(studio, "motion-contact-fixture", "Fixture motion", kind(), json!({"previewReceipt":receipt}));
+    }
+    if kind() == tool_preview::Kind::GoldenCompare {
+        let sample = |index| -> Result<_> {
+            let path = home.join(format!("sample-{index}.png"));
+            ensure!(path.canonicalize()? == path && path.metadata()?.len() < 1024 * 1024);
+            Ok(image::open(path)?.to_rgba8())
+        };
+        let expected = sample(0)?;
+        let actual = sample(1)?;
+        let comparison = studio_media::golden::compare(&expected, &actual, &Default::default());
+        ensure!(!comparison.diff.pass, "Golden fixture images must differ");
+        let receipt = tool_preview::write_golden_comparison(
+            root, root, idea, role(), [&expected, &actual, &comparison.heatmap],
+        )?;
+        return record(studio, "golden-compare-fixture", "Fixture Golden comparison", kind(),
+            json!({"previewReceipt": receipt, "pass": false, "diff": comparison.diff}));
     }
     if kind() == tool_preview::Kind::ShaderPreview {
         let source = home.join("sample-0.png");
@@ -216,6 +233,20 @@ pub(super) async fn run(lab: &Lab<'_>, cx: &mut AsyncApp, hold: u64) -> Result<(
             wait(cx, 100).await;
         }
         println!("MAGS_FLOW_CAPTURE timed-sample");
+        2
+    } else if kind() == tool_preview::Kind::GoldenCompare {
+        for (index, target) in [(1, "saved-golden-actual"), (2, "saved-golden-difference")] {
+            lab.click(cx, target).await?;
+            let start = Instant::now();
+            loop {
+                ensure!(start.elapsed() < Duration::from_secs(8), "Golden comparison image did not load");
+                if lab.app.update(cx, |s, _| s.lab_tool_set(&paths, index, kind().source()).is_some())? {
+                    break;
+                }
+                wait(cx, 100).await;
+            }
+        }
+        println!("MAGS_FLOW_CAPTURE golden-difference");
         2
     } else if matches!(kind(), tool_preview::Kind::TextureUpscale | tool_preview::Kind::MotionContactSheets) {
         let target = if kind() == tool_preview::Kind::TextureUpscale {
