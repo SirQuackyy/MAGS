@@ -2522,3 +2522,11 @@ The actual local MCP role test ran the built-in nearest-neighbour scaler on two 
 The signed macOS replay selected the second comparison with Scene visible, refused changed preview bytes on Refresh and returned to the same recorded Workflow event. Fixture Git records stayed intact and token rows stayed at zero. All 396 GPUI paint observations passed. The replay used a saved offline receipt. Signed payload SHA-256 `8439451bd140f76661a711a434cf1757c38815907f1ff2b3cd4a92b6f4a5ed17`.
 
 See `impact54/studio111p106-{upscale-mcp-final,upscale-media,upscale-core,desktop,native-build}.log` and `pass100/recorded-upscale-p106-native/{replay/verified.json,paint.log,texture-comparison.png}`. Coverage remains 129 of 175.
+
+### Open direct Texture Upscale comparisons beside Scene · P107
+
+Product commit `1c42549123a56db0187c2fd66a319f3105cc06b1`. Materials uses the scaler's exact input and result pixels for each comparison. The current batch owns a private comparison directory, and results identify the source folder when inputs share a name. A workspace change expires pending picker and batch UI updates. A failed comparison does not erase a successfully written upscale.
+
+A signed macOS desktop ran the built-in 2× nearest-neighbour scaler from Materials with Codex and Unity offline. The native replay used the same filename in two folders. It preserved both source files, wrote distinct correct-size outputs with provenance, opened the second comparison beside the saved Scene, and returned to the same result on Escape. The existing Material Maps input replay selected Normal, verified all seven files on Refresh and returned via Project outputs. All 1,079 locked desktop tests and 396 GPUI paint observations passed. The shader and actual Unity renderer were outside these fixtures.
+
+See `impact54/studio112p107-{build,desktop}.log` and `pass100/direct-upscale-p107/{replay/verified.json,replay/manual-upscale.png,material-regression/verified.json,paint.log}`. Signed payload SHA-256 `245c0f0bacbcc901e67bb0ab0b228800dc9b786869aa5e119363279eac70445e`. Coverage remains 129 of 175. Next is preserving the exact attached Unity shader render for Workflow Review.

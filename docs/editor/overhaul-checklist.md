@@ -668,7 +668,7 @@ The role tool can also open its recorded packed sheet from the producing Workflo
 
 The processed frame results also open from their Workflow event before packing. Native macOS input stepped both frames with Scene visible, verified the saved second pose after replacing a working PNG, and kept Review from responding to arrows while Scene had focus. The signed source passed 1,075 locked desktop tests and 396 GPUI paint checks. See pass100/animation-frames-p100k-native/verified.json.
 
-Texture Upscale records one before-and-after comparison for each successful input. The local role test kept two same-named textures distinct and reported a corrupt input between them. Native Workflow review selected the second comparison beside Scene, refused a changed PNG and returned to the same event. See `pass100/recorded-upscale-p106-native/replay/verified.json`.
+Texture Upscale records one before-and-after comparison for each successful input. The local role test kept two same-named textures distinct and reported a corrupt input between them. Native Workflow review selected the second comparison beside Scene, refused a changed PNG and returned to the same event. See `pass100/recorded-upscale-p106-native/replay/verified.json`. A separate signed Materials replay ran the local nearest-neighbour scaler directly on two same-named textures, preserved both sources and opened the second result in Review while Scene stayed visible. See `pass100/direct-upscale-p107/replay/verified.json`.
 
 **Acceptance**  Inventory diff has no unexplained omissions. Manual mode runs without Codex. No role gains privileges through a bundle.
 
