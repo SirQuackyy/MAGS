@@ -1284,7 +1284,7 @@ Pick a source → create variant → compare geometry and appearance → inspect
 
 Select a sprite or screen → preview sizes → inspect layout → compare → stage
 
-- [ ] Pixel grid, alpha, channel masks, nine-slice, atlas bleed, safe areas, localization stress and keyboard focus order.
+- [ ] Pixel grid, alpha, channel masks, nine-slice, atlas bleed, safe areas, localization stress and keyboard focus order. UI Flow now previews a draft wireframe and named layout findings beside Scene. Native pointer input covered 1920×1080, 2560×1080 and stale-draft recovery. Actual Unity typography, device sizes and focus order remain open. See `pass100/ui-flow-layout-p135`.
 - [ ] Inspect smallest and largest supported sizes and a long translation. Confirm transparent edges and tab order.
 
 ### Animation and rigging
@@ -1312,7 +1312,7 @@ Audition a candidate → compare with the current cue → loop → test in scene
 
 Select a line or shot → preview timing in context → change → scrub → round-trip
 
-- [ ] Story branch, speaker, subtitle wrapping, voice timing, camera tracks, waveforms and signals.
+- [ ] Story branch, speaker, subtitle wrapping, voice timing, camera tracks, waveforms and signals. Voice Dubbing can compare the selected saved translation and audition each available project clip. Signed native replay covered separate playback controls and missing data. Listening, timing and physical-device verification remain open.
 - [ ] Retain unsupported tracks and translated text. Switch language at the same playhead position.
 
 ### QA and accessibility testing
