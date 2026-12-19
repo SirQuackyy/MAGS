@@ -599,6 +599,7 @@ pub(super) struct Browser {
     vfx_playback: Option<vfx_playback::Playback>,
     atlas: atlas::State,
     motion: motion::State,
+    local_motion_files: Option<tempfile::TempDir>,
     sprite_task: Option<studio_core::engine::recorded_sprite::SpriteTask>,
     sheet_install: sheet_install::State,
     reference: Option<Photo>,
@@ -3787,6 +3788,28 @@ impl StudioApp {
             self.editor.outputs.motion.layouts = layouts;
             cx.notify();
         }
+    }
+
+    pub(in crate::app::editor) fn inspect_project_motion(
+        &mut self,
+        files: tempfile::TempDir,
+        sheets: Vec<(studio_core::tool_preview::Asset, studio_core::tool_preview::MotionLayout)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.output_root() else { return };
+        let (list, layouts): (Vec<_>, Vec<_>) = sheets.into_iter().map(|(asset, layout)| {
+            (Item {
+                root: files.path().to_owned(),
+                rel: asset.relative,
+                source: "Project motion snapshot",
+                review: None,
+                expected_sha: Some(asset.sha256),
+            }, layout)
+        }).unzip();
+        let Some(first) = list.first().cloned() else { return };
+        self.open_tool_set(root, list, first, cx);
+        self.editor.outputs.local_motion_files = Some(files);
+        self.set_saved_motion_layouts(layouts, cx);
     }
 
     pub(in crate::app) fn set_output_atlas(

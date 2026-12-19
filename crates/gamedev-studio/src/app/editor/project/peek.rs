@@ -11,6 +11,7 @@ use studio_core::blueprint::AssetKind;
 use studio_core::gitops::inspection::{self, Pointer};
 mod pointer;
 mod pivot;
+mod motion;
 #[cfg(debug_assertions)]
 mod shader_replay;
 
@@ -42,7 +43,7 @@ enum Preview {
     Unity(Arc<RenderImage>, String),
     Clip(Clip),
     Excerpt(String),
-    Media(tempfile::NamedTempFile, AssetKind, String),
+    Media(Arc<tempfile::NamedTempFile>, AssetKind, String),
     Pointer(Pointer),
     Note(String),
 }
@@ -148,7 +149,7 @@ fn read(root: &Path, rel: &Path, active: impl Fn() -> bool) -> Result<Preview> {
                 AssetKind::Audio
             };
             Ok(Preview::Media(
-                tmp,
+                Arc::new(tmp),
                 k,
                 sha.finalize().iter().map(|b| format!("{b:02x}")).collect(),
             ))
@@ -176,6 +177,7 @@ pub(super) struct Peek {
     unity_pivot: pivot::UnityPivot,
     handoff: pointer::Handoff,
     viewer: Option<Entity<AssetPreview>>,
+    motion: motion::State,
     pub(super) stamp: Option<Stamp>,
     pub(super) guid: Option<String>,
 }
@@ -340,6 +342,8 @@ impl Peek {
             .cursor_pointer()
             .text_color(rgb(0x9bc1ff))
             .hover(|d| d.bg(rgb(0x27416b)))
+            .tab_index(0)
+            .focus(|d| d.bg(rgb(0x27416b)))
             .child(title)
             .tooltip(crate::app::perf::tip(tip))
             .on_click(cx.listener(move |app, _, w, cx| {
@@ -529,6 +533,8 @@ impl Peek {
             .children(self.shader_tool(editor, false, cx))
             .children(self.shader_tool(editor, true, cx))
             .children(self.upscale_tool(editor, cx))
+            .children(self.motion_tool(editor, cx))
+            .children(self.motion.status().map(|status| label(status).px_1().text_xs()))
             .child(preview)
             .child(
                 row()
@@ -628,6 +634,7 @@ impl Editor {
             unity_pivot: Default::default(),
             handoff: Default::default(),
             viewer: None,
+            motion: Default::default(),
             stamp: None,
             guid: None,
         });
@@ -732,6 +739,7 @@ mod tests {
             unity_pivot: Default::default(),
             handoff: Default::default(),
             viewer: None,
+            motion: Default::default(),
             stamp: None,
             guid: None,
         }
