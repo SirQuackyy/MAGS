@@ -70,6 +70,32 @@ fn summary(measurement: &evidence::Measurement) -> String {
     }
 }
 
+fn texture_details(data: &Value) -> (Option<String>, Option<&str>) {
+    if data["type"] != "Texture2D" {
+        return (None, None);
+    }
+    let levels = data["mipLevels"].as_u64().map(|levels| match levels {
+        1 => "1 mip level".into(),
+        _ => format!("{levels} mip levels"),
+    });
+    (levels, data["graphicsFormat"].as_str())
+}
+
+fn texture_formats(current: Option<&str>, proposed: Option<&str>) -> Vec<String> {
+    match (current, proposed) {
+        (Some(current), Some(proposed)) if current == proposed => {
+            vec![format!("Both use {current}")]
+        }
+        (current, proposed) => [
+            current.map(|format| format!("Current: {format}")),
+            proposed.map(|format| format!("Proposed: {format}")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+    }
+}
+
 fn side(name: &str, photo: Option<&Photo>, report: Option<&evidence::Measurement>) -> Div {
     col()
         .flex_1()
@@ -86,7 +112,9 @@ fn side(name: &str, photo: Option<&Photo>, report: Option<&evidence::Measurement
                 .keys()
                 .filter(|name| !name.ends_with(".meta"))
                 .count();
+            let (mips, _) = texture_details(&measure.properties);
             d.child(div().text_xs().child(summary(measure)))
+                .when_some(mips, |d, text| d.child(label(text).text_xs()))
                 .when_some(measure.properties["widthMetres"].as_f64(), |d, width| {
                     d.child(label(format!("X width {width:.3} m")).text_xs())
                 })
@@ -213,6 +241,14 @@ impl StudioApp {
                             data.photo.as_ref(),
                             Some(&report.proposed),
                         )),
+                )
+                .children(
+                    texture_formats(
+                        report.current.as_ref().and_then(|side| texture_details(&side.properties).1),
+                        texture_details(&report.proposed.properties).1,
+                    )
+                    .into_iter()
+                    .map(|text| label(text).text_xs()),
                 )
                 .children(linked_imports(report))
                 .when_some(comparison.verified_triangle_limit(), |card, limit| {
@@ -353,6 +389,40 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exposes_only_saved_unity_texture_details() {
+        let old = json!({"type":"Texture2D","width":64,"height":64});
+        assert_eq!(texture_details(&old), (None, None));
+
+        let mipped = json!({"type":"Texture2D","mipLevels":7,"graphicsFormat":"RGBA_DXT5_UNorm"});
+        assert_eq!(
+            texture_details(&mipped),
+            (Some("7 mip levels".into()), Some("RGBA_DXT5_UNorm"))
+        );
+        let base_only = json!({"type":"Texture2D","mipLevels":1});
+        assert_eq!(texture_details(&base_only), (Some("1 mip level".into()), None));
+
+        let mesh = json!({"type":"GameObject","mipLevels":7,"graphicsFormat":"RGBA_DXT5_UNorm"});
+        assert_eq!(texture_details(&mesh), (None, None));
+    }
+
+    #[test]
+    fn keeps_formats_readable_without_merging_different_imports() {
+        assert_eq!(
+            texture_formats(Some("RGBA_DXT1_UNorm"), Some("RGBA_DXT1_UNorm")),
+            ["Both use RGBA_DXT1_UNorm"]
+        );
+        assert_eq!(
+            texture_formats(Some("RGBA_DXT1_UNorm"), Some("RGBA_DXT5_UNorm")),
+            ["Current: RGBA_DXT1_UNorm", "Proposed: RGBA_DXT5_UNorm"]
+        );
+        assert_eq!(
+            texture_formats(None, Some("RGBA_DXT5_UNorm")),
+            ["Proposed: RGBA_DXT5_UNorm"]
+        );
+        assert!(texture_formats(None, None).is_empty());
+    }
 
     #[test]
     fn import_budget_counts_shared_mesh_instances_and_handles_old_reports() {
