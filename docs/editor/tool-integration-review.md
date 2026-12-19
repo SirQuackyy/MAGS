@@ -4,6 +4,8 @@ MAGS engine-redesign audit against desktop source `d5086b4a3b1656c106fd21e8f4a12
 
 **191 registered tools · 66 stable destinations · eight roles.** The approved panel map, compiled MCP role grants and schemas, and desktop forms matched exactly. The catalog check sent only `tools/list` from a temporary project with disposable preferences. The MCP registration source matches the audited desktop revision. Details on groups, inputs and role grants are in [Studio tools and handoffs](tool-workflows.md) and [the compiled role inventory](role-inventory.json).
 
+The P200 inventory recheck reconciled the same 191 contracts, 66 destinations and eight roles using the existing role inventory and source. Per-tool execution and preview acceptance remain open. See [P200](ledger.md#recheck-dock-tab-transfer-and-inventory-on-the-signed-macos-build--p200).
+
 ## What the current desktop supports
 
 - Every registered ID has one searchable primary home. Open it from Tools or the palette and keep Scene visible. The shared Inspector edits typed inputs, validates the current payload, previews inputs, checks role and runtime requirements, and can add the reviewed payload to a draft. Opening a tool or inspecting a payload has no execution side effect. A workflow step keeps its own assigned role and ordering.
@@ -18,6 +20,7 @@ MAGS engine-redesign audit against desktop source `d5086b4a3b1656c106fd21e8f4a12
 - UI Flow renders a selected unsaved screen with the shared layout checker. Signed native input compared two sizes beside Scene, found overlapping controls, and cleared and regenerated the frame after a draft edit. The wireframe still needs matching Unity and device evidence.
 - Accessibility keeps the original screenshot beside one selectable simulation while Scene remains visible. Signed native input covered all four modes with a saved picture and no report write. Live Game and flash capture still require attached verification.
 - Playtests can open verified report files from completed AI runs and inspect saved recordings without starting a replay. Native recording review browsed captures and the log, blocked a same-size replacement and returned to the recording. Build Profiles links Android signing diagnostics to their settings and back without changing the project. The native workflow replay returned from the Console tool to the original recorded event.
+- Recorded animation sheets from Workflow and Project can be scrubbed beside Scene at each captured angle. The signed macOS checks selected the exact 0.750 s side pose. The Workflow check refused a replaced capture and returned to its original event. Live retargeting, pose edits and full Animator parity remain open.
 
 ## Implementation order
 
