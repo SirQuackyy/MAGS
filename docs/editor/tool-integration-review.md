@@ -182,7 +182,7 @@ Start from skeleton, rig or motion clip. Keep rig, pose, state graph and contact
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
-| `animation_contact_sheet_renderer` | Ordered frame tiles with time and root movement → inspect clip |
+| `animation_contact_sheet_renderer` | Workflow review opens the exact ordered contact sheets beside Scene, with sampled poses, times and loop seam. The local role renderer kept colliding clip names and overlapping requests distinct. Interactive clip scrubbing and Unity placement remain open. |
 | `animator_build` | State graph and renames, transition/condition diff → review controller |
 | `animator_inspect` | Controller and state inspector with reference paths → Animator draft |
 | `animator_spec` | Editable state graph with timing and edge conditions → Animator Build |
