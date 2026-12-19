@@ -187,7 +187,7 @@ Start from skeleton, rig or motion clip. Keep rig, pose, state graph and contact
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
-| `animation_contact_sheet_renderer` | Workflow review opens the exact ordered contact sheets beside Scene, with sampled poses, times and loop seam. The local role renderer kept colliding clip names and overlapping requests distinct. Interactive clip scrubbing and Unity placement remain open. |
+| `animation_contact_sheet_renderer` | Workflow review opens the exact ordered contact sheets beside Scene, with sampled poses, times and loop seam. The local role renderer kept colliding clip names and overlapping requests distinct. Project opens a selected embedded GLB in the same dock with a private CPU-rendered clip sheet or turntable. Signed macOS input verified both paths with Scene visible and no new task or review. Interactive clip scrubbing and Unity placement remain open. |
 | `animator_build` | State graph and renames, transition/condition diff → review controller |
 | `animator_inspect` | Attached read opens the exact controller in the Animator dock with its graph, reference paths and proposed spec destination. Signed native input closed once without writes, then explicitly saved the reviewed spec without changing Unity assets. Multi-layer import and runtime playback still need acceptance. |
 | `animator_spec` | Editable state graph with timing and edge conditions → Animator Build |
