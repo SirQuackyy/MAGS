@@ -69,11 +69,11 @@ Start from time box or prototype. Keep scope board and playable milestones in vi
 
 #### Scene dressing · `scene-dressing`
 
-Start from scene selection or placement volume. Keep placement ghosts and occupancy map in view. Inspector covers density, seed and exclusions.
+Start from a named collider or a selected room with a saved Unity ID. The dock keeps the top-down plan beside Scene. Step through props to highlight each placement and inspect its exact prefab and transform. The tool panel controls density, seed and prop groups. Applying a reviewed plan uses the active scene revision, requests one Unity Undo group and leaves Save to the author. In-Scene ghosts and occupancy overlays remain open.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
-| `dressing_apply` | Ghost placements with accepted/rejected counts → apply a reviewed set |
+| `dressing_apply` | Selectable placement map → exact-plan Unity apply with Undo, or a refreshed probe if the scene changed |
 | `dressing_plan` | Density overlay with exclusions and seed controls → Dressing Apply |
 | `dressing_probe` | Ground clearance and rejected placement reasons → Dressing Plan |
 | `prop_scatter` | Seeded transform ghosts with density and occupancy toggles → Dressing Review |

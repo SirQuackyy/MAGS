@@ -85,10 +85,10 @@ Approved home **Home / Projects** · Pages 01 · M10
 
 Approved home **Tools / World** · Pages 02 11 · M14 M16
 
-- **Start from** Scene selection or placement volume.
-- **Center** Placement ghosts and occupancy map.
-- **Inspector** Density, seed and exclusions.
-- **Continue to** Environment or Lighting.
+- **Start from** A saved Unity selection or named bounds object in the active scene.
+- **Center** Keep Scene beside the placement map and step through the proposed props. Each shows the prefab and transform Unity will receive.
+- **Inspector** Edit density, seed and prop groups in the Scene Dressing panel.
+- **Continue to** Apply the reviewed plan in Unity, or pin the map and open Environment or Lighting.
 
 | Individual tool | Advertised roles | Required inputs by schema |
 |---|---|---|
