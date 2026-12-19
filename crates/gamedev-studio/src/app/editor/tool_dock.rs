@@ -249,6 +249,13 @@ impl Dock {
         self.visit_token = std::sync::Arc::new(());
     }
 
+    pub(super) fn recover_front_tabs(&mut self, previous: &Self, placements: [Placement; 3]) {
+        for mode in [Mode::Studio, Mode::Playtest, Mode::Review] {
+            let placement = placements[mode as usize];
+            self.restore_pages(mode, placement, previous.remembered_pages(mode, placement));
+        }
+    }
+
     fn page(&self, mode: Mode, placement: Placement, group: tabs::TabGroup) -> Option<Tab> {
         let tabs = placement.tab_list(group);
         self.pages[mode as usize][group as usize].filter(|&tab| tabs.has(tab))
@@ -277,6 +284,40 @@ impl Dock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reconnect_keeps_front_tabs_by_mode_and_group_but_expires_input() {
+        use tabs::TabGroup;
+
+        let mut placements = [Placement::default(); 3];
+        placements[0].tabs.set(Tab::Lighting, true);
+        placements[0].tabs.set(Tab::Materials, true);
+        placements[0].context_tabs.set(Tab::Vfx, true);
+        placements[1].tabs.set(Tab::Lighting, true);
+        let mut previous = Dock::default();
+        previous.remember_page(Mode::Studio, placements[0], Tab::Materials);
+        previous.remember_page(Mode::Studio, placements[0], Tab::Vfx);
+        previous.remember_page(Mode::Playtest, placements[1], Tab::Lighting);
+        previous.select_scene();
+        placements[0].context_tabs.set(Tab::Vfx, false);
+
+        let mut reconnected = Dock::default();
+        reconnected.recover_front_tabs(&previous, placements);
+        assert_eq!(
+            reconnected.remembered_pages(Mode::Studio, placements[0])[TabGroup::Tool as usize],
+            Some(Tab::Materials)
+        );
+        assert_eq!(
+            reconnected.remembered_pages(Mode::Studio, placements[0])[TabGroup::Context as usize],
+            None
+        );
+        assert_eq!(
+            reconnected.remembered_pages(Mode::Playtest, placements[1])[TabGroup::Tool as usize],
+            Some(Tab::Lighting)
+        );
+        assert!(!reconnected.scene_focus);
+        assert!(!std::sync::Arc::ptr_eq(&previous.visit_token, &reconnected.visit_token));
+    }
+
     #[test]
     fn each_mode_remembers_pinned_pages_and_falls_back_after_a_transfer() {
         use tabs::TabGroup;

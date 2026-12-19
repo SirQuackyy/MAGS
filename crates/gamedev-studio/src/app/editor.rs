@@ -1723,6 +1723,9 @@ impl StudioApp {
                 next.split = e.split;
                 next.right = e.right;
                 next.layouts = e.layouts;
+                if !owner_changed {
+                    next.dock.recover_front_tabs(&e.dock, next.layouts.tools);
+                }
                 next.maximized = e.maximized;
                 next.bottom = e.bottom;
             } else {
