@@ -2,7 +2,7 @@
 use super::*;
 use std::path::{Component, Path};
 
-fn argument(tool: &str, field: &str, path: &Path) -> Option<String> {
+pub(super) fn argument(tool: &str, field: &str, path: &Path) -> Option<String> {
     let ext: &[&str] = match (tool, field) {
         ("mesh_budget_and_rig_auditor", "path") => &["glb", "gltf", "fbx"],
         ("animation_contact_sheet_renderer", "path") => &["glb", "fbx"],

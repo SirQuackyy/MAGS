@@ -328,7 +328,6 @@ fn current_render<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-use crate::app::editor::outputs::shader::Status;
 
     #[test]
     fn comparison_uses_identical_procedural_rig_and_ignores_the_material() {

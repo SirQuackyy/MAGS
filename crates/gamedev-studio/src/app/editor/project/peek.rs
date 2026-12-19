@@ -15,13 +15,13 @@ mod pivot;
 mod shader_replay;
 
 #[derive(PartialEq, Eq, Clone, Debug)]
-pub(super) struct Stamp {
+pub(in crate::app::editor) struct Stamp {
     bytes: u64,
     modified: SystemTime,
     #[cfg(unix)]
     change: (u64, i64, i64),
 }
-pub(super) fn stamp(root: &Path, rel: &Path) -> Option<Stamp> {
+pub(in crate::app::editor) fn stamp(root: &Path, rel: &Path) -> Option<Stamp> {
     let path = outputs::project_path(root, rel).ok()?;
     let meta = path.symlink_metadata().ok()?;
     if !meta.is_file() {
@@ -276,7 +276,7 @@ impl Peek {
     pub(super) fn current(&self, token: &Weak<()>) -> bool {
         token.ptr_eq(&Arc::downgrade(&self.request))
     }
-    fn shader_tool(&self, editor: &Editor, cx: &mut Context<StudioApp>) -> Option<gpui::Stateful<Div>> {
+    fn shader_tool(&self, editor: &Editor, check_source: bool, cx: &mut Context<StudioApp>) -> Option<gpui::Stateful<Div>> {
         let suffix = self.path.extension()?.to_str()?;
         if !["mat", "shader"].iter().any(|kind| suffix.eq_ignore_ascii_case(kind))
             || self.preview.is_none()
@@ -284,6 +284,14 @@ impl Peek {
         {
             return None;
         }
+        if check_source && !suffix.eq_ignore_ascii_case("shader") {
+            return None;
+        }
+        let (id, title, target, tip) = if check_source {
+            ("project-open-shader-check", "Open Shader Check ↗", "shader_check", "Inspect shader source and platform budgets in Materials")
+        } else {
+            ("project-open-shader-preview", "Open Shader Preview ↗", "shader_preview", "Open Materials with this Project selection available as input")
+        };
         let (path, request) = editor.project.tool_selection()?;
         if path != self.path || !self.current(&request) {
             return None;
@@ -291,7 +299,7 @@ impl Peek {
         let root = editor.link.as_ref()?.root.clone();
         let path = self.path.clone();
         let button = div()
-            .id("project-open-shader-preview")
+            .id(id)
             .px_1()
             .h(px(22.))
             .flex_none()
@@ -300,8 +308,8 @@ impl Peek {
             .cursor_pointer()
             .text_color(rgb(0x9bc1ff))
             .hover(|d| d.bg(rgb(0x27416b)))
-            .child("Open Shader Preview ↗")
-            .tooltip(crate::app::perf::tip("Open Materials with this Project selection available as input"))
+            .child(title)
+            .tooltip(crate::app::perf::tip(tip))
             .on_click(cx.listener(move |app, _, w, cx| {
                 if !w.is_window_active()
                     || !app.editor_visible()
@@ -311,9 +319,9 @@ impl Peek {
                 {
                     return;
                 }
-                app.editor_command(Command::Locate(Tab::Materials, "shader_preview"), cx);
+                app.editor_command(Command::Locate(Tab::Materials, target), cx);
             }));
-        Some(routes::measure_tool("project-open-shader-preview", true, button, cx))
+        Some(routes::measure_tool(id, true, button, cx))
     }
 
     pub(super) fn render(&self, pinned: bool, can_move: bool, editor: &Editor, cx: &mut Context<StudioApp>) -> Div {
@@ -487,7 +495,8 @@ impl Peek {
                 let status = shader_replay::measured("project-shader-status", status, cx);
                 d.child(status)
             })
-            .children(self.shader_tool(editor, cx))
+            .children(self.shader_tool(editor, false, cx))
+            .children(self.shader_tool(editor, true, cx))
             .child(preview)
             .child(
                 row()

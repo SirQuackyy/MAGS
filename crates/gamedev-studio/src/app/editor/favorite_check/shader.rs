@@ -5,6 +5,7 @@ use std::path::Path;
 
 const MATERIAL: &str = "Assets/Amber.mat";
 const CANDIDATE: &str = "Assets/Iron.mat";
+const SOURCE: &str = "Assets/MagsSourceCheck.shader";
 
 fn marked(app: &StudioApp) -> Option<&PathBuf> {
     app.editor.lab.as_ref().filter(|root| {
@@ -45,7 +46,9 @@ impl StudioApp {
 }
 
 async fn exercise(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -> Result<()> {
-    let from_project = std::env::var_os("MAGS_CHECK_SHADER_FROM_PROJECT").is_some();
+    let check_source = std::env::var_os("MAGS_CHECK_SHADER_SOURCE").is_some();
+    let from_project = check_source || std::env::var_os("MAGS_CHECK_SHADER_FROM_PROJECT").is_some();
+    let asset = if check_source { SOURCE } else { MATERIAL };
     let start = Instant::now();
     let (window, root) = loop {
         cx.background_executor()
@@ -56,12 +59,12 @@ async fn exercise(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -
             "fixture did not attach"
         );
         if let Some(ready) = this.update(cx, |app, cx| {
-            if !attached(app) || !app.editor.files.iter().any(|p| p == Path::new(MATERIAL)) {
+            if !attached(app) || !app.editor.files.iter().any(|p| p == Path::new(asset)) {
                 return None;
             }
             let window = app.editor.windows.main?;
             let root = marked(app)?.clone();
-            app.editor.inspect_asset(PathBuf::from(MATERIAL), cx);
+            app.editor.inspect_asset(PathBuf::from(asset), cx);
             app.editor_command(Command::Still, cx);
             if from_project {
                 app.editor_command(Command::Panel(Panel::Project), cx);
@@ -77,6 +80,21 @@ async fn exercise(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -
         cx.activate(true);
         w.activate_window();
     })?;
+    if check_source {
+        let from = this.update(cx, |app, _| app.tab)?;
+        click(this, cx, window, "project-open-shader-check", from).await?;
+        click(this, cx, window, "form-open", Tab::Materials).await?;
+        click(this, cx, window, "project-file", Tab::Materials).await?;
+        click(this, cx, window, "form-shader-check", Tab::Materials).await?;
+        wait_for(this, cx, "source check or Scene still unavailable", |app| {
+            app.editor.still.is_some() && app.editor.tool_form.as_ref()
+                .and_then(|form| form.lab_shader_source()) == Some((true, 2))
+        }).await?;
+        println!("MAGS_SHADER_SOURCE_PREVIEW");
+        cx.background_executor().timer(Duration::from_secs(8)).await;
+        println!("MAGS_SHADER_SOURCE_PASS");
+        return Ok(());
+    }
     if from_project {
         let from = this.update(cx, |app, _| app.tab)?;
         click(this, cx, window, "project-open-shader-preview", from).await?;

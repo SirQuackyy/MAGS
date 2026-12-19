@@ -6,6 +6,7 @@ mod clip;
 mod input;
 mod organize;
 mod peek;
+pub(super) use peek::stamp as file_stamp;
 mod selection;
 pub(super) mod settings;
 mod thumbnail;
