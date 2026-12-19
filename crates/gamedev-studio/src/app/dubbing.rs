@@ -214,6 +214,7 @@ impl StudioApp {
                     .child(text.unwrap_or_else(|| empty.into())))
         };
         div().flex().flex_col().gap_2().p_2().rounded_md().bg(rgb(PANEL2)).border_1().border_color(rgb(BORDER))
+            .child(self.nav.sections.heading("Line preview", "Line preview"))
             .when_some(self.dub_ui.playback_error.clone(), |card, error| card.child(div().text_xs().text_color(rgb(WARN)).child(error)))
             .child(div().flex().flex_wrap().gap_2().items_center()
                 .child(div().text_sm().text_color(rgb(TEXT)).child(format!("{} · {}", row.speaker, row.line_id)))
