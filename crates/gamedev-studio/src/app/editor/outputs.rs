@@ -16,6 +16,7 @@ mod audio_keys;
 mod model_uv_input;
 #[cfg(debug_assertions)]
 mod clip_grid_input;
+mod channels;
 mod comparison;
 #[cfg(debug_assertions)]
 mod order_input;
@@ -602,6 +603,7 @@ pub(super) struct Browser {
     shader_pair: Option<ShaderPair>,
     shader_capture_status: Option<shader::Status>,
     repeat: repeat::Repeat,
+    channels: channels::Channels,
     crisp: bool,
     #[cfg(debug_assertions)]
     cell_counts: std::rc::Rc<std::cell::Cell<[usize; 2]>>,
@@ -703,6 +705,7 @@ impl Browser {
         self.drag = None;
     }
     fn release(&mut self, cx: &mut Context<StudioApp>) {
+        self.channels.clear(cx);
         self.atlas = Default::default();
         self.sheet_install = Default::default();
         self.report = Default::default();
@@ -1565,9 +1568,10 @@ fn photographic(
     if b.background == 2 {
         stage = stage.child(checkerboard());
     }
+    let pair = b.pick_sources();
     let mut display = |image: &Photo, side: usize| match &mut view {
         Some(view) => view.display(side, b),
-        None => repeat::Grid::display(b, image, (w, h), repeat),
+        None => repeat::Grid::display(b, image, (w, h), repeat, b.channels.image(pair, image, side)),
     };
     stage = stage.child(display(p, 1));
     let atlas_region = atlas::Region::for_photo(b, p, (w, h), repeat, compare.is_some());
@@ -1947,7 +1951,9 @@ impl StudioApp {
         // Give a tall, narrow image dock a second toolbar row. Keep the
         // canvas and its probe footer usable in the short lower dock.
         let split_toolbar = photo.is_some() && (220.0..510.0).contains(&w) && height >= 385.;
+        let channel_controls = photo.is_some_and(|p| channels::available(b, p));
         let toolbar_height = if split_toolbar { 68. } else { 36. };
+        let toolbar_height = toolbar_height + if channel_controls { 28. } else { 0. };
         let h = (height - 37. - 31. - 44. - toolbar_height - 33.).max(40.);
         let entry = b.chosen.as_ref();
         let filtered = b
@@ -2683,6 +2689,7 @@ impl StudioApp {
                         let b = &mut s.editor.outputs;
                         let current = b.loaded.as_ref().and_then(|l| l.photo.as_ref());
                         b.picked = None;
+                        b.channels.clear(cx);
                         if let Some(old) = b.reference.take() {
                             if !current.is_some_and(|p| Arc::ptr_eq(&p.image, &old.image))
                                 && !b.loaded.as_ref().is_some_and(|l| {
@@ -3004,6 +3011,9 @@ impl StudioApp {
             )
             .when_some(extra_controls, |center, actions| {
                 center.child(div().id("asset-image-actions").h(px(32.)).flex_none().overflow_x_scroll().child(actions))
+            })
+            .when(channel_controls, |center| {
+                center.child(div().h(px(28.)).flex_none().child(channels::controls(b, &scope, cx)))
             })
             .child(body)
             .child(footer);

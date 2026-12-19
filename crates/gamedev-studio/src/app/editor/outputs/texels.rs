@@ -63,6 +63,7 @@ struct Layer {
     x: Vec<Span>,
     y: Vec<Span>,
     stride: usize,
+    plane: channels::Plane,
 }
 
 impl Layer {
@@ -72,6 +73,7 @@ impl Layer {
         clip: (f32, f32),
         height: f32,
         budget: &mut usize,
+        plane: channels::Plane,
     ) -> Option<Self> {
         let size = p.image.size(0);
         let (w, h) = (usize::from(size.width), usize::from(size.height));
@@ -90,6 +92,7 @@ impl Layer {
             x,
             y,
             stride,
+            plane,
         })
     }
 
@@ -102,7 +105,7 @@ impl Layer {
                 // Validated dimensions and immutable selected buffer. No
                 // premultiplication, even for a nearly transparent swatch.
                 let i = y.index * self.stride + 4 * x.index;
-                let rgba = u32::from_be_bytes([data[i + 2], data[i + 1], data[i], data[i + 3]]);
+                let rgba = self.plane.texel(&data[i..i + 4]);
                 if rgba & 255 != 0 {
                     draw(x, y, rgba);
                 }
@@ -139,13 +142,14 @@ impl View {
         {
             return None;
         }
+        let plane = b.channels.plane(b.pick_sources());
         let mut budget = MAX_CELLS;
         let mut layers = [None, None];
         for (side, photo, clip) in [(0, other, (0., split)), (1, Some(p), (split, area.0))] {
             if clip.1 > clip.0 {
                 let image = photo?;
                 let grid = Grid::new(image, area, zoom, offset, mode)?;
-                layers[side] = Some(Layer::new(image, grid, clip, area.1, &mut budget)?);
+                layers[side] = Some(Layer::new(image, grid, clip, area.1, &mut budget, plane)?);
             }
         }
         let visible = layers

@@ -145,7 +145,9 @@ impl Grid {
         ))
     }
 
-    pub(super) fn display(b: &Browser, p: &Photo, area: (f32, f32), mode: Repeat) -> Div {
+    pub(super) fn display(
+        b: &Browser, p: &Photo, area: (f32, f32), mode: Repeat, image: Arc<RenderImage>,
+    ) -> Div {
         // Keep the full canvas width even when the left side is clipped.
         let mut layer = div()
             .absolute()
@@ -162,7 +164,7 @@ impl Grid {
                         continue;
                     }
                     layer = layer.child(
-                        img(p.image.clone())
+                        img(image.clone())
                             .absolute()
                             .left(px(left))
                             .top(px(top))
