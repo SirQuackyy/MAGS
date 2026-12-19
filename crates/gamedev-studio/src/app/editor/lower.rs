@@ -3,6 +3,7 @@ use super::shell::{col, label, row};
 use super::*;
 use crate::widgets::{InputEvent, TextInput};
 use gpui::Div;
+pub(super) mod source;
 
 // Keep a bounded history independent of the number of rows we paint per frame.
 pub(super) const CONSOLE_LIMIT: usize = 500;
@@ -30,6 +31,7 @@ pub(super) struct Search {
     cursor: usize,
     focus: Option<bool>,
     detail: Option<usize>,
+    source: Option<source::Preview>,
     // Filtering long stack traces on every camera frame is needlessly expensive.
     console_hits: std::cell::RefCell<Option<Vec<usize>>>,
     scroll: gpui::ScrollHandle,
@@ -68,12 +70,18 @@ impl Search {
     }
     pub(super) fn fresh_console(&mut self) {
         self.console_hits.get_mut().take();
+        self.source = None;
         if self.panel == Some(Panel::Project) {
             return;
         }
         self.detail = None;
         self.cursor = 0;
         self.scroll.scroll_to_item(0);
+    }
+
+    fn toggle_detail(&mut self, record: usize) {
+        self.detail = (self.detail != Some(record)).then_some(record);
+        self.source = None;
     }
 }
 
@@ -182,6 +190,7 @@ impl Editor {
                 search.cursor = 0;
                 search.scroll.scroll_to_item(0);
                 search.detail = None;
+                search.source = None;
                 if app.editor.lower == Panel::Project {
                     app.editor.project.close_preview(cx);
                 }
@@ -213,7 +222,7 @@ impl Editor {
                 InputEvent::Submit(_) => {
                     if let Some(&i) = visible.get(e.search.cursor) {
                         if panel == Panel::Console {
-                            e.search.detail = (e.search.detail != Some(i)).then_some(i);
+                            e.search.toggle_detail(i);
                         } else {
                             let path = e.files[i].clone();
                             if e.project.selected() == Some(path.as_path()) && e.project.has_pointer() {
@@ -355,6 +364,7 @@ impl Editor {
                 .id("unity-console")
                 .track_scroll(&self.search.scroll)
                 .flex_1()
+                .min_h_0()
                 .overflow_y_scroll()
                 .p_1();
             for (n, &i) in visible.iter().enumerate().skip(first).take(size) {
@@ -393,13 +403,15 @@ impl Editor {
                                     )
                                     .child(label(if expanded { "⌃" } else { "⌄" }))
                                     .on_click(cx.listener(move |app, _, _, cx| {
-                                        let search = &mut app.editor.search;
-                                        search.detail = (!expanded).then_some(i);
+                                        app.editor.search.toggle_detail(i);
                                         cx.notify();
                                     })),
                             )
                             .when(expanded, |d| {
-                                d.child(div().px_3().py_2().bg(rgb(0x14171c)).child(msg.to_owned()))
+                                d.when_some(self.console_sources.get(i).and_then(Option::as_ref), |d, location| {
+                                        d.child(self.console_source_row(i, location, cx))
+                                    })
+                                    .child(div().px_3().py_2().bg(rgb(0x14171c)).child(msg.to_owned()))
                             }),
                     );
             }

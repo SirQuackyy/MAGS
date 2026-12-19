@@ -720,6 +720,7 @@ pub(super) struct Editor {
     search: lower::Search,
     message: String,
     console: Vec<String>,
+    console_sources: Vec<Option<lower::source::Location>>,
     console_sample: Option<draft_context::Diagnostics>,
     picture: Option<Picture>,
     preview_gate: PreviewGate,
@@ -1350,7 +1351,7 @@ impl Editor {
                     }
                     Operation::Console => {
                         self.search.fresh_console();
-                        self.console = v["entries"]
+                        (self.console, self.console_sources) = v["entries"]
                             .as_array()
                             .into_iter()
                             .flatten()
@@ -1359,12 +1360,15 @@ impl Editor {
                                 let level = r["level"].as_str().unwrap_or("log");
                                 let message = r["message"].as_str().unwrap_or("");
                                 let stack = r["stack"].as_str().unwrap_or("");
-                                format!("{level}   {message}\n{stack}")
+                                let text = format!("{level}   {message}\n{stack}")
                                     .chars()
                                     .take(16000)
-                                    .collect()
+                                    .collect();
+                                let source = r["utcMs"].as_u64().and_then(|utc_ms|
+                                    lower::source::Location::from_console(message, stack, utc_ms));
+                                (text, source)
                             })
-                            .collect();
+                            .unzip();
                         self.console_sample = draft_context::Diagnostics::snapshot(&self.state["epoch"], &self.console);
                     }
                     Operation::Tests => {

@@ -15,9 +15,9 @@ pub(super) struct Selection {
     finding: code_health::Finding,
 }
 
-pub(super) struct Line {
-    number: usize,
-    text: String,
+pub(in crate::app) struct Line {
+    pub(in crate::app) number: usize,
+    pub(in crate::app) text: String,
 }
 
 fn source_path(root: &Path, relative: &str) -> Result<PathBuf, &'static str> {
@@ -33,7 +33,17 @@ fn read(
     finding: &code_health::Finding,
     started: SystemTime,
 ) -> Result<Vec<Line>, &'static str> {
-    let path = source_path(root, &finding.file)?;
+    excerpt(root, &finding.file, finding.line, started, CHANGED)
+}
+
+pub(in crate::app) fn excerpt(
+    root: &Path,
+    relative: &str,
+    line: usize,
+    observed: SystemTime,
+    changed: &'static str,
+) -> Result<Vec<Line>, &'static str> {
+    let path = source_path(root, relative)?;
     if !path
         .extension()
         .and_then(|ext| ext.to_str())
@@ -50,8 +60,8 @@ fn read(
     let unavailable = "The source file could not be read.";
     let meta = file.metadata().map_err(|_| unavailable)?;
     let modified = meta.modified().map_err(|_| unavailable)?;
-    if modified > started {
-        return Err(CHANGED);
+    if modified > observed {
+        return Err(changed);
     }
     if meta.len() > SOURCE_LIMIT {
         return Err("The source file exceeds the 1 MiB preview limit.");
@@ -67,12 +77,12 @@ fn read(
         || current.len() != meta.len()
         || current.modified().map_err(|_| unavailable)? != modified
     {
-        return Err(CHANGED);
+        return Err(changed);
     }
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| "The source file is outside the UTF-8 preview format.")?;
-    let first = finding.line.saturating_sub(CONTEXT).max(1);
-    let last = finding.line.saturating_add(CONTEXT);
+    let first = line.saturating_sub(CONTEXT).max(1);
+    let last = line.saturating_add(CONTEXT);
     let mut found = false;
     let lines = text
         .lines()
@@ -80,7 +90,7 @@ fn read(
         .skip(first - 1)
         .take(last - first + 1)
         .map(|(text, number)| {
-            found |= number == finding.line;
+            found |= number == line;
             let mut chars = text.chars();
             let mut text: String = chars
                 .by_ref()
@@ -102,7 +112,7 @@ fn read(
         .collect();
     found
         .then_some(lines)
-        .ok_or("The reported line is unavailable. Run Code Health again.")
+        .ok_or("The reported line is unavailable in this file.")
 }
 
 impl StudioApp {

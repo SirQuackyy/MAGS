@@ -15,7 +15,7 @@ use studio_core::perf::fmt_bytes;
 /// Findings shown before "Show more".
 const PAGE: usize = 60;
 
-mod source;
+pub(super) mod source;
 
 #[derive(Default)]
 pub(super) struct HealthUi {
