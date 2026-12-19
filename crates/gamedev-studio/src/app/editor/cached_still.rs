@@ -217,7 +217,7 @@ mod tests {
     }
 
     #[test]
-    fn offline_capture_excludes_newer_frame_sets_in_the_shared_shots_folder() {
+    fn offline_capture_excludes_tool_renders_and_newer_frame_sets() {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("Library/AgentBridge/shots");
         std::fs::create_dir_all(&folder).unwrap();
@@ -231,6 +231,10 @@ mod tests {
             image::RgbaImage::from_pixel(4, 4, image::Rgba([9, 8, 7, 255]))
                 .save(folder.join(format!("sample_{i:02}.png"))).unwrap();
         }
+        let shader_renders = root.path().join("Library/AgentBridge/shader-previews");
+        std::fs::create_dir_all(&shader_renders).unwrap();
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([4, 5, 6, 255]))
+            .save(shader_renders.join("preview.png")).unwrap();
         let scene = latest(root.path()).unwrap();
         assert_eq!(&scene.image.as_bytes(0).unwrap()[..4], &[3, 2, 1, 255]);
     }
@@ -256,6 +260,7 @@ mod tests {
             project: PathBuf::new(),
             epoch: modern.then(|| "epoch".into()),
             screenshot,
+            shader_preview: false,
         }));
         if modern {
             e.received(Reply::Snapshot(

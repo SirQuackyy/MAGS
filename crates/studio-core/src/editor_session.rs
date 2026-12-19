@@ -189,6 +189,32 @@ impl EditorSession {
         bail!("Unity is not ready. Reconnect to refresh.")
     }
 
+    /// Render once on the Editor displayed by Materials, with no batch fallback.
+    pub async fn render_shader_preview(
+        project: &Path,
+        pid: u32,
+        epoch: &str,
+        mut args: Value,
+    ) -> Result<crate::tool_preview::Asset> {
+        let session = Self::attach(project).await?;
+        ensure!(!epoch.is_empty() && session.pid == pid && session.epoch.as_deref() == Some(epoch),
+            "Unity connection changed. Refresh before rendering.");
+        ensure!(session.supports("shader_preview"), "Shader rendering requires a newer AgentBridge.");
+        ensure!(!session.validate()?.is_playing, "Stop Play Mode before rendering.");
+        ensure!(args.is_object(), "Invalid shader preview inputs");
+        args["editorEpoch"] = json!(epoch);
+        let options = CallOptions {
+            timeout: Duration::from_secs(45),
+            allow_batch: false,
+            ..Default::default()
+        };
+        let reply = session.bridge.call_interactive("shader_preview", args, &options).await?;
+        let id = reply.id.clone();
+        let result = reply.into_result()?;
+        let shot = Path::new(result["path"].as_str().context("Unity returned no shader image")?);
+        crate::tool_preview::direct_shader_preview(&session.bridge.project, &id, shot)
+    }
+
     pub async fn request(&self, name: &str, mut args: Value) -> Result<Value> {
         ensure!(
             name != "editor_objects" || !Self::scene_dialog(&args),

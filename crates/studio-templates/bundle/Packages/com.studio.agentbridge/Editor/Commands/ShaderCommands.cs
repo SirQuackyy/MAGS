@@ -112,6 +112,16 @@ namespace Studio.AgentBridge
         [CliCommand("shader_preview", Description = "Render a shader or material on a sphere/cube/quad/project mesh in a temporary preview scene to a PNG.")]
         public static object Preview(JObject args)
         {
+            // An epoch identifies an explicit desktop request. Managed role previews
+            // retain their established execution and fallback policy.
+            if (args["editorEpoch"] != null)
+            {
+                if (args["editorEpoch"].Type != JTokenType.String || (string)args["editorEpoch"] != Bridge.Epoch)
+                    throw new CliException("Editor session changed. Refresh before continuing.");
+                if (Application.isBatchMode || EditorApplication.isPlayingOrWillChangePlaymode)
+                    throw new CliException("Stop Play Mode before rendering a Materials preview.");
+            }
+
             int size = Mathf.Clamp(CliArgs.Int(args, "size", 512), 64, 2048);
             string background = CliArgs.Str(args, "background", "#2B2D31");
             if (!ColorUtility.TryParseHtmlString(background, out Color bg)) throw new CliException("background must be \"#RRGGBB\"");
@@ -128,7 +138,7 @@ namespace Studio.AgentBridge
             float meshYaw = CliArgs.Float(args, "rotation", 0f);
 
             Material material = null;
-            bool temporaryMaterial = false;
+            Shader previewShader = null;
             string materialPath = CliArgs.Str(args, "material");
             string shaderArg = CliArgs.Str(args, "shader");
             if (!string.IsNullOrEmpty(materialPath))
@@ -139,12 +149,10 @@ namespace Studio.AgentBridge
             }
             else if (!string.IsNullOrEmpty(shaderArg))
             {
-                Shader shader = shaderArg.EndsWith(".shader", StringComparison.OrdinalIgnoreCase)
+                previewShader = shaderArg.EndsWith(".shader", StringComparison.OrdinalIgnoreCase)
                     ? AssetDatabase.LoadAssetAtPath<Shader>(ProjectPaths.NormalizeAssetPath(shaderArg))
                     : Shader.Find(shaderArg);
-                if (shader == null) throw new CliException("shader not found: " + shaderArg);
-                material = new Material(shader) { hideFlags = HideFlags.HideAndDontSave, name = "StudioPreview" };
-                temporaryMaterial = true;
+                if (previewShader == null) throw new CliException("shader not found: " + shaderArg);
             }
             else
             {
@@ -162,19 +170,25 @@ namespace Studio.AgentBridge
 
             string id = Bridge.CurrentRequestId;
             if (!BridgeRequest.IsSafeId(id)) id = Guid.NewGuid().ToString("N");
-            Directory.CreateDirectory(BridgePaths.Shots);
-            string outPath = Path.Combine(BridgePaths.Shots, id + ".png");
+            string previews = BridgePaths.ShaderPreviews;
+            Directory.CreateDirectory(previews);
+            string outPath = Path.Combine(previews, id + ".png");
             AtomicFile.TryDelete(outPath);
 
-            Scene scene = EditorSceneManager.NewPreviewScene();
+            Scene scene = default;
             var created = new List<GameObject>();
+            string shaderName = material != null && material.shader != null ? material.shader.name : previewShader?.name;
             try
             {
+                scene = EditorSceneManager.NewPreviewScene();
+                if (previewShader != null)
+                    material = new Material(previewShader) { hideFlags = HideFlags.HideAndDontSave, name = "StudioPreview" };
+
                 GameObject Make(string name, params Type[] components)
                 {
                     GameObject go = EditorUtility.CreateGameObjectWithHideFlags(name, HideFlags.HideAndDontSave, components);
-                    SceneManager.MoveGameObjectToScene(go, scene);
                     created.Add(go);
+                    SceneManager.MoveGameObjectToScene(go, scene);
                     return go;
                 }
 
@@ -219,12 +233,12 @@ namespace Studio.AgentBridge
                 {
                     if (go != null) UnityEngine.Object.DestroyImmediate(go);
                 }
-                EditorSceneManager.ClosePreviewScene(scene);
-                if (temporaryMaterial) UnityEngine.Object.DestroyImmediate(material);
+                if (previewShader != null && material != null) UnityEngine.Object.DestroyImmediate(material);
+                if (scene.IsValid()) EditorSceneManager.ClosePreviewScene(scene);
             }
 
             JObject result = ScreenshotCommand.Result(outPath, size, size, "shader_preview");
-            result["shader"] = material != null && material.shader != null ? material.shader.name : shaderArg;
+            result["shader"] = shaderName;
             result["material"] = materialPath;
             result["mesh"] = meshArg;
             return result;

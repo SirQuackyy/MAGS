@@ -9,6 +9,7 @@ mod localization;
 mod project_file;
 mod required;
 mod rig;
+mod shader;
 mod sound;
 
 use super::{
@@ -75,6 +76,7 @@ pub(in crate::app::editor) struct Form {
     rig: Option<Result<rig::Report, &'static str>>,
     localization: Option<Result<localization::Preview, &'static str>>,
     sound: Option<sound::Preview>,
+    shader: shader::Draft,
     preview_key: Arc<()>,
     note: &'static str,
 }
@@ -163,7 +165,9 @@ impl Form {
                         .as_mut()
                         .filter(|f| observed.ptr_eq(&Arc::downgrade(&f.key)))
                     {
-                        if form.shown.is_some() && form.payload(cx).ok() != form.shown {
+                        let payload = form.payload(cx).ok();
+                        form.shader.observe(payload.as_deref());
+                        if form.shown.is_some() && payload != form.shown {
                             form.shown = None;
                             form.combat = None;
                             form.rig = None;
@@ -195,6 +199,7 @@ impl Form {
             rig: None,
             localization: None,
             sound: None,
+            shader: shader::Draft::default(),
             preview_key: Arc::new(()),
             note: "",
         }
@@ -380,6 +385,7 @@ impl Form {
                 panel.child(self.access_panel(role, spec, app, cx))
             })
             .child(self.preview_control(&payload, cx))
+            .children(self.shader_control(app, &payload, cx))
             .child(label(
                 "Only filled fields are included. Leave credentials out.",
             ));

@@ -23,6 +23,7 @@ pub(super) fn groups(tool: &str, action: &str) -> Groups {
         ("ability_design" | "camera_rig", "validate" | "save") => &[&["toml", "set"]],
         ("ability_balance", _) => &[&["name", "toml"]],
         ("animator_spec", "validate" | "save") => &[&["toml", "spec"]],
+        ("shader_preview", _) => &[&["material", "shader"]],
         ("rig_setup", _) => &[&["name", "rig"]],
         ("backlog", "add") => &[&["prompt"]],
         ("camera_rig", "from_preset") => &[&["preset"]],
@@ -265,6 +266,6 @@ mod tests {
             tools += usize::from(covered);
         }
         println!("Conditional input coverage {tools} tools and {count} selectors");
-        assert_eq!((tools, count), (27, 79));
+        assert_eq!((tools, count), (28, 80));
     }
 }

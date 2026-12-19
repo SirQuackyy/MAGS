@@ -562,15 +562,43 @@ pub fn write_shader_preview(
     reported_path: &Path,
 ) -> Result<Reference> {
     ensure!(role.may_call("shader_preview"), "This role cannot record shader previews");
-    ensure!(component(request), "Invalid shader preview request");
-    let relative = format!("Library/AgentBridge/shots/{request}.png");
-    let root = crate::guard::normalize_canonical_path(worktree.canonicalize()?);
-    let expected = root.join(&relative);
-    ensure!(reported_path.is_absolute()
-        && crate::guard::normalize_canonical_path(reported_path.canonicalize()?) == expected
-        && crate::guard::dunce_canonical(&expected) == expected,
-        "Shader preview does not belong to this Unity reply");
+    let relative = shader_shot(worktree, request, reported_path)?;
     write_png_preview(project, worktree, idea, role, PngPreview::Shader { path: &relative })
+}
+
+fn shader_shot(worktree: &Path, request: &str, reported_path: &Path) -> Result<String> {
+    ensure!(component(request), "Invalid shader preview request");
+    ensure!(reported_path.is_absolute(), "Shader preview path is not absolute");
+    let reported = crate::guard::normalize_canonical_path(reported_path.canonicalize()?);
+    let root = crate::guard::normalize_canonical_path(worktree.canonicalize()?);
+    // Protocol-1 packages previously wrote shader renders into the camera cache.
+    for folder in ["shader-previews", "shots"] {
+        let relative = format!("Library/AgentBridge/{folder}/{request}.png");
+        let expected = root.join(&relative);
+        if reported == expected && crate::guard::dunce_canonical(&expected) == expected {
+            return Ok(relative);
+        }
+    }
+    anyhow::bail!("Shader preview does not belong to this Unity reply")
+}
+
+/// Bind a direct desktop preview to its exact response before handing it to Review.
+pub(crate) fn direct_shader_preview(root: &Path, request: &str, reported: &Path) -> Result<Asset> {
+    let relative = shader_shot(root, request, reported)?;
+    let path = root.join(&relative);
+    let metadata = path.symlink_metadata()?;
+    ensure!(
+        metadata.is_file() && (8..=MAX_SPRITE_BYTES).contains(&metadata.len()),
+        "Shader preview is invalid or too large"
+    );
+    let mut file = fs::File::open(path)?;
+    let mut header = [0; 8];
+    file.read_exact(&mut header)?;
+    ensure!(header == *b"\x89PNG\r\n\x1a\n", "Invalid shader preview PNG");
+    let mut bytes = header.to_vec();
+    file.take(MAX_SPRITE_BYTES - 7).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() as u64 <= MAX_SPRITE_BYTES, "Shader preview is too large");
+    Ok(Asset { relative: relative.into(), sha256: sha(&bytes) })
 }
 
 enum PngPreview<'a> {
@@ -698,6 +726,18 @@ mod tests {
         assert!(save(role, "matched", &other).is_err());
         assert!(save(role, "../matched", &render).is_err());
         assert!(save(Role::AudioSound, "matched", &render).is_err());
+        let latest = worktree.path().join("Library/AgentBridge/shader-previews");
+        fs::create_dir_all(&latest)?;
+        let direct = latest.join("new.png");
+        fs::write(&direct, original)?;
+        let loaded = direct_shader_preview(worktree.path(), "new", &direct)?;
+        assert_eq!(loaded.relative, Path::new("Library/AgentBridge/shader-previews/new.png"));
+        assert_eq!(loaded.sha256, sha(original));
+        assert!(direct_shader_preview(worktree.path(), "matched", &direct).is_err());
+        assert!(direct_shader_preview(worktree.path(), "matched", &render).is_ok());
+        let invalid = latest.join("broken.png");
+        fs::write(&invalid, b"not a PNG")?;
+        assert!(direct_shader_preview(worktree.path(), "broken", &invalid).is_err());
         let receipt = save(role, "matched", &render)?;
         assert!(save(Role::UiDesign2d, "matched", &render).is_ok());
         fs::remove_file(render)?;

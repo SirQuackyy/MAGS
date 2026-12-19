@@ -3,6 +3,7 @@
 use super::*;
 pub(super) mod access;
 pub(super) mod sound;
+mod shader;
 use gpui::{
     AppContext, EntityInputHandler, Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     PlatformInput,

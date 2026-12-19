@@ -22,6 +22,7 @@ fn stopped() -> Editor {
             pid: 789,
             epoch: Some("before".into()),
             screenshot: false,
+            shader_preview: false,
         }),
         ..Default::default()
     };

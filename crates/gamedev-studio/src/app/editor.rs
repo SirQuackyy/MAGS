@@ -172,6 +172,7 @@ struct Peer {
     pid: u32,
     epoch: Option<String>,
     screenshot: bool,
+    shader_preview: bool,
 }
 
 enum Reply {
@@ -242,6 +243,7 @@ async fn work(
         pid: editor.pid,
         epoch: editor.epoch.clone(),
         screenshot: editor.supports("screenshot"),
+        shader_preview: editor.supports("shader_preview"),
     })).await?;
     let modern = editor.supports("editor_objects") && editor.epoch.is_some();
     if modern {
@@ -756,6 +758,7 @@ pub(super) struct Editor {
     open_family: Option<(Tab, &'static str)>,
     tool_list: tool_list::Tools,
     tool_form: Option<tool_inspector::form::Form>,
+    shader_pending: bool,
     tool_detail: Option<(Tab, &'static str)>,
     maximized: bool,
     bottom: f32,

@@ -60,8 +60,8 @@ impl Form {
         let key = Arc::downgrade(&self.key);
         Some(
             routes::measure_tool(
-                "project-file",
-                index == 0,
+                if tool == "shader_preview" && field == "material" { "form-shader-material" } else { "project-file" },
+                index == 0 || tool == "shader_preview" && field == "material",
                 button(("tool-project-file", index), "Use selected Project file", MUTED),
                 cx,
             )

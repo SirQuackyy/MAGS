@@ -930,7 +930,7 @@ impl StudioApp {
                     && item.source == source && item.review.is_none())
             || !b.chosen.as_ref().is_some_and(|item| b.files.get(selection).is_some_and(|v| item.same(v)))
             || loaded.photo.is_none()
-            || self.editor.cached.is_none()
+            || (self.editor.cached.is_none() && self.editor.still.is_none())
             || !self.editor.review_with_scene()
         {
             return None;

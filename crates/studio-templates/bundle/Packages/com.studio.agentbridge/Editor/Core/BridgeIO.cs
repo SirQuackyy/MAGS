@@ -26,6 +26,7 @@ namespace Studio.AgentBridge
         public static string Eval => Path.Combine(Root, "eval");
         public static string Heartbeat => Path.Combine(Root, "heartbeat.json");
         public static string Shots => Path.Combine(Root, "shots");
+        public static string ShaderPreviews => Path.Combine(Root, "shader-previews");
         public static string ConsoleFile => Path.Combine(Root, "console.jsonl");
         /// <summary>Unity → Studio requests (Agent Studio window, context menus, bug reports).</summary>
         public static string Requests => Path.Combine(Root, "requests");

@@ -340,6 +340,7 @@ fn legacy_handoff_rejects_a_changed_process_project_or_version_before_ping() {
         version: "Fixture".into(),
         epoch: None,
         screenshot: false,
+        shader_preview: false,
     };
     std::fs::create_dir_all(b.mailbox()).unwrap();
     assert!(!expected_heartbeat(&b, &peer));

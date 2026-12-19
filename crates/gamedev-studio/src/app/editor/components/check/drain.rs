@@ -253,6 +253,7 @@ mod tests {
                 pid: 8,
                 epoch: Some("first".into()),
                 screenshot: false,
+                shader_preview: false,
             }),
             ..Default::default()
         };

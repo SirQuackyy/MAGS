@@ -385,6 +385,10 @@ impl StudioApp {
             self.check_vfx_preview(cx);
             return;
         }
+        if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("direct-shader") {
+            self.check_direct_shader(cx);
+            return;
+        }
         if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("shader-status") {
             self.check_shader_status(cx);
             return;
