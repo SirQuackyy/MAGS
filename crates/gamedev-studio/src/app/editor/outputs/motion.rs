@@ -1,5 +1,6 @@
 //! Read-only views into the exact decoded motion sheet beside Scene.
 mod notes;
+pub(in crate::app) use notes::MotionNotes;
 use super::*;
 use std::{cell::Cell, rc::Rc, sync::Weak};
 use studio_core::tool_preview::MotionLayout;
@@ -13,7 +14,7 @@ pub(super) struct State {
     pub(super) selection: Option<(usize, usize)>,
     pub(super) press: Option<gpui::Point<Pixels>>,
     scrub: Option<gpui::Subscription>,
-    notes: Vec<notes::Draft>,
+    pub(super) notes: MotionNotes,
 }
 
 impl State {

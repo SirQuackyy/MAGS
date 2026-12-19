@@ -361,6 +361,40 @@ pub(super) async fn run(lab: &Lab<'_>, cx: &mut AsyncApp, hold: u64) -> Result<(
             "The original pose feedback was lost");
         println!("MAGS_FLOW_CAPTURE motion-note-restored");
         wait(cx, hold).await;
+        cx.update_window(lab.window, |_, window, cx| -> Result<()> {
+            ensure!(window.is_window_active() && cx.active_window() == Some(lab.window));
+            window.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
+            Ok(())
+        })??;
+        wait(cx, 200).await;
+        ensure!(lab.app.update(cx, |s, _| s.tab == Tab::Blueprint
+            && s.timeline_ui.shows_recorded_fixture(id) && s.lab_motion_cell().is_none())?,
+            "Review did not return to the selected event");
+        println!("MAGS_FLOW_CAPTURE motion-note-left");
+        lab.click(cx, "recorded-open-capture").await?;
+        for index in 0..=1 {
+            if index == 1 {
+                lab.click(cx, "saved-motion-sheet").await?;
+            }
+            let start = Instant::now();
+            while !lab.app.update(cx, |s, _| s.lab_tool_set(&paths, index, kind().source()).is_some())? {
+                ensure!(start.elapsed() < Duration::from_secs(8), "Reopened sheet did not verify");
+                wait(cx, 100).await;
+            }
+            ensure!(lab.app.update(cx, |s, _| s.lab_motion_cell().is_none())?);
+            if index == 0 {
+                lab.click(cx, "motion-angle-second").await?;
+                lab.click(cx, "motion-sample-fourth").await?;
+                ensure!(lab.app.update(cx, |s, _| s.lab_motion_note().is_none())?,
+                    "A note leaked into the other sheet");
+            }
+        }
+        lab.click(cx, "jump-motion-note").await?;
+        ensure!(lab.app.update(cx, |s, cx| s.lab_motion_cell() == Some([768, 280, 256, 256])
+            && s.lab_motion_note().is_some_and(|input| input.read(cx).text == FOOTFALL))?,
+            "The note or pose was lost after switching tabs");
+        println!("MAGS_FLOW_CAPTURE motion-note-reopened");
+        wait(cx, hold).await;
         lab.click(cx, "motion-full-sheet").await?;
     }
     wait(cx, hold).await;

@@ -43,6 +43,7 @@ use studio_core::review::{ImportReceipt, Recovery};
 #[cfg(target_os = "macos")]
 mod movie;
 mod motion;
+pub(in crate::app) use motion::MotionNotes;
 const BLUE: u32 = 0x305ece;
 const LINE: u32 = 0x121519;
 
@@ -3936,10 +3937,12 @@ impl StudioApp {
     pub(in crate::app) fn set_saved_motion_layouts(
         &mut self,
         layouts: Vec<studio_core::tool_preview::MotionLayout>,
+        notes: MotionNotes,
         cx: &mut Context<Self>,
     ) {
         if self.editor.outputs.tool_set {
             self.editor.outputs.motion.layouts = layouts;
+            self.editor.outputs.motion.notes = notes;
             cx.notify();
         }
     }
@@ -3963,7 +3966,7 @@ impl StudioApp {
         let Some(first) = list.first().cloned() else { return };
         self.open_tool_set(root, list, first, cx);
         self.editor.outputs.local_motion_files = Some(files);
-        self.set_saved_motion_layouts(layouts, cx);
+        self.set_saved_motion_layouts(layouts, MotionNotes::default(), cx);
     }
 
     pub(in crate::app) fn set_output_atlas(

@@ -1,4 +1,4 @@
-//! Local review drafts live only as long as this output set. A time alone
+//! Local review drafts belong to one selected event or Project review. A time alone
 //! cannot identify a sample, because a contact sheet may repeat timestamps.
 use super::*;
 
@@ -31,7 +31,12 @@ impl Revision {
     }
 }
 
-pub(super) struct Draft {
+// Only the draft text and its identity can follow a Workflow event back
+// into Review. Every visit must still verify the receipt and decode the sheet.
+#[derive(Clone, Default)]
+pub(in crate::app) struct MotionNotes(Rc<std::cell::RefCell<Vec<Draft>>>);
+
+struct Draft {
     revision: Revision,
     cell: CellId,
     input: Entity<TextInput>,
@@ -62,7 +67,8 @@ pub(super) fn controls(
     let revision = Revision::current(browser)?;
     let motion = &browser.motion;
     let selected = motion.selection;
-    let mut matching = motion.notes.iter().filter(|n| n.revision == revision);
+    let notes = motion.notes.0.borrow();
+    let mut matching = notes.iter().filter(|n| n.revision == revision);
     let active = matching.clone().find(|n| Some(n.cell) == selected);
     let mut bar = row().h(px(32.)).px_1().gap_1().flex_none();
     if let Some(note) = active {
@@ -100,7 +106,7 @@ pub(super) fn controls(
         let identity = revision.clone();
         let add = inspect_control(tool("mark-motion-note", "Add note", false), true)
             .tooltip(crate::app::perf::tip(
-                "Keep feedback for this exact pose until you close this review",
+                "Keep this pose note locally while this result stays selected",
             ))
             .on_click(OutputScope::inspect(
                 scope,
@@ -112,6 +118,8 @@ pub(super) fn controls(
                         || Revision::current(b).as_ref() != Some(&identity)
                         || b.motion
                             .notes
+                            .0
+                            .borrow()
                             .iter()
                             .any(|n| n.revision == identity && n.cell == cell)
                     {
@@ -120,7 +128,7 @@ pub(super) fn controls(
                     let input =
                         cx.new(|cx| TextInput::new(cx, "Session note for this pose…", false));
                     window.focus(&input.read(cx).focus_handle(), cx);
-                    b.motion.notes.push(Draft {
+                    b.motion.notes.0.borrow_mut().push(Draft {
                         revision: identity.clone(),
                         cell,
                         input,
@@ -130,7 +138,7 @@ pub(super) fn controls(
             ));
         bar = bar
             .child(routes::measure_tool("mark-motion-note", true, add, cx))
-            .child(label("This review only").truncate().flex_1().min_w_0());
+            .child(label("Selected result only").truncate().flex_1().min_w_0());
     } else {
         bar = bar.child(label("Session notes").flex_1().min_w_0().truncate());
     }
@@ -203,6 +211,8 @@ impl StudioApp {
         browser
             .motion
             .notes
+            .0
+            .borrow()
             .iter()
             .find(|n| n.revision == revision && n.cell == cell)
             .map(|n| n.input.clone())

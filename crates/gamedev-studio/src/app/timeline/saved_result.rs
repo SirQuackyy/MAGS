@@ -6,7 +6,7 @@ use crate::app::{
         result_report::{recorded_result, recorded_tool, soak_run, Document, Request},
         routes,
         shortcuts::Command,
-        OutputScope,
+        MotionNotes, OutputScope,
     },
     Tab,
 };
@@ -24,6 +24,7 @@ pub(super) struct Recorded {
     role: Role,
     report: Result<Document, String>,
     preview: Option<Reference>,
+    motion_notes: MotionNotes,
     preview_loading: bool,
     preview_error: bool,
     submission: Option<SubmissionLink>,
@@ -169,6 +170,7 @@ impl StudioApp {
                     .filter(|receipt| {
                         recorded_tool(&e.title, thread.role) == Some(receipt.kind().tool())
                     }),
+                motion_notes: MotionNotes::default(),
                 preview_loading: false,
                 preview_error: false,
                 submission: (e.status.as_deref() == Some("completed")
@@ -252,6 +254,7 @@ impl StudioApp {
                 let ticket = recorded.controls.clone();
                 let receipt = receipt.clone();
                 let source = receipt.kind().source();
+                let notes = recorded.motion_notes.clone();
                 let sprite_owner = receipt.kind().submission_kind(role).is_some()
                     .then(|| (recorded.project.clone(), recorded.thread.clone()));
                 let (root, worktree, idea) = (root.clone(), worktree.clone(), idea.clone());
@@ -298,7 +301,7 @@ impl StudioApp {
                                 window.focus(&app.focus, cx);
                                 app.inspect_saved_capture(assets, source, cx);
                                 app.set_saved_vfx_times(vfx_times, cx);
-                                app.set_saved_motion_layouts(motion, cx);
+                                app.set_saved_motion_layouts(motion, notes, cx);
                                 if is_atlas {
                                     app.set_output_atlas(atlas, cx);
                                 }

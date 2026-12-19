@@ -40,7 +40,7 @@ mod lower;
 mod motion_lease;
 mod outputs;
 mod scratch_import;
-pub(in crate::app) use outputs::{project_path, OutputScope};
+pub(in crate::app) use outputs::{project_path, MotionNotes, OutputScope};
 mod open_unity;
 mod playtest;
 mod profile;
