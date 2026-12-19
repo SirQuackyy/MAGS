@@ -152,6 +152,40 @@ mod tests {
     use super::*;
     use std::fs;
     #[test]
+    fn preparation_reports_source_conflicts_before_generated_files() -> Result<()> {
+        let dir = crate::worktree::tests::init_repo();
+        let root = dir.path();
+        git(root, &["checkout", "-b", "parallel"])?;
+        for side in ["parallel", "main"] {
+            git(root, &["checkout", side])?;
+            for i in 0..8 {
+                fs::write(root.join(format!("Assets/Worker{i}.cs")), side)?;
+                if i < 5 {
+                    fs::write(root.join(format!("Assets/Worker{i}.cs.meta")), side)?;
+                }
+            }
+            commit_all(root, side)?;
+        }
+        let repo = Repository::open(root)?;
+        let a = repo.head()?.peel_to_commit()?;
+        let b = repo.revparse_single("parallel")?.peel_to_commit()?;
+        let mut index = repo.merge_commits(&a, &b, None)?;
+        let entries = |i: &git2::Index| i.iter().map(|e| (e.path, e.id, e.flags)).collect::<Vec<_>>();
+        let before = entries(&index);
+        for allow in [true, false] {
+            let error = prepare_input(root, &repo, &mut index, &a, &b, allow,
+                ("join-ownership", "capture", "published")).unwrap_err().to_string();
+            assert!(error.contains("13 conflicts") && error.contains("8 source"), "{error}");
+            for i in 0..8 {
+                assert!(error.contains(&format!("Assets/Worker{i}.cs")), "{error}");
+            }
+            assert_eq!(entries(&index), before);
+            assert_eq!(repo.head()?.target(), Some(a.id()));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn journal_and_script_id_are_accepted_or_refused_together() -> Result<()> {
         for (referenced, edited) in [(false, false), (true, false), (false, true)] {
             let dir = crate::worktree::tests::init_repo();
@@ -301,15 +335,27 @@ pub(crate) fn prepare_input(
         return Ok(());
     }
     let clip = |s: &str, limit| s.chars().flat_map(char::escape_default).take(limit).collect::<String>();
-    let mut paths = Vec::new();
-    for conflict in index.conflicts()?.take(7) {
+    // Keep the diagnostic bounded even for a large import. A journal or
+    // generated sidecar must not crowd a source conflict out of the preview.
+    const MAX_PATHS: usize = 12;
+    let mut sources = Vec::new();
+    let mut auxiliary = Vec::new();
+    let mut total = 0;
+    let mut source_count = 0;
+    for conflict in index.conflicts()? {
         let c = conflict?;
-        if paths.len() == 6 {
-            paths.push("...".into());
-            break;
-        }
+        total += 1;
         if let Some(entry) = c.our.or(c.their).or(c.ancestor) {
-            paths.push(clip(&String::from_utf8_lossy(&entry.path), 135));
+            let path = String::from_utf8_lossy(&entry.path);
+            let group = if path.ends_with(".cs.meta") || super::automatic::note(&path) {
+                &mut auxiliary
+            } else {
+                source_count += 1;
+                &mut sources
+            };
+            if group.len() < MAX_PATHS {
+                group.push(clip(&path, 135));
+            }
         }
     }
     let result = if allow {
@@ -318,9 +364,18 @@ pub(crate) fn prepare_input(
         Err(anyhow::anyhow!("automatic resolution disabled"))
     };
     if let Err(error) = result {
-        bail!("merge conflict preparing {} from {}@{} with {}. {}. Conflicts in {}. Both inputs retained.",
+        let mut paths = sources.into_iter().chain(auxiliary).take(MAX_PATHS).collect::<Vec<_>>();
+        if total > paths.len() {
+            paths.push(format!("{} more", total - paths.len()));
+        }
+        let count = if total == 1 {
+            "Conflicts in".to_owned()
+        } else {
+            format!("{total} conflicts ({source_count} source) in")
+        };
+        bail!("merge conflict preparing {} from {}@{} with {}. {}. {} {}. Both inputs retained.",
             clip(task, 80), clip(label, 100), &b.id().to_string()[..12], clip(prior, 180),
-            clip(&error.to_string(), 150), paths.join(", "));
+            clip(&error.to_string(), 150), count, paths.join(", "));
     }
     Ok(())
 }

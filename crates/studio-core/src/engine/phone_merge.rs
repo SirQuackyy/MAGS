@@ -326,13 +326,17 @@ impl Studio {
 
     pub(super) fn phone_pin(&self, idea: &str) -> Result<String> {
         let repo = Repository::open(&self.paths.root)?;
+        Self::phone_pin_in(&repo, idea)
+    }
+
+    fn phone_pin_in(repo: &Repository, idea: &str) -> Result<String> {
         let branch = repo.head()?;
         ensure!(branch.is_branch(), "Detached HEAD");
         let base = branch.peel_to_commit()?.id().to_string();
         Ok(serde_json::to_string(&(
             branch.shorthand().context("Invalid branch")?,
             base,
-            branch_head(&repo, idea)?,
+            branch_head(repo, idea)?,
         ))?)
     }
 
@@ -495,19 +499,40 @@ impl Studio {
         let mut local = 0;
         let mut items = Vec::new();
         let mut remaining = 2200000;
-        let ideas=self.db.with(|c|{
-            let mut q=c.prepare("SELECT i.id FROM ideas i JOIN meta m ON m.key='merge-done:'||i.id WHERE i.gate='approved'
-                AND i.source IS NOT 'producer-repair'
-                AND NOT EXISTS(SELECT 1 FROM meta WHERE key='repair-draft-link:'||i.id)
-                AND NOT EXISTS (SELECT 1 FROM meta WHERE key IN ('main-merge:'||i.id,'discarded:'||i.id,'main-merge-undone:'||i.id)) ORDER BY i.seq DESC LIMIT 1000")?;
-            let ids=q.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok(ids)
+        // Keep unavailable reviews in the desktop count, but don't let them
+        // consume the limited Git/diff budget. This is only a scheduling hint.
+        // merge_offer rechecks the live inputs and all approval requirements.
+        let ideas = self.db.with(|c| {
+            let mut q = c.prepare(
+                "SELECT i.id, m.value, p.value,
+                    (p.value IS NOT NULL
+                     AND NOT EXISTS (SELECT 1 FROM meta WHERE key IN
+                        ('merge-blocked:'||i.id,'mags-pause:'||i.id,'mags-cancelled:'||i.id,'mags-deleted:'||i.id))
+                     AND EXISTS (SELECT 1 FROM tasks WHERE idea_id=i.id)
+                     AND NOT EXISTS (SELECT 1 FROM tasks WHERE idea_id=i.id AND status!='done')
+                     AND NOT EXISTS (SELECT 1 FROM review_items WHERE idea_id=i.id AND status IN ('pending','sent-back'))
+                    ) AS candidate
+                 FROM ideas i JOIN meta m ON m.key='merge-done:'||i.id
+                 LEFT JOIN meta p ON p.key='phone-merge-pin:'||i.id
+                 WHERE i.gate='approved' AND i.source IS NOT 'producer-repair'
+                   AND NOT EXISTS (SELECT 1 FROM meta WHERE key='repair-draft-link:'||i.id)
+                   AND NOT EXISTS (SELECT 1 FROM meta WHERE key IN
+                       ('main-merge:'||i.id,'discarded:'||i.id,'main-merge-undone:'||i.id))
+                 ORDER BY candidate DESC, i.seq DESC LIMIT 1000",
+            )?;
+            let rows = q.query_map([], |r| Ok((
+                r.get::<_, String>(0)?, r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?, r.get::<_, bool>(3)?,
+            )))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
         }).unwrap_or_default();
-        for (index, id) in ideas.into_iter().enumerate() {
-            if self.main_merge_commit(&id).is_some() {
-                continue;
-            }
-            if index < 16 && items.len() < 6 {
+        let mut attempts = 0;
+        let repo = ideas.first().and_then(|_| Repository::open(&self.paths.root).ok());
+        for (id, checked, saved, candidate) in ideas {
+            if candidate && attempts < 16 && items.len() < 6 && repo.as_ref().is_some_and(|repo| {
+                Self::phone_pin_in(repo, &id).is_ok_and(|pin| saved == Some(format!("{checked}:{pin}")))
+            }) {
+                attempts += 1;
                 if let Ok(body) = self.merge_offer(&id).and_then(|plan| encode(&plan)) {
                     let size = body.len();
                     if size <= remaining {
@@ -1325,6 +1350,36 @@ mod tests {
         assert_eq!(s.phone_pin(&id).unwrap(), serde_json::to_string(&(
             before.inputs.branch, before.inputs.base, before.head
         )).unwrap());
+    }
+
+    #[tokio::test]
+    async fn newer_unavailable_reviews_do_not_hide_a_checked_diff() -> Result<()> {
+        let (_dir, s, id) = fixture().await;
+        let expected = encode(&s.merge_offer(&id)?)?;
+        let checked = s.db.meta_get(&format!("merge-done:{id}"))?.unwrap();
+        let pin = s.db.meta_get(&format!("phone-merge-pin:{id}"))?.unwrap();
+        let tasks = s.db.tasks(&id)?;
+        for i in 0..32 {
+            let next = s.db.create_idea(&format!("Later review {i}"), "Review", "Full-Feature", None)?;
+            s.db.set_gate(&next, GateState::Approved)?;
+            s.db.meta_set(&format!("merge-done:{next}"), &checked)?;
+            s.db.save_tasks(&next, &[tasks[0].0.clone()], None)?;
+            if i % 4 != 0 {
+                s.db.meta_set(&format!("phone-merge-pin:{next}"), &pin)?;
+            }
+            match i % 4 {
+                1 => s.db.meta_set(&format!("merge-blocked:{next}"), "hold")?,
+                2 => s.db.meta_set(&format!("mags-pause:{next}"), "1")?,
+                _ => {} // Absent pin or no matching integration branch.
+            }
+        }
+        let feed = s.phone_merges();
+        assert_eq!(feed["items"], json!([{"id":id,"body":expected}]));
+        assert_eq!(feed["local"], 32);
+        s.db.meta_set(&format!("mags-pause:{id}"), "1")?;
+        assert_eq!(s.phone_merges(), json!({"items":[],"local":33}));
+        s.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test]
