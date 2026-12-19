@@ -24,6 +24,7 @@ use crate::unity::{CallOptions, UnityBridge};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -34,6 +35,8 @@ pub const MAX_MINUTES: u32 = 12 * 60;
 /// Bridge version with `soak_session`.
 pub const MIN_BRIDGE: (u64, u64, u64) = (0, 8, 0);
 const KEEP_RUNS: usize = 40;
+const MAX_RUN_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_SAMPLE_BYTES: u64 = 64 * 1024 * 1024;
 /// The Editor's heartbeat may be missing this long before the session counts as crashed.
 const EDITOR_GONE_SECS: i64 = 90;
 #[cfg(not(test))]
@@ -658,7 +661,8 @@ pub struct SoakRun {
 
 impl SoakRun {
     pub fn deadline_ms(&self) -> i64 {
-        self.started_ms + self.options.duration_min as i64 * 60_000
+        self.started_ms
+            .saturating_add(i64::from(self.options.duration_min) * 60_000)
     }
 
     pub fn report_path(&self, root: &Path) -> PathBuf {
@@ -679,11 +683,64 @@ pub fn save_run(root: &Path, run: &SoakRun) -> Result<()> {
     Ok(())
 }
 
+fn valid_run_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn checked_run_file(root: &Path, path: &Path) -> Result<PathBuf> {
+    let relative = path.strip_prefix(root)?;
+    let expected = root.canonicalize()?.join(relative);
+    let resolved = path.canonicalize()?;
+    anyhow::ensure!(
+        resolved == expected && resolved.is_file(),
+        "Soak evidence must be a regular file in its recording directory"
+    );
+    Ok(resolved)
+}
+
+fn read_run_file(path: &Path, limit: u64) -> Result<Vec<u8>> {
+    let file = std::fs::File::open(path)?;
+    let metadata = file.metadata()?;
+    anyhow::ensure!(metadata.is_file() && metadata.len() <= limit, "Soak evidence exceeds its size limit");
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    anyhow::ensure!(bytes.len() as u64 <= limit, "Soak evidence exceeds its size limit");
+    Ok(bytes)
+}
+
 pub fn load_run(root: &Path, id: &str) -> Option<SoakRun> {
-    if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+    if !valid_run_id(id) {
         return None;
     }
-    serde_json::from_slice(&std::fs::read(run_dir(root, id).join("run.json")).ok()?).ok()
+    let path = checked_run_file(root, &run_dir(root, id).join("run.json")).ok()?;
+    let run: SoakRun = serde_json::from_slice(&read_run_file(&path, MAX_RUN_BYTES).ok()?).ok()?;
+    (run.id == id).then_some(run)
+}
+
+pub fn saved_report(root: &Path, run: &SoakRun) -> Option<PathBuf> {
+    valid_run_id(&run.id)
+        .then(|| checked_run_file(root, &run.report_path(root)).ok())
+        .flatten()
+}
+
+fn sample_file(root: &Path, run: &SoakRun) -> Result<PathBuf> {
+    anyhow::ensure!(valid_run_id(&run.id), "Invalid Soak run identity");
+    let path = if run.status == RunStatus::Running && run.options.mode != SoakMode::Build {
+        root.join("Library/AgentBridge/soak").join(&run.id).join("samples.jsonl")
+    } else {
+        run_dir(root, &run.id).join("samples.jsonl")
+    };
+    checked_run_file(root, &path)
+}
+
+fn read_run_samples(path: &Path) -> Result<(Vec<SoakSample>, Vec<SoakEvent>)> {
+    let bytes = read_run_file(path, MAX_SAMPLE_BYTES)?;
+    Ok(parse_samples(std::str::from_utf8(&bytes)?))
+}
+
+pub fn samples_for_run(root: &Path, run: &SoakRun) -> Result<(Vec<SoakSample>, Vec<SoakEvent>)> {
+    read_run_samples(&sample_file(root, run)?)
 }
 
 pub fn list_runs(root: &Path) -> Vec<SoakRun> {
@@ -825,8 +882,8 @@ impl Studio {
         load_run(&self.paths.root, id)
     }
 
-    pub fn soak_samples(&self, run: &SoakRun) -> (Vec<SoakSample>, Vec<SoakEvent>) {
-        read_samples(Path::new(&run.samples_path))
+    pub fn soak_samples(&self, run: &SoakRun) -> Result<(Vec<SoakSample>, Vec<SoakEvent>)> {
+        samples_for_run(&self.paths.root, run)
     }
 
     /// Start a soak session in the background; returns the run id.
@@ -1047,8 +1104,13 @@ impl Studio {
         let mut run = load_run(root, run_id).context("soak run not found")?;
         let a = run.analysis.clone().context("the run has no analysis yet")?;
         let f = a.findings.get(finding).context("no such finding")?;
-        let (samples, _) = read_samples(Path::new(&run.samples_path));
-        let id = self.db.backlog_add(&bug_prompt(&run, f, &samples), &["bug".into(), "soak".into()], &[run.report_path(root), PathBuf::from(&run.samples_path)], 2)?;
+        let path = sample_file(root, &run)?;
+        let (samples, _) = read_run_samples(&path)?;
+        let mut refs = vec![path];
+        if let Some(report) = saved_report(root, &run) {
+            refs.push(report);
+        }
+        let id = self.db.backlog_add(&bug_prompt(&run, f, &samples), &["bug".into(), "soak".into()], &refs, 2)?;
         run.backlog_ids.push(id);
         save_run(root, &run)?;
         Ok(id)
@@ -1058,6 +1120,85 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn saved_run(id: &str) -> SoakRun {
+        SoakRun {
+            id: id.to_owned(),
+            options: SoakOptions::default(),
+            started_ms: 1,
+            finished_ms: Some(2),
+            status: RunStatus::Finished,
+            detail: None,
+            samples_path: "retired-checkout/samples.jsonl".into(),
+            analysis: None,
+            backlog_ids: Vec::new(),
+            laps: 0,
+        }
+    }
+
+    #[test]
+    fn archived_recording_survives_a_checkout_move_and_ignores_old_paths() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let root = project.path();
+        let other = tempfile::tempdir()?;
+        let foreign = other.path().join("samples.jsonl");
+        std::fs::write(&foreign, r#"{"t":100,"frames":20}"#)?;
+        let mut run = saved_run("12-random");
+        run.samples_path = foreign.to_string_lossy().into_owned();
+        save_run(root, &run)?;
+        let verified = load_run(root, &run.id).context("missing fixture metadata")?;
+        assert!(samples_for_run(root, &verified).is_err());
+        let archive = run_dir(root, &run.id);
+        std::fs::write(archive.join("samples.jsonl"), r#"{"t":5,"frames":10}"#)?;
+        let (samples, _) = samples_for_run(root, &verified)?;
+        assert_eq!((samples[0].t, samples[0].frames), (5.0, 10));
+        std::fs::write(archive.join("report.md"), "Selected run report")?;
+        assert_eq!(std::fs::read_to_string(saved_report(root, &verified).unwrap())?, "Selected run report");
+        run.id = "13-idle".into();
+        std::fs::write(archive.join("run.json"), serde_json::to_vec(&run)?)?;
+        assert!(load_run(root, "12-random").is_none());
+        assert!(load_run(root, "").is_none());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recording_evidence_rejects_redirects_and_oversized_files() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let root = project.path();
+        let run = saved_run("12-random");
+        save_run(root, &run)?;
+        let archive = run_dir(root, &run.id);
+        let other = tempfile::tempdir()?;
+        let foreign = other.path().join("foreign.jsonl");
+        std::fs::write(&foreign, r#"{"t":5,"frames":10}"#)?;
+        let samples = archive.join("samples.jsonl");
+        std::os::unix::fs::symlink(&foreign, &samples)?;
+        std::os::unix::fs::symlink(&foreign, archive.join("report.md"))?;
+        assert!(samples_for_run(root, &run).is_err());
+        assert!(saved_report(root, &run).is_none());
+        std::fs::remove_file(&samples)?;
+        std::fs::File::create(&samples)?.set_len(MAX_SAMPLE_BYTES + 1)?;
+        assert!(samples_for_run(root, &run).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn active_run_reads_only_the_matching_bridge_recording() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let root = project.path();
+        let mut run = saved_run("21-random");
+        run.status = RunStatus::Running;
+        let path = root.join("Library/AgentBridge/soak").join(&run.id);
+        std::fs::create_dir_all(&path)?;
+        std::fs::write(path.join("samples.jsonl"), r#"{"t":10,"frames":2}"#)?;
+        let (samples, _) = samples_for_run(root, &run)?;
+        assert_eq!(samples[0].t, 10.0);
+        run.status = RunStatus::Finished;
+        assert!(samples_for_run(root, &run).is_err());
+        Ok(())
+    }
+
 
     fn series(minutes: usize, every_s: f64, f: impl Fn(f64) -> (f64, u64)) -> Vec<SoakSample> {
         let n = (minutes as f64 * 60.0 / every_s) as usize;

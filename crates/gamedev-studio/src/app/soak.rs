@@ -25,6 +25,7 @@ pub struct SoakUi {
     runs: Vec<SoakRun>,
     selected: Option<String>,
     samples: Vec<SoakSample>,
+    samples_available: bool,
     events: Vec<SoakEvent>,
     owner: Owner<Studio>,
     focused_finding: Option<usize>,
@@ -46,6 +47,7 @@ impl Default for SoakUi {
             runs: Vec::new(),
             selected: None,
             samples: Vec::new(),
+            samples_available: false,
             events: Vec::new(),
             owner: Owner::default(),
             focused_finding: None,
@@ -159,11 +161,14 @@ impl StudioApp {
                 self.soak_ui.focused_finding = None;
             }
             if force || run.status == RunStatus::Running || self.soak_ui.samples_for.as_ref() != Some(&key) {
-                (self.soak_ui.samples, self.soak_ui.events) = s.soak_samples(run);
+                let data = s.soak_samples(run);
+                self.soak_ui.samples_available = data.is_ok();
+                (self.soak_ui.samples, self.soak_ui.events) = data.unwrap_or_default();
                 self.soak_ui.samples_for = Some(key);
             }
         } else {
             self.soak_ui.samples.clear();
+            self.soak_ui.samples_available = false;
             self.soak_ui.events.clear();
             self.soak_ui.samples_for = None;
             self.soak_ui.focused_finding = None;
@@ -302,8 +307,9 @@ impl StudioApp {
         let sel = ui.selected.as_ref().and_then(|id| ui.runs.iter().find(|r| &r.id == id)).cloned();
         let samples = &ui.samples;
         let recorded = Span::recorded(samples, &ui.events);
+        let has_timeline = !samples.is_empty() || !ui.events.is_empty();
         let interval = sel.as_ref().map_or(10.0, |r| f64::from(r.options.sample_every_sec.max(1)));
-        let focused = ui.focused_finding.and_then(|index| {
+        let focused = ui.focused_finding.filter(|_| has_timeline).and_then(|index| {
             let finding = sel.as_ref()?.analysis.as_ref()?.findings.get(index)?;
             recorded.finding(finding, interval)
         });
@@ -368,7 +374,9 @@ impl StudioApp {
                         let id = id.clone();
                         let filed = f.severity == Severity::High; // auto-filed
                         let focus_id = id.clone();
-                        let can_focus = f.kind != FindingKind::NotEnoughData && recorded.finding(&f, interval).is_some();
+                        let can_focus = has_timeline
+                            && f.kind != FindingKind::NotEnoughData
+                            && recorded.finding(&f, interval).is_some();
                         div()
                             .flex()
                             .flex_wrap()
@@ -412,9 +420,9 @@ impl StudioApp {
         let header = sel.as_ref().map(|r| {
             let now = studio_core::db::now_ms();
             let (label, color) = status_label(r.status);
-            let elapsed = (r.finished_ms.unwrap_or(now) - r.started_ms) as f64 / 1000.0;
-            let left = ((r.deadline_ms() - now) as f64 / 1000.0).max(0.0);
-            let report = root.as_ref().map(|p| r.report_path(p)).filter(|p| p.is_file());
+            let elapsed = r.finished_ms.unwrap_or(now).saturating_sub(r.started_ms).max(0) as f64 / 1000.0;
+            let left = r.deadline_ms().saturating_sub(now).max(0) as f64 / 1000.0;
+            let report = root.as_ref().and_then(|root| soak::saved_report(root, r));
             div()
                 .flex()
                 .flex_wrap()
@@ -434,6 +442,7 @@ impl StudioApp {
         });
         let clean_run = sel.as_ref().is_some_and(|run| {
             run.status == RunStatus::Finished
+                && !samples.is_empty()
                 && run.analysis.as_ref().is_some_and(|analysis| analysis.findings.is_empty())
         });
         let message = ui.message.clone();
@@ -473,7 +482,7 @@ impl StudioApp {
                     .when(clean_run, |d| d.child(div().text_xs().text_color(rgb(OK))
                         .child("No issues detected in the recorded samples.")))
                     .when(!findings.is_empty(), |d| d.child(section("Findings")).children(findings))
-                    .child(div().flex().flex_wrap().gap_2().items_center()
+                    .when(has_timeline, |d| d.child(div().flex().flex_wrap().gap_2().items_center()
                         .child(div().text_xs().text_color(rgb(TEXT)).child(format!(
                             "{} · {} to {} · {} samples",
                             if focused.is_some() { "Finding window" } else { "Recorded timeline" },
@@ -484,9 +493,15 @@ impl StudioApp {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.soak_ui.focused_finding = None;
                                 cx.notify();
-                            })))))
+                            }))))))
                     .when(!samples.is_empty(), |d| d.child(charts))
-                    .when(samples.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No samples recorded.")))
+                    .when(samples.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child(
+                        if ui.samples_available {
+                            "No sample readings in this recording."
+                        } else {
+                            "Sample recording is unavailable."
+                        },
+                    )))
                     .when(event_count > 0, |d| d.child(section(format!("Events in range ({event_count})"))).children(events))
                     .when(event_count > 8, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Showing the first 8 events in this range."))))
             })

@@ -296,15 +296,19 @@ fn soak_report(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
         Some(id) => soak::load_run(&ctx.project, safe_id(id)?).context("no such soak run")?,
         None => runs.into_iter().next().context("no soak tests yet — the developer starts them on the Soak tab")?,
     };
-    let (samples, events) = soak::read_samples(Path::new(&run.samples_path));
-    let analysis = run.analysis.clone().unwrap_or_else(|| soak::analyze(&samples, &events, &soak::AnalysisConfig::default()));
+    let samples_result = soak::samples_for_run(&ctx.project, &run);
+    let has_samples = samples_result.is_ok();
+    let (samples, events) = samples_result.unwrap_or_default();
+    let analysis = run.analysis.clone().or_else(|| {
+        has_samples.then(|| soak::analyze(&samples, &events, &soak::AnalysisConfig::default()))
+    });
     let with_timeline = a.get("timeline").and_then(Value::as_bool).unwrap_or(false);
     let findings: Vec<Value> = analysis
-        .findings
         .iter()
+        .flat_map(|analysis| &analysis.findings)
         .map(|f| {
             let mut o = json!({"kind": f.kind, "severity": f.severity, "confidence": f.confidence, "metric": f.metric, "message": f.message, "from": soak::fmt_dur(f.t_start), "to": soak::fmt_dur(f.t_end)});
-            if with_timeline {
+            if with_timeline && has_samples {
                 o["timeline"] = json!(soak::timeline(&samples, f.t_end, 8));
             }
             o
@@ -313,8 +317,9 @@ fn soak_report(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
     Ok(json!({
         "run": run.id, "mode": run.options.mode.label(), "status": format!("{:?}", run.status), "detail": run.detail,
         "plannedMin": run.options.duration_min, "seed": run.options.seed, "laps": run.laps,
-        "stats": analysis.stats, "findings": findings, "backlog": run.backlog_ids,
-        "report": run.report_path(&ctx.project).to_string_lossy(),
+        "stats": analysis.map(|analysis| analysis.stats), "findings": findings, "backlog": run.backlog_ids,
+        "sampleEvidence": if has_samples { "available" } else { "unavailable" },
+        "report": soak::saved_report(&ctx.project, &run).map(|path| path.to_string_lossy().into_owned()),
     }))
 }
 
