@@ -139,7 +139,7 @@ impl StudioApp {
             .gap_1()
             .child(self.nav.sections.heading("Visual QA", "Localization QA (every screen × locale)"))
             .child(div().text_xs().text_color(rgb(MUTED)).child(
-                "Renders each UI screen (UI flow screens, UXML under Assets/_Project/UI, scenes listed in [l10n_qa]) in every locale with its translations and flags text that overflows or is cut off (…), characters the font cannot draw, right-to-left text without RTL shaping, and elements pushed out of their parent. With the Unity Editor open it captures in Play Mode (real fonts); otherwise it estimates with the studio's layout and your .ttf/.otf files.",
+                "Compare each locale with the source for clipped text, missing glyphs and right-to-left layout. Unity captures use Play Mode and project fonts. Offline checks estimate fit.",
             ))
             .child(
                 div()
@@ -281,7 +281,7 @@ impl StudioApp {
                     .w(relative(b[2] / SHOT_W)).h(relative(b[3] / display_height))
                     .border_2().border_color(rgb(color)));
             }
-            div().w(px(SHOT_W)).max_w_full().flex().flex_col().gap_1()
+            div().flex_1().min_w_0().max_w(px(SHOT_W)).flex().flex_col().gap_1()
                 .child(div().text_xs().text_color(rgb(MUTED)).child(title)).child(frame)
         };
         let boxes: Vec<([f32; 4], u32)> = if has_localized {
@@ -292,7 +292,6 @@ impl StudioApp {
         out = out.child(
             div()
                 .flex()
-                .flex_wrap()
                 .gap_2()
                 .child(pane(format!("{} · source ({})", Path::new(&screen).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(), run.source_locale), source, vec![]))
                 .child(pane(format!("{locale} · {res} · {} issue(s)", issues.len()), localized, boxes)),
