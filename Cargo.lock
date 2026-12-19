@@ -2063,6 +2063,7 @@ dependencies = [
  "toolchain-manager",
  "tracing",
  "tracing-subscriber",
+ "uuid",
  "tray-icon",
 ]
 

@@ -39,6 +39,7 @@ tracing-subscriber.workspace = true
 async-channel.workspace = true
 image.workspace = true
 jiff.workspace = true
+uuid.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 tray-icon.workspace = true
