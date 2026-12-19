@@ -656,6 +656,11 @@ mod tests {
     async fn anim2d_set_flow_without_network() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
+        let git = |args: &[&str]| studio_core::worktree::git(root, args).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "commit", "--allow-empty", "-qm", "Baseline"]);
+        let baseline = git(&["rev-parse", "HEAD"]);
         std::fs::create_dir_all(root.join("_Staging/i1/sprites")).unwrap();
         let mut base = image::RgbaImage::new(16, 16);
         for y in 3..13 {
@@ -764,8 +769,30 @@ mod tests {
             assert_eq!(studio_core::review::included_files(&row).unwrap()[0].name, "Fox_sheet.json");
             let layout = studio_core::tool_preview::review_atlas(root, &row).unwrap().unwrap();
             assert_eq!(layout.animation_sheet.unwrap().animations[0].frames.len(), 8);
-            let retry = crate::gate::submit(producer, args).await.unwrap();
+            let retry = crate::gate::submit(producer.clone(), args).await.unwrap();
             assert_eq!(retry["reviewItemId"], id);
+            let inputs = |revision, controller| {
+                studio_core::review::forge::reviewed_role_sheet_inputs(root, &producer.db, id, revision, controller)
+            };
+            assert!(inputs(row.revision, false).unwrap_err().to_string().contains("Accept the sheet"));
+            let (approved, destination) = studio_core::review::accept(&producer.db, id).unwrap();
+            assert!(inputs(approved.revision + 1, false).is_err());
+            let plan = inputs(approved.revision, true).unwrap();
+            assert_eq!(plan["sheet"], destination);
+            assert_eq!(plan["sheetSha256"], approved.sha256);
+            assert_eq!(plan["controller"], true);
+            let manifest = root.join(plan["manifest"].as_str().unwrap());
+            let exact = std::fs::read(&manifest).unwrap();
+            assert_eq!(plan["manifestSha256"], studio_core::review::forge::digest(&exact));
+            let mut changed = exact.clone();
+            changed[0] = b' ';
+            std::fs::write(&manifest, changed).unwrap();
+            assert!(inputs(approved.revision, false).unwrap_err().to_string().contains("sheet files changed"));
+            std::fs::write(&manifest, exact).unwrap();
+            git(&["switch", "-qc", &format!("split-{id}"), baseline.trim()]);
+            assert!(inputs(approved.revision, false).unwrap_err().to_string().contains("Integrate the exact role approval commit"));
+            git(&["switch", "-q", "main"]);
+            assert!(inputs(approved.revision, false).is_ok());
         }
         assert_eq!(ui.db.review_items(None).unwrap().len(), 2);
         // other roles only read

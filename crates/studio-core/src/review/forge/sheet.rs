@@ -97,8 +97,83 @@ pub fn reviewed_sheet_inputs(
     );
     let (manifest, record) =
         approved_manifest(&q.root, &item, receipt)?.context("Select an approved sprite sheet")?;
-    let atlas = read_source(&q.root, Path::new(&receipt.destination))?;
-    let json = read_source(&q.root, &manifest)?;
+    attached_sheet_inputs(&q.root, receipt, &manifest, &record, controller)
+}
+
+/// Bind a workflow sheet to a specific Tier 2 revision and an integrated
+/// approval commit before proposing any change to the attached Unity project.
+pub fn reviewed_role_sheet_inputs(
+    root: &Path,
+    db: &Db,
+    id: i64,
+    revision: i64,
+    controller: bool,
+) -> Result<serde_json::Value> {
+    use crate::roles::Role;
+    let item = db.review_item(id)?.context("Select a Tier 2 sheet approval")?;
+    ensure!(
+        item.revision == revision
+            && matches!((item.role, item.kind),
+                (Role::UiDesign2d, AssetKind::Sprite)
+                | (Role::AnimationRigging, AssetKind::Animation)),
+        "The selected workflow sheet approval changed"
+    );
+    let receipt = ImportReceipt::read(db, &item)?.context("Accept the sheet in Tier 2 first")?;
+    receipt.verify_commit(&item)?;
+    let base = import::target(root)?.context("Open the integrated project branch")?;
+    let repo = git2::Repository::open(root)?;
+    let role = git2::Repository::open(&item.worktree)?;
+    ensure!(
+        repo.commondir().canonicalize()? == role.commondir().canonicalize()?,
+        "The role approval belongs to a different project repository"
+    );
+    let approved = git2::Oid::from_str(&receipt.commit)?;
+    ensure!(
+        repo.find_commit(approved).is_ok()
+            && (base.head == receipt.commit
+                || repo.graph_descendant_of(git2::Oid::from_str(&base.head)?, approved)?),
+        "Integrate the exact role approval commit into this project branch first"
+    );
+
+    let layout = crate::tool_preview::review_atlas(root, &item)?
+        .and_then(|atlas| atlas.animation_sheet)
+        .context("Select an approval with a recorded animation sheet manifest")?;
+    let relative = Path::new(&receipt.destination);
+    let manifest = relative.with_extension("json");
+    let manifest_name = manifest.file_name().context("Missing sheet manifest name")?;
+    let files = included_files(&item)?;
+    ensure!(
+        receipt.files == files.len() + 1
+            && relative.file_name().and_then(|name| name.to_str()) == Some(layout.image.as_str()),
+        "The approved files do not describe the recorded sheet"
+    );
+    let record: IncludedFile = serde_json::from_value(item.auto_report["recordedSpriteAtlas"].clone())?;
+    ensure!(
+        manifest_name == std::ffi::OsStr::new(&record.name) && files.iter().any(|file| file == &record),
+        "The approved files lack the recorded sheet manifest"
+    );
+    for (path, hash, size) in [
+        (relative, receipt.sha256.as_str(), None),
+        (manifest.as_path(), record.sha256.as_str(), Some(record.bytes)),
+    ] {
+        let data = crate::review_diff::revision_media(root, &receipt.commit, path, None, None, LIMIT)?;
+        ensure!(
+            size.is_none_or(|bytes| bytes == data.len() as u64) && digest(&data) == hash,
+            "The approval commit does not contain the exact reviewed sheet files"
+        );
+    }
+    attached_sheet_inputs(root, &receipt, &manifest, &record, controller)
+}
+
+fn attached_sheet_inputs(
+    root: &Path,
+    receipt: &ImportReceipt,
+    manifest: &Path,
+    record: &IncludedFile,
+    controller: bool,
+) -> Result<serde_json::Value> {
+    let atlas = read_source(root, Path::new(&receipt.destination))?;
+    let json = read_source(root, manifest)?;
     ensure!(
         digest(&atlas) == receipt.sha256 && digest(&json) == record.sha256,
         "The approved sheet files changed in Project. Review the current files."

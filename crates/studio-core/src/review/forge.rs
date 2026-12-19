@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 
 mod sheet;
 mod unity_import;
-pub use sheet::{reviewed_sheet_inputs, stage_sprite_sheet};
+pub use sheet::{reviewed_role_sheet_inputs, reviewed_sheet_inputs, stage_sprite_sheet};
 pub use unity_import::{record_unity_import, UnityImportMeasurement};
 pub(super) use unity_import::measured_properties;
 pub(super) use unity_import::scratch::inspect_scratch_result;
