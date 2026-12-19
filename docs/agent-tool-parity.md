@@ -243,6 +243,9 @@ Engine action rows total 293, including 37 added, 93 covered, 108 human-only and
 | remote runners | `remote_tests` (engine/runners.rs) | — | human-only | remote machines need the user's trust |
 | remote runners | `runner_ops` (engine/runners.rs) | — | human-only | remote machines need the user's trust |
 | task detail | `task_evidence` (engine/manifest.rs) | — | human-only | Read-only display of saved input and output receipts. Workers receive a scoped dependency handoff. |
+| task detail: approved outputs | `declared_task_outputs` (engine/manifest.rs) | — | human-only | Resolves the outputs declared by the task in the approved Blueprint. |
+| Workflow: inspect a recorded sprite or sheet | `recorded_sprite_task` (engine/recorded_sprite.rs) | — | human-only | Resolves the originating event, role, verified previews and declared staging targets. |
+| Workflow: stage a recorded sprite or sheet | `submit_recorded_sprite` (engine/recorded_sprite.rs) | — | human-only | A desktop selection stages verified bytes for Tier 2 review. |
 | Check Git inputs for a selected task | `inspect_task_inputs` (engine/manifest/inspect.rs) | — | human-only | Read-only inspection of the approved plan, recorded input commits, ancestry and upstream deliveries. It neither dispatches work nor grants merge approval. |
 | remote runners | `set_task_run_on` (engine/runners.rs) | — | human-only | remote machines need the user's trust |
 | remote runners | `task_run_on` (engine/runners.rs) | — | human-only | remote machines need the user's trust |
@@ -379,6 +382,7 @@ Engine action rows total 293, including 37 added, 93 covered, 108 human-only and
 | 2D animation tab | `anim2d_specs` (anim2d.rs) | `sprite_frames_generate`, `spritesheet_pack` | covered |  |
 | 2D animation: pack & import | `anim2d_import` (anim2d.rs) | `spritesheet_import` | covered |  |
 | 2D animation: install an approved sheet | `anim2d_reviewed_install` (anim2d.rs) | — | human-only | The desktop reviews the approved atlas and manifest and confirms the clip paths in the attached Editor. |
+| 2D animation: install an approved Workflow sheet | `anim2d_role_sheet_install` (anim2d.rs) | — | human-only | The desktop reviews the approved role output at its recorded revision and confirms the attached Editor's install plan. |
 | 2D animation: rig | `anim2d_rig` (anim2d.rs) | `rig2d_setup` | covered |  |
 
 ## Studio jobs (`studio_job`)
