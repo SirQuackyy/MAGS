@@ -225,7 +225,7 @@ impl StudioApp {
                 let ticket = recorded.controls.clone();
                 let receipt = receipt.clone();
                 let source = receipt.kind().source();
-                let sprite_owner = (receipt.kind() == PreviewKind::Sprite)
+                let sprite_owner = receipt.kind().submission_kind(role).is_some()
                     .then(|| (recorded.project.clone(), recorded.thread.clone()));
                 let (root, worktree, idea) = (root.clone(), worktree.clone(), idea.clone());
                 if let Some(recorded) = app.timeline_ui.saved_result.as_mut() {

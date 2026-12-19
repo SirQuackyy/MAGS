@@ -657,6 +657,53 @@ mod tests {
         std::fs::write(&cached, changed).unwrap();
         assert!(receipt.atlas_layout(root, root, "i1", Role::UiDesign2d).is_err());
         assert_eq!(std::fs::read(root.join("_Staging/i1/sprites/Fox_sheet.json")).unwrap(), staged);
+        let idea = ui.db.create_idea("Review Fox", "Fixture", "feature", None).unwrap();
+        let roles = [
+            (Role::UiDesign2d, "sprite", "fox-sprite"),
+            (Role::AnimationRigging, "animation", "fox-animation"),
+        ];
+        let assets = roles.map(|(_, kind, id)| json!({
+            "id":id, "kind":kind, "name":id, "description":"Fox", "budget":"", "clips":["walk"],
+        }));
+        let tasks = roles.map(|(role, _, id)| json!({
+            "id":id, "role":role, "title":id, "detail":"Pack sheet", "deps":[],
+            "consumesAssets":[], "producesAssets":[id],
+        }));
+        let bp = serde_json::from_value(json!({
+            "title":"Review Fox", "summary":"Fixture", "activatedAgents":[Role::UiDesign2d, Role::AnimationRigging],
+            "architecture":{"modules":[],"eventChannels":[],"saveDataImpact":"","integrationPoints":[]},
+            "assets":assets, "tasks":tasks, "testPlan":[], "risks":[],
+            "scope":{"scripts":0,"models":0,"animations":1,"uiScreens":0,"sfx":0},
+        })).unwrap();
+        ui.db.set_blueprint(&idea, &bp).unwrap();
+        ui.db.set_gate(&idea, studio_core::blueprint::GateState::Approved).unwrap();
+        for (role, kind, asset) in roles {
+            let producer = ctx(root, role, Some(&idea));
+            let output = spritesheet_pack(producer.clone(), json!({"name":"Fox"})).await.unwrap();
+            let sheet_path = output["report"]["sheet"].as_str().unwrap();
+            let staged_json = root.join(sheet_path).with_extension("json");
+            let original = std::fs::read(&staged_json).unwrap();
+            let args = json!({"path":sheet_path,"kind":kind,"assetId":asset,
+                "spritePreview":{"receipt":output["previewReceipt"],"index":0}});
+            let mut stale = original.clone();
+            stale[0] = b' ';
+            std::fs::write(&staged_json, stale).unwrap();
+            assert!(crate::gate::submit(producer.clone(), args.clone()).await.unwrap_err()
+                .to_string().contains("Recorded atlas manifest changed"));
+            std::fs::write(&staged_json, original).unwrap();
+            let submitted = crate::gate::submit(producer.clone(), args.clone()).await.unwrap();
+            assert_eq!(submitted["queued"], true, "{submitted}");
+            let id = submitted["reviewItemId"].as_i64().unwrap();
+            let row = producer.db.review_item(id).unwrap().unwrap();
+            assert_eq!(row.status, studio_core::db::ReviewStatus::Pending);
+            assert_eq!(row.role, role);
+            assert_eq!(studio_core::review::included_files(&row).unwrap()[0].name, "Fox_sheet.json");
+            let layout = studio_core::tool_preview::review_atlas(root, &row).unwrap().unwrap();
+            assert_eq!(layout.animation_sheet.unwrap().animations[0].frames.len(), 8);
+            let retry = crate::gate::submit(producer, args).await.unwrap();
+            assert_eq!(retry["reviewItemId"], id);
+        }
+        assert_eq!(ui.db.review_items(None).unwrap().len(), 2);
         // other roles only read
         let orch = ctx(root, Role::Orchestrator, None);
         assert!(sprite_frames_generate(orch.clone(), json!({"action": "list"})).await.is_ok());

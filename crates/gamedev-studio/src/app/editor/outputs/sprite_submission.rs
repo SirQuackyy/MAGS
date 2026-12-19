@@ -41,12 +41,12 @@ impl Browser {
             .is_some_and(|loaded| &loaded.sha == expected_sha)
             || b.loading
         {
-            return Some(footer.child(label("Verify the selected sprite before submitting.")));
+            return Some(footer.child(label("Verify the selected output before submitting.")));
         }
 
         let owner = Arc::new(owner?);
         let visit = Arc::downgrade(&b.decision_visit);
-        footer = footer.child(label("Choose the blueprint asset this sprite fulfills."));
+        footer = footer.child(label("Choose the blueprint asset this output fulfills."));
         let mut choices = col()
             .id("sprite-submission-options")
             .gap_1()

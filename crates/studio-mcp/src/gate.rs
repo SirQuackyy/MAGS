@@ -138,29 +138,33 @@ pub async fn submit(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
             None => bail!("assetId is required — use the blueprint manifest id this file fulfils: {}", manifest.iter().map(|(m, k)| format!("{m} ({k:?})")).collect::<Vec<_>>().join(", ")),
         }
     }
+    let selection: Option<studio_core::tool_preview::SpriteSelection> = a.get("spritePreview")
+        .cloned().map(serde_json::from_value).transpose()?;
+    let receipt_kind = selection.as_ref().map(|selected| selected.receipt.kind());
+    let recorded_asset_kind = receipt_kind.and_then(|kind| kind.submission_kind(ctx.role));
     let kind = match a.get("kind").and_then(Value::as_str) {
         Some(k) => serde_json::from_value::<AssetKind>(json!(k)).map_err(|_| anyhow::anyhow!("unknown kind `{k}`"))?,
-        None => AssetKind::from_path(&rel).context("cannot infer asset kind; pass `kind`")?,
+        None => recorded_asset_kind.or_else(|| AssetKind::from_path(&rel)).context("cannot infer asset kind; pass `kind`")?,
     };
     let expected = format!("{prefix}{}/", kind.staging_dir());
     if !rel.starts_with(&expected) {
         bail!("{kind:?} assets belong under `{expected}`");
     }
-    let selection: Option<studio_core::tool_preview::SpriteSelection> = a.get("spritePreview")
-        .cloned().map(serde_json::from_value).transpose()?;
+    let animation_sheet = receipt_kind == Some(studio_core::tool_preview::Kind::AnimationSheet);
     let verify_selection = |selection: &studio_core::tool_preview::SpriteSelection| {
         selection.verify(&ctx.project, &ctx.worktree, &idea, ctx.role, &rel)
     };
     let recorded = if let Some(selection) = &selection {
-        anyhow::ensure!(kind == AssetKind::Sprite, "Recorded sprite previews require a sprite submission");
+        anyhow::ensure!(recorded_asset_kind == Some(kind), "The role and asset kind must match the recorded output");
         anyhow::ensure!(workflow.as_ref().is_some_and(|row| row.gate == studio_core::blueprint::GateState::Approved),
             "Approve the workflow before submitting a recorded sprite");
-        anyhow::ensure!(manifest.is_empty() || manifest.iter().any(|(id, kind)| {
-            Some(id) == asset_id.as_ref() && *kind == AssetKind::Sprite
-        }), "The blueprint assignment must be a sprite asset");
+        anyhow::ensure!((!animation_sheet && manifest.is_empty()) || manifest.iter().any(|(id, assigned)| {
+            Some(id) == asset_id.as_ref() && *assigned == kind
+        }), "The blueprint assignment must match the recorded output kind");
         if let (Some(bp), Some(asset)) = (blueprint, asset_id.as_ref()) {
-            anyhow::ensure!(bp.tasks.iter().filter(|task| task.produces_assets.contains(asset))
-                .all(|task| task.role == ctx.role), "The sprite belongs to another producing role");
+            let assigned = || bp.tasks.iter().filter(|task| task.produces_assets.contains(asset));
+            anyhow::ensure!((!animation_sheet || assigned().next().is_some())
+                && assigned().all(|task| task.role == ctx.role), "The output belongs to another producing role");
         }
         Some(verify_selection(selection)?)
     } else {
@@ -182,9 +186,9 @@ pub async fn submit(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
         let mut previews = vec![];
         let mut report = json!({ "kind": kind, "path": rel2 });
         let mut pass = true;
-        match kind {
+        match (kind, animation_sheet) {
             // textures / HDRIs staged with a model (CC0 PBR sets, skyboxes): file sanity, no mesh audit
-            AssetKind::Model if is_texture(&abs2) => {
+            (AssetKind::Model, _) if is_texture(&abs2) => {
                 let t = texture_check(&abs2)?;
                 pass &= t["pass"] == json!(true);
                 if matches!(abs2.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(), Some("png" | "jpg" | "jpeg")) {
@@ -192,7 +196,18 @@ pub async fn submit(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
                 }
                 report["texture"] = t;
             }
-            AssetKind::Model | AssetKind::Animation => {
+            (AssetKind::Sprite, _) | (AssetKind::Animation, true) => {
+                let audited = audited_sprite.as_deref().unwrap_or(&abs2);
+                let sp = studio_media::sprite::inspect(audited)?;
+                report["sprite"] = serde_json::to_value(&sp)?;
+                let errors = report["sprite"]["issues"].as_array().map(|v| v.iter().any(|i| i["severity"] == "error")).unwrap_or(false);
+                pass &= !errors;
+                if style_dir.is_dir() {
+                    report["style"] = style_check(audited, &style_dir, &previews_root, 0.5)?;
+                }
+                previews.push(abs2.clone());
+            }
+            (AssetKind::Model, _) | (AssetKind::Animation, false) => {
                 studio_core::review::resources::submission_siblings(&abs2)?;
                 let t = if kind == AssetKind::Animation { Some("animation".to_owned()) } else { tier_s };
                 let audit = studio_mesh::audit::audit(&abs2, &budget(t.as_deref(), None)?)?;
@@ -217,18 +232,7 @@ pub async fn submit(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
                     }
                 }
             }
-            AssetKind::Sprite => {
-                let audited = audited_sprite.as_deref().unwrap_or(&abs2);
-                let sp = studio_media::sprite::inspect(audited)?;
-                report["sprite"] = serde_json::to_value(&sp)?;
-                let errors = report["sprite"]["issues"].as_array().map(|v| v.iter().any(|i| i["severity"] == "error")).unwrap_or(false);
-                pass &= !errors;
-                if style_dir.is_dir() {
-                    report["style"] = style_check(audited, &style_dir, &previews_root, 0.5)?;
-                }
-                previews.push(abs2.clone());
-            }
-            AssetKind::Ui => {
+            (AssetKind::Ui, _) => {
                 if abs2.extension().and_then(|e| e.to_str()) == Some("uxml") {
                     let opts = studio_media::uxml::MatrixOptions { out_dir: Some(previews_root.clone()), ..Default::default() };
                     let m = studio_media::uxml::render_matrix(&abs2, &opts)?;
@@ -241,7 +245,7 @@ pub async fn submit(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
                     report["note"] = json!("stylesheet: reviewed together with its .uxml");
                 }
             }
-            AssetKind::Vfx => {
+            (AssetKind::Vfx, _) => {
                 // Effekseer effect (+ textures). The reviewable evidence is the review filmstrip the
                 // effekseer-vfx / vfx-review skills render next to it.
                 let size = std::fs::metadata(&abs2)?.len();
@@ -279,7 +283,7 @@ pub async fn submit(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
                 pass &= issues.is_empty();
                 report["vfx"] = json!({ "bytes": size, "issues": issues });
             }
-            AssetKind::Audio => {
+            (AssetKind::Audio, _) => {
                 let stats = studio_media::audio::analyze(&abs2)?;
                 // gate against the kind the file was mastered as (recorded by audio_batch_master)
                 let k = recorded_kind

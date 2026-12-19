@@ -1826,6 +1826,25 @@ impl StudioApp {
             .or(entry)
             .and_then(|it| filtered.iter().position(|r| r.same(it)));
         let count = filtered.len();
+        let notice = b.decision_notice.clone().map(|message| {
+            col()
+                .flex_none()
+                .p_2()
+                .bg(rgb(0x3c3024))
+                .text_color(rgb(WARN))
+                .child(message)
+                .child(tool("dismiss-review-note", "Dismiss", false).on_click(
+                    cx.listener(|s, _, _, cx| {
+                        s.editor.outputs.decision_notice = None;
+                        cx.notify();
+                    }),
+                ))
+        });
+        let (list_notice, detail_notice) = if show_details {
+            (None, notice)
+        } else {
+            (notice, None)
+        };
         let list = col()
             .w(px(left))
             .flex_none()
@@ -1948,14 +1967,7 @@ impl StudioApp {
                     cx.notify();
                 })))
             })
-            .when_some(b.decision_notice.clone(), |d, message| {
-                d.child(col().flex_none().p_2().bg(rgb(0x3c3024)).text_color(rgb(WARN))
-                    .child(message)
-                    .child(tool("dismiss-review-note", "Dismiss", false).on_click(cx.listener(|s,_,_,cx| {
-                        s.editor.outputs.decision_notice = None;
-                        cx.notify();
-                    }))))
-            })
+            .children(list_notice)
             .child(
                 row()
                     .p_2()
@@ -1994,7 +2006,7 @@ impl StudioApp {
                 .child("Inspector")
                 .child(div().flex_1())
                 .child(label(entry.map(Item::display_kind).unwrap_or("Output"))),
-        );
+        ).children(detail_notice);
         let mut info = div().flex_none().p_3().flex().flex_col().gap_3();
         if let Some(atlas) = b.atlas.inspector(&scope, photo, cx) {
             info = info.child(atlas);

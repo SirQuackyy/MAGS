@@ -9,7 +9,7 @@ use std::{
 };
 use studio_media::frame_capture::Capture;
 
-use crate::{review::IncludedFile, Role};
+use crate::{blueprint::AssetKind, review::IncludedFile, Role};
 
 mod sprite_atlas;
 pub use sprite_atlas::AtlasLayout;
@@ -59,6 +59,14 @@ impl Kind {
             Self::Cutscene => "Recorded cutscene cameras",
             Self::Sprite => "Recorded sprite output",
             Self::AnimationSheet => "Recorded animation sheet",
+        }
+    }
+
+    pub fn submission_kind(self, role: Role) -> Option<AssetKind> {
+        match (self, role) {
+            (Self::Sprite | Self::AnimationSheet, Role::UiDesign2d) => Some(AssetKind::Sprite),
+            (Self::AnimationSheet, Role::AnimationRigging) => Some(AssetKind::Animation),
+            _ => None,
         }
     }
 
@@ -136,7 +144,7 @@ impl SpriteSelection {
         idea: &str,
         role: Role,
     ) -> Result<Vec<Option<String>>> {
-        ensure!(receipt.kind == Kind::Sprite, "Select a recorded sprite result");
+        ensure!(receipt.kind.submission_kind(role).is_some(), "Select a recorded output from the producing role");
         let (_, manifest) = receipt.open_manifest(project, worktree, idea, role)?;
         ensure!(
             !receipt.is_atlas() || manifest.atlas.is_some(),
@@ -154,19 +162,19 @@ impl SpriteSelection {
         expected_path: &str,
     ) -> Result<VerifiedSprite> {
         let r = &self.receipt;
-        ensure!(Reference::parse(serde_json::to_value(r)?).is_some() && r.kind == Kind::Sprite,
-            "Select a recorded sprite result");
+        let kind = r.kind.submission_kind(role).context("This role cannot submit the selected output")?;
+        ensure!(Reference::parse(serde_json::to_value(r)?).is_some(), "Select a recorded sprite result");
         let (folder, manifest) = r.open_manifest(project, worktree, idea, role)?;
         let record = manifest.files.get(self.index).context("Selected sprite is missing from its receipt")?;
         let original = record.original.as_deref().context("This older sprite preview has no verified staging source")?;
-        let expected_prefix = format!("_Staging/{idea}/sprites/");
+        let expected_prefix = format!("_Staging/{idea}/{}/", kind.staging_dir());
         ensure!(original == expected_path && original.starts_with(&expected_prefix)
             && png_name(Path::new(original)), "Selected sprite belongs to a different staging file");
         let image = Asset { relative: folder.join(&record.name), sha256: record.sha256.clone() };
         if r.is_atlas() {
             let atlas = manifest.atlas.as_ref()
                 .context("This older atlas preview has no verified rectangle manifest")?;
-            sprite_atlas::read_layout(project, &folder, &image, atlas, Kind::Sprite)?;
+            sprite_atlas::read_layout(project, &folder, &image, atlas, r.kind)?;
             sprite_atlas::verify_staging(worktree, Path::new(original), atlas)?;
         } else {
             exact_image(project, &image.relative, &image.sha256)?;
@@ -194,7 +202,7 @@ pub fn review_atlas(project: &Path, row: &crate::db::ReviewItem) -> Result<Optio
         "Atlas layout does not match this review revision"
     );
     let image = Asset { relative: folder.join(&file.name), sha256: file.sha256.clone() };
-    sprite_atlas::read_layout(project, &folder, &image, &expected, Kind::Sprite).map(Some)
+    sprite_atlas::read_layout(project, &folder, &image, &expected, receipt.kind).map(Some)
 }
 
 fn exact_image(root: &Path, relative: &Path, sha256: &str) -> Result<()> {
@@ -529,8 +537,10 @@ fn write_png_preview(
         let copied = std::io::copy(&mut source.take(remaining + 1), &mut output)?;
         ensure!(copied <= remaining, "Sprite preview exceeds the byte limit");
         remaining -= copied;
-        let original = (kind == Kind::Sprite && relative.len() <= 640 && relative.starts_with(&format!("_Staging/{idea}/sprites/")))
-            .then_some(relative);
+        let original = kind.submission_kind(role).filter(|kind| {
+            relative.len() <= 640
+                && relative.starts_with(&format!("_Staging/{idea}/{}/", kind.staging_dir()))
+        }).map(|_| relative);
         files.push(File { name, sha256: crate::review::sha256_file(&target)?, original });
     }
     let atlas = if kind == Kind::AnimationSheet || operation == "pack_atlas" {
