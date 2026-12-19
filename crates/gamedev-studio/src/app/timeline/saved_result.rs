@@ -196,6 +196,8 @@ impl StudioApp {
             let title = match (recorded.preview_loading, receipt.kind()) {
                 (true, PreviewKind::Sprite) => "Opening sprite preview…",
                 (false, PreviewKind::Sprite) => "Inspect sprite output",
+                (true, PreviewKind::AnimationSheet) => "Opening animation sheet…",
+                (false, PreviewKind::AnimationSheet) => "Inspect animation sheet",
                 (true, _) => "Opening capture…",
                 (false, _) => "Inspect saved capture",
             };
@@ -236,7 +238,12 @@ impl StudioApp {
                         .spawn(async move {
                             let assets = receipt.resolve(&root, &worktree, &idea, role)?;
                             let is_atlas = receipt.is_atlas();
-                            let atlas = receipt.atlas_layout(&root, &worktree, &idea, role).ok().flatten();
+                            let layout = receipt.atlas_layout(&root, &worktree, &idea, role);
+                            let atlas = if receipt.kind() == PreviewKind::AnimationSheet {
+                                Some(layout?.ok_or_else(|| anyhow::anyhow!("Missing animation sheet layout"))?)
+                            } else {
+                                layout.ok().flatten()
+                            };
                             let sprite = sprite_owner.filter(|_| !is_atlas || atlas.is_some()).and_then(|(project, thread)| {
                                 project.upgrade()?.recorded_sprite_task(&idea, &thread, id).ok()
                             });

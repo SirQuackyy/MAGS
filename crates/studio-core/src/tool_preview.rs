@@ -19,6 +19,7 @@ const LIMIT: u64 = 16 * 1024;
 const EVENT_PREFIX: &str = "studio-vfx-preview: ";
 const CUTSCENE_PREFIX: &str = "studio-cutscene-preview: ";
 const SPRITE_PREFIX: &str = "studio-sprite-preview: ";
+const ANIMATION_SHEET_PREFIX: &str = "studio-animation-sheet-preview: ";
 const MAX_SPRITES: usize = 64;
 const SPRITE_RECEIPT_LIMIT: u64 = 64 * 1024;
 const MAX_SPRITE_BYTES: u64 = 64 * 1024 * 1024;
@@ -30,6 +31,7 @@ pub enum Kind {
     Vfx,
     Cutscene,
     Sprite,
+    AnimationSheet,
 }
 
 impl Kind {
@@ -38,6 +40,7 @@ impl Kind {
             Self::Vfx => "vfx",
             Self::Cutscene => "cutscenes",
             Self::Sprite => "sprites",
+            Self::AnimationSheet => "animation-sheets",
         }
     }
 
@@ -46,6 +49,7 @@ impl Kind {
             Self::Vfx => "vfx_preview",
             Self::Cutscene => "cutscene_preview",
             Self::Sprite => "sprite_tool",
+            Self::AnimationSheet => "spritesheet_pack",
         }
     }
 
@@ -54,6 +58,7 @@ impl Kind {
             Self::Vfx => "Recorded VFX capture",
             Self::Cutscene => "Recorded cutscene cameras",
             Self::Sprite => "Recorded sprite output",
+            Self::AnimationSheet => "Recorded animation sheet",
         }
     }
 
@@ -62,6 +67,7 @@ impl Kind {
             Self::Vfx => EVENT_PREFIX,
             Self::Cutscene => CUTSCENE_PREFIX,
             Self::Sprite => SPRITE_PREFIX,
+            Self::AnimationSheet => ANIMATION_SHEET_PREFIX,
         }
     }
 
@@ -160,7 +166,7 @@ impl SpriteSelection {
         if r.is_atlas() {
             let atlas = manifest.atlas.as_ref()
                 .context("This older atlas preview has no verified rectangle manifest")?;
-            sprite_atlas::read(project, &folder, &image, atlas)?;
+            sprite_atlas::read_layout(project, &folder, &image, atlas, Kind::Sprite)?;
             sprite_atlas::verify_staging(worktree, Path::new(original), atlas)?;
         } else {
             exact_image(project, &image.relative, &image.sha256)?;
@@ -188,7 +194,7 @@ pub fn review_atlas(project: &Path, row: &crate::db::ReviewItem) -> Result<Optio
         "Atlas layout does not match this review revision"
     );
     let image = Asset { relative: folder.join(&file.name), sha256: file.sha256.clone() };
-    sprite_atlas::read(project, &folder, &image, &expected).map(Some)
+    sprite_atlas::read_layout(project, &folder, &image, &expected, Kind::Sprite).map(Some)
 }
 
 fn exact_image(root: &Path, relative: &Path, sha256: &str) -> Result<()> {
@@ -246,7 +252,7 @@ impl Reference {
 
     pub fn in_event(body: &str) -> Option<Self> {
         let line = body.lines().next()?;
-        [Kind::Vfx, Kind::Cutscene, Kind::Sprite].into_iter().find_map(|kind| {
+        [Kind::Vfx, Kind::Cutscene, Kind::Sprite, Kind::AnimationSheet].into_iter().find_map(|kind| {
             let data = line.strip_prefix(kind.prefix())?;
             if data.len() > 512 {
                 return None;
@@ -270,7 +276,7 @@ impl Reference {
     }
 
     pub fn is_atlas(&self) -> bool {
-        self.kind == Kind::Sprite && self.effect == "pack_atlas"
+        self.kind == Kind::AnimationSheet || (self.kind == Kind::Sprite && self.effect == "pack_atlas")
     }
 
     /// Older receipts remain viewable as an image. Rectangle inspection and
@@ -289,7 +295,7 @@ impl Reference {
         let Some(atlas) = manifest.atlas else { return Ok(None) };
         let file = &manifest.files[0]; // Checked by open_manifest for atlas receipts.
         let image = Asset { relative: folder.join(&file.name), sha256: file.sha256.clone() };
-        sprite_atlas::read(project, &folder, &image, &atlas).map(Some)
+        sprite_atlas::read_layout(project, &folder, &image, &atlas, self.kind).map(Some)
     }
 
     fn open_manifest(
@@ -353,6 +359,7 @@ impl Reference {
             Kind::Vfx => (3..=50).contains(&manifest.files.len()),
             Kind::Cutscene => (2..=crate::cutscene::MAX_SHOTS + 1).contains(&manifest.files.len()),
             Kind::Sprite => (1..=MAX_SPRITES).contains(&manifest.files.len()),
+            Kind::AnimationSheet => manifest.files.len() == 1 && manifest.atlas.is_some(),
         };
         ensure!(valid_count, "Unexpected saved capture size");
         for (index, file) in manifest.files.iter().enumerate() {
@@ -364,7 +371,7 @@ impl Reference {
                 "Invalid file in saved capture"
             );
             let expected_name = match self.kind {
-                Kind::Sprite => png_name(name)
+                Kind::Sprite | Kind::AnimationSheet => png_name(name)
                     && file.name.starts_with(&format!("{:02}-", index + 1)),
                 Kind::Vfx | Kind::Cutscene => {
                     (index == 0 && file.name == "contact-sheet.png")
@@ -446,12 +453,49 @@ pub fn write_sprites(
     operation: &str,
     paths: &[&str],
 ) -> Result<Reference> {
+    write_png_preview(project, worktree, idea, role, PngPreview::Sprites { operation, paths })
+}
+
+/// Record a packed sheet from the producer's private output directory. The
+/// editable role checkout owns the receipt, while concurrent packs cannot
+/// replace the specific PNG and JSON used to build it.
+pub fn write_animation_sheet(
+    project: &Path,
+    worktree: &Path,
+    idea: &str,
+    role: Role,
+    source: &Path,
+    png: &str,
+) -> Result<Reference> {
+    write_png_preview(project, worktree, idea, role, PngPreview::Sheet { source, png })
+}
+
+enum PngPreview<'a> {
+    Sprites { operation: &'a str, paths: &'a [&'a str] },
+    Sheet { source: &'a Path, png: &'a str },
+}
+
+fn write_png_preview(
+    project: &Path,
+    worktree: &Path,
+    idea: &str,
+    role: Role,
+    mode: PngPreview<'_>,
+) -> Result<Reference> {
+    let image_path;
+    let (kind, operation, source, paths) = match mode {
+        PngPreview::Sprites { operation, paths } => (Kind::Sprite, operation, worktree, paths),
+        PngPreview::Sheet { source, png } => {
+            image_path = [png];
+            (Kind::AnimationSheet, "pack", source, image_path.as_slice())
+        }
+    };
     ensure!(component(idea) && component(operation), "Invalid sprite preview identity");
     ensure!((1..=MAX_SPRITES).contains(&paths.len()), "Sprite preview supports up to {MAX_SPRITES} images");
     ensure!(operation != "pack_atlas" || paths.len() == 1, "Expected one atlas PNG");
-    let root = crate::guard::normalize_canonical_path(worktree.canonicalize()?);
+    let root = crate::guard::normalize_canonical_path(source.canonicalize()?);
     let mut folder = project.canonicalize()?;
-    for name in [".gamedev-studio", "previews", idea, Kind::Sprite.folder(), operation] {
+    for name in [".gamedev-studio", "previews", idea, kind.folder(), operation] {
         folder.push(name);
         match fs::create_dir(&folder) {
             Ok(()) => {}
@@ -485,21 +529,26 @@ pub fn write_sprites(
         let copied = std::io::copy(&mut source.take(remaining + 1), &mut output)?;
         ensure!(copied <= remaining, "Sprite preview exceeds the byte limit");
         remaining -= copied;
-        let original = (relative.len() <= 640 && relative.starts_with(&format!("_Staging/{idea}/sprites/")))
+        let original = (kind == Kind::Sprite && relative.len() <= 640 && relative.starts_with(&format!("_Staging/{idea}/sprites/")))
             .then_some(relative);
         files.push(File { name, sha256: crate::review::sha256_file(&target)?, original });
     }
-    let atlas = if operation == "pack_atlas" {
+    let atlas = if kind == Kind::AnimationSheet || operation == "pack_atlas" {
         Some(sprite_atlas::capture(
             &root,
             Path::new(paths[0]),
             &staged.path().join(&files[0].name),
             staged.path(),
+            kind,
         )?)
     } else {
         None
     };
-    let manifest = Manifest { kind: Kind::Sprite, idea: idea.to_owned(), role, worktree: root, files, atlas };
+    let manifest = Manifest {
+        kind, idea: idea.to_owned(), role,
+        worktree: crate::guard::normalize_canonical_path(worktree.canonicalize()?),
+        files, atlas,
+    };
     let bytes = serde_json::to_vec(&manifest)?;
     ensure!(bytes.len() as u64 <= SPRITE_RECEIPT_LIMIT, "Preview receipt exceeds its size limit");
     fs::write(staged.path().join(RECEIPT), &bytes)?;
@@ -509,7 +558,7 @@ pub fn write_sprites(
     let destination = folder.join(&capture);
     ensure!(!destination.exists(), "Sprite preview destination already exists");
     fs::rename(staged.path(), destination)?;
-    Ok(Reference { kind: Kind::Sprite, effect: operation.to_owned(), capture, sha256: sha(&bytes) })
+    Ok(Reference { kind, effect: operation.to_owned(), capture, sha256: sha(&bytes) })
 }
 
 #[cfg(test)]

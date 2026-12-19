@@ -38,9 +38,10 @@ impl State {
         let frame = &layout.frames[self.selected];
         let count = layout.frames.len();
         let rect = &frame.unity_rect;
+        let heading = if layout.animation_sheet.is_some() { "ANIMATION FRAMES" } else { "ATLAS FRAMES" };
         let mut panel = col()
             .gap_2()
-            .child(section("ATLAS FRAMES"))
+            .child(section(heading))
             .child(label(format!(
                 "{} × {} px · {} sprites",
                 layout.meta.size.w, layout.meta.size.h, count
@@ -50,6 +51,24 @@ impl State {
                 "Unity (bottom-left) · x {} · y {} · {} × {} px",
                 rect.x, rect.y, rect.w, rect.h
             )));
+        if let Some(sheet) = &layout.animation_sheet {
+            let [x, y] = sheet.frames[self.selected].pivot;
+            panel = panel.child(label(format!("Pivot · x {x:.3} · y {y:.3}")));
+            if let Some((clip, start)) = sheet.animations.iter().find_map(|clip| {
+                clip.frames.iter().position(|name| name == &frame.filename).map(|index| (clip, index))
+            }) {
+                let ticks = clip.frames.iter().filter(|name| *name == &frame.filename).count();
+                let looping = if clip.looping { "Loop" } else { "Once" };
+                panel = panel
+                    .child(label(format!("{} · {} fps · {looping}", clip.name, clip.fps)))
+                    .child(label(format!(
+                        "First at {:.3} s · {ticks} {} · Clip {:.3} s",
+                        start as f32 / clip.fps,
+                        if ticks == 1 { "tick" } else { "ticks" },
+                        clip.frames.len() as f32 / clip.fps,
+                    )));
+            }
+        }
         if count > 1 {
             let mut nav = row().gap_1();
             for (id, title, index) in [
@@ -177,12 +196,15 @@ impl Region {
                 let sy = (y[1] - y[0]) / h;
                 for (index, frame) in self.layout.frames.iter().enumerate() {
                     let r = &frame.frame;
+                    let selected = index == state.selected;
                     outlines.push((
                         x[0] + r.x as f32 * sx,
                         y[0] + r.y as f32 * sy,
                         r.w as f32 * sx,
                         r.h as f32 * sy,
-                        index == state.selected,
+                        selected,
+                        self.layout.animation_sheet.as_ref().filter(|_| selected)
+                            .map(|sheet| sheet.frames[index].pivot),
                     ));
                 }
             }
@@ -191,7 +213,7 @@ impl Region {
             canvas(
                 |_, _, _| {},
                 move |bounds: Bounds<Pixels>, _, window, _| {
-                    for &(x, y, w, h, selected) in &outlines {
+                    for &(x, y, w, h, selected, pivot) in &outlines {
                         let color = rgb(if selected { 0xffdf85 } else { 0x68b6ff });
                         let border = if selected { 2_f32 } else { 1_f32 }.min(w).min(h);
                         for (x, y, w, h) in [
@@ -207,6 +229,16 @@ impl Region {
                                 ),
                                 color,
                             ));
+                        }
+                        if let Some([pivot_x, pivot_y]) = pivot {
+                            let x = x + pivot_x * w;
+                            let y = y + (1.0 - pivot_y) * h;
+                            for (x, y, w, h) in [(x - 5., y - 0.5, 10., 1.), (x - 0.5, y - 5., 1., 10.)] {
+                                window.paint_quad(gpui::fill(
+                                    Bounds::new(bounds.origin + point(px(x), px(y)), gpui::size(px(w), px(h))),
+                                    color,
+                                ));
+                            }
                         }
                     }
                 },

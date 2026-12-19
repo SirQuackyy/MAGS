@@ -668,6 +668,12 @@ type ActionFrames<'a> = (&'a Action, Vec<String>, (f32, f32), (u32, u32));
 
 /// Pack every action's frames into `<out_dir>/<Name>_sheet.png` + `<Name>_sheet.json`.
 pub fn pack_sheet(root: &Path, spec: &Anim2dSpec, out_dir_rel: &str) -> Result<(PackReport, SheetDoc)> {
+    pack_sheet_to(root, spec, root, out_dir_rel)
+}
+
+/// Pack from the role checkout into a private output root without copying the
+/// source frames. The report paths stay relative to the output root.
+pub fn pack_sheet_to(root: &Path, spec: &Anim2dSpec, output_root: &Path, out_dir_rel: &str) -> Result<(PackReport, SheetDoc)> {
     let mut named = vec![];
     let mut per_action: Vec<ActionFrames> = vec![];
     for a in &spec.actions {
@@ -730,12 +736,12 @@ pub fn pack_sheet(root: &Path, spec: &Anim2dSpec, out_dir_rel: &str) -> Result<(
         frames,
         animations,
     };
-    let out_dir = root.join(out_dir_rel);
+    let out_dir = output_root.join(out_dir_rel);
     std::fs::create_dir_all(&out_dir)?;
     let png_rel = format!("{}/{image_name}", out_dir_rel.trim_end_matches('/'));
     let json_rel = format!("{}/{}_sheet.json", out_dir_rel.trim_end_matches('/'), spec.name);
-    studio_media::sprite_ops::save_png(&sheet, &root.join(&png_rel))?;
-    std::fs::write(root.join(&json_rel), serde_json::to_vec_pretty(&doc)?)?;
+    studio_media::sprite_ops::save_png(&sheet, &output_root.join(&png_rel))?;
+    std::fs::write(output_root.join(&json_rel), serde_json::to_vec_pretty(&doc)?)?;
     Ok((PackReport { sheet: png_rel, json: json_rel, width: doc.width, height: doc.height, frames: doc.frames.len(), animations: doc.animations.len() }, doc))
 }
 

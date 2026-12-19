@@ -1,4 +1,5 @@
 use super::*;
+use crate::anim2d::SheetDoc;
 use crate::review::IncludedFile;
 use studio_media::sprite_ops::{AtlasFrame, Rect};
 
@@ -10,6 +11,8 @@ const MAX_FRAMES: usize = 1024;
 pub struct AtlasLayout {
     pub frames: Vec<AtlasFrame>,
     pub meta: AtlasMeta,
+    #[serde(skip)]
+    pub animation_sheet: Option<SheetDoc>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -29,6 +32,7 @@ pub(super) fn capture(
     png: &Path,
     recorded_png: &Path,
     cache: &Path,
+    kind: Kind,
 ) -> Result<IncludedFile> {
     let png_name = png
         .file_name()
@@ -40,7 +44,7 @@ pub(super) fn capture(
         .and_then(|n| n.to_str())
         .context("Invalid atlas manifest name")?;
     let data = layout_bytes(worktree, &companion)?;
-    layout(recorded_png, png_name, &data)?;
+    layout(recorded_png, png_name, &data, kind)?;
     fs::write(cache.join(CACHE_NAME), &data)?;
     Ok(IncludedFile {
         name: name.to_owned(),
@@ -49,11 +53,12 @@ pub(super) fn capture(
     })
 }
 
-pub(super) fn read(
+pub(super) fn read_layout(
     project: &Path,
     relative: &Path,
     image: &Asset,
     manifest: &IncludedFile,
+    kind: Kind,
 ) -> Result<AtlasLayout> {
     exact_image(project, &image.relative, &image.sha256)?;
     let data = verified_bytes(project, &relative.join(CACHE_NAME), manifest)?;
@@ -63,7 +68,7 @@ pub(super) fn read(
         .and_then(|n| n.to_str())
         .and_then(|n| n.strip_prefix("01-"))
         .context("Invalid saved atlas name")?;
-    layout(&project.join(&image.relative), image_label, &data)
+    layout(&project.join(&image.relative), image_label, &data, kind)
 }
 
 pub(super) fn verify_staging(worktree: &Path, png: &Path, expected: &IncludedFile) -> Result<()> {
@@ -105,14 +110,18 @@ fn layout_bytes(root: &Path, relative: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn layout(image: &Path, authored_name: &str, data: &[u8]) -> Result<AtlasLayout> {
-    let doc: AtlasLayout = serde_json::from_slice(data)?;
+fn layout(image: &Path, authored_name: &str, data: &[u8], kind: Kind) -> Result<AtlasLayout> {
     let dimensions = image::ImageReader::with_format(
         std::io::BufReader::new(fs::File::open(image)?),
         image::ImageFormat::Png,
     )
     .into_dimensions()?;
     let (w, h) = dimensions;
+    let doc = if kind == Kind::AnimationSheet {
+        animation_layout(serde_json::from_slice(data)?)?
+    } else {
+        serde_json::from_slice(data)?
+    };
     ensure!(
         doc.meta.image == authored_name
             && (doc.meta.size.w, doc.meta.size.h) == dimensions
@@ -151,6 +160,56 @@ fn layout(image: &Path, authored_name: &str, data: &[u8]) -> Result<AtlasLayout>
         );
     }
     Ok(doc)
+}
+
+fn animation_layout(sheet: SheetDoc) -> Result<AtlasLayout> {
+    ensure!(
+        sheet.version == 1
+            && (0.0..=4096.0).contains(&sheet.pixels_per_unit)
+            && sheet.pixels_per_unit > 0.0
+            && matches!(sheet.filter_mode.as_str(), "point" | "bilinear"),
+        "Invalid animation sheet settings"
+    );
+    let mut frame_names = std::collections::HashSet::new();
+    let mut frames = Vec::with_capacity(sheet.frames.len());
+    for frame in &sheet.frames {
+        let [x, y, w, h] = frame.unity_rect;
+        ensure!(
+            frame_names.insert(frame.name.as_str()) && frame.name.len() <= 160
+                && frame.pivot.iter().all(|coordinate| (0.0..=1.0).contains(coordinate)),
+            "Invalid animation frame name or pivot"
+        );
+        frames.push(AtlasFrame {
+            filename: frame.name.clone(),
+            frame: Rect { x: frame.x, y: frame.y, w: frame.w, h: frame.h },
+            rotated: false,
+            trimmed: false,
+            sprite_source_size: Rect { x: 0, y: 0, w: frame.w, h: frame.h },
+            source_size: Rect { x: 0, y: 0, w: frame.w, h: frame.h },
+            unity_rect: Rect { x, y, w, h },
+        });
+    }
+    ensure!((1..=MAX_FRAMES).contains(&sheet.animations.len()), "Invalid animation count");
+    let mut names = std::collections::HashSet::new();
+    for clip in &sheet.animations {
+        ensure!(
+            component(&clip.name)
+                && names.insert(&clip.name)
+                && clip.fps > 0.0
+                && clip.fps <= 60.0
+                && (1..=crate::anim2d::MAX_FRAMES as usize * 16).contains(&clip.frames.len())
+                && clip.frames.iter().all(|frame| frame_names.contains(frame.as_str())),
+            "Invalid animation timing or frame reference"
+        );
+    }
+    Ok(AtlasLayout {
+        frames,
+        meta: AtlasMeta {
+            image: sheet.image.clone(),
+            size: AtlasSize { w: sheet.width, h: sheet.height },
+        },
+        animation_sheet: Some(sheet),
+    })
 }
 
 #[cfg(test)]

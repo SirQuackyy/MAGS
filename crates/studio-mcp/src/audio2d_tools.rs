@@ -434,10 +434,36 @@ async fn sprite_frames_generate(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
 
 async fn spritesheet_pack(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
     let spec = spec_entry(&ctx, s(&a, "name").context("name is required")?)?;
-    let (_, rel) = ctx.staging_dir("")?;
-    let root = ctx.worktree.clone();
-    let (rep, doc) = blocking(move || anim2d::pack_sheet(&root, &spec, &rel)).await?;
-    Ok(json!({"report": rep, "animations": doc.animations.iter().map(|x| json!({"name": x.name, "frames": x.frames.len(), "fps": x.fps, "loop": x.looping})).collect::<Vec<_>>(), "next": "submit_for_review the sheet PNG (keep the .json next to it); after acceptance run spritesheet_import"}))
+    anyhow::ensure!(anim2d::valid_name(&spec.name), "Invalid animation sheet name");
+    let (staging, rel) = ctx.staging_dir("")?;
+    blocking(move || {
+        let (sheet, _) = ctx.write_path(&format!("{rel}/{}_sheet.png", spec.name))?;
+        let (manifest, _) = ctx.write_path(&format!("{rel}/{}_sheet.json", spec.name))?;
+        std::fs::create_dir_all(&staging)?;
+        let scratch = tempfile::Builder::new().prefix(".pack-").tempdir_in(staging)?;
+        let (rep, doc) = anim2d::pack_sheet_to(&ctx.worktree, &spec, scratch.path(), &rel)?;
+        let receipt = studio_core::tool_preview::write_animation_sheet(
+            &ctx.project, &ctx.worktree, ctx.idea.as_deref().context("Missing workflow")?,
+            ctx.role, scratch.path(), &rep.sheet,
+        );
+        std::fs::rename(scratch.path().join(&rep.sheet), &sheet)?;
+        std::fs::rename(scratch.path().join(&rep.json), &manifest)?;
+        let mut result = json!({
+            "report": rep,
+            "animations": doc.animations.iter().map(|clip| json!({
+                "name": clip.name, "frames": clip.frames.len(), "fps": clip.fps, "loop": clip.looping,
+            })).collect::<Vec<_>>(),
+            "next": "Review the packed animation. Submit the sheet PNG with its JSON beside it, then use spritesheet_import after approval.",
+        });
+        match receipt {
+            Ok(receipt) => result["previewReceipt"] = json!(receipt),
+            Err(error) => {
+                tracing::warn!(%error, "Could not record animation sheet preview");
+                result["previewStatus"] = json!("Exact saved preview unavailable. The sheet was packed.");
+            }
+        }
+        Ok(result)
+    }).await
 }
 
 async fn spritesheet_import(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
@@ -614,7 +640,23 @@ mod tests {
         assert!(rep.get("__image").is_some(), "onion-skin preview attached");
         let packed = spritesheet_pack(ui.clone(), json!({"name": "Fox"})).await.unwrap();
         assert_eq!(packed["report"]["sheet"], "_Staging/i1/sprites/Fox_sheet.png");
-        assert!(root.join("_Staging/i1/sprites/Fox_sheet.json").is_file());
+        let staged = std::fs::read(root.join("_Staging/i1/sprites/Fox_sheet.json")).unwrap();
+        let receipt: studio_core::tool_preview::Reference =
+            serde_json::from_value(packed["previewReceipt"].clone()).unwrap();
+        let capture = packed["previewReceipt"]["capture"].as_str().unwrap();
+        let cached = root.join(".gamedev-studio/previews/i1/animation-sheets/pack")
+            .join(capture).join("atlas-layout.json");
+        let verified = receipt.atlas_layout(root, root, "i1", Role::UiDesign2d)
+            .unwrap().unwrap().animation_sheet.unwrap();
+        assert_eq!(verified.frames.len(), 8);
+        assert_eq!(verified.animations[0].fps, 12.0);
+        assert_eq!(std::fs::read(&cached).unwrap(), staged);
+        assert!(receipt.atlas_layout(root, root, "i1", Role::AnimationRigging).is_err());
+        let mut changed = staged.clone();
+        changed[0] = b' ';
+        std::fs::write(&cached, changed).unwrap();
+        assert!(receipt.atlas_layout(root, root, "i1", Role::UiDesign2d).is_err());
+        assert_eq!(std::fs::read(root.join("_Staging/i1/sprites/Fox_sheet.json")).unwrap(), staged);
         // other roles only read
         let orch = ctx(root, Role::Orchestrator, None);
         assert!(sprite_frames_generate(orch.clone(), json!({"action": "list"})).await.is_ok());
