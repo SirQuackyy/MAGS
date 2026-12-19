@@ -2782,3 +2782,9 @@ Baseline `0a85a50fcc9d8f0a1aca6261771066a90cc44c6f`. Product revision `062fc530c
 Signed macOS input opened the audit and then displayed the Android values and Cancel alongside the saved Scene on the first Undo click. Cancel dismissed the review. Five fixture inputs retained their hashes and no bridge commands were written. The build passed 1,095 locked desktop tests and 396 GPUI paints. Signed payload SHA-256 `ce2a834a4f17cd02313553460de748b9f7d00c3c678e8e4eebb06e0da0b17c6e`. See `pass100/size-audit-navigation-p143/{verified.json,review-immediate.png,canceled.png,desktop.log,paint.log}`.
 
 Coverage remains 129 of 175. Next, exercise the Restore button against the installed Unity importer and compare fresh settings with the original.
+
+### Read Android import settings back from Unity after Restore · P144
+
+Product revision `062fc530ccf598cd20921c1912cd55858d4be723`. On macOS, the signed desktop opened the Android recovery entry and Restore in Unity dispatched through the protocol-1 bridge attached to the marked URP 17.5 lab. An independent import audit read back the original values: override disabled, cap 2,048, Automatic and Compressed. The seeded override was enabled at 1,024 and Unity reported its automatic format as AutomaticCompressed. Source SHA-256 remained identical and the matching recovery entry was cleared. The attached Console returned zero errors. See `pass100/size-restore-live-p144/{verified.json,review-immediate.png,restore-clicked.png,readback.log}`.
+
+The official signed 6000.5.10f1 arm64 Editor ran interactively. Streaming was disabled. Unity used the package at the tested revision. The fixture covers an Android texture reverting to inherited settings. Other importer types, changes made in Unity after the fix, and a lost receipt still need separate acceptance. Coverage remains 129 of 175.

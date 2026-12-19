@@ -509,7 +509,7 @@ Start from crash or player log. Keep symbolized trace and reproduction steps in 
 
 #### Performance · `performance`
 
-Start from profiler capture or build. Keep frame-time, memory and size comparison in view. Inspector covers budgets, proposed fixes and verification. Size Analysis previews recorded import values, retires a pending review on platform change and retains recovery history until Unity reports an exact restore. P141 signed input covered opening, target-change dismissal and Cancel beside the saved Scene. Attached restore remains open.
+Start from profiler capture or build. Keep frame-time, memory and size comparison in view. Inspector covers budgets, proposed fixes and verification. Size Analysis previews recorded import values, retires a pending review on platform change and retains recovery history until Unity reports an exact restore. P141 signed input covered opening, target-change dismissal and Cancel beside the saved Scene. P143 verified that the first Undo click brings the recorded settings into view. P144 separately verified the Restore button and exact Android texture settings through a fresh audit of the attached Unity importer. Other importer types and lost acknowledgement remain open.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
