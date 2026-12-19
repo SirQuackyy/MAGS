@@ -2868,3 +2868,13 @@ Baseline `796d419a5861b4ba1407b2fa3f5c477da3aa1007`. Product revision `743f71a40
 Signed macOS input verified the alpha pattern at mip 0, its different coverage on both sides at mips 1 and 2, exact screen-sample restoration at mip 0, and reset when switching files. Crisp Pixels mode preserved the flattened alpha and the original probe. Both source files and the saved Scene retained their hashes. The desktop passed 1,103 locked tests and 396 GPUI paints. See `pass100/source-mips-p154/{verified.json,mip1-alpha.png,mip2-pixels.png,desktop.log,paint.log}`.
 
 Coverage remains 129 of 175. These mip samples use the decoded source pixels. Unity's imported mip images, actual texture memory, the full Stage route and other desktop platforms remain open.
+
+### Show measured texture mips and format in Review · P155
+
+Product \`2d8e91c42bdcecf06445578fbf1fd2b38ae493ec\` adds the mip count for each texture and a full-width format line. A shared format appears once. Different formats retain their Current and Proposed labels. Older reports without the optional properties still show the measurements they contain.
+
+Signed macOS pointer input verified full Review and the dock beside offline Scene. The exact P86 retained measurements came from two isolated Unity 6000.5.10f1 arm64 imports with the same copied importer. Current measured 64 × 64, 7 levels. Proposed measured 128 × 128, 8 levels. Both reported \`RGBA_DXT1_UNorm\`. The review stayed pending at revision 2. Saved measurements, file hashes, both fixture heads and the absence of an import receipt were verified after the replay. See \`pass100/review-mip-import-p155/{verified.json,full-final.png,dock-final.png,native-verification.log}\`.
+
+All 1,105 locked desktop tests and all 396 native GPUI paints passed. Low disk space left the initial release output invalid after stripping. Retiring five verified superseded disposable desktop binaries recovered 1,277,591,552 available bytes before rebuilding. See \`pass100/review-mip-import-p155/{retired-test-binaries.json,build-clean-output.log,build-final.log,desktop-final.log,paint.log}\`. The final executable passed Mach-O and strict signature verification.
+
+Coverage remains 129 of 175. This native replay displayed previously measured data with Unity offline. Actual imported mip pixels, target texture memory and the full A/B to Stage route remain open. Next, exercise Forge staging and approval from a coarser channel preview on a fresh project.
