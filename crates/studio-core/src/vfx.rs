@@ -1271,6 +1271,7 @@ pub fn create(root: &Path, spec: &VfxSpec) -> Result<String> {
     pending.as_file().sync_all()?;
     pending
         .persist_noclobber(&target)
+        .map_err(|error| error.error)
         .with_context(|| format!("Could not create {relative}. Check for a conflicting effect."))?;
     Ok(relative)
 }
