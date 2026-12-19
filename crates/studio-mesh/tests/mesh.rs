@@ -182,6 +182,26 @@ fn gpu_init_fails_gracefully() {
 }
 
 #[test]
+fn motion_contact_sheets_keep_colliding_clip_names_separate() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = common::skinned_bar_gltf(dir.path(), "bar.gltf");
+    let mut scene = load_scene(&input).unwrap();
+    scene.clips.truncate(2);
+    scene.clips[0].name = "Walk slow".into();
+    scene.clips[1].name = "Walk/slow".into();
+    let opts = ContactSheetOptions { cell_width: 64, cell_height: 64, prefer_gpu: false, ..Default::default() };
+    let mut renderer = Previewer::cpu();
+    let report = studio_mesh::contact_sheet::render_contact_sheets_for_scene(
+        &scene, &mut renderer, dir.path(), &opts,
+    ).unwrap();
+    let [first, second] = report.sheets.as_slice() else { panic!("Expected two motion sheets") };
+    assert_eq!(first.clip.as_deref(), Some("Walk slow"));
+    assert_eq!(second.clip.as_deref(), Some("Walk/slow"));
+    assert_ne!(first.png_path, second.png_path);
+    assert_ne!(std::fs::read(&first.png_path).unwrap(), std::fs::read(&second.png_path).unwrap());
+}
+
+#[test]
 fn contact_sheets_have_expected_dimensions() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("sheets");

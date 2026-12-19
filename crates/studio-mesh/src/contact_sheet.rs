@@ -202,7 +202,7 @@ pub fn render_contact_sheets_for_scene(
                 frame_cell(&mut sheet, x, y, cw, ch);
             }
         }
-        let out = out_dir.join(format!("{stem}_{}_contact.png", sanitize(&clip.name)));
+        let out = out_dir.join(format!("{stem}_{ci:03}_{}_contact.png", sanitize(&clip.name)));
         sheet.save(&out).with_context(|| format!("writing {}", out.display()))?;
         sheets.push(SheetInfo {
             clip: Some(clip.name.clone()),
@@ -259,6 +259,7 @@ fn frame_cell(img: &mut RgbaImage, x: u32, y: u32, w: u32, h: u32) {
 fn sanitize(s: &str) -> String {
     let out: String = s
         .chars()
+        .take(64)
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
         .collect();
     if out.is_empty() {

@@ -22,6 +22,7 @@ const SPRITE_PREFIX: &str = "studio-sprite-preview: ";
 const ANIMATION_FRAMES_PREFIX: &str = "studio-animation-frames-preview: ";
 const ANIMATION_SHEET_PREFIX: &str = "studio-animation-sheet-preview: ";
 const UPSCALE_PREFIX: &str = "studio-upscale-preview: ";
+const CONTACT_SHEET_PREFIX: &str = "studio-motion-contact-sheets: ";
 const TERRAIN_PREFIX: &str = "studio-terrain-preview: ";
 const SHADER_PREFIX: &str = "studio-shader-preview: ";
 const MAX_SPRITES: usize = 64;
@@ -41,12 +42,13 @@ pub enum Kind {
     TextureUpscale,
     ShaderPreview,
     TerrainGenerate,
+    MotionContactSheets,
 }
 
 impl Kind {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Vfx, Self::Cutscene, Self::Sprite, Self::AnimationSheet, Self::AnimationFrames,
-        Self::TextureUpscale, Self::ShaderPreview, Self::TerrainGenerate,
+        Self::TextureUpscale, Self::ShaderPreview, Self::TerrainGenerate, Self::MotionContactSheets,
     ];
 
     pub fn for_tool(tool: &str) -> Option<Self> {
@@ -63,6 +65,7 @@ impl Kind {
             Self::TextureUpscale => "texture-upscale",
             Self::ShaderPreview => "shaders",
             Self::TerrainGenerate => "terrain",
+            Self::MotionContactSheets => "motion-contact-sheets",
         }
     }
 
@@ -76,6 +79,7 @@ impl Kind {
             Self::TextureUpscale => "texture_upscale",
             Self::ShaderPreview => "shader_preview",
             Self::TerrainGenerate => "terrain_generate",
+            Self::MotionContactSheets => "animation_contact_sheet_renderer",
         }
     }
 
@@ -89,6 +93,7 @@ impl Kind {
             Self::TextureUpscale => "Recorded upscale · Source left, result right",
             Self::ShaderPreview => "Recorded Unity shader render",
             Self::TerrainGenerate => "Recorded terrain map",
+            Self::MotionContactSheets => "Recorded motion contact sheets",
         }
     }
 
@@ -110,6 +115,7 @@ impl Kind {
             Self::TextureUpscale => UPSCALE_PREFIX,
             Self::ShaderPreview => SHADER_PREFIX,
             Self::TerrainGenerate => TERRAIN_PREFIX,
+            Self::MotionContactSheets => CONTACT_SHEET_PREFIX,
         }
     }
 
@@ -387,7 +393,7 @@ impl Reference {
             );
         }
         ensure!(path.is_file(), "Saved capture receipt unavailable");
-        let limit = if matches!(self.kind, Kind::Sprite | Kind::AnimationFrames | Kind::TextureUpscale) { SPRITE_RECEIPT_LIMIT } else { LIMIT };
+        let limit = if matches!(self.kind, Kind::Sprite | Kind::AnimationFrames | Kind::TextureUpscale | Kind::MotionContactSheets) { SPRITE_RECEIPT_LIMIT } else { LIMIT };
         let mut bytes = Vec::new();
         fs::File::open(path)?
             .take(limit + 1)
@@ -420,7 +426,7 @@ impl Reference {
         let valid_count = match self.kind {
             Kind::Vfx => (3..=50).contains(&manifest.files.len()),
             Kind::Cutscene => (2..=crate::cutscene::MAX_SHOTS + 1).contains(&manifest.files.len()),
-            Kind::Sprite | Kind::AnimationFrames | Kind::TextureUpscale => (1..=MAX_SPRITES).contains(&manifest.files.len()),
+            Kind::Sprite | Kind::AnimationFrames | Kind::TextureUpscale | Kind::MotionContactSheets => (1..=MAX_SPRITES).contains(&manifest.files.len()),
             Kind::AnimationSheet => manifest.files.len() == 1 && manifest.atlas.is_some(),
             Kind::ShaderPreview | Kind::TerrainGenerate => manifest.files.len() == 1,
         };
@@ -434,7 +440,7 @@ impl Reference {
                 "Invalid file in saved capture"
             );
             let expected_name = match self.kind {
-                Kind::Sprite | Kind::AnimationSheet | Kind::AnimationFrames | Kind::TextureUpscale | Kind::ShaderPreview | Kind::TerrainGenerate => png_name(name)
+                Kind::Sprite | Kind::AnimationSheet | Kind::AnimationFrames | Kind::TextureUpscale | Kind::ShaderPreview | Kind::TerrainGenerate | Kind::MotionContactSheets => png_name(name)
                     && file.name.starts_with(&format!("{:02}-", index + 1)),
                 Kind::Vfx | Kind::Cutscene => {
                     (index == 0 && file.name == "contact-sheet.png")
@@ -559,6 +565,20 @@ pub fn write_upscale_comparisons(
     write_png_preview(project, worktree, idea, role, PngPreview::Upscale { source, paths })
 }
 
+/// Record the render's exact motion sheets in order. These are inspection
+/// artifacts and cannot submit or approve the model they depict.
+pub fn write_motion_contact_sheets(
+    project: &Path,
+    worktree: &Path,
+    idea: &str,
+    role: Role,
+    source: &Path,
+    paths: &[&str],
+) -> Result<Reference> {
+    ensure!(role.may_call("animation_contact_sheet_renderer"), "This role cannot record motion contact sheets");
+    write_png_preview(project, worktree, idea, role, PngPreview::Motion { source, paths })
+}
+
 /// Persist the PNG from this matched mailbox response in the Workflow's preview cache.
 pub fn write_shader_preview(
     project: &Path,
@@ -632,6 +652,7 @@ enum PngPreview<'a> {
     Frames { source: &'a Path, paths: &'a [&'a str] },
     Upscale { source: &'a Path, paths: &'a [&'a str] },
     Shader { path: &'a str },
+    Motion { source: &'a Path, paths: &'a [&'a str] },
     Terrain { source: &'a Path },
 }
 
@@ -647,6 +668,7 @@ fn write_png_preview(
         PngPreview::Sprites { operation, paths } => (Kind::Sprite, operation, worktree, paths),
         PngPreview::Upscale { source, paths } => (Kind::TextureUpscale, "compare", source, paths),
         PngPreview::Frames { source, paths } => (Kind::AnimationFrames, "process", source, paths),
+        PngPreview::Motion { source, paths } => (Kind::MotionContactSheets, "render", source, paths),
         PngPreview::Terrain { source } => (Kind::TerrainGenerate, "map", source, &["terrain.png"][..]),
         PngPreview::Shader { path } => {
             image_path = [path];
@@ -909,6 +931,36 @@ mod tests {
     }
 
     #[test]
+    fn motion_contact_sheets_archive_separate_requests_and_refuse_other_roles() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let worktree = tempfile::tempdir()?;
+        let source = tempfile::tempdir()?;
+        let names = ["first.png", "second.png"];
+        let role = Role::AnimationRigging;
+        let write = |role| write_motion_contact_sheets(
+            project.path(), worktree.path(), "motion", role, source.path(), &names,
+        );
+        let resolve = |receipt: &Reference| receipt.resolve(project.path(), worktree.path(), "motion", role);
+        let png = |label: &str| [b"\x89PNG\r\n\x1a\n".as_slice(), label.as_bytes()].concat();
+        fs::write(source.path().join(names[0]), png("original A"))?;
+        fs::write(source.path().join(names[1]), png("original B"))?;
+        let first = write(role)?;
+        fs::write(source.path().join(names[1]), png("new B"))?;
+        let next = write(role)?;
+        assert!(write(Role::AudioSound).is_err());
+        assert!(first.resolve(project.path(), project.path(), "motion", role).is_err());
+        assert!(first.kind().submission_kind(role).is_none());
+        let first = Reference::in_event(&first.event_line().unwrap()).unwrap();
+        let originals = resolve(&first)?;
+        let newer = resolve(&next)?;
+        assert_ne!(originals[1].relative, newer[1].relative);
+        assert_eq!(fs::read(project.path().join(&originals[0].relative))?, png("original A"));
+        assert_eq!(fs::read(project.path().join(&originals[1].relative))?, png("original B"));
+        assert_eq!(fs::read(project.path().join(&newer[1].relative))?, png("new B"));
+        Ok(())
+    }
+
+    #[test]
     fn terrain_preview_retains_exact_bytes_and_producing_scope() {
         let project = tempfile::tempdir().unwrap();
         let worktree = tempfile::tempdir().unwrap();
@@ -932,7 +984,7 @@ mod tests {
 
     #[test]
     fn timeline_capture_uses_the_typed_history_marker() {
-        for kind in [Kind::Cutscene, Kind::AnimationFrames, Kind::TextureUpscale, Kind::ShaderPreview, Kind::TerrainGenerate] {
+        for kind in [Kind::Cutscene, Kind::AnimationFrames, Kind::TextureUpscale, Kind::ShaderPreview, Kind::TerrainGenerate, Kind::MotionContactSheets] {
             let reference = json!({
                 "kind":kind, "effect":"Pier", "capture":"capture-test", "sha256":sha(b"manifest")
             });

@@ -2091,9 +2091,15 @@ impl StudioApp {
                                 cx.notify()
                             }));
                         let row = routes::measure_tool("saved-vfx-sample", sample.is_some_and(|(index, _)| index == 2), row, cx);
-                        routes::measure_tool(
+                        let row = routes::measure_tool(
                             "saved-upscale-comparison",
                             i == 1 && it.source == studio_core::tool_preview::Kind::TextureUpscale.source(),
+                            row,
+                            cx,
+                        );
+                        routes::measure_tool(
+                            "saved-motion-sheet",
+                            i == 1 && it.source == studio_core::tool_preview::Kind::MotionContactSheets.source(),
                             row,
                             cx,
                         )

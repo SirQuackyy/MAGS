@@ -340,8 +340,7 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
             .await
         }
         "animation_contact_sheet_renderer" => {
-            let (abs, _) = ctx.read_path(s(&a, "path").context("path is required")?)?;
-            let out = ctx.previews_dir("contact-sheets");
+            let (abs, source) = ctx.read_path(s(&a, "path").context("path is required")?)?;
             blocking(move || {
                 let mut opts = studio_mesh::contact_sheet::ContactSheetOptions::default();
                 if let Some(c) = a.get("clips").and_then(Value::as_array) {
@@ -353,7 +352,41 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
                 if let Some(b) = a.get("showSkeleton").and_then(Value::as_bool) {
                     opts.show_skeleton = b;
                 }
-                Ok(serde_json::to_value(studio_mesh::contact_sheet::render_contact_sheets(&abs, &out, &opts)?)?)
+                let scratch = tempfile::tempdir()?;
+                let mut report = studio_mesh::contact_sheet::render_contact_sheets(&abs, scratch.path(), &opts)?;
+                let names = report.sheets.iter().map(|sheet| {
+                    sheet.png_path.file_name().and_then(|name| name.to_str()).context("Invalid motion contact sheet filename")
+                }).collect::<Result<Vec<_>>>()?;
+                let idea = ctx.idea.as_deref().unwrap_or("adhoc");
+                let archived = studio_core::tool_preview::write_motion_contact_sheets(
+                    &ctx.project, &ctx.worktree, idea, ctx.role, scratch.path(), &names,
+                ).and_then(|receipt| {
+                    let files = receipt.resolve(&ctx.project, &ctx.worktree, idea, ctx.role)?;
+                    anyhow::ensure!(files.len() == report.sheets.len(), "Incomplete motion contact sheets");
+                    Ok((receipt, files))
+                });
+                let mut result = match archived {
+                    Ok((receipt, files)) => {
+                        for (sheet, file) in report.sheets.iter_mut().zip(files) {
+                            sheet.png_path = ctx.project.join(file.relative);
+                        }
+                        let mut result = serde_json::to_value(report)?;
+                        if ctx.idea.is_some() {
+                            result["previewReceipt"] = serde_json::to_value(receipt)?;
+                        }
+                        result
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "Could not archive the motion contact sheets");
+                        let mut result = serde_json::to_value(report)?;
+                        // Preserve this request's original images for the returned paths.
+                        let _ = scratch.keep();
+                        result["previewStatus"] = json!("Rendered locally. Workflow Review could not archive these contact sheets.");
+                        result
+                    }
+                };
+                result["source"] = json!(source);
+                Ok(result)
             })
             .await
         }

@@ -120,6 +120,8 @@ def trace(log, retry=False, recorded_tool=False, recorded_capture=False):
                       ("CLICK", "saved-vfx-sample"), ("CAPTURE", "timed-sample")]
         if recorded_capture == "upscale":
             steps += [("CLICK", "saved-upscale-comparison"), ("CAPTURE", "second-comparison")]
+        if recorded_capture == "motion":
+            steps += [("CLICK", "saved-motion-sheet"), ("CAPTURE", "second-comparison")]
         steps += [("CLICK", "refresh-output"), ("CAPTURE", "rejected"),
                   ("CAPTURE", "returned"), ("DONE", "")]
         need(exact(events[1:], steps), "Wrong capture, replacement or return route")
@@ -128,6 +130,7 @@ def trace(log, retry=False, recorded_tool=False, recorded_capture=False):
                     fractionalSampleTiming=recorded_capture == "1",
                     verifiedSamplePlayback=recorded_capture == "1",
                     secondComparison=recorded_capture == "upscale",
+                    secondMotionSheet=recorded_capture == "motion",
                     execution="saved capture receipt fixture, no invocation")
     if recorded_tool:
         steps = [("CLICK", "row-light"), ("CLICK", "timeline"), ("CLICK", "recorded-open-tool"),
@@ -318,7 +321,8 @@ def database(root, seed, tree, blob, revisions=None, recorded_tool=False, record
         expected_record = [("light-thread", event, "tool-call", "completed", 0)] if recorded_tool else []
         if recorded_capture:
             event = {"cutscene": "cutscene-capture-fixture", "upscale": "texture-upscale-fixture",
-                     "shader": "shader-preview-fixture", "terrain": "terrain-preview-fixture"}.get(
+                     "shader": "shader-preview-fixture", "terrain": "terrain-preview-fixture",
+                     "motion": "motion-contact-fixture"}.get(
                 recorded_capture, "vfx-capture-fixture")
             expected_record = [("light-thread", event, "tool-call", "completed", 0)]
         need(recorded == expected_record, "A recorded tool event was changed or executed")
@@ -401,9 +405,11 @@ if __name__ == "__main__":
                       help="Check a saved shader image beside Scene and reject a replaced PNG")
     mode.add_argument("--recorded-terrain", type=Path, nargs=3, metavar=("STILL", "MAP", "REPLACEMENT"),
                       help="Check the exact recorded terrain map beside Scene and reject a replaced PNG")
+    mode.add_argument("--recorded-motion", type=Path, nargs=3, metavar=("STILL", "CLIP_A", "CLIP_B"),
+                      help="Select a second verified motion sheet beside Scene and refuse a replacement")
     args = parser.parse_args()
     capture_kind = next((kind for kind, selected in (
-        ("terrain", args.recorded_terrain), ("shader", args.recorded_shader), ("upscale", args.recorded_upscale),
+        ("motion", args.recorded_motion), ("terrain", args.recorded_terrain), ("shader", args.recorded_shader), ("upscale", args.recorded_upscale),
         ("cutscene", args.recorded_cutscene)) if selected), "1")
     run(args.binary, args.out, args.hold_ms, args.retry, "shader-check" if args.recorded_shader_check else args.recorded_tool,
-        args.recorded_terrain or args.recorded_shader or args.recorded_upscale or args.recorded_cutscene or args.recorded_capture, capture_kind)
+        args.recorded_motion or args.recorded_terrain or args.recorded_shader or args.recorded_upscale or args.recorded_cutscene or args.recorded_capture, capture_kind)

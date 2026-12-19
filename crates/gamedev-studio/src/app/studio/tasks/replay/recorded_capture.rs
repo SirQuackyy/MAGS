@@ -8,7 +8,7 @@ const PREFAB: &str = "Assets/SavedEmbers.prefab";
 pub(super) fn enabled() -> bool {
     matches!(
         std::env::var("MAGS_WORKFLOW_RECORDED_CAPTURE").as_deref(),
-        Ok("1" | "cutscene" | "upscale" | "shader" | "terrain")
+        Ok("1" | "cutscene" | "upscale" | "shader" | "terrain" | "motion")
     )
 }
 
@@ -17,13 +17,14 @@ fn kind() -> tool_preview::Kind {
         Ok("cutscene") => tool_preview::Kind::Cutscene,
         Ok("upscale") => tool_preview::Kind::TextureUpscale,
         Ok("terrain") => tool_preview::Kind::TerrainGenerate,
+        Ok("motion") => tool_preview::Kind::MotionContactSheets,
         Ok("shader") => tool_preview::Kind::ShaderPreview,
         _ => tool_preview::Kind::Vfx,
     }
 }
 
 pub(super) fn role() -> Role {
-    if kind() == tool_preview::Kind::Cutscene {
+    if matches!(kind(), tool_preview::Kind::Cutscene | tool_preview::Kind::MotionContactSheets) {
         Role::AnimationRigging
     } else {
         Role::Modeling3d
@@ -49,6 +50,19 @@ pub(super) fn seed(studio: &Studio, idea: &str, home: &Path) -> Result<()> {
         }
         let receipt = tool_preview::write_upscale_comparisons(root, root, idea, role(), directory.path(), &filenames)?;
         return record(studio, "texture-upscale-fixture", "Fixture textures", kind(), json!({"previewReceipt":receipt}));
+    }
+    if kind() == tool_preview::Kind::MotionContactSheets {
+        let filenames = ["Walk_A.png", "Walk_B.png"];
+        let directory = tempfile::tempdir()?;
+        for (i, name) in filenames.iter().enumerate() {
+            let source = home.join(format!("sample-{i}.png"));
+            ensure!(source.canonicalize()? == source && source.metadata()?.len() < 8 * 1024 * 1024);
+            std::fs::copy(source, directory.path().join(name))?;
+        }
+        let receipt = tool_preview::write_motion_contact_sheets(
+            root, root, idea, role(), directory.path(), &filenames,
+        )?;
+        return record(studio, "motion-contact-fixture", "Fixture motion", kind(), json!({"previewReceipt":receipt}));
     }
     if kind() == tool_preview::Kind::ShaderPreview {
         let source = home.join("sample-0.png");
@@ -198,11 +212,16 @@ pub(super) async fn run(lab: &Lab<'_>, cx: &mut AsyncApp, hold: u64) -> Result<(
         }
         println!("MAGS_FLOW_CAPTURE timed-sample");
         2
-    } else if kind() == tool_preview::Kind::TextureUpscale {
-        lab.click(cx, "saved-upscale-comparison").await?;
+    } else if matches!(kind(), tool_preview::Kind::TextureUpscale | tool_preview::Kind::MotionContactSheets) {
+        let target = if kind() == tool_preview::Kind::TextureUpscale {
+            "saved-upscale-comparison"
+        } else {
+            "saved-motion-sheet"
+        };
+        lab.click(cx, target).await?;
         let start = Instant::now();
         loop {
-            ensure!(start.elapsed() < Duration::from_secs(8), "Second comparison did not load");
+            ensure!(start.elapsed() < Duration::from_secs(8), "Second saved output did not load");
             if lab.app.update(cx, |s, _| {
                 s.lab_tool_set(&paths, 1, kind().source()).is_some()
             })? {
