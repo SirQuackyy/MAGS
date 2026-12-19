@@ -206,6 +206,15 @@ fn input(cx: &mut Context<StudioApp>, placeholder: &str, value: String) -> Entit
 }
 
 impl SettingsForm {
+    fn require_sign_in(&mut self) {
+        self.resume.cancel();
+        if self.account.signed_in {
+            self.step = account::Step::SignIn;
+        }
+        self.account.signed_in = false;
+        self.account_note = account::SignInRequired.to_string();
+    }
+
     pub fn new(cfg: &StudioConfig, sessions: &SessionPool, foreground: bool, cx: &mut Context<StudioApp>) -> Self {
         Self {
             email:input(cx,"Email",String::new()),
@@ -259,6 +268,10 @@ impl StudioApp {
 
     pub(super) fn account_tick(&mut self,cx:&mut Context<Self>){
         let s = &mut self.settings;
+        if !s.account_busy && s.account.signed_in && account::sign_in_required() {
+            s.require_sign_in();
+            cx.notify();
+        }
         if s.account.jobs.comparison.as_ref().is_some_and(|p| {
             !matches!(self.tab,super::Tab::Setup | super::Tab::Workspace | super::Tab::Settings)
                 || s.account_busy || !p.valid(&s.account,account::epoch())
@@ -559,12 +572,7 @@ impl StudioApp {
                         if signing_out||creating {s.account_name.update(cx,|t,cx|{t.text.clear();cx.notify()});}
                     },
                     Err(error) if !signing_out && error.is::<account::SignInRequired>() => {
-                        s.resume.cancel();
-                        if s.account.signed_in {
-                            s.step = account::Step::SignIn;
-                        }
-                        s.account.signed_in = false;
-                        s.account_note = account::SignInRequired.to_string();
+                        s.require_sign_in();
                     }
                     Err(error) if silent => {
                         if let Some(status) = error.downcast_ref::<ureq::Error>()
@@ -1085,6 +1093,9 @@ pub(crate) struct SessionHost {
     connections:Connections,
 }
 impl SessionHost {
+    pub(crate) fn requires_sign_in(error: &anyhow::Error) -> bool {
+        error.is::<account::SignInRequired>()
+    }
     #[cfg(any(target_os="macos",target_os="linux",windows))]
     pub(crate) fn inventory(paths:&[std::path::PathBuf])->anyhow::Result<Vec<std::path::PathBuf>>{
         account::inventory(paths)

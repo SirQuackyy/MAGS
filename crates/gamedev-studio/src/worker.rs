@@ -874,7 +874,7 @@ fn supervise(inherited: bool) -> Result<bool> {
         },
     )?;
     let mut children = HashMap::<PathBuf, std::process::Child>::new();
-    let mut waiting = false;
+    let mut account_error = None;
     loop {
         children.retain(|_, child| matches!(child.try_wait(), Ok(None)));
         if let Ok(cfg) = StudioConfig::load(&config) {
@@ -898,12 +898,18 @@ fn supervise(inherited: bool) -> Result<bool> {
                 return Ok(true);
             }
             let inventory=SessionHost::inventory(&roots);
-            if waiting != inventory.is_err() {
-                waiting = inventory.is_err();
-                if waiting {
-                    tracing::warn!("Runner account unavailable. Retrying silently. Sign in to MAGS on this desktop if the session has expired.");
+            let issue = inventory.as_ref().err().map(|err| {
+                if SessionHost::requires_sign_in(err) {
+                    "Saved sign-in rejected. Sign in to MAGS on this desktop to reconnect the runner."
                 } else {
-                    tracing::info!("Runner account access restored");
+                    "Runner account unavailable. Retrying automatically."
+                }
+            });
+            if account_error != issue {
+                account_error = issue;
+                match issue {
+                    Some(message) => tracing::warn!("{message}"),
+                    None => tracing::info!("Runner account access restored"),
                 }
             }
             if let Ok(eligible)=inventory {
