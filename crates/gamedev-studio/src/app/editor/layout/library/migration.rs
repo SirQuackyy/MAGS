@@ -224,3 +224,44 @@ fn named_layout_restores_only_an_active_tool_in_its_own_docks() {
     let unpinned = Snapshot::new("Art desk".into(), prefs).with_active_tool(Tab::Ship);
     assert_eq!(unpinned.active_tool(), None);
 }
+
+#[test]
+fn named_layout_restores_each_dock_front_without_inheriting_later_choices() {
+    use tool_dock::tabs::TabGroup;
+
+    let mut prefs = Layouts::default();
+    let panel = &mut prefs.tools[Mode::Studio as usize];
+    for tab in [Tab::Lighting, Tab::Materials] {
+        assert!(panel.tabs.set(tab, true));
+    }
+    for tab in [Tab::Music, Tab::Vfx] {
+        assert!(panel.context_tabs.set(tab, true));
+    }
+    let placement = *panel;
+    let mut dock = tool_dock::Dock::default();
+    dock.remember_page(Mode::Studio, placement, Tab::Materials);
+    dock.remember_page(Mode::Studio, placement, Tab::Vfx);
+    dock.remember_page(Mode::Playtest, placement, Tab::Materials);
+    let saved = Snapshot::new("Art review".into(), prefs).with_dock_pages(&dock);
+    let mut json = serde_json::to_value(saved).unwrap();
+    let restored: Snapshot = serde_json::from_value(json.clone()).unwrap();
+
+    dock.remember_page(Mode::Studio, placement, Tab::Lighting);
+    dock.remember_page(Mode::Studio, placement, Tab::Music);
+    let leave = std::sync::Arc::downgrade(&dock.visit_token);
+    restored.restore_dock_pages(&mut dock);
+    assert!(leave.upgrade().is_none());
+    assert_eq!(dock.remembered_pages(Mode::Studio, placement)[TabGroup::Tool as usize], Some(Tab::Materials));
+    assert_eq!(dock.remembered_pages(Mode::Studio, placement)[TabGroup::Context as usize], Some(Tab::Vfx));
+    assert_eq!(dock.remembered_pages(Mode::Playtest, placement)[TabGroup::Tool as usize], Some(Tab::Materials));
+
+    json["frontTabs"][TabGroup::Tool as usize] = "music".into();
+    json["frontTabs"][TabGroup::Context as usize] = "removed-tool".into();
+    let outdated: Snapshot = serde_json::from_value(json.clone()).unwrap();
+    outdated.restore_dock_pages(&mut dock);
+    assert_eq!(dock.remembered_pages(Mode::Studio, placement), [None; DOCK_GROUPS]);
+    json.as_object_mut().unwrap().remove("frontTabs");
+    let old: Snapshot = serde_json::from_value(json).unwrap();
+    old.restore_dock_pages(&mut dock);
+    assert_eq!(dock.remembered_pages(Mode::Studio, placement), [None; DOCK_GROUPS]);
+}

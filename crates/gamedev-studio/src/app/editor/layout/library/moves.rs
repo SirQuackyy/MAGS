@@ -735,7 +735,7 @@ impl StudioApp {
         }
         e.windows.retire_pending_bounds();
         e.save_layout();
-        e.library.remember(old, e.layouts);
+        e.library.remember(old, e.layouts, &e.dock);
         if !keep_name {
             self.layout_action(Action::Cancel, cx);
         }

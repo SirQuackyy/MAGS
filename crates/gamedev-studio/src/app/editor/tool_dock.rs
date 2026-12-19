@@ -226,6 +226,29 @@ impl Dock {
         }
     }
 
+    pub(super) fn remembered_pages(
+        &self,
+        mode: Mode,
+        placement: Placement,
+    ) -> [Option<Tab>; tabs::TabGroup::ALL.len()] {
+        tabs::TabGroup::ALL.map(|group| {
+            self.pages[mode as usize][group as usize]
+                .filter(|&tab| placement.tab_list(group).has(tab))
+        })
+    }
+
+    pub(super) fn restore_pages(
+        &mut self,
+        mode: Mode,
+        placement: Placement,
+        pages: [Option<Tab>; tabs::TabGroup::ALL.len()],
+    ) {
+        self.pages[mode as usize] = tabs::TabGroup::ALL.map(|group| {
+            pages[group as usize].filter(|&tab| placement.tab_list(group).has(tab))
+        });
+        self.visit_token = std::sync::Arc::new(());
+    }
+
     fn page(&self, mode: Mode, placement: Placement, group: tabs::TabGroup) -> Option<Tab> {
         let tabs = placement.tab_list(group);
         self.pages[mode as usize][group as usize].filter(|&tab| tabs.has(tab))

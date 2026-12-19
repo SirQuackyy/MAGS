@@ -18,6 +18,11 @@ use crate::widgets::{
 use std::path::Path;
 
 const MAX_SAVES: usize = 24;
+const DOCK_GROUPS: usize = tool_dock::tabs::TabGroup::ALL.len();
+
+fn no_front_tabs(tabs: &[Option<String>; DOCK_GROUPS]) -> bool {
+    tabs.iter().all(Option::is_none)
+}
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 struct Snapshot {
@@ -27,6 +32,8 @@ struct Snapshot {
     tool: tool_dock::Placement,
     #[serde(default, rename = "activeTool", skip_serializing_if = "Option::is_none")]
     active_tool: Option<String>,
+    #[serde(default, rename = "frontTabs", skip_serializing_if = "no_front_tabs")]
+    front_tabs: [Option<String>; DOCK_GROUPS],
     #[serde(default)]
     swapped: bool,
     #[serde(default)]
@@ -50,6 +57,7 @@ impl Snapshot {
             ratios: prefs.current(),
             tool: prefs.tools[i],
             active_tool: None,
+            front_tabs: Default::default(),
             swapped: prefs.swapped[i],
             stacked: prefs.stacked[i],
             wide_assets: prefs.active == Mode::Studio && prefs.wide_assets,
@@ -68,6 +76,17 @@ impl Snapshot {
     fn active_tool(&self) -> Option<Tab> {
         self.active_tool.as_deref().and_then(crate::app::nav::parse)
             .filter(|tab| self.tool.has_tab(*tab))
+    }
+    fn with_dock_pages(mut self, dock: &tool_dock::Dock) -> Self {
+        self.front_tabs = dock.remembered_pages(self.mode, self.tool)
+            .map(|tab| tab.map(|tab| crate::app::nav::meta(tab).id.to_owned()));
+        self
+    }
+    fn restore_dock_pages(&self, dock: &mut tool_dock::Dock) {
+        let pages = std::array::from_fn(|index| {
+            self.front_tabs[index].as_deref().and_then(crate::app::nav::parse)
+        });
+        dock.restore_pages(self.mode, self.tool, pages);
     }
     fn apply(&self, prefs: &mut Layouts) {
         let i = self.mode as usize;
@@ -173,10 +192,10 @@ struct Form {
     focus: bool,
 }
 impl Library {
-    pub(super) fn remember(&mut self, old: Layouts, new: Layouts) {
+    pub(super) fn remember(&mut self, old: Layouts, new: Layouts, dock: &tool_dock::Dock) {
         let prior = Snapshot::new(String::new(), old);
         if prior != Snapshot::new(String::new(), new) {
-            self.previous = Some(prior);
+            self.previous = Some(prior.with_dock_pages(dock));
         }
     }
     pub(in crate::app::editor) fn open(&self) -> bool {
@@ -357,7 +376,7 @@ impl StudioApp {
                 e.reconcile(false, cx);
                 e.layouts = fresh;
                 e.install_layout(fresh.active);
-                e.library.remember(old, fresh);
+                e.library.remember(old, fresh, &e.dock);
                 e.library.unsaved = false;
                 if old.active != fresh.active {
                     e.panel = if fresh.active == Mode::Playtest {
@@ -411,7 +430,9 @@ impl StudioApp {
                     };
                     row.name = name;
                 } else {
-                    next.rows.push(Snapshot::new(name, e.layouts).with_active_tool(self.tab));
+                    next.rows.push(Snapshot::new(name, e.layouts)
+                        .with_active_tool(self.tab)
+                        .with_dock_pages(&e.dock));
                 }
                 if let Err(err) = next.validate() {
                     form.error = Some(err.to_string());
@@ -443,7 +464,9 @@ impl StudioApp {
                 return;
             }
             Action::Apply(_) | Action::Revert | Action::Preset(_) | Action::Reset => {
-                let old = Snapshot::new(String::new(), e.layouts).with_active_tool(self.tab);
+                let old = Snapshot::new(String::new(), e.layouts)
+                    .with_active_tool(self.tab)
+                    .with_dock_pages(&e.dock);
                 let target = match action {
                     Action::Apply(i) => form.shelf.as_ref().and_then(|s| s.rows.get(i)).cloned(),
                     Action::Revert => e.library.previous.clone(),
@@ -473,6 +496,9 @@ impl StudioApp {
                 e.reconcile(false, cx);
                 target.apply(&mut e.layouts);
                 e.switch_layout(target.mode, false);
+                if !matches!(action, Action::Preset(_)) {
+                    target.restore_dock_pages(&mut e.dock);
+                }
                 e.library.previous = if matches!(action, Action::Revert) {
                     None
                 } else {
@@ -962,8 +988,8 @@ mod tests {
         let old = Layouts::default();
         let mut next = old;
         next.tools[0].below = true;
-        library.remember(old, next);
-        library.remember(next, next);
+        library.remember(old, next, &tool_dock::Dock::default());
+        library.remember(next, next, &tool_dock::Dock::default());
         let target = library.previous.take().unwrap();
         target.apply(&mut next);
         assert_eq!(next, old);

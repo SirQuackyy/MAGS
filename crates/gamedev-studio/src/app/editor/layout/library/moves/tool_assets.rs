@@ -299,7 +299,7 @@ impl Editor {
                 e.dock.leave_asset_row();
                 e.layouts = choice.preview(painted, None);
                 e.save_layout();
-                e.library.remember(painted, e.layouts);
+                e.library.remember(painted, e.layouts, &e.dock);
                 cx.notify();
             }));
         #[cfg(debug_assertions)]
@@ -346,7 +346,7 @@ impl StudioApp {
         let old = e.layouts;
         e.layouts = Move::ToolColumn(!old.project_under_tool).preview(old, None);
         e.save_layout();
-        e.library.remember(old, e.layouts);
+        e.library.remember(old, e.layouts, &e.dock);
         cx.notify();
     }
 

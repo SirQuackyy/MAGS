@@ -456,6 +456,9 @@ pub(in crate::app::editor) fn strip(
     let mode = e.mode;
     let placement = e.layouts.tools[mode as usize];
     let tabs = *group.list(&placement);
+    let front = (group == TabGroup::Tool || group.extra())
+        .then(|| e.dock.page(mode, placement, group))
+        .flatten();
     let offer_move = e.dock.moving_tab.as_ref().is_some_and(|moving| {
         accepts_tabs && moving.group != group && tabs.0.contains(&None)
     });
@@ -495,6 +498,7 @@ pub(in crate::app::editor) fn strip(
                 .gap_0()
                 .rounded_md()
                 .when(current == tab, |d| d.bg(rgb(0x274573)))
+                .when(current != tab && front == Some(tab), |d| d.bg(rgb(0x1e314d)))
                 .child(
                     div()
                         .id(SharedString::from(format!("layout-open-{id}")))

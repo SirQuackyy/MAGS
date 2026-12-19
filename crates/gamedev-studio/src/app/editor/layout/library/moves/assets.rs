@@ -93,7 +93,7 @@ impl Editor {
                 };
                 e.layouts = choice.preview(painted, None);
                 e.save_layout();
-                e.library.remember(painted, e.layouts);
+                e.library.remember(painted, e.layouts, &e.dock);
                 cx.notify();
             }));
         #[cfg(debug_assertions)]

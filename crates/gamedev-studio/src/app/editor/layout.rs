@@ -261,7 +261,7 @@ impl Editor {
         match self.layout_path().and_then(|p| self.layouts.write(&p, false).ok()) {
             Some(previous) => {
                 if remember {
-                    self.library.remember(previous, self.layouts);
+                    self.library.remember(previous, self.layouts, &self.dock);
                 }
                 self.library.unsaved = false;
             }

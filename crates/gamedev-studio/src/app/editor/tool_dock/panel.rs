@@ -60,17 +60,17 @@ impl StudioApp {
             owner: self.backend.studio().as_ref().map(Arc::downgrade),
         };
         let preview = match tab {
-            Tab::Lighting => self.lighting_dock_preview(&scope, cx),
-            Tab::Materials => self.material_dock_preview(&scope, cx),
-            Tab::Vfx => self.vfx_dock_preview(&scope, cx),
-            Tab::Cutscenes => self.cutscene_dock_preview(&scope, cx),
-            Tab::Music => self.music_dock_preview(&scope, cx),
-            Tab::SurfaceAudio => self.surface_dock_preview(&scope, cx),
-            Tab::Terrain => self.terrain_dock_preview(&scope, cx),
-            _ => return None,
+            Tab::Lighting => Some(self.lighting_dock_preview(&scope, cx)),
+            Tab::Materials => Some(self.material_dock_preview(&scope, cx)),
+            Tab::Vfx => Some(self.vfx_dock_preview(&scope, cx)),
+            Tab::Cutscenes => Some(self.cutscene_dock_preview(&scope, cx)),
+            Tab::Music => Some(self.music_dock_preview(&scope, cx)),
+            Tab::SurfaceAudio => Some(self.surface_dock_preview(&scope, cx)),
+            Tab::Terrain => Some(self.terrain_dock_preview(&scope, cx)),
+            _ => None,
         };
         let title = routes::title(tab);
-        let open = div().id(("open-dock-tool", group as usize)).px_2().py_1().rounded_md()
+        let open = div().id(("open-dock-tool", group as usize)).tab_index(0).px_2().py_1().rounded_md()
             .cursor_pointer().hover(|d| d.bg(rgb(0x354868))).child("Open controls")
             .on_click(cx.listener(move |app, _, w, cx| {
                 if scope.current(app, w, cx) {
@@ -79,7 +79,9 @@ impl StudioApp {
                 }
             }));
         Some(shell::col().flex_1().child(shell::strip().child(title).child(div().flex_1()).child(open))
-            .child(div().id(("tool-dock-preview", group as usize)).flex_1().min_h_0()
-                .overflow_y_scroll().p_2().child(preview)))
+            .when_some(preview, |panel, preview| {
+                panel.child(div().id(("tool-dock-preview", group as usize)).flex_1().min_h_0()
+                    .overflow_y_scroll().p_2().child(preview))
+            }))
     }
 }
