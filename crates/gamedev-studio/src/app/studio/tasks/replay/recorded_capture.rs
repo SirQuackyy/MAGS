@@ -341,6 +341,25 @@ pub(super) async fn run(lab: &Lab<'_>, cx: &mut AsyncApp, hold: u64) -> Result<(
         })??;
         println!("MAGS_FLOW_CAPTURE motion-scrubbed-pose");
         wait(cx, hold).await;
+        lab.click(cx, "mark-motion-note").await?;
+        const FOOTFALL: &str = "Left foot slides at contact";
+        cx.update_window(lab.window, |_, window, cx| -> Result<()> {
+            use gpui::EntityInputHandler;
+            let input = lab.app.read(cx).lab_motion_note().context("Motion note missing")?;
+            ensure!(window.is_window_active() && input.read(cx).focus_handle().is_focused(window));
+            input.update(cx, |field, cx| field.replace_text_in_range(None, FOOTFALL, window, cx));
+            Ok(())
+        })??;
+        lab.click(cx, "motion-full-sheet").await?;
+        ensure!(lab.app.update(cx, |app, _| app.lab_motion_cell())?.is_none());
+        lab.click(cx, "jump-motion-note").await?;
+        ensure!(lab.app.update(cx, |app, _| app.lab_motion_cell())? == Some([768, 280, 256, 256]),
+            "The note did not restore the exact side pose");
+        ensure!(lab.app.update(cx, |app, cx| app.lab_motion_note()
+            .is_some_and(|input| input.read(cx).text == FOOTFALL))?,
+            "The original pose feedback was lost");
+        println!("MAGS_FLOW_CAPTURE motion-note-restored");
+        wait(cx, hold).await;
         lab.click(cx, "motion-full-sheet").await?;
     }
     wait(cx, hold).await;

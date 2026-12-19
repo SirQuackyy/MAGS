@@ -1,4 +1,5 @@
 //! Read-only views into the exact decoded motion sheet beside Scene.
+mod notes;
 use super::*;
 use std::{cell::Cell, rc::Rc, sync::Weak};
 use studio_core::tool_preview::MotionLayout;
@@ -12,6 +13,7 @@ pub(super) struct State {
     pub(super) selection: Option<(usize, usize)>,
     pub(super) press: Option<gpui::Point<Pixels>>,
     scrub: Option<gpui::Subscription>,
+    notes: Vec<notes::Draft>,
 }
 
 impl State {
@@ -321,6 +323,12 @@ pub(super) fn view(
             };
             controls = controls.child(ruler.view(selected.map(|(_, index)| index), cx));
             height += RULER_HEIGHT;
+        }
+    }
+    if show_ruler && scope.is_some() {
+        if let Some(notes) = notes::controls(browser, scope, cx) {
+            controls = controls.child(notes);
+            height += 32.;
         }
     }
     let crop = selected.and_then(|(angle, sample)| {
