@@ -46,6 +46,13 @@ pub struct Sheet {
     pub skipped: Vec<String>,
 }
 
+impl Sheet {
+    fn has_draft(&self, input: &str) -> bool {
+        let pending = self.sel.and_then(|(row, column)| self.table.rows.get(row)?.get(column));
+        pending.is_some_and(|value| value != input) || !self.table.changes_since(&self.original).is_empty()
+    }
+}
+
 struct BalanceReview {
     csv: String,
     token: String,
@@ -269,7 +276,7 @@ impl StudioApp {
     }
 
     /// Read the current Unity table without writing the project's CSV.
-    fn open_data_sheet(&mut self, full: String, name: String, cx: &mut Context<Self>) {
+    fn open_data_sheet(&mut self, full: String, csv_rel: String, reload: bool, cx: &mut Context<Self>) {
         let Some(studio) = self.backend.studio() else { return };
         if self.balance.loading_types {
             return;
@@ -277,7 +284,20 @@ impl StudioApp {
         let root = studio.paths.root.clone();
         let owner = Arc::downgrade(&studio);
         let editor = self.backend.config().unity.editor_path.clone();
-        let csv_rel = format!("{}/{name}.csv", dt::TABLES_DIR);
+        let visit = if reload {
+            let Some(sheet) = self.balance.sheet.as_mut().filter(|sheet| !sheet.busy) else { return };
+            if sheet.has_draft(&self.balance.cell.read(cx).text) {
+                sheet.result = Some("Apply or revert your draft before refreshing.".into());
+                cx.notify();
+                return;
+            }
+            sheet.busy = true;
+            sheet.result = None;
+            sheet.errors.clear();
+            Some(sheet.visit.clone())
+        } else {
+            None
+        };
         let full2 = full.clone();
         self.balance.loading_types = true;
         let h = self.backend.rt.spawn(async move {
@@ -299,11 +319,26 @@ impl StudioApp {
                     return;
                 }
                 app.balance.loading_types = false;
+                let current = if let Some(visit) = visit {
+                    let Some(sheet) = app.balance.sheet.as_mut().filter(|sheet| Arc::ptr_eq(&sheet.visit, &visit)) else { return };
+                    sheet.busy = false;
+                    Some(sheet)
+                } else {
+                    None
+                };
                 match r {
-                    Ok((table, skipped, baseline_csv)) => {
+                    Ok((mut table, skipped, baseline_csv)) => {
                         app.balance.cell.update(cx, |input, cx| {
                             input.text.clear();
                             cx.notify();
+                        });
+                        let original = table.clone();
+                        let sort = current.and_then(|sheet| {
+                            let (column, descending) = sheet.sort?;
+                            let name = sheet.table.header.get(column)?;
+                            let new_column = table.column(name)?;
+                            table.sort_by(new_column, descending);
+                            Some((new_column, descending))
                         });
                         app.balance.sheet = Some(Sheet {
                             visit: Arc::new(()),
@@ -311,18 +346,24 @@ impl StudioApp {
                             csv_rel,
                             baseline_csv,
                             review: None,
-                            original: table.clone(),
+                            original,
                             table,
-                            sort: None,
+                            sort,
                             sel: None,
                             busy: false,
-                            result: None,
+                            result: reload.then(|| "Refreshed from Unity.".into()),
                             errors: vec![],
                             validation_changes: vec![],
                             skipped,
                         })
                     }
-                    Err(e) => app.backend.log(Level::Error, "balance", e),
+                    Err(e) => {
+                        if let Some(sheet) = current {
+                            sheet.errors.push(format!("Could not refresh the Unity snapshot: {e}"));
+                        } else {
+                            app.backend.log(Level::Error, "balance", e);
+                        }
+                    }
                 }
                 cx.notify();
             });
@@ -492,7 +533,12 @@ impl StudioApp {
     fn export_balance_snapshot(&mut self, cx: &mut Context<Self>) {
         let Some(studio) = self.backend.studio() else { return };
         let Some(sheet) = self.balance.sheet.as_mut() else { return };
-        if sheet.busy || !sheet.table.changes_since(&sheet.original).is_empty() {
+        if sheet.busy {
+            return;
+        }
+        if sheet.has_draft(&self.balance.cell.read(cx).text) {
+            sheet.result = Some("Apply or revert your draft before exporting a snapshot.".into());
+            cx.notify();
             return;
         }
         let visit = sheet.visit.clone();
@@ -612,7 +658,7 @@ impl StudioApp {
                 for (i, t) in list.iter().enumerate() {
                     let (full, name) = (t.full.clone(), t.name.clone());
                     d = d.child(button(SharedString::from(format!("dt-{i}")), format!("{} ({})", t.name, t.assets), ACCENT).on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_data_sheet(full.clone(), name.clone(), cx);
+                        this.open_data_sheet(full.clone(), format!("{}/{name}.csv", dt::TABLES_DIR), false, cx);
                         cx.notify();
                     })));
                 }
@@ -747,6 +793,11 @@ impl StudioApp {
                 }))))
                 .when(docked && changes == 0, |d| d.child(button("sh-export", "Export snapshot…", MUTED).on_click(cx.listener(|this, _, _, cx| {
                     this.export_balance_snapshot(cx);
+                    cx.notify();
+                }))).child(button("sh-reload", "Refresh from Unity", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(sheet) = this.balance.sheet.as_ref() {
+                        this.open_data_sheet(sheet.type_name.clone(), sheet.csv_rel.clone(), true, cx);
+                    }
                     cx.notify();
                 }))))
                 .when(docked && changes > 0 && sh.review.is_none(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Validate the draft to enable Apply.")))
