@@ -193,8 +193,8 @@ private struct ActiveRows:View {
                 Divider()
             }
             if s.runningDesktops.isEmpty && flows.isEmpty && jobs.isEmpty {
-                if let count=s.confirmedDesktopCount,count==0 {
-                    Text("No work in progress").foregroundStyle(Color.quiet).frame(maxWidth:.infinity,alignment:.leading)
+                if s.confirmedDesktopCount==0 || s.hasMacUpdates {
+                    Text(s.confirmedDesktopCount==0 ? "No work in progress":"No running tasks reported").foregroundStyle(Color.quiet).frame(maxWidth:.infinity,alignment:.leading)
                 } else {NavigationLink {RunsHome()} label:{Label(s.liveFailure ?? "Check latest activity",systemImage:"clock")}}
             }
         }
@@ -297,9 +297,20 @@ struct RunsHome:View {
             Label(warning,systemImage:"exclamationmark.triangle").font(.callout).foregroundStyle(Color.caution)
         } else if studio.verifiedReviews==nil || !loaded {
             ProgressView("Checking for runs…")
-        } else if studio.confirmedDesktopCount==nil {
+        } else if studio.hasMacUpdates,let checked=studio.liveChecked {
             NavigationLink {Connections()} label:{
-                Label("Showing last known desktop status",systemImage:"clock").font(.subheadline).foregroundStyle(Color.caution)
+                HStack {
+                    Label("Mac connected",systemImage:"waveform").foregroundStyle(Color.signal)
+                    Spacer()
+                    Text("Checked \(checked,style:.relative) ago").foregroundStyle(Color.quiet)
+                }.font(.subheadline)
+            }
+        } else if !studio.devices.isEmpty || studio.deviceError || !studio.desktopProgress.isEmpty {
+            NavigationLink {Connections()} label:{
+                Label(studio.deviceError ? "Can’t reach Mac service" :
+                        studio.deviceCheck==nil ? "Checking Mac connection…" :
+                        studio.onlineFeeds.isEmpty ? "Mac offline · Showing saved runs" : "Mac connected · Checking activity…",
+                      systemImage:"clock").font(.subheadline).foregroundStyle(Color.caution)
             }
         }
     }
@@ -310,7 +321,7 @@ struct RunsHome:View {
                 if filter != nil { Button("Search all runs"){filter=nil}.buttonStyle(.borderless) }
                 else { Text("Try another title, status or computer.").foregroundStyle(Color.quiet) }
             }
-        } else if loaded && studio.verifiedReviews != nil && next==nil && studio.liveFailure==nil && studio.reviewError==nil && studio.confirmedDesktopCount != nil {
+        } else if loaded && studio.verifiedReviews != nil && next==nil && studio.liveFailure==nil && studio.reviewError==nil && (studio.confirmedDesktopCount != nil || studio.hasMacUpdates) {
             if (filter==nil || filter == .active) && (studio.confirmedDesktopCount ?? 0)>0 {
                 Label("Waiting for running tasks to sync",systemImage:"clock")
             } else {
@@ -443,9 +454,12 @@ private struct RunLine:View {
         }
     }
     private var offline:Bool {device.map{!studio.onlineFeeds.contains($0)} ?? false}
-    private var stale:Bool {device != nil && (offline || studio.confirmedDesktopCount==nil)}
+    private var stale:Bool {
+        guard case .desktop(let item,_)=entry.source else{return false}
+        return !studio.hasUpdate(for:item)
+    }
     private var state:some View {
-        let label=stale && entry.group == .active ? "Last seen · "+entry.status:entry.status
+        let label=stale && entry.group == .active ? "Last seen · "+entry.status : entry.status
         return HStack(spacing:6) {
             Image(systemName:stale ? "clock":symbol).accessibilityHidden(true)
             Text(label).fontWeight(.medium)

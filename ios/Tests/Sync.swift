@@ -106,6 +106,51 @@ struct SignIn {
         precondition(PreferencePage.accepts("parallelJobs",0,feed:PreferencePage.cloud))
         print("PASS • scoped preference edits, cached offline changes, pending state and stale snapshots")
     }
+    @MainActor static func activityPolling(_ profile:Profile) async throws {
+        let studio=Studio()
+        let feed=UUID().uuidString.lowercased()
+        let scope=String(repeating:"a",count:40)
+        let session=UUID().uuidString.lowercased()
+        func mac(_ session:String,age:Int=1)->DesktopDevice {
+            DesktopDevice(reviewVersion:2,tool:nil,feed:feed,label:"Mac",session:session,online:true,age:age,last:nil)
+        }
+        studio.space=Workspace(scope:scope,head:Pointer(revision:1,digest:Data("1".utf8).digest),
+                               manifest:Manifest(v:1,revision:1,parent:"",files:[]))
+        studio.devices=[mac(session)]
+        studio.deviceCheck=Date()
+        let source="mac-"+feed
+        var state="approved"
+        var fail=false
+        studio.testTransport=Transport(profile:profile,token:"fixture"){ request in
+            if fail {throw Issue.server(503)}
+            let row:[String:Any]=["id":source+"/work","title":"Work","source":source,"state":state,"stamp":123]
+            let bytes=try JSONSerialization.data(withJSONObject:["runs":[row],"events":[]] as [String:Any])
+            return (bytes,HTTPURLResponse(url:request.url!,statusCode:200,httpVersion:nil,headerFields:nil)!)
+        }
+        await studio.pollWorkflows()
+        precondition(studio.hasMacUpdates && studio.confirmedDesktopCount==nil)
+        precondition(studio.runningDesktops.isEmpty)
+        let queued=studio.desktopProgress[0]
+        precondition(studio.hasUpdate(for:queued))
+        state="running"
+        await studio.pollWorkflows()
+        precondition(studio.runningDesktops.count==1 && !studio.hasUpdate(for:queued))
+        let running=studio.runningDesktops[0]
+        precondition(studio.hasUpdate(for:running))
+        studio.devices=[mac(UUID().uuidString.lowercased())]
+        precondition(!studio.hasMacUpdates && !studio.hasUpdate(for:running))
+        await studio.pollWorkflows()
+        precondition(studio.hasMacUpdates)
+        studio.deviceCheck=Date().addingTimeInterval(-76)
+        precondition(!studio.hasMacUpdates)
+        studio.deviceCheck=Date()
+        fail=true
+        await studio.pollWorkflows()
+        precondition(!studio.hasMacUpdates && studio.liveDelayed)
+        studio.suspendDesktops()
+        precondition(!studio.hasMacUpdates && studio.liveIndex==nil)
+        print("PASS • live list transitions, session replacement, stale heartbeat, failed refresh and suspension")
+    }
     @MainActor static func reviewBoard(_ profile:Profile) async throws {
         let app=Studio()
         let scope=String(repeating:"a",count:40)
@@ -235,6 +280,7 @@ struct SignIn {
         let p=try Profile(api:"https://mags-test.example.workers.dev",origin:"https://test.auth.us-east-1.amazoncognito.com",clientId:"abcde123",commit:String(repeating:"a",count:40)).checked()
         try await livePresence(p)
         try await liveRefresh(p)
+        try await networkReturn(p)
         try await observationWindow(p)
         try await pushRoutes()
         let provider=Profile(api:"https://mags-private-staging.2521andy.workers.dev",origin:p.origin,clientId:p.clientId,commit:p.commit)
@@ -263,6 +309,7 @@ struct SignIn {
         try await repairProgress(p)
         try await desktopControlRecovery(journal)
         try await reviewBoard(p)
+        try await activityPolling(p)
         try await syncPreferences(p)
         try await workspaceSwitching(p,dir)
         try await cloudTools(p)
@@ -834,6 +881,60 @@ extension Reconnect {
 }
 
 extension Reconnect {
+    @MainActor static func networkReturn(_ profile:Profile) async throws {
+        let app=Studio(),scope=String(repeating:"a",count:40)
+        app.space=Workspace(scope:scope,head:.init(revision:1,digest:String(repeating:"d",count:64)),
+                            manifest:Manifest(v:1,revision:1,parent:"",files:[]))
+        var board=0,devices=0,status=0
+        var held:CheckedContinuation<Void,Never>?
+        @MainActor func reply(_ request:URLRequest) async throws -> (Data,URLResponse) {
+            let url=request.url!
+            let body=try JSONSerialization.jsonObject(with:request.httpBody!) as! [String:Any]
+            let value:[String:Any]
+            if url.path.contains("/desktop-requests/") {
+                precondition(body["op"] as? String=="devices")
+                devices+=1
+                value=["devices":[]]
+            } else {
+                precondition(url.path.hasSuffix("/repository/"+scope) && body["action"] as? String=="live")
+                board+=1
+                let index=board
+                if index==3 {await withCheckedContinuation {held=$0}}
+                value=["runs":[],"sources":[],"revision":"0","total":0,"hasMore":false,
+                       "boardToken":String(repeating:"a",count:64),"observed":index*1000]
+            }
+            if status==0 {throw URLError(.notConnectedToInternet)}
+            return (try JSONSerialization.data(withJSONObject:value),
+                    HTTPURLResponse(url:url,statusCode:status,httpVersion:nil,headerFields:nil)!)
+        }
+        app.testTransport=Transport(profile:profile,token:"fixture") {try await reply($0)}
+        await app.pollWorkflows()
+        await app.pollDesktops()
+        precondition(app.liveDelayed && app.deviceError)
+        let epoch=app.networkEpoch
+        status=200
+        await app.networkRestored()
+        precondition(board==2 && devices==2 && !app.liveDelayed && !app.deviceError)
+        precondition(app.networkEpoch != epoch && app.liveIndex?.observed==2000)
+        let previous=Task {await app.pollWorkflows()}
+        for _ in 0..<200 where held==nil {try await Task.sleep(for:.milliseconds(10))}
+        guard let stale=held else {fatalError("No pending board read")}
+        await app.networkRestored()
+        stale.resume()
+        await previous.value
+        precondition(board==4 && devices==3 && app.liveIndex?.observed==4000)
+        status=429
+        await app.pollWorkflows()
+        await app.pollDesktops()
+        status=200
+        await app.networkRestored()
+        precondition(board==5 && devices==4 && app.liveDelayed && app.deviceError)
+        app.space=nil
+        await app.networkRestored()
+        precondition(board==5 && devices==4)
+        print("PASS • network return recovers workflow and device reads, fences late replies and honors rate limits")
+    }
+
     @MainActor static func liveRefresh(_ profile:Profile) async throws {
         let app=Studio(),scope=String(repeating:"a",count:40),wrong=String(repeating:"b",count:40)
         let sample=Workspace(scope:scope,head:.init(revision:1,digest:String(repeating:"d",count:64)),

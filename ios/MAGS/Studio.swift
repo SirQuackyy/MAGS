@@ -37,22 +37,40 @@ struct BoardTiming {
 // Hints arriving during a request cause one trailing read. A cancelled flight
 // can finish after a new workspace or foreground session has already loaded.
 @MainActor private final class ForegroundRead {
-    enum Trigger {case manual,monitor,hint}
+    enum Trigger {case manual,monitor,hint,reconnect}
+    enum Retry {
+        case zero, wait(Duration), network(Duration)
+        var delay:Duration {
+            switch self {
+            case .zero:return .zero
+            case .wait(let value),.network(let value):return value
+            }
+        }
+    }
     private var flight:(id:UUID,task:Task<Void,Never>)?
     private var fetching=false
     private var pending=false
     private var started:ContinuousClock.Instant?
-    private var backoff:Duration = .zero
+    private var backoff:Retry = .zero
     func reset() {
         flight?.task.cancel()
         flight=nil;started=nil;pending=false;fetching=false;backoff = .zero
     }
     func remaining(_ cadence:Duration)->Duration {
         guard let started else{return .zero}
-        return max(.zero,max(backoff,cadence)-started.duration(to:.now))
+        return max(.zero,max(backoff.delay,cadence)-started.duration(to:.now))
     }
-    func run(_ trigger:Trigger,minimum:Duration,load:@escaping @MainActor () async -> Duration) async {
+    func run(_ trigger:Trigger,minimum:Duration,load:@escaping @MainActor () async -> Retry) async {
         guard !Task.isCancelled else{return}
+        if trigger == .reconnect {
+            // A read on the old path can hang until the transport times out.
+            // Keep the request spacing and all service-imposed cooldowns.
+            if case .network=backoff {backoff = .zero}
+            if fetching {
+                flight?.task.cancel()
+                flight=nil;pending=false;fetching=false
+            }
+        }
         if let flight {
             if trigger == .hint && fetching {pending=true}
             await flight.task.value
@@ -74,7 +92,7 @@ struct BoardTiming {
                 let cooldown=await load()
                 guard !Task.isCancelled,flight?.id==id else{return}
                 fetching=false;backoff=cooldown
-                if cooldown > .zero {started = .now;pending=false}
+                if cooldown.delay > .zero {started = .now;pending=false}
             } while pending
         }
         flight=(id,task)
@@ -211,6 +229,7 @@ struct BoardTiming {
     }
     func interruptBoardTiming() {boardTiming.interrupt()}
     @Published private(set) var foregroundEpoch=UUID()
+    @Published private(set) var networkEpoch=UUID()
     private var needsDeviceCheck=false
     private var liveFailures=0
     @Published private(set) var activityHint=UUID()
@@ -277,6 +296,14 @@ struct BoardTiming {
             return entry?.name ?? desktopName(feed)
         }
     }
+    func networkRestored() async {
+        guard !Task.isCancelled,space != nil else{return}
+        networkEpoch=UUID()
+        boardTiming.interrupt()
+        async let board:Void=readWorkflows(.reconnect)
+        async let devices:Void=readDesktops(.reconnect)
+        _ = await (board,devices)
+    }
     func pollWorkflows() async {await readWorkflows(.manual)}
     private func readWorkflows(_ trigger:ForegroundRead.Trigger) async {
         guard let scope=space?.scope else{return}
@@ -286,7 +313,7 @@ struct BoardTiming {
             return await self.fetchWorkflows(scope:scope,account:account)
         }
     }
-    private func fetchWorkflows(scope:String,account:UUID) async -> Duration {
+    private func fetchWorkflows(scope:String,account:UUID) async -> ForegroundRead.Retry {
         let requested=Date(),token=liveToken,start=ContinuousClock.now
         let sessions=onlineSessions
         do {
@@ -331,7 +358,7 @@ struct BoardTiming {
                 liveFailure="Desktop sync unavailable";delay = .seconds(min(30,2 << liveFailures))
             }
             reportLimit(error)
-            return delay
+            return error is URLError ? .network(delay):.wait(delay)
         }
     }
     func workflowCadence(focused:Bool)->Duration {
@@ -599,8 +626,9 @@ struct BoardTiming {
                 self.deviceError=true
                 self.reportLimit(error)
                 switch error {
-                case Issue.server(429),Issue.dailyLimit:return .seconds(60)
-                default:return .seconds(30)
+                case Issue.server(429),Issue.dailyLimit:return .wait(.seconds(60))
+                case is URLError:return .network(.seconds(30))
+                default:return .wait(.seconds(30))
                 }
             }
         }
@@ -1267,6 +1295,10 @@ extension Studio {
         result.liveDesktop=result.desktopProgress.map(\.row)
         let source=LiveIndex.Source(source:"mac-"+mac,running:1,total:3,observed:SimulatorStudy.time,session:session)
         result.liveIndex=LiveIndex(runs:result.liveDesktop ?? [],total:3,sources:[source],revision:nil,observed:SimulatorStudy.time,hasMore:false,reset:false,next:nil)
+        if ProcessInfo.processInfo.arguments.contains("--check-live-list") {
+            result.liveIndex=LiveIndex(runs:result.liveDesktop ?? [],total:nil,sources:nil,revision:nil,observed:nil,hasMore:nil,reset:nil,next:nil)
+            result.polledSessions=result.onlineSessions
+        }
         return result
     }
 }

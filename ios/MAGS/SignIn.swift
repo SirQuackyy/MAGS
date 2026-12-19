@@ -416,6 +416,12 @@ import SwiftUI
     }
     private var runnerEpoch=UUID()
     func loadRunners() async throws {
+        try await refreshRunnerPresence()
+        Task { [weak self] in await self?.recoverCommands() }
+    }
+    // A network transition is only a read hint. The regular foreground
+    // poll owns recovery of previously authorized commands.
+    func refreshRunnerPresence() async throws {
         let epoch=UUID()
         runnerEpoch=epoch
         let generation=sessionID
@@ -424,7 +430,6 @@ import SwiftUI
         guard generation==sessionID, owner==expected,data["accountId"] as? String==expected,KeyStore.load(slot)?.subject==expected else{throw Issue.account}
         guard epoch==runnerEpoch else{throw CancellationError()}
         try updateRunners(data)
-        Task { [weak self] in await self?.recoverCommands() }
     }
     private func updateRunners(_ data:[String:Any]) throws {
         studioDevice=(data["devices"] as? [[String:Any]])?.first(where:{$0["current"] as? Bool==true})?["id"] as? String

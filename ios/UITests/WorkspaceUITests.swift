@@ -101,6 +101,14 @@ final class WorkspaceUITests:XCTestCase {
         button("Cancel").tap()
         XCTAssertTrue(app.buttons["List view"].firstMatch.waitForExistence(timeout:10))
     }
+    func testLiveList(){
+        button("editor.tab.Runs").tap()
+        let row=labelled("Salvage pickups")
+        XCTAssertTrue(row.label.contains("Running"))
+        XCTAssertFalse(row.label.contains("Last seen"))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format:"label CONTAINS 'Mac connected'")).firstMatch.waitForExistence(timeout:6))
+        shot("Mac activity")
+    }
     func testUnifiedRuns(){
         button("editor.tab.Runs").tap()
         let running=labelled("Salvage pickups")
