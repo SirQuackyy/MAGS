@@ -165,6 +165,7 @@ impl StudioApp {
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(2500)
             .clamp(500, 10000);
+        let keyboard = std::env::var("MAGS_JSON_PHYSICAL_KEYS").as_deref() == Ok("1");
         self.editor.lab_targets.borrow_mut().clear();
         self.editor.outputs.close(cx);
         self.show_outputs(Some(A.into()), cx);
@@ -184,7 +185,7 @@ impl StudioApp {
                         break;
                     }
                 }
-                if step == "damage" && ready.is_some() {
+                if !keyboard && step == "damage" && ready.is_some() {
                     println!("MAGS_JSON_VISIBLE");
                     let _ = std::io::Write::flush(&mut std::io::stdout());
                     cx.background_executor()
@@ -230,6 +231,14 @@ impl StudioApp {
                     break;
                 }
                 println!("MAGS_JSON {receipt}");
+                if keyboard && step == "detail" {
+                    println!("MAGS_JSON_PHYSICAL_KEY_WINDOW");
+                    let _ = std::io::Write::flush(&mut std::io::stdout());
+                    cx.background_executor()
+                        .timer(Duration::from_millis(hold))
+                        .await;
+                    continue;
+                }
                 if step == "finish" {
                     if this.read_with(cx, |s, _| fixture(s)).unwrap_or(false) {
                         println!("MAGS_JSON_DONE");
