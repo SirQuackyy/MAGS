@@ -4,11 +4,11 @@
 mod history;
 mod timeline;
 
-use super::StudioApp;
+use super::{StudioApp, Tab};
 use super::workspace::draft_owner::Owner;
 use crate::widgets::{button, chip, primary, section, theme::*};
 use gpui::{div, prelude::*, px, rgb, Context, Div, SharedString};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use studio_core::engine::Studio;
 use studio_core::events::Level;
 use studio_core::soak::{self, FindingKind, RunStatus, Severity, SoakEvent, SoakMode, SoakOptions, SoakRun, SoakSample};
@@ -37,6 +37,26 @@ pub struct SoakUi {
     pending_start: Option<Arc<()>>,
     message: Option<(u32, String)>,
     tick_scheduled: bool,
+}
+
+#[derive(Clone)]
+struct ReviewControl {
+    route: Weak<()>,
+    studio: Weak<Studio>,
+    selection: Selection,
+}
+
+impl ReviewControl {
+    fn current(&self, app: &StudioApp, window: &gpui::Window) -> Option<Arc<Studio>> {
+        app.backend.studio().filter(|studio| {
+            app.tab == Tab::Soak
+                && window.is_window_active()
+                && (!app.editor_visible() || app.editor_unobstructed())
+                && self.studio.ptr_eq(&Arc::downgrade(studio))
+                && self.route.ptr_eq(&Arc::downgrade(&app.nav.workflow_controls))
+                && self.selection.matches(&app.soak_ui.selection)
+        })
+    }
 }
 
 impl Default for SoakUi {
@@ -253,6 +273,11 @@ impl StudioApp {
             .unwrap_or_default();
         let has_build = self.model.build_output.is_some();
         let ui = &self.soak_ui;
+        let control = ReviewControl {
+            route: Arc::downgrade(&self.nav.workflow_controls),
+            studio: owner.clone().unwrap_or_default(),
+            selection: ui.selection.clone(),
+        };
 
         let mode_btns: Vec<_> = SoakMode::ALL
             .iter()
@@ -321,7 +346,10 @@ impl StudioApp {
             _ => None,
         };
 
-        let sel = ui.selection.run.as_ref().and_then(|id| ui.runs.iter().find(|r| &r.id == id)).cloned();
+        let selected_index = ui.selection.run.as_ref().and_then(|id| {
+            ui.runs.iter().position(|run| &run.id == id)
+        });
+        let sel = selected_index.map(|index| &ui.runs[index]);
         let samples = &ui.samples;
         let recorded = Span::recorded(samples, &ui.events);
         let has_timeline = !samples.is_empty() || !ui.events.is_empty();
@@ -360,6 +388,7 @@ impl StudioApp {
                 let (label, color) = status_label(r.status);
                 let worst = r.analysis.as_ref().and_then(|a| a.worst());
                 let id = r.id.clone();
+                let control = control.clone();
                 div()
                     .id(("sk-run", i as u64))
                     .flex()
@@ -373,13 +402,13 @@ impl StudioApp {
                     .child(chip(label, color))
                     .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} · {}", r.options.mode.label(), soak::fmt_dur(r.options.duration_min as f64 * 60.0))))
                     .when_some(worst, |d, w| d.child(chip(format!("worst: {w:?}").to_lowercase(), sev_color(w))))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.soak_ui.owner.owns(this.backend.studio().as_ref())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if control.current(this, window).is_none()
                             || !this.soak_ui.runs.iter().any(|run| run.id == id)
                         {
                             return;
                         }
-                        this.soak_ui.select(id.clone(), false);
+                        this.soak_ui.select(id.clone(), true);
                         this.refresh_soak(cx);
                         cx.notify();
                     }))
@@ -395,7 +424,8 @@ impl StudioApp {
                     .map(|(i, f)| {
                         let id = id.clone();
                         let filed = f.severity == Severity::High; // auto-filed
-                        let focus_id = id.clone();
+                        let focus_control = control.clone();
+                        let bug_control = control.clone();
                         let can_focus = has_timeline
                             && f.kind != FindingKind::NotEnoughData
                             && recorded.finding(&f, interval).is_some();
@@ -411,21 +441,16 @@ impl StudioApp {
                                 let on = ui.focused_finding == Some(i);
                                 row.child(button(("sk-finding", i as u64), if on { "Focused" } else { "Focus range" }, if on { ACCENT } else { MUTED })
                                     .tooltip(super::perf::tip(format!("{} to {}", soak::fmt_dur(f.t_start), soak::fmt_dur(f.t_end))))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if this.soak_ui.owner.owns(this.backend.studio().as_ref())
-                                            && this.soak_ui.selection.run.as_deref() == Some(focus_id.as_str())
-                                        {
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if focus_control.current(this, window).is_some() {
                                             this.soak_ui.focused_finding = Some(i);
                                             cx.notify();
                                         }
                                     })))
                             })
                             .when(!filed && !matches!(f.kind, FindingKind::NotEnoughData), |d| {
-                                d.child(button(("sk-bug", i as u64), "File bug", MUTED).on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(s) = this.backend.studio().filter(|s| {
-                                        this.soak_ui.owner.owns(Some(s))
-                                            && this.soak_ui.selection.run.as_deref() == Some(id.as_str())
-                                    }) {
+                                d.child(button(("sk-bug", i as u64), "File bug", MUTED).on_click(cx.listener(move |this, _, window, cx| {
+                                    if let Some(s) = bug_control.current(this, window) {
                                         match s.soak_file_bug(&id, i) {
                                             Ok(b) => this.soak_ui.message = Some((OK, format!("backlog bug #{b} filed"))),
                                             Err(e) => this.backend.log(Level::Error, "soak", format!("{e:#}")),
@@ -439,12 +464,39 @@ impl StudioApp {
             })
             .unwrap_or_default();
 
-        let header = sel.as_ref().map(|r| {
+        let navigation = selected_index.filter(|_| ui.runs.len() > 1).map(|index| {
+            let mut row = div().flex().flex_wrap().items_center().gap_1()
+                .child(div().text_xs().text_color(rgb(MUTED))
+                    .child(format!("Run {} of {}", index + 1, ui.runs.len())));
+            for (older, id, label) in [
+                (false, "sk-newer-run", "Newer run"),
+                (true, "sk-older-run", "Older run"),
+            ] {
+                let Some(run) = history::adjacent_run(&ui.runs, index, older) else { continue };
+                let destination = run.id.clone();
+                let control = control.clone();
+                row = row.child(button(id, label, MUTED)
+                    .tooltip(super::perf::tip(format!("{} · {}", run.options.mode.label(), super::perf::when(run.started_ms))))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if control.current(this, window).is_some()
+                            && this.soak_ui.runs.iter().any(|run| run.id == destination)
+                        {
+                            this.soak_ui.select(destination.clone(), true);
+                            this.refresh_soak(cx);
+                            cx.notify();
+                        }
+                    })));
+            }
+            row
+        });
+        let header = sel.map(|r| {
             let now = studio_core::db::now_ms();
             let (label, color) = status_label(r.status);
             let elapsed = r.finished_ms.unwrap_or(now).saturating_sub(r.started_ms).max(0) as f64 / 1000.0;
             let left = r.deadline_ms().saturating_sub(now).max(0) as f64 / 1000.0;
             let report = root.as_ref().and_then(|root| soak::saved_report(root, r));
+            let id = r.id.clone();
+            let report_control = control.clone();
             div()
                 .flex()
                 .flex_wrap()
@@ -460,7 +512,14 @@ impl StudioApp {
                     if r.laps > 0 { format!(" · lap {}", r.laps) } else { String::new() },
                     r.detail.as_ref().map(|d| format!(" · {d}")).unwrap_or_default()
                 )))
-                .when_some(report, |d, p| d.child(button("sk-report", "Open report", MUTED).on_click(cx.listener(move |_, _, _, cx| cx.open_with_system(&p)))))
+                .when_some(report, |d, path| d.child(button("sk-report", "Open report", MUTED)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let Some(studio) = report_control.current(this, window) else { return };
+                        let root = &studio.paths.root;
+                        if soak::load_run(root, &id).and_then(|run| soak::saved_report(root, &run)).as_ref() == Some(&path) {
+                            cx.open_with_system(&path);
+                        }
+                    }))))
         });
         let clean_run = sel.as_ref().is_some_and(|run| {
             run.status == RunStatus::Finished
@@ -512,6 +571,7 @@ impl StudioApp {
             })
             .when_some(header, |d, h| {
                 d.child(sections.panel("Run review")
+                    .when_some(navigation, |d, navigation| d.child(navigation))
                     .child(h)
                     .when(clean_run, |d| d.child(div().text_xs().text_color(rgb(OK))
                         .child("No issues detected in the recorded samples.")))
@@ -524,9 +584,11 @@ impl StudioApp {
                             samples.iter().filter(|s| in_view(s.t)).count()
                         )))
                         .when(focused.is_some(), |d| d.child(button("sk-full-range", "Show full run", ACCENT)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.soak_ui.focused_finding = None;
-                                cx.notify();
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if control.current(this, window).is_some() {
+                                    this.soak_ui.focused_finding = None;
+                                    cx.notify();
+                                }
                             }))))))
                     .when(!samples.is_empty(), |d| d.child(charts))
                     .when(samples.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child(

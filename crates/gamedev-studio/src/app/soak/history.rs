@@ -10,7 +10,7 @@ pub(super) struct Selection {
 
 impl Selection {
     pub fn matches(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.visit, &other.visit)
+        Arc::ptr_eq(&self.visit, &other.visit) && self.run == other.run
     }
 
     fn resolve(&self, runs: &[SoakRun], active: Option<String>) -> Option<String> {
@@ -25,6 +25,15 @@ impl Selection {
             .or_else(|| active.filter(present))
             .or_else(|| runs.first().map(|run| run.id.clone()))
     }
+}
+
+pub(super) fn adjacent_run<T>(
+    runs: &[T],
+    index: usize,
+    older: bool,
+) -> Option<&T> {
+    let target = if older { index.checked_add(1) } else { index.checked_sub(1) }?;
+    runs.get(target)
 }
 
 type Samples = (Vec<SoakSample>, Vec<SoakEvent>);
@@ -139,5 +148,15 @@ mod tests {
         ui.select("run-b".into(), true);
         assert!(ui.samples.is_empty());
         assert!(ui.samples_for.is_none());
+    }
+
+    #[test]
+    fn adjacent_run_navigation_follows_history_order_without_wrapping() {
+        let runs = ["latest", "middle", "earliest"];
+        assert_eq!(adjacent_run(&runs, 0, true), Some(&"middle"));
+        assert_eq!(adjacent_run(&runs, 1, false), Some(&"latest"));
+        assert_eq!(adjacent_run(&runs, 1, true), Some(&"earliest"));
+        assert_eq!(adjacent_run(&runs, 2, true), None);
+        assert_eq!(adjacent_run(&runs, 0, false), None);
     }
 }

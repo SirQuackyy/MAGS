@@ -91,8 +91,7 @@ impl Lab {
         };
         let expected = self.clone();
         let lab = self.clone();
-        // Production's App Bundle switch immediately saves. This test control
-        // changes only the in-memory draft so a disk write is impossible.
+        // A disconnected lab can inspect a draft without attaching a Studio.
         let control = choice(DRAFT, "Lab · Toggle draft", s.ship.app_bundle).on_click(cx.listener(
             move |s, _, w, cx| {
                 if !w.is_window_active()
