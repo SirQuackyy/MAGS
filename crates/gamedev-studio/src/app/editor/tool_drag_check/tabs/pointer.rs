@@ -170,6 +170,42 @@ impl Session<'_> {
                 w.refresh();
                 Ok(())
             })??;
+            if self.phase == "tabs-cross-cold" {
+                for (shown, click) in [(false, true), (true, true), (false, false)] {
+                    cx.update_window(self.owner.window, |_, w, cx| -> Result<()> {
+                        let target = self.app.update(cx, |s, cx| -> Result<_> {
+                            self.current(s, w, cx, Tab::Lighting)?;
+                            let e = &s.editor;
+                            ensure!((e.dock.context == tool_dock::ContextTab::Preview(Tab::Materials)) == shown);
+                            let mut marks = e.lab_targets.borrow_mut();
+                            let preview = marks.remove("secondary-preview-body");
+                            ensure!(preview.is_some() == shown, "Unexpected paired preview visibility");
+                            if let Some(view) = preview {
+                                let body = marks.get("dock-routed-tool-body").ok_or_else(|| anyhow::anyhow!("Missing Lighting"))?;
+                                ensure!(valid(view.center(), w) && !body.contains(&view.center()),
+                                    "Preview displaced Lighting");
+                            }
+                            marks.remove("paired-preview-switch").map(|b| b.center())
+                                .ok_or_else(|| anyhow::anyhow!("Missing preview switch"))
+                        })??;
+                        ensure!(valid(target, w));
+                        if !shown && click {
+                            println!("MAGS_PAIRED_PREVIEW opening");
+                        }
+                        if click {
+                            deliver("down", target, w, cx);
+                            deliver("release", target, w, cx);
+                        }
+                        w.refresh();
+                        Ok(())
+                    })??;
+                    if !shown && click {
+                        cx.background_executor().timer(Duration::from_secs(hold)).await;
+                    } else {
+                        cx.background_executor().timer(Duration::from_millis(420)).await;
+                    }
+                }
+            }
             if matches!(step, "hover" | "cold") {
                 cx.background_executor().timer(Duration::from_secs(hold)).await;
             }

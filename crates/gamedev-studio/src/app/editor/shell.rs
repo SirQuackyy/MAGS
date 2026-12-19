@@ -425,6 +425,13 @@ impl StudioApp {
             self.nav.window_width = outer;
             page
         });
+        let paired_preview = if docked && !reviewing && !changes {
+            self.editor.dock.paired_page(self.editor.mode, placement, self.tab)
+                .filter(|&(_, tab)| self.editor.dock.context == ContextTab::Preview(tab))
+                .and_then(|(group, _)| self.dock_preview_panel(placement, group, w, cx))
+        } else {
+            None
+        };
         let mut secondary: [Option<Div>; Pane::COUNT] = std::array::from_fn(|_| None);
         if docked && !reviewing {
             if let Some((_, sizes)) = custom.as_ref() {
@@ -1772,6 +1779,9 @@ impl StudioApp {
         let body = if let Some(page) = page {
             let has_inputs = tool_inspector.is_some();
             let context = match e.dock.context {
+                ContextTab::Preview(_) if paired_preview.is_none() => {
+                    if has_inputs { ContextTab::Inputs } else { ContextTab::Inspector }
+                }
                 ContextTab::Inputs if !has_inputs => ContextTab::Inspector,
                 t => t,
             };
@@ -1809,6 +1819,7 @@ impl StudioApp {
                     },
                 ));
             let details = col().flex_1().child(tabs).child(match context {
+                ContextTab::Preview(_) => paired_preview.unwrap(),
                 ContextTab::Inputs => tool_inspector.unwrap(),
                 ContextTab::Agent => agent.flex_1(),
                 ContextTab::Inspector if e.detached(Group::Inspector) => {

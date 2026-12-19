@@ -456,9 +456,14 @@ pub(in crate::app::editor) fn strip(
     let mode = e.mode;
     let placement = e.layouts.tools[mode as usize];
     let tabs = *group.list(&placement);
-    let front = (group == TabGroup::Tool || group.extra())
-        .then(|| e.dock.page(mode, placement, group))
-        .flatten();
+    let paired = e.dock.paired_page(mode, placement, current)
+        .filter(|(pane, _)| *pane == group && current != Tab::Review);
+    let front = if let Some((_, tab)) = paired {
+        (e.dock.context == ContextTab::Preview(tab)).then_some(tab)
+    } else {
+        (group == TabGroup::Tool || group.extra())
+            .then(|| e.dock.page(mode, placement, group)).flatten()
+    };
     let offer_move = e.dock.moving_tab.as_ref().is_some_and(|moving| {
         accepts_tabs && moving.group != group && tabs.0.contains(&None)
     });
@@ -584,7 +589,39 @@ pub(in crate::app::editor) fn strip(
                 ),
         );
     }
-    let mut strip = shell::strip().id("dock-tab-strip").child(row);
+    let mut strip = shell::strip().id(("dock-tab-strip", group as usize)).child(row);
+    if let Some((_, tab)) = paired.filter(|_| e.dock.moving_tab.is_none() && e.dock.moving.is_none()) {
+        let visit = Arc::downgrade(&e.dock.visit_token);
+        let shown = front == Some(tab);
+        let button = div().id(("paired-preview", group as usize)).tab_index(0)
+            .flex_none().px_2().py_1().rounded_md().cursor_pointer()
+            .text_color(rgb(0xacc8ff)).hover(|d| d.bg(rgb(0x354868)))
+            .focus(|d| d.bg(rgb(0x2858c9)))
+            .child(if shown { "Hide preview" } else { "Preview" })
+            .tooltip(crate::app::perf::tip(format!(
+                "Toggle {} preview while keeping {} open", routes::title(tab), routes::title(current)
+            )))
+            .on_click(cx.listener(move |app, _, w, cx| {
+                let e = &app.editor;
+                if !valid(app, w, cx, mode, placement, &visit, group)
+                    || app.tab != current || e.dock.moving_tab.is_some() || e.capture
+                    || e.resizing.is_some() || e.drag.is_some() || e.camera_drag.is_some()
+                    || e.dock.paired_page(mode, placement, current) != Some((group, tab))
+                    || (e.dock.context == ContextTab::Preview(tab)) != shown
+                {
+                    return;
+                }
+                w.focus(&app.pane_focus(w), cx);
+                let dock = &mut app.editor.dock;
+                dock.leave_asset_row();
+                dock.scene_focus = false;
+                dock.context = if shown { ContextTab::Inputs } else { ContextTab::Preview(tab) };
+                cx.notify();
+            }));
+        #[cfg(debug_assertions)]
+        let button = button.relative().children(super::edges::mark(e, "paired-preview-switch"));
+        strip = strip.child(button);
+    }
     if offer_move {
         let label = format!("Drop in {}", group.label());
         let target = div()

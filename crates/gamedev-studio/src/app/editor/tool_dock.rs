@@ -144,6 +144,7 @@ impl Geometry {
 pub(super) enum ContextTab {
     #[default]
     Inputs,
+    Preview(Tab),
     Inspector,
     Agent,
 }
@@ -262,6 +263,21 @@ impl Dock {
             .or_else(|| tabs.iter().next())
     }
 
+    // The Inputs / Inspector / Codex stack swaps sides when the active
+    // tool moves. Preview only the front page of that particular stack.
+    pub(super) fn paired_page(
+        &self, mode: Mode, placement: Placement, current: Tab,
+    ) -> Option<(tabs::TabGroup, Tab)> {
+        use tabs::TabGroup;
+        let paired = if placement.tab_group(current) == TabGroup::Context {
+            TabGroup::Tool
+        } else {
+            TabGroup::Context
+        };
+        let tab = self.page(mode, placement, paired)?;
+        (tab != current).then_some((paired, tab))
+    }
+
     pub(super) fn visit(&mut self, tab: Tab) {
         if self.history.first() == Some(&tab) {
             return;
@@ -284,6 +300,26 @@ impl Dock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paired_preview_follows_the_other_pane_and_never_the_active_page() {
+        use tabs::TabGroup;
+        let mut placement = Placement::default();
+        let mut dock = Dock::default();
+        assert_eq!(dock.paired_page(Mode::Studio, placement, Tab::Lighting), None);
+        placement.tabs.set(Tab::Materials, true);
+        placement.tabs.set(Tab::Music, true);
+        placement.context_tabs.set(Tab::Lighting, true);
+        let left = Some((TabGroup::Tool, Tab::Materials));
+        assert_eq!(dock.paired_page(Mode::Studio, placement, Tab::Lighting), left);
+        dock.remember_page(Mode::Studio, placement, Tab::Music);
+        assert_eq!(dock.paired_page(Mode::Studio, placement, Tab::Lighting), Some((TabGroup::Tool, Tab::Music)));
+        assert_eq!(dock.paired_page(Mode::Review, placement, Tab::Lighting), left);
+        assert_eq!(dock.paired_page(Mode::Studio, placement, Tab::Music), Some((TabGroup::Context, Tab::Lighting)));
+        placement.forget_tab(Tab::Music);
+        assert_eq!(dock.paired_page(Mode::Studio, placement, Tab::Lighting), left);
+    }
+
     #[test]
     fn reconnect_keeps_front_tabs_by_mode_and_group_but_expires_input() {
         use tabs::TabGroup;

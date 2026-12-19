@@ -14,6 +14,7 @@ pub(in crate::app) struct PreviewScope {
     window: gpui::AnyWindowHandle,
     viewport: gpui::Size<Pixels>,
     visit: Weak<()>,
+    context: ContextTab,
     owner: Option<Weak<Studio>>,
 }
 
@@ -25,6 +26,7 @@ impl PreviewScope {
             .map_or(e.windows.main == Some(self.window), |group| e.owns_pane(group, self.window))
             && app.editor_unobstructed()
             && self.layout == e.layouts
+            && self.context == e.dock.context
             && self.visit.ptr_eq(&Arc::downgrade(&e.dock.visit_token))
             && app.tab != self.tab
             && e.dock.page(e.mode, placement, self.group) == Some(self.tab)
@@ -56,7 +58,7 @@ impl StudioApp {
             return None;
         }
         let scope = PreviewScope {
-            group, tab, layout: e.layouts, window: w.window_handle(), viewport: w.viewport_size(),
+            group, tab, context: e.dock.context, layout: e.layouts, window: w.window_handle(), viewport: w.viewport_size(),
             visit: Arc::downgrade(&e.dock.visit_token),
             owner: self.backend.studio().as_ref().map(Arc::downgrade),
         };
@@ -81,8 +83,11 @@ impl StudioApp {
                     app.editor_command(Command::Page(tab), cx);
                 }
             }));
-        Some(shell::col().flex_1().child(shell::strip().child(title).child(div().flex_1()).child(open))
+        let panel = shell::col().flex_1().child(shell::strip().child(title).child(div().flex_1()).child(open))
             .child(div().id(("tool-dock-preview", group as usize)).flex_1().min_h_0()
-                .overflow_y_scroll().p_2().children(preview).children(links)))
+                .overflow_y_scroll().p_2().children(preview).children(links));
+        #[cfg(debug_assertions)]
+        let panel = panel.relative().children(super::edges::mark(e, "secondary-preview-body"));
+        Some(panel)
     }
 }
