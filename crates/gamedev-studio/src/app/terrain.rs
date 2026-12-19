@@ -446,7 +446,16 @@ impl StudioApp {
         } else if self.terrain.spec.name != name {
             self.terrain.spec.name = name;
             self.terrain.status = None;
-            self.terrain_regenerate(cx);
+            if self.terrain.busy || !matches!(self.terrain.view, Some(Ok(_))) {
+                self.terrain_regenerate(cx);
+            } else {
+                // Keep the current map and dock position. The name changes the
+                // export path, so actions for the previous draft must still expire.
+                self.terrain.gen += 1;
+                self.terrain.textures = TexturePicker::Idle;
+                self.terrain.texture_preview = None;
+                cx.notify();
+            }
         }
     }
 
