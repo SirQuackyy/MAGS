@@ -2766,3 +2766,11 @@ Baseline `f02f46d159dce9e9725623d08fab7a95ef71a027`. Product revision `20b6a85b4
 Signed native input opened the recorded Android Undo beside the saved Scene, switched to WebGL to clear it, reopened the Android values and canceled. All five fixture inputs and journal data matched their original hashes. The locked desktop suite passed 1,094 tests, the focused Core journal test passed and the signed payload painted 396 views. Evidence is in `pass100/size-review-p141/{verified.json,webgl-cleared.png,android-confirm.png,canceled.png,core-journal.log,desktop.log,paint.log}`. Two more inactive rebuildable signed labs were retired after verifying their payload hashes and checking open processes. Their screenshots, logs and manifests remain available.
 
 Coverage remains 129 of 175. Live restore and delivery recovery remain open. The undo review can initially land below the visible fold. Next, link the same-target size delta to current project source and improve import-audit navigation.
+
+### Inspect build-size changes at their source · P142
+
+Baseline `61d62d59`. Product revision `0a85a50fcc9d8f0a1aca6261771066a90cc44c6f`. Size Analysis compares project-owned reports for the same target. Largest, grown and added project asset rows open the current source in Review. Removed, package and outside-project paths stay in the report. The report shows the target, date and build result.
+
+Signed native input opened the 8 KB to 32 KB Beacon increase beside the saved Scene. An intervening WebGL report was skipped in favor of the previous Android report. The fixture showed two source links for Beacon and none for the package or parent-traversal entries. Six fixture inputs retained their hashes. The desktop passed 1,095 locked tests and 396 paint checks. Clicking the 1:1 control was rejected by macOS window focus, which also blocked checking the subsequent return. See `pass100/size-report-p142/{verified.json,moved-breakdown.png,source-preview.png,desktop.log,paint.log}`.
+
+Coverage remains 129 of 175. This used seeded reports and the signed native dock. Live build attribution and packed artifact equivalence remain open. Next, keep import audit and its confirmation within reach on the same Performance page.

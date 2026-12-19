@@ -513,7 +513,7 @@ Start from profiler capture or build. Keep frame-time, memory and size compariso
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
-| `build_size_report` | Size treemap with asset attribution and target → Project browser |
+| `build_size_report` | Project-local size report, same-target delta, and current source image in Review beside Scene. P142 signed input verified the growth-to-source route. Actual packed artifact comparison remains open. |
 | `perf_audit` | Frame-budget timeline and source-linked findings → Perf Fix draft |
 | `perf_fix` | Audit scene, operations, metrics and exact affected paths beside Scene → Apply in Unity (P140 signed review and Cancel) |
 | `perf_history` | Comparable runs with hardware, build and scene metadata → inspect run |
