@@ -309,7 +309,10 @@ impl StudioApp {
                     viewer.update(cx, |v, cx| v.toggle_playback(cx));
                 }
             }
-            _ => b.playback(cmd),
+            _ => {
+                b.playback(cmd);
+                cx.notify();
+            }
         }
     }
 

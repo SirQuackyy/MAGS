@@ -717,7 +717,10 @@ impl Browser {
         *self = Default::default();
     }
     pub(super) fn playback(&mut self, cmd: Command) {
-        if self.confirm || self.loading {
+        if self.pending.is_some() || self.confirm || self.loading {
+            return;
+        }
+        if !self.media_current && self.atlas.command(cmd, Instant::now()) {
             return;
         }
         let n = self.loaded.as_ref().map_or(0, |l| l.sequence.len());
@@ -762,8 +765,13 @@ impl Browser {
         }
     }
     pub(super) fn animate(&mut self, cx: &mut Context<StudioApp>) {
-        if self.advance_at.is_some_and(|t| Instant::now() >= t) {
+        let now = Instant::now();
+        let pose_changed = !self.media_current && self.atlas.advance(now);
+        let sequence_changed = self.advance_at.is_some_and(|t| now >= t);
+        if sequence_changed {
             self.advance(1);
+        }
+        if pose_changed || sequence_changed {
             cx.notify();
         }
     }
@@ -1988,7 +1996,7 @@ impl StudioApp {
                 .child(label(entry.map(Item::display_kind).unwrap_or("Output"))),
         );
         let mut info = div().flex_none().p_3().flex().flex_col().gap_3();
-        if let Some(atlas) = b.atlas.inspector(&scope, cx) {
+        if let Some(atlas) = b.atlas.inspector(&scope, photo, cx) {
             info = info.child(atlas);
         }
         let mut decision_controls = None;
