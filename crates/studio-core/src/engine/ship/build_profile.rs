@@ -2,7 +2,7 @@
 //! Never open a keystore, request a password or contact a runner here.
 use crate::{
     build_targets::BuildTarget,
-    project_settings::{AndroidSettings, ShipSettings},
+    project_settings::AndroidSettings,
     remote::{RemoteOs, RunnersConfig},
 };
 use sha2::{Digest, Sha256};
@@ -53,9 +53,7 @@ pub const UNREADABLE: &str =
     "Cannot read saved Android settings. Check .gamedev-agent/project.toml before building.";
 
 fn saved_android(root: &Path) -> anyhow::Result<AndroidSettings> {
-    ShipSettings::load(root)
-        .map(|settings| settings.build.android)
-        .map_err(|_| anyhow::anyhow!(UNREADABLE))
+    AndroidSettings::load(root).map_err(|_| anyhow::anyhow!(UNREADABLE))
 }
 
 pub(super) fn android_for_build(root: &Path, remote: bool) -> anyhow::Result<AndroidSettings> {
@@ -219,6 +217,18 @@ mod tests {
             }
             assert_eq!(fs::read_to_string(&f).unwrap(), input);
         }
+    }
+
+    #[test]
+    fn preview_and_dispatch_use_the_saved_android_profile_with_unrelated_ship_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir(root.join(".gamedev-agent")).unwrap();
+        let config = root.join(".gamedev-agent/project.toml");
+        fs::write(&config, "[publish.steam]\nappid='invalid'\n[build.android]\napp_bundle=true\n")
+            .unwrap();
+        assert!(Saved::read(root).android.unwrap().bundle);
+        assert!(android_for_build(root, false).unwrap().app_bundle);
     }
 
     #[test]
