@@ -698,6 +698,23 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn picked_up_terrain_build_holds_other_edits_until_original_receipt() -> Result<()> {
+        picked_up_write_holds_other_edits(
+            "terrain_build_new",
+            json!({"name":"Meadow"}),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn picked_up_import_fix_holds_other_edits_until_original_receipt() -> Result<()> {
+        picked_up_write_holds_other_edits(
+            "import_fix",
+            json!({"platform":"Android","fixes":[{"path":"Assets/Beacon.png","kind":"texture","settings":{"maxSize":1024}}]}),
+        )
+        .await
+    }
+
+    async fn picked_up_write_holds_other_edits(picked_up: &str, args: Value) -> Result<()> {
         let project = tempfile::tempdir()?;
         let bridge = UnityBridge::new(project.path().canonicalize()?, None);
         let mailbox = bridge.mailbox();
@@ -717,7 +734,7 @@ pub(crate) mod tests {
                 {
                     let pending = entry.path();
                     let request: Value = serde_json::from_slice(&std::fs::read(&pending)?)?;
-                    assert_eq!(request["command"], "terrain_build_new");
+                    assert_eq!(request["command"], picked_up);
                     let id = request["id"].as_str().context("Missing request ID")?.to_owned();
                     std::fs::rename(&pending, pending.with_extension("json.taken"))?;
                     return Ok::<_, anyhow::Error>(id);
@@ -726,7 +743,7 @@ pub(crate) mod tests {
             }
         };
         let (result, id) = tokio::join!(
-            bridge.call_interactive("terrain_build_new", json!({"name":"Meadow"}), &opts),
+            bridge.call_interactive(picked_up, args, &opts),
             tokio::time::timeout(Duration::from_secs(2), claim),
         );
         let id = id??;
@@ -736,6 +753,7 @@ pub(crate) mod tests {
         assert!(marker.is_file());
         for (command, args) in [
             ("terrain_build_new", json!({"name":"Other"})),
+            ("import_fix", json!({"platform":"Android","fixes":[{"path":"Assets/Beacon.png","kind":"texture","settings":{"maxSize":1024}}]})),
             ("editor_objects", json!({"action":"commit"})),
         ] {
             assert!(bridge.call_interactive(command, args, &opts).await

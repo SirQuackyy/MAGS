@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use studio_core::editor_session::EditorSession;
 use studio_core::engine::Studio;
 use studio_core::events::Level;
 use studio_core::perf::fmt_bytes;
@@ -111,17 +112,18 @@ async fn audit(project: PathBuf, editor: Option<PathBuf>, platform: Platform) ->
     Ok((data, f))
 }
 
-async fn apply(project: PathBuf, editor: Option<PathBuf>, review: Arc<ImportReview>) -> Result<(usize, Vec<String>)> {
-    let bridge = UnityBridge::new(&project, editor);
-    if !bridge.is_online() {
-        bail!("open the project in Unity first");
+async fn apply(project: PathBuf, review: Arc<ImportReview>) -> Result<(usize, Vec<String>)> {
+    let session = EditorSession::attach(&project).await?;
+    if !session.supports("import_fix") {
+        bail!("Update AgentBridge to change import settings from MAGS.");
     }
+    session.reconcile_pending_writes()?;
     if let Some(entry) = &review.undo {
         if size_audit::journal_entries(&project).last() != Some(entry) {
             bail!("import fix history changed; review the newest entry again");
         }
     }
-    let r = bridge.call_live("import_fix", json!({"platform": review.platform, "fixes": review.fixes}), &opts(900)).await?.into_result()?;
+    let r = session.request("import_fix", json!({"platform": review.platform, "fixes": review.fixes})).await?;
     let items = r["applied"].as_array().context("Unity did not return an import fix receipt")?;
     let errors: Vec<String> = r["errors"].as_array().context("Unity did not return import fix errors")?
         .iter().map(|e| format!("{}: {}", e["path"].as_str().unwrap_or("?"), e["error"].as_str().unwrap_or(""))).collect();
@@ -340,7 +342,7 @@ impl StudioApp {
         self.size_ui.findings = None;
         self.size_ui.audited = None;
         let undo = review.undo.is_some();
-        let work = apply(studio.paths.root.clone(), studio.config().unity.editor_path.clone(), review);
+        let work = apply(studio.paths.root.clone(), review);
         self.size_spawn(&studio, if undo { "Restoring import settings…" } else { "Applying import settings…" }, work, move |app, (count, errors), cx| {
             let message = format!("{} {count} asset(s)", if undo { "Restored import settings for" } else { "Updated import settings for" });
             app.backend.log(if errors.is_empty() { Level::Info } else { Level::Warn }, "size", message);
