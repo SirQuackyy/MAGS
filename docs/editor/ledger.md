@@ -2860,3 +2860,11 @@ Baseline `692774f9bca95646906a922013255b22ffb36a31`. Product revision `c134ee27c
 Signed macOS clicks compared both sides and exercised all five controls, restoration to RGBA, selection reset and a fully transparent pixel with stored RGB. The saved offline Scene stayed visible. Both source hashes matched. The desktop passed 1,102 locked tests and 396 GPUI paints. See `pass100/review-channels-p153/{verified.json,wipe-alpha.png,alpha-original-probe.png,wipe-restored-final.png,desktop.log,paint.log}`.
 
 Coverage remains 129 of 175. A timed native pointer drag moved the alpha divider from x=968 to x=1077 while keeping both sources. Launching the same signed build in the foreground let the direct Texture Upscale replay complete. Two sources with the same name produced distinct results and Review opened the second pair beside the saved Scene. See `pass100/review-channels-p153/{before-timed-drag.png,after-timed-drag.png,direct-upscale-foreground/verified.json}`. Next, add an explicitly labeled source mip preview or verify the imported mip chain when the attached Unity importer can provide it.
+
+### Inspect source mip levels beside Scene · P154
+
+Baseline `796d419a5861b4ba1407b2fa3f5c477da3aa1007`. Product revision `743f71a40046e0d027b701167a03634c1937c237`. Review can compare the same estimated mip level in both exact source files. Channel and mip controls preserve the wipe and zoom. Pixels uses the same derived mip, and the probe reports the original RGBA pixel. Selection changes reset the controls and cancel pending image work.
+
+Signed macOS input verified the alpha pattern at mip 0, its different coverage on both sides at mips 1 and 2, exact screen-sample restoration at mip 0, and reset when switching files. Crisp Pixels mode preserved the flattened alpha and the original probe. Both source files and the saved Scene retained their hashes. The desktop passed 1,103 locked tests and 396 GPUI paints. See `pass100/source-mips-p154/{verified.json,mip1-alpha.png,mip2-pixels.png,desktop.log,paint.log}`.
+
+Coverage remains 129 of 175. These mip samples use the decoded source pixels. Unity's imported mip images, actual texture memory, the full Stage route and other desktop platforms remain open.
