@@ -27,6 +27,32 @@ class TraceTests(unittest.TestCase):
         self.assertEqual((len(verified["states"]), len(verified["keys"]), len(verified["clicks"])), (19, 10, 8))
         self.assertTrue(verified["states"][-1]["timeline"])
 
+    def test_pose_note_requires_reopen_on_the_same_event_and_replacement_refusal(self):
+        steps = [
+            "CLICK row-light", "CLICK timeline", "CLICK recorded-open-capture", "CAPTURE opened",
+            "CLICK saved-motion-sheet", "CAPTURE second-comparison", "CLICK motion-angle-second",
+            "CLICK motion-sample-fourth", "CAPTURE motion-pose", "CLICK motion-full-sheet",
+            "CAPTURE motion-sheet-restored", "CLICK motion-sheet-canvas", "CLICK motion-sheet-canvas",
+            "CAPTURE motion-clicked-pose", "CLICK motion-time-ruler", "CAPTURE motion-scrubbed-pose",
+            "CLICK mark-motion-note", "CLICK motion-full-sheet", "CLICK jump-motion-note",
+            "CAPTURE motion-note-restored", "CAPTURE motion-note-left", "CLICK recorded-open-capture",
+            "CLICK motion-angle-second", "CLICK motion-sample-fourth", "CLICK saved-motion-sheet",
+            "CLICK jump-motion-note", "CAPTURE motion-note-reopened", "CLICK motion-full-sheet",
+            "CLICK refresh-output", "CAPTURE rejected", "CAPTURE returned", "DONE",
+        ]
+
+        def verify(rows):
+            lines = ["SEED " + json.dumps(self.seed), *rows]
+            return lab.trace("\n".join("MAGS_FLOW_" + row for row in lines),
+                             recorded_capture="motion", motion_layouts=True)
+
+        self.assertTrue(verify(steps)["motionNoteAcrossTabs"])
+        for i in range(16, len(steps)):
+            with self.subTest(missing=steps[i], index=i), self.assertRaises(ValueError):
+                verify(steps[:i] + steps[i + 1:])
+        with self.assertRaises(ValueError):
+            verify(steps[:21] + ["CLICK recorded-open-capture"] + steps[21:])
+
     def test_wrong_keys_selection_qa_or_unverified_receipt(self):
         for old, new in [('KEY shift-down', 'KEY down'), ('CLICK graph-base', 'CLICK row-base'),
                          ('"selected": "qa"', '"selected": "light"'), ("1 of 2", "2 of 2"),
