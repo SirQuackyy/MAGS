@@ -697,6 +697,31 @@ impl StudioApp {
                    })));
             }
         }
+        if v.nodes.iter().any(|n| matches!(n.status, TaskStatus::Pending | TaskStatus::Failed))
+            && !v.nodes.iter().any(|n| n.status == TaskStatus::Running)
+        {
+            if let Some((owner, (revision, assignments))) = self.backend.studio().and_then(|s| {
+                s.db.legacy_asset_owners(id).ok().flatten().map(|review| (s, review))
+            }) {
+                let idea = id.to_owned();
+                out = out.child(hint(format!("Existing submission assignments · {assignments}")))
+                    .child(hint("Confirming these owners lets queued work resume. Each asset still requires its own review."))
+                    .child(button("confirm-asset-owners", "Confirm existing asset owners", ACCENT)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.backend.studio().is_some_and(|s| std::sync::Arc::ptr_eq(&s, &owner)) {
+                                return;
+                            }
+                            match owner.db.confirm_legacy_asset_owners(&idea, &revision) {
+                                Ok(()) => this.backend.log(studio_core::events::Level::Info, "planning",
+                                    "Asset owners confirmed. Completed work is unchanged."),
+                                Err(e) => this.backend.log(studio_core::events::Level::Warn, "planning",
+                                    format!("Review the current assignments again. {e}")),
+                            }
+                            this.refresh_lists();
+                            cx.notify();
+                        })));
+            }
+        }
         if v.impact_v2.0>0 {
             out=out.child(div().child(format!("{} directly waiting · {} with no other known dependency · {} total downstream",v.impact_v2.0,v.impact_v2.1,v.impact_v2.2)));
         }

@@ -15,7 +15,7 @@ fn card(c: &Connection, id: &str) -> Result<(i64, i64, String, String)> {
     .context("Missing approved card")?)
 }
 
-fn check_tasks(c: &Connection, id: &str, raw: &str) -> Result<()> {
+pub(super) fn check_tasks(c: &Connection, id: &str, raw: &str) -> Result<()> {
     let bp: FeatureBlueprint = serde_json::from_str(raw)?;
     let dag = bp.to_dag()?;
     let count: i64 = c.query_row("SELECT count(*) FROM tasks WHERE idea_id=?1", [id], |r| {

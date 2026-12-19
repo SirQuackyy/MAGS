@@ -83,8 +83,12 @@ impl Studio {
                 "Waiting for desktop reconnection".into()
             } else if view.held {
                 "Paused by owner".into()
-            } else if plan.is_err() {
-                manifest::PLAN_HOLD.into()
+            } else if let Err(error) = &plan {
+                if error.to_string() == manifest::OWNER_REVIEW {
+                    manifest::OWNER_REVIEW.into()
+                } else {
+                    manifest::PLAN_HOLD.into()
+                }
             } else if !deps.is_empty() {
                 format!("Waiting for {}", deps.join(", "))
             } else if !missing.is_empty() {

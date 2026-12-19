@@ -103,6 +103,7 @@ pub(super) fn bind(studio: &Studio, id: &str, plan: Plan) -> Result<()> {
 // are backfilled, but there are no original task-insert or gate events. Never
 // infer age from a missing plan, an approval label, a clock or the idea name.
 mod archive;
+pub(in crate::engine) mod owners;
 
 fn pre_plan_schema(c: &Connection) -> Result<bool> {
     let old: bool = c.query_row(
@@ -291,21 +292,20 @@ fn legacy(c: &Connection, id: &str, reviewing_owners: bool) -> Result<()> {
         ensure!(contract == blueprint::TaskContract::default(), HOLD);
     }
     if !reviewing_owners && bp.tasks.iter().any(|t| !t.produces_assets.is_empty()) {
-        ensure!(
-            c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM decision_v2 WHERE idea=?1
+        let staged: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM decision_v2 WHERE idea=?1
             AND task='plan' AND reference='staged-review' AND evidence=?2)",
-                params![id, crate::phone_assets::digest(&raw)],
-                |r| r.get::<_, bool>(0)
-            )?,
-            HOLD
-        );
+            params![id, crate::phone_assets::digest(&raw)], |r| r.get(0),
+        )?;
+        if !staged {
+            owners::verify(c, id, &raw, &bp)?;
+        }
     }
     Ok(())
 }
 
-/// Only the explicit reconciliation of an old, failed staged review may
-/// inspect a legacy asset producer before the owner records their decision.
+/// Only explicit owner review may inspect a legacy asset producer before
+/// the owner records their decision. Dispatch still requires that decision.
 pub(crate) fn can_reconcile(c: &Connection, id: &str) -> rusqlite::Result<bool> {
     let (primary, copy) = keys(id);
     let unbound = c.query_row(
