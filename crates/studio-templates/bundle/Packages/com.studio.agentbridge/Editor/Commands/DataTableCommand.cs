@@ -472,9 +472,13 @@ namespace Studio.AgentBridge
             var changes = new JArray();
             int changedCells = 0;
             var changedAssets = new List<string>();
-            Undo.IncrementCurrentGroup();
-            Undo.SetCurrentGroupName("Studio data table import: " + Path.GetFileName(full));
-            int group = Undo.GetCurrentGroup();
+            int group = -1;
+            if (!dryRun)
+            {
+                Undo.IncrementCurrentGroup();
+                Undo.SetCurrentGroupName("Studio data table import: " + Path.GetFileName(full));
+                group = Undo.GetCurrentGroup();
+            }
 
             for (int r = 1; r < table.Count; r++)
             {
@@ -550,8 +554,11 @@ namespace Studio.AgentBridge
                     }
                 }
             }
-            if (!dryRun && changedAssets.Count > 0) AssetDatabase.SaveAssets();
-            Undo.CollapseUndoOperations(group);
+            if (!dryRun)
+            {
+                if (changedAssets.Count > 0) AssetDatabase.SaveAssets();
+                Undo.CollapseUndoOperations(group);
+            }
             return new JObject
             {
                 ["rows"] = table.Count - 1,

@@ -6,6 +6,7 @@
 use super::StudioApp;
 use crate::widgets::{button, chip, primary, section, theme::*, InputEvent, TextInput};
 use gpui::{div, prelude::*, px, rgb, rgba, Context, Entity, SharedString};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -38,6 +39,7 @@ pub struct Sheet {
     pub busy: bool,
     pub result: Option<String>,
     pub errors: Vec<String>,
+    pub validation_changes: Vec<String>,
     pub skipped: Vec<String>,
 }
 
@@ -77,7 +79,6 @@ impl BalanceUi {
             cx.notify();
         });
     }
-
 }
 
 fn file_name(p: &Path) -> String {
@@ -104,6 +105,25 @@ fn live_bridge(root: &Path, editor: Option<PathBuf>) -> Result<UnityBridge, Stri
         return Err("Unity is not running on this project (or the Agent Bridge is not installed) — open it in Unity first".into());
     }
     Ok(b)
+}
+
+/// The path-based legacy bridge can validate a draft from Library without
+/// replacing the tracked table. The caller keeps the file alive through the reply.
+fn validation_csv(root: &Path, csv: &str) -> std::io::Result<(tempfile::NamedTempFile, String)> {
+    let library = root.canonicalize()?.join("Library");
+    if library.canonicalize()? != library {
+        return Err(std::io::Error::other("Unity Library must be inside the project"));
+    }
+    let mut file = tempfile::Builder::new()
+        .prefix("mags-balance-validate-")
+        .suffix(".csv")
+        .tempfile_in(library)?;
+    file.write_all(csv.as_bytes())?;
+    file.flush()?;
+    let name = file.path().file_name().and_then(|name| name.to_str())
+        .ok_or_else(|| std::io::Error::other("Invalid validation filename"))?;
+    let path = format!("Library/{name}");
+    Ok((file, path))
 }
 
 fn opts(secs: u64) -> CallOptions {
@@ -231,14 +251,14 @@ impl StudioApp {
         let owner = Arc::downgrade(&studio);
         let editor = self.backend.config().unity.editor_path.clone();
         let csv_rel = format!("{}/{name}.csv", dt::TABLES_DIR);
-        let (r2, rel2, full2) = (root.clone(), csv_rel.clone(), full.clone());
+        let full2 = full.clone();
         self.balance.loading_types = true;
         let h = self.backend.rt.spawn(async move {
-            let b = live_bridge(&r2, editor)?;
-            let args = serde_json::json!({"action": "export", "type": full2, "path": rel2});
+            let b = live_bridge(&root, editor)?;
+            let args = serde_json::json!({"action": "export", "type": full2});
             let v = b.call_live("data_table", args, &opts(180)).await.map_err(|e| format!("{e:#}"))?.into_result().map_err(|e| format!("{e:#}"))?;
-            let text = std::fs::read_to_string(r2.join(&rel2)).map_err(|e| format!("reading {rel2}: {e}"))?;
-            let table = dt::parse_csv(&text).map_err(|e| format!("{e:#}"))?;
+            let csv = v["csv"].as_str().ok_or("Unity export did not return a table")?;
+            let table = dt::parse_csv(csv).map_err(|e| format!("{e:#}"))?;
             let skipped: Vec<String> = v["skipped"]
                 .as_array()
                 .map(|a| a.iter().map(|s| format!("{} ({})", s["column"].as_str().unwrap_or("?"), s["reason"].as_str().unwrap_or("?"))).collect())
@@ -269,6 +289,7 @@ impl StudioApp {
                             busy: false,
                             result: None,
                             errors: vec![],
+                            validation_changes: vec![],
                             skipped,
                         })
                     }
@@ -286,8 +307,11 @@ impl StudioApp {
         if sh.busy {
             return;
         }
-        if let Some(cell) = sh.table.rows.get_mut(r).and_then(|row| row.get_mut(c)) {
+        if let Some(cell) = sh.table.rows.get_mut(r).and_then(|row| row.get_mut(c)).filter(|cell| **cell != value) {
             *cell = value;
+            sh.result = None;
+            sh.errors.clear();
+            sh.validation_changes.clear();
         }
     }
 
@@ -298,7 +322,7 @@ impl StudioApp {
         self.balance.cell.update(cx, |i, _| i.text = v);
     }
 
-    /// Write the CSV and import it through the bridge (`dry` = validate only).
+    /// Validate a draft or explicitly save and import it through the bridge.
     fn import_sheet(&mut self, dry: bool, cx: &mut Context<Self>) {
         let Some(studio) = self.backend.studio() else { return };
         let root = studio.paths.root.clone();
@@ -309,16 +333,25 @@ impl StudioApp {
             return;
         }
         sh.busy = true;
+        sh.result = None;
+        sh.errors.clear();
+        sh.validation_changes.clear();
         let visit = sh.visit.clone();
         let (csv, rel, ty) = (dt::to_csv(&sh.table), sh.csv_rel.clone(), sh.type_name.clone());
         let h = self.backend.rt.spawn(async move {
             let b = live_bridge(&root, editor)?;
-            let abs = root.join(&rel);
-            if let Some(p) = abs.parent() {
-                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(&abs, csv).map_err(|e| format!("writing {rel}: {e}"))?;
-            let args = serde_json::json!({"action": "import", "type": ty, "path": rel, "dryRun": dry});
+            let (_scratch, path) = if dry {
+                let (file, path) = validation_csv(&root, &csv).map_err(|e| format!("Preparing validation draft: {e}"))?;
+                (Some(file), path)
+            } else {
+                let abs = root.join(&rel);
+                if let Some(p) = abs.parent() {
+                    std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+                }
+                std::fs::write(&abs, csv).map_err(|e| format!("writing {rel}: {e}"))?;
+                (None, rel)
+            };
+            let args = serde_json::json!({"action": "import", "type": ty, "path": path, "dryRun": dry});
             b.call_live("data_table", args, &opts(300)).await.map_err(|e| format!("{e:#}"))?.into_result().map_err(|e| format!("{e:#}"))
         });
         cx.spawn(async move |this, cx| {
@@ -341,6 +374,20 @@ impl StudioApp {
                                     .collect()
                             })
                             .unwrap_or_default();
+                        if dry {
+                            sh.validation_changes = v["changes"].as_array().into_iter().flatten()
+                                .take(30)
+                                .filter_map(|row| Some(format!("{} · {}: {:?} → {:?}",
+                                    asset_label(row["path"].as_str()?),
+                                    row["column"].as_str()?,
+                                    row["old"].as_str()?,
+                                    row["new"].as_str()?,
+                                )))
+                                .collect();
+                            if cells > sh.validation_changes.len() as u64 {
+                                sh.validation_changes.push(format!("{} more change(s)", cells - sh.validation_changes.len() as u64));
+                            }
+                        }
                         sh.result = Some(if dry {
                             format!("dry run: {cells} cell(s) in {assets} asset(s) would change, {} error(s)", sh.errors.len())
                         } else {
@@ -350,7 +397,7 @@ impl StudioApp {
                             sh.original = sh.table.clone();
                         }
                     }
-                    Err(e) => sh.result = Some(format!("failed: {e}")),
+                    Err(e) => sh.errors.push(e),
                 }
                 cx.notify();
             });
@@ -554,6 +601,9 @@ impl StudioApp {
                         sh.table = sh.original.clone();
                         sh.sort = None;
                         sh.sel = None;
+                        sh.result = None;
+                        sh.errors.clear();
+                        sh.validation_changes.clear();
                     }
                     cx.notify();
                 })))
@@ -575,9 +625,10 @@ impl StudioApp {
             .flex_col()
             .gap_1()
             .when_some(sh.result.clone(), |d, r| d.child(div().text_xs().text_color(rgb(if sh.errors.is_empty() { OK } else { WARN })).child(r)))
+            .children(sh.validation_changes.iter().map(|change| div().text_xs().text_color(rgb(TEXT)).child(change.clone())))
             .children(sh.errors.iter().take(30).map(|e| div().text_xs().text_color(rgb(ERR)).child(e.clone())))
             .when(!sh.skipped.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child(format!("not editable here: {}", sh.skipped.join(", ")))))
-            .when(more > 0, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child(format!("{more} more row(s) — open the CSV in a spreadsheet to edit them"))));
+            .when(more > 0, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child(format!("{more} more row(s) — available in the CSV after saving"))));
         let width = NAME_W + CELL_W * cols.len() as f32;
         let sheet = div()
             .id("balance-sheet")
@@ -705,6 +756,7 @@ fn report_view(r: &SimReport) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn labels_and_numbers() {
@@ -712,5 +764,33 @@ mod tests {
         assert_eq!(fmt_num(12.0), "12");
         assert_eq!(fmt_num(1.256), "1.26");
         assert_eq!(fmt_num(15234.7), "15235");
+    }
+
+    #[test]
+    fn validation_drafts_are_unique_and_removed_when_released() {
+        let project = tempfile::tempdir().unwrap();
+        fs::create_dir(project.path().join("Library")).unwrap();
+        let (first, first_path) = validation_csv(project.path(), "first draft").unwrap();
+        let (second, second_path) = validation_csv(project.path(), "second draft").unwrap();
+        assert_ne!(first_path, second_path);
+        let first_path = project.path().join(first_path);
+        let second_path = project.path().join(second_path);
+        assert_eq!(fs::read_to_string(&first_path).unwrap(), "first draft");
+        assert_eq!(fs::read_to_string(&second_path).unwrap(), "second draft");
+        drop(first);
+        assert!(!first_path.exists());
+        assert!(second_path.exists());
+        drop(second);
+        assert!(!second_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validation_refuses_a_redirected_library() {
+        let project = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), project.path().join("Library")).unwrap();
+        assert!(validation_csv(project.path(), "draft").is_err());
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
     }
 }
