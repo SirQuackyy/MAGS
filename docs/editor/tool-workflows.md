@@ -146,6 +146,7 @@ Approved home **Tools / World** · Pages 02 11 · M14 M16
 | `terrain_build` | 3d-modeling, unity-systems | No required fields |
 | `terrain_generate` | 3d-modeling, ideation-generalist, unity-systems | No required fields |
 
+- **Saved output** Open Inspect terrain map from Workflow to compare the exact generated PNG beside Scene. Refresh checks the saved receipt and Escape returns to the same tool event.
 - [ ] Validate this panel with its own source selection and a preview. Continue to Environment or Scene dressing, then return with selection, draft and scroll restored.
 
 ### Lighting · lighting
