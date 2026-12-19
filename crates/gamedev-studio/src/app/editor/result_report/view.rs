@@ -51,8 +51,10 @@ impl Document {
             if !visible {
                 continue;
             }
-            let control =
-                button(("result-navigation", index), title, MUTED).on_click(listen(action));
+            let control = button(("result-navigation", index), title, MUTED)
+                .tab_index(0)
+                .focus(|d| d.border_color(rgb(ACCENT)).bg(rgb(PANEL2)))
+                .on_click(listen(action));
             #[cfg(debug_assertions)]
             let control = input::measure(control, action, cx);
             controls = controls.child(control);
@@ -63,6 +65,7 @@ impl Document {
             "Local JSON snapshot"
         };
         let mut card = div()
+            .tab_group()
             .flex()
             .flex_col()
             .flex_none()
@@ -125,14 +128,18 @@ impl Document {
                 let detail = summary(child);
                 let field = div()
                     .id(("result-field", i))
+                    .tab_index(0)
                     .flex()
                     .flex_col()
                     .min_w_0()
                     .gap_px()
                     .p_2()
                     .rounded_md()
+                    .border_1()
+                    .border_color(rgb(BG))
                     .bg(rgb(BG))
                     .hover(|d| d.bg(rgb(PANEL2)))
+                    .focus(|d| d.border_color(rgb(ACCENT)).bg(rgb(PANEL2)))
                     .cursor_pointer()
                     .child(
                         div()
