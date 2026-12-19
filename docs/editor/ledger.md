@@ -3070,3 +3070,15 @@ Product `a220c9d1` adds a focus group and visible focus for shared structured re
 ### Restore open dock tabs when Unity reconnects · P185
 
 Product `5e6578f6` keeps the active tab in each dock across same-project Unity reconnects. It checks membership in the current layout and does not carry gesture or focus ownership to the new session. Switching projects still starts with a fresh dock session. All 1,119 locked desktop tests passed, including a reconnect regression across the three presets. See `pass100/dock-reconnect-p185/{source.sha,desktop.log}`. Attached Unity and physical monitor recovery are separate checks.
+
+P185 also completed 396 GPUI paints across the 66 legacy routes, three widths and two fixtures. See `pass100/dock-reconnect-p185/{paint-source.sha,paint.log}`.
+
+### Shared review keyboard controls and Workflow Golden evidence · P186
+
+Product `f41d1cec` adds focusable report navigation and comparison controls guarded by the active output and scope. All 1,119 locked desktop tests passed at this exact revision. Native Tab and Return attempts on the updated structured-report fixture did not reach the intended control. P184's narrower native keyboard pass remains the latest verified structured-report replay. See `pass100/review-keyboard-p186/`.
+
+A signed native macOS replay at P186 followed the recorded Workflow event to the exact Golden capture and pixel difference beside a saved Scene, rejected a subsequently changed capture and returned to the same event. Git output and fixture SQLite records were checked independently. This replay used saved fixture history, with zero token records and no agent or service execution. See `pass100/golden-workflow-p171/workflow-current/{verified.json,difference-beside-scene.png}`.
+
+### Save the selected additive scene through the native picker · P187 acceptance
+
+Signed P186 macOS product `f41d1cec` dispatched Cmd+Shift+S to live Unity 6000.5.10f1 arm64 in the disposable lab. The first attempt timed out while Unity's native panel held its main thread. An independently targeted macOS accessibility press later cancelled that original panel and produced the original cancellation receipt. A separate explicit Save As then accepted a unique name through the native panel and returned a successful MAGS receipt in 16.7 s. A Unity main-thread read verified that North Pier stayed active and dirty, the selected additive scene saved cleanly under the new name with the edited object, and both original scene files retained their exact hashes. See `pass100/hierarchy-move-p182/native-scene-save/fresh/{verified.json,app.log}`. This passes the covered native Save As action. The all-scenes prompts and the other M08 cases remain open.
