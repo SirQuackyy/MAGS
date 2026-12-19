@@ -243,7 +243,9 @@ impl StudioApp {
             })
             .detach();
         }
-        let root = self.backend.studio().map(|s| s.paths.root.clone());
+        let root = active.as_ref().map(|s| s.paths.root.clone());
+        let running_id = root.as_ref().and_then(|root| soak::current_run_id_in(root));
+        let owner = active.as_ref().map(Arc::downgrade);
         let replays: Vec<String> = self
             .backend
             .studio()
@@ -489,13 +491,17 @@ impl StudioApp {
             .flex()
             .flex_col()
             .gap_3()
-            .when(live, |d| d.child(button("sk-stop-pinned", "Stop and analyse soak", ERR).on_click(cx.listener(|this, _, _, cx| {
-                if this.backend.studio().is_some_and(|s| soak::running_in(&s.paths.root)) {
-                    soak::request_stop();
-                    this.soak_ui.message = Some((MUTED, "Stopping and saving samples…".into()));
-                    cx.notify();
-                }
-            }))))
+            .when_some(running_id, |d, run_id| {
+                d.child(button("sk-stop-pinned", "Stop and analyse soak", ERR).on_click(cx.listener(move |this, _, _, cx| {
+                    if this.backend.studio().is_some_and(|studio| {
+                        owner.as_ref().is_some_and(|owner| owner.ptr_eq(&Arc::downgrade(&studio)))
+                            && soak::request_stop_run(&studio.paths.root, &run_id)
+                    }) {
+                        this.soak_ui.message = Some((MUTED, "Stopping and saving samples…".into()));
+                        cx.notify();
+                    }
+                })))
+            })
             .when(ui.selection.exact && sel.is_none(), |d| {
                 d.child(sections.panel("Run review").child(div().text_xs().text_color(rgb(MUTED))
                     .child(if ui.loaded_ms.is_none() {

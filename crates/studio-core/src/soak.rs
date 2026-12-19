@@ -26,7 +26,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -821,47 +820,90 @@ pub fn editor_log_path() -> Option<PathBuf> {
 
 // ------------------------------------------------------------------ orchestration
 
-static RUNNING: AtomicBool = AtomicBool::new(false);
-static STOP: AtomicBool = AtomicBool::new(false);
-static CURRENT: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
-/// Project whose session is running (one soak test per machine; a workspace may show another project).
-static OWNER: parking_lot::Mutex<Option<PathBuf>> = parking_lot::Mutex::new(None);
+// One reservation owns the published identity and stop request. Keeping
+// them under one lock prevents a late Stop from reaching the next run.
+static SESSION: parking_lot::Mutex<Option<Session>> = parking_lot::Mutex::new(None);
 
-/// A soak session is running.
-pub fn running() -> bool {
-    RUNNING.load(Ordering::SeqCst)
+struct Session {
+    root: PathBuf,
+    id: Option<String>,
+    stop_requested: bool,
 }
 
-/// Ask the running session to stop (it saves, analyses and reports what it has).
-pub fn request_stop() -> bool {
-    if running() {
-        STOP.store(true, Ordering::SeqCst);
+impl Session {
+    fn stop(&mut self, root: &Path, id: &str) -> bool {
+        if self.root != root || self.id.as_deref() != Some(id) {
+            return false;
+        }
+        self.stop_requested = true;
+        true
     }
-    running()
+}
+
+/// A soak session is running or starting.
+pub fn running() -> bool {
+    SESSION.lock().is_some()
+}
+
+/// Ask the running session to stop, saving evidence collected so far.
+pub fn request_stop() -> bool {
+    let mut active = SESSION.lock();
+    let Some(session) = active.as_mut() else { return false };
+    session.stop_requested = true;
+    true
+}
+
+/// Stop only the published run the user saw in the specified project.
+pub fn request_stop_run(root: &Path, id: &str) -> bool {
+    SESSION.lock().as_mut().is_some_and(|session| session.stop(root, id))
 }
 
 pub fn current_run_id() -> Option<String> {
-    CURRENT.lock().clone()
+    SESSION.lock().as_ref()?.id.clone()
 }
 
-/// The session runs for this project (not for another project open in the workspace).
 pub fn running_in(root: &Path) -> bool {
-    running() && OWNER.lock().as_deref() == Some(root)
+    SESSION.lock().as_ref().is_some_and(|session| session.root == root)
 }
 
-/// [`current_run_id`] when the running session belongs to `root`.
 pub fn current_run_id_in(root: &Path) -> Option<String> {
-    if OWNER.lock().as_deref() == Some(root) { current_run_id() } else { None }
+    SESSION.lock().as_ref().filter(|session| session.root == root)?.id.clone()
 }
 
 struct RunGuard;
+impl RunGuard {
+    fn reserve(root: &Path) -> Result<Self> {
+        let mut active = SESSION.lock();
+        anyhow::ensure!(active.is_none(), "a soak test is already running");
+        *active = Some(Session { root: root.to_path_buf(), id: None, stop_requested: false });
+        Ok(Self)
+    }
+
+    fn publish(&self, id: &str) {
+        if let Some(session) = SESSION.lock().as_mut() {
+            session.id = Some(id.to_owned());
+        }
+    }
+}
+
 impl Drop for RunGuard {
     fn drop(&mut self) {
-        *CURRENT.lock() = None;
-        *OWNER.lock() = None;
-        STOP.store(false, Ordering::SeqCst);
-        RUNNING.store(false, Ordering::SeqCst);
+        *SESSION.lock() = None;
     }
+}
+
+#[cfg(test)]
+#[test]
+fn scoped_stop_refuses_starting_unrelated_and_superseded_runs() {
+    let root = Path::new("Pier");
+    let mut run = Session { root: root.into(), id: None, stop_requested: false };
+    assert!(!run.stop(root, "run-a"));
+    run.id = Some("run-b".into());
+    assert!(!run.stop(Path::new("Island"), "run-b"));
+    assert!(!run.stop(root, "run-a"));
+    assert!(!run.stop_requested);
+    assert!(run.stop(root, "run-b"));
+    assert!(run.stop_requested);
 }
 
 const SOAK_PERSONA: &str = "## Soak test mode\nThis session is one lap of a multi-hour soak test that looks for memory leaks and slow-downs. Play like a normal player for the whole session at a relaxed pace: prefer long steps (many frames per play_step), keep moving through the level, repeat core loops (fight, collect, die and respawn, open menus). You do not need to hunt for bugs; just report anything that breaks.";
@@ -892,14 +934,10 @@ impl Studio {
         if crate::ai_playtest::running() || crate::playtest::replay_running() {
             bail!("an AI playtest or replay is running — wait for it to finish");
         }
-        if RUNNING.swap(true, Ordering::SeqCst) {
-            bail!("a soak test is already running");
-        }
-        let guard = RunGuard;
-        *OWNER.lock() = Some(self.paths.root.clone());
+        let root = self.paths.root.clone();
+        let guard = RunGuard::reserve(&root)?;
         let now = crate::db::now_ms();
         let id = format!("{now}-{}", opts.mode.slug());
-        let root = self.paths.root.clone();
         let mut run = SoakRun { id: id.clone(), options: opts.clone(), started_ms: now, finished_ms: None, status: RunStatus::Running, detail: None, samples_path: String::new(), analysis: None, backlog_ids: vec![], laps: 0 };
         let bridge = self.soak_bridge();
         let mut child = None;
@@ -929,7 +967,7 @@ impl Studio {
             run.samples_path = r["samplesPath"].as_str().context("soak_session returned no samplesPath")?.to_owned();
         }
         save_run(&root, &run)?;
-        *CURRENT.lock() = Some(id.clone());
+        guard.publish(&id);
         self.log(Level::Info, "soak", format!("soak test {id}: {} for {} — Stop on the Soak tab ends it early", opts.mode.label(), fmt_dur(opts.duration_min as f64 * 60.0)));
         let me = self.clone();
         tokio::spawn(async move {
@@ -950,7 +988,7 @@ impl Studio {
         loop {
             tokio::time::sleep(Duration::from_millis(POLL_MS)).await;
             let now = crate::db::now_ms();
-            if STOP.load(Ordering::SeqCst) {
+            if SESSION.lock().as_ref().is_some_and(|session| session.stop_requested) {
                 status = RunStatus::Stopped;
                 break;
             }
