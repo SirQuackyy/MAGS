@@ -177,6 +177,8 @@ pub(super) async fn open(home: PathBuf) -> Result<Fixture> {
     for (thread, task) in [("light-thread", "light"), ("other-thread", "base")] {
         let role = if task == "light" && super::recorded_capture::enabled() {
             super::recorded_capture::role()
+        } else if task == "light" && super::recorded_tool::shader_check() {
+            Role::Modeling3d
         } else {
             Role::UnitySystems
         };
@@ -192,11 +194,20 @@ pub(super) async fn open(home: PathBuf) -> Result<Fixture> {
     }
     if super::recorded_tool::enabled() {
         use studio_core::{codex::protocol::method, timeline::Recorder};
+        let (item, tool, result) = if super::recorded_tool::shader_check() {
+            ("shader-check-fixture", "shader_check", json!({
+                "pass": true, "lint": {"ok": true}, "compile": {"skipped": "fixture"},
+                "budget": {"passes": 1, "variants": 4, "textureSamples": 2,
+                    "platforms": [{"platform": "mobile", "pass": false}, {"platform": "desktop", "pass": true}]}
+            }))
+        } else {
+            ("console-fixture", "unity_console", json!({"status": "ok", "count": 3}))
+        };
         Recorder::new(studio.db.clone()).on_notification(method::ITEM_COMPLETED, &json!({
             "threadId":"light-thread", "turnId":"read-only-fixture",
-            "item":{"type":"mcpToolCall", "id":"console-fixture", "server":studio_core::codex::agent::STUDIO_MCP_SERVER,
-                "tool":"unity_console","status":"completed","arguments":{},
-                "result":{"structuredContent":{"status":"ok","count":3}}}
+            "item":{"type":"mcpToolCall", "id":item, "server":studio_core::codex::agent::STUDIO_MCP_SERVER,
+                "tool":tool,"status":"completed","arguments":{},
+                "result":{"structuredContent":result}}
         }));
         ensure!(studio.timeline_events("light-thread")?.len() == 1);
     }

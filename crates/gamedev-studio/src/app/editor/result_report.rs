@@ -6,6 +6,7 @@ use std::sync::{Arc, Weak};
 
 #[cfg(test)]
 mod tests;
+mod shader;
 mod view;
 
 const BYTES: usize = 64 * 1024;
@@ -313,6 +314,7 @@ impl Painted {
 
 pub(in crate::app) struct Document {
     tree: Value,
+    shader: Option<shader::ShaderCheck>,
     path: Vec<usize>,
     page: usize,
     json: Option<Vec<String>>,
@@ -355,14 +357,15 @@ impl Document {
         Self::parse(
             std::str::from_utf8(input).map_err(|_| INVALID)?,
             Mode::Local,
+            None,
         )
     }
 
-    pub(in crate::app) fn history(text: &str) -> Result<Self, &'static str> {
-        Self::parse(text, Mode::History)
+    pub(in crate::app) fn history(text: &str, tool: Option<&str>) -> Result<Self, &'static str> {
+        Self::parse(text, Mode::History, tool)
     }
 
-    fn parse(text: &str, mode: Mode) -> Result<Self, &'static str> {
+    fn parse(text: &str, mode: Mode, tool: Option<&str>) -> Result<Self, &'static str> {
         if text.len() > BYTES {
             return Err(LIMIT);
         }
@@ -371,11 +374,15 @@ impl Document {
         if !matches!(tree, Value::Array(_) | Value::Object(_)) {
             return Err("Expected a JSON object or list.");
         }
+        let shader = (tool == Some("shader_check"))
+            .then(|| shader::ShaderCheck::read(&tree))
+            .flatten();
         let mut hidden = 0;
         let mut remaining = MAX_NODES;
         sanitize(&mut tree, mode, false, 0, &mut remaining, &mut hidden)?;
         Ok(Self {
             tree,
+            shader,
             path: vec![],
             page: 0,
             json: None,
@@ -384,6 +391,12 @@ impl Document {
             hidden,
             mode,
         })
+    }
+
+    #[cfg(debug_assertions)]
+    pub(in crate::app) fn lab_shows_shader_check(&self) -> bool {
+        self.path.is_empty() && self.json.is_none()
+            && self.shader.as_ref().is_some_and(shader::ShaderCheck::matches_lab_fixture)
     }
 
     fn current(&self) -> (&Value, String) {

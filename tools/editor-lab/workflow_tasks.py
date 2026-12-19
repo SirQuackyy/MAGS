@@ -133,9 +133,12 @@ def trace(log, retry=False, recorded_tool=False, recorded_capture=False):
         steps = [("CLICK", "row-light"), ("CLICK", "timeline"), ("CLICK", "recorded-open-tool"),
                  ("HISTORY", "opened"), ("CLICK", "tool-back-to-history"),
                  ("HISTORY", "returned"), ("DONE", "")]
+        if recorded_tool == "shader-check":
+            steps[2:2] = [("CLICK", "recorded-details"), ("HISTORY", "shader-report")]
         need(exact(events[1:], steps), "Wrong recorded result or return route")
         return dict(fixture=seed, clicks=[v for k, v in steps if k == "CLICK"],
-                    returnedToRecordedTool=True, execution="synthetic history, no invocation")
+                    returnedToRecordedTool=True, skippedCompilerDistinguished=recorded_tool == "shader-check",
+                    execution="synthetic history, no invocation")
     if retry:
         rows = [v for k, v in events if k == "RETRY"]
         need(len(rows) == 11 and all(isinstance(v, dict) for v in rows), "Missing recovery observation")
@@ -285,7 +288,8 @@ def database(root, seed, tree, blob, revisions=None, recorded_tool=False, record
         need([(i, t, r, s, parse(d), th, a) for i, t, r, s, d, th, a in rows] ==
              [(IDEA, t, r, s, deps, th, 0) for t, r, s, deps, th in tasks], "Tasks changed or restarted")
         history_role = ("animation-rigging" if recorded_capture == "cutscene" else
-                        "3d-modeling" if recorded_capture else "unity-systems")
+                        "3d-modeling" if recorded_capture or recorded_tool == "shader-check"
+                        else "unity-systems")
         need(conn.execute("SELECT idea_id,task_id,thread_id,role,retired FROM threads ORDER BY thread_id").fetchall()
              == [(IDEA, "light", "light-thread", history_role, 0),
                  (IDEA, "base", "other-thread", "unity-systems", 0)], "Wrong task thread ownership")
@@ -310,7 +314,8 @@ def database(root, seed, tree, blob, revisions=None, recorded_tool=False, record
         for table in ("backlog", "checkpoints", "token_usage", "token_ledger", "turn_commits"):
             need(conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is None, "Unexpected execution evidence")
         recorded = conn.execute("SELECT thread_id,item_id,kind,status,truncated FROM thread_events").fetchall()
-        expected_record = [("light-thread", "console-fixture", "tool-call", "completed", 0)] if recorded_tool else []
+        event = "shader-check-fixture" if recorded_tool == "shader-check" else "console-fixture"
+        expected_record = [("light-thread", event, "tool-call", "completed", 0)] if recorded_tool else []
         if recorded_capture:
             event = {"cutscene": "cutscene-capture-fixture", "upscale": "texture-upscale-fixture",
                      "shader": "shader-preview-fixture"}.get(
@@ -346,7 +351,7 @@ def run(binary, out, hold_ms, retry=False, recorded_tool=False, capture_inputs=N
     if retry:
         env["MAGS_WORKFLOW_RETRY"] = "1"
     if recorded_tool:
-        env["MAGS_WORKFLOW_RECORDED_TOOL"] = "1"
+        env["MAGS_WORKFLOW_RECORDED_TOOL"] = "shader-check" if recorded_tool == "shader-check" else "1"
     if capture_inputs:
         env["MAGS_WORKFLOW_RECORDED_CAPTURE"] = capture_kind
         env["MAGS_EDITOR_LAB"] = str(roots[1])
@@ -384,6 +389,8 @@ if __name__ == "__main__":
                       help="Exercise local retry review and disputed receipt refusal without running tasks")
     mode.add_argument("--recorded-tool", action="store_true",
                       help="Open the owning panel and return to the same read-only tool event")
+    mode.add_argument("--recorded-shader-check", action="store_true",
+                      help="Verify skipped compiler and platform estimates in the saved Shader Check")
     mode.add_argument("--recorded-capture", type=Path, nargs=3, metavar=("STILL", "FRAME_A", "FRAME_B"),
                       help="Open a verified saved VFX frame set, reject a replacement and return")
     mode.add_argument("--recorded-cutscene", type=Path, nargs=3, metavar=("STILL", "FRAME_A", "FRAME_B"),
@@ -396,5 +403,5 @@ if __name__ == "__main__":
     capture_kind = next((kind for kind, selected in (
         ("shader", args.recorded_shader), ("upscale", args.recorded_upscale),
         ("cutscene", args.recorded_cutscene)) if selected), "1")
-    run(args.binary, args.out, args.hold_ms, args.retry, args.recorded_tool,
+    run(args.binary, args.out, args.hold_ms, args.retry, "shader-check" if args.recorded_shader_check else args.recorded_tool,
         args.recorded_shader or args.recorded_upscale or args.recorded_cutscene or args.recorded_capture, capture_kind)

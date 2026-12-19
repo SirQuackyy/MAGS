@@ -92,7 +92,7 @@ fn invalid_truncated_ambiguous_or_oversized_sources_never_become_results() {
         "[".repeat(MAX_DEPTH + 1),
         "]".repeat(MAX_DEPTH + 1)
     );
-    assert!(Document::history(&deep).is_err());
+    assert!(Document::history(&deep, None).is_err());
 }
 
 #[test]
@@ -102,7 +102,7 @@ fn protected_subtrees_free_text_and_arbitrary_locations_are_not_expanded_or_reve
         "headers":{"Authorization":"do-not-show"},"passphrase":"an example password","comments":"Bearer ANYTHING","input":"NEVER SHOW ME"});
     let file = local(source.clone());
     assert_eq!(file.tree["name"], "Lantern");
-    let doc = Document::history(&source.to_string()).unwrap();
+    let doc = Document::history(&source.to_string(), None).unwrap();
     assert_eq!(doc.tree["status"], "warning");
     assert_eq!(doc.tree["count"], 4);
     assert_eq!(doc.tree["name"], HIDDEN);
@@ -151,7 +151,7 @@ fn all_191_installed_tools_are_checked_against_all_roles_and_the_actual_timeline
             if let Ok(result) = result {
                 granted += 1;
                 assert!(!result.contains("input stays private"));
-                assert_eq!(Document::history(result).unwrap().tree["count"], 27);
+                assert_eq!(Document::history(result, None).unwrap().tree["count"], 27);
             }
         }
     }
@@ -189,7 +189,7 @@ fn every_permitted_history_route_hides_echoed_inputs_and_free_text_even_when_enu
                 continue;
             }
             covered += 1;
-            let report = Document::history(result.unwrap()).unwrap();
+            let report = Document::history(result.unwrap(), None).unwrap();
             let shown = report.json_pages().concat();
             assert_eq!(report.tree["count"], 34);
             assert_eq!(report.tree["kind"], "image");

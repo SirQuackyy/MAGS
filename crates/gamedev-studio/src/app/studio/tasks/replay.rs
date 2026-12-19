@@ -135,8 +135,9 @@ struct Lab<'a> {
 
 impl Lab<'_> {
     fn check(&self, s: &StudioApp) -> Result<()> {
+        let (recorded_tab, recorded_id) = recorded_tool::route();
         ensure!(
-            (s.tab == Tab::Blueprint || recorded_tool::enabled() && s.tool_is_open(Tab::CodeHealth, "unity_console")
+            (s.tab == Tab::Blueprint || recorded_tool::enabled() && s.tool_is_open(recorded_tab, recorded_id)
                 || recorded_capture::enabled() && s.tab == Tab::Review)
                 && s.backend.config().projects.is_empty()
                 && s.offline_lab_window(self.hub) == Some(self.window)

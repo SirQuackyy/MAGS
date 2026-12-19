@@ -62,6 +62,26 @@ class TraceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             lab.trace(log + "\nMAGS_FLOW_FAILED scheduler dispatch", retry=True)
 
+    def test_saved_shader_check_requires_details_and_the_typed_report(self):
+        log = "\n".join([
+            "MAGS_FLOW_SEED " + json.dumps(self.seed),
+            "MAGS_FLOW_CLICK row-light",
+            "MAGS_FLOW_CLICK timeline",
+            "MAGS_FLOW_CLICK recorded-details",
+            "MAGS_FLOW_HISTORY shader-report",
+            "MAGS_FLOW_CLICK recorded-open-tool",
+            "MAGS_FLOW_HISTORY opened",
+            "MAGS_FLOW_CLICK tool-back-to-history",
+            "MAGS_FLOW_HISTORY returned",
+            "MAGS_FLOW_DONE",
+        ])
+        self.assertTrue(lab.trace(log, recorded_tool="shader-check")["skippedCompilerDistinguished"])
+        for line in ("MAGS_FLOW_CLICK recorded-details", "MAGS_FLOW_HISTORY shader-report"):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                lab.trace(log.replace(line + "\n", ""), recorded_tool="shader-check")
+        with self.assertRaises(ValueError):
+            lab.trace(log, recorded_tool=True)
+
     def test_failure_duplicate_and_omission(self):
         for extra in ("MAGS_FLOW_DONE", "MAGS_FLOW_CLICK inputs", "MAGS_FLOW_FAILED", "MAGS_RECEIPT {}"):
             with self.subTest(extra=extra), self.assertRaises(ValueError):

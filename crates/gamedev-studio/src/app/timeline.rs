@@ -71,7 +71,7 @@ impl TimelineUi {
     #[cfg(debug_assertions)]
     pub(in crate::app) fn select_recorded_fixture(&mut self) -> Option<i64> {
         let id = self.events.iter().find(|event| {
-            event.kind == EventKind::ToolCall && matches!(event.item_id.as_deref(), Some("console-fixture" | "vfx-capture-fixture" | "cutscene-capture-fixture" | "texture-upscale-fixture" | "shader-preview-fixture"))
+            event.kind == EventKind::ToolCall && matches!(event.item_id.as_deref(), Some("console-fixture" | "shader-check-fixture" | "vfx-capture-fixture" | "cutscene-capture-fixture" | "texture-upscale-fixture" | "shader-preview-fixture"))
         })?.id;
         self.view.select(Some(id));
         Some(id)
@@ -80,7 +80,7 @@ impl TimelineUi {
     #[cfg(debug_assertions)]
     pub(in crate::app) fn shows_recorded_fixture(&self, id: i64) -> bool {
         self.view.shows(id, EventKind::ToolCall)
-            && self.events.iter().any(|event| event.id == id && matches!(event.item_id.as_deref(), Some("console-fixture" | "vfx-capture-fixture" | "cutscene-capture-fixture" | "texture-upscale-fixture" | "shader-preview-fixture")))
+            && self.events.iter().any(|event| event.id == id && matches!(event.item_id.as_deref(), Some("console-fixture" | "shader-check-fixture" | "vfx-capture-fixture" | "cutscene-capture-fixture" | "texture-upscale-fixture" | "shader-preview-fixture")))
     }
 
     fn close_fork(&mut self, cx: &mut Context<StudioApp>) {

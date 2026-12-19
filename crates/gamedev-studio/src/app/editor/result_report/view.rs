@@ -96,6 +96,9 @@ impl Document {
                     .child(bounded(&path, 108))
                     .tooltip(crate::app::perf::tip(path)),
             )
+            .when(self.path.is_empty() && fields, |d| {
+                d.children(self.shader.as_ref().map(shader::ShaderCheck::view))
+            })
             .child(controls);
         if let Some(text) = &self.json {
             card = card.child(

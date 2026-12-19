@@ -3,7 +3,19 @@ use super::*;
 use studio_core::workspace::BackgroundPolicy;
 
 pub(super) fn enabled() -> bool {
-    std::env::var("MAGS_WORKFLOW_RECORDED_TOOL").as_deref() == Ok("1")
+    matches!(std::env::var("MAGS_WORKFLOW_RECORDED_TOOL").as_deref(), Ok("1" | "shader-check"))
+}
+
+pub(super) fn shader_check() -> bool {
+    std::env::var("MAGS_WORKFLOW_RECORDED_TOOL").as_deref() == Ok("shader-check")
+}
+
+pub(super) fn route() -> (Tab, &'static str) {
+    if shader_check() {
+        (Tab::Materials, "shader_check")
+    } else {
+        (Tab::CodeHealth, "unity_console")
+    }
 }
 
 pub(super) async fn run(lab: &Lab<'_>, cx: &mut AsyncApp, hold: u64) -> Result<()> {
@@ -28,10 +40,22 @@ pub(super) async fn run(lab: &Lab<'_>, cx: &mut AsyncApp, hold: u64) -> Result<(
         cx.notify();
         Ok(id)
     })??;
+    if shader_check() {
+        lab.click(cx, "recorded-details").await?;
+        wait(cx, 250).await;
+        lab.app.update(cx, |s, _| -> Result<()> {
+            lab.check(s)?;
+            ensure!(s.lab_shows_saved_shader_check());
+            println!("MAGS_FLOW_HISTORY shader-report");
+            Ok(())
+        })??;
+        wait(cx, hold).await;
+    }
     lab.click(cx, "recorded-open-tool").await?;
+    let (tab, tool) = route();
     lab.app.update(cx, |s, _| -> Result<()> {
         lab.check(s)?;
-        ensure!(s.tool_is_open(Tab::CodeHealth, "unity_console") && s.timeline_ui.shows_recorded_fixture(id));
+        ensure!(s.tool_is_open(tab, tool) && s.timeline_ui.shows_recorded_fixture(id));
         println!("MAGS_FLOW_HISTORY opened");
         Ok(())
     })??;

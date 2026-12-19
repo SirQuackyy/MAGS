@@ -103,6 +103,13 @@ fn result_button(id: &'static str, label: &'static str, color: u32) -> gpui::Sta
 }
 
 impl StudioApp {
+    #[cfg(debug_assertions)]
+    pub(in crate::app) fn lab_shows_saved_shader_check(&self) -> bool {
+        self.timeline_ui.saved_result.as_ref().is_some_and(|saved| {
+            saved.current(self) && saved.report.as_ref().is_ok_and(Document::lab_shows_shader_check)
+        })
+    }
+
     pub(super) fn saved_tool_result(
         &mut self,
         e: &TimelineEvent,
@@ -133,9 +140,10 @@ impl StudioApp {
         if !t.saved_result.as_ref().is_some_and(|r| r.current(self)) {
             // Decode once per selection. The stored timeline cap is 12 KiB.
             // Do not infer a successful job from the transport status.
+            let tool = recorded_tool(&e.title, thread.role);
             let report = recorded_result(&e.title, &e.body, e.truncated, e.status.as_deref()==Some("completed"), thread.role)
                 .map_err(str::to_owned)
-                .and_then(|body| Document::history(body).map_err(|why| {
+                .and_then(|body| Document::history(body, tool).map_err(|why| {
                     format!("Recorded text · {} bytes · {} lines. {why} Inputs and free text are hidden.",
                         body.len(), body.lines().count())
                 }));
@@ -394,8 +402,10 @@ impl StudioApp {
                     cx.notify();
                 }))
             });
-        let details = result_button("recorded-details", "Result details", MUTED)
-            .on_click(cx.listener(move |app, _, w, cx| {
+        let details = result_button("recorded-details", "Result details", MUTED);
+        #[cfg(debug_assertions)]
+        let details = crate::app::studio::tasks::mark_replay_target("recorded-details", details, cx);
+        let details = details.on_click(cx.listener(move |app, _, w, cx| {
                 if !w.is_window_active()
                     || cx.active_window() != Some(w.window_handle())
                     || w.pending_input().is_some()
