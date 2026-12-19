@@ -193,7 +193,8 @@ pub(in crate::app) fn measure_tool(
     #[cfg(debug_assertions)]
     if _first && (matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(), Ok("favorite-tools" | "music-sources"))
         || matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(), Ok("materials"))
-            && matches!(_name, "material-sample" | "material-normal" | "material-inspect" | "refresh-output" | "project-outputs")
+            && (matches!(_name, "material-sample" | "material-normal" | "material-inspect" | "refresh-output" | "project-outputs")
+                || _name.starts_with("manual-upscale-") && std::env::var_os("MAGS_CHECK_MANUAL_UPSCALE").is_some())
         || matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(), Ok("vfx-preview" | "vfx-dock"))
             && matches!(_name, "vfx-frame" | "refresh-output" | "vfx-playback" | "vfx-sample" | "vfx-double-speed")
         || capture_control) {
@@ -210,7 +211,7 @@ pub(in crate::app) fn measure_tool(
                         if studio.editor.lab.is_some() && (studio.backend.studio().is_none() || offline_capture) {
                             let mut marks = studio.editor.lab_targets.borrow_mut();
                             if (_name.starts_with("rig-") || _name == "project-file"
-                                || _name.starts_with("material-") || _name.starts_with("vfx-") || capture_control || matches!(_name, "refresh-output" | "project-outputs"))
+                                || _name.starts_with("material-") || _name.starts_with("manual-upscale-") || _name.starts_with("vfx-") || capture_control || matches!(_name, "refresh-output" | "project-outputs"))
                                 && window.content_mask().bounds.intersect(&bounds) != bounds
                             {
                                 // Refuse a clipped control even if a previous paint exposed it.

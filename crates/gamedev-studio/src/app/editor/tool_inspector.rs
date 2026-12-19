@@ -181,12 +181,7 @@ impl StudioApp {
                     files.extend(set.files.iter().map(|(_, p)| p.clone()));
                 }
             }
-            PanelOutput::Upscale => {
-                for (source, result, _) in self.upscale_ui.results.iter().take(32) {
-                    files.push(source.clone());
-                    files.push(result.clone());
-                }
-            }
+            PanelOutput::Upscale => files.extend(self.local_upscale_files().cloned()),
             PanelOutput::StoreKit => files.extend(self.store_kit.outputs.iter().take(128).cloned()),
             PanelOutput::Vfx => files.extend(self.vfx_ui.preview_files()),
         }

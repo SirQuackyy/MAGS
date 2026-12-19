@@ -9,7 +9,7 @@ import subprocess
 from review_inputs import need
 
 
-def run(binary, still, out):
+def run(binary, still, out, upscale=None):
     binary, still = binary.resolve(strict=True), still.resolve(strict=True)
     scene = still.read_bytes()
     need(scene.startswith(b"\x89PNG\r\n\x1a\n") and len(scene) < 16 * 1024 * 1024,
@@ -27,11 +27,47 @@ def run(binary, still, out):
                MAGS_DISABLE_STREAM="1", MAGS_CHECK_DRAW="1", MAGS_CHECK_INPUT="materials",
                MAGS_CHECK_MATERIAL_OUTPUTS="1", GIT_CONFIG_GLOBAL=os.devnull,
                GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="")
+    sources = {}
+    for name, image in zip(("Beacon", "Lantern"), upscale or ()):
+        source = lab / "Assets" / name / "Texture.png"
+        source.parent.mkdir()
+        source.write_bytes(image.read_bytes())
+        sources[source] = hashlib.sha256(source.read_bytes()).hexdigest()
+    if upscale:
+        env["MAGS_CHECK_MANUAL_UPSCALE"] = "1"
     log = out / "input.log"
     with log.open("x") as stream:
         subprocess.run([binary], cwd=out, env=env, stdout=stream, stderr=subprocess.STDOUT,
                        check=True, timeout=100)
     text = log.read_text()
+    if upscale:
+        content = [line.removeprefix("MAGS_DIRECT_UPSCALE ") for line in text.splitlines()
+                   if line.startswith("MAGS_DIRECT_UPSCALE ")]
+        expected = ["manual-upscale-sources", "manual-upscale-nearest", "manual-upscale-run",
+                    "manual-upscale-review", "view", "return", "complete"]
+        need(content == expected and "MAGS_DIRECT_UPSCALE_FAILED" not in text and "panicked at" not in text,
+             "Direct upscale replay missed a native step")
+        outputs = {}
+        for source, digest in sources.items():
+            need(hashlib.sha256(source.read_bytes()).hexdigest() == digest, "Source image changed")
+            output = source.with_name("Texture@2x.png")
+            data = output.read_bytes()
+            need(data[:8] == b"\x89PNG\r\n\x1a\n" and data[16:20] == (2 * int.from_bytes(
+                source.read_bytes()[16:20], "big")).to_bytes(4, "big"), "Output was not doubled")
+            metadata = json.loads(output.with_suffix(".provenance.json").read_text())
+            need(metadata["generator"] == "studio-upscale" and metadata["derivedFrom"] == "Texture.png",
+                 "Missing upscale provenance")
+            outputs[output.parent.name] = hashlib.sha256(data).hexdigest()
+        need(len(set(outputs.values())) == 2 and not (lab / "ProjectSettings").exists()
+             and (shots / "saved.png").read_bytes() == scene, "Source or Scene identity changed")
+        with binary.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        report = {"steps": content, "source": "direct local nearest-neighbour Texture Upscale",
+                  "sameNamesDistinctComparisons": True, "outputs": outputs,
+                  "scene": "saved Scene visible in Review", "binarySha256": digest}
+        (out / "verified.json").write_text(json.dumps(report, indent=2) + "\n")
+        print("Passed direct same-name batch, second comparison beside Scene and return")
+        return
     need("MAGS_MATERIAL_REVIEW_FAILED" not in text and "panicked at" not in text,
          "Review replay reported a failure")
     observed = [line.removeprefix("MAGS_MATERIAL_REVIEW ") for line in text.splitlines()
@@ -58,5 +94,6 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--still", type=Path, required=True)
+    parser.add_argument("--upscale", nargs=2, type=Path)
     args = parser.parse_args()
-    run(args.binary, args.still, args.out)
+    run(args.binary, args.still, args.out, args.upscale)

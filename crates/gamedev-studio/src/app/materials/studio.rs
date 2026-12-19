@@ -423,6 +423,10 @@ impl StudioApp {
             return;
         }
         self.tab = crate::app::Tab::Materials;
+        if std::env::var_os("MAGS_CHECK_MANUAL_UPSCALE").is_some() {
+            self._tasks.push(cx.spawn(upscale_check::run));
+            return;
+        }
         if std::env::var_os("MAGS_CHECK_MATERIAL_OUTPUTS").is_some() {
             self._tasks.push(cx.spawn(review_check::run));
             return;
@@ -456,3 +460,5 @@ impl StudioApp {
 
 #[cfg(debug_assertions)]
 mod review_check;
+#[cfg(debug_assertions)]
+mod upscale_check;
