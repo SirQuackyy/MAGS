@@ -142,7 +142,7 @@ Start from source asset, prompt or variant. Keep matched variant viewer and sour
 | `extmodels_import` | Source-vs-import turntable, format and material loss → Stage |
 | `extmodels_search` | Orbit or listed image with license and attribution → import selected model |
 | `image_generate` | Zoomable image variants, channels and provenance → Stage |
-| `import_fix` | Importer value diff and reimport impact → Project Review |
+| `import_fix` | Importer value diff and guarded restore with an attached Editor receipt → Project Review |
 | `mesh_budget_and_rig_auditor` | Mesh budget, UV and joint-selection overlays → export or repair |
 | `model_from_image` | Reference next to orbitable result with scale and materials → model postprocess or Stage |
 | `model_postprocess` | Before/after mesh, topology counts and UV checker → Stage |
@@ -511,7 +511,7 @@ Start from crash or player log. Keep symbolized trace and reproduction steps in 
 
 #### Performance · `performance`
 
-Start from profiler capture or build. Keep frame-time, memory and size comparison in view. Inspector covers budgets, proposed fixes and verification. Size Analysis previews recorded import values, retires a pending review on platform change and retains recovery history until Unity reports an exact restore. P141 signed input covered opening, target-change dismissal and Cancel beside the saved Scene. P143 verified that the first Undo click brings the recorded settings into view. P144 separately verified the Restore button and exact Android texture settings through a fresh audit of the attached Unity importer. Other importer types and lost acknowledgement remain open.
+Start from profiler capture or build. Keep frame-time, memory and size comparison in view. Inspector covers budgets, proposed fixes and verification. Size Analysis previews recorded import values, retires a pending review on platform change and retains recovery history until Unity reports an exact restore. P141 signed input covered opening, target-change dismissal and Cancel beside the saved Scene. P143 verified that the first Undo click brings the recorded settings into view. P144 separately verified the Restore button and exact Android texture settings through a fresh audit of the attached Unity importer. P146 verifies a held receipt and an explicit live Restore after a synthetic terminal failure. Reconstructing applied item details from a lost successful response, other importer types and external importer changes remain open.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
