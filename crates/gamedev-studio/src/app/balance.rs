@@ -7,9 +7,11 @@ use super::StudioApp;
 use crate::widgets::{button, chip, primary, section, theme::*, InputEvent, TextInput};
 use gpui::{div, prelude::*, px, rgb, rgba, Context, Entity, SharedString};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 use studio_core::balance::{self, BalanceModel, Percentiles, SimOptions, SimReport};
 use studio_core::data_table::{self as dt, Table};
+use studio_core::engine::Studio;
 use studio_core::events::Level;
 use studio_core::unity::{CallOptions, UnityBridge};
 
@@ -24,6 +26,7 @@ pub struct TypeRow {
 }
 
 pub struct Sheet {
+    visit: Arc<()>,
     pub type_name: String,
     /// Project-relative CSV path (Design/balance/tables/<Type>.csv).
     pub csv_rel: String,
@@ -61,6 +64,20 @@ impl BalanceUi {
         .detach();
         Self { models: vec![], selected: None, report: None, running: false, types: None, loading_types: false, sheet: None, cell }
     }
+    pub(super) fn retire(&mut self, cx: &mut Context<StudioApp>) {
+        self.models.clear();
+        self.selected = None;
+        self.report = None;
+        self.running = false;
+        self.types = None;
+        self.loading_types = false;
+        self.sheet = None;
+        self.cell.update(cx, |input, cx| {
+            input.text.clear();
+            cx.notify();
+        });
+    }
+
 }
 
 fn file_name(p: &Path) -> String {
@@ -98,6 +115,14 @@ impl StudioApp {
         self.backend.studio().map(|s| s.paths.root.clone())
     }
 
+    fn balance_current(&self, owner: &Weak<Studio>) -> bool {
+        self.backend.studio().is_some_and(|studio| owner.ptr_eq(&Arc::downgrade(&studio)))
+    }
+
+    pub(super) fn balance_sheet_modal_open(&self) -> bool {
+        !self.editor_visible() && self.balance.sheet.is_some()
+    }
+
     pub(super) fn refresh_balance_models(&mut self) {
         let Some(root) = self.balance_root() else { return };
         self.balance.models = balance::list_models(&root);
@@ -126,7 +151,13 @@ impl StudioApp {
     }
 
     fn run_simulation(&mut self, cx: &mut Context<Self>) {
+        let Some(studio) = self.backend.studio() else { return };
         let Some(path) = self.balance.selected.clone() else { return };
+        if self.balance.running || !path.starts_with(&studio.paths.root) {
+            return;
+        }
+        let owner = Arc::downgrade(&studio);
+        let model = path.clone();
         self.balance.running = true;
         let h = self.backend.rt.spawn_blocking(move || -> Result<SimReport, String> {
             let m = BalanceModel::load(&path).map_err(|e| format!("{e:#}"))?;
@@ -135,8 +166,13 @@ impl StudioApp {
         cx.spawn(async move |this, cx| {
             let r = h.await.unwrap_or_else(|e| Err(format!("worker failed: {e}")));
             let _ = this.update(cx, |app, cx| {
+                if !app.balance_current(&owner) {
+                    return;
+                }
                 app.balance.running = false;
-                app.balance.report = Some(r);
+                if app.balance.selected.as_ref() == Some(&model) {
+                    app.balance.report = Some(r);
+                }
                 cx.notify();
             });
         })
@@ -144,7 +180,12 @@ impl StudioApp {
     }
 
     fn load_data_types(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = self.balance_root() else { return };
+        let Some(studio) = self.backend.studio() else { return };
+        if self.balance.loading_types {
+            return;
+        }
+        let root = studio.paths.root.clone();
+        let owner = Arc::downgrade(&studio);
         let editor = self.backend.config().unity.editor_path.clone();
         self.balance.loading_types = true;
         let h = self.backend.rt.spawn(async move {
@@ -169,6 +210,9 @@ impl StudioApp {
         cx.spawn(async move |this, cx| {
             let r = h.await.unwrap_or_else(|e| Err(format!("worker failed: {e}")));
             let _ = this.update(cx, |app, cx| {
+                if !app.balance_current(&owner) {
+                    return;
+                }
                 app.balance.loading_types = false;
                 app.balance.types = Some(r);
                 cx.notify();
@@ -179,7 +223,12 @@ impl StudioApp {
 
     /// Export a type to `Design/balance/tables/<Name>.csv` and open it in the grid.
     fn open_data_sheet(&mut self, full: String, name: String, cx: &mut Context<Self>) {
-        let Some(root) = self.balance_root() else { return };
+        let Some(studio) = self.backend.studio() else { return };
+        if self.balance.loading_types {
+            return;
+        }
+        let root = studio.paths.root.clone();
+        let owner = Arc::downgrade(&studio);
         let editor = self.backend.config().unity.editor_path.clone();
         let csv_rel = format!("{}/{name}.csv", dt::TABLES_DIR);
         let (r2, rel2, full2) = (root.clone(), csv_rel.clone(), full.clone());
@@ -199,10 +248,18 @@ impl StudioApp {
         cx.spawn(async move |this, cx| {
             let r = h.await.unwrap_or_else(|e| Err(format!("worker failed: {e}")));
             let _ = this.update(cx, |app, cx| {
+                if !app.balance_current(&owner) {
+                    return;
+                }
                 app.balance.loading_types = false;
                 match r {
                     Ok((table, skipped)) => {
+                        app.balance.cell.update(cx, |input, cx| {
+                            input.text.clear();
+                            cx.notify();
+                        });
                         app.balance.sheet = Some(Sheet {
+                            visit: Arc::new(()),
                             type_name: full,
                             csv_rel,
                             original: table.clone(),
@@ -226,6 +283,9 @@ impl StudioApp {
     pub(super) fn set_selected_cell(&mut self, value: String) {
         let Some(sh) = self.balance.sheet.as_mut() else { return };
         let Some((r, c)) = sh.sel else { return };
+        if sh.busy {
+            return;
+        }
         if let Some(cell) = sh.table.rows.get_mut(r).and_then(|row| row.get_mut(c)) {
             *cell = value;
         }
@@ -240,10 +300,16 @@ impl StudioApp {
 
     /// Write the CSV and import it through the bridge (`dry` = validate only).
     fn import_sheet(&mut self, dry: bool, cx: &mut Context<Self>) {
-        let Some(root) = self.balance_root() else { return };
+        let Some(studio) = self.backend.studio() else { return };
+        let root = studio.paths.root.clone();
+        let owner = Arc::downgrade(&studio);
         let editor = self.backend.config().unity.editor_path.clone();
         let Some(sh) = self.balance.sheet.as_mut() else { return };
+        if sh.busy {
+            return;
+        }
         sh.busy = true;
+        let visit = sh.visit.clone();
         let (csv, rel, ty) = (dt::to_csv(&sh.table), sh.csv_rel.clone(), sh.type_name.clone());
         let h = self.backend.rt.spawn(async move {
             let b = live_bridge(&root, editor)?;
@@ -258,7 +324,10 @@ impl StudioApp {
         cx.spawn(async move |this, cx| {
             let r = h.await.unwrap_or_else(|e| Err(format!("worker failed: {e}")));
             let _ = this.update(cx, |app, cx| {
-                let Some(sh) = app.balance.sheet.as_mut() else { return };
+                if !app.balance_current(&owner) {
+                    return;
+                }
+                let Some(sh) = app.balance.sheet.as_mut().filter(|sh| Arc::ptr_eq(&sh.visit, &visit)) else { return };
                 sh.busy = false;
                 match r {
                     Ok(v) => {
@@ -292,6 +361,9 @@ impl StudioApp {
     // ------------------------------------------------------------------ rendering
 
     pub(super) fn balance_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.editor_visible() && self.balance.sheet.is_some() {
+            return self.balance_sheet(true, cx);
+        }
         let sections = self.nav.sections.clone();
         let wide = self.nav.window_width >= 1200.;
         if self.balance.models.is_empty() {
@@ -380,8 +452,7 @@ impl StudioApp {
                 .child(types)))
     }
 
-    /// Full-window sheet editor (shown while a data table is open).
-    pub(super) fn balance_sheet_overlay(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn balance_sheet(&mut self, docked: bool, cx: &mut Context<Self>) -> gpui::Div {
         let Some(sh) = self.balance.sheet.as_ref() else { return div() };
         let t = &sh.table;
         let key = |n: &str| dt::KEY_COLUMNS.contains(&n);
@@ -488,16 +559,17 @@ impl StudioApp {
                 })))
             })
             .when(busy, |d| d.child(chip("working…", WARN)))
-            .child(button("sh-close", "Close", MUTED).on_click(cx.listener(|this, _, _, cx| {
-                this.balance.sheet = None;
-                cx.notify();
-            })));
+            .when(!busy, |d| d.child(button("sh-close", if docked { "Back to Balance" } else { "Close" }, MUTED)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.balance.sheet = None;
+                    cx.notify();
+                }))));
         let editor = div()
             .flex()
-            .items_center()
+            .when(docked, |d| d.flex_col())
             .gap_2()
-            .child(div().text_xs().text_color(rgb(MUTED)).child(editing.unwrap_or_else(|| "no cell selected".into())))
-            .child(div().flex_1().child(self.balance.cell.clone()));
+            .child(div().text_xs().text_color(rgb(MUTED)).child(editing.unwrap_or_else(|| "Select a cell to edit".into())))
+            .when(!busy, |d| d.child(div().flex_1().min_w_0().child(self.balance.cell.clone())));
         let footer = div()
             .flex()
             .flex_col()
@@ -506,42 +578,47 @@ impl StudioApp {
             .children(sh.errors.iter().take(30).map(|e| div().text_xs().text_color(rgb(ERR)).child(e.clone())))
             .when(!sh.skipped.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child(format!("not editable here: {}", sh.skipped.join(", ")))))
             .when(more > 0, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child(format!("{more} more row(s) — open the CSV in a spreadsheet to edit them"))));
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .bottom_0()
-            .bg(rgba(0x000000b0))
-            .occlude()
-            .p_4()
+        let width = NAME_W + CELL_W * cols.len() as f32;
+        let sheet = div()
+            .id("balance-sheet")
+            .min_w_0()
+            .min_h_0()
             .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded_md()
+            .bg(rgb(PANEL))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .child(top)
+            .child(editor)
             .child(
                 div()
-                    .id("balance-sheet")
-                    .flex_1()
+                    .id("sheet-grid")
+                    .min_w_0()
                     .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .p_3()
-                    .rounded_md()
-                    .bg(rgb(PANEL))
-                    .border_1()
-                    .border_color(rgb(BORDER))
-                    .occlude()
-                    .child(top)
-                    .child(editor)
-                    .child(
-                        div()
-                            .id("sheet-grid")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_scroll()
-                            .child(div().flex().flex_col().child(header).child(stats).child(rows)),
-                    )
-                    .child(footer),
+                    .when(docked, |d| d.h(px(260.)).flex_none())
+                    .when(!docked, |d| d.flex_1())
+                    .overflow_scroll()
+                    .child(div().w(px(width)).flex().flex_col().child(header).child(stats).child(rows)),
             )
+            .child(footer);
+        if docked {
+            div().min_w_0().child(sheet)
+        } else {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .bg(rgba(0x000000b0))
+                .occlude()
+                .p_4()
+                .flex()
+                .child(sheet.flex_1().occlude())
+        }
     }
 }
 

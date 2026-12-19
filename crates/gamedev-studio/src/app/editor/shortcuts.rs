@@ -561,7 +561,7 @@ impl StudioApp {
             && self.diff_review.is_none()
             && self.nav.repair_preview.is_none()
             && self.scene_merge.open.is_none()
-            && self.balance.sheet.is_none()
+            && !self.balance_sheet_modal_open()
     }
 
     // Palette results are filtered while its search field has focus. Check the

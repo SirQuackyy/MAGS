@@ -1813,7 +1813,7 @@ impl Render for StudioApp {
                     }))))
         });
         let budget_banner = self.budget_banner(cx);
-        let sheet = self.balance.sheet.is_some().then(|| self.balance_sheet_overlay(cx));
+        let sheet = self.balance_sheet_modal_open().then(|| self.balance_sheet(false, cx));
         let jam_banner = self.jam_banner(cx);
         let scene_banner = self.scene_merge_banner(cx);
         let scene_overlay = self.scene_merge.open.is_some().then(|| self.scene_merge_overlay(cx));
@@ -1832,14 +1832,14 @@ impl Render for StudioApp {
                 }
                 if this.layout_picker_open() || this.rename_open() { return; }
                 if ev.keystroke.key == "escape" && !this.palette_open && this.diff_review.is_some()
-                    && this.scene_merge.open.is_none() && !this.onboarding.open && this.balance.sheet.is_none()
+                    && this.scene_merge.open.is_none() && !this.onboarding.open && !this.balance_sheet_modal_open()
                     && this.focus.is_focused(_window) {
                     this.cancel_diff_review(cx);
                     cx.stop_propagation();
                     return;
                 }
                 if ev.keystroke.key == "escape" && !this.palette_open && this.diff_review.is_none()
-                    && this.scene_merge.open.is_none() && !this.onboarding.open && this.balance.sheet.is_none()
+                    && this.scene_merge.open.is_none() && !this.onboarding.open && !this.balance_sheet_modal_open()
                     && this.nav.repair_preview.take().is_some() {
                     cx.stop_propagation();
                     cx.notify();
