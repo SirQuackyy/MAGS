@@ -46,7 +46,7 @@ impl Take {
 
 pub(super) struct Set {
     pub detached: bool,
-    pub packed_sheet: bool,
+    pub prepared_pair: bool,
     pub tiling: bool,
     pub tile_ready: bool,
     pub source: PathBuf,
@@ -365,13 +365,18 @@ pub(super) fn build(
             })
         });
     if let Some(p) = pending {
-        if p.is_sprite_sheet() {
-            let atlas = forge::staged_preview(root, p)?;
+        if p.is_sprite_sheet() || p.is_upscale() {
+            let staged = forge::staged_preview(root, p)?;
+            let picture = if p.is_sprite_sheet() {
+                PreparedPicture::Atlas(&staged)
+            } else {
+                PreparedPicture::Upscale(&staged)
+            };
             return match original {
                 Ok(bytes) if forge::digest(&bytes) == p.origin.sha256 => {
-                    decode_family(source, &bytes, false, None, false, Some(&atlas))
+                    decode_family(source, &bytes, false, None, false, Some(picture))
                 }
-                _ => decode_packed_atlas(source, &atlas),
+                _ => decode_family(source, &staged, true, None, false, Some(picture)),
             };
         }
         if let Ok(bytes) = original.as_ref() {
@@ -404,7 +409,13 @@ pub(super) fn decode(
 }
 
 pub(super) fn decode_packed_atlas(source: PathBuf, atlas: &[u8]) -> Result<Set> {
-    decode_family(source, atlas, true, None, false, Some(atlas))
+    decode_family(source, atlas, true, None, false, Some(PreparedPicture::Atlas(atlas)))
+}
+
+#[derive(Clone, Copy)]
+enum PreparedPicture<'a> {
+    Atlas(&'a [u8]),
+    Upscale(&'a [u8]),
 }
 
 fn decode_family(
@@ -413,7 +424,7 @@ fn decode_family(
     detached: bool,
     previous: Option<&[u8]>,
     tiling: bool,
-    packed_atlas: Option<&[u8]>,
+    prepared: Option<PreparedPicture<'_>>,
 ) -> Result<Set> {
     let ext = source
         .extension()
@@ -429,7 +440,7 @@ fn decode_family(
     let temp = tempfile::tempdir()?;
     let mut takes: Vec<Take> = vec![];
     let mut audio_scale = None;
-    let picture = if kind == AssetKind::Sprite && packed_atlas.is_none() {
+    let picture = if kind == AssetKind::Sprite && prepared.is_none() && !detached {
         Some(png(&bytes)?)
     } else {
         None
@@ -441,7 +452,7 @@ fn decode_family(
     );
     let count = if detached {
         1
-    } else if packed_atlas.is_some() {
+    } else if prepared.is_some() {
         2
     } else {
         4 + usize::from(previous.is_some())
@@ -469,12 +480,12 @@ fn decode_family(
                 .to_owned(),
                 std::borrow::Cow::Borrowed(bytes),
             )
-        } else if let Some(atlas) = packed_atlas {
-            (
-                "Packed atlas",
-                "Sprite sheet · paired manifest".into(),
-                std::borrow::Cow::Borrowed(atlas),
-            )
+        } else if let Some(prepared) = prepared {
+            let (title, detail, data) = match prepared {
+                PreparedPicture::Atlas(bytes) => ("Packed atlas", "Sprite sheet · paired manifest", bytes),
+                PreparedPicture::Upscale(bytes) => ("Upscaled texture", "Prepared image · provenance retained", bytes),
+            };
+            (title, detail.into(), std::borrow::Cow::Borrowed(data))
         } else if tiling {
             let (name, detail, data) =
                 tile_variant(picture.as_ref().context("Missing PNG")?, i - 1)?;
@@ -509,7 +520,7 @@ fn decode_family(
         let mut mips = None;
         let preview = match kind {
             AssetKind::Sprite => {
-                let pixels = if packed_atlas.is_some() {
+                let pixels = if prepared.is_some() || detached {
                     read_png(&body, 8192, 320 * 1024 * 1024, true)?
                 } else {
                     png(&body)?
@@ -526,7 +537,7 @@ fn decode_family(
                     );
                     let picture = image::DynamicImage::ImageRgba8(pixels);
                     let preview = picture.thumbnail(1024, 768).into_rgba8();
-                    if !tiling && packed_atlas.is_none() {
+                    if !tiling && !matches!(prepared, Some(PreparedPicture::Atlas(_))) {
                         mips = super::mips::Mips::prepare(picture.into_rgba8());
                     }
                     preview
@@ -624,7 +635,7 @@ fn decode_family(
         });
     }
     Ok(Set {
-        packed_sheet: packed_atlas.is_some() && !detached,
+        prepared_pair: prepared.is_some() && !detached,
         tiling,
         tile_ready,
         detached,

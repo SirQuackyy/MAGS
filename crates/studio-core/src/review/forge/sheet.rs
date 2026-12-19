@@ -263,14 +263,14 @@ pub(super) fn require_new_destinations(root: &Path, destinations: &[String]) -> 
     for dest in destinations {
         for relative in [dest.clone(), format!("{dest}.meta")] {
             let (path, normalized) = resolve_in_root(root, &relative)?;
-            let mut parent = path.parent().context("Missing sheet destination folder")?;
+            let mut parent = path.parent().context("Missing asset destination folder")?;
             while parent != root {
                 match parent.symlink_metadata() {
-                    Ok(info) => ensure!(info.is_dir(), "Invalid sheet destination folder"),
+                    Ok(info) => ensure!(info.is_dir(), "Invalid asset destination folder"),
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                     Err(e) => return Err(e.into()),
                 }
-                parent = parent.parent().context("Invalid sheet destination")?;
+                parent = parent.parent().context("Invalid asset destination")?;
             }
             ensure!(
                 relative == normalized
@@ -280,7 +280,7 @@ pub(super) fn require_new_destinations(root: &Path, destinations: &[String]) -> 
                     && path
                         .symlink_metadata()
                         .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
-                "A sheet destination or its Unity metadata already exists. Inspect it in Project."
+                "An asset destination or its Unity metadata already exists. Inspect it in Project."
             );
         }
     }

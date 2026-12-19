@@ -1,8 +1,8 @@
 //! Materials tab → **Upscale & clean up**: enlarge or clean textures, sprites and concept images.
 //!
 //! Pick images (or use dropped ones), choose what they are (realistic / painted / pixel art) and
-//! the factor; results are written next to each source as `<stem>@<k>x.png` (or `_clean.png`) with
-//! a provenance sidecar — and the source's licence sidecar when it has one — and shown as
+//! the factor. Project results are prepared privately for review. External results
+//! are written next to the source with provenance and any licence, and shown as
 //! before/after previews. The AI modes use Real-ESRGAN from the `ai-upscaler` capability; pixel and
 //! smooth modes need nothing. Agents do the same with `texture_upscale`.
 
@@ -17,6 +17,16 @@ use std::time::Duration;
 use studio_core::engine::Studio;
 use studio_core::events::Level;
 use studio_media::upscale::{self, AiUpscaler, PixelAlgo, UpscaleMode, UpscaleModel, UpscaleOptions};
+
+mod project;
+
+struct Take {
+    output: PathBuf,
+    comparison: Option<PathBuf>,
+    summary: String,
+    private: bool,
+    prepared: Option<Arc<project::Prepared>>,
+}
 
 /// The "what is it" choices, in plain words.
 pub const UPSCALE_KINDS: &[(&str, &str, UpscaleMode)] = &[
@@ -36,11 +46,10 @@ pub struct UpscaleUi {
     pub preserve_palette: bool,
     pub busy: Option<String>,
     pub status: Option<(String, u32)>,
-    /// (output, before/after preview, one-line summary)
-    results: Vec<(PathBuf, Option<PathBuf>, String)>,
+    results: Vec<Take>,
     owner: Option<Weak<Studio>>,
     root: Option<PathBuf>,
-    _preview_dir: Option<tempfile::TempDir>,
+    preview_dir: Option<Arc<tempfile::TempDir>>,
     controls: Arc<()>,
 }
 
@@ -57,7 +66,7 @@ impl Default for UpscaleUi {
             results: vec![],
             owner: None,
             root: None,
-            _preview_dir: None,
+            preview_dir: None,
             controls: Arc::new(()),
         }
     }
@@ -108,8 +117,8 @@ fn upscale_ok_image(p: &std::path::Path) -> bool {
 impl StudioApp {
     #[cfg(debug_assertions)]
     pub(in crate::app) fn lab_upscale_result(&self, index: usize) -> Option<[PathBuf; 2]> {
-        let (output, comparison, _) = self.upscale_ui.results.get(index)?;
-        Some([comparison.clone()?, output.clone()])
+        let take = self.upscale_ui.results.get(index)?;
+        Some([take.comparison.clone()?, take.output.clone()])
     }
 
     fn sync_upscale_project(&mut self) {
@@ -130,7 +139,7 @@ impl StudioApp {
         let scoped = self.output_root() == self.upscale_ui.root
             && same_studio(self.upscale_ui.owner.as_ref(), self.backend.studio().as_ref());
         self.upscale_ui.results.iter().take(if scoped { 32 } else { 0 })
-            .flat_map(|(output, comparison, _)| comparison.iter().chain(std::iter::once(output)))
+            .flat_map(|take| take.comparison.iter().chain(std::iter::once(&take.output)))
     }
 
     fn ups_ai(&self) -> Option<AiUpscaler> {
@@ -213,13 +222,17 @@ impl StudioApp {
                 };
                 let work_path = work.as_ref().map_or(Path::new(""), |dir| dir.path());
                 for (index, src) in inputs.into_iter().enumerate() {
-                    let dst = upscale::default_output(&src, &opts);
                     let stem = src.file_stem().and_then(|stem| stem.to_str()).unwrap_or("texture");
                     let stem: String = stem.chars().take(32).collect();
                     let r = (|| -> anyhow::Result<_> {
+                        let source = project::Source::new(
+                            &src, cache_root.as_deref(),
+                            previews.as_ref().map(|p| p.path()), index, &opts,
+                        )?;
+                        let dst = &source.output;
                         let mut comparison = None;
                         let rep = upscale::upscale_file_with_preview(
-                            &src, &dst, &opts, ai.as_ref(), work_path, Duration::from_secs(900),
+                            &source.input, dst, &opts, ai.as_ref(), work_path, Duration::from_secs(900),
                             |source, result| {
                                 if let Some(dir) = &previews {
                                     let path = dir.path().join(format!("{:03}-{stem}-before-after.png", index + 1));
@@ -241,7 +254,15 @@ impl StudioApp {
                         if let Some(n) = rep.outcome.notes.first() {
                             line.push_str(&format!("  ·  {n}"));
                         }
-                        Ok((dst.clone(), comparison, line))
+                        let prepared = match source.prepared(&rep) {
+                            Ok(prepared) => prepared.map(Arc::new),
+                            Err(error) => {
+                                preview_errors.push(error.to_string());
+                                line.push_str(&format!(" · Stage unavailable: {error}"));
+                                None
+                            }
+                        };
+                        Ok(Take { output: dst.clone(), comparison, summary: line, private: source.private, prepared })
                     })();
                     match r {
                         Ok(v) => out.push(v),
@@ -265,12 +286,12 @@ impl StudioApp {
                     Ok(Ok((done, errors, preview_errors, previews))) => {
                         let ok = done.len();
                         app.upscale_ui.results = done;
-                        app.upscale_ui._preview_dir = previews;
+                        app.upscale_ui.preview_dir = previews.map(Arc::new);
                         app.upscale_ui.status = Some(if errors.is_empty() {
                             if preview_errors.is_empty() {
-                                (format!("{ok} image(s) written next to their sources."), OK)
+                                (format!("{ok} image(s) ready to inspect."), OK)
                             } else {
-                                (format!("{ok} image(s) written. Some comparison previews could not be saved."), WARN)
+                                (format!("{ok} image(s) written. Some review details are unavailable."), WARN)
                             }
                         } else {
                             (format!("{ok} done, {} failed: {}", errors.len(), errors.join(" | ")), ERR)
@@ -291,8 +312,55 @@ impl StudioApp {
         cx.notify();
     }
 
+    fn ups_stage(&mut self, prepared: &Arc<project::Prepared>, cx: &mut Context<Self>) {
+        self.sync_upscale_project();
+        if !self.manual_writes() {
+            return;
+        }
+        let ui = &mut self.upscale_ui;
+        let Some(studio) = self.backend.studio().filter(|s| ui.root.as_ref() == Some(&s.paths.root)) else {
+            return;
+        };
+        if ui.busy.is_some() || !ui.results.iter().any(|take| {
+            take.prepared.as_ref().is_some_and(|active| Arc::ptr_eq(active, prepared))
+        }) {
+            return;
+        }
+        let Some(cache) = ui.preview_dir.clone() else { return; };
+        let root = studio.paths.root.clone();
+        let controls = Arc::downgrade(&ui.controls);
+        let prepared = prepared.clone();
+        ui.busy = Some("Staging the reviewed texture…".into());
+        let worker = self.backend.rt.spawn_blocking(move || {
+            let _cache = cache;
+            prepared.stage(&root)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = worker.await.unwrap_or_else(|error| Err(error.into()));
+            let _ = this.update(cx, |app, cx| {
+                app.sync_upscale_project();
+                if !controls.ptr_eq(&Arc::downgrade(&app.upscale_ui.controls)) {
+                    return;
+                }
+                app.upscale_ui.busy = None;
+                match result {
+                    Ok(staged) => {
+                        app.upscale_ui.status = Some(("Texture and sidecars staged in Asset Forge.".into(), OK));
+                        if app.tab == super::nav::Tab::Materials {
+                            app.open_staged_forge_variant(staged, cx);
+                        }
+                    }
+                    Err(error) => app.upscale_ui.status = Some((format!("{error:#}"), ERR)),
+                }
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
     pub(super) fn upscale_section(&mut self, cx: &mut Context<Self>) -> Div {
         self.sync_upscale_project();
+        let can_stage = self.manual_writes() && self.backend.studio().is_some();
         let ui = &self.upscale_ui;
         let ai_installed = self.ups_ai().is_some_and(|a| a.is_installed());
         let mut kinds = div().flex().flex_wrap().gap_1().child(div().w(px(150.)).text_xs().text_color(rgb(MUTED)).child("What is it?"));
@@ -376,8 +444,9 @@ impl StudioApp {
             _ => None,
         };
         let mut results = div().flex().flex_col().gap_1();
-        for (i, (out, prev, line)) in ui.results.iter().enumerate() {
-            let dir = out.parent().map(|d| d.to_path_buf());
+        for (i, take) in ui.results.iter().enumerate() {
+            let Take { output: out, comparison: prev, summary: line, private, prepared } = take;
+            let dir = out.parent().filter(|_| !private).map(|d| d.to_path_buf());
             let files = prev.iter().cloned().chain(std::iter::once(out.clone())).collect();
             let inspect = if prev.is_some() { "Inspect comparison and output" } else { "Inspect output" };
             results = results.child(
@@ -389,6 +458,16 @@ impl StudioApp {
                         let button = button(("inspect-upscale", i as u64), inspect, ACCENT)
                             .on_click(cx.listener(self.tool_result_click(files, "Texture upscale")));
                         d.child(measure_tool("manual-upscale-review", i == 1, button, cx))
+                    })
+                    .when(self.editor_visible() && ui.busy.is_none(), |d| {
+                        if let Some(prepared) = prepared.clone().filter(|_| can_stage) {
+                            d.child(button(("stage-upscale", i as u64), "Stage for review", ACCENT)
+                                .on_click(cx.listener(move |this, _, _, cx| this.ups_stage(&prepared, cx))))
+                        } else if *private {
+                            d.child(chip("Preview only · Staging requires a PNG in Assets and a writable project branch.", MUTED))
+                        } else {
+                            d
+                        }
                     })
                     .when_some(prev.clone(), |d, path| d.child(div().rounded_md().overflow_hidden().child(img(path).h(px(180.)).max_w(px(720.)))))
                     .child(div().flex().gap_1().items_center().child(div().text_xs().text_color(rgb(TEXT)).child(line.clone())).when_some(dir, |d, dir| {
@@ -404,7 +483,7 @@ impl StudioApp {
             .flex_col()
             .gap_1()
             .child(section("UPSCALE & CLEAN UP"))
-            .child(div().text_xs().text_color(rgb(MUTED)).child("Make small, blurry or JPEG-blocky textures and sprites bigger and cleaner. Left of each preview: the original (real pixels), right: the result. Files land next to the originals as <name>@2x.png."))
+            .child(div().text_xs().text_color(rgb(MUTED)).child("Make small, blurry or JPEG-blocky textures and sprites bigger and cleaner. Left of each preview: the original (real pixels), right: the result. Project previews stay private until approval. External files export next to their sources."))
             .child(inputs)
             .child(kinds)
             .child(scales)

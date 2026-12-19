@@ -227,7 +227,7 @@ impl StudioApp {
                                 })
                                 && app.tab == Tab::Anim2d
                             {
-                                app.open_staged_sprite_sheet(staged, cx);
+                                app.open_staged_forge_variant(staged, cx);
                             }
                         }
                         Err(error) => app.anim2d_ui.sheet_error = Some((name, error.to_string())),

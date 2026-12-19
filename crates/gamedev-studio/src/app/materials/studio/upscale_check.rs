@@ -5,6 +5,7 @@ use anyhow::{Context as _, Result, ensure};
 use gpui::{AppContext, AsyncApp, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, PlatformInput, WeakEntity, point};
 use std::time::{Duration, Instant};
+use studio_core::review::forge;
 
 pub(super) async fn run(app: WeakEntity<StudioApp>, cx: &mut AsyncApp) {
     if let Err(error) = replay(&app, cx).await {
@@ -49,9 +50,26 @@ async fn replay(app: &WeakEntity<StudioApp>, cx: &mut AsyncApp) -> Result<()> {
                     "manual-upscale-review" => {
                         if let (Some(first), Some(second)) = (app.lab_upscale_result(0), app.lab_upscale_result(1)) {
                             ensure!(first[0] != second[0]);
-                            ensure!(first[1].parent() == sources[0].parent()
-                                && second[1].parent() == sources[1].parent());
+                            ensure!(first[1] != second[1]);
                             ensure!(std::fs::read(&first[0])? != std::fs::read(&second[0])?);
+                            let mut hashes = Vec::new();
+                            for (source, take) in sources.iter().zip([&first, &second]) {
+                                let output = &take[1];
+                                ensure!(output.starts_with(root.join(".gamedev-studio")));
+                                ensure!(!source.with_file_name("Texture@2x.png").exists());
+                                let (w, h) = image::image_dimensions(source)?;
+                                ensure!(image::image_dimensions(output)? == (w * 2, h * 2));
+                                let metadata: serde_json::Value = serde_json::from_slice(
+                                    &std::fs::read(output.with_extension("provenance.json"))?,
+                                )?;
+                                ensure!(metadata["generator"] == "studio-upscale"
+                                    && metadata["derivedFrom"] == "Texture.png");
+                                hashes.push(forge::digest(&std::fs::read(output)?));
+                            }
+                            ensure!(hashes[0] != hashes[1]);
+                            if selected.is_none() {
+                                println!("MAGS_DIRECT_UPSCALE_HASHES {} {}", hashes[0], hashes[1]);
+                            }
                             selected = Some(second);
                         }
                         hit.is_some() && selected.is_some()

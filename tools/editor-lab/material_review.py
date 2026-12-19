@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 
@@ -47,23 +48,19 @@ def run(binary, still, out, upscale=None):
                     "manual-upscale-review", "view", "return", "complete"]
         need(content == expected and "MAGS_DIRECT_UPSCALE_FAILED" not in text and "panicked at" not in text,
              "Direct upscale replay missed a native step")
+        hashes = re.findall(r"^MAGS_DIRECT_UPSCALE_HASHES ([a-f0-9]{64}) ([a-f0-9]{64})$", text, re.M)
+        need(len(hashes) == 1 and hashes[0][0] != hashes[0][1], "Missing distinct private output digests")
         outputs = {}
-        for source, digest in sources.items():
+        for (source, digest), output_sha in zip(sources.items(), hashes[0]):
             need(hashlib.sha256(source.read_bytes()).hexdigest() == digest, "Source image changed")
-            output = source.with_name("Texture@2x.png")
-            data = output.read_bytes()
-            need(data[:8] == b"\x89PNG\r\n\x1a\n" and data[16:20] == (2 * int.from_bytes(
-                source.read_bytes()[16:20], "big")).to_bytes(4, "big"), "Output was not doubled")
-            metadata = json.loads(output.with_suffix(".provenance.json").read_text())
-            need(metadata["generator"] == "studio-upscale" and metadata["derivedFrom"] == "Texture.png",
-                 "Missing upscale provenance")
-            outputs[output.parent.name] = hashlib.sha256(data).hexdigest()
-        need(len(set(outputs.values())) == 2 and not (lab / "ProjectSettings").exists()
+            need(list(source.parent.iterdir()) == [source], "Upscale wrote into Assets before review")
+            outputs[source.parent.name] = output_sha
+        need(not (lab / "ProjectSettings").exists()
              and (shots / "saved.png").read_bytes() == scene, "Source or Scene identity changed")
         with binary.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         report = {"steps": content, "source": "direct local nearest-neighbour Texture Upscale",
-                  "sameNamesDistinctComparisons": True, "outputs": outputs,
+                  "sameNamesDistinctComparisons": True, "privateOutputs": True, "outputs": outputs,
                   "scene": "saved Scene visible in Review", "binarySha256": digest}
         (out / "verified.json").write_text(json.dumps(report, indent=2) + "\n")
         print("Passed direct same-name batch, second comparison beside Scene and return")

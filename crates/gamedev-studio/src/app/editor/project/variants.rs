@@ -204,7 +204,7 @@ fn measure(
 }
 
 impl StudioApp {
-    fn manual_writes(&self) -> bool {
+    pub(in crate::app) fn manual_writes(&self) -> bool {
         if self.editor.lab.is_none() {
             return self.backend.studio().is_some();
         }
@@ -233,7 +233,7 @@ impl StudioApp {
         self.load_variant_family(path, mode, expected, None, cx);
     }
 
-    pub(in crate::app) fn open_staged_sprite_sheet(
+    pub(in crate::app) fn open_staged_forge_variant(
         &mut self,
         staged: forge::Pending,
         cx: &mut Context<Self>,
@@ -304,7 +304,7 @@ impl StudioApp {
                 v.busy = None;
                 match result {
                     Ok((set, history)) => {
-                        let index = if set.packed_sheet {
+                        let index = if set.prepared_pair {
                             1
                         } else {
                             history
@@ -358,7 +358,7 @@ impl StudioApp {
         }
         match action {
             Act::Stage
-                if set.packed_sheet
+                if set.prepared_pair
                     || !(1..=3).contains(&index)
                     || draft.is_some()
                     || v.history.current.as_ref() == Some(&set.takes[index].sha)
@@ -369,7 +369,7 @@ impl StudioApp {
             Act::Approve
                 if !draft.as_ref().is_some_and(|d| {
                     d.item.sha256 == set.takes[index].sha
-                        && (!set.packed_sheet || index == 1)
+                        && (!set.prepared_pair || index == 1)
                         && (recovering || d.origin.sha256 == set.takes[0].sha)
                 }) =>
             {
@@ -415,6 +415,8 @@ impl StudioApp {
                         "Recovered existing receipt".to_owned()
                     } else if pending.is_sprite_sheet() {
                         "Imported sprite sheet and manifest".to_owned()
+                    } else if pending.is_upscale() {
+                        "Imported texture and sidecars".to_owned()
                     } else {
                         format!("Imported {}", take.title)
                     };
@@ -528,7 +530,7 @@ impl StudioApp {
                 .on_click(cx.listener(move |s, _, _, cx| s.variant_action(act, &shown, cx)))
         };
         let Some(p) = &v.history.pending else {
-            return (!set.packed_sheet
+            return (!set.prepared_pair
                 && self.manual_writes()
                 && v.history.writable
                 && v.ready(cx)
@@ -544,7 +546,7 @@ impl StudioApp {
                 ))
             });
         };
-        let paired_review = p.is_sprite_sheet();
+        let paired_review = p.is_sprite_sheet() || p.is_upscale();
         let imported = v
             .history
             .current
@@ -565,7 +567,7 @@ impl StudioApp {
         let change = &p.plan.files[0];
         let restore = matches!(p.plan.recovery, Some(Recovery::Confirm(_)));
         let matches = p.item.sha256 == selected.sha
-            && (!set.packed_sheet || v.selected == 1)
+            && (!set.prepared_pair || v.selected == 1)
             && (restore || set.takes[0].sha == p.origin.sha256);
         let changed = set.detached
             || (change.current.is_some() && imported.is_none())
@@ -610,9 +612,13 @@ impl StudioApp {
                     sha256: file.proposed.sha256.clone(),
                 })
                 .collect::<Vec<_>>();
-            let manifest = &p.plan.files[1];
-            let names = format!("{} + {}", change.proposed.name, manifest.proposed.name);
-            let paths = format!("{}\n{}", change.destination, manifest.destination);
+            let names = p.plan.files.iter().map(|f| f.proposed.name.as_str()).collect::<Vec<_>>().join(" + ");
+            let paths = p.plan.files.iter().map(|f| f.destination.as_str()).collect::<Vec<_>>().join("\n");
+            let (inspect, title) = if p.is_sprite_sheet() {
+                ("Inspect atlas and manifest", "Staged sprite sheet")
+            } else {
+                ("Inspect image and sidecars", "Staged texture")
+            };
             panel = panel.child(
                 row()
                     .flex_wrap()
@@ -625,7 +631,7 @@ impl StudioApp {
                     .child(
                         shelf::nav_button(
                             "variant-sheet-files",
-                            "Inspect atlas and manifest",
+                            inspect,
                             ACCENT,
                         )
                         .on_click(cx.listener(move |app, _, _, cx| {
@@ -637,7 +643,7 @@ impl StudioApp {
                                         sha256: file.sha256.clone(),
                                     })
                                     .collect(),
-                                "Staged sprite sheet",
+                                title,
                                 cx,
                             );
                         })),
@@ -655,12 +661,14 @@ impl StudioApp {
                 Act::Discard if p.is_sprite_sheet() => {
                     ("Remove both staged sheet files?", "Discard sheet")
                 }
+                Act::Discard if p.is_upscale() => ("Discard staged texture and its sidecars?", "Discard texture"),
                 Act::Discard => ("Remove only the staged copy?", "Discard copy"),
                 _ if restore => ("Restore the existing Git receipt?", "Restore receipt"),
                 _ if p.is_sprite_sheet() => (
                     "Commit the reviewed atlas and manifest together?",
                     "Confirm import",
                 ),
+                _ if p.is_upscale() => ("Commit the reviewed texture and sidecars together?", "Confirm import"),
                 _ => (
                     "Import the reviewed bytes and commit locally on the branch shown?",
                     "Confirm import",
@@ -864,7 +872,7 @@ impl StudioApp {
             panel = panel.children(self.approved_sheet_controls(cx));
         }
         let selected = &set.takes[v.selected];
-        let paired_review = v.history.pending.as_ref().is_some_and(forge::Pending::is_sprite_sheet);
+        let paired_review = v.history.pending.as_ref().is_some_and(|p| p.is_sprite_sheet() || p.is_upscale());
         // Show the complete image and keep both decisions in reach on a laptop.
         // Cancel returns to the same channel, crop and variant.
         let deciding_image = v.decision.pending.is_some() && set.kind == AssetKind::Sprite;
@@ -988,7 +996,7 @@ impl StudioApp {
         if deciding_image {
             caption = caption.child(chip(selected.title, ACCENT));
         } else if set.kind == AssetKind::Sprite {
-            if !set.packed_sheet && !v.archived() && !set.detached && v.history.pending.is_none() && v.busy.is_none() {
+            if !set.prepared_pair && !v.archived() && !set.detached && v.history.pending.is_none() && v.busy.is_none() {
                 if set.tile_ready {
                     let shown = Arc::downgrade(set);
                     caption = caption.child(
@@ -1258,7 +1266,7 @@ impl StudioApp {
             return Some(panel.child(self.history_controls(cx)));
         }
         if v.history.pending.is_none() {
-            if set.packed_sheet {
+            if set.prepared_pair {
                 return Some(panel.child(self.history_controls(cx)));
             }
             if !self.manual_writes() || !v.history.writable {

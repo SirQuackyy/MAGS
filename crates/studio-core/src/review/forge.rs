@@ -8,6 +8,8 @@ use std::io::{Read, Write};
 
 mod sheet;
 mod unity_import;
+mod upscale;
+pub use upscale::{stage_upscale, upscale_base, upscale_source_license, UpscaleDraft};
 pub use sheet::{reviewed_role_sheet_inputs, reviewed_sheet_inputs, stage_sprite_sheet};
 pub use unity_import::{record_unity_import, UnityImportMeasurement};
 pub(super) use unity_import::measured_properties;
@@ -77,6 +79,10 @@ pub struct Pending {
 impl Pending {
     pub fn is_sprite_sheet(&self) -> bool {
         self.item.auto_report.get(sheet::REPORT).is_some()
+    }
+
+    pub fn is_upscale(&self) -> bool {
+        self.item.auto_report.get(upscale::REPORT).is_some()
     }
 
     fn validate_staged_target(&self) -> Result<(&str, &str)> {
@@ -219,7 +225,10 @@ fn stage_path(source: &Path, kind: AssetKind) -> Result<String> {
 fn expected_stage_path(item: &ReviewItem, recipe: &Origin) -> Result<String> {
     match sheet::Sheet::read(item)? {
         Some(sheet) => sheet.path(recipe, &item.sha256),
-        None => stage_path(&recipe.source, item.kind),
+        None => match upscale::Upscale::read(item)? {
+            Some(upscale) => upscale.path(recipe, &item.sha256),
+            None => stage_path(&recipe.source, item.kind),
+        },
     }
 }
 
@@ -239,7 +248,10 @@ fn pending(q: &Queue, item: ReviewItem) -> Result<Pending> {
     let files = verify_included_files(&item)?;
     match sheet::Sheet::read(&item)? {
         Some(sheet) => sheet.verify_companions(&files)?,
-        None => ensure!(files.is_empty(), "Unexpected sidecar in staging"),
+        None => match upscale::Upscale::read(&item)? {
+            Some(upscale) => upscale.verify_companions(&files)?,
+            None => ensure!(files.is_empty(), "Unexpected sidecar in staging"),
+        },
     }
     let plan = import_plan(&item)?;
     ensure!(
@@ -795,7 +807,11 @@ pub fn approve(root: &Path, shown: &Pending) -> Result<ImportReceipt> {
             );
             let (branch, head) = now.validate_staged_target()?;
             let change = &now.plan.files[0];
-            if sheet::Sheet::read(&now.item)?.is_some() {
+            let upscale = upscale::Upscale::read(&now.item)?;
+            if let Some(upscale) = &upscale {
+                upscale.verify_source_license(&q.root, &now.origin.source)?;
+            }
+            if sheet::Sheet::read(&now.item)?.is_some() || upscale.is_some() {
                 let destinations = now
                     .plan
                     .files
