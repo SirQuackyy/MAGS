@@ -104,7 +104,7 @@ The companion does not run a local Unity Editor or Blender. The desktop and serv
 ```sh
 swiftc MAGS/Project.swift MAGS/Transport.swift Tests/Contract.swift -o /tmp/mags-contract
 /tmp/mags-contract
-swiftc -D COMPANION_TEST MAGS/Project.swift MAGS/Transport.swift MAGS/Studio.swift Tests/Sync.swift -o /tmp/mags-sync
+swiftc -D COMPANION_TEST -D ACTIVITY_REDUCER_TEST MAGS/Project.swift MAGS/Transport.swift MAGS/AgentRequest.swift MAGS/DeliveryLedger.swift MAGS/LiveWorkflows.swift MAGS/Studio.swift Tests/Sync.swift -o /tmp/mags-sync
 /tmp/mags-sync
 ```
 
