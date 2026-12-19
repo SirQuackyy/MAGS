@@ -7,10 +7,12 @@
 //! as MCP tools (`perf_audit`, `perf_fix`, `perf_verify`).
 
 use super::StudioApp;
+use super::workspace::draft_owner::Owner;
 use crate::widgets::{button, chip, primary, section, theme::*};
 use gpui::{div, prelude::*, px, relative, rgb, Context, SharedString};
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use studio_core::engine::Studio;
 use studio_core::events::Level;
 use studio_core::perf_fix::{self, AuditRequest, FixPlan, Impact, PerfAudit, PerfFinding, Verdict, VerifyReport};
 
@@ -23,10 +25,46 @@ pub(super) struct PerfFixerUi {
     expanded: BTreeSet<String>,
     busy: Option<&'static str>,
     error: Option<String>,
-    /// (label, findings) waiting for the user to confirm.
-    confirm: Option<(String, Vec<PerfFinding>)>,
+    confirm: Option<Arc<FixReview>>,
     verify: Option<Arc<VerifyReport>>,
-    loaded: bool,
+    owner: Owner<Studio>,
+    activation: Arc<()>,
+}
+
+struct FixReview {
+    operation: FixOperation,
+    findings: Vec<PerfFinding>,
+}
+
+#[derive(Clone, Copy)]
+enum FixOperation {
+    ApplySafe,
+    ApplySelected,
+    Verify,
+}
+
+impl FixOperation {
+    fn label(self) -> &'static str {
+        match self {
+            Self::ApplySafe => "Apply all safe fixes",
+            Self::ApplySelected => "Apply selected fixes",
+            Self::Verify => "Verify selected fixes",
+        }
+    }
+}
+
+impl PerfFixerUi {
+    pub(super) fn retire(&mut self) {
+        *self = Self { capture: self.capture, mobile: self.mobile, ..Default::default() };
+    }
+
+    fn attach(&mut self, current: Option<&Arc<Studio>>) {
+        if !self.owner.owns(current) {
+            self.retire();
+            self.owner.bind(current);
+            self.audit = current.and_then(|s| perf_fix::load_last(&s.paths.root)).map(Arc::new);
+        }
+    }
 }
 
 /// Bars for the verify result: (label, before, after, kept). Missing values drop the row.
@@ -66,6 +104,11 @@ fn verdict_text(v: &Verdict) -> String {
 }
 
 impl StudioApp {
+    fn pf_owner(&self) -> Option<Arc<Studio>> {
+        let current = self.backend.studio()?;
+        self.perf_fixer.owner.owns(Some(&current)).then_some(current)
+    }
+
     fn pf_spawn<T: Send + 'static>(
         &mut self,
         busy: &'static str,
@@ -78,10 +121,15 @@ impl StudioApp {
         }
         self.perf_fixer.busy = Some(busy);
         self.perf_fixer.error = None;
+        self.perf_fixer.confirm = None;
+        let activation = self.perf_fixer.activation.clone();
         let h = self.backend.rt.spawn(fut);
         cx.spawn(async move |this, cx| {
             let r = h.await.map_err(|e| anyhow::anyhow!("worker failed: {e}")).and_then(|r| r);
             let _ = this.update(cx, |app, cx| {
+                if !Arc::ptr_eq(&activation, &app.perf_fixer.activation) || app.pf_owner().is_none() {
+                    return;
+                }
                 app.perf_fixer.busy = None;
                 match r {
                     Ok(v) => done(app, v, cx),
@@ -95,11 +143,12 @@ impl StudioApp {
     }
 
     fn pf_audit(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
+        let Some(s) = self.pf_owner() else { return };
         let req = AuditRequest { scene: None, capture_seconds: if self.perf_fixer.capture { 5.0 } else { 0.0 }, code: true, mobile: self.perf_fixer.mobile };
         let busy = if req.capture_seconds > 0.0 { "Auditing + 5 s Play Mode capture…" } else { "Auditing the open scene…" };
         self.pf_spawn(busy, async move { s.perf_audit(req).await }, |app, a, _| {
             app.perf_fixer.selected = a.safe_findings().map(|f| f.id.clone()).collect();
+            app.perf_fixer.expanded.clear();
             app.perf_fixer.verify = None;
             app.perf_fixer.audit = Some(Arc::new(a));
         }, cx);
@@ -109,30 +158,47 @@ impl StudioApp {
         self.perf_fixer.audit.as_ref().map(|a| a.findings.iter().filter(|f| ids.contains(&f.id)).cloned().collect()).unwrap_or_default()
     }
 
-    fn pf_apply(&mut self, findings: Vec<PerfFinding>, label: String, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
-        self.perf_fixer.confirm = None;
-        self.pf_spawn("Applying fixes in the Editor…", async move { s.perf_apply(&findings, &label).await }, |app, r, cx| {
-            app.backend.log(if r.errors.is_empty() { Level::Info } else { Level::Warn }, "perf", format!("applied {} change(s); saved {}{}", r.applied.len(), r.saved.join(", "), if r.errors.is_empty() { String::new() } else { format!("; errors: {}", r.errors.join("; ")) }));
-            app.pf_audit(cx);
-        }, cx);
-    }
-
-    fn pf_verify(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
-        let chosen: Vec<PerfFinding> = self.pf_chosen(&self.perf_fixer.selected).into_iter().filter(|f| matches!(f.fix, FixPlan::Editor { .. })).collect();
-        if chosen.is_empty() {
-            self.perf_fixer.error = Some("select findings with an editor fix to verify".into());
-            cx.notify();
+    fn pf_review(&mut self, source: &Arc<PerfAudit>, operation: FixOperation, cx: &mut Context<Self>) {
+        let ui = &self.perf_fixer;
+        if self.pf_owner().is_none()
+            || ui.busy.is_some()
+            || !ui.audit.as_ref().is_some_and(|audit| Arc::ptr_eq(audit, source))
+        {
             return;
         }
-        self.pf_spawn("Verifying: capture → fix → capture per fix kind…", async move { s.perf_verify(&chosen, None, 5.0).await }, |app, r, _| {
-            app.perf_fixer.verify = Some(Arc::new(r));
-        }, cx);
+        let findings: Vec<_> = match operation {
+            FixOperation::ApplySafe => source.safe_findings().cloned().collect(),
+            FixOperation::ApplySelected | FixOperation::Verify => self.pf_chosen(&ui.selected)
+                .into_iter().filter(|f| matches!(f.fix, FixPlan::Editor { .. })).collect(),
+        };
+        if !findings.is_empty() {
+            self.perf_fixer.confirm = Some(Arc::new(FixReview { operation, findings }));
+            cx.notify();
+        }
+    }
+
+    fn pf_confirm(&mut self, review: Arc<FixReview>, cx: &mut Context<Self>) {
+        let Some(s) = self.pf_owner() else { return };
+        if !self.perf_fixer.confirm.as_ref().is_some_and(|current| Arc::ptr_eq(current, &review)) {
+            return;
+        }
+        match review.operation {
+            FixOperation::ApplySafe | FixOperation::ApplySelected => self.pf_spawn(
+                "Applying fixes in the Editor…",
+                async move { s.perf_apply(&review.findings, review.operation.label()).await },
+                |app, r, cx| {
+                    app.backend.log(if r.errors.is_empty() { Level::Info } else { Level::Warn }, "perf", format!("applied {} change(s); saved {}{}", r.applied.len(), r.saved.join(", "), if r.errors.is_empty() { String::new() } else { format!("; errors: {}", r.errors.join("; ")) }));
+                    app.pf_audit(cx);
+                }, cx),
+            FixOperation::Verify => self.pf_spawn(
+                "Verifying: capture → fix → capture per fix kind…",
+                async move { s.perf_verify(&review.findings, None, 5.0).await },
+                |app, r, _| app.perf_fixer.verify = Some(Arc::new(r)), cx),
+        }
     }
 
     fn pf_undo(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
+        let Some(s) = self.pf_owner() else { return };
         self.pf_spawn("Undoing the last fix batch…", async move { s.perf_undo_last().await }, |app, r, cx| {
             match r {
                 Some((label, r)) => app.backend.log(Level::Info, "perf", format!("undid “{label}” ({} value(s) restored)", r.applied.len())),
@@ -143,7 +209,10 @@ impl StudioApp {
     }
 
     fn pf_code_fix(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
+        let Some(s) = self.pf_owner() else { return };
+        if self.perf_fixer.busy.is_some() {
+            return;
+        }
         let chosen: Vec<PerfFinding> = self.pf_chosen(&self.perf_fixer.selected).into_iter().filter(|f| matches!(f.fix, FixPlan::Code { .. })).collect();
         match s.perf_code_fix(&chosen) {
             Ok(idea) => self.backend.log(Level::Info, "perf", format!("{idea}: Unity Systems is fixing {} code finding(s) — review the diff when it's done", chosen.len())),
@@ -171,6 +240,7 @@ impl StudioApp {
                     .cursor_pointer()
                     .child(if on { "☑" } else { "☐" })
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        this.perf_fixer.confirm = None;
                         if !this.perf_fixer.selected.remove(&id) {
                             this.perf_fixer.selected.insert(id.clone());
                         }
@@ -212,12 +282,8 @@ impl StudioApp {
     }
 
     pub(super) fn perf_fixer_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.perf_fixer.loaded {
-            self.perf_fixer.loaded = true;
-            if let Some(s) = self.backend.studio() {
-                self.perf_fixer.audit = perf_fix::load_last(&s.paths.root).map(Arc::new);
-            }
-        }
+        let studio = self.backend.studio();
+        self.perf_fixer.attach(studio.as_ref());
         let ui = &self.perf_fixer;
         let mut col = div().flex().flex_col().gap_1().child(section("PERF FIXER"));
         col = col.child(div().text_xs().text_color(rgb(MUTED)).child(
@@ -225,7 +291,7 @@ impl StudioApp {
         ));
 
         // ---- toolbar
-        let journal = self.backend.studio().map(|s| perf_fix::journal_entries(&s.paths.root).len()).unwrap_or(0);
+        let journal = studio.map(|s| perf_fix::journal_entries(&s.paths.root).len()).unwrap_or(0);
         let mut bar = div().flex().flex_wrap().items_center().gap_1();
         bar = bar.child(primary("pf-audit", ui.busy.unwrap_or("Audit scene"), ACCENT).on_click(cx.listener(|this, _, _, cx| this.pf_audit(cx))));
         bar = bar.child(button("pf-cap", if ui.capture { "☑ with 5 s capture" } else { "☐ with 5 s capture" }, if ui.capture { ACCENT } else { MUTED }).on_click(cx.listener(|this, _, _, cx| {
@@ -245,28 +311,52 @@ impl StudioApp {
         }
 
         // ---- confirmation
-        if let Some((label, fs)) = &ui.confirm {
-            let n: usize = fs.iter().map(|f| match &f.fix {
-                FixPlan::Editor { targets, .. } => targets.len(),
-                _ => 0,
-            }).sum();
-            let (fs2, label2) = (fs.clone(), label.clone());
-            col = col.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .p_1()
-                    .border_1()
-                    .border_color(rgb(WARN))
-                    .rounded_md()
-                    .child(div().flex_1().text_xs().text_color(rgb(TEXT)).child(format!("{label}: change {n} object(s)/material(s) in the open scene and save it? Undo last fix restores them.")))
-                    .child(primary("pf-ok", "Apply", WARN).on_click(cx.listener(move |this, _, _, cx| this.pf_apply(fs2.clone(), label2.clone(), cx))))
-                    .child(button("pf-no", "Cancel", MUTED).on_click(cx.listener(|this, _, _, cx| {
-                        this.perf_fixer.confirm = None;
-                        cx.notify();
-                    }))),
-            );
+        if let Some(review) = &ui.confirm {
+            let (description, action) = match review.operation {
+                FixOperation::ApplySafe | FixOperation::ApplySelected => (
+                    "Applies these changes in the attached Unity Editor and saves the result. Undo last fix restores recorded values.",
+                    "Apply in Unity",
+                ),
+                FixOperation::Verify => (
+                    "Captures before and after each fix in Play Mode. Keeps and saves improvements. Reverts changes without a measured improvement.",
+                    "Run verification",
+                ),
+            };
+            let mut preview = div().flex().flex_col().gap_2().p_2()
+                .border_1().border_color(rgb(WARN)).rounded_md()
+                .child(section(review.operation.label()))
+                .child(div().text_xs().text_color(rgb(MUTED)).child(description));
+            if let Some(audit) = &ui.audit {
+                for scene in &audit.scenes {
+                    preview = preview.child(div().text_xs().text_color(rgb(MUTED)).child(scene.clone()));
+                }
+            }
+            for group in perf_fix::group_fixes(review.findings.iter()) {
+                preview = preview.child(div().text_xs().text_color(rgb(TEXT)).child(format!(
+                    "{} · {} target(s) · {}",
+                    group.op.as_str(), group.targets.len(), group.op.metric().label()
+                )));
+            }
+            for finding in &review.findings {
+                preview = preview.child(div().text_xs().text_color(rgb(TEXT)).child(finding.title.clone()));
+                for target in finding.targets.iter().take(3) {
+                    preview = preview.child(div().text_xs().text_color(rgb(MUTED)).child(target.path.clone()));
+                }
+                if finding.target_count > 3 {
+                    preview = preview.child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+                        "{} more targets", finding.target_count - 3
+                    )));
+                }
+            }
+            let confirmed = review.clone();
+            col = col.child(preview.child(div().flex().flex_wrap().gap_2()
+                .child(primary("pf-ok", action, WARN).on_click(cx.listener(move |this, _, _, cx| {
+                    this.pf_confirm(confirmed.clone(), cx);
+                })))
+                .child(button("pf-no", "Cancel", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                    this.perf_fixer.confirm = None;
+                    cx.notify();
+                })))));
         }
 
         // ---- findings
@@ -292,24 +382,26 @@ impl StudioApp {
         let sel = ui.selected.clone();
         let sel_editor = audit.findings.iter().filter(|f| sel.contains(&f.id) && matches!(f.fix, FixPlan::Editor { .. })).count();
         let sel_code = audit.findings.iter().filter(|f| sel.contains(&f.id) && matches!(f.fix, FixPlan::Code { .. })).count();
-        let safe: Vec<PerfFinding> = audit.safe_findings().cloned().collect();
+        let safe = audit.safe_findings().count();
         let mut acts = div().flex().flex_wrap().items_center().gap_1();
-        if !safe.is_empty() {
-            acts = acts.child(button("pf-safe", format!("Apply all safe ({})", safe.len()), ACCENT).on_click(cx.listener(move |this, _, _, cx| {
-                this.perf_fixer.confirm = Some(("Apply all safe fixes".into(), safe.clone()));
-                cx.notify();
+        if safe > 0 && ui.busy.is_none() {
+            let source = audit.clone();
+            acts = acts.child(button("pf-safe", format!("Apply all safe ({safe})"), ACCENT).on_click(cx.listener(move |this, _, _, cx| {
+                this.pf_review(&source, FixOperation::ApplySafe, cx);
             })));
         }
-        if sel_editor > 0 {
+        if sel_editor > 0 && ui.busy.is_none() {
+            let source = audit.clone();
+            let verify_source = audit.clone();
             acts = acts
                 .child(button("pf-apply", format!("Apply selected ({sel_editor})"), ACCENT).on_click(cx.listener(move |this, _, _, cx| {
-                    let chosen: Vec<PerfFinding> = this.pf_chosen(&this.perf_fixer.selected).into_iter().filter(|f| matches!(f.fix, FixPlan::Editor { .. })).collect();
-                    this.perf_fixer.confirm = Some(("Apply selected fixes".into(), chosen));
-                    cx.notify();
+                    this.pf_review(&source, FixOperation::ApplySelected, cx);
                 })))
-                .child(primary("pf-verify", format!("Verify selected ({sel_editor})"), OK).on_click(cx.listener(|this, _, _, cx| this.pf_verify(cx))));
+                .child(primary("pf-verify", format!("Verify selected ({sel_editor})"), OK).on_click(cx.listener(move |this, _, _, cx| {
+                    this.pf_review(&verify_source, FixOperation::Verify, cx);
+                })));
         }
-        if sel_code > 0 {
+        if sel_code > 0 && ui.busy.is_none() {
             acts = acts.child(button("pf-code", format!("Fix code with agent ({sel_code})"), ACCENT).on_click(cx.listener(|this, _, _, cx| this.pf_code_fix(cx))));
         }
         col = col.child(acts);
@@ -352,6 +444,23 @@ impl StudioApp {
 mod tests {
     use super::*;
     use studio_core::perf_fix::{AvgMax, CaptureDetail, Dist, EditorOp, GroupOutcome, Metric};
+
+    #[test]
+    fn retiring_performance_fixer_invalidates_pending_review_and_delivery() {
+        let mut ui = PerfFixerUi {
+            capture: true,
+            mobile: true,
+            audit: Some(Arc::new(PerfAudit::default())),
+            confirm: Some(Arc::new(FixReview { operation: FixOperation::Verify, findings: vec![] })),
+            busy: Some("Verifying"),
+            ..Default::default()
+        };
+        let activation = ui.activation.clone();
+        ui.retire();
+        assert!(ui.capture && ui.mobile);
+        assert!(ui.audit.is_none() && ui.confirm.is_none() && ui.busy.is_none());
+        assert!(!Arc::ptr_eq(&ui.activation, &activation));
+    }
 
     #[test]
     fn verify_rows_and_bars() {
