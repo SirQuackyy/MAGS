@@ -6,12 +6,59 @@ use studio_core::tool_preview::MotionLayout;
 pub(super) struct State {
     pub layouts: Vec<MotionLayout>,
     pub(super) selection: Option<(usize, usize)>,
+    pub(super) press: Option<gpui::Point<Pixels>>,
 }
 
 impl State {
     pub(super) fn reset(&mut self) {
         self.selection = None;
+        self.press = None;
     }
+}
+
+fn layout<'a>(browser: &'a Browser, photo: &Photo) -> Option<&'a MotionLayout> {
+    let chosen = browser.chosen.as_ref()?;
+    let index = browser.files.iter().position(|item| item.same(chosen))?;
+    let layout = browser.motion.layouts.get(index)?;
+    (layout.extent()? == (photo.width, photo.height)).then_some(layout)
+}
+
+pub(super) struct Region {
+    grid: repeat::Grid,
+    layout: MotionLayout,
+}
+
+impl Region {
+    pub(super) fn new(browser: &Browser, photo: &Photo, area: (f32, f32)) -> Option<Self> {
+        let layout = layout(browser, photo)?;
+        let size = photo.image.size(0);
+        if browser.motion.selection.is_some()
+            || browser.reference_photo(photo).is_some()
+            || browser.repeat_for(photo) != repeat::Repeat::Single
+            || u32::from(size.width) != photo.width
+            || u32::from(size.height) != photo.height
+        {
+            return None;
+        }
+        Some(Self {
+            grid: repeat::Grid::new(photo, area, browser.zoom, browser.offset, repeat::Repeat::Single)?,
+            layout: layout.clone(),
+        })
+    }
+
+    pub(super) fn sample(&self, point: (f32, f32)) -> Option<(usize, usize)> {
+        sample_at(&self.layout, self.grid.pixel(point)?)
+    }
+}
+
+fn sample_at(layout: &MotionLayout, (x, y): (usize, usize)) -> Option<(usize, usize)> {
+    let (width, height) = layout.extent()?;
+    if x >= width as usize || y >= height as usize {
+        return None;
+    }
+    let col = x / layout.cell_width as usize;
+    let row = y.checked_sub(layout.header_height as usize)? / layout.cell_height as usize;
+    Some(if layout.clip.is_some() { (row, col) } else { (col, 0) })
 }
 
 pub(super) fn view(
@@ -20,26 +67,17 @@ pub(super) fn view(
     scope: &Option<OutputScope>,
     cx: &mut Context<StudioApp>,
 ) -> Option<(Div, Option<Div>, f32)> {
-    let chosen = browser.chosen.as_ref()?;
-    let index = browser.files.iter().position(|item| item.same(chosen))?;
-    let layout = browser.motion.layouts.get(index)?;
-    if layout.extent()? != (photo.width, photo.height) {
-        return None;
-    }
+    let layout = layout(browser, photo)?;
     let selected = browser.motion.selection;
     let (angle, sample) = selected.unwrap_or_default();
     let button = |id: &'static str, name: String, next, active, cx: &mut Context<StudioApp>| {
-        let visit = Arc::downgrade(&browser.decision_visit);
         let action = tool(id, name, active)
             .flex_none()
             .tab_index(0)
             .focus(|d| d.bg(rgb(PANEL2)).border_color(rgb(ACCENT)))
-            .on_click(OutputScope::click(scope, cx, move |app, _, cx| {
-                let browser = &mut app.editor.outputs;
-                if visit.ptr_eq(&Arc::downgrade(&browser.decision_visit)) {
-                    browser.motion.selection = next;
-                    cx.notify();
-                }
+            .on_click(OutputScope::inspect(scope, browser, cx, move |app, _, cx| {
+                app.editor.outputs.motion.selection = next;
+                cx.notify();
             }));
         routes::measure_tool(id, true, action, cx)
     };
@@ -111,6 +149,27 @@ pub(super) fn view(
     // adds 25 px with 4 px of bottom padding.
     let height = if layout.clip.is_some() { 62. } else { 33. };
     Some((controls, crop, height))
+}
+
+#[test]
+fn sheet_clicks_exclude_headers_and_use_half_open_cells() {
+    let mut layout = MotionLayout {
+        clip: Some("Run".into()),
+        angles: vec!["Side".into(), "Front".into()],
+        times_s: vec![0., 0.5, 1.],
+        cell_width: 32,
+        cell_height: 16,
+        header_height: 8,
+    };
+    assert_eq!(sample_at(&layout, (31, 7)), None);
+    assert_eq!(sample_at(&layout, (31, 23)), Some((0, 0)));
+    assert_eq!(sample_at(&layout, (32, 24)), Some((1, 1)));
+    assert_eq!(sample_at(&layout, (95, 39)), Some((1, 2)));
+    assert_eq!(sample_at(&layout, (96, 40)), None);
+    layout.clip = None;
+    layout.times_s = vec![0.];
+    assert_eq!(sample_at(&layout, (32, 8)), Some((1, 0)));
+    assert_eq!(sample_at(&layout, (0, 24)), None);
 }
 
 fn crop_view(photo: &Photo, [x, y, width, height]: [u32; 4]) -> impl IntoElement {

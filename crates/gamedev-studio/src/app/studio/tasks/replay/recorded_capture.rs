@@ -284,6 +284,20 @@ pub(super) async fn run(lab: &Lab<'_>, cx: &mut AsyncApp, hold: u64) -> Result<(
             s.lab_motion_cell().is_none() && s.lab_tool_set(&paths, 1, kind().source()).is_some()
         })?);
         println!("MAGS_FLOW_CAPTURE motion-sheet-restored");
+        let sheet_point = |x: f32, y: f32| move |bounds: gpui::Bounds<gpui::Pixels>| {
+            let scale = (f32::from(bounds.size.width) / 1024.)
+                .min(f32::from(bounds.size.height) / 536.);
+            bounds.center() + point(px((x - 512.) * scale), px((y - 268.) * scale))
+        };
+        lab.click_at(cx, "motion-sheet-canvas", sheet_point(400., 12.)).await?;
+        ensure!(lab.app.update(cx, |s, _| s.lab_motion_cell())?.is_none(),
+            "Clicked the sheet header, not a pose");
+        lab.click_at(cx, "motion-sheet-canvas", sheet_point(400., 400.)).await?;
+        ensure!(lab.app.update(cx, |s, _| s.lab_motion_cell())? == Some([256, 280, 256, 256]),
+            "Clicked the wrong angle or sample");
+        println!("MAGS_FLOW_CAPTURE motion-clicked-pose");
+        wait(cx, hold).await;
+        lab.click(cx, "motion-full-sheet").await?;
     }
     wait(cx, hold).await;
     // Simulate an externally replaced selected image in the disposable cache.

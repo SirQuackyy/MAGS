@@ -1566,7 +1566,7 @@ fn checkerboard() -> impl IntoElement {
 
 fn photographic(
     b: &Browser, p: &Photo, w: f32, h: f32,
-    mut view: Option<texels::View>, cx: &mut Context<StudioApp>,
+    mut view: Option<texels::View>, scope: &Option<OutputScope>, cx: &mut Context<StudioApp>,
 ) -> Div {
     let submission = b.loaded.as_ref().and_then(|l| l.comparison.as_ref());
     let compare = b.reference_photo(p);
@@ -1609,6 +1609,13 @@ fn photographic(
             .size_full(),
         );
     stage = repeat::measure("repeat-canvas", stage, cx);
+    let motion_region = motion::Region::new(b, p, (w, h));
+    let motion_enabled = motion_region.is_some();
+    if motion_region.is_some() {
+        stage = routes::measure_tool("motion-sheet-canvas", true, stage, cx);
+    }
+    let motion_visit = Arc::downgrade(&b.decision_visit);
+    let motion_scope = scope.clone();
     if b.background == 2 {
         stage = stage.child(checkerboard());
     }
@@ -1699,6 +1706,7 @@ fn photographic(
                     let b = &mut s.editor.outputs;
                     b.atlas.press = (ev.click_count == 1 && ev.modifiers == gpui::Modifiers::default())
                         .then_some(ev.position);
+                    b.motion.press = b.atlas.press.filter(|_| motion_enabled);
                     if let Some(images) = still.filter(|_| ev.modifiers == gpui::Modifiers::shift()) {
                         let point = (f32::from(ev.position.x), f32::from(ev.position.y));
                         b.pick_pixel(images, (w, h), point);
@@ -1723,6 +1731,11 @@ fn photographic(
             }))
             .on_mouse_move(cx.listener(move |s, ev: &MouseMoveEvent, _, cx| {
                 let b = &mut s.editor.outputs;
+                b.motion.press = b.motion.press.filter(|p| {
+                    ev.pressed_button == Some(MouseButton::Left)
+                        && (f32::from(p.x - ev.position.x).abs()
+                            + f32::from(p.y - ev.position.y).abs()) < 3.
+                });
                 if ev.pressed_button != Some(MouseButton::Left) {
                     b.drag = None;
                     if b.picked.is_some() {
@@ -1756,16 +1769,28 @@ fn photographic(
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(move |s, ev: &gpui::MouseUpEvent, _, cx| {
+                cx.listener(move |s, ev: &gpui::MouseUpEvent, window, cx| {
+                    let may_select = motion_region.is_some() && window.is_window_active()
+                        && s.editor_unobstructed()
+                        && motion_scope.as_ref().is_some_and(|scope| scope.reviewing(s));
                     let b = &mut s.editor.outputs;
                     b.drag = None;
-                    let press = b.atlas.press.take();
+                    let motion_pressed = b.motion.press.take().is_some();
+                    let press = b.atlas.press.take().filter(|p|
+                        (f32::from(p.x - ev.position.x).abs() + f32::from(p.y - ev.position.y).abs()) < 3.
+                    );
+                    let Some(press) = press else { return; };
+                    let (x, y) = b.origin.get();
+                    let point = (f32::from(press.x) - x, f32::from(press.y) - y);
                     if let Some(region) = atlas_region.as_ref() {
-                        if let Some(press) = press.filter(|p|
-                            (f32::from(p.x - ev.position.x).abs() + f32::from(p.y - ev.position.y).abs()) < 3.
-                        ) {
-                            let (x, y) = b.origin.get();
-                            region.select(&mut b.atlas, (f32::from(press.x) - x, f32::from(press.y) - y));
+                        region.select(&mut b.atlas, point);
+                        cx.notify();
+                    } else if motion_pressed && may_select && !b.confirm && b.pending.is_none()
+                        && ev.modifiers == gpui::Modifiers::default()
+                        && motion_visit.ptr_eq(&Arc::downgrade(&b.decision_visit))
+                    {
+                        if let Some(cell) = motion_region.as_ref().and_then(|region| region.sample(point)) {
+                            b.motion.selection = Some(cell);
                             cx.notify();
                         }
                     }
@@ -1776,6 +1801,7 @@ fn photographic(
                 cx.listener(|s, _, _, _| {
                     s.editor.outputs.drag = None;
                     s.editor.outputs.atlas.press = None;
+                    s.editor.outputs.motion.press = None;
                 }),
             )
             .on_scroll(cx.listener(|s, ev: &ScrollEvent, _, cx| {
@@ -2762,7 +2788,7 @@ impl StudioApp {
             } else {
                 controls = controls.child(actions);
             }
-            photographic(b, p, w, h, view, cx).into_any_element()
+            photographic(b, p, w, h, view, &scope, cx).into_any_element()
         } else if let Some(viewer) = &b.viewer {
             let model = entry.is_some_and(|it| it.category() == "3D");
             let hint = viewer.read(cx).model_hint();
@@ -2999,6 +3025,8 @@ impl StudioApp {
         let mut footer = row().h(px(33.)).flex_none();
         if showing_motion_crop {
             footer = footer.px_2().child(label("Recorded sample · Cropped from the verified sheet").truncate());
+        } else if motion_controls.is_some() && photo.is_some_and(|p| motion::Region::new(b, p, (w, h)).is_some()) {
+            footer = footer.px_2().child(label("Click a pose to inspect · Scroll to zoom").truncate());
         } else if let Some(pick) = &b.picked {
             footer = footer.px_1().child(pick.controls(cx));
         } else if let Some(l) = b.loaded.as_ref().filter(|l| compact && l.sequence.len() > 1) {

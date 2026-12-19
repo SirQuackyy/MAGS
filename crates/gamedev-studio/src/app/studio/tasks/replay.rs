@@ -186,6 +186,15 @@ impl Lab<'_> {
     }
 
     async fn click(&self, cx: &mut AsyncApp, target: &'static str) -> Result<()> {
+        self.click_at(cx, target, |bounds| bounds.center()).await
+    }
+
+    async fn click_at(
+        &self,
+        cx: &mut AsyncApp,
+        target: &'static str,
+        position: impl FnOnce(gpui::Bounds<gpui::Pixels>) -> gpui::Point<gpui::Pixels>,
+    ) -> Result<()> {
         let mut hit = None;
         for pass in 0..18 {
             self.app.update(cx, |s, cx| -> Result<()> {
@@ -213,9 +222,9 @@ impl Lab<'_> {
                 break;
             }
         }
-        let position = hit
-            .with_context(|| format!("No visible {target} control"))?
-            .center();
+        let bounds = hit.with_context(|| format!("No visible {target} control"))?;
+        let position = position(bounds);
+        ensure!(bounds.contains(&position), "Click outside {target}");
         cx.update_window(self.window, |_, w, cx| -> Result<()> {
             let size = w.viewport_size();
             ensure!(
