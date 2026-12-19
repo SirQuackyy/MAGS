@@ -12,6 +12,7 @@ use studio_core::events::Level;
 use studio_core::vfx::{self, Platform, Status, VfxPlan, VfxSpec};
 use studio_media::vfx_textures::{self, SketchSprite};
 
+mod preset;
 pub(super) mod preview;
 #[cfg(debug_assertions)]
 mod replay;
@@ -30,6 +31,7 @@ pub struct VfxUi {
     playback: Option<Task<()>>,
     draft_revision: Arc<()>,
     thumbs_ready: bool,
+    preset_preview: preset::State,
     loaded_ms: i64,
     busy: Option<&'static str>,
     last_build: Option<Value>,
@@ -292,21 +294,6 @@ impl StudioApp {
         }
     }
 
-    fn new_vfx(&mut self, preset: &str) {
-        let Some(s) = self.backend.studio() else { return };
-        let root = s.paths.root.clone();
-        let stem: String = preset.split('_').map(|w| w[..1].to_uppercase() + &w[1..]).collect();
-        let name = (1..1000).map(|i| if i == 1 { stem.clone() } else { format!("{stem}{i}") }).find(|n| !root.join(vfx::spec_rel(n)).exists()).unwrap_or(stem);
-        match vfx::save(&root, &vfx::spec_from_preset(&name, preset)) {
-            Ok(rel) => {
-                self.backend.log(Level::Info, "vfx", format!("created {rel} from the {preset} preset"));
-                self.refresh_vfx(true);
-                self.select_vfx(name);
-            }
-            Err(e) => self.backend.log(Level::Error, "vfx", format!("{e:#}")),
-        }
-    }
-
     fn save_vfx(&mut self) -> bool {
         let (Some(s), Some(spec)) = (self.backend.studio(), self.vfx_ui.spec.clone()) else { return false };
         match vfx::save(&s.paths.root, &spec) {
@@ -563,6 +550,9 @@ impl StudioApp {
         &self, scope: &PreviewScope, cx: &mut Context<Self>,
     ) -> gpui::Div {
         let root = self.output_root();
+        if let Some(preset) = self.vfx_preset_panel(Some(scope), cx) {
+            return preset;
+        }
         let Some(capture) = self.vfx_ui.preview.as_ref().filter(|capture| root.as_ref() == Some(&capture.root)) else {
             if let Some(sketch) = self.vfx_ui.sketch.as_ref().filter(|path| {
                 root.as_ref().is_some_and(|root| path.starts_with(studio_dir(root)))
@@ -713,7 +703,7 @@ impl StudioApp {
         let mut gallery = div().flex().flex_wrap().gap_2();
         for (ix, (k, d)) in vfx::PRESETS.iter().enumerate() {
             let thumb = root.as_ref().map(|r| studio_dir(r).join("thumbs").join(format!("{k}.png"))).filter(|p| p.is_file());
-            let key = k.to_string();
+            let key = *k;
             gallery = gallery.child(
                 div()
                     .id(("vfx-preset", ix as u64))
@@ -734,8 +724,7 @@ impl StudioApp {
                     .child(div().text_xs().text_color(rgb(TEXT)).child(k.replace('_', " ")))
                     .child(div().text_xs().text_color(rgb(MUTED)).line_clamp(2).child(*d))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.new_vfx(&key);
-                        cx.notify();
+                        this.preview_vfx_preset(key, cx);
                     })),
             );
         }
@@ -751,6 +740,7 @@ impl StudioApp {
                         if this.vfx_ui.dirty {
                             this.backend.log(Level::Warn, "vfx", "unsaved changes to the previous effect were dropped");
                         }
+                        this.vfx_ui.preset_preview.clear();
                         this.select_vfx(n.clone());
                         cx.notify();
                     }),
@@ -952,7 +942,7 @@ impl StudioApp {
             })
             .child(sections.panel("Effect presets")
                 .child(div().text_xs().text_color(rgb(MUTED)).child(
-                "Particle effects (Shuriken) from presets: pick one below to start, shape it with the sliders, check the budget, then Build in Unity (a prefab under Assets/_Project/VFX/). Specs live in Design/vfx/<name>.toml; agents use vfx_presets / vfx_build / vfx_preview.",
+                "Preview a particle preset, then create an effect to edit its settings and build a Unity prefab.",
             ))
                 .child(
                 div().flex().gap_2().child(section("START FROM A PRESET")).child(button("vfx-refresh", "Refresh", MUTED).on_click(cx.listener(|this, _, _, cx| {
@@ -960,11 +950,12 @@ impl StudioApp {
                     cx.notify();
                 }))).when_some(busy, |d, b| d.child(div().text_xs().text_color(rgb(WARN)).child(b))),
             )
+                .children(self.vfx_preset_panel(None, cx))
                 .child(gallery))
             .child(crate::app::desk::pair(wide,
                 sections.panel("Effects")
                 .child(section(SharedString::from(format!("EFFECTS ({n})"))))
-                .when(n == 0, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No effects under Design/vfx/ yet — click a preset above.")))
+                .when(n == 0, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No effects saved yet.")))
                 .child(list),
                 sections.panel("Effect inspector")
                 .child(detail)))

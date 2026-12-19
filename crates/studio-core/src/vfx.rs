@@ -1246,6 +1246,35 @@ pub fn save(root: &Path, s: &VfxSpec) -> Result<String> {
     Ok(rel)
 }
 
+/// Publish a validated new effect without replacing a spec created during review.
+pub fn create(root: &Path, spec: &VfxSpec) -> Result<String> {
+    use std::io::Write;
+
+    plan(spec)?;
+    let relative = spec_rel(&spec.name);
+    let mut directory = root.canonicalize()?;
+    for segment in ["Design", "vfx"] {
+        directory.push(segment);
+        match std::fs::create_dir(&directory) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+        anyhow::ensure!(
+            std::fs::symlink_metadata(&directory)?.is_dir(),
+            "VFX spec directory is not a regular project folder"
+        );
+    }
+    let target = directory.join(format!("{}.toml", spec.name));
+    let mut pending = tempfile::NamedTempFile::new_in(&directory)?;
+    pending.write_all(to_toml(spec)?.as_bytes())?;
+    pending.as_file().sync_all()?;
+    pending
+        .persist_noclobber(&target)
+        .with_context(|| format!("Could not create {relative}. Check for a conflicting effect."))?;
+    Ok(relative)
+}
+
 /// A new spec from a preset (no overrides).
 pub fn spec_from_preset(name: &str, preset_name: &str) -> VfxSpec {
     VfxSpec { name: name.into(), preset: Some(preset_name.into()), description: PRESETS.iter().find(|p| p.0 == preset_name).map(|p| p.1.to_owned()).unwrap_or_default(), ..Default::default() }
@@ -1330,6 +1359,29 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn create_publishes_exactly_one_spec_when_a_name_is_contested() {
+        let project = tempfile::tempdir().unwrap();
+        let left = spec_from_preset("Contested", "explosion");
+        let right = spec_from_preset("Contested", "muzzle_flash");
+        let gate = std::sync::Barrier::new(2);
+        let root = project.path();
+        let create = |spec: &VfxSpec| {
+            gate.wait();
+            super::create(root, spec)
+        };
+        let results = std::thread::scope(|scope| {
+            let left = scope.spawn(|| create(&left));
+            let right = scope.spawn(|| create(&right));
+            [left.join().unwrap(), right.join().unwrap()]
+        });
+        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+        let winning_spec = if results[0].is_ok() { left } else { right };
+        let path = root.join(spec_rel("Contested"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), to_toml(&winning_spec).unwrap());
+        assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    }
 
     #[test]
     fn every_preset_is_valid_and_within_desktop_budget() {
