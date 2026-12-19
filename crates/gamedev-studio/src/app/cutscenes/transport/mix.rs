@@ -585,9 +585,11 @@ mod tests {
         assert_eq!(solo.count, 1);
         let now = Instant::now();
         let mut playback = solo.play_solo(3., true, now).unwrap();
-        assert_eq!(playback.position(now), (0.5, false));
-        assert_eq!(playback.position(now + Duration::from_secs(1)), (0.6, true));
+        assert_eq!(playback.position(now), (4.5, false));
+        assert_eq!(playback.position(now + Duration::from_secs(1)), (4.6, true));
         assert!(playback.silent_peak().unwrap() > 0.);
+        let mut replay = solo.play_solo(4.6, true, now).unwrap();
+        assert_eq!(replay.position(now), (4.5, false));
         fs::write(root.join("Assets/Unknown.wav"), b"Unrelated cue").unwrap();
         assert!(receipt.valid());
         fs::write(root.join(rel), script.replace("Hero", "Lead")).unwrap();
