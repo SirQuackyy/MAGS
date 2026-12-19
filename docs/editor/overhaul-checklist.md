@@ -664,7 +664,7 @@ The 2D Animation panel keeps the frame and action selectors above timing, genera
 
 2D Animation can now prepare a packed sheet in a local preview cache. The native fixture inspected the frame rectangle, pivot and hold at frame 2, then opened the exact PNG and JSON in Review beside the saved Scene. Review refused a replaced PNG, reloaded the original bytes and returned to the same frame. An empty set showed its error and left the prior set ready to inspect. The fixture retained every tracked source and Assets file. See pass100/sheet-preview-p33/verified.json.
 
-The role tool can also open its recorded packed sheet from the producing Workflow task. The native fixture checked two frames, the Unity pivot, a shorter hold on the second frame and a replaced manifest. The compact preview kept Scene visible in its disconnected state. Timed playback and an exact approval handoff from the role preview remain open. See pass100/recorded-sheet-p97-native/verified.json.
+The role tool can also open its recorded packed sheet from the producing Workflow task. The native fixture checked two frames, the Unity pivot, a shorter hold on the second frame and a replaced manifest. The compact preview kept Scene visible in its disconnected state. Play, Pause, Replay and keyboard stepping also passed native input with the cropped sprite and original atlas both visible. An exact approval handoff from the role preview remains open. See pass100/recorded-sheet-p97-native/verified.json and pass100/animation-playback-p98-native/verified.json.
 
 **Acceptance**  Inventory diff has no unexplained omissions. Manual mode runs without Codex. No role gains privileges through a bundle.
 
