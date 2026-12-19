@@ -2804,3 +2804,11 @@ Baseline `ca7ee6aed2adfaee57d7e9cf8737c145b06280cf`. Product revision `2eb27a3de
 The signed macOS dock showed the missing-receipt state beside the Scene still. A synthetic pending receipt left importer settings and the recovery journal unchanged. After the test supplied a matching failure receipt, a fresh explicit Restore reached attached Unity. An independent audit verified the original Android settings, identical source bytes, a cleared journal and zero Console errors. The native log did not record command counts. The two focused Core tests exercise receipt and inbox behavior separately. Unity 6000.5.10f1 relaunched after an initial Burst crash with Burst compilation disabled. The desktop passed 1,096 locked tests and 396 paint checks. See `pass100/import-receipt-p146/{verified.json,restored-exact-held.png,restored-live.png,core.log,desktop.log,paint.log}`.
 
 Coverage remains 129 of 175. Applied item details after a lost successful receipt and external importer changes still require separate work. Next, verify that Balance data tables can be edited beside Scene.
+
+### Edit Balance data tables beside Scene · P147
+
+Baseline `e6e15359d46a153b43193d4b0dbae87ec0fec2fe`. Product revision `b975c70f34115cd6751d0969b37cac9e0d67cf30`. Balance opens a scrollable ScriptableObject sheet inside its existing tool dock in the flagged editor. Back returns to Balance. The legacy shell retains its modal. Workspace changes retire the table and its input. Async table, model and simulation replies check the owning Studio. A sheet import also checks the sheet visit before publishing a result.
+
+The signed macOS replay loaded one Beacon Balance asset from the attached Unity 6000.5.10f1 lab, edited SignalRange from 77 to 91 with native pointer and keyboard input, marked one unsaved change and returned to Balance with the camera still visible. The asset hash and the CSV's exported value stayed at the original revision. The direct Scene-focus click was blocked by an overlapping macOS window. A native workspace-switch replay is still pending. The desktop passed 1,096 locked tests and 396 GPUI paints. See `pass100/balance-dock-p147/{verified.json,sheet.png,edited-draft.png,balance-return.png,desktop.log,paint.log}`.
+
+Coverage remains 129 of 175. Next, isolate validation from the tracked CSV and show the exact Unity-calculated changes before import.
