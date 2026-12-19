@@ -25,7 +25,7 @@ struct Visit {
 }
 
 impl Visit {
-    fn check(&mut self, app: &StudioApp, tool: Tab, changed: bool, dragging: bool) -> Result<()> {
+    fn check(&mut self, app: &StudioApp, tool: Tab, changed: bool, restored: bool, dragging: bool) -> Result<()> {
         let e = &app.editor;
         ensure!(
             app.tab == tool
@@ -42,7 +42,9 @@ impl Visit {
         let token = &e.dock.visit_token;
         if let Some((tab, prior)) = &self.seen {
             ensure!(
-                (*tab != tool) == changed && !Arc::ptr_eq(prior, token) == changed,
+                // Undo can rebuild the same tool. Require stale drag and click
+                // handles to expire even though this is not a navigation.
+                (*tab != tool) == changed && !Arc::ptr_eq(prior, token) == (changed || restored),
                 "wrong tool visit"
             );
         } else {
@@ -50,6 +52,8 @@ impl Visit {
         }
         if changed || self.seen.is_none() {
             self.number += 1;
+        }
+        if changed || restored || self.seen.is_none() {
             self.seen = Some((tool, token.clone()));
         }
         match (&self.moving, &e.dock.moving, dragging) {
@@ -131,6 +135,7 @@ impl Session<'_> {
                         tool,
                         restored_tool || matches!(step, "visited" | "returned")
                             || step.starts_with("cycle-"),
+                        matches!(step, "undone" | "restored"),
                         drag,
                     )?;
                     let measured = if edge == "tabs" { "start" } else { step };
@@ -248,7 +253,7 @@ impl Session<'_> {
             cx.update_window(self.owner.window, |_, w, cx| -> Result<()> {
                 let text = self.app.update(cx, |s, cx| -> Result<_> {
                     self.current(s, w, cx, tool)?;
-                    self.visit.check(s, tool, false, false)?;
+                    self.visit.check(s, tool, false, false, false)?;
                     match step {
                         "ctrl-k" => ensure!(
                             s.editor_unobstructed() && s.focus.is_focused(w),
