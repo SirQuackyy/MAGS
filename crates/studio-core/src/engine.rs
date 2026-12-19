@@ -2562,7 +2562,7 @@ impl Studio {
         if bound.is_some(){
             let spec=bp.tasks.iter().find(|t|t.id==node.id).context("Task missing from approved plan")?;
             if spec.contract.required_files.iter().any(|p| staging_evidence::declared(idea, p)) {
-                prompt.push_str("\nMAGS captures required JSON evidence in this task's staging evidence directory automatically after your turn. Validate the requested files and leave them in place. Do not stage, commit or change ignore rules. Continue to submit media through the separate review gate.");
+                prompt.push_str("\nMAGS captures the task's declared staging JSON automatically after your turn. Validate the requested files and leave them in place. Do not stage, commit or change ignore rules. Continue to submit media through the separate review gate.");
             }
             prompt.push_str(&format!("\nApproved task contract for this checkout\n{}\nStay inside the declared effects. Report missing inputs without merging a branch or changing the plan.",serde_json::to_string(spec)?));
         }

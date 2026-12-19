@@ -11,7 +11,8 @@ pub(super) fn declared(idea: &str, path: &str) -> bool {
     let Some((kind, rest)) = rel.split_once('/') else {
         return false;
     };
-    !kind.is_empty() && rest.starts_with("evidence/") && rest.ends_with(".json")
+    (!kind.is_empty() && rest.starts_with("evidence/") && rest.ends_with(".json"))
+        || (kind == "models" && rest == "_reuse/decisions.json")
 }
 
 pub(super) fn stage(
@@ -87,6 +88,34 @@ mod tests {
             scope.required_files.push(link);
             assert!(stage(root, "idea-1", Role::AudioSound, &scope).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn captures_declared_model_reuse_decision_without_siblings() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        worktree::git(root, &["init", "-q"])?;
+        std::fs::write(root.join(".gitignore"), "_Staging/\n")?;
+        let folder = "_Staging/idea-15/models/_reuse";
+        std::fs::create_dir_all(root.join(folder))?;
+        let decision = format!("{folder}/decisions.json");
+        let inventory = format!("{folder}/inventory.json");
+        for path in [&decision, &inventory] {
+            std::fs::write(root.join(path), b"{}")?;
+        }
+        let mut scope = blueprint::TaskContract {
+            targets: vec![decision.clone()],
+            required_files: vec![decision.clone(), inventory],
+            ..Default::default()
+        };
+        assert!(stage(root, "idea-15", Role::UnitySystems, &scope).is_err());
+        stage(root, "idea-15", Role::Modeling3d, &scope)?;
+        let added = worktree::git(root, &["diff", "--cached", "--name-only"])?;
+        assert_eq!(added.trim(), decision);
+        scope.targets.clear();
+        scope.targets.push("Docs/".to_owned());
+        assert!(stage(root, "idea-15", Role::Modeling3d, &scope).is_err());
         Ok(())
     }
 }
