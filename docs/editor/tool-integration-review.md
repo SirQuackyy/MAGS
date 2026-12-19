@@ -485,7 +485,7 @@ Start from run or gameplay cohort. Keep spatial overlay and event density in vie
 
 #### Golden tests · `golden`
 
-Start from baseline and new capture. Keep expected, actual and image difference in view. Inspector covers threshold, renderer and revision.
+Start from baseline and new capture. Keep expected, actual and image difference in view. Inspector covers threshold, renderer and revision. The desktop Golden Compare panel opens the exact baseline, capture and difference beside Scene with shared zoom, pan and pixel inspection. Signed macOS fixture input verified view selection, return to Compare and rejection of a modified capture. The current run checks recorded capture bytes. Historical baseline and difference files have no recorded digest.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
