@@ -260,6 +260,19 @@ fn dressing_capture(root: &std::path::Path, response: studio_core::unity::Bridge
     Some(reader.decode().ok()?.to_rgba8())
 }
 
+fn dressing_image(image: Arc<RenderImage>, height: f32) -> Div {
+    div()
+        .relative()
+        .w_full()
+        .max_w(px(420.))
+        .h(px(height))
+        .flex_none()
+        .overflow_hidden()
+        .rounded_md()
+        .bg(rgb(BG))
+        .child(img(image).absolute().inset_0().size_full().object_fit(gpui::ObjectFit::Contain))
+}
+
 impl StudioApp {
     fn dressing_owner(&self) -> Option<Arc<Studio>> {
         self.backend.studio().filter(|studio| self.backend.engines.active()
@@ -594,12 +607,12 @@ impl StudioApp {
         }
         body
             .when_some(ui.map.clone(), |d, map| d.child(
-                img(map).w_full().max_w(px(420.)).h(px(166.)).object_fit(gpui::ObjectFit::Contain)
+                dressing_image(map, 166.)
             ))
             .children(self.dressing_placement(Some(scope), cx))
             .when_some(ui.capture.clone(), |d, image| d
                 .child(div().text_color(rgb(MUTED)).child("Unity camera still after Apply"))
-                .child(img(image).w_full().max_w(px(420.)).h(px(130.)).object_fit(gpui::ObjectFit::Contain)))
+                .child(dressing_image(image, 130.)))
     }
 
     pub(super) fn scene_dressing_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -819,20 +832,14 @@ impl StudioApp {
                 .child(seed))
             .child(sections.panel("Placement plan")
                 .child(legend)
-                .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .when_some(ui.map.clone(), |d, im| d.child(div().w_full().max_w(px(420.)).rounded_md().bg(rgb(BG)).p_0p5()
-                        .child(img(im).w_full().h(px(250.)).object_fit(gpui::ObjectFit::Contain)))),
-            )
+                .when_some(ui.map.clone(), |d, map| d.child(dressing_image(map, 210.)))
                 .children(placement)
                 .children(notes.into_iter().map(|n| div().text_xs().text_color(rgb(WARN)).child(n)))
                 .child(actions)
                 .when_some(ui.capture.clone(), |d, image| d.child(
                     div().w_full().max_w(px(420.)).flex().flex_col().gap_1()
                         .child(div().text_xs().text_color(rgb(MUTED)).child("Unity camera still after Apply"))
-                        .child(img(image).w_full().h(px(236.)).object_fit(gpui::ObjectFit::Contain))
+                        .child(dressing_image(image, 236.))
                 )))
             .child(sections.panel("Prop Sets").child(sets).child(kw_row))
     }
