@@ -32,7 +32,7 @@ pub struct Sheet {
     pub type_name: String,
     /// Project-relative CSV path (Design/balance/tables/<Type>.csv).
     pub csv_rel: String,
-    baseline: String,
+    baseline_csv: String,
     review: Option<BalanceReview>,
     pub original: Table,
     pub table: Table,
@@ -133,6 +133,24 @@ fn validation_csv(root: &Path, csv: &str) -> std::io::Result<(tempfile::NamedTem
         .ok_or_else(|| std::io::Error::other("Invalid validation filename"))?;
     let path = format!("Library/{name}");
     Ok((file, path))
+}
+
+fn write_balance_snapshot(path: &Path, csv: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| extension.eq_ignore_ascii_case("csv")),
+        "Choose a filename ending in .csv."
+    );
+    let dir = path.parent().ok_or_else(|| anyhow::anyhow!("Choose an existing destination folder."))?;
+    let mut draft = tempfile::NamedTempFile::new_in(dir)?;
+    draft.write_all(csv.as_bytes())?;
+    draft.as_file().sync_all()?;
+    match draft.persist_noclobber(path) {
+        Ok(_) => Ok(()),
+        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+            anyhow::bail!("That filename already exists. Choose a new name.")
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn opts(secs: u64) -> CallOptions {
@@ -272,7 +290,7 @@ impl StudioApp {
                 .as_array()
                 .map(|a| a.iter().map(|s| format!("{} ({})", s["column"].as_str().unwrap_or("?"), s["reason"].as_str().unwrap_or("?"))).collect())
                 .unwrap_or_default();
-            Ok::<_, String>((table, skipped, studio_core::golden::sha256_hex(csv.as_bytes())))
+            Ok::<_, String>((table, skipped, csv.to_owned()))
         });
         cx.spawn(async move |this, cx| {
             let r = h.await.unwrap_or_else(|e| Err(format!("worker failed: {e}")));
@@ -282,7 +300,7 @@ impl StudioApp {
                 }
                 app.balance.loading_types = false;
                 match r {
-                    Ok((table, skipped, baseline)) => {
+                    Ok((table, skipped, baseline_csv)) => {
                         app.balance.cell.update(cx, |input, cx| {
                             input.text.clear();
                             cx.notify();
@@ -291,7 +309,7 @@ impl StudioApp {
                             visit: Arc::new(()),
                             type_name: full,
                             csv_rel,
-                            baseline,
+                            baseline_csv,
                             review: None,
                             original: table.clone(),
                             table,
@@ -346,7 +364,7 @@ impl StudioApp {
             return;
         }
         let review = sh.review.take();
-        let baseline = sh.baseline.clone();
+        let baseline = studio_core::golden::sha256_hex(sh.baseline_csv.as_bytes());
         sh.busy = true;
         sh.result = None;
         sh.errors.clear();
@@ -449,7 +467,7 @@ impl StudioApp {
                         });
                         if !dry && docked {
                             if let Some((csv, table)) = v["csv"].as_str().and_then(|csv| dt::parse_csv(csv).ok().map(|table| (csv, table))) {
-                                sh.baseline = studio_core::golden::sha256_hex(csv.as_bytes());
+                                sh.baseline_csv = csv.to_owned();
                                 sh.original = table.clone();
                                 if sh.errors.is_empty() {
                                     sh.table = table;
@@ -464,6 +482,67 @@ impl StudioApp {
                         }
                     }
                     Err(e) => sh.errors.push(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn export_balance_snapshot(&mut self, cx: &mut Context<Self>) {
+        let Some(studio) = self.backend.studio() else { return };
+        let Some(sheet) = self.balance.sheet.as_mut() else { return };
+        if sheet.busy || !sheet.table.changes_since(&sheet.original).is_empty() {
+            return;
+        }
+        let visit = sheet.visit.clone();
+        let csv = sheet.baseline_csv.clone();
+        let owner = Arc::downgrade(&studio);
+        let root = &studio.paths.root;
+        let initial = root.join(dt::TABLES_DIR);
+        let folder = if initial.is_dir() { &initial } else { root };
+        let name = Path::new(&sheet.csv_rel).file_stem().and_then(|name| name.to_str()).unwrap_or("Balance");
+        let suggested = format!("{name}-snapshot.csv");
+        sheet.busy = true;
+        let destination = cx.prompt_for_new_path(folder, Some(&suggested));
+        cx.spawn(async move |this, cx| {
+            let destination = match destination.await {
+                Ok(result) => result,
+                Err(_) => Ok(None),
+            };
+            let worker = this.update(cx, |app, cx| {
+                if !app.balance_current(&owner) {
+                    return None;
+                }
+                let sheet = app.balance.sheet.as_mut().filter(|sheet| Arc::ptr_eq(&sheet.visit, &visit))?;
+                match destination {
+                    Ok(Some(path)) => Some(app.backend.rt.spawn_blocking(move || {
+                        write_balance_snapshot(&path, &csv).map(|()| file_name(&path))
+                    })),
+                    result => {
+                        sheet.busy = false;
+                        if let Err(error) = result {
+                            sheet.errors.push(format!("Could not choose a CSV destination: {error:#}"));
+                        }
+                        cx.notify();
+                        None
+                    }
+                }
+            });
+            let Ok(Some(worker)) = worker else { return };
+            let result = worker.await.map_err(anyhow::Error::from).and_then(|result| result);
+            let _ = this.update(cx, |app, cx| {
+                if !app.balance_current(&owner) {
+                    return;
+                }
+                let Some(sheet) = app.balance.sheet.as_mut().filter(|sheet| Arc::ptr_eq(&sheet.visit, &visit)) else { return };
+                sheet.busy = false;
+                match result {
+                    Ok(name) => {
+                        sheet.errors.clear();
+                        sheet.result = Some(format!("Exported Unity snapshot to {name}"));
+                    }
+                    Err(error) => sheet.errors.push(format!("Could not export snapshot: {error:#}")),
                 }
                 cx.notify();
             });
@@ -666,6 +745,10 @@ impl StudioApp {
                     this.import_sheet(false, cx);
                     cx.notify();
                 }))))
+                .when(docked && changes == 0, |d| d.child(button("sh-export", "Export snapshot…", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                    this.export_balance_snapshot(cx);
+                    cx.notify();
+                }))))
                 .when(docked && changes > 0 && sh.review.is_none(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Validate the draft to enable Apply.")))
                 .child(button("sh-revert", "Revert edits", WARN).on_click(cx.listener(|this, _, _, cx| {
                     if let Some(sh) = this.balance.sheet.as_mut() {
@@ -841,6 +924,20 @@ mod tests {
         assert_eq!(fmt_num(12.0), "12");
         assert_eq!(fmt_num(1.256), "1.26");
         assert_eq!(fmt_num(15234.7), "15235");
+    }
+
+    #[test]
+    fn balance_snapshot_preserves_exact_bytes_and_existing_files() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("balance.CSV");
+        let csv = "guid,path,label\n1,Assets/Foo.asset,\"a,b\"\n";
+        write_balance_snapshot(&path, csv).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), csv.as_bytes());
+        let error = write_balance_snapshot(&path, "other data").unwrap_err();
+        assert!(error.to_string().contains("already exists"));
+        assert_eq!(std::fs::read(&path).unwrap(), csv.as_bytes());
+        assert!(write_balance_snapshot(&folder.path().join("wrong.txt"), csv).is_err());
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
     }
 
     #[test]
