@@ -2598,3 +2598,9 @@ All 1,082 locked desktop tests, 1,363 studio-core unit tests, one studio-core in
 Product commit `93bcc981e6ec4d7202b3a0b9409424c282c43fa2`. Terrain drops out-of-order search replies and rejects stale or repeated import clicks. A result may only assign to the draft and project it came from. The signed macOS run used native pointer input in a disposable project with Unity disconnected. Ground materials found two local candidates, imported the exact clicked image, wrote one attribution entry, assigned the texture to Grass and cleared the search on a preset change, with Scene visible throughout. The request state test exercised out-of-order replies, double clicks and stale completion.
 
 All 1,083 locked desktop tests passed. See `pass100/terrain-texture-p118/{desktop.log,verified.json,grass-results.png,grass-assigned.png,after-preset.png}`. Signed payload SHA-256 `d5a6a947b9755b815c1b095df49cad4c854027c5a971829f1b9e84e891fbf7ff`. Coverage remains 129 of 175. Visual inspection before import and live Unity terrain build remain open.
+
+### Review Terrain texture samples before import · P119
+
+Product commit `d54dd3a1d9f6145e11a6ef57bea658de3da24d55`. Ground materials opens a bounded texture sample next to Scene on explicit click. Single and 2×2 views expose detail and repeat seams. Local files and ZIP entries read in place. Provider thumbnails are labeled. Preview and import use separate controls, and replies are scoped to the open draft and selected source.
+
+A signed macOS input run opened a loose fixture image, toggled tiling, closed the preview and opened a ZIP entry. The saved Scene crop changed by zero pixels. Neither preview wrote Project assets or attribution. All 1,084 locked desktop and 216 media tests passed, with 12 media tests ignored. See `pass100/terrain-texture-p119/{verified.json,tests.log,single.png,tiled.png,zipped.png}`. The live provider path remains untested. Coverage remains 129 of 175.
