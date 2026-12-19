@@ -160,7 +160,7 @@ Start from texture set, shader or selected mesh. Keep lit object, channel and sh
 | `material_library` | Filterable swatches by surface, license and render pipeline → material draft |
 | `shader_check` | Compiler messages by platform and source line → editor or shader preview |
 | `shader_create` | Source and render-pipeline validation with target path → stage shader |
-| `shader_preview` | Workflow opens the exact attached Unity render beside Scene and verifies the saved pixels on Refresh. Direct Materials, locked light and mesh A/B, diagnostics and staging remain open. |
+| `shader_preview` | Workflow opens the exact attached Unity render beside Scene and verifies the saved pixels on Refresh. Materials renders directly in the attached Edit Mode Editor. Locked light and mesh A/B, diagnostics and staging remain open. |
 | `texture_upscale` | Workflow and direct Materials both open ordered source/result comparisons beside Scene. At-scale image zoom and channel/mip A/B → Stage remain acceptance targets. |
 | `unity_create_material` | Swatch and exact texture/property bindings → staged Unity material |
 
