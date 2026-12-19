@@ -3028,3 +3028,9 @@ The combined locked desktop passed 1,114 tests, including exact Soak linking and
 The signed macOS dock replay moved Lighting from the bottom Tool dock into the Context dock while keeping the saved Scene visible. It rejected a late release after blur, persisted Materials in the originating dock and reopened both placements. The following named restore phase lost foreground focus before dispatch. Two targeted retries also stopped on the focus guard. See `pass100/dock-native-p177/input/{tabs-cross.log,tabs-cross-cold.log,tabs-cross-restored.log}` and `pass100/dock-native-p177/{retry-named,focus-named}/tabs-cross-restored.log`. The compilation overlapped unrelated source changes, so this is a payload-bound cross-dock receipt. Exact named restore through input remains open.
 
 Coverage remains 129 of 175. Exact desktop, native Soak recording input and live Soak verification remain open for this series.
+
+### Separate Android drafts from dispatch · P180
+
+Product changes `fb8b7c86` and `645e86bc` keep Android format and signing edits in an explicit Build Profiles draft. Save changes the known Android fields after comparing the last loaded values. Reload discards the draft and refreshes the profile read. Build Profiles and build dispatch use the same independent saved Android settings reader.
+
+The locked offline desktop suite passed all 1,114 tests on the integrated product. Four focused project-settings tests and five focused build-profile dispatch tests passed. Tests cover unrelated malformed publishing data, unknown Android fields and a draft whose saved fields have changed. See `pass100/android-draft-p180/{integrated-source.sha,desktop.log,core.log,dispatch.log}`. A signed pointer replay, installed Android runner and distribution signing are separate checks.
