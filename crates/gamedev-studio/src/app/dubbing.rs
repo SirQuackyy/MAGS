@@ -39,6 +39,8 @@ pub struct DubUi {
     status: Option<String>,
     player: Option<studio_media::player::AudioPlayer>,
     playing: Option<String>,
+    playback_error: Option<String>,
+    selected_line: Option<(String, String)>,
     show_all: bool,
 }
 
@@ -150,21 +152,95 @@ impl StudioApp {
 
     fn dub_play(&mut self, rel: &str) {
         let Some(s) = self.backend.studio() else { return };
+        if !self.dub_ui.owner.as_ref().is_some_and(|owner| owner.ptr_eq(&Arc::downgrade(&s))) {
+            return;
+        }
+        self.dub_stop();
+        let path = s.paths.root.canonicalize().and_then(|root| {
+            let path = root.join(rel).canonicalize()?;
+            if !path.starts_with(&root) || !path.is_file() {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "file is outside the project or is not a recording"));
+            }
+            Ok(path)
+        });
+        let Ok(path) = path else {
+            self.dub_ui.playback_error = Some("Recording unavailable inside the current project. Refresh the preview to check for changes.".into());
+            return;
+        };
         if self.dub_ui.player.is_none() {
             match studio_media::player::AudioPlayer::new() {
                 Ok(p) => self.dub_ui.player = Some(p),
                 Err(e) => {
-                    self.dub_ui.status = Some(format!("playback unavailable: {e:#}"));
+                    self.dub_ui.playback_error = Some(format!("Playback unavailable: {e:#}"));
                     return;
                 }
             }
         }
         if let Some(p) = self.dub_ui.player.as_mut() {
-            match p.play(&s.paths.root.join(rel), false) {
+            match p.play(&path, false) {
                 Ok(()) => self.dub_ui.playing = Some(rel.to_owned()),
-                Err(e) => self.dub_ui.status = Some(format!("{e:#}")),
+                Err(e) => self.dub_ui.playback_error = Some(format!("Could not play the recording: {e:#}")),
             }
         }
+    }
+
+    fn dub_stop(&mut self) {
+        if let Some(player) = self.dub_ui.player.as_mut() {
+            player.stop();
+        }
+        self.dub_ui.playing = None;
+        self.dub_ui.playback_error = None;
+    }
+
+    fn dub_line_preview(&self, row: &dubbing::Row, cell: &dubbing::Cell, cx: &mut Context<Self>) -> impl IntoElement {
+        let text = self.dub_ui.translations.as_ref()
+            .and_then(|lines| lines.get(&row.line_id))
+            .and_then(|line| line.get(&cell.locale))
+            .filter(|s| !s.trim().is_empty());
+        let source = row.source_clip.clone();
+        let dub = cell.path.clone();
+        let comparison = |label: String, text: Option<&str>, empty: &'static str| {
+            let text = text.map(|s| {
+                let mut chars = s.chars();
+                let mut shown: String = chars.by_ref().take(1200).collect();
+                if chars.next().is_some() {
+                    shown.push('…');
+                }
+                shown
+            });
+            div().flex_1().min_w_0().p_2().rounded_md().bg(rgb(PANEL))
+                .child(div().text_xs().text_color(rgb(MUTED)).child(label))
+                .child(div().text_sm().text_color(rgb(if text.is_some() { TEXT } else { MUTED }))
+                    .child(text.unwrap_or_else(|| empty.into())))
+        };
+        div().flex().flex_col().gap_2().p_2().rounded_md().bg(rgb(PANEL2)).border_1().border_color(rgb(BORDER))
+            .when_some(self.dub_ui.playback_error.clone(), |card, error| card.child(div().text_xs().text_color(rgb(WARN)).child(error)))
+            .child(div().flex().flex_wrap().gap_2().items_center()
+                .child(div().text_sm().text_color(rgb(TEXT)).child(format!("{} · {}", row.speaker, row.line_id)))
+                .child(chip(cell.status.label(), status_color(cell.status)))
+                .when_some(cell.ratio, |header, ratio| header.child(chip(format!("{:+.0}% vs source", (ratio - 1.0) * 100.0), MUTED))))
+            .child(div().flex().gap_2()
+                .child(comparison("Source dialogue".into(), Some(&row.text), "No source text"))
+                .child(comparison(format!("{} translation", cell.locale), text.map(String::as_str), "No saved translation")))
+            .when_some(cell.note.clone(), |card, note| card.child(div().text_xs().text_color(rgb(WARN)).child(note)))
+            .child(div().flex().flex_wrap().gap_2().items_center()
+                .when_some(source, |bar, path| bar.child(button("dub-line-source", "Play source", MUTED)
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.dub_play(&path);
+                        cx.notify();
+                    }))))
+                .when(row.source_clip.is_none(), |bar| bar.child(div().text_xs().text_color(rgb(MUTED)).child("No source recording")))
+                .when_some(dub, |bar, path| bar.child(button("dub-line-localized", "Play localized clip", ACCENT)
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.dub_play(&path);
+                        cx.notify();
+                    }))))
+                .when(cell.path.is_none(), |bar| bar.child(div().text_xs().text_color(rgb(MUTED)).child("No localized recording")))
+                .when(self.dub_ui.playing.is_some(), |bar| bar.child(button("dub-line-stop", "Stop audio", MUTED)
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.dub_stop();
+                        cx.notify();
+                    })))))
     }
 
     fn dub_set_method(&mut self, m: DubMethod, cx: &mut Context<Self>) {
@@ -390,6 +466,11 @@ impl StudioApp {
             );
         }
         let playing = ui.playing.clone();
+        if ui.selected_line.is_none() {
+            if let Some(error) = &ui.playback_error {
+                root = root.child(div().text_xs().text_color(rgb(WARN)).child(error.clone()));
+            }
+        }
         for (i, it) in pending.items.iter().take(40).enumerate() {
             let flagged = !it.flags.is_empty();
             let (src, dub, id_a, loc_a, id_r, loc_r) = (it.source_clip.clone(), it.staged.clone(), it.line_id.clone(), it.locale.clone(), it.line_id.clone(), it.locale.clone());
@@ -450,30 +531,27 @@ impl StudioApp {
             );
             for (ri, r) in rows.iter().enumerate() {
                 let mut row = div().flex().gap_1().items_center().child(div().w(gpui::px(220.)).text_xs().text_color(rgb(TEXT)).truncate().child(format!("{} · {}: {}", r.line_id, r.speaker, r.text)));
+                let mut selected_cell = None;
                 for (ci, c) in r.cells.iter().enumerate() {
-                    let path = c.path.clone();
-                    let note = c.note.clone();
-                    let mut cell = div()
-                        .id(SharedString::from(format!("dub-c-{ri}-{ci}")))
-                        .w(gpui::px(64.))
-                        .px_1()
-                        .rounded_md()
-                        .bg(rgb(status_color(c.status)))
-                        .text_xs()
-                        .text_color(rgb(BG))
-                        .child(status_short(c.status));
-                    if let Some(p) = path {
-                        cell = cell.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                            this.dub_play(&p);
-                            if let Some(n) = &note {
-                                this.dub_ui.status = Some(n.clone());
-                            }
-                            cx.notify();
-                        }));
+                    let key = (r.line_id.clone(), c.locale.clone());
+                    let selected = ui.selected_line.as_ref() == Some(&key);
+                    if selected {
+                        selected_cell = Some(c);
                     }
-                    row = row.child(cell);
+                    row = row.child(button(
+                        SharedString::from(format!("dub-c-{ri}-{ci}")),
+                        status_short(c.status),
+                        if selected { ACCENT } else { status_color(c.status) },
+                    ).w(gpui::px(64.)).on_click(cx.listener(move |app, _, _, cx| {
+                        app.dub_stop();
+                        app.dub_ui.selected_line = (app.dub_ui.selected_line.as_ref() != Some(&key)).then(|| key.clone());
+                        cx.notify();
+                    })));
                 }
                 root = root.child(row);
+                if let Some(cell) = selected_cell {
+                    root = root.child(self.dub_line_preview(r, cell, cx));
+                }
             }
             if m.rows.len() > 40 {
                 root = root.child(button("dub-more", if show_all { "Show fewer" } else { "Show all lines" }, MUTED).on_click(cx.listener(|this, _, _, cx| {
