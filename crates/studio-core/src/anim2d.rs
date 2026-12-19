@@ -521,6 +521,8 @@ pub struct ProcessReport {
     pub pivot: [f32; 2],
     pub palette: usize,
     pub keyed_background: bool,
+    #[serde(skip)]
+    pub snapshot_ready: bool,
 }
 
 /// Base sprite's opaque height (target frame height when the spec sets none).
@@ -529,7 +531,7 @@ pub fn base_height(base: &RgbaImage) -> Result<u32> {
 }
 
 /// Raw images (one strip, or one image per frame) → aligned, palette-locked frames on disk.
-pub fn process_frames(root: &Path, spec: &Anim2dSpec, action: &Action, raw: &[RgbaImage], base: &RgbaImage) -> Result<ProcessReport> {
+pub fn process_frames(root: &Path, spec: &Anim2dSpec, action: &Action, raw: &[RgbaImage], base: &RgbaImage, snapshot: Option<&Path>) -> Result<ProcessReport> {
     let mut keyed = false;
     let mut cells: Vec<RgbaImage> = if raw.len() == 1 && action.frames > 1 {
         let mut strip = raw[0].clone();
@@ -554,24 +556,46 @@ pub fn process_frames(root: &Path, spec: &Anim2dSpec, action: &Action, raw: &[Rg
     let aligned = media::align(&cells, spec.pivot, 8, 1)?;
     let palette = if spec.palette_lock { media::extract_palette(base, spec.palette_max as usize) } else { vec![] };
     let dir = root.join(frames_dir_rel(&spec.name, &action.name));
-    if dir.is_dir() {
-        for old in frames_on_disk(root, &spec.name, &action.name) {
-            let _ = std::fs::remove_file(old);
-        }
-    }
     std::fs::create_dir_all(&dir)?;
-    let mut frames = vec![];
-    for (i, f) in aligned.frames.iter().enumerate() {
-        let out = if palette.is_empty() { f.clone() } else { media::palette_lock(f, &palette)? };
-        let rel = frame_rel(&spec.name, &action.name, i);
-        studio_media::sprite_ops::save_png(&out, &root.join(&rel))?;
-        frames.push(rel);
+    let processed = tempfile::Builder::new().prefix(".processed-").tempdir_in(&dir)?;
+    let mut frames = Vec::with_capacity(aligned.frames.len());
+    let mut snapshot_ready = snapshot.is_some();
+    for (i, frame) in aligned.frames.iter().enumerate() {
+        let out = if palette.is_empty() { frame.clone() } else { media::palette_lock(frame, &palette)? };
+        let relative = frame_rel(&spec.name, &action.name, i);
+        let file = Path::new(&relative).file_name().context("Missing processed frame name")?;
+        let private = processed.path().join(file);
+        studio_media::sprite_ops::save_png(&out, &private)?;
+        if let Some(snapshot) = snapshot.filter(|_| snapshot_ready) {
+            if let Err(error) = std::fs::copy(&private, snapshot.join(file)) {
+                tracing::warn!(%error, "Could not retain the processed frame for preview");
+                snapshot_ready = false;
+            }
+        }
+        frames.push(relative);
     }
-    Ok(ProcessReport { action: action.name.clone(), frames, cell: [aligned.cell.0, aligned.cell.1], pivot: aligned.pivot, palette: palette.len(), keyed_background: keyed })
+    let outputs: Vec<_> = frames.iter().map(|frame| root.join(frame)).collect();
+    let previous = frames_on_disk(root, &spec.name, &action.name);
+    for file in &outputs {
+        let name = file.file_name().context("Missing processed frame name")?;
+        std::fs::rename(processed.path().join(name), file)?;
+    }
+    for obsolete in previous.into_iter().filter(|file| !outputs.contains(file)) {
+        let _ = std::fs::remove_file(obsolete);
+    }
+    Ok(ProcessReport {
+        action: action.name.clone(),
+        frames,
+        cell: [aligned.cell.0, aligned.cell.1],
+        pivot: aligned.pivot,
+        palette: palette.len(),
+        keyed_background: keyed,
+        snapshot_ready,
+    })
 }
 
 /// Re-run alignment + palette lock from the kept raw images (free).
-pub fn reprocess(root: &Path, spec: &Anim2dSpec, action: &str) -> Result<ProcessReport> {
+pub fn reprocess(root: &Path, spec: &Anim2dSpec, action: &str, snapshot: Option<&Path>) -> Result<ProcessReport> {
     let a = spec.actions.iter().find(|x| x.name == action).with_context(|| format!("no action `{action}`"))?;
     let base = studio_media::sprite_ops::load(&root.join(&spec.base))?;
     let strip = root.join(raw_rel(&spec.name, action, 0));
@@ -580,11 +604,11 @@ pub fn reprocess(root: &Path, spec: &Anim2dSpec, action: &str) -> Result<Process
     } else {
         (1..=a.frames as usize).map(|i| studio_media::sprite_ops::load(&root.join(raw_rel(&spec.name, action, i)))).collect::<Result<_>>().with_context(|| format!("no raw images for `{action}` — generate it first"))?
     };
-    process_frames(root, spec, a, &raw, &base)
+    process_frames(root, spec, a, &raw, &base, snapshot)
 }
 
 /// Generate one action with the API (blocking), keep the raw image(s) + provenance, then process.
-pub fn generate_action(root: &Path, spec: &Anim2dSpec, action: &str, key: &str, model: &str, quality: &str, style: Option<&studio_media::imagegen::StyleHints>) -> Result<ProcessReport> {
+pub fn generate_action(root: &Path, spec: &Anim2dSpec, action: &str, key: &str, model: &str, quality: &str, style: Option<&studio_media::imagegen::StyleHints>, snapshot: Option<&Path>) -> Result<ProcessReport> {
     use studio_media::{imageedit, imagegen};
     let plan = gen_plan(spec, &[action.to_owned()])?;
     let a = spec.actions.iter().find(|x| x.name == action).unwrap();
@@ -609,7 +633,7 @@ pub fn generate_action(root: &Path, spec: &Anim2dSpec, action: &str, key: &str, 
         std::fs::write(abs.with_extension("provenance.json"), serde_json::to_vec_pretty(&prov)?)?;
         raws.push(image::load_from_memory(&g.png[0])?.to_rgba8());
     }
-    process_frames(root, spec, a, &raws, &base)
+    process_frames(root, spec, a, &raws, &base, snapshot)
 }
 
 // ------------------------------------------------------------------ spritesheet
@@ -940,7 +964,7 @@ mod tests {
                 }
             }
         }
-        let r = process_frames(root.path(), &spec, &spec.actions[0], &[strip], &base).unwrap();
+        let r = process_frames(root.path(), &spec, &spec.actions[0], &[strip], &base, None).unwrap();
         assert_eq!(r.frames.len(), 4);
         assert!(r.keyed_background);
         let mut bottoms = vec![];

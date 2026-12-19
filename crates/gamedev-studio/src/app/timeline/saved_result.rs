@@ -198,6 +198,8 @@ impl StudioApp {
                 (false, PreviewKind::Sprite) => "Inspect sprite output",
                 (true, PreviewKind::AnimationSheet) => "Opening animation sheet…",
                 (false, PreviewKind::AnimationSheet) => "Inspect animation sheet",
+                (true, PreviewKind::AnimationFrames) => "Opening animation frames…",
+                (false, PreviewKind::AnimationFrames) => "Inspect animation frames",
                 (true, _) => "Opening capture…",
                 (false, _) => "Inspect saved capture",
             };

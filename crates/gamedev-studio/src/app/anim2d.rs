@@ -217,7 +217,7 @@ impl StudioApp {
                     let acts = if actions.is_empty() { spec.actions.iter().map(|a| a.name.clone()).collect() } else { actions };
                     let mut n = 0;
                     for a in &acts {
-                        n += anim2d::generate_action(&root, &spec, a, &key, studio_media::imagegen::DEFAULT_MODEL, "medium", hints.as_ref())?.frames.len();
+                        n += anim2d::generate_action(&root, &spec, a, &key, studio_media::imagegen::DEFAULT_MODEL, "medium", hints.as_ref(), None)?.frames.len();
                     }
                     anyhow::Ok((acts, n))
                 })
@@ -240,7 +240,7 @@ impl StudioApp {
         self.anim2d_ui.busy = Some("re-processing…");
         self.run_bg(
             "anim2d",
-            async move { tokio::task::spawn_blocking(move || anim2d::reprocess(&root, &spec, &action)).await? },
+            async move { tokio::task::spawn_blocking(move || anim2d::reprocess(&root, &spec, &action, None)).await? },
             cx,
             |app, r: anim2d::ProcessReport| {
                 app.anim2d_ui.busy = None;
