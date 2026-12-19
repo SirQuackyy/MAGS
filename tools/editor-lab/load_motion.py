@@ -22,8 +22,10 @@ def require(condition, description):
 # hierarchy and serialization. No scripts, asset creation, colliders or Undo.
 GUARD = """
 var scene = SceneManager.GetActiveScene();
+var project = System.IO.Path.GetDirectoryName(Application.dataPath);
 if (EditorApplication.isPlayingOrWillChangePlaymode || scene.path != "Assets/North Pier.unity"
-    || SceneManager.sceneCount != 2 || !System.IO.File.Exists(".mags-disposable"))
+    || SceneManager.sceneCount != 2
+    || !System.IO.File.Exists(System.IO.Path.Combine(project, ".mags-disposable")))
     throw new InvalidOperationException("Requires Pier in Edit Mode");
 string tagName = "MAGS lab load __OWNER__";
 // HideAndDontSave objects can be outside all loaded scenes. Match the random
