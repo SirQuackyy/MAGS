@@ -135,6 +135,11 @@ impl Session<'_> {
                     )?;
                     let measured = if edge == "tabs" { "start" } else { step };
                     let (mut row, pos) = self.owner.sample(s, w, &mut gesture, measured)?;
+                    let e = &s.editor;
+                    row["frontTabs"] = json!(e
+                        .dock
+                        .remembered_pages(e.mode, e.layouts.tools[e.mode as usize])
+                        .map(|tab| tab.map(|tab| nav::meta(tab).id)));
                     if cycle::enabled(self.phase) {
                         let mut map = s.editor.lab_targets.borrow_mut();
                         row["vfx"] = json!(["layout-open-vfx", "layout-forget-vfx"]

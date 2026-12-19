@@ -30,7 +30,12 @@ def script(phase):
 def named(layout):
     return dict(version=1, rows=[dict(name="Art desk", mode="Studio", activeTool="materials", ratios=layout["ratios"][0],
                 tool=layout["tools"][0], swapped=layout["swapped"][0], stacked=layout["stacked"][0],
-                windows=layout["windows"][0])])
+                windows=layout["windows"][0], frontTabs=["materials"] + [None]*6)])
+
+
+def check_restored_front(row, shelf):
+    need(row["frontTabs"] == shelf["rows"][0]["frontTabs"],
+         "Named restore did not restore the front tabs")
 
 
 def marks(row, ids, where):
@@ -83,6 +88,8 @@ def verify(phase, rows, previous, keys):
             layout["tools"][0]["tabs"] = list(ids)
         if step == "saved":
             shelf = named(layout)
+        if step in ("saved", "restored"):
+            check_restored_front(row, shelf)
         need(row["named"] == shelf and row["layout"] == row["saved"] == layout,
              f"Unexpected change to the layout, saved IDs or shelf at {where}")
         stamp = row["modified"]
@@ -210,6 +217,7 @@ def keyboard_transfer(args, binary, out, root, previous, exe, before):
          and restored[-1]["saved"] == before_layout and restored[-1]["named"] == previous["named"]
          and restored[-1]["page"] == previous["named"]["rows"][0]["activeTool"],
          "Keyboard restore changed the saved layout")
+    check_restored_front(restored[-1], previous["named"])
     need(base.files(root) == before and base.digest(binary) == exe, "Project or build changed")
     print("Passed keyboard transfer preview, cancellation, apply, restart and named restore")
     return dict(canceled=True, applied=True, coldReopen=True, namedRestore=True)
@@ -260,6 +268,7 @@ def pointer_reorder(args, binary, out, root, previous, exe, before, cross=False,
         need(restored[-1]["named"] == previous["named"] and base.files(root) == before
              and restored[-1]["page"] == previous["named"]["rows"][0]["activeTool"],
              "Named restore changed its source or the project")
+        check_restored_front(restored[-1], previous["named"])
         print("Passed cross-panel drag, stale release, cold reopen and named restore")
         group = "lower" if lower else "context"
         return dict(tool=final["tabs"], rejectedLateRelease=True, coldReopen=True, namedRestore=True,

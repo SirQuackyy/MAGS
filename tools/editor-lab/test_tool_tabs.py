@@ -48,6 +48,8 @@ def make():
                        tabs=hits[:n]+[None]*(4-n), position=targets.get(step), overlay=overlay if shown else [None]*4,
                        center=center if edge == "center" and shown else None,
                        kept=center if edge == "duplicate" and shown else None)
+            if step in ("saved", "restored"):
+                row["frontTabs"] = deepcopy(named["rows"][0]["frontTabs"])
             if step in tabs.HITS:
                 i = tabs.HITS[step]
                 row.update(id=tabs.MARKS[i], position=tabs.center(hits[i]))
@@ -80,6 +82,7 @@ class ToolTabs(unittest.TestCase):
             ("tabs-cold", "remove-materials", {"id": "layout-open-materials"}),
             ("tabs-pair", "switch-lighting", {"position": [700, 555]}),
             ("tabs-cold", "restored", {"tabs": [None]*4}),
+            ("tabs-cold", "restored", {"frontTabs": ["lighting"] + [None]*6}),
         ]:
             with self.subTest(phase=phase, step=step), self.assertRaises(ValueError):
                 initial, phases = make()
