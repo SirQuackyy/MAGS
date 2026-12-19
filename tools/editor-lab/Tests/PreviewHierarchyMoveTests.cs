@@ -13,7 +13,7 @@ using Object = UnityEngine.Object;
 public sealed class PreviewHierarchyMoveTests
 {
     static readonly BindingFlags Static = BindingFlags.Static | BindingFlags.NonPublic;
-    Scene original, scene;
+    Scene scene;
     string path;
     Object[] selection;
     GameObject shelf, lamp, twin, destination, unrelated;
@@ -40,10 +40,12 @@ public sealed class PreviewHierarchyMoveTests
     {
         if (!File.Exists(".mags-disposable") || !File.Exists("Assets/Editor/PierLab.cs"))
             Assert.Ignore("Disposable North Pier only.");
-        original = SceneManager.GetActiveScene();
+        var scratch = SceneManager.GetActiveScene();
+        Assert.IsTrue(scratch.IsValid() && scratch.isLoaded && !scratch.isDirty &&
+            scratch.rootCount == 0 && string.IsNullOrEmpty(scratch.path) &&
+            !EditorSceneManager.IsPreviewScene(scratch));
         selection = Selection.objects;
-        scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
-        Assert.IsTrue(SceneManager.SetActiveScene(scene));
+        scene = scratch;
         shelf = Add("Shelf");
         shelf.transform.position = new Vector3(4, 1, 2);
         lamp = Add("Lantern", shelf);
@@ -64,9 +66,8 @@ public sealed class PreviewHierarchyMoveTests
         if (!scene.IsValid()) return;
         if (undoGroup > 0) Undo.RevertAllDownToGroup(undoGroup);
         Selection.objects = selection;
-        if (original.IsValid() && original.isLoaded) SceneManager.SetActiveScene(original);
-        EditorSceneManager.CloseScene(scene, true);
-        if (path != null) Assert.IsTrue(AssetDatabase.DeleteAsset(path));
+        if (scene.isLoaded) EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+        if (path != null && File.Exists(path)) Assert.IsTrue(AssetDatabase.DeleteAsset(path));
     }
 
     JObject Request(string mode, GameObject target = null)
