@@ -1284,7 +1284,7 @@ Pick a source → create variant → compare geometry and appearance → inspect
 
 Select a sprite or screen → preview sizes → inspect layout → compare → stage
 
-- [ ] Pixel grid, alpha, channel masks, nine-slice, atlas bleed, safe areas, localization stress and keyboard focus order. UI Flow now previews a draft wireframe and named layout findings beside Scene. Native pointer input covered 1920×1080, 2560×1080 and stale-draft recovery. Actual Unity typography, device sizes and focus order remain open. See `pass100/ui-flow-layout-p135`.
+- [ ] Pixel grid, alpha, channel masks, nine-slice, atlas bleed, safe areas, localization stress and keyboard focus order. UI Flow now previews a draft wireframe and named layout findings beside Scene. Native pointer input covered 1920×1080, 2560×1080 and stale-draft recovery. The Accessibility panel also compares a saved screenshot with each color-vision mode beside Scene. Actual Unity typography, device sizes and focus order remain open. See `pass100/ui-flow-layout-p135` and `pass100/accessibility-compare-p136`.
 - [ ] Inspect smallest and largest supported sizes and a long translation. Confirm transparent edges and tab order.
 
 ### Animation and rigging
