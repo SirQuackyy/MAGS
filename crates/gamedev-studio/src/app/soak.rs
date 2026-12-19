@@ -1,6 +1,7 @@
 //! Soak tab: hours-long test sessions with live memory / frame-time / object-count charts and the
 //! findings (leaks, drift, error bursts, crashes) of every run.
 
+mod history;
 mod timeline;
 
 use super::StudioApp;
@@ -12,6 +13,7 @@ use studio_core::engine::Studio;
 use studio_core::events::Level;
 use studio_core::soak::{self, FindingKind, RunStatus, Severity, SoakEvent, SoakMode, SoakOptions, SoakRun, SoakSample};
 
+use self::history::{History, Selection};
 use self::timeline::{Series, Span};
 
 const CHART_H: f32 = 54.0;
@@ -23,15 +25,15 @@ pub struct SoakUi {
     seed: i64,
     replay: Option<String>,
     runs: Vec<SoakRun>,
-    selected: Option<String>,
-    exact_recording: bool,
+    selection: Selection,
     samples: Vec<SoakSample>,
     samples_available: bool,
     events: Vec<SoakEvent>,
     owner: Owner<Studio>,
     focused_finding: Option<usize>,
     samples_for: Option<(String, i64)>,
-    loaded_ms: i64,
+    loaded_ms: Option<i64>,
+    loading_history: bool,
     pending_start: Option<Arc<()>>,
     message: Option<(u32, String)>,
     tick_scheduled: bool,
@@ -46,15 +48,15 @@ impl Default for SoakUi {
             seed: 1,
             replay: None,
             runs: Vec::new(),
-            selected: None,
-            exact_recording: false,
+            selection: Selection::default(),
             samples: Vec::new(),
             samples_available: false,
             events: Vec::new(),
             owner: Owner::default(),
             focused_finding: None,
             samples_for: None,
-            loaded_ms: 0,
+            loaded_ms: None,
+            loading_history: false,
             pending_start: None,
             message: None,
             tick_scheduled: false,
@@ -131,64 +133,53 @@ fn chart(id: &str, title: &str, unit: &str, series: &Series, color: u32) -> Div 
 }
 
 impl StudioApp {
-    pub(super) fn select_recorded_soak(&mut self, id: &str) {
-        let studio = self.backend.studio();
-        if !self.soak_ui.owner.owns(studio.as_ref()) {
-            self.soak_ui = SoakUi::default();
-            self.soak_ui.owner.bind(studio.as_ref());
-        }
-        self.soak_ui.exact_recording = true;
-        self.soak_ui.selected = Some(id.to_owned());
-        self.soak_ui.focused_finding = None;
-        self.refresh_soak(true);
+    pub(super) fn select_recorded_soak(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.bind_soak();
+        self.soak_ui.select(id.to_owned(), true);
+        self.refresh_soak(cx);
     }
 
-    fn refresh_soak(&mut self, force: bool) {
-        let now = studio_core::db::now_ms();
+    fn bind_soak(&mut self) {
         let studio = self.backend.studio();
-        let root = studio.as_ref().map(|s| s.paths.root.as_path());
         if !self.soak_ui.owner.owns(studio.as_ref()) {
             self.soak_ui = SoakUi::default();
             self.soak_ui.owner.bind(studio.as_ref());
         }
-        let live = root.is_some_and(soak::running_in);
-        if !force && now - self.soak_ui.loaded_ms < if live { 2000 } else { 5000 } {
+    }
+
+    fn refresh_soak(&mut self, cx: &mut Context<Self>) {
+        self.bind_soak();
+        let Some(studio) = self.backend.studio() else { return };
+        let ui = &mut self.soak_ui;
+        let now = studio_core::db::now_ms();
+        let interval = if soak::running_in(&studio.paths.root) { 2000 } else { 5000 };
+        if ui.loading_history || ui.loaded_ms.is_some_and(|last| now - last < interval) {
             return;
         }
-        self.soak_ui.loaded_ms = now;
-        let Some(s) = studio else { return };
-        self.soak_ui.runs = s.soak_runs();
-        if let Some(cur) = soak::current_run_id_in(&s.paths.root) {
-            if self.soak_ui.selected.is_none() {
-                self.soak_ui.selected = Some(cur);
-            }
-        }
-        if !self.soak_ui.exact_recording && self.soak_ui.selected.as_ref()
-            .is_none_or(|id| !self.soak_ui.runs.iter().any(|r| &r.id == id))
-        {
-            self.soak_ui.selected = self.soak_ui.runs.first().map(|r| r.id.clone());
-        }
-        if let Some(run) = self.soak_ui.selected.as_ref().and_then(|id| self.soak_ui.runs.iter().find(|r| &r.id == id)) {
-            // re-read while running; once finished only when the selection changes
-            let stamp = run.finished_ms.unwrap_or(now);
-            let key = (run.id.clone(), stamp);
-            let changed = self.soak_ui.samples_for.as_ref().is_none_or(|(id, _)| id != &run.id);
-            if changed {
-                self.soak_ui.focused_finding = None;
-            }
-            if force || run.status == RunStatus::Running || self.soak_ui.samples_for.as_ref() != Some(&key) {
-                let data = s.soak_samples(run);
-                self.soak_ui.samples_available = data.is_ok();
-                (self.soak_ui.samples, self.soak_ui.events) = data.unwrap_or_default();
-                self.soak_ui.samples_for = Some(key);
-            }
-        } else {
-            self.soak_ui.samples.clear();
-            self.soak_ui.samples_available = false;
-            self.soak_ui.events.clear();
-            self.soak_ui.samples_for = None;
-            self.soak_ui.focused_finding = None;
-        }
+        ui.loading_history = true;
+        let request = ui.selection.clone();
+        let cached = ui.samples_for.clone();
+        cx.spawn(async move |this, cx| {
+            let source = Arc::downgrade(&studio);
+            let selection = request.clone();
+            let history = cx.background_executor().spawn(async move {
+                History::read(&studio, selection, cached)
+            }).await;
+            let _ = this.update(cx, |app, cx| {
+                let active = app.backend.studio();
+                let ui = &mut app.soak_ui;
+                if !ui.owner.owns(active.as_ref())
+                    || !active.as_ref().is_some_and(|studio| source.ptr_eq(&Arc::downgrade(studio)))
+                {
+                    return;
+                }
+                ui.loading_history = false;
+                if ui.selection.matches(&request) {
+                    ui.install_history(history, now);
+                }
+                cx.notify();
+            });
+        }).detach();
     }
 
     fn soak_start_now(&mut self, cx: &mut Context<Self>) {
@@ -218,29 +209,36 @@ impl StudioApp {
             app.soak_ui.pending_start = None;
             match r {
                 Ok(id) => {
-                    app.soak_ui.exact_recording = false;
-                    app.soak_ui.selected = Some(id.clone());
+                    app.soak_ui.select(id.clone(), false);
                     app.soak_ui.message = Some((ACCENT, format!("soak test {id} started — leave it running; this tab updates live")));
                 }
                 Err(e) => app.soak_ui.message = Some((ERR, format!("{e:#}"))),
             }
-            app.refresh_soak(true);
+            app.soak_ui.loaded_ms = None;
         });
     }
 
     pub(super) fn soak_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = self.nav.sections.clone();
-        self.refresh_soak(false);
+        self.refresh_soak(cx);
         // Schedule refreshes only for the active project's session.
-        let live = self.backend.studio().is_some_and(|s| soak::running_in(&s.paths.root));
-        if live && !self.soak_ui.tick_scheduled {
+        let active = self.backend.studio();
+        let live = active.as_ref().is_some_and(|s| soak::running_in(&s.paths.root));
+        if let Some(active) = active.as_ref().filter(|_| live && !self.soak_ui.tick_scheduled) {
+            let source = Arc::downgrade(active);
             // keep the live charts moving while the tab is open (one pending tick at a time)
             self.soak_ui.tick_scheduled = true;
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(std::time::Duration::from_millis(2000)).await;
                 let _ = this.update(cx, |app, cx| {
-                    app.soak_ui.tick_scheduled = false;
-                    cx.notify();
+                    let active = app.backend.studio();
+                    if active.as_ref().is_some_and(|active| source.ptr_eq(&Arc::downgrade(active)))
+                        && app.soak_ui.owner.owns(active.as_ref())
+                    {
+                        app.soak_ui.tick_scheduled = false;
+                        app.refresh_soak(cx);
+                        cx.notify();
+                    }
                 });
             })
             .detach();
@@ -321,7 +319,7 @@ impl StudioApp {
             _ => None,
         };
 
-        let sel = ui.selected.as_ref().and_then(|id| ui.runs.iter().find(|r| &r.id == id)).cloned();
+        let sel = ui.selection.run.as_ref().and_then(|id| ui.runs.iter().find(|r| &r.id == id)).cloned();
         let samples = &ui.samples;
         let recorded = Span::recorded(samples, &ui.events);
         let has_timeline = !samples.is_empty() || !ui.events.is_empty();
@@ -356,7 +354,7 @@ impl StudioApp {
             .take(20)
             .enumerate()
             .map(|(i, r)| {
-                let on = ui.selected.as_deref() == Some(r.id.as_str());
+                let on = ui.selection.run.as_deref() == Some(r.id.as_str());
                 let (label, color) = status_label(r.status);
                 let worst = r.analysis.as_ref().and_then(|a| a.worst());
                 let id = r.id.clone();
@@ -374,9 +372,13 @@ impl StudioApp {
                     .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} · {}", r.options.mode.label(), soak::fmt_dur(r.options.duration_min as f64 * 60.0))))
                     .when_some(worst, |d, w| d.child(chip(format!("worst: {w:?}").to_lowercase(), sev_color(w))))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.soak_ui.exact_recording = false;
-                        this.soak_ui.selected = Some(id.clone());
-                        this.refresh_soak(true);
+                        if !this.soak_ui.owner.owns(this.backend.studio().as_ref())
+                            || !this.soak_ui.runs.iter().any(|run| run.id == id)
+                        {
+                            return;
+                        }
+                        this.soak_ui.select(id.clone(), false);
+                        this.refresh_soak(cx);
                         cx.notify();
                     }))
             })
@@ -409,7 +411,7 @@ impl StudioApp {
                                     .tooltip(super::perf::tip(format!("{} to {}", soak::fmt_dur(f.t_start), soak::fmt_dur(f.t_end))))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if this.soak_ui.owner.owns(this.backend.studio().as_ref())
-                                            && this.soak_ui.selected.as_deref() == Some(focus_id.as_str())
+                                            && this.soak_ui.selection.run.as_deref() == Some(focus_id.as_str())
                                         {
                                             this.soak_ui.focused_finding = Some(i);
                                             cx.notify();
@@ -420,7 +422,7 @@ impl StudioApp {
                                 d.child(button(("sk-bug", i as u64), "File bug", MUTED).on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(s) = this.backend.studio().filter(|s| {
                                         this.soak_ui.owner.owns(Some(s))
-                                            && this.soak_ui.selected.as_deref() == Some(id.as_str())
+                                            && this.soak_ui.selection.run.as_deref() == Some(id.as_str())
                                     }) {
                                         match s.soak_file_bug(&id, i) {
                                             Ok(b) => this.soak_ui.message = Some((OK, format!("backlog bug #{b} filed"))),
@@ -494,9 +496,13 @@ impl StudioApp {
                     cx.notify();
                 }
             }))))
-            .when(ui.exact_recording && sel.is_none(), |d| {
+            .when(ui.selection.exact && sel.is_none(), |d| {
                 d.child(sections.panel("Run review").child(div().text_xs().text_color(rgb(MUTED))
-                    .child("The recorded run is unavailable in this project. Choose a run from history to inspect it.")))
+                    .child(if ui.loaded_ms.is_none() {
+                        "Loading the recorded run…"
+                    } else {
+                        "The recorded run is unavailable in this project. Choose a run from history to inspect it."
+                    })))
             })
             .when_some(header, |d, h| {
                 d.child(sections.panel("Run review")
@@ -518,7 +524,9 @@ impl StudioApp {
                             }))))))
                     .when(!samples.is_empty(), |d| d.child(charts))
                     .when(samples.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child(
-                        if ui.samples_available {
+                        if ui.loading_history {
+                            "Loading sample recording…"
+                        } else if ui.samples_available {
                             "No sample readings in this recording."
                         } else {
                             "Sample recording is unavailable."
@@ -553,7 +561,7 @@ impl StudioApp {
                 .when_some(message, |d, (c, m)| d.child(div().text_xs().text_color(rgb(c)).child(m))))
             .child(sections.panel("Run history")
                 .child(section(SharedString::from(format!("RUNS ({})", self.soak_ui.runs.len()))))
-                .when(run_rows.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No soak tests yet.")))
+                .when(run_rows.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child(if ui.loading_history { "Loading run history…" } else { "No soak tests yet." })))
                 .children(run_rows))
     }
 }

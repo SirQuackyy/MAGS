@@ -416,7 +416,7 @@ impl StudioApp {
                     app.editor_command(Command::Locate(tab, tool), cx);
                     if app.tool_is_open(tab, tool) {
                         if let Some(run) = exact_soak.as_deref() {
-                            app.select_recorded_soak(run);
+                            app.select_recorded_soak(run, cx);
                         }
                         if let Some(recorded) = &mut app.timeline_ui.saved_result {
                             recorded.opened_tool = Some((tab, tool));
