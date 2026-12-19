@@ -1,7 +1,7 @@
 """Prove that Play timing cannot borrow frames across surfaces or Play boundaries."""
 import unittest
 
-from check_split import joint_rates, play_receipts, ruler_selection
+from check_split import joint_rates, play_receipts, rolling_targets, ruler_selection
 
 
 def synthetic():
@@ -65,6 +65,17 @@ class SplitTests(unittest.TestCase):
             joint_rates(s for s in synthetic() if s != 'MAGS_GAME step=up')
         with self.assertRaises(ValueError):
             joint_rates(s.replace('MAGS_FRAME ', 'MAGS_GAME_FRAME ') for s in synthetic())
+
+    def test_secondary_game_can_meet_its_target_below_scene_target(self):
+        rows = [s for s in synthetic() if not (
+            s.startswith('MAGS_RX game ') and int(s.split()[2]) % 2)]
+        results = joint_rates(rows)
+        self.assertEqual(results['movement']['game']['min_rolling_1s'], 20)
+        self.assertEqual(rolling_targets(results), dict(fps=dict(scene=30, game=15),
+            phases=dict(unpaused=True, focused=True, movement=True)))
+        rows = [s for s in rows if not (
+            s.startswith('MAGS_RX scene ') and int(s.split()[2]) < 20)]
+        self.assertFalse(rolling_targets(joint_rates(rows))['phases']['unpaused'])
 
 
 if __name__ == '__main__':

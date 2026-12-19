@@ -55,6 +55,15 @@ def joint_rates(lines):
     return results
 
 
+def rolling_targets(results):
+    """Score the Scene and secondary Game together over each named interval."""
+    targets = dict(scene=30, game=15)
+    return dict(fps=targets, phases={
+        phase: all(surfaces[view]["min_rolling_1s"] >= fps for view, fps in targets.items())
+        for phase, surfaces in results.items()
+    })
+
+
 def play_receipts(receipts):
     """Only the initial selection is optional. All play controls occur once."""
     start = 1 if receipts and receipts[0][0] == 'select' else 0
@@ -112,7 +121,9 @@ def check(trace):
     report = summarize(lines)
     if report["invalid_timestamps_or_rows"] or any(report.get(k, {}).get("matched", 0) < 2 for k in ("scene","game")):
         raise ValueError("missing joint socket and paint evidence")
-    return dict(receipts_ms=controls, events=journal[-1][1], ruler=ruler_selection(lines), timings=report, **joint_rates(lines))
+    rates = joint_rates(lines)
+    return dict(receipts_ms=controls, events=journal[-1][1], ruler=ruler_selection(lines),
+                timings=report, rolling_targets=rolling_targets(rates), **rates)
 
 
 if __name__ == "__main__":

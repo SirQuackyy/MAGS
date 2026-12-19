@@ -191,7 +191,7 @@ In the W split run, the player moved from Z −2 to 3.28 and the listener receiv
 
 A separate X run observed the player’s Dynamic input buffer. It recorded 38 held samples and 135 releases or absence samples, one trigger crossing, nonzero listener samples, a Game-only counter and Step from 1259 to 1260. Scene and Game averaged 32.20 and 28.32 fps during a 1.801 s movement interval. The lowest rolling seconds were 28 and 25. The corresponding p95 frame ages were 77 and 47 ms. These software measurements leave sustained 30 fps, human input latency and audible playback open.
 
-- [ ] Reproduce keyboard input during focus changes and compare isolated and concurrent runs. Measure a matched 30 + 15 fps split and true p95 display latency. Compare the same frame with Unity.
+- [ ] Reproduce keyboard input during focus changes and compare isolated and concurrent runs. P191 met the matched 30 Scene + 15 Game rolling paint target after focus and during movement. Scene fell to 21 during activation. Compare the same frame with Unity and measure p95 physical display latency. See `pass100/render-load-p197-native/split-p191-rescored.json`.
 - [ ] Test physical sound, gamepad, mouse, blur, hidden Game, reattachment mid-play and unsupported input. Decide whether to promote the transport.
 
 On the attached Z build the split player entered Play, received a virtual W press and release, crossed one trigger, paused, advanced a single frame, resumed and stopped. Unity observed a nonzero listener signal. Both views dipped below 30 fps. Physical audio and hardware controls remain open.
