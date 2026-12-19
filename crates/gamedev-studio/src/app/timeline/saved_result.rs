@@ -210,6 +210,8 @@ impl StudioApp {
                 (false, PreviewKind::AnimationFrames) => "Inspect animation frames",
                 (true, PreviewKind::TextureUpscale) => "Opening texture comparisons…",
                 (false, PreviewKind::TextureUpscale) => "Inspect texture comparisons",
+                (true, PreviewKind::TerrainGenerate) => "Verifying terrain map…",
+                (false, PreviewKind::TerrainGenerate) => "Inspect terrain map",
                 (true, _) => "Opening capture…",
                 (false, _) => "Inspect saved capture",
             };

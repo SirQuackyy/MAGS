@@ -8,7 +8,7 @@ const PREFAB: &str = "Assets/SavedEmbers.prefab";
 pub(super) fn enabled() -> bool {
     matches!(
         std::env::var("MAGS_WORKFLOW_RECORDED_CAPTURE").as_deref(),
-        Ok("1" | "cutscene" | "upscale" | "shader")
+        Ok("1" | "cutscene" | "upscale" | "shader" | "terrain")
     )
 }
 
@@ -16,6 +16,7 @@ fn kind() -> tool_preview::Kind {
     match std::env::var("MAGS_WORKFLOW_RECORDED_CAPTURE").as_deref() {
         Ok("cutscene") => tool_preview::Kind::Cutscene,
         Ok("upscale") => tool_preview::Kind::TextureUpscale,
+        Ok("terrain") => tool_preview::Kind::TerrainGenerate,
         Ok("shader") => tool_preview::Kind::ShaderPreview,
         _ => tool_preview::Kind::Vfx,
     }
@@ -56,6 +57,12 @@ pub(super) fn seed(studio: &Studio, idea: &str, home: &Path) -> Result<()> {
         std::fs::copy(source, &path)?;
         let receipt = tool_preview::write_shader_preview(root, root, idea, role(), "fixture-shader", &path)?;
         return record(studio, "shader-preview-fixture", "Fixture shader", kind(), json!({"previewReceipt":receipt}));
+    }
+    if kind() == tool_preview::Kind::TerrainGenerate {
+        let source = home.join("sample-0.png");
+        ensure!(source.canonicalize()? == source && source.metadata()?.len() < 1024 * 1024);
+        let receipt = tool_preview::write_terrain_preview(root, root, idea, role(), &std::fs::read(source)?)?;
+        return record(studio, "terrain-preview-fixture", "Fixture terrain", kind(), json!({"previewReceipt":receipt}));
     }
     let times = if kind() == tool_preview::Kind::Vfx { [0.5, 1.000125] } else { [0.5, 1.0] };
     let frames = times
@@ -210,7 +217,7 @@ pub(super) async fn run(lab: &Lab<'_>, cx: &mut AsyncApp, hold: u64) -> Result<(
     };
     wait(cx, hold).await;
     // Simulate an externally replaced selected image in the disposable cache.
-    let replacement = if kind() == tool_preview::Kind::ShaderPreview {
+    let replacement = if matches!(kind(), tool_preview::Kind::ShaderPreview | tool_preview::Kind::TerrainGenerate) {
         lab.hub.parent().context("Missing fixture parent")?.join("sample-1.png")
     } else {
         paths[usize::from(selected == 0)].clone()

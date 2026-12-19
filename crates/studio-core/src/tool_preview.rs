@@ -22,6 +22,7 @@ const SPRITE_PREFIX: &str = "studio-sprite-preview: ";
 const ANIMATION_FRAMES_PREFIX: &str = "studio-animation-frames-preview: ";
 const ANIMATION_SHEET_PREFIX: &str = "studio-animation-sheet-preview: ";
 const UPSCALE_PREFIX: &str = "studio-upscale-preview: ";
+const TERRAIN_PREFIX: &str = "studio-terrain-preview: ";
 const SHADER_PREFIX: &str = "studio-shader-preview: ";
 const MAX_SPRITES: usize = 64;
 pub const MAX_ANIMATION_PREVIEW_FRAMES: usize = MAX_SPRITES;
@@ -39,12 +40,13 @@ pub enum Kind {
     AnimationFrames,
     TextureUpscale,
     ShaderPreview,
+    TerrainGenerate,
 }
 
 impl Kind {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Vfx, Self::Cutscene, Self::Sprite, Self::AnimationSheet, Self::AnimationFrames,
-        Self::TextureUpscale, Self::ShaderPreview,
+        Self::TextureUpscale, Self::ShaderPreview, Self::TerrainGenerate,
     ];
 
     pub fn for_tool(tool: &str) -> Option<Self> {
@@ -60,6 +62,7 @@ impl Kind {
             Self::AnimationFrames => "animation-frames",
             Self::TextureUpscale => "texture-upscale",
             Self::ShaderPreview => "shaders",
+            Self::TerrainGenerate => "terrain",
         }
     }
 
@@ -72,6 +75,7 @@ impl Kind {
             Self::AnimationFrames => "sprite_frames_generate",
             Self::TextureUpscale => "texture_upscale",
             Self::ShaderPreview => "shader_preview",
+            Self::TerrainGenerate => "terrain_generate",
         }
     }
 
@@ -84,6 +88,7 @@ impl Kind {
             Self::AnimationFrames => "Recorded animation frames",
             Self::TextureUpscale => "Recorded upscale · Source left, result right",
             Self::ShaderPreview => "Recorded Unity shader render",
+            Self::TerrainGenerate => "Recorded terrain map",
         }
     }
 
@@ -104,6 +109,7 @@ impl Kind {
             Self::AnimationFrames => ANIMATION_FRAMES_PREFIX,
             Self::TextureUpscale => UPSCALE_PREFIX,
             Self::ShaderPreview => SHADER_PREFIX,
+            Self::TerrainGenerate => TERRAIN_PREFIX,
         }
     }
 
@@ -416,7 +422,7 @@ impl Reference {
             Kind::Cutscene => (2..=crate::cutscene::MAX_SHOTS + 1).contains(&manifest.files.len()),
             Kind::Sprite | Kind::AnimationFrames | Kind::TextureUpscale => (1..=MAX_SPRITES).contains(&manifest.files.len()),
             Kind::AnimationSheet => manifest.files.len() == 1 && manifest.atlas.is_some(),
-            Kind::ShaderPreview => manifest.files.len() == 1,
+            Kind::ShaderPreview | Kind::TerrainGenerate => manifest.files.len() == 1,
         };
         ensure!(valid_count, "Unexpected saved capture size");
         for (index, file) in manifest.files.iter().enumerate() {
@@ -428,7 +434,7 @@ impl Reference {
                 "Invalid file in saved capture"
             );
             let expected_name = match self.kind {
-                Kind::Sprite | Kind::AnimationSheet | Kind::AnimationFrames | Kind::TextureUpscale | Kind::ShaderPreview => png_name(name)
+                Kind::Sprite | Kind::AnimationSheet | Kind::AnimationFrames | Kind::TextureUpscale | Kind::ShaderPreview | Kind::TerrainGenerate => png_name(name)
                     && file.name.starts_with(&format!("{:02}-", index + 1)),
                 Kind::Vfx | Kind::Cutscene => {
                     (index == 0 && file.name == "contact-sheet.png")
@@ -567,6 +573,24 @@ pub fn write_shader_preview(
     write_png_preview(project, worktree, idea, role, PngPreview::Shader { path: &relative })
 }
 
+/// Archive the exact map returned inline by Terrain Generate.
+pub fn write_terrain_preview(
+    project: &Path,
+    worktree: &Path,
+    idea: &str,
+    role: Role,
+    png: &[u8],
+) -> Result<Reference> {
+    ensure!(role.may_call("terrain_generate"), "This role cannot record terrain previews");
+    ensure!(
+        png.starts_with(b"\x89PNG\r\n\x1a\n") && png.len() <= 4 * 1024 * 1024,
+        "Terrain preview is invalid or too large"
+    );
+    let scratch = tempfile::tempdir()?;
+    fs::write(scratch.path().join("terrain.png"), png)?;
+    write_png_preview(project, worktree, idea, role, PngPreview::Terrain { source: scratch.path() })
+}
+
 fn shader_shot(worktree: &Path, request: &str, reported_path: &Path) -> Result<String> {
     ensure!(component(request), "Invalid shader preview request");
     ensure!(reported_path.is_absolute(), "Shader preview path is not absolute");
@@ -608,6 +632,7 @@ enum PngPreview<'a> {
     Frames { source: &'a Path, paths: &'a [&'a str] },
     Upscale { source: &'a Path, paths: &'a [&'a str] },
     Shader { path: &'a str },
+    Terrain { source: &'a Path },
 }
 
 fn write_png_preview(
@@ -622,6 +647,7 @@ fn write_png_preview(
         PngPreview::Sprites { operation, paths } => (Kind::Sprite, operation, worktree, paths),
         PngPreview::Upscale { source, paths } => (Kind::TextureUpscale, "compare", source, paths),
         PngPreview::Frames { source, paths } => (Kind::AnimationFrames, "process", source, paths),
+        PngPreview::Terrain { source } => (Kind::TerrainGenerate, "map", source, &["terrain.png"][..]),
         PngPreview::Shader { path } => {
             image_path = [path];
             (Kind::ShaderPreview, "render", worktree, image_path.as_slice())
@@ -883,8 +909,30 @@ mod tests {
     }
 
     #[test]
+    fn terrain_preview_retains_exact_bytes_and_producing_scope() {
+        let project = tempfile::tempdir().unwrap();
+        let worktree = tempfile::tempdir().unwrap();
+        let png = studio_media::exposure::encode_png(1, 1, vec![32, 96, 64, 255]).unwrap();
+        let receipt = write_terrain_preview(
+            project.path(), worktree.path(), "terrain-idea", Role::Modeling3d, &png,
+        ).unwrap();
+        let assets = receipt.resolve(project.path(), worktree.path(), "terrain-idea", Role::Modeling3d).unwrap();
+        assert_eq!(assets.len(), 1);
+        assert_eq!(assets[0].sha256, sha(&png));
+        assert_eq!(fs::read(project.path().join(&assets[0].relative)).unwrap(), png);
+        assert!(receipt.resolve(project.path(), project.path(), "terrain-idea", Role::Modeling3d).is_err());
+        assert!(receipt.resolve(project.path(), worktree.path(), "other-idea", Role::Modeling3d).is_err());
+        assert!(write_terrain_preview(
+            project.path(), worktree.path(), "terrain-idea", Role::AudioSound, &png,
+        ).is_err());
+        assert!(write_terrain_preview(
+            project.path(), worktree.path(), "terrain-idea", Role::Modeling3d, b"invalid",
+        ).is_err());
+    }
+
+    #[test]
     fn timeline_capture_uses_the_typed_history_marker() {
-        for kind in [Kind::Cutscene, Kind::AnimationFrames, Kind::TextureUpscale, Kind::ShaderPreview] {
+        for kind in [Kind::Cutscene, Kind::AnimationFrames, Kind::TextureUpscale, Kind::ShaderPreview, Kind::TerrainGenerate] {
             let reference = json!({
                 "kind":kind, "effect":"Pier", "capture":"capture-test", "sha256":sha(b"manifest")
             });

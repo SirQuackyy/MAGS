@@ -318,7 +318,7 @@ def database(root, seed, tree, blob, revisions=None, recorded_tool=False, record
         expected_record = [("light-thread", event, "tool-call", "completed", 0)] if recorded_tool else []
         if recorded_capture:
             event = {"cutscene": "cutscene-capture-fixture", "upscale": "texture-upscale-fixture",
-                     "shader": "shader-preview-fixture"}.get(
+                     "shader": "shader-preview-fixture", "terrain": "terrain-preview-fixture"}.get(
                 recorded_capture, "vfx-capture-fixture")
             expected_record = [("light-thread", event, "tool-call", "completed", 0)]
         need(recorded == expected_record, "A recorded tool event was changed or executed")
@@ -399,9 +399,11 @@ if __name__ == "__main__":
                       help="Select a second saved texture comparison beside Scene and reject a replacement")
     mode.add_argument("--recorded-shader", type=Path, nargs=3, metavar=("STILL", "RENDER", "REPLACEMENT"),
                       help="Check a saved shader image beside Scene and reject a replaced PNG")
+    mode.add_argument("--recorded-terrain", type=Path, nargs=3, metavar=("STILL", "MAP", "REPLACEMENT"),
+                      help="Check the exact recorded terrain map beside Scene and reject a replaced PNG")
     args = parser.parse_args()
     capture_kind = next((kind for kind, selected in (
-        ("shader", args.recorded_shader), ("upscale", args.recorded_upscale),
+        ("terrain", args.recorded_terrain), ("shader", args.recorded_shader), ("upscale", args.recorded_upscale),
         ("cutscene", args.recorded_cutscene)) if selected), "1")
     run(args.binary, args.out, args.hold_ms, args.retry, "shader-check" if args.recorded_shader_check else args.recorded_tool,
-        args.recorded_shader or args.recorded_upscale or args.recorded_cutscene or args.recorded_capture, capture_kind)
+        args.recorded_terrain or args.recorded_shader or args.recorded_upscale or args.recorded_cutscene or args.recorded_capture, capture_kind)
