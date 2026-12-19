@@ -260,6 +260,8 @@ Native Mac tests at 0246c102 moved Lighting to all four edges around a saved Sce
 
 Detached Scene and Game windows reopened at their recorded positions and independent sizes in a native Mac test with 13 states and 21 input probes. A changed project or a mismatched owner withholds detached frame paints. The lab used a saved Scene and an offline Game. Physical display loss remains open.
 
+Named layout snapshots now restore the front tab independently in each dock. Locked desktop tests covered reload, mode isolation, stale placement, and loading records written before this field existed. A new native cold restore and arbitrary pane groups remain open. See `pass100/layout-front-tabs-p174/desktop.log`.
+
 Tools can keep the Scene visible while a saved row below holds Project and Console. The row is opt-in. Earlier tab reorder and stale layout rejection passed. In a separate cold restore, saved layout bytes matched two clean runs but focus was lost or changed before verification. Keep the restore check open.
 
 A new Tools column keeps Scene visible next to Materials. Native input covered 19 save and 35 reopen observations. A separate horizontal tools replay stopped on an owner change before opening the palette.
