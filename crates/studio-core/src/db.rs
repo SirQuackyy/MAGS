@@ -15,10 +15,13 @@ use crate::dag::{TaskNode, TaskStatus};
 use crate::roles::Role;
 use anyhow::{Context, Result};
 use parking_lot::Mutex;
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use rusqlite::{params, Connection, ErrorCode, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const STUDIO_DB_BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn now_ms() -> i64 {
     jiff::Timestamp::now().as_millisecond()
@@ -279,6 +282,30 @@ fn json_parse<T: for<'de> Deserialize<'de>>(s: &str) -> rusqlite::Result<T> {
         .map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e)))
 }
 
+fn enable_wal(conn: &Connection) -> Result<()> {
+    // A journal mode change can return SQLITE_BUSY without invoking SQLite's
+    // busy handler when two fresh connections try to upgrade at once.
+    conn.busy_timeout(Duration::ZERO)?;
+    let start = Instant::now();
+    loop {
+        match conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get::<_, String>(0)) {
+            Ok(mode) => {
+                anyhow::ensure!(mode.eq_ignore_ascii_case("wal"), "Unexpected journal mode: {mode}");
+                conn.busy_timeout(STUDIO_DB_BUSY_TIMEOUT)?;
+                return Ok(());
+            }
+            Err(error) if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => {
+                let remaining = STUDIO_DB_BUSY_TIMEOUT.saturating_sub(start.elapsed());
+                if remaining.is_zero() {
+                    return Err(error.into());
+                }
+                std::thread::sleep(remaining.min(Duration::from_millis(20)));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
 impl Db {
     /// Open (or create) `<project>/.gamedev-studio/studio.db` in WAL mode.
     pub fn open(path: &Path) -> Result<Self> {
@@ -286,8 +313,7 @@ impl Db {
             std::fs::create_dir_all(dir)?;
         }
         let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
-        conn.busy_timeout(std::time::Duration::from_secs(10))?;
-        conn.pragma_update(None, "journal_mode", "WAL").context("enabling Studio database WAL")?;
+        enable_wal(&conn).context("enabling Studio database WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.execute_batch(SCHEMA).context("initializing Studio database schema")?;
@@ -1335,6 +1361,33 @@ pub fn slugify(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simultaneous_open_of_fresh_studio_database() {
+        const CLIENTS: usize = 6;
+        let root = tempfile::tempdir().unwrap();
+        for attempt in 0..4 {
+            let path = root.path().join(format!("attempt-{attempt}")).join("studio.db");
+            let start = std::sync::Barrier::new(CLIENTS);
+            std::thread::scope(|scope| {
+                for client in 0..CLIENTS {
+                    let path = &path;
+                    let start = &start;
+                    scope.spawn(move || {
+                        start.wait();
+                        let db = Db::open(path).unwrap();
+                        assert_eq!(db.journal_mode().unwrap(), "wal");
+                        db.meta_set(&format!("test-client-{client}"), "ready").unwrap();
+                    });
+                }
+            });
+            let reopened = Db::open(&path).unwrap();
+            assert_eq!(reopened.meta_get("orchestration-v1").unwrap().as_deref(), Some("1"));
+            for client in 0..CLIENTS {
+                assert_eq!(reopened.meta_get(&format!("test-client-{client}")).unwrap().as_deref(), Some("ready"));
+            }
+        }
+    }
 
     #[test]
     fn checked_merge_pin_timestamp_and_proof_are_atomic() {
