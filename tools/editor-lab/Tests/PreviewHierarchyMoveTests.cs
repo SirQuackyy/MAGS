@@ -41,11 +41,14 @@ public sealed class PreviewHierarchyMoveTests
         if (!File.Exists(".mags-disposable") || !File.Exists("Assets/Editor/PierLab.cs"))
             Assert.Ignore("Disposable North Pier only.");
         var scratch = SceneManager.GetActiveScene();
-        Assert.IsTrue(scratch.IsValid() && scratch.isLoaded && !scratch.isDirty &&
-            scratch.rootCount == 0 && string.IsNullOrEmpty(scratch.path) &&
-            !EditorSceneManager.IsPreviewScene(scratch));
+        Assert.IsTrue(scratch.IsValid() && scratch.isLoaded &&
+            string.IsNullOrEmpty(scratch.path) && !EditorSceneManager.IsPreviewScene(scratch) &&
+            !EditorApplication.isPlayingOrWillChangePlaymode && SceneManager.sceneCount == 1 &&
+            PrefabStageUtility.GetCurrentPrefabStage() == null);
         selection = Selection.objects;
-        scene = scratch;
+        undoGroup = 0;
+        path = null;
+        scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
         shelf = Add("Shelf");
         shelf.transform.position = new Vector3(4, 1, 2);
         lamp = Add("Lantern", shelf);
