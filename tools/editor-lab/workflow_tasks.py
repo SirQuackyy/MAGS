@@ -118,6 +118,8 @@ def trace(log, retry=False, recorded_tool=False, recorded_capture=False):
                       ("CLICK", "next-animation"), ("CAPTURE", "playback-paused"),
                       ("CLICK", "vfx-sample-sheet"), ("CAPTURE", "sheet-returned"),
                       ("CLICK", "saved-vfx-sample"), ("CAPTURE", "timed-sample")]
+        if recorded_capture == "upscale":
+            steps += [("CLICK", "saved-upscale-comparison"), ("CAPTURE", "second-comparison")]
         steps += [("CLICK", "refresh-output"), ("CAPTURE", "rejected"),
                   ("CAPTURE", "returned"), ("DONE", "")]
         need(exact(events[1:], steps), "Wrong capture, replacement or return route")
@@ -125,6 +127,7 @@ def trace(log, retry=False, recorded_tool=False, recorded_capture=False):
                     exactCapture=True, changedFileRejected=True, returnedToRecordedEvent=True,
                     fractionalSampleTiming=recorded_capture == "1",
                     verifiedSamplePlayback=recorded_capture == "1",
+                    secondComparison=recorded_capture == "upscale",
                     execution="saved capture receipt fixture, no invocation")
     if recorded_tool:
         steps = [("CLICK", "row-light"), ("CLICK", "timeline"), ("CLICK", "recorded-open-tool"),
@@ -309,7 +312,8 @@ def database(root, seed, tree, blob, revisions=None, recorded_tool=False, record
         recorded = conn.execute("SELECT thread_id,item_id,kind,status,truncated FROM thread_events").fetchall()
         expected_record = [("light-thread", "console-fixture", "tool-call", "completed", 0)] if recorded_tool else []
         if recorded_capture:
-            event = "cutscene-capture-fixture" if recorded_capture == "cutscene" else "vfx-capture-fixture"
+            event = {"cutscene": "cutscene-capture-fixture", "upscale": "texture-upscale-fixture"}.get(
+                recorded_capture, "vfx-capture-fixture")
             expected_record = [("light-thread", event, "tool-call", "completed", 0)]
         need(recorded == expected_record, "A recorded tool event was changed or executed")
 
@@ -383,6 +387,9 @@ if __name__ == "__main__":
                       help="Open a verified saved VFX frame set, reject a replacement and return")
     mode.add_argument("--recorded-cutscene", type=Path, nargs=3, metavar=("STILL", "FRAME_A", "FRAME_B"),
                       help="Open a saved Timeline camera set from Workflow and reject a replacement")
+    mode.add_argument("--recorded-upscale", type=Path, nargs=3, metavar=("STILL", "TEXTURE_A", "TEXTURE_B"),
+                      help="Select a second saved texture comparison beside Scene and reject a replacement")
     args = parser.parse_args()
+    capture_kind = "upscale" if args.recorded_upscale else "cutscene" if args.recorded_cutscene else "1"
     run(args.binary, args.out, args.hold_ms, args.retry, args.recorded_tool,
-        args.recorded_cutscene or args.recorded_capture, "cutscene" if args.recorded_cutscene else "1")
+        args.recorded_upscale or args.recorded_cutscene or args.recorded_capture, capture_kind)

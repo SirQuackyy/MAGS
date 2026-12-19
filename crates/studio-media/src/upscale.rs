@@ -769,6 +769,20 @@ pub struct UpscaleFileReport {
 /// has a `<stem>.license.json` (CC0 library / external model texture), the result gets one too,
 /// marked `derivedFrom`, so the licence audit and the credits keep following it.
 pub fn upscale_file(input: &Path, output: &Path, opts: &UpscaleOptions, ai: Option<&AiUpscaler>, work: &Path, timeout: Duration) -> Result<UpscaleFileReport> {
+    upscale_file_with_preview(input, output, opts, ai, work, timeout, |_, _| {})
+}
+
+/// Pass the exact input and result pixels to an optional preview publisher
+/// after the image and its sidecars have been written.
+pub fn upscale_file_with_preview(
+    input: &Path,
+    output: &Path,
+    opts: &UpscaleOptions,
+    ai: Option<&AiUpscaler>,
+    work: &Path,
+    timeout: Duration,
+    preview: impl FnOnce(&RgbaImage, &RgbaImage),
+) -> Result<UpscaleFileReport> {
     let t0 = Instant::now();
     if output.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()) != Some("png".into()) {
         bail!("output must be a .png");
@@ -813,18 +827,28 @@ pub fn upscale_file(input: &Path, output: &Path, opts: &UpscaleOptions, ai: Opti
     } else {
         None
     };
-    Ok(UpscaleFileReport { input: input.to_path_buf(), output: output.to_path_buf(), outcome, provenance, license, millis: t0.elapsed().as_millis() as u64 })
+    let millis = t0.elapsed().as_millis() as u64;
+    preview(&img, &out);
+    Ok(UpscaleFileReport { input: input.to_path_buf(), output: output.to_path_buf(), outcome, provenance, license, millis })
 }
 
 /// Release of the pinned portable build (see `studio_core::capabilities::REALESRGAN`).
 pub const REALESRGAN_VERSION: &str = "v0.2.5.0 (20220424)";
 
 /// Side-by-side preview: the source enlarged with nearest-neighbour (left, so its real pixels are
-/// visible) next to the result (right), both fitted into `max_side` px tall.
+/// visible) next to the result (right), both fitted at a common height within
+/// a `max_side` square per side.
 pub fn before_after(src: &RgbaImage, out: &RgbaImage, max_side: u32) -> RgbaImage {
-    let h = out.height().min(max_side).max(1);
+    let max_side = max_side.max(1);
+    let height_at_limit = |image: &RgbaImage| {
+        u64::from(image.height()) * u64::from(max_side) / u64::from(image.width().max(1))
+    };
+    let h = u64::from(out.height().min(max_side))
+        .min(height_at_limit(src))
+        .min(height_at_limit(out))
+        .max(1) as u32;
     let fit = |img: &RgbaImage, nearest: bool| {
-        let w = ((img.width() as f32 * h as f32 / img.height().max(1) as f32).round() as u32).max(1);
+        let w = ((img.width() as f32 * h as f32 / img.height().max(1) as f32).round() as u32).clamp(1, max_side);
         imageops::resize(img, w, h, if nearest { imageops::FilterType::Nearest } else { imageops::FilterType::Triangle })
     };
     let (a, b) = (fit(src, true), fit(out, false));

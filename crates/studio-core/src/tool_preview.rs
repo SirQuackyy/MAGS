@@ -21,6 +21,7 @@ const CUTSCENE_PREFIX: &str = "studio-cutscene-preview: ";
 const SPRITE_PREFIX: &str = "studio-sprite-preview: ";
 const ANIMATION_FRAMES_PREFIX: &str = "studio-animation-frames-preview: ";
 const ANIMATION_SHEET_PREFIX: &str = "studio-animation-sheet-preview: ";
+const UPSCALE_PREFIX: &str = "studio-upscale-preview: ";
 const MAX_SPRITES: usize = 64;
 pub const MAX_ANIMATION_PREVIEW_FRAMES: usize = MAX_SPRITES;
 const SPRITE_RECEIPT_LIMIT: u64 = 64 * 1024;
@@ -35,9 +36,18 @@ pub enum Kind {
     Sprite,
     AnimationSheet,
     AnimationFrames,
+    TextureUpscale,
 }
 
 impl Kind {
+    const ALL: [Self; 6] = [
+        Self::Vfx, Self::Cutscene, Self::Sprite, Self::AnimationSheet, Self::AnimationFrames, Self::TextureUpscale,
+    ];
+
+    pub fn for_tool(tool: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.tool() == tool)
+    }
+
     fn folder(self) -> &'static str {
         match self {
             Self::Vfx => "vfx",
@@ -45,6 +55,7 @@ impl Kind {
             Self::Sprite => "sprites",
             Self::AnimationSheet => "animation-sheets",
             Self::AnimationFrames => "animation-frames",
+            Self::TextureUpscale => "texture-upscale",
         }
     }
 
@@ -55,6 +66,7 @@ impl Kind {
             Self::Sprite => "sprite_tool",
             Self::AnimationSheet => "spritesheet_pack",
             Self::AnimationFrames => "sprite_frames_generate",
+            Self::TextureUpscale => "texture_upscale",
         }
     }
 
@@ -65,6 +77,7 @@ impl Kind {
             Self::Sprite => "Recorded sprite output",
             Self::AnimationSheet => "Recorded animation sheet",
             Self::AnimationFrames => "Recorded animation frames",
+            Self::TextureUpscale => "Recorded upscale · Source left, result right",
         }
     }
 
@@ -83,6 +96,7 @@ impl Kind {
             Self::Sprite => SPRITE_PREFIX,
             Self::AnimationSheet => ANIMATION_SHEET_PREFIX,
             Self::AnimationFrames => ANIMATION_FRAMES_PREFIX,
+            Self::TextureUpscale => UPSCALE_PREFIX,
         }
     }
 
@@ -267,7 +281,7 @@ impl Reference {
 
     pub fn in_event(body: &str) -> Option<Self> {
         let line = body.lines().next()?;
-        [Kind::Vfx, Kind::Cutscene, Kind::Sprite, Kind::AnimationSheet, Kind::AnimationFrames].into_iter().find_map(|kind| {
+        Kind::ALL.into_iter().find_map(|kind| {
             let data = line.strip_prefix(kind.prefix())?;
             if data.len() > 512 {
                 return None;
@@ -359,7 +373,7 @@ impl Reference {
             );
         }
         ensure!(path.is_file(), "Saved capture receipt unavailable");
-        let limit = if matches!(self.kind, Kind::Sprite | Kind::AnimationFrames) { SPRITE_RECEIPT_LIMIT } else { LIMIT };
+        let limit = if matches!(self.kind, Kind::Sprite | Kind::AnimationFrames | Kind::TextureUpscale) { SPRITE_RECEIPT_LIMIT } else { LIMIT };
         let mut bytes = Vec::new();
         fs::File::open(path)?
             .take(limit + 1)
@@ -392,7 +406,7 @@ impl Reference {
         let valid_count = match self.kind {
             Kind::Vfx => (3..=50).contains(&manifest.files.len()),
             Kind::Cutscene => (2..=crate::cutscene::MAX_SHOTS + 1).contains(&manifest.files.len()),
-            Kind::Sprite | Kind::AnimationFrames => (1..=MAX_SPRITES).contains(&manifest.files.len()),
+            Kind::Sprite | Kind::AnimationFrames | Kind::TextureUpscale => (1..=MAX_SPRITES).contains(&manifest.files.len()),
             Kind::AnimationSheet => manifest.files.len() == 1 && manifest.atlas.is_some(),
         };
         ensure!(valid_count, "Unexpected saved capture size");
@@ -405,7 +419,7 @@ impl Reference {
                 "Invalid file in saved capture"
             );
             let expected_name = match self.kind {
-                Kind::Sprite | Kind::AnimationSheet | Kind::AnimationFrames => png_name(name)
+                Kind::Sprite | Kind::AnimationSheet | Kind::AnimationFrames | Kind::TextureUpscale => png_name(name)
                     && file.name.starts_with(&format!("{:02}-", index + 1)),
                 Kind::Vfx | Kind::Cutscene => {
                     (index == 0 && file.name == "contact-sheet.png")
@@ -517,10 +531,24 @@ pub fn write_animation_frames(
     write_png_preview(project, worktree, idea, role, PngPreview::Frames { source, paths })
 }
 
+/// Save the ordered before/after comparisons from one role-scoped upscale call.
+pub fn write_upscale_comparisons(
+    project: &Path,
+    worktree: &Path,
+    idea: &str,
+    role: Role,
+    source: &Path,
+    paths: &[&str],
+) -> Result<Reference> {
+    ensure!(role.may_call("texture_upscale"), "This role cannot save upscale previews");
+    write_png_preview(project, worktree, idea, role, PngPreview::Upscale { source, paths })
+}
+
 enum PngPreview<'a> {
     Sprites { operation: &'a str, paths: &'a [&'a str] },
     Sheet { source: &'a Path, png: &'a str },
     Frames { source: &'a Path, paths: &'a [&'a str] },
+    Upscale { source: &'a Path, paths: &'a [&'a str] },
 }
 
 fn write_png_preview(
@@ -533,6 +561,7 @@ fn write_png_preview(
     let image_path;
     let (kind, operation, source, paths) = match mode {
         PngPreview::Sprites { operation, paths } => (Kind::Sprite, operation, worktree, paths),
+        PngPreview::Upscale { source, paths } => (Kind::TextureUpscale, "compare", source, paths),
         PngPreview::Frames { source, paths } => (Kind::AnimationFrames, "process", source, paths),
         PngPreview::Sheet { source, png } => {
             image_path = [png];
@@ -751,22 +780,24 @@ mod tests {
 
     #[test]
     fn timeline_capture_uses_the_typed_history_marker() {
-        let reference = json!({
-            "kind":"cutscene", "effect":"Pier", "capture":"capture-test", "sha256":sha(b"manifest")
-        });
-        let item = |tool: &str| {
-            json!({
-                "type":"mcpToolCall","id":"sample","server":crate::codex::agent::STUDIO_MCP_SERVER,
-                "tool":tool,"status":"completed","arguments":{},
-                "result":{"structuredContent":{"previewReceipt":reference}}
-            })
-        };
-        let (_, _, body, _, _) = crate::timeline::describe_item(&item("cutscene_preview"));
-        assert_eq!(Reference::in_event(&body).unwrap().kind(), Kind::Cutscene);
-        let (_, _, wrong, _, _) = crate::timeline::describe_item(&item("vfx_preview"));
-        assert!(Reference::in_event(&wrong).is_none());
-        let wrong_prefix = format!("{EVENT_PREFIX}{reference}");
-        assert!(Reference::in_event(&wrong_prefix).is_none());
+        for kind in [Kind::Cutscene, Kind::AnimationFrames, Kind::TextureUpscale] {
+            let reference = json!({
+                "kind":kind, "effect":"Pier", "capture":"capture-test", "sha256":sha(b"manifest")
+            });
+            let item = |tool: &str| {
+                json!({
+                    "type":"mcpToolCall","id":"sample","server":crate::codex::agent::STUDIO_MCP_SERVER,
+                    "tool":tool,"status":"completed","arguments":{},
+                    "result":{"structuredContent":{"previewReceipt":reference}}
+                })
+            };
+            let (_, _, body, _, _) = crate::timeline::describe_item(&item(kind.tool()));
+            assert_eq!(Reference::in_event(&body).unwrap().kind(), kind);
+            let (_, _, wrong, _, _) = crate::timeline::describe_item(&item("vfx_preview"));
+            assert!(Reference::in_event(&wrong).is_none());
+            let wrong_prefix = format!("{EVENT_PREFIX}{reference}");
+            assert!(Reference::in_event(&wrong_prefix).is_none());
+        }
     }
 
     #[test]

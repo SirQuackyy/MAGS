@@ -8,15 +8,15 @@ const PREFAB: &str = "Assets/SavedEmbers.prefab";
 pub(super) fn enabled() -> bool {
     matches!(
         std::env::var("MAGS_WORKFLOW_RECORDED_CAPTURE").as_deref(),
-        Ok("1" | "cutscene")
+        Ok("1" | "cutscene" | "upscale")
     )
 }
 
 fn kind() -> tool_preview::Kind {
-    if std::env::var("MAGS_WORKFLOW_RECORDED_CAPTURE").as_deref() == Ok("cutscene") {
-        tool_preview::Kind::Cutscene
-    } else {
-        tool_preview::Kind::Vfx
+    match std::env::var("MAGS_WORKFLOW_RECORDED_CAPTURE").as_deref() {
+        Ok("cutscene") => tool_preview::Kind::Cutscene,
+        Ok("upscale") => tool_preview::Kind::TextureUpscale,
+        _ => tool_preview::Kind::Vfx,
     }
 }
 
@@ -29,7 +29,6 @@ pub(super) fn role() -> Role {
 }
 
 pub(super) fn seed(studio: &Studio, idea: &str, home: &Path) -> Result<()> {
-    use studio_core::codex::protocol::method;
     use studio_media::frame_capture::{Capture, Request};
 
     let root = &studio.paths.root;
@@ -38,6 +37,17 @@ pub(super) fn seed(studio: &Studio, idea: &str, home: &Path) -> Result<()> {
     let still = home.join("saved-scene.png");
     ensure!(still.canonicalize()? == still && still.metadata()?.len() < 16 * 1024 * 1024);
     std::fs::copy(still, shots.join("saved.png"))?;
+    if kind() == tool_preview::Kind::TextureUpscale {
+        let filenames = ["Beacon-before-after.png", "Lantern-before-after.png"];
+        let directory = tempfile::tempdir()?;
+        for (i, name) in filenames.iter().enumerate() {
+            let source = image::open(home.join(format!("sample-{i}.png")))?.to_rgba8();
+            let output = image::imageops::resize(&source, 640, 640, image::imageops::FilterType::Triangle);
+            studio_media::upscale::before_after(&source, &output, 320).save(directory.path().join(name))?;
+        }
+        let receipt = tool_preview::write_upscale_comparisons(root, root, idea, role(), directory.path(), &filenames)?;
+        return record(studio, "texture-upscale-fixture", "Fixture textures", kind(), json!({"previewReceipt":receipt}));
+    }
     let times = if kind() == tool_preview::Kind::Vfx { [0.5, 1.000125] } else { [0.5, 1.0] };
     let frames = times
         .iter()
@@ -85,6 +95,11 @@ pub(super) fn seed(studio: &Studio, idea: &str, home: &Path) -> Result<()> {
     let receipt = tool_preview::write(&capture, kind, name, idea, role, root)?;
     let mut result = capture.publish()?;
     result["previewReceipt"] = serde_json::to_value(receipt)?;
+    record(studio, event, name, kind, result)
+}
+
+fn record(studio: &Studio, event: &str, name: &str, kind: tool_preview::Kind, result: serde_json::Value) -> Result<()> {
+    use studio_core::codex::protocol::method;
     Recorder::new(studio.db.clone()).on_notification(method::ITEM_COMPLETED, &json!({
         "threadId":"light-thread", "turnId":"read-only-fixture",
         "item":{"type":"mcpToolCall", "id":event,
@@ -167,12 +182,26 @@ pub(super) async fn run(lab: &Lab<'_>, cx: &mut AsyncApp, hold: u64) -> Result<(
         }
         println!("MAGS_FLOW_CAPTURE timed-sample");
         2
+    } else if kind() == tool_preview::Kind::TextureUpscale {
+        lab.click(cx, "saved-upscale-comparison").await?;
+        let start = Instant::now();
+        loop {
+            ensure!(start.elapsed() < Duration::from_secs(8), "Second comparison did not load");
+            if lab.app.update(cx, |s, _| {
+                s.lab_tool_set(&paths, 1, kind().source()).is_some()
+            })? {
+                break;
+            }
+            wait(cx, 100).await;
+        }
+        println!("MAGS_FLOW_CAPTURE second-comparison");
+        1
     } else {
         0
     };
     wait(cx, hold).await;
     // Simulate an externally replaced selected image in the disposable cache.
-    std::fs::copy(&paths[1], &paths[selected])?;
+    std::fs::copy(&paths[usize::from(selected == 0)], &paths[selected])?;
     lab.click(cx, "refresh-output").await?;
     let start = Instant::now();
     loop {

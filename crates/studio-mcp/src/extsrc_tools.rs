@@ -18,12 +18,13 @@
 use crate::gen::{blocking, s, utc_now};
 use crate::Ctx;
 use anyhow::{bail, Context, Result};
+use base64::Engine as _;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use studio_core::extimport::{self, ImportJob, ImportStage};
-use studio_core::Role;
+use studio_core::{tool_preview, Role};
 use studio_media::extmodels::{self, fab::FabDeclaration, polypizza::PolyPizzaClient, sketchfab::SketchfabClient, ExtLicense, ExtModel, ExtQuery, ExtSource, Verdict};
 use studio_media::upscale::{self, AiUpscaler, PixelAlgo, UpscaleMode, UpscaleModel, UpscaleOptions};
 
@@ -178,7 +179,7 @@ async fn texture_upscale(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
         let (dir, _) = ctx.read_path(f)?;
         for p in upscale::batch_inputs(&dir) {
             let rel = ctx.rel(&p);
-            inputs.push((p, rel));
+            inputs.push(ctx.read_path(&rel)?);
         }
     }
     if inputs.is_empty() {
@@ -206,8 +207,14 @@ async fn texture_upscale(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
     };
     let secs = a.get("timeoutSec").and_then(Value::as_u64).unwrap_or(600).clamp(30, 3600);
     let mut results = vec![];
-    let mut first_preview: Option<PathBuf> = None;
-    for (abs, rel) in inputs {
+    let staging = ctx.idea.as_ref().and_then(|_| {
+        tempfile::tempdir().inspect_err(|error| {
+            tracing::warn!(%error, "Could not allocate comparison previews");
+        }).ok()
+    });
+    let mut comparisons = Vec::new();
+    let mut inline = None;
+    for (index, (abs, rel)) in inputs.into_iter().enumerate() {
         let out = match s(&a, "output") {
             Some(o) => ctx.write_path(o)?,
             None => {
@@ -223,22 +230,46 @@ async fn texture_upscale(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
         };
         let (out_abs, out_rel) = out;
         let work = ctx.previews_dir("upscale/work");
-        let previews = ctx.previews_dir("upscale");
-        let (o2, ai2, src2) = (opts.clone(), ai.clone(), abs.clone());
-        let r = blocking(move || -> Result<(upscale::UpscaleFileReport, PathBuf)> {
-            let rep = upscale::upscale_file(&src2, &out_abs, &o2, ai2.as_ref(), &work, Duration::from_secs(secs))?;
-            std::fs::create_dir_all(&previews)?;
-            let cmp = upscale::before_after(&image::open(&src2)?.to_rgba8(), &image::open(&out_abs)?.to_rgba8(), 512);
-            let stem = out_abs.file_stem().and_then(|s| s.to_str()).unwrap_or("upscaled").to_owned();
-            let prev = previews.join(format!("{stem}.preview.png"));
-            cmp.save(&prev)?;
-            Ok((rep, prev))
-        })
-        .await;
+        let stem = out_abs.file_stem().and_then(|s| s.to_str()).unwrap_or("upscaled");
+        let stem: String = stem.chars().take(32).collect();
+        let name = format!("{:02}-{stem}-before-after.png", index + 1);
+        let directory = staging.as_ref().map(|dir| dir.path().to_owned());
+        let include_inline = inline.is_none();
+        let (o2, ai2) = (opts.clone(), ai.clone());
+        let r = blocking(move || {
+            let mut preview = None;
+            let mut saved = false;
+            let rep = upscale::upscale_file_with_preview(
+                &abs, &out_abs, &o2, ai2.as_ref(), &work, Duration::from_secs(secs),
+                |source, result| {
+                    if !include_inline && directory.is_none() {
+                        return;
+                    }
+                    let comparison = upscale::before_after(source, result, 320);
+                    let mut bytes = std::io::Cursor::new(Vec::new());
+                    if let Err(error) = comparison.write_to(&mut bytes, image::ImageFormat::Png) {
+                        tracing::warn!(%error, "Could not encode upscale comparison");
+                        return;
+                    }
+                    let bytes = bytes.into_inner();
+                    if let Some(directory) = directory {
+                        match std::fs::write(directory.join(&name), &bytes) {
+                            Ok(()) => saved = true,
+                            Err(error) => tracing::warn!(%error, "Could not save upscale comparison"),
+                        }
+                    }
+                    if include_inline {
+                        preview = Some(base64::engine::general_purpose::STANDARD.encode(bytes));
+                    }
+                },
+            )?;
+            Ok((rep, saved.then_some(name), preview))
+        }).await;
         match r {
-            Ok((rep, prev)) => {
-                if first_preview.is_none() {
-                    first_preview = Some(prev);
+            Ok((rep, saved, preview)) => {
+                comparisons.extend(saved);
+                if preview.is_some() {
+                    inline = preview;
                 }
                 results.push(json!({
                     "input": rel,
@@ -262,8 +293,32 @@ async fn texture_upscale(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
         "failed": failed,
         "next": "Look at the preview; submit the @Nx files for review (submit_for_review). For PBR sets rebuild normal/roughness/AO from the upscaled albedo with material_from_textures.",
     });
-    if let Some(p) = first_preview {
-        out["__image"] = json!(p);
+    if let Some(data) = inline {
+        out["__image_inline"] = json!({"data": data, "mimeType": "image/png"});
+    }
+    if let (Some(staging), Some(idea)) = (staging, ctx.idea.clone()) {
+        let count = comparisons.len();
+        if count > 0 {
+            let owner = ctx.clone();
+            let receipt = blocking(move || {
+                let paths: Vec<_> = comparisons.iter().map(String::as_str).collect();
+                tool_preview::write_upscale_comparisons(
+                    &owner.project, &owner.worktree, &idea, owner.role, staging.path(), &paths,
+                )
+            }).await;
+            match receipt {
+                Ok(receipt) => {
+                    out["previewReceipt"] = json!(receipt);
+                    out["comparisonCount"] = json!(count);
+                }
+                Err(error) => tracing::warn!(%error, "Could not publish upscale comparisons"),
+            }
+        }
+    }
+    if ctx.idea.is_some() && out["comparisonCount"].as_u64().unwrap_or(0) as usize + failed
+        != out["results"].as_array().map_or(0, Vec::len)
+    {
+        out["previewStatus"] = json!("Some successful images do not have a saved comparison.");
     }
     if failed > 0 && failed == out["results"].as_array().map(|v| v.len()).unwrap_or(0) {
         bail!("{}", out["results"][0]["error"].as_str().unwrap_or("upscale failed"));
@@ -634,6 +689,63 @@ mod tests {
         assert!(upscale_options(&json!({"model": "nope"})).is_err());
         let t = upscale_options(&json!({"mode": "smooth", "target": [512, 256]})).unwrap();
         assert_eq!(t.target, Some((512, 256)));
+    }
+
+    #[tokio::test]
+    async fn batch_upscale_retains_each_successful_comparison() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let project = dir.path();
+        let worktree = project.join("role");
+        let files = ["_Staging/i1/sprites/left/Beacon.png", "_Staging/i1/sprites/broken.png",
+            "_Staging/i1/sprites/right/Beacon.png"];
+        for (name, color) in [(files[0], [200, 70, 40, 255]), (files[2], [50, 170, 80, 255])] {
+            let path = worktree.join(name);
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            image::RgbaImage::from_pixel(4, 4, image::Rgba(color)).save(path)?;
+        }
+        std::fs::write(worktree.join(files[1]), b"broken input")?;
+        let role = Role::UiDesign2d;
+        let ctx = Arc::new(Ctx::new(&crate::Args {
+            project: project.to_owned(), worktree: Some(worktree.clone()), role: role.dir().to_owned(),
+            idea: Some("i1".to_owned()), persona: None,
+        })?);
+        let reply = crate::tools::call(ctx.clone(), "texture_upscale", json!({
+            "mode":"pixel", "algo":"nearest", "inputs":files,
+        })).await;
+        let output: Value = serde_json::from_str(reply["content"][0]["text"].as_str().unwrap())?;
+        assert_eq!(output["failed"], 1);
+        assert_eq!(output["comparisonCount"], 2);
+        assert!(reply["content"].as_array().unwrap().iter().any(|entry| entry["type"] == "image"));
+        let receipt = tool_preview::Reference::parse(output["previewReceipt"].clone())
+            .context("Missing comparison receipt")?;
+        assert_eq!(receipt.kind(), tool_preview::Kind::TextureUpscale);
+        assert_eq!(receipt.kind().submission_kind(role), None);
+        studio_core::timeline::Recorder::new(ctx.db.clone()).on_notification(
+            studio_core::codex::protocol::method::ITEM_COMPLETED,
+            &json!({
+                "threadId":"texture-thread", "turnId":"test-turn",
+                "item":{"type":"mcpToolCall", "id":"upscale", "status":"completed",
+                    "server":studio_core::codex::agent::STUDIO_MCP_SERVER, "tool":"texture_upscale",
+                    "result":reply}
+            }),
+        );
+        let events = studio_core::timeline::events(&ctx.db, "texture-thread")?;
+        assert_eq!(events.len(), 1);
+        assert_eq!(tool_preview::Reference::in_event(&events[0].body), Some(receipt.clone()));
+        let assets = receipt.resolve(project, &worktree, "i1", role)?;
+        assert_eq!(assets.len(), 2);
+        for (asset, color) in assets.iter().zip([[200, 70, 40, 255], [50, 170, 80, 255]]) {
+            let file = project.join(&asset.relative);
+            let pixels = image::open(&file)?.to_rgba8();
+            assert_eq!(pixels.dimensions(), (22, 8));
+            assert_eq!(pixels.get_pixel(0, 0).0, color);
+            assert_eq!(pixels.get_pixel(14, 0).0, color);
+            assert_eq!(studio_core::review::sha256_file(&file)?, asset.sha256);
+        }
+        assert!(receipt.resolve(project, project, "i1", role).is_err());
+        assert!(receipt.resolve(project, &worktree, "i2", role).is_err());
+        assert!(receipt.resolve(project, &worktree, "i1", Role::Modeling3d).is_err());
+        Ok(())
     }
 
     #[test]

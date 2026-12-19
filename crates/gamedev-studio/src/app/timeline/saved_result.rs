@@ -200,6 +200,8 @@ impl StudioApp {
                 (false, PreviewKind::AnimationSheet) => "Inspect animation sheet",
                 (true, PreviewKind::AnimationFrames) => "Opening animation frames…",
                 (false, PreviewKind::AnimationFrames) => "Inspect animation frames",
+                (true, PreviewKind::TextureUpscale) => "Opening texture comparisons…",
+                (false, PreviewKind::TextureUpscale) => "Inspect texture comparisons",
                 (true, _) => "Opening capture…",
                 (false, _) => "Inspect saved capture",
             };

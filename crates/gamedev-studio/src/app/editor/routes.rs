@@ -186,10 +186,10 @@ pub(in crate::app) fn measure_tool(
     }
     #[cfg(debug_assertions)]
     let capture_control = matches!(_name,
-        "refresh-output" | "saved-vfx-sample" | "play-vfx-samples" | "vfx-sample-rate"
+        "refresh-output" | "saved-vfx-sample" | "saved-upscale-comparison" | "play-vfx-samples" | "vfx-sample-rate"
         | "vfx-sample-sheet" | "play-animation" | "next-animation")
         && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("workflow-tasks")
-        && matches!(std::env::var("MAGS_WORKFLOW_RECORDED_CAPTURE").as_deref(), Ok("1" | "cutscene"));
+        && matches!(std::env::var("MAGS_WORKFLOW_RECORDED_CAPTURE").as_deref(), Ok("1" | "cutscene" | "upscale"));
     #[cfg(debug_assertions)]
     if _first && (matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(), Ok("favorite-tools" | "music-sources"))
         || matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(), Ok("materials"))

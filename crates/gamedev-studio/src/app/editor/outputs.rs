@@ -2017,7 +2017,13 @@ impl StudioApp {
                                 s.select_output(item.clone(), cx);
                                 cx.notify()
                             }));
-                        routes::measure_tool("saved-vfx-sample", sample.is_some_and(|(index, _)| index == 2), row, cx)
+                        let row = routes::measure_tool("saved-vfx-sample", sample.is_some_and(|(index, _)| index == 2), row, cx);
+                        routes::measure_tool(
+                            "saved-upscale-comparison",
+                            i == 1 && it.source == studio_core::tool_preview::Kind::TextureUpscale.source(),
+                            row,
+                            cx,
+                        )
                     })),
             )
             .when_some(b.latest_receipt(), |d, (it, receipt)| {
