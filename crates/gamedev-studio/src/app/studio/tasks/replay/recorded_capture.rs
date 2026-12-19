@@ -152,6 +152,7 @@ pub(super) async fn run(lab: &Lab<'_>, cx: &mut AsyncApp, hold: u64) -> Result<(
     }
     println!("MAGS_FLOW_CAPTURE opened");
     let selected = if kind() == tool_preview::Kind::Vfx {
+        verify_vfx_playback(lab, cx, &paths, hold).await?;
         lab.click(cx, "saved-vfx-sample").await?;
         let start = Instant::now();
         loop {
@@ -199,5 +200,65 @@ pub(super) async fn run(lab: &Lab<'_>, cx: &mut AsyncApp, hold: u64) -> Result<(
     ensure!(lab.f.studio.timeline_events("light-thread")? == original);
     fixture::check(&root, false)?;
     println!("MAGS_FLOW_CAPTURE returned");
+    Ok(())
+}
+
+async fn verify_vfx_playback(lab: &Lab<'_>, cx: &mut AsyncApp, paths: &[PathBuf], hold: u64) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let original = std::fs::read(&paths[2])?;
+    std::fs::copy(&paths[1], &paths[2])?;
+    lab.click(cx, "play-vfx-samples").await?;
+    let start = Instant::now();
+    while !lab.app.update(cx, |app, _| app.lab_vfx_playback_rejected())? {
+        ensure!(start.elapsed() < Duration::from_secs(8), "Altered sample played");
+        wait(cx, 80).await;
+    }
+    std::fs::write(&paths[2], original)?;
+    println!("MAGS_FLOW_CAPTURE playback-blocked");
+
+    lab.click(cx, "play-vfx-samples").await?;
+    let start = Instant::now();
+    loop {
+        if let Some((1, 1.000125, 1.0, true, _)) = lab.app.update(cx, |app, _| app.lab_vfx_playback())? {
+            break;
+        }
+        ensure!(start.elapsed() < Duration::from_secs(8), "Timed sample never played");
+        wait(cx, 60).await;
+    }
+    println!("MAGS_FLOW_CAPTURE playing");
+    lab.click(cx, "vfx-sample-rate").await?;
+    ensure!(lab.app.update(cx, |app, _| app.lab_vfx_playback()
+        .is_some_and(|(_, _, rate, playing, _)| rate == 2. && playing))?);
+    lab.click(cx, "play-animation").await?;
+    ensure!(lab.app.update(cx, |app, _| app.lab_vfx_playback()
+        .is_some_and(|(_, _, _, playing, _)| !playing))?);
+    // Forward selects the other sample regardless of the paused playhead.
+    let paused = lab.app.update(cx, |app, _| app.lab_vfx_playback())?.context("Playback disappeared")?;
+    lab.click(cx, "next-animation").await?;
+    let stepped = lab.app.update(cx, |app, _| app.lab_vfx_playback())?.context("Step disappeared")?;
+    ensure!(stepped.0 == (paused.0 + 1) % 2 && !stepped.3);
+    let frame = if stepped.0 == 1 { &stepped } else { &paused };
+    let mut expected = image::open(&paths[2])?.into_rgba8();
+    for pixel in expected.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    let expected_hash: [u8; 32] = Sha256::digest(expected.as_raw()).into();
+    ensure!(*frame == (1, 1.000125, 2., false, expected_hash));
+    wait(cx, 550).await;
+    ensure!(lab.app.update(cx, |app, _| app.lab_vfx_playback())?.as_ref() == Some(&stepped));
+    ensure!(lab.app.update(cx, |app, _| app.lab_tool_set(paths, 0, kind().source()).is_some())?);
+    println!("MAGS_FLOW_CAPTURE playback-paused");
+    wait(cx, hold).await;
+    lab.click(cx, "vfx-sample-sheet").await?;
+    let start = Instant::now();
+    loop {
+        if lab.app.update(cx, |app, _| app.lab_vfx_playback().is_none()
+            && app.lab_tool_set(paths, 0, kind().source()).is_some())? {
+            break;
+        }
+        ensure!(start.elapsed() < Duration::from_secs(8), "Contact sheet did not return");
+        wait(cx, 60).await;
+    }
+    println!("MAGS_FLOW_CAPTURE sheet-returned");
     Ok(())
 }

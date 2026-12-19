@@ -112,13 +112,19 @@ def trace(log, retry=False, recorded_tool=False, recorded_capture=False):
         steps = [("CLICK", "row-light"), ("CLICK", "timeline"), ("CLICK", "recorded-open-capture"),
                  ("CAPTURE", "opened")]
         if recorded_capture == "1":
-            steps += [("CLICK", "saved-vfx-sample"), ("CAPTURE", "timed-sample")]
+            steps += [("CLICK", "play-vfx-samples"), ("CAPTURE", "playback-blocked"),
+                      ("CLICK", "play-vfx-samples"), ("CAPTURE", "playing"),
+                      ("CLICK", "vfx-sample-rate"), ("CLICK", "play-animation"),
+                      ("CLICK", "next-animation"), ("CAPTURE", "playback-paused"),
+                      ("CLICK", "vfx-sample-sheet"), ("CAPTURE", "sheet-returned"),
+                      ("CLICK", "saved-vfx-sample"), ("CAPTURE", "timed-sample")]
         steps += [("CLICK", "refresh-output"), ("CAPTURE", "rejected"),
                   ("CAPTURE", "returned"), ("DONE", "")]
         need(exact(events[1:], steps), "Wrong capture, replacement or return route")
         return dict(fixture=seed, clicks=[v for k, v in steps if k == "CLICK"],
                     exactCapture=True, changedFileRejected=True, returnedToRecordedEvent=True,
                     fractionalSampleTiming=recorded_capture == "1",
+                    verifiedSamplePlayback=recorded_capture == "1",
                     execution="saved capture receipt fixture, no invocation")
     if recorded_tool:
         steps = [("CLICK", "row-light"), ("CLICK", "timeline"), ("CLICK", "recorded-open-tool"),

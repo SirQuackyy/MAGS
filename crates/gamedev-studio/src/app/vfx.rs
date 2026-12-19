@@ -12,7 +12,7 @@ use studio_core::events::Level;
 use studio_core::vfx::{self, Platform, Status, VfxPlan, VfxSpec};
 use studio_media::vfx_textures::{self, SketchSprite};
 
-mod preview;
+pub(super) mod preview;
 #[cfg(debug_assertions)]
 mod replay;
 

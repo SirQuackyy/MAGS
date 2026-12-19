@@ -70,13 +70,13 @@ fn framing_size(reply: &Value) -> Option<[f64; 3]> {
 }
 
 /// The final sample is displayed for one more sampling interval before looping.
-pub(super) struct Timeline {
+pub(in crate::app) struct Timeline {
     starts: Vec<f64>,
     end: f64,
 }
 
 impl Timeline {
-    fn new(times: impl Iterator<Item = f64>) -> Option<Self> {
+    pub(in crate::app) fn new(times: impl Iterator<Item = f64>) -> Option<Self> {
         let mut starts: Vec<_> = times.collect();
         if starts.len() < 2
             || !starts.iter().all(|time| time.is_finite())
@@ -93,7 +93,7 @@ impl Timeline {
         Some(Self { starts, end })
     }
 
-    pub(super) fn start(&self, sample: usize) -> f64 {
+    pub(in crate::app) fn start(&self, sample: usize) -> f64 {
         self.starts.get(sample.saturating_sub(1)).copied().unwrap_or_default()
     }
 
@@ -113,7 +113,7 @@ struct Clock {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Player {
+pub(in crate::app) struct Player {
     rate: f64,
     position: f64,
     clock: Option<Clock>,
@@ -126,30 +126,30 @@ impl Default for Player {
 }
 
 impl Player {
-    pub(super) fn playing(&self) -> bool {
+    pub(in crate::app) fn playing(&self) -> bool {
         self.clock.is_some()
     }
 
-    pub(super) fn rate(&self) -> f64 {
+    pub(in crate::app) fn rate(&self) -> f64 {
         self.rate
     }
 
-    pub(super) fn seek(&mut self, position: f64) {
+    pub(in crate::app) fn seek(&mut self, position: f64) {
         self.clock = None;
         self.position = position;
     }
 
-    pub(super) fn start(&mut self, now: Instant) {
+    pub(in crate::app) fn start(&mut self, now: Instant) {
         self.clock = Some(Clock { start: now, position: self.position });
     }
 
-    pub(super) fn pause(&mut self, now: Instant) {
+    pub(in crate::app) fn pause(&mut self, now: Instant) {
         if let Some(clock) = self.clock.take() {
             self.position = clock.position + now.saturating_duration_since(clock.start).as_secs_f64() * self.rate;
         }
     }
 
-    pub(super) fn set_rate(&mut self, rate: f64, now: Instant) {
+    pub(in crate::app) fn set_rate(&mut self, rate: f64, now: Instant) {
         let playing = self.playing();
         self.pause(now);
         self.rate = rate;
@@ -158,7 +158,7 @@ impl Player {
         }
     }
 
-    pub(super) fn tick(&self, timeline: &Timeline, now: Instant) -> Option<(usize, Duration)> {
+    pub(in crate::app) fn tick(&self, timeline: &Timeline, now: Instant) -> Option<(usize, Duration)> {
         let clock = self.clock?;
         let elapsed = now.saturating_duration_since(clock.start).as_secs_f64();
         Some(timeline.at(clock.position + elapsed * self.rate, self.rate))

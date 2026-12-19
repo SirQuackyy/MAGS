@@ -36,6 +36,7 @@ mod texture_impact;
 mod repeat_input;
 mod receipts;
 mod versions;
+mod vfx_playback;
 pub(super) use versions::embedded_glb;
 use studio_core::review::{ImportReceipt, Recovery};
 #[cfg(target_os = "macos")]
@@ -563,6 +564,8 @@ pub(super) struct Browser {
     scan: bool,
     tool_set: bool,
     saved_vfx_times: Vec<f64>,
+    vfx_loading: bool,
+    vfx_playback: Option<vfx_playback::Playback>,
     atlas: atlas::State,
     sprite_task: Option<studio_core::engine::recorded_sprite::SpriteTask>,
     sheet_install: sheet_install::State,
@@ -698,6 +701,8 @@ impl Browser {
             }
         }
         self.advance_at = None;
+        self.vfx_loading = false;
+        self.vfx_playback = None;
         self.media_current = false;
         self.linked_clip = false;
         self.frame = 0;
@@ -759,6 +764,15 @@ impl Browser {
         }
         match cmd {
             Command::PreviewPlayback => {
+                if let Some(playback) = self.vfx_playback.as_mut() {
+                    let now = Instant::now();
+                    if playback.player.playing() {
+                        playback.player.pause(now);
+                    } else {
+                        playback.player.start(now);
+                    }
+                    return;
+                }
                 self.advance_at = if self.advance_at.is_some() {
                     None
                 } else {
@@ -779,6 +793,9 @@ impl Browser {
         {
             self.advance_at = None;
             self.frame = index;
+            if let Some(playback) = self.vfx_playback.as_mut() {
+                playback.player.seek(playback.timeline.start(index + 1));
+            }
             self.advance(0);
         }
     }
@@ -797,14 +814,27 @@ impl Browser {
     pub(super) fn animate(&mut self, cx: &mut Context<StudioApp>) {
         let now = Instant::now();
         let pose_changed = !self.media_current && self.atlas.advance(now);
-        let sequence_changed = self.advance_at.is_some_and(|t| now >= t);
-        if sequence_changed {
+        let mut sequence_changed = false;
+        if let Some(playback) = self.vfx_playback.as_ref() {
+            if let Some((sample, _)) = playback.player.tick(&playback.timeline, now) {
+                if self.frame != sample - 1 {
+                    self.frame = sample - 1;
+                    self.advance(0);
+                    sequence_changed = true;
+                }
+            }
+        } else if self.advance_at.is_some_and(|t| now >= t) {
             self.advance(1);
+            sequence_changed = true;
         }
         if pose_changed || sequence_changed {
             cx.notify();
         }
     }
+    fn sequence_playing(&self) -> bool {
+        self.advance_at.is_some() || self.vfx_playback.as_ref().is_some_and(|vfx| vfx.player.playing())
+    }
+
     fn filtered(&self, item: &Item) -> bool {
         match self.filter {
             1 => item
@@ -1353,14 +1383,13 @@ fn transport(playing: bool, cx: &mut Context<StudioApp>) -> Div {
         ("next-animation", "›", Command::Branch(true)),
     ] {
         let toggle = command == Command::PreviewPlayback;
-        buttons = buttons.child(
-            tool(id, title, toggle && playing)
-                .when(toggle, |d| d.w(px(54.)).justify_center())
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    s.editor.outputs.playback(command);
-                    cx.notify()
-                })),
-        );
+        let button = tool(id, title, toggle && playing)
+            .when(toggle, |d| d.w(px(54.)).justify_center())
+            .on_click(cx.listener(move |s, _, _, cx| {
+                s.editor.outputs.playback(command);
+                cx.notify()
+            }));
+        buttons = buttons.child(routes::measure_tool(id, true, button, cx));
     }
     buttons
 }
@@ -2176,9 +2205,11 @@ impl StudioApp {
                     }
                     if l.sequence.len() > 1 {
                         let n = l.sequence.len();
-                        let playing = b.advance_at.is_some();
+                        let playing = b.sequence_playing();
                         info = info
-                            .child(section(if l.times.is_empty() {
+                            .child(section(if b.vfx_playback.is_some() {
+                                "VFX SAMPLES"
+                            } else if l.times.is_empty() {
                                 "ANIMATION"
                             } else {
                                 "VIDEO SAMPLES"
@@ -2659,7 +2690,11 @@ impl StudioApp {
                 .flex_1()
                 .truncate()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(entry.map(Item::preview_title).unwrap_or(title)),
+                .child(if b.vfx_playback.is_some() {
+                    "VFX playback".to_owned()
+                } else {
+                    entry.map(Item::preview_title).unwrap_or(title)
+                }),
         );
         if let Some(owner) = parent {
             heading = heading.child(repeat::measure(
@@ -2688,6 +2723,39 @@ impl StudioApp {
                     },
                 ));
                 heading = heading.child(repeat::measure(id, button, cx));
+            }
+        }
+        if b.saved_vfx_sheet() {
+            if let Some(playback) = b.vfx_playback.as_ref() {
+                let rate = playback.player.rate();
+                let next_rate = match rate {
+                    0.5 => 1.0,
+                    1.0 => 2.0,
+                    _ => 0.5,
+                };
+                let contact = b.files[0].clone();
+                heading = heading
+                    .child(routes::measure_tool("vfx-sample-rate", true,
+                        tool("vfx-sample-rate", format!("{rate}×"), false)
+                            .tooltip(crate::app::perf::tip(format!("Playback speed · switch to {next_rate}×")))
+                            .on_click(OutputScope::click(&scope, cx, move |app, _, cx| {
+                                if let Some(vfx) = app.editor.outputs.vfx_playback.as_mut() {
+                                    vfx.player.set_rate(next_rate, Instant::now());
+                                    cx.notify();
+                                }
+                            })),
+                        cx))
+                    .child(routes::measure_tool("vfx-sample-sheet", true,
+                        tool("vfx-sample-sheet", "Sheet", false)
+                            .on_click(OutputScope::click(&scope, cx, move |app, _, cx| app.select_output(contact.clone(), cx))),
+                        cx));
+            } else if b.vfx_loading {
+                heading = heading.child(label("Checking samples…"));
+            } else {
+                heading = heading.child(routes::measure_tool("play-vfx-samples", true,
+                    tool("play-vfx-samples", "Play samples", true)
+                        .on_click(OutputScope::click(&scope, cx, |app, _, cx| app.play_saved_vfx(cx))),
+                    cx));
             }
         }
         if compact && !b.confirm {
@@ -2738,11 +2806,13 @@ impl StudioApp {
             let position = format!("{} / {n}", b.frame + 1);
             let timestamp = l.times.get(b.frame);
             let text = match timestamp {
+                Some(t) if w >= 320. && b.vfx_playback.is_some() => format!("{t:.3} s   {position}"),
                 Some(t) if w >= 320. => format!("Silent · {t:.2} s   {position}"),
+                Some(_) if b.vfx_playback.is_some() => position,
                 Some(_) => format!("Silent · {position}"),
                 None => format!("GIF · {position}"),
             };
-            footer = footer.px_1().child(transport(b.advance_at.is_some(), cx));
+            footer = footer.px_1().child(transport(b.sequence_playing(), cx));
             if let Some(sample) = b.pixel((w, h)) {
                 // Keep playback accessible even in a narrow dock.
                 footer = footer.child(sample.swatch())
