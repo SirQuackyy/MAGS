@@ -55,6 +55,10 @@ impl ClipPlayback {
 }
 
 impl State {
+    pub(super) fn has_animation(&self) -> bool {
+        self.layout.as_ref().is_some_and(|layout| layout.animation_sheet.is_some())
+    }
+
     pub(super) fn new(layout: Option<AtlasLayout>) -> Self {
         Self {
             unavailable: layout.is_none(),

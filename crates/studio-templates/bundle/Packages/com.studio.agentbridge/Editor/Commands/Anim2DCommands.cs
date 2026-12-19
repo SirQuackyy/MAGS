@@ -98,7 +98,12 @@ namespace Studio.AgentBridge
 
         // A distinct entry point makes a preview request safe with older bridges.
         [CliCommand("sprite_sheet_install_reviewed", Description = "Review or install clips from an approved Atlas and manifest.")]
-        public static object InstallReviewed(JObject args)
+        public static object InstallReviewed(JObject args) => InstallApprovedSheet(args, false);
+
+        [CliCommand("sprite_sheet_install_role_reviewed", Description = "Review or install clips from a Tier 2 animation sheet in the integrated project.")]
+        public static object InstallRoleReviewed(JObject args) => InstallApprovedSheet(args, true);
+
+        static object InstallApprovedSheet(JObject args, bool role)
         {
             string op = CliArgs.RequireStr(args, "op");
             if (op != "review" && op != "apply") throw new CliException("Use review or apply");
@@ -109,10 +114,15 @@ namespace Studio.AgentBridge
 #else
             string sheet = ProjectPaths.NormalizeAssetPath(CliArgs.RequireStr(args, "sheet"));
             string manifest = ProjectPaths.NormalizeAssetPath(CliArgs.RequireStr(args, "manifest"));
-            if (!sheet.StartsWith(ForgeSheets, StringComparison.Ordinal)
+            bool approvedDirectory = role
+                ? (sheet.StartsWith("Assets/_Project/Art/Sprites/", StringComparison.Ordinal)
+                    && !sheet.StartsWith(ForgeSheets, StringComparison.Ordinal))
+                    || sheet.StartsWith("Assets/_Project/Art/Animations/", StringComparison.Ordinal)
+                : sheet.StartsWith(ForgeSheets, StringComparison.Ordinal);
+            if (!approvedDirectory
                 || !sheet.EndsWith("_sheet.png", StringComparison.Ordinal)
                 || manifest != sheet.Substring(0, sheet.Length - 4) + ".json")
-                throw new CliException("Choose a paired sheet from Asset Forge");
+                throw new CliException(role ? "Choose an integrated Tier 2 animation sheet" : "Choose a paired sheet from Asset Forge");
 
             string sheetHash = CliArgs.RequireStr(args, "sheetSha256");
             string manifestHash = CliArgs.RequireStr(args, "manifestSha256");
@@ -183,6 +193,7 @@ namespace Studio.AgentBridge
             var signature = new JArray(Bridge.Epoch, sheet, sheetHash, manifestHash,
                 Hash(CheckedRead(CheckedProjectFile(sheet + ".meta"))),
                 controller ?? "");
+            if (role) signature.Add("tier2");
             string token = Hash(Encoding.UTF8.GetBytes(signature.ToString(Formatting.None)));
             if (op == "review")
                 return new JObject { ["sheet"] = sheet, ["manifest"] = manifest, ["sprites"] = sprites.Count,

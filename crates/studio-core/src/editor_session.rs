@@ -245,6 +245,7 @@ impl EditorSession {
                 "lighting_bake_reviewed" => 30,
                 "lighting_probes" => 300,
                 "lighting_snapshot" | "lighting_apply_reviewed" | "lighting_restore_reviewed" => 180,
+                "sprite_sheet_install_role_reviewed" => 90,
                 "play_mode" => 45,
                 _ => 6,
             }),

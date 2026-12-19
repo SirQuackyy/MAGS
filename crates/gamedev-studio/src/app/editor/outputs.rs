@@ -27,6 +27,7 @@ mod presentation;
 mod repeat;
 mod seams;
 mod sprite_submission;
+mod sheet_install;
 mod atlas;
 pub(super) mod shader;
 mod texels;
@@ -563,6 +564,7 @@ pub(super) struct Browser {
     tool_set: bool,
     atlas: atlas::State,
     sprite_task: Option<studio_core::engine::recorded_sprite::SpriteTask>,
+    sheet_install: sheet_install::State,
     reference: Option<Photo>,
     repeat: repeat::Repeat,
     crisp: bool,
@@ -667,6 +669,7 @@ impl Browser {
     }
     fn release(&mut self, cx: &mut Context<StudioApp>) {
         self.atlas = Default::default();
+        self.sheet_install = Default::default();
         self.report = Default::default();
         self.importer_check = Default::default();
         self.picked = None;
@@ -2026,6 +2029,11 @@ impl StudioApp {
                 .child(label(entry.map(Item::display_kind).unwrap_or("Output"))),
         ).children(detail_notice);
         let mut info = div().flex_none().p_3().flex().flex_col().gap_3();
+        if let Some(install) = entry.and_then(|item| {
+            Self::role_sheet_install_controls(b, self.editor.connected, item, &scope, cx)
+        }) {
+            info = info.child(install);
+        }
         if let Some(atlas) = b.atlas.inspector(&scope, photo, cx) {
             info = info.child(atlas);
         }

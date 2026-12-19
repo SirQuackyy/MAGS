@@ -15,7 +15,8 @@ fn guarded(command: &str, args: &Value) -> bool {
         "ping" | "console" | "scene_graph" | "screenshot" | "build_preflight" | "viewport_open"
         | "viewport_close" => false,
         "lighting_snapshot" | "lighting_bake_status" => false,
-        "lighting_bake_reviewed" | "sprite_sheet_install_reviewed" => args["op"] != "review",
+        "lighting_bake_reviewed" | "sprite_sheet_install_reviewed"
+        | "sprite_sheet_install_role_reviewed" => args["op"] != "review",
         "lighting_study" => args["op"] != "compare",
         "play_mode" => args["action"] != "status",
         "editor_objects" => match args["action"].as_str() {

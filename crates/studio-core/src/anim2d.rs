@@ -882,6 +882,30 @@ impl Studio {
         Ok(result)
     }
 
+    pub async fn anim2d_role_sheet_install(
+        &self,
+        id: i64,
+        revision: i64,
+        controller: bool,
+        expected: Option<String>,
+    ) -> Result<Value> {
+        const COMMAND: &str = "sprite_sheet_install_role_reviewed";
+        let session = crate::editor_session::EditorSession::attach(&self.paths.root).await?;
+        anyhow::ensure!(session.supports(COMMAND), "Update AgentBridge in Unity to install workflow sheets");
+        let root = self.paths.root.clone();
+        let db = self.db.clone();
+        let mut input = tokio::task::spawn_blocking(move || {
+            crate::review::forge::reviewed_role_sheet_inputs(&root, &db, id, revision, controller)
+        }).await??;
+        if let Some(token) = expected {
+            input["op"] = json!("apply");
+            input["expected"] = json!(token);
+        } else {
+            input["op"] = json!("review");
+        }
+        session.request(COMMAND, input).await
+    }
+
     pub async fn anim2d_rig(&self, plan: Value) -> Result<Value> {
         let b = bridge_for(self);
         if !b.is_online() {
