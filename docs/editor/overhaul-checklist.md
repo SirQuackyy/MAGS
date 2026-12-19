@@ -120,6 +120,8 @@ The Mac checkout, local Companion updates, remote heads and sibling worktrees we
 - [ ] Repeat the baseline on every target OS and preserve a clean candidate snapshot before migration.
 - [ ] Capture the remaining historical UI stalls with the same request traced across both processes.
 
+The P157 macOS regression preserved a pending approval while an unopened project database was held by a reader. The signed desktop opened a fresh disposable project, exercised the Camera still control and recovered at the longer observation after a held reader. See `pass100/workspace-db-open-p157/verified.json`. The historical first-open error is still unassigned.
+
 **Acceptance**  Clean baseline report, 66 tab comparison, tool/role inventory, failing tests separated from regressions.
 
 **Evidence**  pass97/parity.txt · pass97/swift63.log · baseline-live.ndjson · batch.xml · role-inventory.json
