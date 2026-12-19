@@ -1,6 +1,7 @@
 //! Cached compiler messages attached to a verified Unity material preview.
 use super::*;
 
+#[derive(Clone)]
 pub(in crate::app::editor) struct Status {
     epoch: String,
     revision: u64,
@@ -13,6 +14,7 @@ pub(in crate::app::editor) struct Status {
     messages: Vec<Message>,
 }
 
+#[derive(Clone)]
 struct Message {
     error: bool,
     message: String,
@@ -26,7 +28,7 @@ fn text(v: &Value, n: usize) -> Option<String> {
 }
 
 impl Status {
-    pub(super) fn read(r: &Value, epoch: &str) -> Option<Self> {
+    pub(in crate::app::editor) fn read(r: &Value, epoch: &str) -> Option<Self> {
         let rows = r["messages"].as_array()?;
         let count = usize::try_from(r["count"].as_u64()?).ok()?;
         if r["version"] != 1 || rows.len() != count.min(6) {
@@ -70,6 +72,14 @@ impl Status {
             && state["epoch"] == self.epoch
             && state["playing"] == false
             && state["assetRevision"].as_u64() == Some(self.revision)
+    }
+
+    #[cfg(debug_assertions)]
+    pub(super) fn lab_clean_urp_metal(&self) -> bool {
+        self.pipeline == "UniversalRenderPipelineAsset"
+            && self.graphics_api == "Metal"
+            && self.supported
+            && !self.error
     }
 
     pub(in crate::app::editor) fn summary(&self) -> (&'static str, u32) {

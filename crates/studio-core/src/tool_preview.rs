@@ -144,6 +144,7 @@ struct File {
     original: Option<String>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
 pub struct Asset {
     pub relative: PathBuf,
     pub sha256: String,

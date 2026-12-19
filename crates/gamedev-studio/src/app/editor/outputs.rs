@@ -290,6 +290,7 @@ struct Loaded {
     archive: Option<tempfile::TempDir>,
     recorded_media: Option<versions::Media>,
     comparison: Option<comparison::Comparison>,
+    shader_reference: Option<Photo>,
     path: PathBuf,
     sha: String,
     bytes: u64,
@@ -304,6 +305,33 @@ struct Loaded {
 }
 fn inspect(item: &Item) -> Result<Loaded> {
     inspect_active(item, || true)
+}
+
+#[derive(Clone)]
+struct ShaderPair {
+    baseline: Item,
+    baseline_name: String,
+    baseline_status: Option<shader::Status>,
+    candidate: Item,
+    candidate_name: String,
+    candidate_status: Option<shader::Status>,
+}
+
+impl ShaderPair {
+    fn load(&self, candidate: &mut Loaded, active: impl Fn() -> bool) -> Result<()> {
+        let baseline = decode_output(&self.baseline, active)
+            .context("Shader baseline changed or expired · render it again in Materials")?;
+        let mut a = baseline.photo.context("Shader baseline could not be decoded")?;
+        let b = candidate.photo.as_mut().context("Candidate could not be decoded")?;
+        ensure!(
+            (a.width, a.height) == (b.width, b.height),
+            "Shader preview dimensions differ · render both with the same settings"
+        );
+        a.name = self.baseline_name.clone();
+        b.name = self.candidate_name.clone();
+        candidate.shader_reference = Some(a);
+        Ok(())
+    }
 }
 fn inspect_active(item: &Item, active: impl Fn() -> bool) -> Result<Loaded> {
     let mut data = decode_output(item, &active)?;
@@ -413,6 +441,7 @@ fn decode_bounded(item: &Item, active: impl Fn() -> bool, limit_mib: u64) -> Res
         archive: None,
         recorded_media: None,
         comparison: None,
+        shader_reference: None,
         path,
         sha,
         bytes,
@@ -570,6 +599,8 @@ pub(super) struct Browser {
     sprite_task: Option<studio_core::engine::recorded_sprite::SpriteTask>,
     sheet_install: sheet_install::State,
     reference: Option<Photo>,
+    shader_pair: Option<ShaderPair>,
+    shader_capture_status: Option<shader::Status>,
     repeat: repeat::Repeat,
     crisp: bool,
     #[cfg(debug_assertions)]
@@ -682,6 +713,9 @@ impl Browser {
             viewer.update(cx, |p, cx| p.clear(cx))
         }
         if let Some(mut output) = self.loaded.take() {
+            if let Some(baseline) = output.shader_reference.take() {
+                cx.drop_image(baseline.image, None);
+            }
             if let Some(current) = output.comparison.take().and_then(|v| v.current) {
                 cx.drop_image(current.image, None);
             }
@@ -913,6 +947,32 @@ impl StudioApp {
             && self.editor.outputs.error.as_ref().is_some_and(|text| text.starts_with("Recorded capture file changed"))
     }
 
+    #[cfg(debug_assertions)]
+    pub(in crate::app) fn lab_shader_pair(&self, baseline: &Path) -> Option<(PathBuf, String)> {
+        let b = &self.editor.outputs;
+        let pair = b.shader_pair.as_ref()?;
+        if std::env::var("MAGS_CHECK_SHADER_STATUS").as_deref() == Ok("1")
+            && [&pair.baseline_status, &pair.candidate_status]
+                .into_iter()
+                .any(|status| !status.as_ref().is_some_and(shader::Status::lab_clean_urp_metal))
+        {
+            return None;
+        }
+        let loaded = b.loaded.as_ref()?;
+        let candidate = loaded.photo.as_ref()?;
+        let before = loaded.shader_reference.as_ref()?;
+        (self.tab == Tab::Review && self.editor.still.is_some() && self.editor.review_with_scene()
+            && pair.baseline.rel == baseline && b.reference_photo(candidate).is_some()
+            && before.image.as_bytes(0)? != candidate.image.as_bytes(0)?)
+            .then(|| (pair.candidate.rel.clone(), loaded.sha.clone()))
+    }
+
+    #[cfg(debug_assertions)]
+    pub(in crate::app) fn lab_shader_rejected_baseline(&self) -> bool {
+        self.tab == Tab::Review && self.editor.outputs.loaded.is_none()
+            && self.editor.outputs.error.as_ref().is_some_and(|e| e.starts_with("Shader baseline changed"))
+    }
+
     pub(in crate::app) fn lab_tool_set(
         &self,
         paths: &[PathBuf],
@@ -1142,6 +1202,7 @@ impl StudioApp {
             .and_then(|_|b.loaded.as_ref()?.comparison.as_ref())
             .filter(|c|c.impact_first).map(|c|c.plan.clone());
         let receipt = it.id().and_then(|id| b.receipts.get(&id)).cloned();
+        let shader_pair = b.shader_pair.as_ref().filter(|p| p.candidate.same(&it)).cloned();
         let follow_archive = b.loaded.as_ref().is_some_and(|loaded| loaded.archive.is_some())
             && b.chosen.as_ref().is_some_and(|before| before.id() == it.id() && before.rel != it.rel);
         b.release(cx);
@@ -1167,6 +1228,9 @@ impl StudioApp {
                     let mut selection = receipts::inspect_selection(
                         &input, receipt.as_ref(), follow_archive, || worker.strong_count() > 0,
                     )?;
+                    if let (Some(pair), file_report::Selection::Loaded(data)) = (&shader_pair, &mut selection) {
+                        pair.load(data, || worker.strong_count() > 0)?;
+                    }
                     if let (Some(db), Some(review), file_report::Selection::Loaded(data)) =
                         (review_db.as_ref(), input.decision_target(), &mut selection)
                     {
@@ -2265,6 +2329,26 @@ impl StudioApp {
                 if let Some(status) = l.shader.as_ref().filter(|r| r.current(self.editor.connected, &self.editor.state)) {
                     info = info.child(status.panel(true));
                 }
+                if let Some(pair) = b.shader_pair.as_ref().filter(|pair| pair.candidate.same(item)) {
+                    for (heading, status) in [
+                        ("Baseline at capture", &pair.baseline_status),
+                        ("Candidate at capture", &pair.candidate_status),
+                    ] {
+                        info = info.child(label(heading));
+                        if let Some(status) = status {
+                            info = info.child(status.panel(true));
+                        } else {
+                            info = info.child(label("Cached shader diagnostics unavailable"));
+                        }
+                    }
+                } else if b.tool_set && item.source == "Unity shader render" {
+                    info = info.child(label("Shader at capture"));
+                    if let Some(status) = &b.shader_capture_status {
+                        info = info.child(status.panel(true));
+                    } else {
+                        info = info.child(label("Cached shader diagnostics unavailable"));
+                    }
+                }
             }
             let comparison = b.loaded.as_ref().and_then(|l| l.comparison.as_ref());
             if let Some(report) = comparison.and_then(|c| c.texture) {
@@ -2539,6 +2623,20 @@ impl StudioApp {
                     } else {
                         "Proposed · See file comparison"
                     }));
+                }
+            } else if b.loaded.as_ref().is_some_and(|l| l.shader_reference.is_some()) {
+                for (id, name, ratio) in [
+                    ("shader-a", "Baseline", 1.),
+                    ("shader-wipe", "Wipe", 0.5),
+                    ("shader-b", "Candidate", 0.),
+                ] {
+                    let selected = if ratio == 0.5 { b.split > 0. && b.split < 1. } else { b.split == ratio };
+                    controls = controls.child(tool(id, name, selected).on_click(cx.listener(
+                        move |s, _, _, cx| {
+                            s.editor.outputs.split = ratio;
+                            cx.notify();
+                        },
+                    )));
                 }
             } else {
                 controls = controls.child(repeat::measure(
@@ -3551,6 +3649,47 @@ impl StudioApp {
         }
     }
 
+    pub(in crate::app::editor) fn inspect_shader_render(
+        &mut self,
+        asset: studio_core::tool_preview::Asset,
+        status: Option<shader::Status>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.editor_visible() || self.output_root().is_none() {
+            return;
+        }
+        self.inspect_saved_capture(vec![asset], "Unity shader render", cx);
+        self.editor.outputs.shader_capture_status = status;
+    }
+
+    pub(in crate::app::editor) fn inspect_shader_pair(
+        &mut self,
+        baseline: (studio_core::tool_preview::Asset, String, Option<shader::Status>),
+        candidate: (studio_core::tool_preview::Asset, String, Option<shader::Status>),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.output_root().filter(|_| self.editor_visible()) else { return };
+        let item = |asset: studio_core::tool_preview::Asset, source| Item {
+            root: root.clone(),
+            rel: asset.relative,
+            source,
+            review: None,
+            expected_sha: Some(asset.sha256),
+        };
+        let pair = ShaderPair {
+            baseline: item(baseline.0, "Unity shader baseline"),
+            baseline_name: baseline.1,
+            baseline_status: baseline.2,
+            candidate: item(candidate.0, "Unity shader comparison"),
+            candidate_name: candidate.1,
+            candidate_status: candidate.2,
+        };
+        // Set the comparison after open_tool_set clears the previous visit,
+        // then load both receipts through the same Refresh entry point.
+        let first = pair.candidate.clone();
+        self.open_tool_set_with_shader_pair(root, vec![first.clone()], first, Some(pair), cx);
+    }
+
     pub(in crate::app) fn set_saved_vfx_times(&mut self, times: Option<Vec<f64>>, cx: &mut Context<Self>) {
         if self.editor.outputs.tool_set {
             self.editor.outputs.saved_vfx_times = times.unwrap_or_default();
@@ -3579,12 +3718,20 @@ impl StudioApp {
     }
 
     fn open_tool_set(&mut self, root: PathBuf, list: Vec<Item>, first: Item, cx: &mut Context<Self>) {
+        self.open_tool_set_with_shader_pair(root, list, first, None, cx);
+    }
+
+    fn open_tool_set_with_shader_pair(
+        &mut self, root: PathBuf, list: Vec<Item>, first: Item, shader_pair: Option<ShaderPair>,
+        cx: &mut Context<Self>,
+    ) {
         self.editor.release();
         let b = &mut self.editor.outputs;
         b.close(cx);
         b.previous = Some(self.tab);
         b.root = Some(root);
         b.tool_set = true;
+        b.shader_pair = shader_pair;
         b.files = list;
         self.tab = Tab::Review;
         self.select_output(first, cx);

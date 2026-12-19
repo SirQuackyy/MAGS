@@ -28,6 +28,11 @@ pub struct EditorSession {
     stream_owner: String,
 }
 
+pub struct ShaderCapture {
+    pub asset: crate::tool_preview::Asset,
+    pub diagnostics: Option<Value>,
+}
+
 fn check(root: &Path, h: &Heartbeat, now: i64) -> Result<()> {
     check_heartbeat(root, h, now, false)
 }
@@ -195,7 +200,7 @@ impl EditorSession {
         pid: u32,
         epoch: &str,
         mut args: Value,
-    ) -> Result<crate::tool_preview::Asset> {
+    ) -> Result<ShaderCapture> {
         let session = Self::attach(project).await?;
         ensure!(!epoch.is_empty() && session.pid == pid && session.epoch.as_deref() == Some(epoch),
             "Unity connection changed. Refresh before rendering.");
@@ -212,7 +217,11 @@ impl EditorSession {
         let id = reply.id.clone();
         let result = reply.into_result()?;
         let shot = Path::new(result["path"].as_str().context("Unity returned no shader image")?);
-        crate::tool_preview::direct_shader_preview(&session.bridge.project, &id, shot)
+        let asset = crate::tool_preview::direct_shader_preview(&session.bridge.project, &id, shot)?;
+        Ok(ShaderCapture {
+            asset,
+            diagnostics: result.get("shaderStatus").filter(|status| status.is_object()).cloned(),
+        })
     }
 
     pub async fn request(&self, name: &str, mut args: Value) -> Result<Value> {

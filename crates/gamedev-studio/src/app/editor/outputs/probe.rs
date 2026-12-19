@@ -47,12 +47,12 @@ impl Browser {
     pub(super) fn reference_photo(&self, p: &Photo) -> Option<&Photo> {
         match self.loaded.as_ref().and_then(|l| l.comparison.as_ref()) {
             Some(c) => c.current.as_ref(),
-            None => self.reference.as_ref().filter(|r| {
+            None => self.loaded.as_ref().and_then(|l| l.shader_reference.as_ref()).or_else(|| self.reference.as_ref().filter(|r| {
                 // A pinned animation frame remains the left side even when
                 // playback loops back to that same image allocation.
                 self.loaded.as_ref().is_some_and(|l| l.sequence.len() > 1)
                     || !Arc::ptr_eq(&r.image, &p.image)
-            }),
+            })),
         }
     }
 
@@ -396,6 +396,7 @@ mod tests {
             json_report: None,
             caption: None,
             shader: None,
+            shader_reference: None,
         });
         b
     }

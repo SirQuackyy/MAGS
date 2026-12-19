@@ -4,6 +4,7 @@ use anyhow::{Context as _, Result, ensure};
 use std::path::Path;
 
 const MATERIAL: &str = "Assets/Amber.mat";
+const CANDIDATE: &str = "Assets/Iron.mat";
 
 fn marked(app: &StudioApp) -> Option<&PathBuf> {
     app.editor.lab.as_ref().filter(|root| {
@@ -72,31 +73,69 @@ async fn exercise(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -
         w.activate_window();
     })?;
     for id in ["form-open", "form-shader-material", "form-shader-render"] {
-        let start = Instant::now();
-        let hit = loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(180))
-                .await;
-            ensure!(
-                start.elapsed() < Duration::from_secs(9),
-                "control unavailable: {id}"
-            );
-            let hit = this.update(cx, |app, _| {
-                (attached(app) && app.tab == Tab::Materials)
-                    .then(|| app.editor.lab_targets.borrow_mut().remove(id))
-                    .flatten()
-            })?;
-            if let Some(hit) = hit {
-                break hit;
-            }
-        };
-        cx.update_window(window, |_, w, cx| -> Result<()> {
-            ensure!(w.is_window_active(), "inactive GPUI window before {id}");
-            sound::click(hit, w, cx);
-            Ok(())
-        })??;
-        println!("MAGS_DIRECT_SHADER_CLICK {id}");
+        click(this, cx, window, id, Tab::Materials).await?;
     }
+    let (baseline, digest) = wait_render(this, cx, &root).await?;
+    println!("MAGS_DIRECT_SHADER_PREVIEW {} {digest}", baseline.display());
+    cx.background_executor().timer(Duration::from_secs(8)).await;
+    back(this, cx, window).await?;
+    if std::env::var("MAGS_CHECK_SHADER_PAIR").as_deref() == Ok("1") {
+        ensure!(root.join(CANDIDATE).is_file(), "candidate fixture missing");
+        click(this, cx, window, "form-shader-baseline", Tab::Materials).await?;
+        this.update(cx, |app, cx| {
+            app.editor.inspect_asset(PathBuf::from(CANDIDATE), cx);
+            let mut targets = app.editor.lab_targets.borrow_mut();
+            targets.remove("form-shader-material");
+            targets.remove("form-shader-render");
+        })?;
+        click(this, cx, window, "form-shader-material", Tab::Materials).await?;
+        click(this, cx, window, "form-shader-render", Tab::Materials).await?;
+        let (candidate, digest) = wait_render(this, cx, &root).await?;
+        ensure!(candidate != baseline, "candidate render did not advance");
+        back(this, cx, window).await?;
+        click(this, cx, window, "form-shader-compare", Tab::Materials).await?;
+        wait_for(this, cx, "comparison unavailable", |app| {
+            app.lab_shader_pair(&baseline).as_ref() == Some(&(candidate.clone(), digest.clone()))
+        })
+        .await?;
+        println!(
+            "MAGS_SHADER_PAIR_PREVIEW {} {}",
+            baseline.display(),
+            candidate.display()
+        );
+        cx.background_executor().timer(Duration::from_secs(8)).await;
+        let path = root.join(&baseline);
+        let original = std::fs::read(&path)?;
+        std::fs::write(&path, b"replaced baseline")?;
+        let rejection = async {
+            click(this, cx, window, "refresh-output", Tab::Review).await?;
+            wait_for(
+                this,
+                cx,
+                "changed baseline was not refused",
+                StudioApp::lab_shader_rejected_baseline,
+            )
+            .await
+        }
+        .await;
+        std::fs::write(path, original)?;
+        rejection?;
+        click(this, cx, window, "refresh-output", Tab::Review).await?;
+        wait_for(this, cx, "restored baseline unavailable", |app| {
+            app.lab_shader_pair(&baseline).is_some()
+        })
+        .await?;
+        back(this, cx, window).await?;
+        println!("MAGS_SHADER_PAIR_PASS");
+    }
+    Ok(())
+}
+
+async fn wait_render(
+    this: &gpui::WeakEntity<StudioApp>,
+    cx: &mut gpui::AsyncApp,
+    root: &Path,
+) -> Result<(PathBuf, String)> {
     let start = Instant::now();
     loop {
         cx.background_executor()
@@ -116,18 +155,74 @@ async fn exercise(this: &gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) -
                 .flatten()
                 .find_map(|entry| {
                     let path = entry.path();
-                    let name = path.strip_prefix(&root).ok()?.to_str()?;
+                    let name = path.strip_prefix(root).ok()?.to_owned();
                     let (_, digest) =
                         app.lab_tool_set(&[path.clone()], 0, "Unity shader render")?;
-                    Some((name.to_owned(), digest))
+                    Some((name, digest))
                 })
         })?;
-        if let Some((relative, digest)) = ready {
-            println!("MAGS_DIRECT_SHADER_PREVIEW {relative} {digest}");
-            break;
+        if let Some(ready) = ready {
+            return Ok(ready);
         }
     }
-    cx.background_executor().timer(Duration::from_secs(8)).await;
+}
+
+async fn click(
+    this: &gpui::WeakEntity<StudioApp>,
+    cx: &mut gpui::AsyncApp,
+    window: gpui::AnyWindowHandle,
+    id: &'static str,
+    tab: Tab,
+) -> Result<()> {
+    let start = Instant::now();
+    let hit = loop {
+        cx.background_executor()
+            .timer(Duration::from_millis(180))
+            .await;
+        ensure!(
+            start.elapsed() < Duration::from_secs(9),
+            "control unavailable: {id}"
+        );
+        if let Some(hit) = this.update(cx, |app, _| {
+            (attached(app) && app.tab == tab)
+                .then(|| app.editor.lab_targets.borrow_mut().remove(id))
+                .flatten()
+        })? {
+            break hit;
+        }
+    };
+    cx.update_window(window, |_, w, cx| -> Result<()> {
+        ensure!(w.is_window_active(), "inactive GPUI window before {id}");
+        sound::click(hit, w, cx);
+        Ok(())
+    })??;
+    println!("MAGS_DIRECT_SHADER_CLICK {id}");
+    Ok(())
+}
+
+async fn wait_for(
+    this: &gpui::WeakEntity<StudioApp>,
+    cx: &mut gpui::AsyncApp,
+    error: &'static str,
+    pass: impl Fn(&StudioApp) -> bool,
+) -> Result<()> {
+    let start = Instant::now();
+    loop {
+        cx.background_executor()
+            .timer(Duration::from_millis(180))
+            .await;
+        ensure!(start.elapsed() < Duration::from_secs(9), "{error}");
+        if this.update(cx, |app, _| pass(app))? {
+            return Ok(());
+        }
+    }
+}
+
+async fn back(
+    this: &gpui::WeakEntity<StudioApp>,
+    cx: &mut gpui::AsyncApp,
+    window: gpui::AnyWindowHandle,
+) -> Result<()> {
     cx.update_window(window, |_, w, cx| {
         w.dispatch_event(
             PlatformInput::KeyDown(gpui::KeyDownEvent {

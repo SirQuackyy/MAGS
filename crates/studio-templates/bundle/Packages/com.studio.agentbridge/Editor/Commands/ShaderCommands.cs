@@ -63,10 +63,11 @@ namespace Studio.AgentBridge
 
         // The thumbnail path inspects the Shader Unity already imported.
         // Leave explicit reimport and variant compilation to shader_check.
-        internal static JObject MaterialStatus(Material material)
+        internal static JObject MaterialStatus(Material material) => CachedStatus(material.shader);
+
+        static JObject CachedStatus(Shader shader)
         {
             var pipeline = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
-            var shader = material.shader;
             var rows = new JArray();
             var report = new JObject {
                 ["version"] = 1, ["assetRevision"] = EditorAssets.Revision,
@@ -177,7 +178,8 @@ namespace Studio.AgentBridge
 
             Scene scene = default;
             var created = new List<GameObject>();
-            string shaderName = material != null && material.shader != null ? material.shader.name : previewShader?.name;
+            Shader renderedShader = material != null ? material.shader : previewShader;
+            string shaderName = renderedShader != null ? renderedShader.name : null;
             try
             {
                 scene = EditorSceneManager.NewPreviewScene();
@@ -241,6 +243,8 @@ namespace Studio.AgentBridge
             result["shader"] = shaderName;
             result["material"] = materialPath;
             result["mesh"] = meshArg;
+            if (args["editorEpoch"] != null)
+                result["shaderStatus"] = CachedStatus(renderedShader);
             return result;
         }
     }

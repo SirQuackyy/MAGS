@@ -256,7 +256,10 @@ impl Form {
             item = item.child(label(desc.to_owned()));
         }
         if choices.is_empty() {
-            item = item.child(entry.input.clone()).children(self.project_file(app, i, entry, cx));
+            item = item.child(entry.input.clone());
+            if self.scope.tool != "shader_preview" || entry.name != "material" {
+                item = item.children(self.project_file(app, i, entry, cx));
+            }
         } else {
             let mut options = row().gap_1().flex_wrap();
             for (j, value) in choices.into_iter().enumerate() {

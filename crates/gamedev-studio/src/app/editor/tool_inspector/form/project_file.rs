@@ -47,8 +47,9 @@ impl Form {
         let root = self.scope.root.as_ref()?;
         let link = app.editor.link.as_ref()?;
         let input = entry.input.read(cx);
-        if &link.root != root || !input.text.is_empty() || input.composition_pending()
-            || !self.scope.current(app)
+        let shader_material = self.scope.tool == "shader_preview" && entry.name == "material";
+        if &link.root != root || (!shader_material && !input.text.is_empty())
+            || input.composition_pending() || !self.scope.current(app)
         {
             return None;
         }
@@ -57,12 +58,17 @@ impl Form {
         let field = entry.name;
         let value = argument(tool, field, path)?;
         let name = path.file_name()?.to_str()?;
+        if input.text == value {
+            return None;
+        }
+        let expected = input.text.clone();
+        let caption = if expected.is_empty() { "Use selected Project file" } else { "Use selected material instead" };
         let key = Arc::downgrade(&self.key);
         Some(
             routes::measure_tool(
-                if tool == "shader_preview" && field == "material" { "form-shader-material" } else { "project-file" },
-                index == 0 || tool == "shader_preview" && field == "material",
-                button(("tool-project-file", index), "Use selected Project file", MUTED),
+                if shader_material { "form-shader-material" } else { "project-file" },
+                index == 0 || shader_material,
+                button(("tool-project-file", index), caption, MUTED),
                 cx,
             )
                 .tooltip(crate::app::perf::tip(format!("Set {field} to {name}")))
@@ -77,7 +83,7 @@ impl Form {
                     }
                     let input = current.fields[index].input.clone();
                     input.update(cx, |input, cx| {
-                        if input.fill_empty(&value, window, cx) {
+                        if input.replace_from_picker(&expected, &value, window, cx) {
                             window.focus(&input.focus_handle(), cx);
                         }
                     });
