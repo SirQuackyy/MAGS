@@ -128,6 +128,7 @@ impl StudioApp {
             self.retire_output_browser(cx);
             self.perf_fixer.retire();
             self.size_ui.retire();
+            self.soak_ui = Default::default();
             self.balance.retire(cx);
             self.code_health.retire();
             self.vfx_ui = Default::default();
