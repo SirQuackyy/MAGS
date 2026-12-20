@@ -365,6 +365,35 @@ pub fn parse_mapping(m: &Value, palette: &[studio_media::color_cluster::Cluster]
     Ok(out)
 }
 
+/// Compare the source and final tile interpretation on the same grid. Sampling
+/// the sketch after marker reduction also shows which markers will survive export.
+fn sketch_comparison(source: &image::RgbaImage, sketch: &Sketch) -> Result<Vec<u8>> {
+    use image::{imageops, Rgba, RgbaImage};
+
+    let cells = sketch.cells()?;
+    let columns = sketch.width as u32;
+    let rows = sketch.height as u32;
+    let cell_size = 480 / columns.max(rows);
+    let (width, height) = (columns * cell_size, rows * cell_size);
+    const DIVIDER: u32 = 8;
+    let mut comparison = RgbaImage::from_pixel(width * 2 + DIVIDER, height, Rgba([24, 28, 36, 255]));
+    let mut source_panel = RgbaImage::from_pixel(width, height, Rgba([20, 22, 27, 255]));
+    let reference = imageops::resize(source, width, height, imageops::FilterType::Triangle);
+    imageops::overlay(&mut source_panel, &reference, 0, 0);
+    imageops::replace(&mut comparison, &source_panel, 0, 0);
+
+    let mapped = RgbaImage::from_fn(width, height, |x, y| {
+        let cx = x / cell_size;
+        let cy = y / cell_size;
+        let tile = cells[(cy * columns + cx) as usize];
+        let [_, r, g, b] = tile.color().to_be_bytes();
+        Rgba([r, g, b, 255])
+    });
+    imageops::replace(&mut comparison, &mapped, i64::from(width + DIVIDER), 0);
+    let (width, height) = comparison.dimensions();
+    studio_media::exposure::encode_png(width, height, comparison.into_raw())
+}
+
 async fn sketch_tool(ctx: &Ctx, a: &Value) -> Result<Value> {
     let name = || s(a, "name").context("name is required");
     match s(a, "action").unwrap_or("list") {
@@ -408,23 +437,37 @@ async fn sketch_tool(ctx: &Ctx, a: &Value) -> Result<Value> {
             let w = a["width"].as_u64().unwrap_or(32).clamp(level_sketch::MIN_SIZE as u64, level_sketch::MAX_W as u64) as usize;
             let h = a["height"].as_u64().unwrap_or(0) as usize;
             let k = a["colors"].as_u64().unwrap_or(5).clamp(2, studio_media::color_cluster::MAX_K as u64) as usize;
-            let abs2 = abs.clone();
-            let c = tokio::task::spawn_blocking(move || studio_media::color_cluster::cluster_file(&abs2, w, h, k)).await??;
-            if c.height > level_sketch::MAX_H || c.height < level_sketch::MIN_SIZE {
-                bail!("the image gives a {}×{} grid — pass height ({}..={})", c.width, c.height, level_sketch::MIN_SIZE, level_sketch::MAX_H);
-            }
-            let mapping = parse_mapping(a.get("mapping").unwrap_or(&Value::Null), &c.palette)?;
-            let sk = level_sketch::from_clusters(&n, c.width, c.height, &c.cells, &mapping)?;
-            let palette: Vec<Value> = c.palette.iter().zip(&mapping).enumerate().map(|(i, (p, t))| json!({"index": i, "color": p.hex, "share": p.share, "tile": t.as_str()})).collect();
-            let save = a["save"].as_bool().unwrap_or(false) || a.get("mapping").is_some_and(|m| !m.is_null());
+            let request_mapping = a.get("mapping").cloned().unwrap_or(Value::Null);
+            let save = a["save"].as_bool().unwrap_or(false) || !request_mapping.is_null();
+            let (sk, palette, png) = tokio::task::spawn_blocking(move || -> Result<_> {
+                use studio_media::color_cluster;
+                let source = color_cluster::load(&abs)?;
+                let h = if h == 0 {
+                    ((w as f32) * source.height() as f32 / source.width().max(1) as f32)
+                        .round().max(level_sketch::MIN_SIZE as f32) as usize
+                } else {
+                    h
+                };
+                if !(level_sketch::MIN_SIZE..=level_sketch::MAX_H).contains(&h) {
+                    bail!("the image gives a {w}×{h} grid — pass height ({}..={})", level_sketch::MIN_SIZE, level_sketch::MAX_H);
+                }
+                let c = color_cluster::cluster(&source, w, h, k)?;
+                let mapping = parse_mapping(&request_mapping, &c.palette)?;
+                let sk = level_sketch::from_clusters(&n, c.width, c.height, &c.cells, &mapping)?;
+                let palette: Vec<_> = c.palette.iter().zip(&mapping).enumerate().map(|(i, (p, t))| {
+                    json!({"index": i, "color": p.hex, "share": p.share, "tile": t.as_str()})
+                }).collect();
+                let png = sketch_comparison(&source, &sk)?;
+                Ok((sk, palette, png))
+            }).await??;
             let mut v = if save { save_sketch(ctx, &sk)? } else { sketch_json(&sk) };
             v["palette"] = json!(palette);
             v["image"] = json!(rel);
+            v["comparison"] = json!({"left": "Source on sketch grid", "right": "Mapped tiles"});
+            use base64::Engine;
+            v["__image_inline"] = json!({"data": base64::engine::general_purpose::STANDARD.encode(png), "mimeType": "image/png"});
             if !save {
-                use base64::Engine;
-                let png = tokio::task::spawn_blocking(move || studio_media::color_cluster::preview_png(&abs, 768)).await??;
-                v["__image_inline"] = json!({"data": base64::engine::general_purpose::STANDARD.encode(png), "mimeType": "image/png"});
-                v["next"] = json!("Check the suggested colour → tile mapping against the image, then call again with mapping (and save) — e.g. mapping: {\"0\":\"floor\",\"1\":\"wall\"}.");
+                v["next"] = json!(r#"Compare the source (left) with the mapped tiles (right). To save, call import_image again with a mapping such as {"0":"floor","1":"wall"}, or pass save:true to use the suggested mapping."#);
             }
             Ok(v)
         }
@@ -458,6 +501,21 @@ async fn sketch_tool(ctx: &Ctx, a: &Value) -> Result<Value> {
 mod tests {
     use super::*;
     use studio_core::ui_flow::Flow;
+
+    #[test]
+    fn sketch_comparison_renders_the_actual_map_beside_the_source() -> Result<()> {
+        let source = image::RgbaImage::from_pixel(8, 6, image::Rgba([200, 40, 10, 255]));
+        let mut sketch = SketchEditor::new(&Sketch::new("sample", 8, 6)?)?;
+        sketch.paint(1, 1, Tile::Water, 1);
+        let bytes = sketch_comparison(&source, &sketch.to_sketch())?;
+        let frame = image::load_from_memory(&bytes)?.into_rgba8();
+        assert_eq!(frame.dimensions(), (968, 360));
+        assert_eq!(frame.get_pixel(90, 90).0, [200, 40, 10, 255]);
+        assert_eq!(frame.get_pixel(484, 90).0, [24, 28, 36, 255]);
+        assert_eq!(frame.get_pixel(578, 90).0, [59, 125, 216, 255]);
+        assert_eq!(frame.get_pixel(500, 90).0, [90, 98, 112, 255]);
+        Ok(())
+    }
 
     #[test]
     fn starter_screens_pass_the_resolution_matrix() {
