@@ -262,6 +262,7 @@ mod tests {
             local_id: "-82".into(),
         };
         let receipt = json!({
+            "path": query.identity.path, "guid": query.identity.guid, "epoch": query.identity.epoch,
             "assetRevision": query.identity.asset_revision, "dependency": query.dependency,
             "localId": query.local_id, "sha256": query.hashes.clip, "metadataSha256": query.hashes.meta,
             "duration": 1.0, "frameRate": 60.0, "curves": 1, "keys": [{"time": 0.5, "count": 1}],
