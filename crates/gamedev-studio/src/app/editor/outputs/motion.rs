@@ -9,6 +9,10 @@ const RULER_HEIGHT: f32 = 20.;
 const RULER_INSET: f32 = 8.;
 const NOTE_MARK: u32 = 0xffbe75;
 
+pub(super) fn hydrate_notes(browser: &Browser, cx: &mut Context<StudioApp>) {
+    notes::hydrate(browser, cx);
+}
+
 #[derive(Default)]
 pub(super) struct State {
     pub layouts: Vec<MotionLayout>,
@@ -469,7 +473,7 @@ pub(super) fn view(
     if show_ruler && scope.is_some() {
         if let Some(notes) = notes::controls(browser, scope, cx) {
             controls = controls.child(notes);
-            height += 32.;
+            height += if notes::status_visible(browser) { 50. } else { 32. };
         }
     }
     let crop = selected.and_then(|(angle, sample)| {

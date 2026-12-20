@@ -108,7 +108,8 @@ impl StudioApp {
                 let result = render(snapshot.path(), &relative, active)?;
                 ensure!(active(), "Selection changed");
                 verify_source(&source_root, &relative, &expected)?;
-                Ok::<_, anyhow::Error>(result)
+                let saved = outputs::MotionNotes::load_saved(&source_root, ("project", &relative));
+                Ok::<_, anyhow::Error>((result, saved))
             }).await;
             let _ = this.update(cx, |app, cx| {
                 let current = scope.current(app)
@@ -124,8 +125,8 @@ impl StudioApp {
                 peek.motion = State::Idle;
                 if current {
                     match result {
-                        Ok((files, sheets)) if same_file => {
-                            app.inspect_project_motion(files, sheets, notes, cx);
+                        Ok(((files, sheets), saved)) if same_file => {
+                            app.inspect_project_motion(files, sheets, notes.with_saved(saved), cx);
                         }
                         Err(error) if same_file => peek.motion = State::Unavailable(error.to_string()),
                         _ => peek.motion = State::Unavailable(

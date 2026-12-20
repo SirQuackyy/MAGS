@@ -90,7 +90,7 @@ def retry_script(before, after):
     ]
 
 
-def trace(log, retry=False, recorded_tool=False, recorded_capture=False, motion_layouts=False):
+def trace(log, retry=False, recorded_tool=False, recorded_capture=False, motion_layouts=False, save_motion=False, reopen_motion=False):
     for pattern in ("MAGS_RECEIPT", "MAGS_FLOW_FAILED", "panicked at", "MAGS_CHECK_FAILED"):
         need(pattern not in log, "Unexpected command, failed replay or panic")
     events = []
@@ -140,6 +140,13 @@ def trace(log, retry=False, recorded_tool=False, recorded_capture=False, motion_
                           ("CLICK", "motion-sample-fourth"), ("CLICK", "saved-motion-sheet"),
                           ("CLICK", "jump-motion-note"), ("CAPTURE", "motion-note-reopened"),
                           ("CLICK", "motion-full-sheet")]
+        if reopen_motion:
+            at = steps.index(("CLICK", "mark-motion-note"))
+            steps[at] = ("CAPTURE", "motion-note-cold-reopen")
+        if save_motion:
+            need(recorded_capture == "motion" and motion_layouts, "Expected a recorded motion fixture")
+            at = steps.index(("CLICK", "mark-motion-note")) + 1
+            steps[at:at] = [("CLICK", "save-motion-note"), ("CAPTURE", "motion-note-saved")]
         steps += [("CLICK", "refresh-output"), ("CAPTURE", "rejected"),
                   ("CAPTURE", "returned"), ("DONE", "")]
         need(exact(events[1:], steps), "Wrong capture, replacement or return route")
@@ -156,6 +163,8 @@ def trace(log, retry=False, recorded_tool=False, recorded_capture=False, motion_
                     motionTimeScrub=motion_layouts,
                     motionNoteRestored=motion_layouts,
                     motionNoteAcrossTabs=motion_layouts,
+                    motionNoteReloadedFromDisk=save_motion or reopen_motion,
+                    motionNoteColdProcessReopen=reopen_motion,
                     execution="saved capture receipt fixture, no invocation")
     if recorded_tool:
         steps = [("CLICK", "row-light"), ("CLICK", "timeline"), ("CLICK", "recorded-open-tool"),
@@ -400,11 +409,40 @@ def run(binary, out, hold_ms, retry=False, recorded_tool=False, capture_inputs=N
         need(motion_layouts is not None and re.fullmatch("[a-f0-9]{64}", motion_source_sha),
              "Motion source requires a valid digest and motion layouts")
         (out / "motion-source.sha256").write_text(motion_source_sha)
+    save_motion = os.environ.get("MAGS_WORKFLOW_MOTION_SAVE") == "1"
+    if save_motion:
+        need(capture_kind == "motion" and motion_layouts and motion_source_sha, "Use a recorded GLB motion fixture")
+        env["MAGS_WORKFLOW_MOTION_SAVE"] = "1"
+    restore = os.environ.get("MAGS_WORKFLOW_MOTION_REOPEN")
+    if restore:
+        need(not save_motion and capture_kind == "motion" and motion_layouts and motion_source_sha,
+             "Use a recorded GLB motion fixture")
+        previous = checked(Path(restore).resolve(strict=True))
+        need(re.fullmatch(r"[a-f0-9]{64}\.json", previous.name), "Wrong pose note filename")
+        note_dir = out / "prefs/gamedev-studio/pose-notes"
+        note_dir.mkdir(parents=True, mode=0o700)
+        (note_dir / previous.name).write_bytes(read(previous))
+        env["MAGS_WORKFLOW_MOTION_REOPEN"] = "1"
     log = out / "input.log"
     with log.open("x") as stream:
         subprocess.run([binary], cwd=out, env=env, stdout=stream, stderr=subprocess.STDOUT,
                        check=True, timeout=95)
-    result = trace(checked(log).read_text(), retry, recorded_tool, capture_kind if capture_inputs else False, motion_layouts is not None)
+    result = trace(checked(log).read_text(), retry, recorded_tool, capture_kind if capture_inputs else False,
+                   motion_layouts is not None, save_motion, bool(restore))
+    if save_motion or restore:
+        files = list((out / "prefs").rglob("pose-notes/*.json"))
+        if not files:
+            files = list(out.glob("Library/**/pose-notes/*.json"))
+        need(len(files) == 1, "Expected one private note file")
+        saved = parse(read(files[0]))["notes"]
+        need(len(saved) == 1 and saved[0]["text"] == "Left foot slides at contact"
+             and saved[0]["key"]["cell"] == [1, 3]
+             and saved[0]["key"]["revision"]["model_sha"] == motion_source_sha,
+             "Saved pose text, sample or source revision changed")
+        note_bytes = read(files[0])
+        if restore:
+            need(note_bytes == read(previous), "The cold reopening wrote to the note")
+        result["poseNoteSHA256"] = sha(note_bytes)
     need(identities(roots) == identity and not os.path.lexists(roots[0] / ".git"),
          "Replaced fixture, marker or repository")
     tree, blob = git_proof(roots[1], result["fixture"])

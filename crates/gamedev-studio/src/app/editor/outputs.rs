@@ -1393,6 +1393,7 @@ impl StudioApp {
                             None
                         };
                         b.loaded = Some(data);
+                        motion::hydrate_notes(b, cx);
                         if let Some(index) = position {
                             b.seek_sample(index);
                             b.linked_clip = true;
@@ -3984,6 +3985,7 @@ impl StudioApp {
         if self.editor.outputs.tool_set {
             self.editor.outputs.motion.layouts = layouts;
             self.editor.outputs.motion.notes = notes;
+            motion::hydrate_notes(&self.editor.outputs, cx);
             cx.notify();
         }
     }

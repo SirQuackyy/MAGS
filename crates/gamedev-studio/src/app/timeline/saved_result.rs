@@ -106,6 +106,15 @@ fn result_button(id: &'static str, label: &'static str, color: u32) -> gpui::Sta
 
 impl StudioApp {
     #[cfg(debug_assertions)]
+    pub(in crate::app) fn lab_reset_motion_event_notes(&mut self) -> bool {
+        let Some(saved) = self.timeline_ui.saved_result.as_mut().filter(|saved| {
+            saved.preview.as_ref().is_some_and(|receipt| receipt.kind() == PreviewKind::MotionContactSheets)
+        }) else { return false };
+        saved.motion_notes = MotionNotes::default();
+        true
+    }
+
+    #[cfg(debug_assertions)]
     pub(in crate::app) fn lab_shows_saved_shader_check(&self) -> bool {
         self.timeline_ui.saved_result.as_ref().is_some_and(|saved| {
             saved.current(self) && saved.report.as_ref().is_ok_and(Document::lab_shows_shader_check)
@@ -255,6 +264,7 @@ impl StudioApp {
                 let receipt = receipt.clone();
                 let source = receipt.kind().source();
                 let notes = recorded.motion_notes.clone();
+                let thread = recorded.thread.clone();
                 let sprite_owner = receipt.kind().submission_kind(role).is_some()
                     .then(|| (recorded.project.clone(), recorded.thread.clone()));
                 let (root, worktree, idea) = (root.clone(), worktree.clone(), idea.clone());
@@ -279,7 +289,10 @@ impl StudioApp {
                             });
                             let vfx_times = receipt.vfx_frame_times(&assets);
                             let motion = receipt.recorded_motion(&root, &worktree, &idea, role)?;
-                            Ok::<_, anyhow::Error>((assets, sprite, is_atlas, atlas, vfx_times, motion))
+                            let saved = (!motion.layouts.is_empty()).then(|| {
+                                MotionNotes::load_saved(&root, ("workflow", &idea, &thread, id, role))
+                            }).flatten();
+                            Ok::<_, anyhow::Error>((assets, sprite, is_atlas, atlas, vfx_times, motion, saved))
                         })
                         .await;
                     let _ = cx.update(|window, cx| app.update(cx, |app, cx| {
@@ -297,7 +310,7 @@ impl StudioApp {
                             && window.is_window_active()
                             && cx.active_window() == Some(window.window_handle())
                         {
-                            if let Ok((assets, sprite, is_atlas, atlas, vfx_times, motion)) = result {
+                            if let Ok((assets, sprite, is_atlas, atlas, vfx_times, motion, saved)) = result {
                                 window.focus(&app.focus, cx);
                                 app.inspect_saved_capture(assets, source, cx);
                                 app.set_saved_vfx_times(vfx_times, cx);
@@ -305,7 +318,7 @@ impl StudioApp {
                                     Some(sha) => notes.for_model(sha),
                                     None => notes,
                                 };
-                                app.set_saved_motion_layouts(motion.layouts, notes, cx);
+                                app.set_saved_motion_layouts(motion.layouts, notes.with_saved(saved), cx);
                                 if is_atlas {
                                     app.set_output_atlas(atlas, cx);
                                 }

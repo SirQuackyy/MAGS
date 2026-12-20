@@ -373,16 +373,35 @@ pub(super) async fn run(lab: &Lab<'_>, cx: &mut AsyncApp, hold: u64) -> Result<(
         })??;
         println!("MAGS_FLOW_CAPTURE motion-scrubbed-pose");
         wait(cx, hold).await;
-        lab.click(cx, "mark-motion-note").await?;
         const FOOTFALL: &str = "Left foot slides at contact";
-        cx.update_window(lab.window, |_, window, cx| -> Result<()> {
-            use gpui::EntityInputHandler;
-            let app = lab.app.upgrade().context("Capture view closed before typing")?;
-            let input = app.read(cx).lab_motion_note().context("Motion note missing")?;
-            ensure!(window.is_window_active() && input.read(cx).focus_handle().is_focused(window));
-            input.update(cx, |field, cx| field.replace_text_in_range(None, FOOTFALL, window, cx));
-            Ok(())
-        })??;
+        let cold = std::env::var_os("MAGS_WORKFLOW_MOTION_REOPEN").as_deref()
+            == Some(std::ffi::OsStr::new("1"));
+        if cold {
+            ensure!(lab.app.update(cx, |app, cx| app.lab_motion_note()
+                .is_some_and(|input| input.read(cx).text == FOOTFALL))?,
+                "The new application process did not hydrate the exact pose note");
+            println!("MAGS_FLOW_CAPTURE motion-note-cold-reopen");
+        } else {
+            lab.click(cx, "mark-motion-note").await?;
+            cx.update_window(lab.window, |_, window, cx| -> Result<()> {
+                use gpui::EntityInputHandler;
+                let app = lab.app.upgrade().context("Capture view closed before typing")?;
+                let input = app.read(cx).lab_motion_note().context("Motion note missing")?;
+                ensure!(window.is_window_active() && input.read(cx).focus_handle().is_focused(window));
+                input.update(cx, |field, cx| field.replace_text_in_range(None, FOOTFALL, window, cx));
+                Ok(())
+            })??;
+        }
+        let save_local = std::env::var_os("MAGS_WORKFLOW_MOTION_SAVE").as_deref() == Some(std::ffi::OsStr::new("1"));
+        if save_local {
+            lab.click(cx, "save-motion-note").await?;
+            let start = Instant::now();
+            while !lab.app.update(cx, |s, _| s.lab_motion_note_saved())? {
+                ensure!(start.elapsed() < Duration::from_secs(5), "Pose note save did not complete");
+                wait(cx, 60).await;
+            }
+            println!("MAGS_FLOW_CAPTURE motion-note-saved");
+        }
         lab.click(cx, "motion-full-sheet").await?;
         ensure!(lab.app.update(cx, |app, _| app.lab_motion_cell())?.is_none());
         lab.click(cx, "jump-motion-note").await?;
@@ -403,6 +422,10 @@ pub(super) async fn run(lab: &Lab<'_>, cx: &mut AsyncApp, hold: u64) -> Result<(
             && s.timeline_ui.shows_recorded_fixture(id) && s.lab_motion_cell().is_none())?,
             "Review did not return to the selected event");
         println!("MAGS_FLOW_CAPTURE motion-note-left");
+        if save_local {
+            ensure!(lab.app.update(cx, |s, _| s.lab_reset_motion_event_notes())?,
+                "Could not discard in-memory note state before verification");
+        }
         lab.click(cx, "recorded-open-capture").await?;
         for index in 0..=1 {
             if index == 1 {

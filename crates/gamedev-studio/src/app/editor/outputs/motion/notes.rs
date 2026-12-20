@@ -1,10 +1,25 @@
 //! Local review drafts belong to one selected event or Project review. A time alone
 //! cannot identify a sample, because a contact sheet may repeat timestamps.
+mod store;
 use super::*;
+use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+
+pub(in crate::app) struct SavedMotionNotes {
+    path: std::path::PathBuf,
+    files: Option<RefCell<Vec<store::Note>>>,
+}
+
+#[derive(Default)]
+struct StorageStatus {
+    saving: bool,
+    message: Option<&'static str>,
+}
 
 type CellId = (usize, usize);
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Revision {
     file: usize,
     sha: String,
@@ -41,8 +56,10 @@ impl Revision {
 // into Review. Every visit must still verify the receipt and decode the sheet.
 #[derive(Clone, Default)]
 pub(in crate::app) struct MotionNotes {
-    drafts: Rc<std::cell::RefCell<Vec<Draft>>>,
+    drafts: Rc<RefCell<Vec<Draft>>>,
     model_sha: Option<String>,
+    saved: Option<Rc<SavedMotionNotes>>,
+    storage_status: Rc<RefCell<StorageStatus>>,
 }
 
 impl MotionNotes {
@@ -54,7 +71,48 @@ impl MotionNotes {
         Self {
             drafts: self.drafts.clone(),
             model_sha: Some(sha),
+            ..self.clone()
         }
+    }
+
+    pub(in crate::app) fn load_saved(root: &Path, scope: impl Serialize) -> Option<SavedMotionNotes> {
+        let path = store::path(root, scope)?;
+        let files = store::load(&path).ok().map(RefCell::new);
+        Some(SavedMotionNotes { path, files })
+    }
+
+    pub(in crate::app) fn with_saved(mut self, saved: Option<SavedMotionNotes>) -> Self {
+        self.saved = saved.map(Rc::new);
+        self
+    }
+}
+
+pub(super) fn hydrate(browser: &Browser, cx: &mut Context<StudioApp>) {
+    let Some(revision) = Revision::current(browser) else { return };
+    let notes = &browser.motion.notes;
+    let Some(files) = notes.saved.as_ref().and_then(|saved| saved.files.as_ref()) else {
+        return;
+    };
+    let layout = &browser.motion.layouts[revision.file];
+    let mut drafts = notes.drafts.borrow_mut();
+    for note in files.borrow().iter().filter(|note| note.key.revision == revision) {
+        let cell = note.key.cell;
+        if layout.cell(cell.0, cell.1).is_none()
+            || drafts.iter().any(|draft| draft.revision == revision && draft.cell == cell)
+        {
+            continue;
+        }
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new(cx, "Note for this pose…", false);
+            input.text.clone_from(&note.text);
+            input
+        });
+        drafts.push(Draft {
+            revision: revision.clone(),
+            cell,
+            input,
+            saved_text: Some(note.text.clone()),
+        });
     }
 }
 
@@ -77,6 +135,7 @@ struct Draft {
     revision: Revision,
     cell: CellId,
     input: Entity<TextInput>,
+    saved_text: Option<String>,
 }
 
 fn reference(
@@ -127,9 +186,83 @@ pub(super) fn controls(
         let input = note.input.clone();
         let cell = note.cell;
         let identity = revision.clone();
-        bar = bar
-            .child(div().flex_1().min_w_0().child(input.clone()))
-            .child(
+        bar = bar.child(div().flex_1().min_w_0().child(input.clone()));
+        if let Some(saved) = motion.notes.saved.as_ref().filter(|saved| saved.files.is_some()) {
+            let path = saved.path.clone();
+            let key = store::Key { revision: revision.clone(), cell };
+            let pending = motion.notes.storage_status.borrow().saving;
+            let save = inspect_control(tool("save-motion-note", if pending { "Saving…" } else { "Save" }, false), !pending)
+                .tooltip(crate::app::perf::tip(
+                    "Save this note on this computer for the exact clip, sheet and sample. Clear the text and save to remove a saved note.",
+                ))
+                .on_click(OutputScope::inspect(scope, browser, cx, move |app, _, cx| {
+                    let b = &app.editor.outputs;
+                    if b.motion.selection != Some(key.cell)
+                        || Revision::current(b).as_ref() != Some(&key.revision)
+                        || b.motion.notes.storage_status.borrow().saving
+                    {
+                        return;
+                    }
+                    let handle = b.motion.notes.clone();
+                    let drafts = handle.drafts.borrow();
+                    let Some(draft) = drafts.iter().find(|draft| draft.revision == key.revision && draft.cell == key.cell) else { return };
+                    let previous = draft.saved_text.clone();
+                    let text = draft.input.read(cx).text.trim();
+                    let replacement = (!text.is_empty()).then(|| text.to_owned());
+                    if replacement.as_deref().is_some_and(|text| !store::valid_text(text)) {
+                        handle.storage_status.borrow_mut().message = Some("Enter a single line of up to 512 bytes.");
+                        cx.notify();
+                        return;
+                    }
+                    if replacement == previous {
+                        handle.storage_status.borrow_mut().message = Some(if previous.is_some() {
+                            "Pose note is already saved."
+                        } else {
+                            "Enter a note before saving."
+                        });
+                        cx.notify();
+                        return;
+                    }
+                    drop(drafts);
+                    *handle.storage_status.borrow_mut() = StorageStatus { saving: true, message: None };
+                    let (path, key) = (path.clone(), key.clone());
+                    cx.spawn(async move |app, cx| {
+                        let (worker_key, worker_text) = (key.clone(), replacement.clone());
+                        let result = cx.background_executor().spawn(async move {
+                            store::update(&path, worker_key, previous.as_deref(), worker_text)
+                        }).await;
+                        let _ = app.update(cx, |_, cx| {
+                            let mut status = handle.storage_status.borrow_mut();
+                            status.saving = false;
+                            status.message = Some(match result {
+                                Ok(()) => {
+                                    if let Some(files) = handle.saved.as_ref().and_then(|saved| saved.files.as_ref()) {
+                                        let mut files = files.borrow_mut();
+                                        files.retain(|note| note.key != key);
+                                        if let Some(text) = &replacement {
+                                            files.push(store::Note { key: key.clone(), text: text.clone() });
+                                        }
+                                    }
+                                    let mut drafts = handle.drafts.borrow_mut();
+                                    if let Some(index) = drafts.iter().position(|draft| draft.revision == key.revision && draft.cell == key.cell) {
+                                        if replacement.is_none() && drafts[index].input.read(cx).text.trim().is_empty() {
+                                            drafts.remove(index);
+                                        } else {
+                                            drafts[index].saved_text.clone_from(&replacement);
+                                        }
+                                    }
+                                    if replacement.is_some() { "Pose note saved locally." } else { "Saved pose note removed." }
+                                }
+                                Err(_) => "Could not save. Reopen the preview and try again.",
+                            });
+                            cx.notify();
+                        });
+                    }).detach();
+                    cx.notify();
+                }));
+            bar = bar.child(routes::measure_tool("save-motion-note", true, save, cx));
+        }
+        bar = bar.child(
                 inspect_control(tool("copy-motion-note", "Copy note", false), true)
                     .tooltip(crate::app::perf::tip(
                         "Copy feedback with the clip, angle, sample time and sheet revision",
@@ -158,7 +291,7 @@ pub(super) fn controls(
         let identity = revision.clone();
         let add = inspect_control(tool("mark-motion-note", "Add note", false), true)
             .tooltip(crate::app::perf::tip(
-                "Keep this pose note locally while this result stays selected",
+                "Add feedback to this exact pose",
             ))
             .on_click(OutputScope::inspect(
                 scope,
@@ -178,19 +311,24 @@ pub(super) fn controls(
                         return;
                     }
                     let input =
-                        cx.new(|cx| TextInput::new(cx, "Session note for this pose…", false));
+                        cx.new(|cx| TextInput::new(cx, "Note for this pose…", false));
                     window.focus(&input.read(cx).focus_handle(), cx);
                     b.motion.notes.drafts.borrow_mut().push(Draft {
                         revision: identity.clone(),
                         cell,
                         input,
+                        saved_text: None,
                     });
                     cx.notify();
                 },
             ));
         bar = bar
             .child(routes::measure_tool("mark-motion-note", true, add, cx))
-            .child(label("Selected result only").truncate().flex_1().min_w_0());
+            .child(label(if motion.notes.saved.is_some() {
+                "Local pose feedback"
+            } else {
+                "Selected result only"
+            }).truncate().flex_1().min_w_0());
     } else {
         bar = bar.child(label("Session notes").flex_1().min_w_0().truncate());
     }
@@ -213,7 +351,22 @@ pub(super) fn controls(
     } else if selected.is_none() {
         return None;
     }
-    Some(bar)
+    let message = motion.notes.storage_status.borrow().message.or_else(|| {
+        motion.notes.saved.as_ref().filter(|saved| saved.files.is_none()).map(|_| {
+            "Saved pose notes could not be read."
+        })
+    });
+    if let Some(message) = message {
+        Some(col().child(bar).child(label(message).px_2().h(px(18.))))
+    } else {
+        Some(bar)
+    }
+}
+
+pub(super) fn status_visible(browser: &Browser) -> bool {
+    let notes = &browser.motion.notes;
+    notes.storage_status.borrow().message.is_some()
+        || notes.saved.as_ref().is_some_and(|saved| saved.files.is_none())
 }
 
 fn next_note(cells: impl Iterator<Item = CellId>, selected: Option<CellId>) -> Option<CellId> {
@@ -287,6 +440,11 @@ impl StudioApp {
         let cell = browser.motion.selection?;
         let note = self.lab_motion_note()?;
         reference(browser.motion.layouts.get(revision.file)?, &revision, cell, &note.read(cx).text)
+    }
+
+    pub(in crate::app) fn lab_motion_note_saved(&self) -> bool {
+        let browser = &self.editor.outputs;
+        browser.motion.notes.storage_status.borrow().message == Some("Pose note saved locally.")
     }
 
     pub(in crate::app) fn lab_motion_note(&self) -> Option<Entity<TextInput>> {
