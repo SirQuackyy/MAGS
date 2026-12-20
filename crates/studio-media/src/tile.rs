@@ -245,6 +245,18 @@ pub struct TileFix {
 
 /// Write a tileable copy of `input` to `output` (PNG) and report the seam check before and after.
 pub fn fix_file(input: &Path, output: &Path, method: TileMethod, band_pct: f32) -> Result<TileFix> {
+    fix_file_with_preview(input, output, method, band_pct, |_, _| {})
+}
+
+/// Inspect the exact processing pixels after saving succeeds. The callback
+/// cannot affect the repair result or require another decode of either path.
+pub fn fix_file_with_preview(
+    input: &Path,
+    output: &Path,
+    method: TileMethod,
+    band_pct: f32,
+    preview: impl FnOnce(&RgbaImage, &RgbaImage),
+) -> Result<TileFix> {
     let img = image::open(input).with_context(|| format!("open {}", input.display()))?.to_rgba8();
     let before = check_image(&img)?;
     let out = make_tileable(&img, method, band_pct);
@@ -253,7 +265,33 @@ pub fn fix_file(input: &Path, output: &Path, method: TileMethod, band_pct: f32) 
         std::fs::create_dir_all(d)?;
     }
     out.save_with_format(output, image::ImageFormat::Png).with_context(|| format!("write {}", output.display()))?;
+    preview(&img, &out);
     Ok(TileFix { method, output: output.to_path_buf(), before, after })
+}
+
+/// Two repeats per axis make the join visible in both the input and repair.
+/// Fit each tile before duplicating so resampling cannot smear a wrap boundary.
+pub fn repeat_comparison(source: &RgbaImage, repaired: &RgbaImage) -> Result<Vec<u8>> {
+    use image::{DynamicImage, ImageFormat, Rgba};
+    anyhow::ensure!(source.dimensions() == repaired.dimensions(), "Texture sizes do not match");
+    let (width, height) = source.dimensions();
+    anyhow::ensure!(width > 0 && height > 0, "Empty texture");
+    let longest = u64::from(width.max(height));
+    let extent = |value| ((u64::from(value) * 384) / longest).max(1) as u32;
+    let (tile_width, tile_height) = (extent(width), extent(height));
+    let gap = 8;
+    let mut canvas = RgbaImage::from_pixel(tile_width * 4 + gap, tile_height * 2, Rgba([24, 24, 28, 255]));
+    for (offset, image) in [(0, source), (tile_width * 2 + gap, repaired)] {
+        let tile = imageops::resize(image, tile_width, tile_height, imageops::FilterType::Nearest);
+        for row in 0..2 {
+            for col in 0..2 {
+                imageops::replace(&mut canvas, &tile, (offset + tile_width * col).into(), (tile_height * row).into());
+            }
+        }
+    }
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(canvas).write_to(&mut bytes, ImageFormat::Png)?;
+    Ok(bytes.into_inner())
 }
 
 #[cfg(test)]
@@ -278,6 +316,20 @@ mod tests {
             let v = (base + d).clamp(0.0, 255.0) as u8;
             image::Rgba([v, v, v, 255])
         })
+    }
+
+    #[test]
+    fn comparison_keeps_wrap_boundaries_and_orders_original_before_repair() -> Result<()> {
+        let source = RgbaImage::from_fn(4, 4, |x, y| image::Rgba([x as u8 * 50, y as u8 * 50, 0, 255]));
+        let repaired = RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 200, 255]));
+        let png = repeat_comparison(&source, &repaired)?;
+        let comparison = image::load_from_memory(&png)?.to_rgba8();
+        assert_eq!(comparison.dimensions(), (1544, 768));
+        assert_eq!((comparison[(383, 383)].0, comparison[(384, 384)].0), ([150, 150, 0, 255], [0, 0, 0, 255]));
+        assert_eq!(comparison[(768, 384)].0, [24, 24, 28, 255]);
+        assert_eq!(comparison[(776, 384)].0, [0, 0, 200, 255]);
+        assert!(repeat_comparison(&source, &RgbaImage::new(1, 1)).is_err());
+        Ok(())
     }
 
     #[test]

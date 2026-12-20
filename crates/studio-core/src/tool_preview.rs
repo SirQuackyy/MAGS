@@ -24,6 +24,7 @@ const SPRITE_PREFIX: &str = "studio-sprite-preview: ";
 const ANIMATION_FRAMES_PREFIX: &str = "studio-animation-frames-preview: ";
 const ANIMATION_SHEET_PREFIX: &str = "studio-animation-sheet-preview: ";
 const UPSCALE_PREFIX: &str = "studio-upscale-preview: ";
+const SEAM_REPAIR_PREFIX: &str = "studio-texture-seam-preview: ";
 const CONTACT_SHEET_PREFIX: &str = "studio-motion-contact-sheets: ";
 const TERRAIN_PREFIX: &str = "studio-terrain-preview: ";
 const UI_SCREEN_PREVIEW_PREFIX: &str = "studio-ui-screen-preview: ";
@@ -51,6 +52,7 @@ pub enum Kind {
     AnimationSheet,
     AnimationFrames,
     TextureUpscale,
+    TextureTileable,
     ShaderPreview,
     TerrainGenerate,
     MotionContactSheets,
@@ -64,9 +66,9 @@ pub enum Kind {
 }
 
 impl Kind {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 17] = [
         Self::Vfx, Self::Cutscene, Self::Sprite, Self::AnimationSheet, Self::AnimationFrames,
-        Self::TextureUpscale, Self::ShaderPreview, Self::TerrainGenerate, Self::MotionContactSheets,
+        Self::TextureUpscale, Self::TextureTileable, Self::ShaderPreview, Self::TerrainGenerate, Self::MotionContactSheets,
         Self::GoldenCompare, Self::AccessibilityAudit, Self::LevelSketch, Self::LevelGenerate,
         Self::ImageGenerate, Self::UiResolutionMatrix,
         Self::UiScreenPreview,
@@ -84,6 +86,7 @@ impl Kind {
             Self::AnimationSheet => "animation-sheets",
             Self::AnimationFrames => "animation-frames",
             Self::TextureUpscale => "texture-upscale",
+            Self::TextureTileable => "texture-seams",
             Self::ShaderPreview => "shaders",
             Self::TerrainGenerate => "terrain",
             Self::MotionContactSheets => "motion-contact-sheets",
@@ -105,6 +108,7 @@ impl Kind {
             Self::AnimationSheet => "spritesheet_pack",
             Self::AnimationFrames => "sprite_frames_generate",
             Self::TextureUpscale => "texture_upscale",
+            Self::TextureTileable => "texture_tileable",
             Self::ShaderPreview => "shader_preview",
             Self::TerrainGenerate => "terrain_generate",
             Self::MotionContactSheets => "animation_contact_sheet_renderer",
@@ -126,6 +130,7 @@ impl Kind {
             Self::AnimationSheet => "Recorded animation sheet",
             Self::AnimationFrames => "Recorded animation frames",
             Self::TextureUpscale => "Recorded upscale · Source left, result right",
+            Self::TextureTileable => "2 × 2 texture repeats · Source left, repair right",
             Self::ShaderPreview => "Recorded Unity shader render",
             Self::TerrainGenerate => "Recorded terrain map",
             Self::MotionContactSheets => "Recorded motion contact sheets",
@@ -155,6 +160,7 @@ impl Kind {
             Self::AnimationSheet => ANIMATION_SHEET_PREFIX,
             Self::AnimationFrames => ANIMATION_FRAMES_PREFIX,
             Self::TextureUpscale => UPSCALE_PREFIX,
+            Self::TextureTileable => SEAM_REPAIR_PREFIX,
             Self::ShaderPreview => SHADER_PREFIX,
             Self::TerrainGenerate => TERRAIN_PREFIX,
             Self::MotionContactSheets => CONTACT_SHEET_PREFIX,
@@ -498,7 +504,7 @@ impl Reference {
             Kind::Sprite | Kind::AnimationFrames | Kind::TextureUpscale | Kind::MotionContactSheets => (1..=MAX_SPRITES).contains(&manifest.files.len()),
             Kind::AnimationSheet => manifest.files.len() == 1 && manifest.atlas.is_some(),
             Kind::ShaderPreview | Kind::TerrainGenerate | Kind::AccessibilityAudit | Kind::LevelSketch
-            | Kind::LevelGenerate => manifest.files.len() == 1,
+            | Kind::LevelGenerate | Kind::TextureTileable => manifest.files.len() == 1,
             Kind::ImageGenerate => (1..=studio_media::imagegen::MAX_COUNT as usize).contains(&manifest.files.len()),
             Kind::GoldenCompare => manifest.files.len() == GOLDEN_IMAGES.len(),
             Kind::UiResolutionMatrix | Kind::UiScreenPreview => manifest.files.len() == studio_media::uxml::default_matrix().len(),
@@ -516,6 +522,7 @@ impl Reference {
                 Kind::GoldenCompare => file.name == format!("{:02}-{}", index + 1, GOLDEN_IMAGES[index]),
                 Kind::LevelGenerate => file.name == GENERATED_LEVEL_FILE && file.original.is_none(),
                 Kind::ImageGenerate => file.name == generated_image_name(index) && file.original.is_none(),
+                Kind::TextureTileable => file.name == "01-source-and-repair.png" && file.original.is_none(),
                 Kind::Sprite | Kind::AnimationSheet | Kind::AnimationFrames | Kind::TextureUpscale | Kind::ShaderPreview | Kind::TerrainGenerate | Kind::MotionContactSheets | Kind::AccessibilityAudit | Kind::LevelSketch | Kind::UiResolutionMatrix | Kind::UiScreenPreview => png_name(name)
                     && file.name.starts_with(&format!("{:02}-", index + 1)),
                 Kind::Vfx | Kind::Cutscene => {
@@ -804,6 +811,16 @@ pub fn write_ui_wireframes(
     write_png_preview(project, worktree, idea, role, PngPreview::UiWireframes { kind, source, paths })
 }
 
+pub fn write_texture_seam_preview(
+    project: &Path,
+    worktree: &Path,
+    idea: &str,
+    role: Role,
+    png: &[u8],
+) -> Result<Reference> {
+    write_single_png(project, worktree, idea, role, Kind::TextureTileable, png)
+}
+
 fn write_single_png(
     project: &Path,
     worktree: &Path,
@@ -817,6 +834,7 @@ fn write_single_png(
         Kind::TerrainGenerate => ("map", "terrain.png", 4 * 1024 * 1024),
         Kind::AccessibilityAudit => ("color-vision", "color-vision.png", 8 * 1024 * 1024),
         Kind::LevelSketch => ("import-image", "source-and-tiles.png", 4 * 1024 * 1024),
+        Kind::TextureTileable => ("repair", "source-and-repair.png", 8 * 1024 * 1024),
         _ => anyhow::bail!("Unsupported single PNG preview kind"),
     };
     ensure!(

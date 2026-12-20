@@ -230,6 +230,8 @@ impl StudioApp {
                 (false, PreviewKind::AnimationFrames) => "Inspect animation frames",
                 (true, PreviewKind::TextureUpscale) => "Opening texture comparisons…",
                 (false, PreviewKind::TextureUpscale) => "Inspect texture comparisons",
+                (true, PreviewKind::TextureTileable) => "Verifying texture comparison…",
+                (false, PreviewKind::TextureTileable) => "Compare texture repeats",
                 (true, PreviewKind::MotionContactSheets) => "Verifying motion contact sheets…",
                 (false, PreviewKind::MotionContactSheets) => "Inspect motion contact sheets",
                 (true, PreviewKind::TerrainGenerate) => "Verifying terrain map…",
