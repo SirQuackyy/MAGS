@@ -216,7 +216,8 @@ fn run_job(job: Job, video: Option<PathBuf>, key_art: Option<PathBuf>, out: Path
                 paths.push(p);
             }
             notes.dedup();
-            Ok((paths, format!("{} image(s) from {}{}", made.len(), src.display(), if notes.is_empty() { String::new() } else { format!(" · {}", notes.join(" · ")) })))
+            let source = src.file_name().unwrap_or(src.as_os_str()).to_string_lossy();
+            Ok((paths, format!("{} image(s) from {}{}", made.len(), source, if notes.is_empty() { String::new() } else { format!(" · {}", notes.join(" · ")) })))
         }
     }
 }

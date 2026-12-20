@@ -19,8 +19,9 @@
 
 use crate::build_targets::BuildTarget;
 use crate::project_settings::PublishSettings;
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -216,6 +217,8 @@ pub struct PublishItem {
     pub folder: PathBuf,
     pub files: usize,
     pub bytes: u64,
+    /// Fingerprint of the reviewed file paths, bytes and package links.
+    pub sha256: String,
     /// `user/game:channel` or `app 480 depot 481 (branch beta)`.
     pub destination: String,
 }
@@ -234,7 +237,7 @@ pub struct PublishPlan {
     pub warnings: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PublishRequest {
     pub itch: bool,
     pub steam: bool,
@@ -243,26 +246,83 @@ pub struct PublishRequest {
     pub notes: String,
 }
 
-/// Count shipped files/bytes below `dir`, skipping [`IGNORE_PATTERNS`].
-pub fn folder_stats(dir: &Path) -> (usize, u64) {
-    let globs: Vec<globset::GlobMatcher> = IGNORE_PATTERNS.iter().filter_map(|p| globset::Glob::new(p).ok()).map(|g| g.compile_matcher()).collect();
-    let mut files = 0usize;
-    let mut bytes = 0u64;
-    let mut it = walkdir::WalkDir::new(dir).into_iter();
-    while let Some(Ok(e)) = it.next() {
-        let name = e.file_name().to_string_lossy().into_owned();
-        if e.depth() > 0 && globs.iter().any(|g| g.is_match(&name)) {
-            if e.file_type().is_dir() {
-                it.skip_current_dir();
+#[derive(Debug, PartialEq, Eq)]
+struct Artifact {
+    files: usize,
+    bytes: u64,
+    sha256: String,
+}
+
+fn artifact(folder: &Path) -> Result<Option<Artifact>> {
+    let metadata = match std::fs::symlink_metadata(folder) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    ensure!(metadata.is_dir(), "Expected a build directory at {}", folder.display());
+    let root = folder.canonicalize()?;
+    let ignore: Vec<_> = IGNORE_PATTERNS
+        .iter()
+        .filter_map(|pattern| globset::Glob::new(pattern).ok())
+        .map(|glob| glob.compile_matcher())
+        .collect();
+    let mut walk = walkdir::WalkDir::new(&root).sort_by_file_name().min_depth(1).into_iter();
+    let mut fingerprint = Sha256::new();
+    let mut files = 0;
+    let mut bytes = 0;
+    while let Some(entry) = walk.next() {
+        let entry = entry?;
+        let path = entry.path();
+        let relative = path.strip_prefix(&root)?;
+        if ignore.iter().any(|glob| glob.is_match(Path::new(entry.file_name()))) {
+            if entry.file_type().is_dir() {
+                walk.skip_current_dir();
             }
             continue;
         }
-        if e.file_type().is_file() {
+        let kind = entry.file_type();
+        let name = relative.as_os_str().as_encoded_bytes();
+        fingerprint.update((name.len() as u64).to_le_bytes());
+        fingerprint.update(name);
+        if kind.is_file() {
+            let before = path.symlink_metadata()?;
+            ensure!(before.is_file(), "Build file changed: {}", relative.display());
+            let content = crate::review::sha256_file(path)?;
+            let after = path.symlink_metadata()?;
+            ensure!(
+                after.is_file() && before.len() == after.len()
+                    && before.modified()? == after.modified()?,
+                "Build file changed while it was being read: {}", relative.display()
+            );
+            fingerprint.update(b"file");
+            fingerprint.update(content);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fingerprint.update(after.permissions().mode().to_le_bytes());
+            }
             files += 1;
-            bytes += e.metadata().map(|m| m.len()).unwrap_or(0);
+            bytes += after.len();
+        } else if kind.is_symlink() {
+            let target = path.read_link()?;
+            let resolved = path.canonicalize()?;
+            let inside = resolved.strip_prefix(&root).ok().filter(|p| !p.as_os_str().is_empty());
+            ensure!(
+                !target.is_absolute() && inside.is_some_and(|p| {
+                    p.components().all(|part| !ignore.iter().any(|glob| glob.is_match(Path::new(part.as_os_str()))))
+                }),
+                "Build link points outside the reviewed files: {}", relative.display()
+            );
+            let target = target.as_os_str().as_encoded_bytes();
+            fingerprint.update(b"link");
+            fingerprint.update((target.len() as u64).to_le_bytes());
+            fingerprint.update(target);
+        } else {
+            ensure!(kind.is_dir(), "Unsupported build entry: {}", relative.display());
+            fingerprint.update(b"directory");
         }
     }
-    (files, bytes)
+    Ok(Some(Artifact { files, bytes, sha256: fingerprint.finalize().iter().map(|byte| format!("{byte:02x}")).collect() }))
 }
 
 pub fn human_bytes(b: u64) -> String {
@@ -284,31 +344,30 @@ pub fn make_plan(settings: &PublishSettings, build_dir: &Path, staging: &Path, r
         bail!("pick itch.io and/or Steam");
     }
     let mut plan = PublishPlan { version: req.version.clone(), notes: req.notes.clone(), items: vec![], itch: vec![], steam: None, commands: vec![], warnings: vec![] };
-    let mut ready: Vec<(BuildTarget, PathBuf, usize, u64)> = vec![];
+    let mut ready = vec![];
     for &t in &req.targets {
         if !t.publishable() {
             plan.warnings.push(format!("{t}: not published here (iOS builds go through Xcode / App Store Connect)"));
             continue;
         }
         let folder = t.folder(build_dir);
-        let (files, bytes) = folder_stats(&folder);
-        if files == 0 {
+        let Some(artifact) = artifact(&folder).with_context(|| format!("Checking {t} build files"))?.filter(|artifact| artifact.files != 0) else {
             plan.warnings.push(format!("{t}: no build in {} — build for {t} first", folder.display()));
             continue;
-        }
-        ready.push((t, folder, files, bytes));
+        };
+        ready.push((t, folder, artifact));
     }
     if req.itch {
         let it = &settings.itch;
         if !it.configured() {
             plan.warnings.push("itch.io: set [publish.itch] user and game first".into());
         } else {
-            for (t, folder, files, bytes) in &ready {
+            for (t, folder, artifact) in &ready {
                 let channel = it.channel(*t);
                 let dest = butler_target(it.user.trim(), it.game.trim(), &channel);
                 let args = butler_push_args(folder, it.user.trim(), it.game.trim(), &channel, &req.version, false);
                 plan.commands.push(format!("BUTLER_API_KEY=<from secret store> {}", display_command("butler", &args, &[])));
-                plan.items.push(PublishItem { service: Service::Itch, target: *t, folder: folder.clone(), files: *files, bytes: *bytes, destination: dest.clone() });
+                plan.items.push(PublishItem { service: Service::Itch, target: *t, folder: folder.clone(), files: artifact.files, bytes: artifact.bytes, sha256: artifact.sha256.clone(), destination: dest.clone() });
                 plan.itch.push((folder.clone(), dest));
             }
             if ready.iter().any(|(t, ..)| *t == BuildTarget::Webgl) {
@@ -323,7 +382,7 @@ pub fn make_plan(settings: &PublishSettings, build_dir: &Path, staging: &Path, r
         } else {
             let mut depots = vec![];
             let mut vdfs = vec![];
-            for (t, folder, files, bytes) in &ready {
+            for (t, folder, artifact) in &ready {
                 let Some(depot) = st.depot(*t) else {
                     plan.warnings.push(format!("Steam: no depot configured for {t} ([publish.steam.depots] {} = <depot id>)", t.id()));
                     continue;
@@ -332,7 +391,7 @@ pub fn make_plan(settings: &PublishSettings, build_dir: &Path, staging: &Path, r
                 vdfs.push((file.clone(), depot_build_vdf(depot, folder)));
                 depots.push((depot, file));
                 let branch = if st.branch.is_empty() { String::new() } else { format!(" (set live on {})", st.branch) };
-                plan.items.push(PublishItem { service: Service::Steam, target: *t, folder: folder.clone(), files: *files, bytes: *bytes, destination: format!("app {} depot {depot}{branch}", st.appid) });
+                plan.items.push(PublishItem { service: Service::Steam, target: *t, folder: folder.clone(), files: artifact.files, bytes: artifact.bytes, sha256: artifact.sha256.clone(), destination: format!("app {} depot {depot}{branch}", st.appid) });
             }
             if st.branch.eq_ignore_ascii_case("default") {
                 plan.warnings.push("Steam: the default branch cannot be set live by SteamPipe — the build is uploaded; set it live on the partner site".into());
@@ -364,7 +423,7 @@ impl PublishPlan {
                 Service::Itch => "itch.io",
                 Service::Steam => "Steam",
             };
-            let _ = writeln!(s, "• upload {} ({} files, {}) → {svc} {}", i.folder.display(), i.files, human_bytes(i.bytes), i.destination);
+            let _ = writeln!(s, "• upload {} ({} files, {}) → {svc} {}\n  SHA-256 {}", i.folder.display(), i.files, human_bytes(i.bytes), i.destination, i.sha256);
         }
         if let Some((_, _, vdfs)) = &self.steam {
             for (p, _) in vdfs {
@@ -377,6 +436,20 @@ impl PublishPlan {
 
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
+    }
+
+    async fn verify_artifacts(&self, service: Service, folder: Option<&Path>) -> Result<()> {
+        let expected: Vec<_> = self.items.iter().filter(|item| {
+            item.service == service && folder.is_none_or(|folder| item.folder == folder)
+        }).cloned().collect();
+        tokio::task::spawn_blocking(move || {
+            ensure!(!expected.is_empty(), "There are no reviewed build files for this upload.");
+            for item in expected {
+                let matches = artifact(&item.folder)?.is_some_and(|actual| actual.sha256 == item.sha256);
+                ensure!(matches, "{} build changed. Preview the upload again.", item.target);
+            }
+            Ok(())
+        }).await?
     }
 }
 
@@ -397,6 +470,7 @@ pub async fn execute(plan: &PublishPlan, butler: &Path, steamcmd: &Path, creds: 
     if !plan.itch.is_empty() {
         let key = creds.butler_api_key.as_ref().filter(|k| !k.is_empty()).context("save BUTLER_API_KEY (itch.io → Settings → API keys) in Toolchain → Secrets vault first")?;
         for (folder, dest) in &plan.itch {
+            plan.verify_artifacts(Service::Itch, Some(folder)).await?;
             let (user_game, channel) = dest.rsplit_once(':').context("bad itch destination")?;
             let (user, game) = user_game.split_once('/').context("bad itch destination")?;
             let args = butler_push_args(folder, user, game, channel, &plan.version, false);
@@ -408,6 +482,7 @@ pub async fn execute(plan: &PublishPlan, butler: &Path, steamcmd: &Path, creds: 
         }
     }
     if let Some((appid, app_vdf, vdfs)) = &plan.steam {
+        plan.verify_artifacts(Service::Steam, None).await?;
         let user = creds.steam_user.as_deref().filter(|u| !u.trim().is_empty()).context("save STEAM_USERNAME in Toolchain → Secrets vault first")?;
         for (p, text) in vdfs {
             if let Some(d) = p.parent() {
@@ -532,6 +607,24 @@ mod tests {
         assert_eq!(vdf_str(r#"a\b"c"#), r#""a\\b\"c""#);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn artifact_reviews_relative_package_links_and_refuses_external_targets() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("Build");
+        std::fs::create_dir_all(root.join("Framework/Versions/A")).unwrap();
+        std::fs::write(root.join("Framework/Versions/A/Game"), b"player").unwrap();
+        let link = root.join("Framework/Versions/Current");
+        std::os::unix::fs::symlink("A", &link).unwrap();
+        let reviewed = artifact(&root).unwrap().unwrap();
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink("./A", &link).unwrap();
+        assert_ne!(artifact(&root).unwrap().unwrap().sha256, reviewed.sha256);
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink("../../..", &link).unwrap();
+        assert!(artifact(&root).is_err());
+    }
+
     #[test]
     fn plan_lists_exactly_what_is_uploaded() {
         let t = tempfile::tempdir().unwrap();
@@ -544,7 +637,8 @@ mod tests {
         std::fs::write(builds.join("Windows/Game_BurstDebugInformation_DoNotShip/x.txt"), b"x").unwrap();
         std::fs::create_dir_all(builds.join("WebGL/Build")).unwrap();
         std::fs::write(builds.join("WebGL/index.html"), b"<html>").unwrap();
-        assert_eq!(folder_stats(&builds.join("Windows")), (2, 2148), "ignored files are not counted");
+        let windows = artifact(&builds.join("Windows")).unwrap().unwrap();
+        assert_eq!((windows.files, windows.bytes), (2, 2148), "ignored files are not counted");
 
         let settings = PublishSettings {
             version: String::new(),
@@ -596,17 +690,28 @@ mod tests {
         let fake = t.path().join("butler");
         std::fs::write(&fake, format!("#!/bin/sh\necho \"$@\" >> {}\necho \"key=$BUTLER_API_KEY\"\n", rec.display())).unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let plan = PublishPlan {
-            version: "1.0".into(),
-            notes: String::new(),
-            items: vec![],
-            itch: vec![(t.path().join("Windows"), "me/game:windows".into())],
-            steam: None,
-            commands: vec![],
-            warnings: vec![],
+        let folder = BuildTarget::Windows64.folder(t.path());
+        std::fs::create_dir(&folder).unwrap();
+        let player = folder.join("Game.exe");
+        std::fs::write(&player, b"reviewed").unwrap();
+        let settings = PublishSettings {
+            itch: ItchSettings { user: "me".into(), game: "game".into(), channels: Default::default() },
+            ..Default::default()
         };
+        let request = PublishRequest {
+            itch: true,
+            targets: vec![BuildTarget::Windows64],
+            version: "1.0".into(),
+            ..Default::default()
+        };
+        let plan = make_plan(&settings, t.path(), &t.path().join("steam"), &request, None).unwrap();
         let logs = std::sync::Mutex::new(Vec::<String>::new());
         let creds = PublishCredentials { butler_api_key: Some(Secret::new("itchkey123")), ..Default::default() };
+        std::fs::write(&player, b"replaced").unwrap();
+        let error = execute(&plan, &fake, Path::new("/nonexistent"), &creds, &|_| {}).await.unwrap_err();
+        assert!(error.to_string().contains("build changed"), "{error:#}");
+        assert!(!rec.exists(), "a stale build must not start the uploader");
+        std::fs::write(&player, b"reviewed").unwrap();
         let done = execute(&plan, &fake, Path::new("/nonexistent"), &creds, &|l| logs.lock().unwrap().push(l)).await.unwrap();
         assert_eq!(done, vec!["itch.io me/game:windows"]);
         let argv = std::fs::read_to_string(&rec).unwrap();

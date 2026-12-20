@@ -163,7 +163,7 @@ pub async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
         "scene_merge_status" => scene_merge_status(&ctx),
         "jam_status" => jam_status(&ctx),
         "doctor_quick" => doctor_quick(&ctx).await,
-        "publish_plan" => publish_plan(&ctx, &a),
+        "publish_plan" => tokio::task::spawn_blocking(move || publish_plan(&ctx, &a)).await?,
         "game_ci_preview" => game_ci_preview(&ctx, &a),
         other => bail!("unknown studio action `{other}`"),
     }

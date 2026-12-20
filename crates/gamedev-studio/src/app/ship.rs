@@ -60,6 +60,7 @@ pub struct ShipUi {
     pub steam_password: Entity<TextInput>,
     pub steam_guard: Entity<TextInput>,
     publish_review: Option<PublishReview>,
+    publish_check: Option<Arc<()>>,
     publish_job: Option<(Weak<Studio>, Weak<()>)>,
     // settings form
     pub loaded_for: Option<PathBuf>,
@@ -88,6 +89,7 @@ fn input(cx: &mut Context<StudioApp>, placeholder: &str, masked: bool) -> Entity
 impl ShipUi {
     pub(super) fn retire_publish_review(&mut self) {
         self.publish_review = None;
+        self.publish_check = None;
     }
 
     fn publishing(&self, owner: Option<&Arc<Studio>>) -> bool {
@@ -113,6 +115,7 @@ impl ShipUi {
             steam_password: input(cx, "Steam password (asked now, never stored; empty = cached steamcmd login)", true),
             steam_guard: input(cx, "Steam Guard code (if asked)", true),
             publish_review: None,
+            publish_check: None,
             publish_job: None,
             loaded_for: None,
             itch_user: input(cx, "itch.io user (itch.io/<user>)", false),
@@ -440,10 +443,46 @@ impl StudioApp {
         PublishRequest { itch: self.ship.itch, steam: self.ship.steam, targets: self.ship.targets.iter().copied().collect(), version: get(cx, &self.ship.version), notes: self.ship.notes.read(cx).text.clone() }
     }
 
+    fn check_publish_plan(
+        &mut self,
+        studio: Arc<Studio>,
+        request: PublishRequest,
+        user: Option<String>,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, PublishPlan, &mut Context<Self>) + 'static,
+    ) {
+        let check = Arc::new(());
+        self.ship.publish_check = Some(check.clone());
+        let worker = studio.clone();
+        let payload = request.clone();
+        let job = self.backend.rt.spawn_blocking(move || worker.publish_plan(&payload, user.as_deref()));
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |app, cx| {
+                if !app.ship.publish_check.as_ref().is_some_and(|current| Arc::ptr_eq(current, &check)) {
+                    return;
+                }
+                app.ship.publish_check = None;
+                if app.backend.studio().is_some_and(|active| Arc::ptr_eq(&studio, &active)) {
+                    if app.ship_request(cx) != request || app.ship_building(&studio) {
+                        app.backend.log(Level::Warn, "publish", "The release inputs changed. Preview the upload again.");
+                    } else {
+                        match result {
+                            Ok(Ok(plan)) => done(app, plan, cx),
+                            Ok(Err(error)) => app.backend.log(Level::Error, "publish", format!("{error:#}")),
+                            Err(error) => app.backend.log(Level::Error, "publish", format!("Build review interrupted: {error}")),
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
     fn ship_publish_review(&mut self, owner: &Weak<Studio>, cx: &mut Context<Self>) {
         let Some(s) = self.backend.studio().filter(|s| owner.ptr_eq(&Arc::downgrade(s))) else { return };
         if self.ship.loaded_for.as_deref() != Some(s.paths.root.as_path())
-            || self.ship.publishing(None) || self.ship_building(&s)
+            || self.ship.publishing(None) || self.ship_building(&s) || self.ship.publish_check.is_some()
         {
             return;
         }
@@ -460,10 +499,10 @@ impl StudioApp {
         let request = self.ship_request(cx);
         let user = (request.steam && !self.editor.in_lab()).then(|| self.backend.vault
             .get("STEAM_USERNAME").ok().flatten().map(|u| u.expose().to_owned())).flatten();
-        match s.publish_plan(&request, user.as_deref()) {
-            Ok(plan) => self.ship.publish_review = Some(PublishReview { owner: owner.clone(), plan: Arc::new(plan), confirmed: false }),
-            Err(e) => self.backend.log(Level::Error, "publish", format!("{e:#}")),
-        }
+        let owner = owner.clone();
+        self.check_publish_plan(s, request, user, cx, move |app, plan, _| {
+            app.ship.publish_review = Some(PublishReview { owner, plan: Arc::new(plan), confirmed: false });
+        });
     }
 
     fn ship_confirm_publish(&mut self, drawn: &Arc<PublishPlan>, confirmed: bool) {
@@ -475,7 +514,7 @@ impl StudioApp {
 
     fn ship_publish(&mut self, drawn: &Arc<PublishPlan>, cx: &mut Context<Self>) {
         let Some(s) = self.backend.studio() else { return };
-        if self.editor.in_lab() || self.ship.publishing(None) || self.ship_building(&s) {
+        if self.editor.in_lab() || self.ship.publishing(None) || self.ship_building(&s) || self.ship.publish_check.is_some() {
             return;
         }
         // Consume the exact approval before rechecking inputs or looking up
@@ -489,21 +528,28 @@ impl StudioApp {
         let request = self.ship_request(cx);
         let user = request.steam.then(|| self.backend.vault.get("STEAM_USERNAME")
             .ok().flatten().map(|u| u.expose().to_owned())).flatten();
-        let checked = match s.publish_plan(&request, user.as_deref()) {
-            Ok(plan) if review.recheck(&plan) => plan,
-            Ok(plan) => {
-                self.ship.publish_review = Some(PublishReview { owner: Arc::downgrade(&s), plan: Arc::new(plan), confirmed: false });
-                self.backend.log(Level::Warn, "publish", "The release plan changed. Review it and confirm again.");
+        self.check_publish_plan(s.clone(), request.clone(), user.clone(), cx, move |app, checked, cx| {
+            if !app.ship_form(&s, cx).is_ok_and(|settings| settings.publish == s.ship_settings().publish) {
+                app.backend.log(Level::Warn, "publish", "Save the changed destination settings and preview uploads again.");
                 return;
             }
-            Err(e) => {
-                self.backend.log(Level::Error, "publish", format!("{e:#}"));
+            if !review.recheck(&checked) {
+                app.ship.publish_review = Some(PublishReview { owner: Arc::downgrade(&s), plan: Arc::new(checked), confirmed: false });
+                app.backend.log(Level::Warn, "publish", "The release plan changed. Review it and confirm again.");
                 return;
             }
-        };
-        if !self.backend.studio().is_some_and(|active| Arc::ptr_eq(&active, &s)) {
-            return;
-        }
+            app.ship_execute(s, &request, user, checked, cx);
+        });
+    }
+
+    fn ship_execute(
+        &mut self,
+        s: Arc<Studio>,
+        request: &PublishRequest,
+        user: Option<String>,
+        checked: PublishPlan,
+        cx: &mut Context<Self>,
+    ) {
         let secret = |e: &Entity<TextInput>, cx: &mut Context<Self>| {
             let v = e.update(cx, |t, _| t.take());
             Some(Secret::new(v.trim())).filter(|s| !s.is_empty())
@@ -754,6 +800,7 @@ impl StudioApp {
         }
         let publish_review = self.ship.publish_review.clone();
         let publishing = self.ship.publishing(None);
+        let checking = self.ship.publish_check.is_some();
         let publish_owner = self.backend.studio().as_ref().map(Arc::downgrade);
         let last = self.backend.studio().and_then(|s| s.last_publish_label());
 
@@ -802,7 +849,8 @@ impl StudioApp {
             .child(self.ship.notes.clone())
             .when(self.ship.steam, |d| d.child(div().flex().gap_1().child(div().flex_1().child(self.ship.steam_password.clone())).child(div().w_48().child(self.ship.steam_guard.clone()))))
             .when(publishing, |d| d.child(div().text_sm().child("Publish in progress")))
-            .when_some(publish_owner.filter(|_| !publishing), |d, owner| {
+            .when(checking, |d| d.child(div().text_sm().child("Checking build files…")))
+            .when_some(publish_owner.filter(|_| !publishing && !checking), |d, owner| {
                 d.child(div().flex().gap_1().child(primary("pb-dry", "Dry run (preview uploads)", ACCENT)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.ship_publish_review(&owner, cx);
@@ -954,6 +1002,19 @@ mod publish_review_tests {
         edited = plan.as_ref().clone();
         edited.itch[0].1 = "somewhere-else:mac".into();
         assert!(!review.recheck(&edited));
+
+        std::fs::write(build.join("player"), b"update")?;
+        let rebuilt = studio_core::publish::make_plan(
+            &settings.publish,
+            dir.path(),
+            &dir.path().join("unused"),
+            &request,
+            None,
+        )?;
+        assert_eq!(plan.items[0].files, rebuilt.items[0].files);
+        assert_eq!(plan.items[0].bytes, rebuilt.items[0].bytes);
+        assert_ne!(plan.items[0].sha256, rebuilt.items[0].sha256);
+        assert!(!review.recheck(&rebuilt));
         owner.shutdown().await;
         other_owner.shutdown().await;
         Ok(())
