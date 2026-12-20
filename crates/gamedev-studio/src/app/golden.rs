@@ -2,11 +2,12 @@
 //! a baseline | capture | diff viewer per view, Accept new baseline / Reject (each confirmed),
 //! runs from the merge gate and from "Run golden tests", and baseline management.
 
-use super::{editor::OutputScope, StudioApp};
+use super::{editor::{OutputScope, PreviewScope}, StudioApp};
 use crate::widgets::{button, chip, primary, section, theme::*};
 use gpui::{div, img, prelude::*, px, rgb, Context, Div, SharedString};
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::{Arc, Weak}};
+use studio_core::engine::Studio;
 use studio_core::events::Level;
 use studio_core::golden::{self, GoldenConfig, GoldenRun, ViewResult, ViewStatus};
 
@@ -21,7 +22,16 @@ pub struct GoldenUi {
     confirm: Option<(&'static str, Vec<String>)>,
     busy: Option<&'static str>,
     loaded_ms: i64,
+    owner: Option<(Weak<Studio>, u64)>,
     message: Option<(u32, String)>,
+}
+
+impl GoldenUi {
+    fn owns(&self, studio: &Arc<Studio>, generation: u64) -> bool {
+        self.owner.as_ref().is_some_and(|(owner, current)| {
+            *current == generation && owner.ptr_eq(&Arc::downgrade(studio))
+        })
+    }
 }
 
 fn status_color(s: ViewStatus) -> u32 {
@@ -47,12 +57,19 @@ fn status_icon(s: ViewStatus) -> &'static str {
 
 impl StudioApp {
     fn refresh_golden(&mut self, force: bool) {
+        let Some(s) = self.backend.studio() else {
+            self.golden_ui = GoldenUi::default();
+            return;
+        };
+        let generation = self.backend.project_generation();
+        if !self.golden_ui.owns(&s, generation) {
+            self.golden_ui = GoldenUi { owner: Some((Arc::downgrade(&s), generation)), ..GoldenUi::default() };
+        }
         let now = studio_core::db::now_ms();
         if !force && now - self.golden_ui.loaded_ms < 3000 {
             return;
         }
         self.golden_ui.loaded_ms = now;
-        let Some(s) = self.backend.studio() else { return };
         self.golden_ui.runs = s.golden_runs();
         self.golden_ui.config = Some(s.golden_config().map_err(|e| format!("{e:#}")).and_then(|c| c.ok_or_else(String::new)));
         let ui = &mut self.golden_ui;
@@ -76,9 +93,16 @@ impl StudioApp {
 
     fn golden_run_now(&mut self, cx: &mut Context<Self>) {
         let Some(s) = self.backend.studio() else { return };
+        let generation = self.backend.project_generation();
+        let owner = Arc::downgrade(&s);
         self.golden_ui.busy = Some("capturing in Unity…");
         self.golden_ui.message = None;
-        self.run_bg("golden", async move { Ok(s.golden_run_project().await) }, cx, |app, r: anyhow::Result<GoldenRun>| {
+        self.run_bg("golden", async move { Ok(s.golden_run_project().await) }, cx, move |app, r: anyhow::Result<GoldenRun>| {
+            if app.backend.project_generation() != generation
+                || app.backend.studio().is_none_or(|current| !owner.ptr_eq(&Arc::downgrade(&current)))
+            {
+                return;
+            }
             app.golden_ui.busy = None;
             match r {
                 Ok(run) => {
@@ -91,6 +115,45 @@ impl StudioApp {
             }
             app.refresh_golden(true);
         });
+    }
+
+    pub(in crate::app) fn golden_dock_preview(
+        &self,
+        scope: &PreviewScope,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let panel = div().flex().flex_col().gap_1().text_xs();
+        let run = self.backend.studio()
+            .filter(|studio| self.golden_ui.owns(studio, self.backend.project_generation()))
+            .and_then(|_| self.golden_selected());
+        let Some(run) = run else {
+            return panel.text_color(rgb(MUTED)).child("Open Golden tests to choose a recorded run.");
+        };
+
+        let mut panel = panel
+            .child(div().text_color(rgb(TEXT)).child("Recorded captures"))
+            .child(div().text_color(rgb(MUTED)).child(run.summary()));
+        for (index, view) in run.views.iter().enumerate() {
+            let mut row = div().flex().items_center().min_w_0().gap_1()
+                .child(div().flex_1().min_w_0().truncate().child(view.key.clone()))
+                .child(chip(view.status.label(), status_color(view.status)));
+            if view.capture.is_some() {
+                let view = view.clone();
+                let run_id = run.id.clone();
+                let scope = scope.clone();
+                row = row.child(button(("golden-dock-inspect", index), "Inspect", ACCENT)
+                    .on_click(cx.listener(move |app, _, w, cx| {
+                        if scope.current(app, w, cx)
+                            && app.golden_selected().is_some_and(|run| run.id == run_id
+                                && run.views.iter().any(|current| current == &view))
+                        {
+                            app.inspect_golden_view(&run_id, &view, cx);
+                        }
+                    })));
+            }
+            panel = panel.child(row);
+        }
+        panel
     }
 
     fn golden_decide(&mut self, action: &'static str, keys: Vec<String>) {

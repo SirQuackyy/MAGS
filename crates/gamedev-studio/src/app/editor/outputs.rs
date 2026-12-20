@@ -3944,6 +3944,15 @@ impl StudioApp {
         let Some(root) = self.output_root().filter(|_| self.editor_visible()) else {
             return;
         };
+        if !self.backend.studio().is_some_and(|studio| {
+            studio.paths.root == root && studio.golden_run(run_id).is_some_and(|run| {
+                run.views.iter().any(|current| current == view)
+            })
+        }) {
+            self.editor.message = "Golden run changed · reopen Golden tests to refresh its captures".into();
+            cx.notify();
+            return;
+        }
         let list = golden_view_items(&root, run_id, view);
         if let Some(first) = list.iter().find(|item| item.source == "Golden capture").cloned() {
             self.open_tool_set(root, list, first, cx);
