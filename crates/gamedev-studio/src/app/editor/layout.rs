@@ -88,7 +88,7 @@ impl Layouts {
     pub(super) fn place(&mut self, mode: Mode, group: Group, value: Option<floating::Placement>) {
         let i = mode as usize;
         if let Some(n) = group.tool_index() {
-            if value.is_none() || !self.tools[i].extra_tabs[n].is_empty() {
+            if value.is_none() || !self.tools[i].tab_list(tool_dock::tabs::TabGroup::EXTRA[n]).is_empty() {
                 self.tools[i].floating_tools[n] = value;
                 self.tools[i].forget_closed_floating_tab();
             }

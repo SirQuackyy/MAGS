@@ -15,8 +15,8 @@ pub(super) struct Placement {
     pub context_tabs: tabs::Tabs,
     #[serde(default, rename = "lowerTabs", skip_serializing_if = "tabs::Tabs::is_empty")]
     pub lower_tabs: tabs::Tabs,
-    #[serde(default, rename = "extraTabs", skip_serializing_if = "tabs::extra_empty")]
-    pub extra_tabs: [tabs::Tabs; tabs::TabGroup::EXTRA.len()],
+    #[serde(default, rename = "extraTabs", skip_serializing_if = "tabs::ExtraTabs::is_empty")]
+    extra_tabs: tabs::ExtraTabs,
     #[serde(default, rename = "floatingTools", skip_serializing_if = "no_floating_tools")]
     pub(super) floating_tools: [Option<floating::Placement>; tabs::TabGroup::EXTRA.len()],
     #[serde(default, rename = "activeFloatingTool", skip_serializing_if = "Option::is_none",
@@ -63,7 +63,9 @@ impl Placement {
         Self::SIDE.contains(&self.side_fraction)
             && Self::LOWER.contains(&self.lower_fraction)
             && self.valid_tab_groups()
-            && self.floating_tools.iter().zip(self.extra_tabs).all(|(place, tabs)| place.is_none() || !tabs.is_empty())
+            && self.floating_tools.iter().enumerate().all(|(index, place)| {
+                place.is_none() || !self.extra_tabs.tabs(index).is_empty()
+            })
             && self.active_floating_tool.is_none_or(|tab| self.floating_tab(tab))
             && self.topology.map_or(self.extra_groups() == 0, |tree| tree.valid(self.extra_groups()))
     }

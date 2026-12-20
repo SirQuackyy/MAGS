@@ -130,21 +130,25 @@ impl TabGroup {
         }
     }
 
-    fn list(self, placement: &Placement) -> &Tabs {
+    fn list(self, placement: &Placement) -> Tabs {
         match self {
-            Self::Tool => &placement.tabs,
-            Self::Context => &placement.context_tabs,
-            Self::Lower => &placement.lower_tabs,
-            extra => &placement.extra_tabs[extra.extra_index()],
+            Self::Tool => placement.tabs,
+            Self::Context => placement.context_tabs,
+            Self::Lower => placement.lower_tabs,
+            extra => placement.extra_tabs.tabs(extra.extra_index()),
         }
     }
 
-    fn list_mut(self, placement: &mut Placement) -> &mut Tabs {
+    fn edit(self, placement: &mut Placement, modify: impl FnOnce(&mut Tabs) -> bool) -> bool {
         match self {
-            Self::Tool => &mut placement.tabs,
-            Self::Context => &mut placement.context_tabs,
-            Self::Lower => &mut placement.lower_tabs,
-            extra => &mut placement.extra_tabs[extra.extra_index()],
+            Self::Tool => modify(&mut placement.tabs),
+            Self::Context => modify(&mut placement.context_tabs),
+            Self::Lower => modify(&mut placement.lower_tabs),
+            extra => {
+                let index = extra.extra_index();
+                let mut tabs = placement.extra_tabs.tabs(index);
+                modify(&mut tabs) && placement.extra_tabs.replace(index, tabs)
+            }
         }
     }
 
@@ -170,8 +174,70 @@ impl TabGroup {
     }
 }
 
-pub(super) fn extra_empty(groups: &[Tabs; TabGroup::EXTRA.len()]) -> bool {
-    groups.iter().all(Tabs::is_empty)
+/// At most one dock can own each pinnable route. Use one bounded table for
+/// the extra docks so the footprint scales with routes, not routes × docks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ExtraTabs([Option<(u8, Tab)>; TAB_CAPACITY]);
+
+impl Default for ExtraTabs {
+    fn default() -> Self {
+        Self([None; TAB_CAPACITY])
+    }
+}
+
+impl ExtraTabs {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0[0].is_none()
+    }
+
+    fn entries(&self) -> impl Iterator<Item = (u8, Tab)> + '_ {
+        self.0.iter().copied().take_while(Option::is_some).flatten()
+    }
+
+    pub(super) fn tabs(&self, index: usize) -> Tabs {
+        let mut tabs = Tabs::default();
+        for (slot, (_, tab)) in tabs.0.iter_mut().zip(self.entries().filter(|(dock, _)| usize::from(*dock) == index)) {
+            *slot = Some(tab);
+        }
+        tabs
+    }
+
+    fn replace(&mut self, index: usize, tabs: Tabs) -> bool {
+        let index = index as u8;
+        let original = *self;
+        let before = original.entries().filter(|(dock, _)| *dock < index);
+        let after = original.entries().filter(|(dock, _)| *dock > index);
+        let mut updated = Self::default();
+        let mut entries = before.chain(tabs.iter().map(|tab| (index, tab))).chain(after);
+        for slot in &mut updated.0 {
+            *slot = entries.next();
+        }
+        if entries.next().is_some() {
+            return false;
+        }
+        *self = updated;
+        true
+    }
+}
+
+impl Serialize for ExtraTabs {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let groups = std::array::from_fn::<_, { TabGroup::EXTRA.len() }, _>(|i| self.tabs(i));
+        groups.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ExtraTabs {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let groups = <[Tabs; TabGroup::EXTRA.len()]>::deserialize(deserializer)?;
+        let mut extra = Self::default();
+        for (index, tabs) in groups.into_iter().enumerate() {
+            if !extra.replace(index, tabs) {
+                return Err(serde::de::Error::custom("Too many tabs in the extra docks"));
+            }
+        }
+        Ok(extra)
+    }
 }
 
 pub(super) fn serialize_optional_tab<S: Serializer>(tab: &Option<Tab>, serializer: S) -> Result<S::Ok, S::Error> {
@@ -204,8 +270,8 @@ impl Placement {
 
     pub(in crate::app::editor) fn restored_floating_tab(&self) -> Option<Tab> {
         self.active_floating_tool.or_else(|| {
-            self.floating_tools.iter().zip(self.extra_tabs.iter())
-                .find_map(|(place, tabs)| place.as_ref().and_then(|_| tabs.iter().next()))
+            self.floating_tools.iter().enumerate()
+                .find_map(|(index, place)| place.as_ref().and_then(|_| self.extra_tabs.tabs(index).iter().next()))
         })
     }
 
@@ -243,7 +309,7 @@ impl Placement {
         self.topology = Some(tree.add_group(group.into(), anchor, edge)?);
         if self.has_tab(tab) {
             self = self.place_tab(tab, group, None)?;
-        } else if !group.list_mut(&mut self).set(tab, true) {
+        } else if !group.edit(&mut self, |tabs| tabs.set(tab, true)) {
             return None;
         }
         self.valid().then_some(self)
@@ -261,7 +327,7 @@ impl Placement {
     }
 
     pub(in crate::app::editor) fn tab_list(&self, group: TabGroup) -> Tabs {
-        *group.list(self)
+        group.list(self)
     }
 
     pub(in crate::app::editor) fn place_tab(&self, tab: Tab, group: TabGroup, index: Option<usize>) -> Option<Self> {
@@ -274,7 +340,7 @@ impl Placement {
 
     pub(in crate::app::editor) fn forget_tab(&mut self, tab: Tab) -> bool {
         let group = self.tab_group(tab);
-        if !group.list_mut(self).set(tab, false) {
+        if !group.edit(self, |tabs| tabs.set(tab, false)) {
             return false;
         }
         self.prune_group(group);
@@ -304,7 +370,7 @@ impl DropTarget {
         let target = self.group.list(&placement);
         if from == self.group {
             let to = self.index?;
-            return self.group.list_mut(&mut placement).move_to(tab, to).then_some((placement, to));
+            return self.group.edit(&mut placement, |tabs| tabs.move_to(tab, to)).then_some((placement, to));
         }
         if !target.can_add(tab) {
             return None;
@@ -314,11 +380,12 @@ impl DropTarget {
         if to > end {
             return None;
         }
-        from.list_mut(&mut placement).set(tab, false);
-        let target = self.group.list_mut(&mut placement);
-        target.set(tab, true);
-        if to < end {
-            target.move_to(tab, to);
+        if !from.edit(&mut placement, |tabs| tabs.set(tab, false))
+            || !self.group.edit(&mut placement, |tabs| {
+                tabs.set(tab, true) && (to == end || tabs.move_to(tab, to))
+            })
+        {
+            return None;
         }
         placement.prune_group(from);
         placement.forget_closed_floating_tab();
@@ -348,7 +415,7 @@ impl Dock {
             return None;
         }
         let placement = &layouts.tools[mode as usize];
-        let tabs = *placement.tab_group(tab).list(placement);
+        let tabs = placement.tab_group(tab).list(placement);
         match command {
             Command::SwitchToolTab(next) if self.owns_tab(tab) => {
                 tabs.cycle(tab, next, review_with_scene)
@@ -423,7 +490,7 @@ impl StudioApp {
         let e = &mut self.editor;
         let placement = &mut e.layouts.tools[e.mode as usize];
         let group = placement.tab_group(self.tab);
-        if group.list_mut(placement).move_to(self.tab, to) {
+        if group.edit(placement, |tabs| tabs.move_to(self.tab, to)) {
             group.scroll(&e.dock).scroll_to_item(to);
             // Layout-only Undo owns the prior order. No tool navigation,
             // window geometry, Scene focus or Unity history is changed.
@@ -464,7 +531,7 @@ pub(in crate::app::editor) fn strip(
 ) -> Option<gpui::AnyElement> {
     let mode = e.mode;
     let placement = e.layouts.tools[mode as usize];
-    let tabs = *group.list(&placement);
+    let tabs = group.list(&placement);
     let paired = e.dock.paired_page(mode, placement, current)
         .filter(|(pane, _)| *pane == group && current != Tab::Review);
     let front = if let Some((_, tab)) = paired {
@@ -1176,6 +1243,20 @@ mod tests {
     }
 
     #[test]
+    fn compact_extra_docks_keep_the_legacy_array_and_empty_slots() {
+        let original = serde_json::json!([["lighting", "materials"], [], ["music"], []]);
+        let mut tabs: ExtraTabs = serde_json::from_value(original.clone()).unwrap();
+        assert_eq!(serde_json::to_value(tabs).unwrap(), original);
+        let mut first = tabs.tabs(0);
+        assert!(first.move_to(Tab::Materials, 0));
+        assert!(tabs.replace(0, first));
+        assert_eq!(
+            serde_json::to_value(tabs).unwrap(),
+            serde_json::json!([["materials", "lighting"], [], ["music"], []])
+        );
+    }
+
+    #[test]
     fn extra_dock_restore_rejects_missing_leaves_duplicate_tabs_and_overflow() {
         let mut placement = Placement::default();
         for (tab, group) in [
@@ -1192,7 +1273,7 @@ mod tests {
         duplicate.tabs.set(Tab::Lighting, true);
         assert!(!duplicate.valid());
         let mut orphaned = placement;
-        orphaned.extra_tabs[0] = Tabs::default();
+        assert!(orphaned.extra_tabs.replace(0, Tabs::default()));
         assert!(!orphaned.valid());
         let mut missing_tree = placement;
         missing_tree.topology = None;
