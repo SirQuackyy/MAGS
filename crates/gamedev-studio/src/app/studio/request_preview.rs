@@ -153,7 +153,7 @@ impl StudioApp {
         cx.notify();
     }
 
-    pub(super) fn request_preview_panel(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    pub(in crate::app) fn request_preview_panel(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let preview = self.workspace_ui.request_preview.as_ref()?;
         let active = self.backend.studio()?;
         if !self.workspace_ui.owns_draft(&active) || !self.attachments.contains(&preview.path) {

@@ -475,7 +475,8 @@ impl StudioApp {
         let pin_control = self.pin_inspector_control(cx);
         let checkpoint = self.editor_checkpoint_label();
         let draft_ticket = self.local_request_ticket(cx);
-        let request_references = self.request_references(cx);
+        let request_references = self.request_references(false, cx);
+        let request_preview = self.request_preview_panel(cx);
         let add_request_images = self.request_image_button(cx);
         let e = &mut self.editor;
         if main {
@@ -965,18 +966,19 @@ impl StudioApp {
         let home_inputs = home_tool.is_some();
         let object_pinned = pinned_inspector.is_some();
         let inspector = home_tool.or(pinned_inspector).unwrap_or(inspector);
+        let previewing_reference = request_preview.is_some();
         let inspection = col()
             .flex_1()
             .child(
-                pane(if home_inputs { "Inputs" } else { "Inspector" })
+                pane(if previewing_reference { "Reference" } else if home_inputs { "Inputs" } else { "Inspector" })
                     .when(playing, |d| d.child(label("Read only")))
                     .child(div().flex_1())
-                    .when(!home_inputs && !object_pinned && e.components.scroll.max_offset().y > px(0.), |header| {
+                    .when(!previewing_reference && !home_inputs && !object_pinned && e.components.scroll.max_offset().y > px(0.), |header| {
                         header
                             .child(inspector_page(&e.components.scroll, false, cx))
                             .child(inspector_page(&e.components.scroll, true, cx))
                     })
-                    .when_some(pin_control.filter(|_| !home_inputs), |header, pin| header.child(pin))
+                    .when_some(pin_control.filter(|_| !previewing_reference && !home_inputs), |header, pin| header.child(pin))
                     .child(control(
                         cx,
                         "float-inspector",
@@ -985,7 +987,18 @@ impl StudioApp {
                         false,
                     )),
             )
-            .child(inspector);
+            .child(if let Some(preview) = request_preview {
+                div()
+                    .id("docked-request-preview")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p_2()
+                    .child(preview)
+                    .into_any_element()
+            } else {
+                inspector.into_any_element()
+            });
         let mut agent = col().child(
             strip()
                 .child(control(

@@ -187,7 +187,7 @@ impl StudioApp {
                 }))))
     }
 
-    pub(super) fn request_references(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    pub(super) fn request_references(&self, inline_preview: bool, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let studio = self.backend.studio()?;
         if self.attachments.is_empty() || !self.workspace_ui.owns_draft(&studio) {
             return None;
@@ -219,6 +219,7 @@ impl StudioApp {
             div()
                 .flex()
                 .flex_none()
+                .w_full()
                 .items_center()
                 .gap_1()
                 .rounded_md()
@@ -228,8 +229,8 @@ impl StudioApp {
                 .bg(rgb(PANEL))
                 .child(
                     div()
+                        .flex_1()
                         .min_w_0()
-                        .max_w(px(128.))
                         .text_xs()
                         .child(div().truncate().child(file))
                         .when_some(folder, |d, folder| d.child(hint(folder).truncate())),
@@ -287,10 +288,11 @@ impl StudioApp {
                     div()
                         .id("request-references")
                         .min_w_0()
-                        .overflow_x_scroll()
-                        .child(div().flex().gap_1().children(cards)),
+                        .max_h(px(90.))
+                        .overflow_y_scroll()
+                        .child(div().flex().flex_col().gap_1().children(cards)),
                 )
-                .children(self.request_preview_panel(cx)),
+                .children(inline_preview.then(|| self.request_preview_panel(cx)).flatten()),
         )
     }
 
@@ -321,7 +323,7 @@ impl StudioApp {
                     (!note.is_empty()).then(|| hint(format!("{} · {}", meta.label, note)))
                 })))
             .child(self.prompt.clone());
-        let form = form.children(self.request_references(cx));
+        let form = form.children(self.request_references(true, cx));
         form.child(div().flex().flex_wrap().items_center().gap_2()
             .child(primary("send", if manual { "Plan workflow" } else { "Start request" }, ACCENT).on_click(cx.listener(|this, _, _, cx| this.run_cmd(Cmd::Send, cx))))
             .when(!manual && self.attachments.is_empty(), |d| d.child(command("quick", "Quick edit", Cmd::QuickEdit, cx)))
