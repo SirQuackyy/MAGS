@@ -475,6 +475,7 @@ impl StudioApp {
         let pin_control = self.pin_inspector_control(cx);
         let checkpoint = self.editor_checkpoint_label();
         let draft_ticket = self.local_request_ticket(cx);
+        let request_references = self.request_references(cx);
         let e = &mut self.editor;
         if main {
             if e.dock.snap.is_some() { e.refresh_snap(self.backend.studio().as_ref()); }
@@ -1022,7 +1023,12 @@ impl StudioApp {
             .selected_idea
             .as_ref()
             .and_then(|key| self.model.ideas.get(key));
-        let mut composer = col().gap_2().p_3().flex_1();
+        let mut composer = col()
+            .id("editor-request-composer")
+            .overflow_y_scroll()
+            .gap_2()
+            .p_3()
+            .flex_1();
         if split {
             if let Some(v) = idea {
                 use studio_core::dag::TaskStatus;
@@ -1101,6 +1107,7 @@ impl StudioApp {
                     } else { field };
                     field
                 })
+                .children(request_references)
                 .child(row().child(div().flex_1())
                     .when_some(draft_ticket, |d, ticket| {
                         d.child(crate::widgets::button("save-local-draft", "Save draft", crate::widgets::theme::MUTED)

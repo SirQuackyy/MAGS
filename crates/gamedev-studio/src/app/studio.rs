@@ -67,6 +67,85 @@ impl StudioApp {
                 }))))
     }
 
+    pub(super) fn request_references(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let studio = self.backend.studio()?;
+        if self.attachments.is_empty() || !self.workspace_ui.owns_draft(&studio) {
+            return None;
+        }
+
+        let mut owner = workspace::draft_owner::Owner::default();
+        owner.bind(Some(&studio));
+        let owner = std::rc::Rc::new(owner);
+        let count = self.attachments.len();
+        let cards = self.attachments.iter().enumerate().map(|(i, path)| {
+            let relative = path.strip_prefix(&studio.paths.root).unwrap_or(path);
+            let file = relative
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let folder = relative
+                .parent()
+                .and_then(std::path::Path::file_name)
+                .map(|name| name.to_string_lossy().into_owned());
+            let remove_tip = format!("Remove {}", relative.display());
+            let path = path.clone();
+            let owner = owner.clone();
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1()
+                .rounded_md()
+                .px_2()
+                .border_1()
+                .border_color(rgb(BORDER))
+                .bg(rgb(PANEL))
+                .child(
+                    div()
+                        .min_w_0()
+                        .max_w(px(128.))
+                        .text_xs()
+                        .child(div().truncate().child(file))
+                        .when_some(folder, |d, folder| d.child(hint(folder).truncate())),
+                )
+                .child(
+                    button(("remove-request-reference", i as u64), "×", MUTED)
+                        .tooltip(super::perf::tip(remove_tip))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let active = this.backend.studio();
+                            if owner.owns(active.as_ref())
+                                && active.as_ref().is_some_and(|s| this.workspace_ui.owns_draft(s))
+                            {
+                                this.attachments.retain(|p| p != &path);
+                                cx.notify();
+                            }
+                        })),
+                )
+        });
+        let disclosure = if count == 1 {
+            "1 image will be sent with this request".to_owned()
+        } else {
+            format!("{count} images will be sent with this request")
+        };
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .min_w_0()
+                .child(hint(disclosure))
+                .child(
+                    div()
+                        .id("request-references")
+                        .min_w_0()
+                        .overflow_x_scroll()
+                        .child(div().flex().gap_1().children(cards)),
+                ),
+        )
+    }
+
     pub(super) fn composer(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         use palette::Cmd;
         if self.backend.studio().is_none() {
@@ -81,7 +160,7 @@ impl StudioApp {
         }
         let mic = self.mic_button(cx);
         let manual = !self.nav.modules.steps().is_empty();
-        let mut form = card().border_color(rgb(0x375553))
+        let form = card().border_color(rgb(0x375553))
             .child(div().flex().items_center().flex_wrap().gap_2()
                 .child(Icon::Plan.draw(ACCENT, 18.))
                 .child(title("New request"))
@@ -94,16 +173,7 @@ impl StudioApp {
                     (!note.is_empty()).then(|| hint(format!("{} · {}", meta.label, note)))
                 })))
             .child(self.prompt.clone());
-        if !self.attachments.is_empty() {
-            form = form.child(div().flex().flex_wrap().gap_1().children(self.attachments.iter().enumerate().map(|(i, path)| {
-                let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                let path = path.clone();
-                button(("ref", i as u64), format!("{file}  ×"), ACCENT).on_click(cx.listener(move |this, _, _, cx| {
-                    this.attachments.retain(|p| *p != path);
-                    cx.notify();
-                }))
-            })));
-        }
+        let form = form.children(self.request_references(cx));
         form.child(div().flex().flex_wrap().items_center().gap_2()
             .child(primary("send", if manual { "Plan workflow" } else { "Start request" }, ACCENT).on_click(cx.listener(|this, _, _, cx| this.run_cmd(Cmd::Send, cx))))
             .when(!manual && self.attachments.is_empty(), |d| d.child(command("quick", "Quick edit", Cmd::QuickEdit, cx)))
