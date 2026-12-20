@@ -208,7 +208,7 @@ impl Peek {
         );
         let token = Arc::downgrade(&self.request);
         Some(
-            div().flex_1().min_h_0().child(
+            col().flex_1().child(
                 col()
                     .id("project-animation-keys")
                     .overflow_y_scroll()
@@ -225,6 +225,7 @@ impl Peek {
                     } else {
                         marker
                     }))
+                    .children(self.animation_key_navigation(report, cx))
                     .children(self.animation_pose(editor, report, cx))
                     .children(report.keys.iter().enumerate().map(|(index, key)| {
                         let token = token.clone();
@@ -246,32 +247,95 @@ impl Peek {
                                 if !window.is_window_active() || !app.editor_unobstructed() {
                                     return;
                                 }
-                                let valid = report
-                                    .upgrade()
-                                    .is_some_and(|report| report.current(&app.editor));
-                                if let Some(peek) =
-                                    app.editor.project.peek.as_mut().filter(|peek| {
-                                        valid
-                                            && peek.current(&token)
-                                            && peek.animation_keys.report.as_ref().is_some_and(
-                                                |active| report.ptr_eq(&Arc::downgrade(active)),
-                                            )
-                                    })
-                                {
-                                    if peek.animation_keys.selected != Some(index) {
-                                        peek.animation_keys.pose = Default::default();
-                                    }
-                                    peek.animation_keys.selected = Some(index);
-                                    cx.notify();
-                                }
+                                app.select_project_animation_key(&token, &report, index, cx);
                             }))
                     })),
             ),
         )
     }
+    fn animation_key_navigation(
+        &self,
+        report: &Arc<Report>,
+        cx: &mut Context<StudioApp>,
+    ) -> Option<Div> {
+        let current = self.animation_keys.selected?;
+        let button = |id, text, index, cx: &mut Context<StudioApp>| {
+            let button = div()
+                .id(id)
+                .flex_none()
+                .px_1()
+                .h(px(22.))
+                .rounded_sm()
+                .child(text);
+            let Some(index) = index else {
+                return button.text_color(rgb(0x8994a3));
+            };
+            let token = Arc::downgrade(&self.request);
+            let report = Arc::downgrade(report);
+            button
+                .tab_index(0)
+                .cursor_pointer()
+                .hover(|d| d.bg(rgb(0x27416b)))
+                .focus(|d| d.bg(rgb(0x27416b)))
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    if window.is_window_active() && app.editor_unobstructed() {
+                        app.select_project_animation_key(&token, &report, index, cx);
+                    }
+                }))
+        };
+        Some(
+            row()
+                .flex_none()
+                .gap_1()
+                .items_center()
+                .child(button(
+                    "previous-unity-key",
+                    "Previous key",
+                    current.checked_sub(1),
+                    cx,
+                ))
+                .child(label(format!("{} / {}", current + 1, report.keys.len())))
+                .child(button(
+                    "next-unity-key",
+                    "Next key",
+                    (current + 1 < report.keys.len()).then_some(current + 1),
+                    cx,
+                )),
+        )
+    }
 }
 
 impl StudioApp {
+    fn select_project_animation_key(
+        &mut self,
+        token: &std::sync::Weak<()>,
+        report: &std::sync::Weak<Report>,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(report) = report
+            .upgrade()
+            .filter(|report| index < report.keys.len() && report.current(&self.editor))
+        else {
+            return;
+        };
+        let Some(peek) = self.editor.project.peek.as_mut().filter(|peek| {
+            peek.current(token)
+                && peek
+                    .animation_keys
+                    .report
+                    .as_ref()
+                    .is_some_and(|active| Arc::ptr_eq(active, &report))
+        }) else {
+            return;
+        };
+        if peek.animation_keys.selected != Some(index) {
+            peek.animation_keys.pose = Default::default();
+            peek.animation_keys.selected = Some(index);
+            cx.notify();
+        }
+    }
+
     fn read_project_animation(&mut self, root: &Path, source: &Path, cx: &mut Context<Self>) {
         let Some(scope) = outputs::OutputScope::capture(self) else {
             return;
