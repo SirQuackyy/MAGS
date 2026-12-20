@@ -187,6 +187,37 @@ pub struct Proposal {
     pub flags: Vec<String>,
 }
 
+/// Unity values that were visible when the translator opened a locale review.
+#[derive(Debug, Clone, Serialize)]
+pub struct ReviewedTable {
+    #[serde(rename = "sourceLocale")]
+    source_locale: String,
+    locale: String,
+    cells: Vec<ReviewedCell>,
+    #[serde(skip)]
+    can_apply: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ReviewedCell {
+    collection: String,
+    key: String,
+    id: i64,
+    source: String,
+    current: Option<String>,
+    text: String,
+}
+
+impl ReviewedTable {
+    pub fn can_apply(&self) -> bool {
+        self.can_apply
+    }
+
+    pub fn current(&self, index: usize) -> Option<&str> {
+        self.cells.get(index)?.current.as_deref()
+    }
+}
+
 /// `.gamedev-studio/l10n/pending.json`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -728,13 +759,17 @@ impl Studio {
     }
 
     pub(crate) async fn l10n_export_attached(&self) -> Result<Tables> {
+        Self::read_localization_export(self.l10n_live_export().await?)
+    }
+
+    async fn l10n_live_export(&self) -> Result<Value> {
         let (b, mut o) = self.l10n_bridge(false);
         o.timeout = Duration::from_secs(15);
         if !b.is_online() {
             bail!("Attach the Unity Editor to load string tables");
         }
         let result = b.call_live("localization_tables", json!({ "action": "export" }), &o).await?;
-        Self::read_localization_export(result.into_result()?)
+        result.into_result()
     }
 
     fn read_localization_export(value: serde_json::Value) -> Result<Tables> {
@@ -817,18 +852,58 @@ impl Studio {
         Pending::load(&self.paths.root)
     }
 
+    pub async fn l10n_review(&self, locale: String, proposals: &[Proposal]) -> Result<ReviewedTable> {
+        let source_locale = L10nSettings::load(&self.paths.root).source;
+        if !valid_locale(&locale) || !valid_locale(&source_locale) || locale.eq_ignore_ascii_case(&source_locale) {
+            bail!("Choose different valid source and target locales.");
+        }
+        let value = self.l10n_live_export().await?;
+        let supports_review = value["reviewedImport"] == true;
+        let tables = Self::read_localization_export(value)?;
+        let mut keys = HashSet::new();
+        let mut cells = Vec::with_capacity(proposals.len());
+        for proposal in proposals {
+            if proposal.locale != locale || !keys.insert((&proposal.collection, &proposal.key)) {
+                bail!("The reviewed batch contains a duplicate key or a different locale.");
+            }
+            let entry = tables.collections.iter()
+                .find(|c| c.name == proposal.collection)
+                .and_then(|c| c.entries.iter().find(|e| e.key == proposal.key))
+                .filter(|e| e.values.get(&source_locale) == Some(&proposal.source))
+                .with_context(|| format!(
+                    "The Unity source changed for {} / {}. Refresh the proposal before applying.",
+                    proposal.collection, proposal.key
+                ))?;
+            cells.push(ReviewedCell {
+                collection: proposal.collection.clone(),
+                key: proposal.key.clone(),
+                id: entry.id,
+                source: proposal.source.clone(),
+                current: entry.values.get(&locale).cloned(),
+                text: proposal.text.clone(),
+            });
+        }
+        Ok(ReviewedTable { source_locale, locale, cells, can_apply: supports_review })
+    }
+
     /// Import one locale's pending translations into the string tables.
-    pub async fn l10n_accept(&self, locale: &str, reviewed: &[Proposal]) -> Result<usize> {
+    pub async fn l10n_accept(&self, locale: &str, reviewed: &[Proposal], tables: ReviewedTable) -> Result<usize> {
         let _queue = REVIEW_QUEUE.try_lock().context("Another localization operation is updating the review queue")?;
         let root = self.paths.root.clone();
         Pending::read(&root)?.verify_review(locale, reviewed)?;
-        let mut keys = HashSet::new();
-        if !valid_locale(locale) || reviewed.iter().any(|row| {
-            row.collection.is_empty() || row.key.is_empty() || !keys.insert((&row.collection, &row.key))
-        }) {
-            bail!("The reviewed batch contains an invalid locale or an invalid or duplicate table key.");
+        if !tables.can_apply {
+            bail!("Update AgentBridge in the attached Unity project to apply translations.");
         }
-        let r = self.l10n_import(&reviewed.iter().collect::<Vec<_>>()).await?;
+        if tables.locale != locale || tables.source_locale != L10nSettings::load(&root).source
+            || tables.cells.len() != reviewed.len() || tables.cells.iter().zip(reviewed).any(|(cell, row)| {
+            cell.collection != row.collection || cell.key != row.key || cell.source != row.source || cell.text != row.text
+        }) {
+            bail!("The Unity review changed. Open Review again before applying.");
+        }
+        let (bridge, mut options) = self.l10n_bridge(false);
+        options.timeout = Duration::from_secs(30);
+        let args = json!({ "action": "import_reviewed", "review": tables });
+        let r = bridge.call_live("localization_tables", args, &options).await?.into_result()?;
         let n = reviewed.len();
         let confirmed = ["added", "updated", "unchanged"].into_iter().try_fold(0u64, |count, field| {
             count.checked_add(r[field].as_u64()?)

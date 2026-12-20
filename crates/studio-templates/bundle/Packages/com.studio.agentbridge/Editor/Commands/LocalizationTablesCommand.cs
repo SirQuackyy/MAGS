@@ -28,10 +28,12 @@ namespace Studio.AgentBridge
         public static object Run(JObject args)
         {
             string action = CliArgs.Str(args, "action", "export");
-            if (action != "export" && action != "import") throw new CliException("action must be export or import");
+            if (action != "export" && action != "import" && action != "import_reviewed")
+                throw new CliException("action must be export, import or import_reviewed");
 #if STUDIO_HAS_LOCALIZATION
             if (LocalizationEditorSettings.ActiveLocalizationSettings == null)
                 throw new CliException("no active Localization Settings asset; create one in Project Settings > Localization first");
+            if (action == "import_reviewed") return ImportReviewed(args["review"] as JObject);
             return action == "export" ? Export(args) : Import(args);
 #else
             return new JObject
@@ -85,6 +87,7 @@ namespace Studio.AgentBridge
             var result = new JObject
             {
                 ["available"] = true,
+                ["reviewedImport"] = true,
                 ["locales"] = new JArray(LocalizationEditorSettings.GetLocales().Where(l => l != null).Select(l => l.Identifier.Code).ToArray()),
                 ["collections"] = collections,
             };
@@ -104,7 +107,54 @@ namespace Studio.AgentBridge
             };
         }
 
-        static object Import(JObject args)
+        static object ImportReviewed(JObject review)
+        {
+            string source = (string)review?["sourceLocale"];
+            string target = (string)review?["locale"];
+            if (!ValidLocaleCode(source) || !ValidLocaleCode(target) || string.Equals(source, target, StringComparison.OrdinalIgnoreCase)
+                || !(review?["cells"] is JArray cells) || cells.Count == 0)
+                throw new CliException("open a Unity translation review before applying");
+            var grouped = new Dictionary<string, JArray>();
+            var seen = new HashSet<(string, string)>();
+            foreach (JToken item in cells)
+            {
+                if (!(item is JObject cell))
+                    throw new CliException("invalid translation review cell");
+                string name = (string)cell["collection"];
+                string key = (string)cell["key"];
+                JToken current = cell["current"];
+                JToken text = cell["text"];
+                JToken reviewedSource = cell["source"];
+                if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(key) || !seen.Add((name, key))
+                    || cell["id"]?.Type != JTokenType.Integer || reviewedSource?.Type != JTokenType.String
+                    || text?.Type != JTokenType.String
+                    || (current?.Type != JTokenType.String && current?.Type != JTokenType.Null))
+                    throw new CliException("invalid or duplicate translation review cell");
+                var collection = LocalizationEditorSettings.GetStringTableCollection(name);
+                var shared = collection?.SharedData?.GetEntry(key);
+                if (shared == null || shared.Id != (long)cell["id"])
+                    throw new CliException($"Unity key changed for {name} / {key}. Open Review again.");
+                var sourceTable = collection.GetTable(new LocaleIdentifier(source)) as StringTable;
+                var targetTable = collection.GetTable(new LocaleIdentifier(target)) as StringTable;
+                if (sourceTable?.GetEntry(shared.Id)?.Value != (string)reviewedSource
+                    || targetTable?.GetEntry(shared.Id)?.Value != (string)current)
+                    throw new CliException($"Unity text changed for {name} / {key}. Open Review again.");
+                if (!grouped.TryGetValue(name, out var rows))
+                {
+                    rows = new JArray();
+                    grouped.Add(name, rows);
+                }
+                rows.Add(new JObject { ["key"] = key, ["values"] = new JObject { [target] = (string)text } });
+            }
+            var collections = new JArray(grouped.Select(kv => new JObject
+                { ["name"] = kv.Key, ["entries"] = kv.Value }));
+            return Import(new JObject { ["data"] = new JObject { ["collections"] = collections } }, true);
+        }
+
+        static bool ValidLocaleCode(string code) =>
+            code != null && System.Text.RegularExpressions.Regex.IsMatch(code, @"\A[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*\z");
+
+        static object Import(JObject args, bool reviewed = false)
         {
             JObject data = args["data"] as JObject;
             string path = CliArgs.Str(args, "path");
@@ -190,7 +240,7 @@ namespace Studio.AgentBridge
                         else if (entry.Value != text)
                         {
                             entry.Value = text;
-                            if (smart) entry.IsSmart = true;
+                            if (smart && !reviewed) entry.IsSmart = true;
                             updated++;
                         }
                         else
@@ -199,12 +249,16 @@ namespace Studio.AgentBridge
                             continue;
                         }
                         touched.Add(table);
-                        touched.Add(table.SharedData);
+                        if (!reviewed) touched.Add(table.SharedData);
                     }
                 }
             }
-            foreach (UnityEngine.Object o in touched) EditorUtility.SetDirty(o);
-            AssetDatabase.SaveAssets();
+            foreach (UnityEngine.Object o in touched)
+            {
+                EditorUtility.SetDirty(o);
+                if (reviewed) AssetDatabase.SaveAssetIfDirty(o);
+            }
+            if (!reviewed) AssetDatabase.SaveAssets();
 
             return new JObject
             {

@@ -7,7 +7,7 @@ mod extract;
 use super::{editor::PreviewScope, StudioApp};
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
 use gpui::{div, prelude::*, rgb, Context, Entity, SharedString};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 use studio_core::events::Level;
 use studio_core::l10n::{self, L10nRunReport, L10nSettings, Pending, Proposal, PSEUDO_LOCALE};
 
@@ -16,6 +16,8 @@ const REVIEW_PAGE_SIZE: usize = 6;
 struct LocaleReview {
     rows: Vec<Proposal>,
     page: usize,
+    ticket: Arc<()>,
+    unity: Option<Result<l10n::ReviewedTable, String>>,
 }
 
 #[derive(Default)]
@@ -103,8 +105,12 @@ impl StudioApp {
                 locale_bar = locale_bar.child(chip(format!("{flagged} flagged"), WARN));
             }
         }
-        let mut rows = ui.pending.for_locale(locale);
-        rows.sort_by_key(|proposal| proposal.flags.is_empty());
+        let pending = ui.pending.for_locale(locale);
+        let unity = ui.reviews.get(locale)
+            .filter(|review| pending.iter().copied().eq(&review.rows))
+            .and_then(|review| review.unity.as_ref()?.as_ref().ok());
+        let mut rows = pending.into_iter().enumerate().collect::<Vec<_>>();
+        rows.sort_by_key(|(_, proposal)| proposal.flags.is_empty());
         let count = rows.len();
         let requested = ui
             .dock_choice
@@ -112,7 +118,7 @@ impl StudioApp {
             .filter(|(picked, _)| locale == picked)
             .map_or(0, |(_, pos)| *pos);
         let pos = requested.min(count.saturating_sub(1));
-        let Some(p) = rows.get(pos) else {
+        let Some(&(index, p)) = rows.get(pos) else {
             return panel;
         };
         let mut nav = div()
@@ -133,8 +139,8 @@ impl StudioApp {
                 continue;
             };
             let choice = ui.dock_choice.clone();
-            let active_row = (**p).clone();
-            let target_row = (*rows[target]).clone();
+            let active_row = p.clone();
+            let target_row = rows[target].1.clone();
             let locale = locale.clone();
             let scope = scope.clone();
             nav = nav.child(button(("l10n-dock-nav", target), label, ACCENT).on_click(
@@ -181,6 +187,7 @@ impl StudioApp {
                 &format!("Source · {}", ui.settings.source),
                 &p.source,
             ))
+            .when_some(unity, |p, table| p.child(sample("In Unity", table.current(index).unwrap_or("No translation"))))
             .child(sample(&format!("Proposed · {locale}"), &p.text))
             .children(
                 p.flags
@@ -215,13 +222,18 @@ impl StudioApp {
             return;
         }
         let (Some(studio), Some(review)) = (self.backend.studio(), self.l10n_ui.reviews.get(locale)) else { return };
+        let tables = review.unity.as_ref().and_then(|read| read.as_ref().ok())
+            .filter(|table| table.can_apply()).cloned();
+        if accept && tables.is_none() {
+            return;
+        }
         let locale = locale.to_owned();
         let rows = review.rows.clone();
         self.l10n_ui.review_busy = true;
         self.l10n_ui.review_status = Some(if accept { "Waiting for Unity to confirm the import…" } else { "Rejecting the reviewed proposals…" }.into());
         self.run_bg("l10n", async move {
-            let result = if accept {
-                studio.l10n_accept(&locale, &rows).await
+            let result = if let Some(tables) = tables.filter(|_| accept) {
+                studio.l10n_accept(&locale, &rows, tables).await
             } else {
                 studio.l10n_reject(&locale, &rows)
             };
@@ -239,6 +251,43 @@ impl StudioApp {
                 Err(error) => format!("{error:#}"),
             });
         });
+    }
+
+    fn toggle_locale_review(&mut self, locale: &str, generation: u64, cx: &mut Context<Self>) {
+        if self.backend.project_generation() != generation || self.l10n_ui.review_busy {
+            return;
+        }
+        if self.l10n_ui.reviews.remove(locale).is_some() {
+            cx.notify();
+            return;
+        }
+        let Some(studio) = self.backend.studio() else { return };
+        self.l10n_ui.update_pending(studio.l10n_pending());
+        let rows = self.l10n_ui.pending.for_locale(locale).into_iter().cloned().collect::<Vec<_>>();
+        if rows.is_empty() {
+            cx.notify();
+            return;
+        }
+        let locale = locale.to_owned();
+        let ticket = Arc::new(());
+        self.l10n_ui.reviews.insert(locale.clone(), LocaleReview {
+            rows: rows.clone(),
+            page: 0,
+            ticket: ticket.clone(),
+            unity: None,
+        });
+        self.l10n_ui.review_status = None;
+        let request = locale.clone();
+        self.run_bg("l10n", async move {
+            Ok(studio.l10n_review(request, &rows).await.map_err(|error| format!("{error:#}")))
+        }, cx, move |app, result| {
+            if app.backend.project_generation() == generation {
+                if let Some(review) = app.l10n_ui.reviews.get_mut(&locale).filter(|r| Arc::ptr_eq(&r.ticket, &ticket)) {
+                    review.unity = Some(result);
+                }
+            }
+        });
+        cx.notify();
     }
 
     fn save_l10n_settings(&mut self, f: impl FnOnce(&mut L10nSettings), cx: &mut Context<Self>) {
@@ -292,28 +341,16 @@ impl StudioApp {
                     .child(chip(format!("{n} translation(s)"), ACCENT))
                     .when(*flagged > 0, |d| d.child(chip(format!("{flagged} flagged"), WARN)))
                     .child(div().flex_1())
-                    .child(button(("l10n-show", ix as u64), if open { "Close review" } else { "Review translations" }, ACCENT).on_click(cx.listener(move |this, _, _, cx| {
-                        if this.backend.project_generation() != generation || this.l10n_ui.review_busy {
-                            return;
-                        }
-                        if this.l10n_ui.reviews.remove(&lx).is_none() {
-                            let Some(studio) = this.backend.studio() else { return };
-                            this.l10n_ui.update_pending(studio.l10n_pending());
-                            let rows = this.l10n_ui.pending.for_locale(&lx).into_iter().cloned().collect::<Vec<_>>();
-                            if !rows.is_empty() {
-                                this.l10n_ui.reviews.insert(lx.clone(), LocaleReview { rows, page: 0 });
-                                this.l10n_ui.review_status = None;
-                            }
-                        }
-                        cx.notify();
-                    }))),
+                    .child(button(("l10n-show", ix as u64), if open { "Close review" } else { "Review translations" }, ACCENT)
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_locale_review(&lx, generation, cx)))),
             );
             if let Some(snapshot) = active_review {
-                let mut rows = snapshot.rows.iter().collect::<Vec<_>>();
+                let mut rows = snapshot.rows.iter().enumerate().collect::<Vec<_>>();
+                let unity = snapshot.unity.as_ref().and_then(|read| read.as_ref().ok());
                 let stale = !ui.pending.for_locale(locale).into_iter().eq(&snapshot.rows);
                 let total = rows.len();
                 let pages = total.div_ceil(REVIEW_PAGE_SIZE);
-                rows.sort_by_key(|p| p.flags.is_empty());
+                rows.sort_by_key(|(_, p)| p.flags.is_empty());
                 let mut navigation = div().flex().flex_wrap().items_center().gap_2().child(
                     div().text_xs().text_color(rgb(MUTED)).child(format!(
                         "Page {} of {pages} · {total} proposed translations",
@@ -341,7 +378,7 @@ impl StudioApp {
                     }
                 }
                 card = card.child(navigation);
-                for p in rows.into_iter().skip(snapshot.page * REVIEW_PAGE_SIZE).take(REVIEW_PAGE_SIZE) {
+                for (index, p) in rows.into_iter().skip(snapshot.page * REVIEW_PAGE_SIZE).take(REVIEW_PAGE_SIZE) {
                     card = card.child(
                         div()
                             .flex()
@@ -349,17 +386,28 @@ impl StudioApp {
                             .pl_2()
                             .child(div().text_xs().text_color(rgb(MUTED)).font_family(MONO).child(format!("{} · {}{}", p.collection, p.key, if p.origin == "csv" { " (CSV)" } else { "" })))
                             .child(div().text_xs().text_color(rgb(MUTED)).child(format!("Source  {}", p.source)))
+                            .when_some(unity, |d, read| d.child(div().text_xs().text_color(rgb(MUTED))
+                                .child(format!("In Unity  {}", read.current(index).unwrap_or("No translation")))))
                             .child(div().text_xs().text_color(rgb(TEXT)).child(format!("Proposed  {}", p.text)))
                             .children(p.flags.iter().map(|f| div().text_xs().text_color(rgb(WARN)).child(format!("⚠ {f}")))),
                     );
+                }
+                let unity_status = match &snapshot.unity {
+                    None => Some("Reading current Unity translations…"),
+                    Some(Err(error)) => Some(error.as_str()),
+                    Some(Ok(table)) if !table.can_apply() => Some("Update AgentBridge to apply reviewed translations."),
+                    Some(Ok(_)) => None,
+                };
+                if let Some(status) = unity_status {
+                    card = card.child(div().text_xs().text_color(rgb(MUTED)).child(status.to_owned()));
                 }
                 if stale {
                     card = card.child(div().text_xs().text_color(rgb(WARN)).child("Proposals changed. Close and reopen this review for the latest version."));
                 } else if !ui.review_busy {
                     card = card.child(
                         div().flex().flex_wrap().gap_2()
-                            .child(button(("l10n-acc", ix as u64), format!("Apply {total} to Unity"), OK)
-                                .on_click(cx.listener(move |this, _, _, cx| this.decide_locale_review(&la, true, generation, cx))))
+                            .when(unity.is_some_and(l10n::ReviewedTable::can_apply), |d| d.child(button(("l10n-acc", ix as u64), format!("Apply {total} to Unity"), OK)
+                                .on_click(cx.listener(move |this, _, _, cx| this.decide_locale_review(&la, true, generation, cx)))))
                             .child(button(("l10n-rej", ix as u64), format!("Reject {total} proposals"), ERR)
                                 .on_click(cx.listener(move |this, _, _, cx| this.decide_locale_review(&lr, false, generation, cx)))),
                     );
@@ -388,7 +436,7 @@ impl StudioApp {
             .flex_col()
             .gap_3()
             .child(div().text_xs().text_color(rgb(MUTED)).child(
-                "Unity Localization string tables → the 2D/UI agent translates every missing string following Docs/GLOSSARY.md → placeholder, length and UXML overflow checks (longest translation per key at 1080p/4K/21:9/16:10) → you Accept or Reject per locale. Needs com.unity.localization with Localization Settings; works with the Editor closed (batch mode).",
+                "Compare the proposed translations with the current Unity string tables, then apply or reject each locale. Applying needs the attached Unity Editor, Localization Settings and an updated AgentBridge.",
             ))
             .child(sections.panel("Languages")
                 .child(
