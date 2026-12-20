@@ -3335,3 +3335,26 @@ The disconnected macOS lab passed 13 states, 21 native GPUI input probes, four E
 Product source `edf4b376b3923c4323b7d01953c5e8d56ef6b0a5`. The input form and its validator share conditional requirements for 13 more tools. The additions cover AI Tree Check, Blender Queue Lock, Cloth, Ragdoll, Dressing Plan and Probe, external model import, Golden Compare, Unity Level Build, Reverb Zones, Sprite, Unity Sprite Animation and Sprite Slice. The boolean and saved-run selectors stay available when optional fields are collapsed. Draft preview continues through the existing execution and approval controls.
 
 The locked desktop release suite passed 1,097 tests. Seven separate role-scoped calls used the installed local Studio MCP executable with network access denied. They exercised missing tree input, the AI catalog with three entries, missing Golden capture, a real two-image difference, missing reverb geometry, a valid room falloff plan and an empty sprite list. Original inputs kept their hashes. See `pass100/tool-conditions-p219/{desktop-release.log,mcp.json,difference.png}`. These receipts verify the tested direct tool behaviors and Rust validation. Native form input, actual Unity operations and provider calls are separate acceptance checks. M14 remains partial.
+
+### Give detached previews separate default positions · P220
+
+Product `03e37160c3d8ff8b47c4d3c3e86308129d7673c5`. Detached Scene and Game open offset from each other within the available display area. Saved reachable bounds still take precedence. The fallback applies when opening without saved bounds or when a saved position cannot be recovered.
+
+- Signed Mac lab executable SHA-256 `b4293eca3a14d07072a7b2176b29b262365d7720fcbc4897554d054854724860`. `pass100/preview-placement-p220/native/result.json` checked 13 states, 21 input probes, distinct default origins, two independent resize bounds, four Escape closes, cold restart and named restore. The named-layout digest was `d3e3e3ae49f11c04608d69613ab944343bbd1fdb7346e591ad4761ffb2fe369e`. Disposable inputs stayed unchanged.
+- `pass100/preview-placement-p220/scene.png` and `game.png` show the saved Scene and offline Game from the native replay. Physical monitor removal and two live output streams were outside this run.
+
+### Restore the Project and Console row with Scene visible · P222
+
+The P220 signed Mac lab verified 18 save and 22 reopen observations in a new disposable workspace. Native input switched to Console, resized the full-width row, saved the named layout, reopened in a fresh process, exercised layout Undo and restored the same named layout. The verifier checked Scene geometry and the stored divider height together and required the primary and named layout files to match their recorded states. Source bytes stayed unchanged.
+
+The first attempt stopped before opening a window because the optimized build had inlined the raw phase string the checker searched for. The checker now uses persistent lab markers, then requires the exact phase output and interaction sequence as before. Offline layout tests passed 31 cases. See `pass100/assets-row-p222/{layout-unit.log,span-current/verified.json,span-current/restored.png}`. The test used a saved Scene capture. Physical display recovery remains open.
+
+The split Tools variant stopped at its guarded seventh input because its menu traversal still counted from before the split actions were added. Its signed replay remains open. See `pass100/assets-row-p222/tools-rechecked/tools-save.log`.
+
+### Retain tool drafts during a same-owner reconnect · P221
+
+Product `7772163c8bc098bb14f3318113a8ecfc562cd3a6`. The form keeps its draft fields, text history and expanded choices when the same project and journal owner reconnect. Access visits, prior previews and pending work are renewed or dropped at that boundary. Conditional selectors and required fields open with the form.
+
+- Signed Mac lab SHA-256 `f24b6420363f8e93856c5d9cf6de6c798d1208bc9653d2d6f32be8ab6d48f4b7`. Seven native AI Tree Check states exercised palette, keyboard and pointer input. A simulated offline Unity-link reset exercised the desktop reconnect path. The form kept its selected mode and rebuilt the preview with Scene visible. The app issued zero commands. See `pass100/tool-conditions-p221/native/{verified.json,input.log,form.png}`.
+- The locked desktop suite passed 1,098 tests. Six GPUI paint combinations covered all 66 destinations each. See `pass100/tool-conditions-p221/{desktop.log,paint.log}`.
+- Ten role-scoped calls to the local MCP checked real prerequisite refusals without any network or attached Unity. The verified run kept project inputs unchanged. See `pass100/tool-conditions-p221/direct-verified/mcp.json`. Actual Unity writes and live provider behavior remain open.

@@ -114,13 +114,16 @@ def run(args):
     observations = 0
     binary = args.binary.resolve(strict=True)
     with binary.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
-        need(all(image.find(k) >= 0 for k in (b"assets-reopen", b"asset-row-span", b"asset-row-scene",
-             b".mags-asset-row", b"MAGS_LAYOUT ")), "Use the development Studio asset row binary")
+        # Phase literals can be optimized into comparisons. Require the lab's
+        # marker, capture controls and trace prefix, then verify each phase's
+        # exact trace after it runs.
+        need(all(image.find(k) >= 0 for k in (b"MAGS_ASSET_ROW_HOLD", b"asset-row-span",
+             b"asset-row-scene", b".mags-asset-row", b"MAGS_LAYOUT ")),
+             "Use the development Studio asset row binary")
         if args.column:
-            need(all(image.find(k) >= 0 for k in (b"tools-column-reopen", b"tool-column-toggle",
-                 b"tool-row-context", b"projectUnderTool")), "Use the development Studio tool column binary")
+            need(all(image.find(k) >= 0 for k in (b"tool-column-toggle", b"tool-row-context", b"projectUnderTool")), "Use the development Studio tool column binary")
         if args.tools or args.column:
-            need(all(image.find(k) >= 0 for k in (b"tools-reopen", b"tool-assets-toggle", b"tool-row-page",
+            need(all(image.find(k) >= 0 for k in (b"tool-assets-toggle", b"tool-row-page",
                  b"tool-row-camera", b"tool-row-lower")), "Use the development Studio tool row binary")
     need(not os.path.lexists(args.output) and 0 <= args.hold_seconds <= 8, "Choose fresh output and 0–8 seconds")
     out = args.output.resolve()
