@@ -498,7 +498,7 @@ Start from run or gameplay cohort. Keep spatial overlay and event density in vie
 
 #### Golden tests · `golden`
 
-Start from baseline and new capture. Keep expected, actual and image difference in view. Inspector covers threshold, renderer and revision. The desktop Golden Compare panel opens the exact baseline, capture and difference beside Scene with shared zoom, pan and pixel inspection. Signed macOS fixture input verified view selection, return to Compare and rejection of a modified capture. New runs archive and check the bytes for all three images. Legacy receipts can have missing hashes or archives. Golden keeps the recorded comparison verdict and reports unavailable preview evidence. A saved Workflow result opens the comparison as a read-only receipt.
+Start from baseline and new capture. Keep expected, actual and image difference in view. Inspector covers threshold, renderer and revision. The desktop Golden Compare panel opens the exact baseline, capture and difference beside Scene with shared zoom, pan and pixel inspection. Signed macOS fixture input verified view selection, return to Compare and rejection of a modified capture. New runs archive and check the bytes for all three images. Legacy receipts can have missing hashes or archives. Golden keeps the recorded comparison verdict and reports unavailable preview evidence. A saved Workflow result opens the comparison as a read-only receipt. The paired dock lists the selected run’s recorded views and inspects one exact capture while the active tool and Scene remain in the layout. P274 passed the desktop suite and signed macOS input retained the saved Scene and active Accessibility tool as it opened one recorded view. A new live Unity capture remains open.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
@@ -642,7 +642,7 @@ Start from build profile or platform. Keep scene list, artifacts and build histo
 
 Start from capture, clip or store target. Keep crop guides and storefront previews in view. Inspector covers dimensions, regions and export formats.
 
-The desktop stages post-processed cuts, GIFs, screenshots and store images with one review entry per file, then explicitly exports the verified batch into Marketing. Continue to `licenses` or `release`. Live Unity recording acceptance remains separate.
+The desktop stages post-processed cuts, GIFs, screenshots and store images with one review entry per file, then explicitly exports the verified batch into Marketing. The paired dock opens an individual staged result in Review beside Scene. Continue to `licenses` or `release`. P273 passed the desktop suite. Native crop selection and live Unity recording acceptance remain open.
 
 #### Game CI · `game-ci`
 
