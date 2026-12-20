@@ -295,7 +295,7 @@ impl StudioApp {
         revision: &Arc<Revision>,
         action: DockCueAction,
         cx: &Context<Self>,
-    ) -> impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static + use<> {
+    ) -> impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static + use<'_> {
         let scope = scope.clone();
         let revision = Arc::downgrade(revision);
         let transport = &self.cutscene_ui.transport;
