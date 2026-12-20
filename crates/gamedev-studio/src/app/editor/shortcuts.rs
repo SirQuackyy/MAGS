@@ -42,6 +42,8 @@ pub enum Command {
     Follow,
     HandleCenter,
     HandleGlobal,
+    VertexHold,
+    VertexLatch,
     AlignSelection,
     Duplicate,
     ReviewDelete,
@@ -230,6 +232,8 @@ pub const REGISTRY: &[(Command, &str, &str)] = &[
         "",
     ),
     (Command::Legacy, "Switch desktop shell", ""),
+    (Command::VertexHold, "Hold to snap a vertex", "v"),
+    (Command::VertexLatch, "Toggle vertex snapping", "shift-v"),
     (Command::Cancel, "Cancel gesture", "escape"),
     (Command::SwitchToolTab(false), "Previous saved tool tab", "ctrl-pageup"),
     (Command::SwitchToolTab(true), "Next saved tool tab", "ctrl-pagedown"),
@@ -256,6 +260,9 @@ pub fn install(cx: &mut gpui::App) {
     use gpui::{Menu, MenuItem};
     let mut groups: [Vec<MenuItem>; 5] = Default::default();
     for &(cmd, _, _) in REGISTRY {
+        if cmd == Command::VertexHold {
+            continue;
+        }
         let group = match cmd {
             Command::Palette | Command::ProjectPicker | Command::Keyboard | Command::Legacy | Command::Retry | Command::OpenUnity => 0,
             Command::Save
@@ -527,8 +534,9 @@ impl StudioApp {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if ev.keystroke.key == "v" {
-            self.editor.vertex_held = false;
+        if self.editor.mesh_snap.vertex_key.as_deref() == Some(ev.keystroke.key.as_str()) {
+            self.editor.release_vertex_key();
+            cx.notify();
         }
         if self
             .editor
@@ -598,6 +606,22 @@ impl StudioApp {
             && !self.editor.components.field_open()
     }
 
+    fn vertex_scene_ready(&self) -> bool {
+        self.editor_visible()
+            && (self.tab == Tab::Home || self.editor.dock.scene_focus)
+            && self.editor.panel == Panel::Scene
+            && self.editor.camera_drag.is_none()
+            && !self.editor.capture
+            && self.editor.state["playing"] != true
+    }
+
+    pub(in crate::app) fn vertex_available(&self) -> bool {
+        self.vertex_scene_ready()
+            && self.editor.tool == 1
+            && self.editor.state["snapFreeVertex"] == 1
+            && self.editor.mesh_snap_capable()
+    }
+
     pub(in crate::app) fn editor_action(
         &mut self,
         action: &EditorAction,
@@ -605,6 +629,12 @@ impl StudioApp {
         cx: &mut Context<Self>,
     ) {
         if !self.editor_input_owner(w, cx, "action") {
+            return;
+        }
+        if action.0 == Command::VertexLatch {
+            if self.movement_focused(w) {
+                self.editor_command(action.0, cx);
+            }
             return;
         }
         if action.0.camera_timeline() {
@@ -918,26 +948,32 @@ impl StudioApp {
             }
         }
         let Some(cmd) = resolve(&ev.keystroke) else {
-            // In Unity this is vertex snapping. Never silently commit a free
-            // move when the attached bridge has no vertex query capability.
-            // A deliberate profile remap wins, as do text, fly and Game input.
-            let k = &ev.keystroke;
-            let m = k.modifiers;
-            if self.editor_visible() && (self.tab == Tab::Home || self.editor.dock.scene_focus)
-                && self.editor.panel == Panel::Scene && self.editor.camera_drag.is_none()
-                && self.editor.state["playing"] != true && self.editor.windows.main == Some(w.window_handle())
-                && k.key == "v" && !m.control && !m.platform && !m.alt && !m.function
-            {
-                self.editor.vertex_held = true;
-                if self.editor.moving_handle() {
-                    self.editor.finish(false);
-                }
-                self.editor.message = "Vertex snap requires Unity. Use Open in Unity to snap vertices.".into();
-                cx.stop_propagation();
-                cx.notify();
-            }
             return;
         };
+        if matches!(cmd, Command::VertexHold | Command::VertexLatch) {
+            if !ev.prefer_character_input && self.movement_focused(w) && self.vertex_scene_ready() {
+                cx.stop_propagation();
+                if !ev.is_held {
+                    if cmd == Command::VertexHold || !self.vertex_available() {
+                        let e = &mut self.editor;
+                        e.vertex_held = true;
+                        e.mesh_snap.vertex_key = Some(ev.keystroke.key.clone());
+                        if e.moving_handle() {
+                            e.finish(false);
+                        }
+                        e.message = if e.mesh_snap_capable() && e.state["snapFreeVertex"] == 1 {
+                            "Vertex snap · drag from a selected mesh vertex"
+                        } else {
+                            "Vertex snap requires Unity. Use Open in Unity to snap vertices."
+                        }.into();
+                        cx.notify();
+                    } else {
+                        self.editor_action(&EditorAction(cmd), w, cx);
+                    }
+                }
+            }
+            return;
+        }
         if !self.editor_visible()
             && !matches!(
                 cmd,
@@ -1107,6 +1143,27 @@ impl StudioApp {
     }
 
     pub(in crate::app) fn editor_command(&mut self, cmd: Command, cx: &mut Context<Self>) {
+        if cmd == Command::VertexLatch {
+            if self.editor_unobstructed() && self.editor.windows.main.is_some()
+                && self.editor.windows.main == cx.active_window() && self.vertex_available()
+            {
+                let e = &mut self.editor;
+                e.mesh_snap.vertex_latched = !e.mesh_snap.vertex_latched;
+                if !e.mesh_snap.vertex_latched {
+                    e.vertex_pointer_end(None);
+                }
+                if e.moving_handle() {
+                    e.finish(false);
+                }
+                e.message = if e.mesh_snap.vertex_latched {
+                    "Vertex snap · drag from a selected mesh vertex"
+                } else {
+                    "Vertex snap off"
+                }.into();
+                cx.notify();
+            }
+            return;
+        }
         if cmd.camera_timeline() {
             if self.editor_unobstructed() && self.editor.windows.main.is_some()
                 && self.editor.windows.main == cx.active_window() && self.camera_tools_ready(cmd, cx)
@@ -1630,6 +1687,10 @@ impl StudioApp {
             }
             Command::Step if playing && paused => e.send(Operation::Play("step")),
             Tool(n) if !playing && e.panel == Panel::Scene => {
+                if e.tool != n {
+                    e.release_vertex_key();
+                    e.mesh_snap.vertex_latched = false;
+                }
                 e.tool = n;
                 e.message = match n {
                     0 => "View · camera preview",

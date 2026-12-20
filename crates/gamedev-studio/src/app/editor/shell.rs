@@ -478,6 +478,7 @@ impl StudioApp {
         let request_references = self.request_references(false, crate::app::studio::ReferenceUse::Request, cx);
         let request_preview = self.request_preview_panel(cx);
         let add_request_images = self.request_image_button(crate::app::studio::ReferenceUse::Request, cx);
+        let vertex_context = main && self.movement_focused(w) && !reviewing;
         let e = &mut self.editor;
         if main {
             if e.dock.snap.is_some() { e.refresh_snap(self.backend.studio().as_ref()); }
@@ -506,13 +507,18 @@ impl StudioApp {
                     // GPUI emits blur listeners after painting. Never draw an
                     // actionable drop target on the first frame without focus.
                     e.dock.cancel_main_drag_from(w.window_handle());
-                    e.vertex_held = false;
+                    e.release_vertex_key();
+                    e.mesh_snap.vertex_latched = false;
                 }
             }
             if !w.is_window_active() {
                 e.main_focus_lost(e.detached(Group::Inspector));
                 e.resizing = None;
                 e.dock.split_resize = None;
+            } else if vertex_context {
+                e.vertex_pointer_progress();
+            } else {
+                e.vertex_pointer_end(None);
             }
         }
         let name = e
@@ -1454,6 +1460,11 @@ impl StudioApp {
                             e.dock.select_scene();
                             e.panel = Panel::Scene;
                             if e.start_camera(stream,event,(x,y)) {cx.notify();return;}
+                            if e.vertex_pointer_down((x, y)) {
+                                cx.stop_propagation();
+                                cx.notify();
+                                return;
+                            }
                             if let (Some(overlay),Some(bounds))=(gizmo,e.camera_bounds.get()) {
                                 if let Some(handle)=overlay.hit(bounds,event.position) {
                                     if handle.field == "position" && e.reject_unsupported_snap(event.modifiers) {
@@ -2436,6 +2447,15 @@ impl StudioApp {
         .on_mouse_up(
             MouseButton::Left,
             cx.listener(move |s, ev: &gpui::MouseUpEvent, w, cx| {
+                let target = (s.movement_focused(w) && s.editor.panel == Panel::Scene)
+                    .then(|| s.editor.camera_bounds.get())
+                    .flatten()
+                    .and_then(|bounds| pick_point(bounds, ev.position));
+                if s.editor.vertex_pointer_end(target) {
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if s.editor.moving_handle()
                     && s.editor.reject_unsupported_snap(ev.modifiers)
                 {
@@ -2466,6 +2486,7 @@ impl StudioApp {
         .on_mouse_up_out(
             MouseButton::Left,
             cx.listener(|s, _, _, cx| {
+                s.editor.vertex_pointer_end(None);
                 s.editor.resizing = None;
                 s.editor.dock.split_resize = None;
                 s.editor.finish(false);

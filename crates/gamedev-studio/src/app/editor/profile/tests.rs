@@ -49,6 +49,25 @@ fn select_all_respects_previous_chord_owners_and_explicit_remaps() {
 }
 
 #[test]
+fn vertex_defaults_preserve_older_remaps_and_can_be_rebound() {
+    let defaults = Remaps::new();
+    assert_eq!(owner(&defaults, "v"), Some("v"));
+    assert_eq!(owner(&defaults, "shift-v"), Some("shift-v"));
+
+    let inherited = parse(br#"{"w":"v","e":"shift-v"}"#).unwrap();
+    assert_eq!(binding(&inherited, "v"), "");
+    assert_eq!(binding(&inherited, "shift-v"), "");
+    assert_eq!(owner(&inherited, "v"), Some("w"));
+    assert_eq!(owner(&inherited, "shift-v"), Some("e"));
+
+    let rebound = parse(br#"{"v":"i","shift-v":"shift-i"}"#).unwrap();
+    assert_eq!(owner(&rebound, "i"), Some("v"));
+    assert_eq!(owner(&rebound, "shift-i"), Some("shift-v"));
+    assert_eq!(owner(&rebound, "v"), None);
+    assert_eq!(owner(&rebound, "shift-v"), None);
+}
+
+#[test]
 fn follow_preserves_earlier_assignments_in_local_and_inherited_profiles() {
     let mut map = parse(br#"{"w":"ctrl-a","e":"shift-f"}"#).unwrap();
     assert_eq!(binding(&map, "ctrl-a"), "");

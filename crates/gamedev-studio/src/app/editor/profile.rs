@@ -55,7 +55,7 @@ fn binding<'a>(map: &'a Remaps, before: &'a str) -> &'a str {
     // A new default must yield to a pre-existing explicit assignment.
     if matches!(before, "ctrl-a" | "shift-f" | "z" | "x" | "ctrl-shift-f" | "ctrl-n" | "ctrl-o" | "shift-up" | "shift-down"
         | "shift-left" | "shift-right" | "alt-left" | "alt-right" | "k" | "shift-k"
-        | "ctrl-shift-alt-j" | "ctrl-shift-alt-left" | "ctrl-shift-alt-right" | "ctrl-pageup" | "ctrl-pagedown")
+        | "v" | "shift-v" | "ctrl-shift-alt-j" | "ctrl-shift-alt-left" | "ctrl-shift-alt-right" | "ctrl-pageup" | "ctrl-pagedown")
         && !map.contains_key(before)
         && map.values().any(|key| key == before)
     {
