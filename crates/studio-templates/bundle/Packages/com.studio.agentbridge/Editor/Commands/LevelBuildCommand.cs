@@ -42,19 +42,24 @@ namespace Studio.AgentBridge
 
         static Destination CheckNewDestination(JObject args)
         {
-            if (EditorApplication.isPlayingOrWillChangePlaymode)
-                throw new CliException("exit Play Mode before building a level");
+            CheckEditorCanBuild();
             string stem = CliArgs.RequireStr(args, "stem");
             if (stem.Length > 100 || !stem.All(c => (c >= 'A' && c <= 'Z') ||
                 (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'))
                 throw new CliException("choose a level name with up to 100 letters, numbers or underscores");
-            for (int i = 0; i < SceneManager.sceneCount; i++)
-                if (SceneManager.GetSceneAt(i).isDirty)
-                    throw new CliException("save or close unsaved Unity scenes before building a new level");
             var destination = new Destination(stem);
             foreach (string path in new[] { destination.Scene, destination.Layout, destination.Assets })
                 RequireUnusedDestination(path);
             return destination;
+        }
+
+        static void CheckEditorCanBuild()
+        {
+            if (EditorApplication.isPlayingOrWillChangePlaymode)
+                throw new CliException("exit Play Mode before building a level");
+            for (int i = 0; i < SceneManager.sceneCount; i++)
+                if (SceneManager.GetSceneAt(i).isDirty)
+                    throw new CliException("save or close unsaved Unity scenes before building a new level");
         }
 
         static FileAttributes? Attributes(string path)
@@ -79,6 +84,27 @@ namespace Studio.AgentBridge
             if (Attributes(file).HasValue || Attributes(file + ".meta").HasValue
                 || !string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(assetPath, AssetPathToGUIDOptions.OnlyExistingAssets)))
                 throw new CliException(assetPath + " already exists. Choose a new level name to keep both builds.");
+        }
+
+        // A native filesystem write can create a folder before Unity indexes it.
+        // Register those parents before asking Unity to create an exact new child.
+        static void PrepareLevelFolder(string path)
+        {
+            if (AssetDatabase.IsValidFolder(path)) return;
+            int slash = path.LastIndexOf('/');
+            string parent = path.Substring(0, slash);
+            PrepareLevelFolder(parent);
+            if (Directory.Exists(ProjectPaths.Full(path)))
+            {
+                AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+                if (AssetDatabase.IsValidFolder(path)) return;
+                throw new CliException("Unity could not register level folder " + path);
+            }
+            RequireUnusedDestination(path);
+            string guid = AssetDatabase.CreateFolder(parent, path.Substring(slash + 1));
+            if (string.IsNullOrEmpty(guid) || AssetDatabase.GUIDToAssetPath(guid) != path ||
+                !AssetDatabase.IsValidFolder(path))
+                throw new CliException("Unity could not create the exact level folder " + path);
         }
 
         [CliCommand("level_new_destination", Description = "Check the unused destinations for a new level scene and layout.")]
@@ -168,6 +194,18 @@ namespace Studio.AgentBridge
             }
             var warnings = new JArray();
 
+            if (destination != null)
+            {
+                PrepareLevelFolder(SceneFolder);
+                PrepareLevelFolder(LayoutFolder);
+                RequireUnusedDestination(destination.Assets);
+                PrepareLevelFolder(destination.Assets);
+                // Asset import callbacks may have changed the editor or claimed either output.
+                CheckEditorCanBuild();
+                RequireUnusedDestination(destination.Scene);
+                RequireUnusedDestination(destination.Layout);
+            }
+
             // target scene: the active one, or open/create scenePath
             string scenePath = CliArgs.Str(args, "scenePath");
             bool createdScene = false;
@@ -181,8 +219,6 @@ namespace Studio.AgentBridge
                     if (open.isDirty && open.path != scenePath && !CliArgs.Bool(args, "force", false))
                         throw new CliException($"scene '{(string.IsNullOrEmpty(open.path) ? open.name : open.path)}' has unsaved changes; save it first or pass force:true to discard them");
                 }
-                if (destination != null)
-                    RequireUnusedDestination(scenePath);
                 if (File.Exists(ProjectPaths.Full(scenePath)))
                 {
                     if (SceneManager.GetActiveScene().path != scenePath) EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
