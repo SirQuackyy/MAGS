@@ -304,7 +304,7 @@ P344 verified direct cloth range controls, sidecar-derived mass planning and the
 
 Start from vehicle controller. Keep torque and speed charts with test track in view. Inspector covers gearing, handling and drive type.
 
-P347 verified direct native acceleration and gear scrubbing beside Scene and exact attached Unity Kart profile Apply. P348 exercised native recovery across Vehicle Apply, Track Build and Feel Apply, with one explicit Drift Apply after Unity supplied the original outcome. Controller assignment and actual driving remain open.
+P347 verified direct native acceleration and gear scrubbing beside Scene and exact attached Unity Kart profile Apply. P348 exercised native recovery across Vehicle Apply, Track Build and Feel Apply, with one explicit Drift Apply after Unity supplied the original outcome. P349 verified the Hill Climb map beside live Scene, native Build, and refusal of dirty scenes and duplicate destinations. P350 verified controller assignment as a prefab override and per-asset saves in attached Edit Mode. End-to-end driving through native MAGS Game input remains open.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
