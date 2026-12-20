@@ -1279,7 +1279,7 @@ impl StudioApp {
         if e.drag.is_some() && cmd != Command::Cancel {
             return;
         }
-        if e.mesh_snap.owns_input() {
+        if e.mesh_snap.owns_input() && !e.can_leave_mesh_snap_for_panel(cmd) {
             if cmd == Command::Cancel {
                 e.cancel_mesh_snap();
                 cx.notify();
@@ -1362,6 +1362,7 @@ impl StudioApp {
                 }
                 e.legacy = false;
                 e.panel = p;
+                e.refresh_mesh_snap();
                 if matches!(p, Panel::Project | Panel::Console) {
                     if p != e.lower {
                         e.dock.asset_visit = std::sync::Arc::new(());

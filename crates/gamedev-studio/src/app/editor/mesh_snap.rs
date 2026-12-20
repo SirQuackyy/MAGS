@@ -168,6 +168,11 @@ impl Editor {
         }
     }
 
+    pub(super) fn can_leave_mesh_snap_for_panel(&self, command: Command) -> bool {
+        matches!(command, Command::Panel(Panel::Hierarchy | Panel::Inspector | Panel::Project))
+            && self.mesh_snap.gesture.as_ref().is_some_and(|gesture| gesture.step != Step::Applying)
+    }
+
     fn mesh_snap_invalidated(&self, g: &Gesture) -> Option<&'static str> {
         if self.panel != Panel::Scene
             || self.state["playing"] != false
@@ -580,6 +585,11 @@ mod tests {
         let (mut editor, commands) = active_review();
         editor.refresh_mesh_snap();
         assert!(commands.is_empty() && editor.mesh_snap.owns_input());
+        for panel in [Panel::Hierarchy, Panel::Inspector, Panel::Project] {
+            assert!(editor.can_leave_mesh_snap_for_panel(Command::Panel(panel)));
+        }
+        assert!(!editor.can_leave_mesh_snap_for_panel(Command::Panel(Panel::Scene)));
+        assert!(!editor.can_leave_mesh_snap_for_panel(Command::Play));
 
         editor.panel = Panel::Inspector;
         editor.mesh_snap_sample((0.3, 0.7), true);
@@ -617,6 +627,7 @@ mod tests {
     fn waiting_for_a_sent_release_never_sends_a_cancel() {
         let (mut editor, commands) = active_review();
         editor.mesh_snap.gesture.as_mut().unwrap().step = Step::Applying;
+        assert!(!editor.can_leave_mesh_snap_for_panel(Command::Panel(Panel::Project)));
         editor.state["playing"] = json!(true);
         editor.refresh_mesh_snap();
         assert!(commands.is_empty() && editor.mesh_snap.owns_input());
