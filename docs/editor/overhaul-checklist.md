@@ -1142,6 +1142,7 @@ The observed state is distinguished from the proposed interaction and the remain
 
 - [ ] Resume the last safe context with scene, branch, local changes and work in progress. Put setup blockers beside Open. Show which files a request will use before sending.
 - [x] Reopen a local-only project and resume a draft by keyboard. Switch projects during loading and verify the first project cannot populate the second. Signed Mac fixture P315 [ledger](ledger.md#save-and-resume-an-unsent-local-request--p315).
+- [x] Show pending image attachments beside Scene before sending, distinguish duplicate filenames by folder and allow removal. Signed Mac AppKit drag replay P316 [ledger](ledger.md#show-attachments-in-the-request-before-sending--p316).
 
 ### 02 · Scene · M02 · M03 · M06 · M08
 
