@@ -26,6 +26,7 @@ const ANIMATION_SHEET_PREFIX: &str = "studio-animation-sheet-preview: ";
 const UPSCALE_PREFIX: &str = "studio-upscale-preview: ";
 const CONTACT_SHEET_PREFIX: &str = "studio-motion-contact-sheets: ";
 const TERRAIN_PREFIX: &str = "studio-terrain-preview: ";
+const ACCESSIBILITY_PREFIX: &str = "studio-accessibility-preview: ";
 const SHADER_PREFIX: &str = "studio-shader-preview: ";
 const GOLDEN_COMPARE_PREFIX: &str = "studio-golden-comparison: ";
 const GOLDEN_IMAGES: [&str; 3] = ["expected.png", "actual.png", "difference.png"];
@@ -48,13 +49,14 @@ pub enum Kind {
     TerrainGenerate,
     MotionContactSheets,
     GoldenCompare,
+    AccessibilityAudit,
 }
 
 impl Kind {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Vfx, Self::Cutscene, Self::Sprite, Self::AnimationSheet, Self::AnimationFrames,
         Self::TextureUpscale, Self::ShaderPreview, Self::TerrainGenerate, Self::MotionContactSheets,
-        Self::GoldenCompare,
+        Self::GoldenCompare, Self::AccessibilityAudit,
     ];
 
     pub fn for_tool(tool: &str) -> Option<Self> {
@@ -73,6 +75,7 @@ impl Kind {
             Self::TerrainGenerate => "terrain",
             Self::MotionContactSheets => "motion-contact-sheets",
             Self::GoldenCompare => "golden-comparisons",
+            Self::AccessibilityAudit => "accessibility",
         }
     }
 
@@ -88,6 +91,7 @@ impl Kind {
             Self::TerrainGenerate => "terrain_generate",
             Self::MotionContactSheets => "animation_contact_sheet_renderer",
             Self::GoldenCompare => "golden_compare",
+            Self::AccessibilityAudit => "accessibility_audit",
         }
     }
 
@@ -103,6 +107,7 @@ impl Kind {
             Self::TerrainGenerate => "Recorded terrain map",
             Self::MotionContactSheets => "Recorded motion contact sheets",
             Self::GoldenCompare => "Recorded Golden comparison",
+            Self::AccessibilityAudit => "Recorded color vision comparison",
         }
     }
 
@@ -126,6 +131,7 @@ impl Kind {
             Self::TerrainGenerate => TERRAIN_PREFIX,
             Self::MotionContactSheets => CONTACT_SHEET_PREFIX,
             Self::GoldenCompare => GOLDEN_COMPARE_PREFIX,
+            Self::AccessibilityAudit => ACCESSIBILITY_PREFIX,
         }
     }
 
@@ -458,7 +464,7 @@ impl Reference {
             Kind::Cutscene => (2..=crate::cutscene::MAX_SHOTS + 1).contains(&manifest.files.len()),
             Kind::Sprite | Kind::AnimationFrames | Kind::TextureUpscale | Kind::MotionContactSheets => (1..=MAX_SPRITES).contains(&manifest.files.len()),
             Kind::AnimationSheet => manifest.files.len() == 1 && manifest.atlas.is_some(),
-            Kind::ShaderPreview | Kind::TerrainGenerate => manifest.files.len() == 1,
+            Kind::ShaderPreview | Kind::TerrainGenerate | Kind::AccessibilityAudit => manifest.files.len() == 1,
             Kind::GoldenCompare => manifest.files.len() == GOLDEN_IMAGES.len(),
         };
         ensure!(valid_count, "Unexpected saved capture size");
@@ -472,7 +478,7 @@ impl Reference {
             );
             let expected_name = match self.kind {
                 Kind::GoldenCompare => file.name == format!("{:02}-{}", index + 1, GOLDEN_IMAGES[index]),
-                Kind::Sprite | Kind::AnimationSheet | Kind::AnimationFrames | Kind::TextureUpscale | Kind::ShaderPreview | Kind::TerrainGenerate | Kind::MotionContactSheets => png_name(name)
+                Kind::Sprite | Kind::AnimationSheet | Kind::AnimationFrames | Kind::TextureUpscale | Kind::ShaderPreview | Kind::TerrainGenerate | Kind::MotionContactSheets | Kind::AccessibilityAudit => png_name(name)
                     && file.name.starts_with(&format!("{:02}-", index + 1)),
                 Kind::Vfx | Kind::Cutscene => {
                     (index == 0 && file.name == "contact-sheet.png")
@@ -649,14 +655,43 @@ pub fn write_terrain_preview(
     role: Role,
     png: &[u8],
 ) -> Result<Reference> {
-    ensure!(role.may_call("terrain_generate"), "This role cannot record terrain previews");
+    write_single_png(project, worktree, idea, role, Kind::TerrainGenerate, png)
+}
+
+/// Preserve the exact comparison distributed with a managed accessibility audit.
+pub fn write_accessibility_preview(
+    project: &Path,
+    worktree: &Path,
+    idea: &str,
+    role: Role,
+    png: &[u8],
+) -> Result<Reference> {
+    write_single_png(project, worktree, idea, role, Kind::AccessibilityAudit, png)
+}
+
+fn write_single_png(
+    project: &Path,
+    worktree: &Path,
+    idea: &str,
+    role: Role,
+    kind: Kind,
+    png: &[u8],
+) -> Result<Reference> {
+    ensure!(role.may_call(kind.tool()), "This role cannot record {} previews", kind.tool());
+    let (operation, filename, max_bytes) = match kind {
+        Kind::TerrainGenerate => ("map", "terrain.png", 4 * 1024 * 1024),
+        Kind::AccessibilityAudit => ("color-vision", "color-vision.png", 8 * 1024 * 1024),
+        _ => anyhow::bail!("Unsupported single PNG preview kind"),
+    };
     ensure!(
-        png.starts_with(b"\x89PNG\r\n\x1a\n") && png.len() <= 4 * 1024 * 1024,
-        "Terrain preview is invalid or too large"
+        png.starts_with(b"\x89PNG\r\n\x1a\n") && png.len() <= max_bytes,
+        "Preview PNG is invalid or too large"
     );
     let scratch = tempfile::tempdir()?;
-    fs::write(scratch.path().join("terrain.png"), png)?;
-    write_png_preview(project, worktree, idea, role, PngPreview::Terrain { source: scratch.path() })
+    fs::write(scratch.path().join(filename), png)?;
+    write_png_preview(project, worktree, idea, role, PngPreview::Single {
+        kind, operation, source: scratch.path(), filename,
+    })
 }
 
 /// Archive the exact decoded inputs and heat-map used by a managed QA comparison.
@@ -717,7 +752,7 @@ enum PngPreview<'a> {
     Upscale { source: &'a Path, paths: &'a [&'a str] },
     Shader { path: &'a str },
     Motion { source: &'a Path, paths: &'a [&'a str], motion: &'a RecordedMotion },
-    Terrain { source: &'a Path },
+    Single { kind: Kind, operation: &'a str, source: &'a Path, filename: &'a str },
     Golden { source: &'a Path },
 }
 
@@ -746,7 +781,10 @@ fn write_png_preview(
         PngPreview::Upscale { source, paths } => (Kind::TextureUpscale, "compare", source, paths),
         PngPreview::Frames { source, paths } => (Kind::AnimationFrames, "process", source, paths),
         PngPreview::Motion { source, paths, .. } => (Kind::MotionContactSheets, "render", source, paths),
-        PngPreview::Terrain { source } => (Kind::TerrainGenerate, "map", source, &["terrain.png"][..]),
+        PngPreview::Single { kind, operation, source, filename } => {
+            image_path = [filename];
+            (kind, operation, source, image_path.as_slice())
+        }
         PngPreview::Golden { source } => (Kind::GoldenCompare, "compare", source, GOLDEN_IMAGES.as_slice()),
         PngPreview::Shader { path } => {
             image_path = [path];
@@ -1125,8 +1163,33 @@ mod tests {
     }
 
     #[test]
+    fn accessibility_preview_is_scoped_and_detects_replaced_pixels() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let worktree = tempfile::tempdir()?;
+        let role = Role::QaTelemetry;
+        let idea = "accessibility-idea";
+        let png = studio_media::exposure::encode_png(1, 1, vec![20, 90, 70, 255])?;
+        let preview = write_accessibility_preview(project.path(), worktree.path(), idea, role, &png)?;
+        let line = preview.event_line().unwrap();
+        let recorded = Reference::in_event(&line).unwrap();
+        assert_eq!(recorded.kind(), Kind::AccessibilityAudit);
+        assert_eq!(recorded.kind().submission_kind(role), None);
+        let assets = recorded.resolve(project.path(), worktree.path(), idea, role)?;
+        assert_eq!(assets.len(), 1);
+        let path = project.path().join(&assets[0].relative);
+        assert_eq!(fs::read(&path)?, png);
+        assert!(recorded.resolve(project.path(), worktree.path(), idea, Role::UiDesign2d).is_err());
+        assert!(write_accessibility_preview(project.path(), worktree.path(), idea, Role::AudioSound, &png).is_err());
+        let mut replacement = png.clone();
+        *replacement.last_mut().unwrap() ^= 1;
+        fs::write(&path, replacement)?;
+        assert!(recorded.resolve(project.path(), worktree.path(), idea, role).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn timeline_capture_uses_the_typed_history_marker() {
-        for kind in [Kind::Cutscene, Kind::AnimationFrames, Kind::TextureUpscale, Kind::ShaderPreview, Kind::TerrainGenerate, Kind::MotionContactSheets] {
+        for kind in [Kind::Cutscene, Kind::AnimationFrames, Kind::TextureUpscale, Kind::ShaderPreview, Kind::TerrainGenerate, Kind::MotionContactSheets, Kind::AccessibilityAudit] {
             let reference = json!({
                 "kind":kind, "effect":"Pier", "capture":"capture-test", "sha256":sha(b"manifest")
             });

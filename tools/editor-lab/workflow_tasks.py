@@ -324,7 +324,7 @@ def database(root, seed, tree, blob, revisions=None, recorded_tool=False, record
         rows = conn.execute("SELECT idea_id,task_id,role,status,deps,thread_id,attempts FROM tasks ORDER BY rowid")
         need([(i, t, r, s, parse(d), th, a) for i, t, r, s, d, th, a in rows] ==
              [(IDEA, t, r, s, deps, th, 0) for t, r, s, deps, th in tasks], "Tasks changed or restarted")
-        history_role = ("qa-telemetry" if recorded_capture == "golden" else
+        history_role = ("qa-telemetry" if recorded_capture in ("golden", "accessibility") else
                         "animation-rigging" if recorded_capture in ("cutscene", "motion") else
                         "3d-modeling" if recorded_capture or recorded_tool == "shader-check"
                         else "unity-systems")
@@ -357,6 +357,7 @@ def database(root, seed, tree, blob, revisions=None, recorded_tool=False, record
         if recorded_capture:
             event = {"cutscene": "cutscene-capture-fixture", "upscale": "texture-upscale-fixture",
                      "shader": "shader-preview-fixture", "terrain": "terrain-preview-fixture",
+                     "accessibility": "accessibility-preview-fixture",
                      "motion": "motion-contact-fixture", "golden": "golden-compare-fixture"}.get(
                 recorded_capture, "vfx-capture-fixture")
             expected_record = [("light-thread", event, "tool-call", "completed", 0)]
@@ -480,6 +481,8 @@ if __name__ == "__main__":
                       help="Check a saved shader image beside Scene and reject a replaced PNG")
     mode.add_argument("--recorded-terrain", type=Path, nargs=3, metavar=("STILL", "MAP", "REPLACEMENT"),
                       help="Check the exact recorded terrain map beside Scene and reject a replaced PNG")
+    mode.add_argument("--recorded-accessibility", type=Path, nargs=3, metavar=("STILL", "COMPARISON", "REPLACEMENT"),
+                      help="Check the exact recorded color vision comparison beside Scene and reject a replacement")
     mode.add_argument("--recorded-motion", type=Path, nargs=3, metavar=("STILL", "CLIP_A", "CLIP_B"),
                       help="Select a second verified motion sheet beside Scene and refuse a replacement")
     mode.add_argument("--recorded-golden", type=Path, nargs=3, metavar=("STILL", "EXPECTED", "ACTUAL"),
@@ -487,8 +490,11 @@ if __name__ == "__main__":
     parser.add_argument("--motion-layouts", type=Path, help="Replay angle and sample selection using recorded layout metadata")
     parser.add_argument("--motion-source-sha", help="Verify the pose note reference against the supplied GLB digest")
     args = parser.parse_args()
-    capture_kind = next((kind for kind, selected in (
+    captures = (
+        ("accessibility", args.recorded_accessibility),
         ("golden", args.recorded_golden), ("motion", args.recorded_motion), ("terrain", args.recorded_terrain), ("shader", args.recorded_shader), ("upscale", args.recorded_upscale),
-        ("cutscene", args.recorded_cutscene)) if selected), "1")
+        ("cutscene", args.recorded_cutscene), ("1", args.recorded_capture),
+    )
+    capture_kind, capture_inputs = next(((kind, selected) for kind, selected in captures if selected), ("1", None))
     run(args.binary, args.out, args.hold_ms, args.retry, "shader-check" if args.recorded_shader_check else args.recorded_tool,
-        args.recorded_golden or args.recorded_motion or args.recorded_terrain or args.recorded_shader or args.recorded_upscale or args.recorded_cutscene or args.recorded_capture, capture_kind, args.motion_layouts, args.motion_source_sha)
+        capture_inputs, capture_kind, args.motion_layouts, args.motion_source_sha)
