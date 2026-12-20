@@ -123,6 +123,8 @@ impl StudioApp {
     pub(super) fn workspace_track_switch(&mut self, cx: &mut Context<Self>) {
         let active = self.backend.studio();
         self.env_track_project(active.as_ref(), cx);
+        self.feel_track_project(active.as_ref(), cx);
+        self.veh_track_project(active.as_ref(), cx);
         if !self.workspace_ui.draft_owner.owns(active.as_ref()) {
             let cur = active.as_ref().map(|s| s.paths.root.clone());
             self.asset_index = Default::default();

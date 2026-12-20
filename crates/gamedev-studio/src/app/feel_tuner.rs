@@ -6,10 +6,17 @@
 //! (`feel_profile_apply`) that PlatformerController2D / ThirdPersonController read — then tune
 //! it live in Play Mode from the Tweak tab (all its fields are [Tweakable]).
 
-use super::StudioApp;
+use std::{collections::HashSet, path::PathBuf, sync::Arc};
+
+use studio_core::engine::Studio;
+
+use super::{
+    workspace::draft_owner::{Owner, ProjectAction},
+    StudioApp,
+};
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
 use gpui::{canvas, div, point, prelude::*, px, rgb, Bounds, Context, Entity, PathBuilder, Pixels, SharedString};
-use studio_core::feel_tuner::{self, Arc, FeelDesign, FIELDS};
+use studio_core::feel_tuner::{self, Arc as JumpArc, FeelDesign, FIELDS};
 
 const CELLS: usize = 24;
 const ARC_H: f32 = 230.0;
@@ -18,22 +25,28 @@ pub struct FeelTunerUi {
     design: FeelDesign,
     compare: Option<String>,
     saved: Vec<String>,
-    loaded: bool,
+    owner: Owner<Studio>,
     name: Entity<TextInput>,
     status: Option<(String, u32)>,
-    applying: bool,
+    pending: HashSet<PathBuf>,
 }
 
 impl FeelTunerUi {
     pub fn new(cx: &mut Context<StudioApp>) -> Self {
+        let design = FeelDesign::default();
+        let name = design.name.clone();
         Self {
-            design: FeelDesign::default(),
+            design,
             compare: None,
             saved: vec![],
-            loaded: false,
-            name: cx.new(|cx| TextInput::new(cx, "Profile name (e.g. Hero)", false)),
+            owner: Owner::default(),
+            name: cx.new(|cx| {
+                let mut field = TextInput::new(cx, "Profile name (e.g. Hero)", false);
+                field.text = name;
+                field
+            }),
             status: None,
-            applying: false,
+            pending: HashSet::new(),
         }
     }
 }
@@ -48,10 +61,22 @@ fn fmt(v: f64) -> String {
 }
 
 impl StudioApp {
-    fn feel_reload(&mut self) {
-        if let Some(s) = self.backend.studio() {
-            self.feel_ui.saved = feel_tuner::list(&s.paths.root);
+    pub(super) fn feel_track_project(
+        &mut self,
+        active: Option<&Arc<Studio>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.feel_ui.owner.owns(active) {
+            return;
         }
+        self.feel_ui.owner.bind(active);
+        self.feel_ui.name.update(cx, |field, _| {
+            field.take();
+        });
+        self.feel_set_design(FeelDesign::default(), cx);
+        self.feel_ui.compare = None;
+        self.feel_ui.status = None;
+        self.feel_ui.saved = active.map_or_else(Vec::new, |s| feel_tuner::list(&s.paths.root));
     }
 
     fn feel_set_design(&mut self, d: FeelDesign, cx: &mut Context<Self>) {
@@ -69,16 +94,30 @@ impl StudioApp {
         d
     }
 
-    fn feel_apply(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
+    fn feel_apply(&mut self, target: &ProjectAction, cx: &mut Context<Self>) {
+        let Some(s) = target.resolve(self) else { return };
+        let root = s.paths.root.clone();
+        if !self.feel_ui.pending.insert(root.clone()) {
+            return;
+        }
+        let target = target.clone();
         let d = self.feel_current(cx);
-        self.feel_ui.applying = true;
         self.feel_ui.status = Some(("applying in Unity…".into(), MUTED));
         let handle = self.backend.rt.spawn(async move { s.feel_profile_apply(&d, None).await });
         cx.spawn(async move |this, cx| {
             let r = handle.await.unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
             let _ = this.update(cx, |app, cx| {
-                app.feel_ui.applying = false;
+                app.feel_ui.pending.remove(&root);
+                if target.resolve(app).is_none() {
+                    if app.backend.studio().is_some_and(|studio| target.owns(&studio)) {
+                        app.feel_ui.status = Some((
+                            "Unity request ended after the project selection changed. Check Unity before retrying.".into(),
+                            WARN,
+                        ));
+                    }
+                    cx.notify();
+                    return;
+                }
                 app.feel_ui.status = Some(match r {
                     Ok(v) => (format!("{} {} — assign it to the controller's Feel field", if v["created"].as_bool() == Some(true) { "created" } else { "updated" }, v["path"].as_str().unwrap_or_default()), OK),
                     Err(e) => (format!("apply failed: {e:#}"), ERR),
@@ -91,15 +130,12 @@ impl StudioApp {
 
     pub(super) fn feel_tuner_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let desk = self.nav.sections.clone();
-        if !self.feel_ui.loaded {
-            self.feel_ui.loaded = true;
-            self.feel_reload();
-            let name = self.feel_ui.design.name.clone();
-            self.feel_ui.name.update(cx, |t, _| t.text = name);
-        }
+        let active = self.backend.studio();
+        self.feel_track_project(active.as_ref(), cx);
+        let target = active.as_ref().map(|studio| ProjectAction::capture(self, studio));
         let d = self.feel_ui.design.clone();
         let derived = feel_tuner::derive(&d);
-        let has_project = self.backend.studio().is_some();
+        let has_project = active.is_some();
         let mut root = div().flex().flex_col().gap_1().child(div().text_xs().text_color(rgb(MUTED)).child(
             "Design how the character moves in plain terms; the studio works out gravity, jump velocity and acceleration. Apply to Unity writes a CharacterFeel asset (core starter kit) that PlatformerController2D and ThirdPersonController use — then fine-tune it live from the Tweak tab while playing. Formulas: docs/feel-tuner.md.",
         ));
@@ -115,8 +151,9 @@ impl StudioApp {
             })));
         }
         for (i, n) in self.feel_ui.saved.clone().into_iter().enumerate() {
+            let target = target.clone();
             presets = presets.child(button(sid(&[&"ft-saved", &i]), format!("📄 {n}"), MUTED).on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(s) = this.backend.studio() {
+                if let Some(s) = target.as_ref().and_then(|target| target.resolve(this)) {
                     match feel_tuner::load(&s.paths.root, &n) {
                         Ok(d) => this.feel_set_design(d, cx),
                         Err(e) => this.feel_ui.status = Some((format!("{e:#}"), ERR)),
@@ -126,6 +163,7 @@ impl StudioApp {
             })));
         }
         root = root.child(presets);
+        let save_target = target.clone();
         let mut cmp = div().flex().flex_wrap().gap_1().items_center().child(div().text_xs().text_color(rgb(MUTED)).child("Compare arc with:"));
         for (i, p) in feel_tuner::presets().into_iter().enumerate() {
             let on = self.feel_ui.compare.as_deref() == Some(p.name.as_str());
@@ -138,7 +176,7 @@ impl StudioApp {
         root = root.child(cmp);
 
         // ------------------------------------------------------------ name + actions
-        let applying = self.feel_ui.applying;
+        let applying = active.as_ref().is_some_and(|s| self.feel_ui.pending.contains(&s.paths.root));
         root = root.child(
             div()
                 .flex()
@@ -146,21 +184,21 @@ impl StudioApp {
                 .flex_wrap()
                 .items_center()
                 .child(div().w(px(240.)).max_w_full().child(self.feel_ui.name.clone()))
-                .child(button("ft-save", "Save design", OK).on_click(cx.listener(|this, _, _, cx| {
+                .child(button("ft-save", "Save design", OK).on_click(cx.listener(move |this, _, _, cx| {
                     let d = this.feel_current(cx);
-                    if let Some(s) = this.backend.studio() {
+                    if let Some(s) = save_target.as_ref().and_then(|target| target.resolve(this)) {
                         this.feel_ui.status = Some(match feel_tuner::save(&s.paths.root, &d) {
                             Ok(rel) => (format!("saved {rel}"), OK),
                             Err(e) => (format!("{e:#}"), ERR),
                         });
                         this.feel_ui.design.name = d.name;
-                        this.feel_reload();
+                        this.feel_ui.saved = feel_tuner::list(&s.paths.root);
                     }
                     cx.notify();
                 })))
-                .child(primary("ft-apply", if applying { "Applying…" } else { "Apply to Unity" }, ACCENT).on_click(cx.listener(|this, _, _, cx| {
-                    if !this.feel_ui.applying {
-                        this.feel_apply(cx);
+                .child(primary("ft-apply", if applying { "Applying…" } else { "Apply to Unity" }, ACCENT).on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(target) = &target {
+                        this.feel_apply(target, cx);
                     }
                     cx.notify();
                 })))
@@ -265,7 +303,7 @@ impl StudioApp {
 
 /// Trajectory drawing: ground line, the full arc, the shortest hop, an optional comparison arc,
 /// the apex marker and 0.1 s timing ticks.
-fn arc_view(arc: &Arc, compare: Option<&Arc>) -> impl IntoElement {
+fn arc_view(arc: &JumpArc, compare: Option<&JumpArc>) -> impl IntoElement {
     let max_x = [Some(arc), compare].iter().flatten().map(|a| a.landing.x).fold(1.0f64, f64::max) * 1.05;
     let max_y = [Some(arc), compare].iter().flatten().map(|a| a.apex.y).fold(0.5f64, f64::max) * 1.15;
     let pad = 24.0f32;

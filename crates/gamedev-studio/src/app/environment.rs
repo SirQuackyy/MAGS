@@ -15,9 +15,9 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
-use super::StudioApp;
+use super::{workspace::draft_owner::ProjectAction, StudioApp};
 use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use gpui::{canvas, div, point, prelude::*, px, rgb, Bounds, Context, Entity, PathBuilder, Pixels, SharedString};
 use studio_core::engine::Studio;
@@ -62,21 +62,6 @@ impl EnvironmentUi {
             pending: HashSet::new(),
             live: None,
         }
-    }
-}
-
-#[derive(Clone)]
-struct EnvironmentTarget {
-    studio: Weak<Studio>,
-    generation: u64,
-}
-
-impl EnvironmentTarget {
-    fn resolve(&self, app: &StudioApp) -> Option<Arc<Studio>> {
-        let active = app.backend.studio()?;
-        (self.studio.ptr_eq(&Arc::downgrade(&active))
-            && self.generation == app.backend.project_generation())
-            .then_some(active)
     }
 }
 
@@ -168,7 +153,7 @@ impl StudioApp {
 
     fn env_run(
         &mut self,
-        target: &EnvironmentTarget,
+        target: &ProjectAction,
         live_args: Option<serde_json::Value>,
         cx: &mut Context<Self>,
     ) {
@@ -198,7 +183,7 @@ impl StudioApp {
                 cx.notify();
                 if target.resolve(app).is_none() {
                     // A return to the same project can have a newer selection epoch.
-                    if app.backend.studio().is_some_and(|studio| target.studio.ptr_eq(&Arc::downgrade(&studio))) {
+                    if app.backend.studio().is_some_and(|studio| target.owns(&studio)) {
                         app.env_ui.status = Some(("Project selection changed. Check Unity for the earlier Environment result.".into(), WARN));
                         app.env_ui.live = None;
                     }
@@ -238,10 +223,7 @@ impl StudioApp {
         let desk = self.nav.sections.clone();
         let active = self.backend.studio();
         self.env_track_project(active.as_ref(), cx);
-        let target = active.as_ref().map(|studio| EnvironmentTarget {
-            studio: Arc::downgrade(studio),
-            generation: self.backend.project_generation(),
-        });
+        let target = active.as_ref().map(|studio| ProjectAction::capture(self, studio));
         let spec = self.env_ui.spec.clone();
         let lighting = self.env_ui.lighting.clone();
         let report = env::validate(&spec, &lighting);

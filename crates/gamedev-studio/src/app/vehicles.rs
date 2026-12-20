@@ -13,10 +13,15 @@
 //!
 //! Every action is also an agent tool (`vehicle_profile`, `vehicle_apply`, `vehicle_test_track`).
 
-use std::sync::Arc;
-
 use super::levelgen::{cell_color, LevelMap};
-use super::StudioApp;
+use std::{collections::HashSet, path::PathBuf, sync::Arc};
+
+use studio_core::engine::Studio;
+
+use super::{
+    workspace::draft_owner::{Owner, ProjectAction},
+    StudioApp,
+};
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
 use gpui::{canvas, div, point, prelude::*, px, rgb, Bounds, Context, Entity, PathBuilder, Pixels, SharedString};
 use studio_core::vehicles::{self as veh, Differential, Drivetrain, TrackKind, VehicleKind, VehicleProfile, FIELDS};
@@ -30,7 +35,7 @@ const GRID_Y: usize = 10;
 pub struct VehiclesUi {
     profile: VehicleProfile,
     saved: Vec<String>,
-    loaded: bool,
+    owner: Owner<Studio>,
     name: Entity<TextInput>,
     assign_to: Entity<TextInput>,
     selected_point: usize,
@@ -38,23 +43,29 @@ pub struct VehiclesUi {
     track_scale: usize,
     track_width: usize,
     status: Option<(String, u32)>,
-    busy: bool,
+    pending: HashSet<PathBuf>,
 }
 
 impl VehiclesUi {
     pub fn new(cx: &mut Context<StudioApp>) -> Self {
+        let profile = veh::preset("Sim-lite").unwrap_or_default();
+        let name = profile.name.clone();
         Self {
-            profile: veh::preset("Sim-lite").unwrap_or_default(),
+            profile,
             saved: vec![],
-            loaded: false,
-            name: cx.new(|cx| TextInput::new(cx, "Profile name (e.g. PlayerCar)", false)),
+            owner: Owner::default(),
+            name: cx.new(|cx| {
+                let mut field = TextInput::new(cx, "Profile name (e.g. PlayerCar)", false);
+                field.text = name;
+                field
+            }),
             assign_to: cx.new(|cx| TextInput::new(cx, "Assign to scene object (optional, e.g. Player/Car)", false)),
             selected_point: 0,
             track: TrackKind::Oval,
             track_scale: 1,
             track_width: 3,
             status: None,
-            busy: false,
+            pending: HashSet::new(),
         }
     }
 }
@@ -98,10 +109,26 @@ pub fn add_curve_point(curve: &mut Vec<[f32; 2]>, i: usize) -> usize {
 }
 
 impl StudioApp {
-    fn veh_reload(&mut self) {
-        if let Some(s) = self.backend.studio() {
-            self.veh_ui.saved = veh::list(&s.paths.root);
+    pub(super) fn veh_track_project(
+        &mut self,
+        active: Option<&Arc<Studio>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.veh_ui.owner.owns(active) {
+            return;
         }
+        self.veh_ui.owner.bind(active);
+        self.veh_ui.name.update(cx, |field, _| {
+            field.take();
+        });
+        self.veh_ui.assign_to.update(cx, |field, _| {
+            field.take();
+        });
+        self.veh_set_profile(veh::preset("Sim-lite").unwrap_or_default(), cx);
+        self.veh_ui.track = TrackKind::Oval;
+        self.veh_ui.track_scale = 1;
+        self.veh_ui.track_width = 3;
+        self.veh_ui.saved = active.map_or_else(Vec::new, |s| veh::list(&s.paths.root));
     }
 
     fn veh_set_profile(&mut self, p: VehicleProfile, cx: &mut Context<Self>) {
@@ -121,17 +148,31 @@ impl StudioApp {
         p
     }
 
-    fn veh_apply(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
+    fn veh_apply(&mut self, target: &ProjectAction, cx: &mut Context<Self>) {
+        let Some(s) = target.resolve(self) else { return };
+        let root = s.paths.root.clone();
         let p = self.veh_current(cx);
-        let target = self.veh_ui.assign_to.read(cx).text.trim().to_owned();
-        self.veh_ui.busy = true;
+        let object = self.veh_ui.assign_to.read(cx).text.trim().to_owned();
+        if !self.veh_ui.pending.insert(root.clone()) {
+            return;
+        }
+        let scope = target.clone();
         self.veh_ui.status = Some(("applying in Unity…".into(), MUTED));
-        let handle = self.backend.rt.spawn(async move { s.vehicle_profile_apply(&p, None, if target.is_empty() { None } else { Some(target.as_str()) }).await });
+        let handle = self.backend.rt.spawn(async move { s.vehicle_profile_apply(&p, None, if object.is_empty() { None } else { Some(object.as_str()) }).await });
         cx.spawn(async move |this, cx| {
             let r = handle.await.unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
             let _ = this.update(cx, |app, cx| {
-                app.veh_ui.busy = false;
+                app.veh_ui.pending.remove(&root);
+                if scope.resolve(app).is_none() {
+                    if app.backend.studio().is_some_and(|studio| scope.owns(&studio)) {
+                        app.veh_ui.status = Some((
+                            "Unity request ended after the project selection changed. Check Unity before retrying.".into(),
+                            WARN,
+                        ));
+                    }
+                    cx.notify();
+                    return;
+                }
                 app.veh_ui.status = Some(match r {
                     Ok(v) => {
                         let unknown = v["unknown"].as_array().map(|a| a.len()).unwrap_or(0);
@@ -149,8 +190,9 @@ impl StudioApp {
         .detach();
     }
 
-    fn veh_build_track(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
+    fn veh_build_track(&mut self, target: &ProjectAction, cx: &mut Context<Self>) {
+        let Some(s) = target.resolve(self) else { return };
+        let root = s.paths.root.clone();
         let t = match veh::test_track(self.veh_ui.track, self.veh_ui.track_scale, self.veh_ui.track_width) {
             Ok(t) => t,
             Err(e) => {
@@ -158,13 +200,26 @@ impl StudioApp {
                 return;
             }
         };
-        self.veh_ui.busy = true;
+        if !self.veh_ui.pending.insert(root.clone()) {
+            return;
+        }
+        let scope = target.clone();
         self.veh_ui.status = Some((format!("building the {} test track…", t.kind.label()), MUTED));
         let handle = self.backend.rt.spawn(async move { s.vehicle_test_track_build(&t, None).await });
         cx.spawn(async move |this, cx| {
             let r = handle.await.unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
             let _ = this.update(cx, |app, cx| {
-                app.veh_ui.busy = false;
+                app.veh_ui.pending.remove(&root);
+                if scope.resolve(app).is_none() {
+                    if app.backend.studio().is_some_and(|studio| scope.owns(&studio)) {
+                        app.veh_ui.status = Some((
+                            "Unity request ended after the project selection changed. Check Unity before retrying.".into(),
+                            WARN,
+                        ));
+                    }
+                    cx.notify();
+                    return;
+                }
                 app.veh_ui.status = Some(match r {
                     Ok(v) => (format!("track built: {}", v["root"].as_str().or(v["name"].as_str()).unwrap_or("TestTrack")), OK),
                     Err(e) => (format!("track build failed: {e:#}"), ERR),
@@ -177,16 +232,14 @@ impl StudioApp {
 
     pub(super) fn vehicles_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let desk = self.nav.sections.clone();
-        if !self.veh_ui.loaded {
-            self.veh_ui.loaded = true;
-            self.veh_reload();
-            let n = self.veh_ui.profile.name.clone();
-            self.veh_ui.name.update(cx, |t, _| t.text = n);
-        }
+        let active = self.backend.studio();
+        self.veh_track_project(active.as_ref(), cx);
+        let target = active.as_ref().map(|studio| ProjectAction::capture(self, studio));
+        let apply_target = target.clone();
         let p = self.veh_ui.profile.clone();
         let est = veh::estimate(&p);
-        let has_project = self.backend.studio().is_some();
-        let busy = self.veh_ui.busy;
+        let has_project = active.is_some();
+        let busy = active.as_ref().is_some_and(|s| self.veh_ui.pending.contains(&s.paths.root));
         let mut root = div().flex().flex_col().gap_1().child(div().text_xs().text_color(rgb(MUTED)).child(
             "Tune cars, boats and hovercraft. The performance readouts are estimates from the same physics the kit uses (torque curve × gears, grip, drag). Apply to Unity writes a VehicleProfile asset (vehicles starter kit) — every value is [Tweakable], so keep tuning in Play Mode from the Tweak tab. Docs: docs/environment-and-vehicles.md.",
         ));
@@ -201,8 +254,9 @@ impl StudioApp {
             })));
         }
         for (i, n) in self.veh_ui.saved.clone().into_iter().enumerate() {
+            let target = target.clone();
             presets = presets.child(button(sid(&[&"veh-saved", &i]), format!("📄 {n}"), MUTED).on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(s) = this.backend.studio() {
+                if let Some(s) = target.as_ref().and_then(|target| target.resolve(this)) {
                     match veh::load(&s.paths.root, &n) {
                         Ok(p) => this.veh_set_profile(p, cx),
                         Err(e) => this.veh_ui.status = Some((format!("{e:#}"), ERR)),
@@ -212,6 +266,7 @@ impl StudioApp {
             })));
         }
         root = root.child(presets);
+        let save_target = target.clone();
         root = root.child(
             div()
                 .flex()
@@ -221,21 +276,21 @@ impl StudioApp {
                 .items_center()
                 .child(div().w(px(220.)).max_w_full().child(self.veh_ui.name.clone()))
                 .child(div().w(px(300.)).max_w_full().child(self.veh_ui.assign_to.clone()))
-                .child(button("veh-save", "Save", OK).on_click(cx.listener(|this, _, _, cx| {
+                .child(button("veh-save", "Save", OK).on_click(cx.listener(move |this, _, _, cx| {
                     let p = this.veh_current(cx);
-                    if let Some(s) = this.backend.studio() {
+                    if let Some(s) = save_target.as_ref().and_then(|target| target.resolve(this)) {
                         this.veh_ui.status = Some(match veh::save(&s.paths.root, &p) {
                             Ok(rel) => (format!("saved {rel}"), OK),
                             Err(e) => (format!("{e:#}"), ERR),
                         });
                         this.veh_ui.profile.name = p.name;
-                        this.veh_reload();
+                        this.veh_ui.saved = veh::list(&s.paths.root);
                     }
                     cx.notify();
                 })))
-                .child(primary("veh-apply", if busy { "Working…" } else { "Apply to Unity" }, ACCENT).on_click(cx.listener(|this, _, _, cx| {
-                    if !this.veh_ui.busy {
-                        this.veh_apply(cx);
+                .child(primary("veh-apply", if busy { "Working…" } else { "Apply to Unity" }, ACCENT).on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(target) = &apply_target {
+                        this.veh_apply(target, cx);
                     }
                     cx.notify();
                 })))
@@ -414,9 +469,9 @@ impl StudioApp {
                 this.veh_ui.track_width = (this.veh_ui.track_width + 1).min(6);
                 cx.notify();
             })))
-            .child(primary("veh-track-build", if busy { "Working…" } else { "Build track" }, ACCENT).on_click(cx.listener(|this, _, _, cx| {
-                if !this.veh_ui.busy {
-                    this.veh_build_track(cx);
+            .child(primary("veh-track-build", if busy { "Working…" } else { "Build track" }, ACCENT).on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(target) = &target {
+                    this.veh_build_track(target, cx);
                 }
                 cx.notify();
             })));

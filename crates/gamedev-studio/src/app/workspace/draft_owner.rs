@@ -24,6 +24,38 @@ impl<T> Owner<T> {
     }
 }
 
+/// Captures the project and selection epoch seen by a project-writing control.
+#[derive(Clone)]
+pub(in crate::app) struct ProjectAction {
+    studio: Weak<studio_core::engine::Studio>,
+    generation: u64,
+}
+
+impl ProjectAction {
+    pub(in crate::app) fn capture(
+        app: &crate::app::StudioApp,
+        studio: &Arc<studio_core::engine::Studio>,
+    ) -> Self {
+        Self {
+            studio: Arc::downgrade(studio),
+            generation: app.backend.project_generation(),
+        }
+    }
+
+    pub(in crate::app) fn resolve(
+        &self,
+        app: &crate::app::StudioApp,
+    ) -> Option<Arc<studio_core::engine::Studio>> {
+        let active = app.backend.studio()?;
+        (self.owns(&active) && self.generation == app.backend.project_generation())
+            .then_some(active)
+    }
+
+    pub(in crate::app) fn owns(&self, studio: &Arc<studio_core::engine::Studio>) -> bool {
+        self.studio.ptr_eq(&Arc::downgrade(studio))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
