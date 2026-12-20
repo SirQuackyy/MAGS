@@ -476,7 +476,7 @@ Start from package or save schema. Keep version and migration diff in view. Insp
 
 #### Playtests · `playtests`
 
-Start from scene, route or QA candidate. Keep final Game view, event ruler and replay in view. Inspector covers capture owner, device, seed and SHA.
+Start from scene, route or QA candidate. Keep final Game view, event ruler and replay in view. Inspector covers capture owner, device, seed and SHA. P287 verified that the paired dock opens a saved capture and its log beside Scene, then returns to the previously active Golden Tests controls. No replay started.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
@@ -664,7 +664,7 @@ Start from dependency or asset set. Keep attribution and unresolved rights in vi
 
 Start from feature, release or date range. Keep draft with selected clips and changes in view. Inspector covers audience, redactions and export.
 
-Draft generation prepares an unsaved candidate. The dock shows the exact Markdown, Steam BBCode or HTML and its media references before Copy, with independent Save and stale-file checks. Signed desktop input verified the Steam and HTML previews, stale-write rejection and saving a new Developers draft. Continue to `store-kit` or `release`.
+Draft generation prepares an unsaved candidate. The dock shows the exact Markdown, Steam BBCode or HTML and its media references before Copy, with independent Save and stale-file checks. Signed desktop input verified the Steam and HTML previews, stale-write rejection and saving a new Developers draft. P286 also switched saved drafts and exact export formats in the paired dock beside Scene and Golden Tests. Continue to `store-kit` or `release`.
 
 #### Localization · `localization`
 
