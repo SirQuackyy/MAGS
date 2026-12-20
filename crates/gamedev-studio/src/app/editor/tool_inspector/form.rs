@@ -401,14 +401,17 @@ impl Form {
         // Keep the original input entities, values and IDs when an action
         // changes which fields are essential. The access report must remain
         // usable even if the newly selected action is incomplete.
-        let action = self.fields.iter().find(|f| f.name == "action")
-            .and_then(|f| self.read(f, cx).ok().flatten());
-        let groups = required::groups(self.scope.tool,
-            action.as_ref().and_then(Value::as_str).unwrap_or(""));
+        let tool = self.scope.tool;
+        let groups = required::groups(tool, |name| {
+            self.fields
+                .iter()
+                .find(|field| field.name == name)
+                .and_then(|field| self.read(field, cx).ok().flatten())
+        });
         let mut optional = Vec::new();
         for (i, field) in self.fields.iter().enumerate() {
             let group = groups.iter().copied().find(|group| group.contains(&field.name));
-            if field.required || group.is_some() {
+            if field.required || group.is_some() || required::selector(tool, field.name) {
                 panel = panel.child(self.field(app, i, field, group, cx));
             } else {
                 optional.push((i, field));

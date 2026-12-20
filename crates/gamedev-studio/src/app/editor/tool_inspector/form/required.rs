@@ -1,11 +1,11 @@
-//! Action-dependent inputs enforced by the installed Studio MCP handlers.
+//! Conditional inputs enforced by the installed Studio MCP handlers.
 //! These supplement the advertised schema. Runtime preflight, grants and
 //! approval are still checked separately. Each group needs one of its fields.
 use serde_json::{Map, Value};
 
 pub(super) type Groups = &'static [&'static [&'static str]];
 
-pub(super) fn groups(tool: &str, action: &str) -> Groups {
+fn action_groups(tool: &str, action: &str) -> Groups {
     match (tool, action) {
         (
             "ability_design"
@@ -73,13 +73,63 @@ pub(super) fn groups(tool: &str, action: &str) -> Groups {
     }
 }
 
+pub(super) fn selector(tool: &str, field: &str) -> bool {
+    matches!(
+        (tool, field),
+        ("ai_tree_check", "catalog")
+            | ("blender_queue_lock", "listTools")
+            | ("dressing_plan", "probe")
+            | ("golden_compare", "run")
+    )
+}
+
+pub(super) fn groups(tool: &str, value: impl Fn(&str) -> Option<Value>) -> Groups {
+    let enabled = |key| value(key).as_ref().and_then(Value::as_bool) == Some(true);
+    match tool {
+        "ai_tree_check" if !enabled("catalog") => &[&["path", "tree"]],
+        "blender_queue_lock" if !enabled("listTools") => &[&["tool"]],
+        "cloth_setup" | "ragdoll_build" => &[&["prefab", "target"]],
+        "dressing_plan" if !enabled("probe") => &[&["bounds", "layout", "room", "target"]],
+        "dressing_probe" => &[&["bounds", "target"]],
+        "extmodels_import" => match value("source").as_ref().and_then(Value::as_str) {
+            Some("fab") => &[&["listingUrl"], &["title"], &["author"], &["file"]],
+            Some("sketchfab" | "polypizza") => &[&["id"]],
+            _ => &[],
+        },
+        "golden_compare" if value("run").as_ref().and_then(Value::as_str).is_none() => {
+            &[&["baseline"], &["capture"]]
+        }
+        "unity_level_build" => &[&["layout", "layoutPath"]],
+        "reverb_zones_build" => &[&["layout", "rooms"]],
+        "sprite_tool" => &[&["input", "inputs"]],
+        "unity_sprite_animation" => &[&["path", "sprites"]],
+        "unity_sprite_slice" => &[&["grid", "rects"]],
+        _ => action_groups(
+            tool,
+            value("action")
+                .as_ref()
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        ),
+    }
+}
+
+fn provided(tool: &str, field: &str, value: &Value) -> bool {
+    match (tool, field) {
+        ("unity_sprite_animation", "sprites") | ("sprite_tool", "inputs") => {
+            value.as_array().is_some_and(|items| !items.is_empty())
+        }
+        _ => !value.is_null(),
+    }
+}
+
 pub(super) fn check(tool: &str, args: &Map<String, Value>) -> Result<(), String> {
     let action = args.get("action").and_then(Value::as_str).unwrap_or("");
-    for group in groups(tool, action) {
-        if !group
-            .iter()
-            .any(|key| args.get(*key).is_some_and(|value| !value.is_null()))
-        {
+    for group in groups(tool, |field| args.get(field).cloned()) {
+        if !group.iter().any(|key| {
+            args.get(*key)
+                .is_some_and(|value| provided(tool, key, value))
+        }) {
             return Err(format!("Provide {}", group.join(" or ")));
         }
     }
@@ -210,6 +260,136 @@ mod tests {
     }
 
     #[test]
+    fn non_action_selectors_match_installed_forms_and_preserve_existing_options() {
+        let forms: Value = serde_json::from_str(include_str!("../forms.json")).unwrap();
+        for (tool, absent, error, present) in [
+            (
+                "ai_tree_check",
+                json!({"catalog":false}),
+                "Provide path or tree",
+                json!({"catalog":true}),
+            ),
+            (
+                "ai_tree_check",
+                json!({}),
+                "Provide path or tree",
+                json!({"tree":{"name":"Sentry"}}),
+            ),
+            (
+                "blender_queue_lock",
+                json!({"listTools":false}),
+                "Provide tool",
+                json!({"listTools":true}),
+            ),
+            (
+                "cloth_setup",
+                json!({"preset":"cape"}),
+                "Provide prefab or target",
+                json!({"preset":"cape","prefab":"Assets/Cape.prefab"}),
+            ),
+            (
+                "ragdoll_build",
+                json!({}),
+                "Provide prefab or target",
+                json!({"target":"Actor"}),
+            ),
+            (
+                "dressing_plan",
+                json!({"theme":"lab","probe":false}),
+                "Provide bounds or layout or room or target",
+                json!({"theme":"lab","probe":true}),
+            ),
+            (
+                "dressing_probe",
+                json!({}),
+                "Provide bounds or target",
+                json!({"target":"Beacon Room"}),
+            ),
+            (
+                "extmodels_import",
+                json!({"source":"fab","id":"wrong-source","title":"Lantern"}),
+                "Provide listingUrl",
+                json!({"source":"fab","listingUrl":"https://fab.com/listings/fixture",
+                    "title":"Lantern","author":"Artist","file":"Downloads/Lantern.glb"}),
+            ),
+            (
+                "extmodels_import",
+                json!({"source":"polypizza","file":"Model.glb"}),
+                "Provide id",
+                json!({"source":"polypizza","id":"catalog-id"}),
+            ),
+            (
+                "extmodels_import",
+                json!({"source":"sketchfab"}),
+                "Provide id",
+                json!({"source":"sketchfab","id":"catalog-id"}),
+            ),
+            (
+                "golden_compare",
+                json!({"baseline":"Base.png"}),
+                "Provide capture",
+                json!({"baseline":"Base.png","capture":"Take.png"}),
+            ),
+            (
+                "golden_compare",
+                json!({"capture":"Take.png"}),
+                "Provide baseline",
+                json!({"run":"capture-42"}),
+            ),
+            (
+                "unity_level_build",
+                json!({}),
+                "Provide layout or layoutPath",
+                json!({"layoutPath":"Design/map.json"}),
+            ),
+            (
+                "reverb_zones_build",
+                json!({"plan":true}),
+                "Provide layout or rooms",
+                json!({"plan":true,"layout":"Design/map.json"}),
+            ),
+            (
+                "sprite_tool",
+                json!({"op":"trim","inputs":[]}),
+                "Provide input or inputs",
+                json!({"op":"trim","inputs":[],"input":"Assets/Hero.png"}),
+            ),
+            (
+                "unity_sprite_animation",
+                json!({"sprites":[]}),
+                "Provide path or sprites",
+                json!({"sprites":["Assets/Hero.png#Idle"]}),
+            ),
+            (
+                "unity_sprite_slice",
+                json!({"path":"Assets/Hero.png"}),
+                "Provide grid or rects",
+                json!({"path":"Assets/Hero.png","grid":{"cellWidth":32,"cellHeight":32}}),
+            ),
+        ] {
+            let props = &forms[tool]["properties"];
+            for input in [&absent, &present] {
+                let active = groups(tool, |field| input.get(field).cloned());
+                for field in active.iter().flat_map(|group| group.iter()) {
+                    assert!(props.get(*field).is_some(), "missing field {tool}.{field}");
+                }
+            }
+            assert_eq!(check_draft(tool, absent).unwrap_err(), error, "{tool}");
+            assert!(check_draft(tool, present).is_ok(), "{tool}");
+        }
+        for (tool, switch) in [
+            ("ai_tree_check", "catalog"),
+            ("blender_queue_lock", "listTools"),
+            ("dressing_plan", "probe"),
+            ("golden_compare", "run"),
+        ] {
+            assert!(forms[tool]["properties"].get(switch).is_some());
+            assert!(selector(tool, switch));
+            assert!(!selector("unity_console", switch));
+        }
+    }
+
+    #[test]
     fn conditional_controls_reference_real_schema_fields_and_every_group_is_necessary() {
         let forms: Value = serde_json::from_str(include_str!("../forms.json")).unwrap();
         let mut count = 0;
@@ -231,7 +411,7 @@ mod tests {
                 actions.push("");
             }
             for action in actions {
-                let fields = groups(tool, action);
+                let fields = action_groups(tool, action);
                 if fields.is_empty() {
                     continue;
                 }
