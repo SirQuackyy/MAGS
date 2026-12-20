@@ -1,5 +1,6 @@
 //! Project controls, request composer and workflow views.
 mod confirmation;
+pub(super) mod request_preview;
 pub(in crate::app) use confirmation::Confirmation;
 pub(super) mod patch;
 pub(super) mod tasks;
@@ -208,8 +209,13 @@ impl StudioApp {
                 .and_then(std::path::Path::file_name)
                 .map(|name| name.to_string_lossy().into_owned());
             let remove_tip = format!("Remove {}", relative.display());
+            let preview_tip = format!("Preview {}", relative.display());
             let path = path.clone();
             let owner = owner.clone();
+            let preview_path = path.clone();
+            let preview_owner = owner.clone();
+            let keyboard_path = path.clone();
+            let keyboard_owner = owner.clone();
             div()
                 .flex()
                 .flex_none()
@@ -229,6 +235,27 @@ impl StudioApp {
                         .when_some(folder, |d, folder| d.child(hint(folder).truncate())),
                 )
                 .child(
+                    button(("preview-request-reference", i as u64), "Preview", MUTED)
+                        .tab_index(0)
+                        .focus(|style| style.border_color(rgb(TEXT)))
+                        .tooltip(super::perf::tip(preview_tip))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.select_request_preview(&preview_owner, preview_path.clone(), cx);
+                        }))
+                        .on_key_down(cx.listener(move |app, event: &gpui::KeyDownEvent, window, cx| {
+                            if event.keystroke.key == "enter"
+                                && event.keystroke.modifiers == Default::default()
+                                && !event.prefer_character_input
+                                && window.pending_input().is_none()
+                            {
+                                cx.stop_propagation();
+                                if !event.is_held {
+                                    app.select_request_preview(&keyboard_owner, keyboard_path.clone(), cx);
+                                }
+                            }
+                        })),
+                )
+                .child(
                     button(("remove-request-reference", i as u64), "×", MUTED)
                         .tooltip(super::perf::tip(remove_tip))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -237,6 +264,7 @@ impl StudioApp {
                                 && active.as_ref().is_some_and(|s| this.workspace_ui.owns_draft(s))
                             {
                                 this.attachments.retain(|p| p != &path);
+                                this.close_request_preview_for(&path, cx);
                                 cx.notify();
                             }
                         })),
@@ -261,7 +289,8 @@ impl StudioApp {
                         .min_w_0()
                         .overflow_x_scroll()
                         .child(div().flex().gap_1().children(cards)),
-                ),
+                )
+                .children(self.request_preview_panel(cx)),
         )
     }
 

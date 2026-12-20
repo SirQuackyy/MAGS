@@ -31,6 +31,7 @@ pub struct WorkspaceUi {
     pub(super) section: Section,
     request_focus: Option<request::Request>,
     pub(super) request_image_picker: Option<std::sync::Arc<()>>,
+    pub(super) request_preview: Option<super::studio::request_preview::Preview>,
     saved_local_request: Option<String>,
     share_key: Option<String>,
     share_epoch: u64,
@@ -126,6 +127,7 @@ impl StudioApp {
             self.asset_index = Default::default();
             self.workspace_ui.request_focus = None;
             self.workspace_ui.request_image_picker = None;
+            self.retire_request_preview(cx);
             self.workspace_ui.saved_local_request = None;
             self.workspace_ui.open_repository();
             self.reset_service_draft(cx);

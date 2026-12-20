@@ -409,6 +409,7 @@ impl StudioApp {
             Cmd::Enqueue => {
                 let Some(owner) = studio else { return };
                 if self.enqueue_owned(&owner, self.draft_request(&prompt_text, cx), false, true) {
+                    self.retire_request_preview(cx);
                     super::workspace::local_request::retire(&owner.db, self.saved_request_version().as_deref());
                     self.nav.modules = Default::default();
                     self.nav.notes.clear();

@@ -790,6 +790,7 @@ impl StudioApp {
 
     fn submit_owned(&mut self, studio: Arc<studio_core::engine::Studio>, text: String, labels: Vec<String>, saved_draft: Option<String>, cx: &mut Context<Self>) {
         let refs = std::mem::take(&mut self.attachments);
+        self.retire_request_preview(cx);
         self.backend.spawn("submit", async move {
             studio.clone().submit_with_refs(text, labels, refs).await?;
             workspace::local_request::retire(&studio.db, saved_draft.as_deref());

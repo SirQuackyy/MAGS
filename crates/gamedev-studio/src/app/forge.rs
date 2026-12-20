@@ -180,7 +180,8 @@ impl StudioApp {
                 .child(div().flex().flex_wrap().gap_1().children(attachments.iter().enumerate().map(|(i, p)| {
                 button(("att", i as u64), format!("✕ {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), MUTED).on_click(cx.listener(move |this, _, _, cx| {
                     if i < this.attachments.len() {
-                        this.attachments.remove(i);
+                        let removed = this.attachments.remove(i);
+                        this.close_request_preview_for(&removed, cx);
                     }
                     cx.notify();
                 }))
@@ -237,6 +238,7 @@ impl StudioApp {
                         build_prompt(this.forge.kind, &name, &desc, &this.forge.clips, this.forge.hero)
                     };
                     let refs = std::mem::take(&mut this.attachments);
+                    this.retire_request_preview(cx);
                     match s.enqueue(&prompt, &labels, &refs, this.backlog_priority) {
                         Ok(id) => this.backend.log(studio_core::events::Level::Info, "backlog", format!("queued #{id} — the autopilot (Backlog tab) will run it")),
                         Err(e) => this.backend.log(studio_core::events::Level::Error, "backlog", format!("{e:#}")),
