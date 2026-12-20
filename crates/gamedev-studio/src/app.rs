@@ -1927,7 +1927,9 @@ impl Render for StudioApp {
                     if studio::request_image_path(p) {
                         if !this.attachments.contains(p) {
                             this.attachments.push(p.clone());
-                            this.tab = Tab::Home;
+                            if this.tab != Tab::Forge {
+                                this.tab = Tab::Home;
+                            }
                         }
                     } else if p.is_dir() && p.join("Assets").is_dir() {
                         this.backend.open_project(p);

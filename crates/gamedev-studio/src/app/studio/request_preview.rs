@@ -7,7 +7,7 @@ use std::{
     path::Path,
 };
 
-const MAX_BYTES: u64 = 32 * 1024 * 1024;
+pub(in crate::app) const MAX_BYTES: u64 = 32 * 1024 * 1024;
 static PREVIEW_DECODES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 pub(in crate::app) struct Preview {

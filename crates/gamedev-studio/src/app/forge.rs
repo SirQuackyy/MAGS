@@ -2,6 +2,8 @@
 //! with animation sets, environment kits, UI screens, sprites, SFX packs,
 //! music loops) so nobody has to remember budgets, folders or tool names.
 
+mod references;
+
 use super::{StudioApp, Tab};
 use crate::widgets::{button, primary, section, theme::*, TextInput};
 use gpui::{div, prelude::*, rgb, Context, Entity, SharedString};
@@ -46,6 +48,7 @@ pub struct ForgeState {
     pub kind: ForgeKind,
     pub clips: BTreeSet<&'static str>,
     pub hero: bool,
+    reference_save: references::SaveState,
 }
 
 impl ForgeState {
@@ -56,6 +59,7 @@ impl ForgeState {
             kind: ForgeKind::Prop,
             clips: ["Idle", "Walk", "Run"].into_iter().collect(),
             hero: false,
+            reference_save: references::SaveState::default(),
         }
     }
 }
@@ -131,6 +135,10 @@ impl StudioApp {
         let wide = self.nav.window_width >= 1200.;
         let kind = self.forge.kind;
         let has_references = !self.attachments.is_empty();
+        let reference_save = self.backend.studio().is_some_and(|studio| self.forge.reference_save.owns(&studio))
+            .then_some(&self.forge.reference_save);
+        let saving = reference_save.is_some_and(|state| state.pending);
+        let save_summary = reference_save.and_then(|state| state.summary.clone());
         let references = self.request_references(!self.editor_visible(), super::studio::ReferenceUse::Forge, cx);
         let add_references = self.request_image_button(super::studio::ReferenceUse::Forge, cx);
         let mut kinds = vec![];
@@ -182,21 +190,9 @@ impl StudioApp {
                 .children(references)
                 .children(add_references)
                 .when(has_references, |d| {
-                d.child(button("tostyle", "Add these to the Style Bible references", ACCENT).on_click(cx.listener(|this, _, _, cx| {
-                    let Some(s) = this.backend.studio() else { return };
-                    let dir = s.paths.root.join(".gamedev-agent/style-bible");
-                    let mut n = 0;
-                    for p in &this.attachments {
-                        if let Some(name) = p.file_name() {
-                            if std::fs::create_dir_all(&dir).is_ok() && std::fs::copy(p, dir.join(name)).is_ok() {
-                                n += 1;
-                            }
-                        }
-                    }
-                    this.backend.log(studio_core::events::Level::Info, "style", format!("added {n} reference image(s) to {} — commit the studio bundle so agents see them", dir.display()));
-                    this.scan_toolchain();
-                    cx.notify();
-                })))
+                d.child(button("tostyle", if saving { "Saving references…" } else { "Add these to the Style Bible references" }, if saving { MUTED } else { ACCENT })
+                    .on_click(cx.listener(|this, _, _, cx| this.save_style_references(cx))))
+                    .children(save_summary.map(|message| div().text_xs().text_color(rgb(MUTED)).child(message)))
             })))
             .child(sections.panel("Create asset")
                 .child(
