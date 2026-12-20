@@ -776,7 +776,7 @@ impl WorkflowReview {
 
         let revision = git2::Repository::open(root).ok().and_then(|repo| {
             let head = repo.head().ok()?;
-            Some((head.name()?.strip_prefix("refs/heads/")?.to_owned(), head.target()?.to_string()))
+            Some((head.name().ok()?.strip_prefix("refs/heads/")?.to_owned(), head.target()?.to_string()))
         });
         let mut current = Vec::with_capacity(generated.files.len());
         for file in &generated.files {
