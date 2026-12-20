@@ -2053,6 +2053,9 @@ impl StudioApp {
             .and_then(|it| filtered.iter().position(|r| r.same(it)));
         let count = filtered.len();
         let sheets = motion::sheets(b);
+        let matrix_source = studio_core::tool_preview::Kind::UiResolutionMatrix.source();
+        let matrix = entry.filter(|item| item.source == matrix_source)
+            .map(|_| studio_media::uxml::default_matrix());
         let notice = b.decision_notice.clone().map(|message| {
             col()
                 .flex_none()
@@ -2078,7 +2081,13 @@ impl StudioApp {
             .child(
                 strip()
                     .px_2()
-                    .child(if sheets.is_some() { "Motion sheets" } else { "Outputs" })
+                    .child(if sheets.is_some() {
+                        "Motion sheets"
+                    } else if matrix.is_some() {
+                        "UI wireframes"
+                    } else {
+                        "Outputs"
+                    })
                     .child(div().flex_1())
                     .child(label(if b.scan {
                         "Scanning…".into()
@@ -2086,7 +2095,7 @@ impl StudioApp {
                         format!("{count}{}", if b.limited { "+" } else { "" })
                     })),
             )
-            .when(sheets.is_none(), |list| list.child(
+            .when(sheets.is_none() && matrix.is_none(), |list| list.child(
                 row().p_2().flex_wrap().children(
                     ["All", "Pending", "Images", "3D", "Audio", "Video"]
                         .iter()
@@ -2128,7 +2137,12 @@ impl StudioApp {
                         let kind = it.display_kind();
                         let sample = b.saved_vfx_sample(it);
                         let sheet = sheets.and_then(|layouts| layouts.get(i));
-                        let name = sheet.map_or_else(|| it.name(), |layout| motion::title(i, layout));
+                        let resolution = matrix.as_ref().and_then(|rows| rows.get(i));
+                        let name = if let Some(resolution) = resolution {
+                            resolution.name.clone()
+                        } else {
+                            sheet.map_or_else(|| it.name(), |layout| motion::title(i, layout))
+                        };
                         let icon = match kind {
                             "Audio" => "♫",
                             "Image" => "▧",
@@ -2184,6 +2198,8 @@ impl StudioApp {
                                             }
                                         } else if let Some(layout) = sheet {
                                             motion::summary(layout)
+                                        } else if let Some(resolution) = resolution {
+                                            format!("{} × {}", resolution.width, resolution.height)
                                         } else if let Some((index, seconds)) = sample {
                                             format!("Sample {index} · {seconds:.3} s")
                                         } else {
@@ -2203,6 +2219,9 @@ impl StudioApp {
                             row,
                             cx,
                         );
+                        let row = routes::measure_tool("saved-ui-matrix-4k", i == 1 && resolution.is_some(), row, cx);
+                        let row = routes::measure_tool("saved-ui-matrix-ultrawide", i == 2 && resolution.is_some(), row, cx);
+                        let row = routes::measure_tool("saved-ui-matrix-tall", i == 3 && resolution.is_some(), row, cx);
                         let golden = it.source == studio_core::tool_preview::Kind::GoldenCompare.source();
                         let row = routes::measure_tool("saved-golden-actual", i == 1 && golden, row, cx);
                         let row = routes::measure_tool("saved-golden-difference", i == 2 && golden, row, cx);
@@ -2224,6 +2243,11 @@ impl StudioApp {
                     cx.notify();
                 })))
             })
+            .when(matrix.is_some(), |d| d.child(
+                div().px_2().pb_2().text_xs().text_color(rgb(0xb7c1d3))
+                    .child("Red · overlap    Magenta · text overflow")
+                    .child(div().child("Orange · off-screen    Yellow · safe area")),
+            ))
             .children(list_notice)
             .child(
                 row()

@@ -123,6 +123,9 @@ def trace(log, retry=False, recorded_tool=False, recorded_capture=False, motion_
         if recorded_capture == "golden":
             steps += [("CLICK", "saved-golden-actual"), ("CLICK", "saved-golden-difference"),
                       ("CAPTURE", "golden-difference")]
+        if recorded_capture == "ui-matrix":
+            steps += [("CLICK", "saved-ui-matrix-4k"), ("CLICK", "saved-ui-matrix-ultrawide"),
+                      ("CLICK", "saved-ui-matrix-tall"), ("CAPTURE", "ui-matrix-last")]
         if recorded_capture == "motion":
             steps += [("CLICK", "saved-motion-sheet"), ("CAPTURE", "second-comparison")]
             if motion_layouts:
@@ -157,6 +160,7 @@ def trace(log, retry=False, recorded_tool=False, recorded_capture=False, motion_
                     secondComparison=recorded_capture == "upscale",
                     secondMotionSheet=recorded_capture == "motion",
                     goldenComparison=recorded_capture == "golden",
+                    uiMatrixFourResolutions=recorded_capture == "ui-matrix",
                     motionPose=motion_layouts,
                     motionLoopComparison=motion_layouts,
                     motionPointerPose=motion_layouts,
@@ -324,7 +328,7 @@ def database(root, seed, tree, blob, revisions=None, recorded_tool=False, record
         rows = conn.execute("SELECT idea_id,task_id,role,status,deps,thread_id,attempts FROM tasks ORDER BY rowid")
         need([(i, t, r, s, parse(d), th, a) for i, t, r, s, d, th, a in rows] ==
              [(IDEA, t, r, s, deps, th, 0) for t, r, s, deps, th in tasks], "Tasks changed or restarted")
-        history_role = ("qa-telemetry" if recorded_capture in ("golden", "accessibility") else
+        history_role = ("qa-telemetry" if recorded_capture in ("golden", "accessibility", "ui-matrix") else
                         "animation-rigging" if recorded_capture in ("cutscene", "motion") else
                         "3d-modeling" if recorded_capture or recorded_tool == "shader-check"
                         else "unity-systems")
@@ -358,7 +362,8 @@ def database(root, seed, tree, blob, revisions=None, recorded_tool=False, record
             event = {"cutscene": "cutscene-capture-fixture", "upscale": "texture-upscale-fixture",
                      "shader": "shader-preview-fixture", "terrain": "terrain-preview-fixture",
                      "accessibility": "accessibility-preview-fixture", "sketch": "level-sketch-preview-fixture",
-                     "motion": "motion-contact-fixture", "golden": "golden-compare-fixture"}.get(
+                     "motion": "motion-contact-fixture", "golden": "golden-compare-fixture",
+                     "ui-matrix": "ui-resolution-matrix-fixture"}.get(
                 recorded_capture, "vfx-capture-fixture")
             expected_record = [("light-thread", event, "tool-call", "completed", 0)]
         need(recorded == expected_record, "A recorded tool event was changed or executed")
@@ -395,11 +400,12 @@ def run(binary, out, hold_ms, retry=False, recorded_tool=False, capture_inputs=N
     if capture_inputs:
         env["MAGS_WORKFLOW_RECORDED_CAPTURE"] = capture_kind
         env["MAGS_EDITOR_LAB"] = str(roots[1])
-        for name, path in zip(("saved-scene.png", "sample-0.png", "sample-1.png"), capture_inputs):
+        names = ("saved-scene.png", *(f"sample-{i}.png" for i in range(len(capture_inputs) - 1)))
+        for name, path in zip(names, capture_inputs, strict=True):
             path = path.resolve(strict=True)
             data = path.read_bytes()
             need(data.startswith(b"\x89PNG\r\n\x1a\n") and len(data) <= 16 * 1024 * 1024,
-                 "Use disposable Scene and VFX PNGs")
+                 "Use disposable Scene and preview PNGs")
             (out / name).write_bytes(data)
     if motion_layouts is not None:
         need(capture_kind == "motion", "Motion layouts require the motion capture replay")
@@ -485,6 +491,8 @@ if __name__ == "__main__":
                       help="Check the exact recorded color vision comparison beside Scene and reject a replacement")
     mode.add_argument("--recorded-sketch", type=Path, nargs=3, metavar=("STILL", "COMPARISON", "REPLACEMENT"),
                       help="Check a saved source and tiles comparison beside Scene and reject a replacement")
+    mode.add_argument("--recorded-ui-matrix", type=Path, nargs=5, metavar=("STILL", "HD", "UHD", "WIDE", "TALL"),
+                      help="Select every recorded UI wireframe beside Scene and reject a replacement")
     mode.add_argument("--recorded-motion", type=Path, nargs=3, metavar=("STILL", "CLIP_A", "CLIP_B"),
                       help="Select a second verified motion sheet beside Scene and refuse a replacement")
     mode.add_argument("--recorded-golden", type=Path, nargs=3, metavar=("STILL", "EXPECTED", "ACTUAL"),
@@ -494,6 +502,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     captures = (
         ("accessibility", args.recorded_accessibility), ("sketch", args.recorded_sketch),
+        ("ui-matrix", args.recorded_ui_matrix),
         ("golden", args.recorded_golden), ("motion", args.recorded_motion), ("terrain", args.recorded_terrain), ("shader", args.recorded_shader), ("upscale", args.recorded_upscale),
         ("cutscene", args.recorded_cutscene), ("1", args.recorded_capture),
     )

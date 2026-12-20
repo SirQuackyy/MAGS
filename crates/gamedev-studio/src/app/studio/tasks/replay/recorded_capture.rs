@@ -16,6 +16,7 @@ fn kind() -> tool_preview::Kind {
         Ok("golden") => tool_preview::Kind::GoldenCompare,
         Ok("accessibility") => tool_preview::Kind::AccessibilityAudit,
         Ok("sketch") => tool_preview::Kind::LevelSketch,
+        Ok("ui-matrix") => tool_preview::Kind::UiResolutionMatrix,
         Ok("shader") => tool_preview::Kind::ShaderPreview,
         _ => tool_preview::Kind::Vfx,
     }
@@ -23,7 +24,8 @@ fn kind() -> tool_preview::Kind {
 
 pub(super) fn role() -> Role {
     match kind() {
-        tool_preview::Kind::GoldenCompare | tool_preview::Kind::AccessibilityAudit => Role::QaTelemetry,
+        tool_preview::Kind::GoldenCompare | tool_preview::Kind::AccessibilityAudit
+        | tool_preview::Kind::UiResolutionMatrix => Role::QaTelemetry,
         tool_preview::Kind::Cutscene | tool_preview::Kind::MotionContactSheets => Role::AnimationRigging,
         _ => Role::Modeling3d,
     }
@@ -114,6 +116,17 @@ pub(super) fn seed(studio: &Studio, idea: &str, home: &Path) -> Result<()> {
         ensure!(source.canonicalize()? == source && source.metadata()?.len() < 4 * 1024 * 1024);
         let receipt = tool_preview::write_level_sketch_preview(root, root, idea, role(), &std::fs::read(source)?)?;
         return record(studio, "level-sketch-preview-fixture", "Fixture level sketch", kind(), json!({"previewReceipt":receipt}));
+    }
+    if kind() == tool_preview::Kind::UiResolutionMatrix {
+        let filenames = ["Menu__1080p-16-9.png", "Menu__4k-16-9.png", "Menu__ultrawide-21-9.png", "Menu__16-10.png"];
+        let directory = tempfile::tempdir()?;
+        for (index, name) in filenames.iter().enumerate() {
+            let source = home.join(format!("sample-{index}.png"));
+            ensure!(source.canonicalize()? == source && source.metadata()?.len() < 4 * 1024 * 1024);
+            std::fs::copy(source, directory.path().join(name))?;
+        }
+        let receipt = tool_preview::write_ui_resolution_matrix(root, root, idea, role(), directory.path(), &filenames)?;
+        return record(studio, "ui-resolution-matrix-fixture", "Fixture UI resolution matrix", kind(), json!({"previewReceipt": receipt}));
     }
     let times = if kind() == tool_preview::Kind::Vfx { [0.5, 1.000125] } else { [0.5, 1.0] };
     let frames = times
@@ -263,6 +276,20 @@ pub(super) async fn run(lab: &Lab<'_>, cx: &mut AsyncApp, hold: u64) -> Result<(
         }
         println!("MAGS_FLOW_CAPTURE golden-difference");
         2
+    } else if kind() == tool_preview::Kind::UiResolutionMatrix {
+        for (index, target) in [(1, "saved-ui-matrix-4k"), (2, "saved-ui-matrix-ultrawide"), (3, "saved-ui-matrix-tall")] {
+            lab.click(cx, target).await?;
+            let start = Instant::now();
+            loop {
+                ensure!(start.elapsed() < Duration::from_secs(8), "Recorded UI wireframe did not load");
+                if lab.app.update(cx, |s, _| s.lab_tool_set(&paths, index, kind().source()).is_some())? {
+                    break;
+                }
+                wait(cx, 100).await;
+            }
+        }
+        println!("MAGS_FLOW_CAPTURE ui-matrix-last");
+        3
     } else if matches!(kind(), tool_preview::Kind::TextureUpscale | tool_preview::Kind::MotionContactSheets) {
         let target = if kind() == tool_preview::Kind::TextureUpscale {
             "saved-upscale-comparison"

@@ -35,7 +35,7 @@ const TOOLS: &[ToolDef] = &[
     ToolDef { name: "mesh_budget_and_rig_auditor", description: "Validate a .glb/.gltf/.fbx before import: triangles, UVs, materials, scale (1,1,1), bottom-center pivot, bones/humanoid map, clip durations and loop seams against a tier budget.", schema: || obj(json!({"path": {"type":"string"}, "tier": {"type":"string","enum":["prop","character","hero","environment","animation"]}, "budget": {"type":"object"}}), &["path"]) },
     ToolDef { name: "animation_contact_sheet_renderer", description: "Render multi-angle keyframe contact sheets (0/25/50/75/100%) for each selected clip in a GLB, glTF or FBX (headless wgpu with CPU fallback).", schema: || obj(json!({"path": {"type":"string"}, "clips": {"type":"array","items":{"type":"string"}}, "rootMotion": {"type":"boolean"}, "showSkeleton": {"type":"boolean"}}), &["path"]) },
     ToolDef { name: "style_bible_checker", description: "Heuristic style pre-check of an image or a rendered model preview against .gamedev-agent/style-bible (palette ΔE, value/saturation histograms, edge density). Not CLIP.", schema: || obj(json!({"path": {"type":"string"}, "threshold": {"type":"number"}}), &["path"]) },
-    ToolDef { name: "ui_resolution_matrix_renderer", description: "Lay out a UI Toolkit .uxml (+.uss) at 1080p, 4K, 21:9 ultrawide and 16:10; report overlapping VisualElements, offscreen/clipped elements, text overflow, safe-zone issues and hardcoded px, and write wireframe PNGs.", schema: || obj(json!({"uxmlPath": {"type":"string"}, "scaleMode": {"type":"string","enum":["scale-with-screen-size","constant-pixel-size"]}, "safeZonePct": {"type":"number"}}), &["uxmlPath"]) },
+    ToolDef { name: "ui_resolution_matrix_renderer", description: "Lay out a UI Toolkit .uxml (+.uss) at 1080p, 4K, 21:9 ultrawide and 16:10; report overlapping VisualElements, offscreen/clipped elements, text overflow, safe-zone issues and hardcoded px, and write wireframe PNGs.", schema: || obj(json!({"uxmlPath": {"type":"string"}, "scaleMode": {"type":"string","enum":["scale-with-screen-size","constant-pixel-size"]}, "safeZonePct": {"type":"number","minimum":0,"maximum":50}}), &["uxmlPath"]) },
     ToolDef { name: "audio_batch_master", description: "Master audio files: trim silence, normalize loudness (-14 LUFS music/ambience, -18 LUFS SFX/UI, -1 dBTP ceiling), optional seamless loop crossfade, export .wav (short SFX) / .ogg (long stems via ffmpeg) into a mastered/ folder next to the input.", schema: || obj(json!({"inputs": {"type":"array","items":{"type":"string"}}, "kind": {"type":"string","enum":["sfx","music","ui","ambience"]}, "targetLufs": {"type":"number"}, "loop": {"type":"boolean"}, "crossfadeMs": {"type":"integer"}, "output": {"type":"string","enum":["auto","wav","ogg"]}}), &["inputs", "kind"]) },
     ToolDef { name: "localization_string_extractor", description: "Find hardcoded user-facing strings in .uxml and C#; optionally merge them into Assets/_Project/Localization/<table>.csv and sync to Unity Localization tables via the bridge.", schema: || obj(json!({"paths": {"type":"array","items":{"type":"string"}}, "table": {"type":"string"}, "write": {"type":"boolean"}, "sync": {"type":"boolean"}}), &["paths"]) },
     ToolDef { name: "blender_queue_lock", description: "Serialized access to Blender (Blender MCP add-on on 127.0.0.1:9876 via the configured Blender MCP server). Use listTools first, then call a Blender MCP tool by name. Only one agent drives Blender at a time.", schema: || obj(json!({"listTools": {"type":"boolean"}, "tool": {"type":"string"}, "arguments": {"type":"object"}, "timeoutSec": {"type":"integer"}}), &[]) },
@@ -242,6 +242,47 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
     tokio::task::spawn_blocking(f).await?
 }
 
+fn render_ui_resolution_matrix(
+    ctx: &Ctx,
+    source: &Path,
+    mut options: studio_media::uxml::MatrixOptions,
+) -> Result<Value> {
+    let scratch = tempfile::Builder::new().prefix("mags-ui-matrix-").tempdir()?;
+    options.out_dir = Some(scratch.path().to_owned());
+    let mut report = studio_media::uxml::render_matrix(source, &options)?;
+    let names = report.per_resolution.iter().map(|resolution| {
+        resolution.png_path.as_deref().and_then(Path::file_name).and_then(|name| name.to_str())
+            .context("Missing UI matrix wireframe")
+    }).collect::<Result<Vec<_>>>()?;
+    let idea = ctx.idea.as_deref().unwrap_or("adhoc");
+    let archived = studio_core::tool_preview::write_ui_resolution_matrix(
+        &ctx.project, &ctx.worktree, idea, ctx.role, scratch.path(), &names,
+    ).and_then(|receipt| {
+        let files = receipt.resolve(&ctx.project, &ctx.worktree, idea, ctx.role)?;
+        anyhow::ensure!(files.len() == report.per_resolution.len(), "Incomplete UI matrix preview");
+        Ok((receipt, files))
+    });
+    match archived {
+        Ok((receipt, files)) => {
+            for (resolution, file) in report.per_resolution.iter_mut().zip(files) {
+                resolution.png_path = Some(ctx.project.join(file.relative));
+            }
+            let mut result = serde_json::to_value(report)?;
+            if ctx.idea.is_some() {
+                result["previewReceipt"] = serde_json::to_value(receipt)?;
+            }
+            Ok(result)
+        }
+        Err(error) => {
+            tracing::warn!(%error, "Could not archive UI resolution matrix");
+            let mut result = serde_json::to_value(report)?;
+            let _ = scratch.keep();
+            result["previewStatus"] = json!("Wireframes were rendered locally. Workflow Review could not archive them.");
+            Ok(result)
+        }
+    }
+}
+
 async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
     match name {
         "game_context_snapshot" => {
@@ -421,19 +462,22 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
         }
         "ui_resolution_matrix_renderer" => {
             let (abs, _) = ctx.read_path(s(&a, "uxmlPath").context("uxmlPath is required")?)?;
-            let out = ctx.previews_dir("ui-matrix");
-            blocking(move || {
-                let mut opts = studio_media::uxml::MatrixOptions::default();
-                opts.out_dir = Some(out);
-                if let Some(z) = a.get("safeZonePct").and_then(Value::as_f64) {
-                    opts.safe_zone_pct = z as f32;
+            let mut options = studio_media::uxml::MatrixOptions::default();
+            if let Some(percent) = a.get("safeZonePct") {
+                let percent = percent.as_f64().filter(|percent| (0.0..=50.0).contains(percent))
+                    .context("safeZonePct must be between 0 and 50")?;
+                options.safe_zone_pct = percent as f32;
+            }
+            if let Some(mode) = a.get("scaleMode") {
+                match mode.as_str() {
+                    Some("scale-with-screen-size") => {}
+                    Some("constant-pixel-size") => {
+                        options.scale_mode = studio_media::uxml::ScaleMode::ConstantPixelSize { scale: 1.0 };
+                    }
+                    _ => bail!("Unknown UI scale mode"),
                 }
-                if s(&a, "scaleMode") == Some("constant-pixel-size") {
-                    opts.scale_mode = studio_media::uxml::ScaleMode::ConstantPixelSize { scale: 1.0 };
-                }
-                Ok(serde_json::to_value(studio_media::uxml::render_matrix(&abs, &opts)?)?)
-            })
-            .await
+            }
+            blocking(move || render_ui_resolution_matrix(&ctx, &abs, options)).await
         }
         "audio_batch_master" => {
             let kind = studio_media::audio::AudioKind::parse(s(&a, "kind").unwrap_or("sfx")).context("unknown audio kind")?;

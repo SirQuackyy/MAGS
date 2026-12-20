@@ -238,6 +238,8 @@ impl StudioApp {
                 (false, PreviewKind::AccessibilityAudit) => "Inspect color vision comparison",
                 (true, PreviewKind::LevelSketch) => "Verifying level sketch comparison…",
                 (false, PreviewKind::LevelSketch) => "Inspect source and mapped tiles",
+                (true, PreviewKind::UiResolutionMatrix) => "Verifying UI wireframes…",
+                (false, PreviewKind::UiResolutionMatrix) => "Inspect UI resolution wireframes",
                 (true, PreviewKind::GoldenCompare) => "Opening Golden comparison…",
                 (false, PreviewKind::GoldenCompare) => "Inspect Golden comparison",
                 (true, _) => "Opening capture…",
