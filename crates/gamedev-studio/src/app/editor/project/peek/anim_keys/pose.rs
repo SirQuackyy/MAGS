@@ -650,7 +650,7 @@ mod tests {
             altered[field] = value;
             assert!(request.check(altered, &scene).is_err(), "{field}");
         }
-        let mut altered = response;
+        let mut altered = response.clone();
         altered["nodes"][1]["parent"] = json!(1);
         assert!(request.check(altered, &scene).is_err());
 
