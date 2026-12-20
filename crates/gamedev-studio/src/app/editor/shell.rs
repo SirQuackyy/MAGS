@@ -476,6 +476,7 @@ impl StudioApp {
         let checkpoint = self.editor_checkpoint_label();
         let draft_ticket = self.local_request_ticket(cx);
         let request_references = self.request_references(cx);
+        let add_request_images = self.request_image_button(cx);
         let e = &mut self.editor;
         if main {
             if e.dock.snap.is_some() { e.refresh_snap(self.backend.studio().as_ref()); }
@@ -1108,7 +1109,7 @@ impl StudioApp {
                     field
                 })
                 .children(request_references)
-                .child(row().child(div().flex_1())
+                .child(row().flex_wrap().children(add_request_images).child(div().flex_1())
                     .when_some(draft_ticket, |d, ticket| {
                         d.child(crate::widgets::button("save-local-draft", "Save draft", crate::widgets::theme::MUTED)
                             .tooltip(super::super::perf::tip("Save text and module notes on this computer"))

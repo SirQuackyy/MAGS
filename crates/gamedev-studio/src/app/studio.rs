@@ -24,7 +24,126 @@ fn command(id: &'static str, label: impl Into<SharedString>, cmd: palette::Cmd, 
     button(id, label, MUTED).on_click(cx.listener(move |this, _, _, cx| this.run_cmd(cmd.clone(), cx)))
 }
 
+pub(super) fn request_image_path(path: &std::path::Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default();
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "tga" | "psd" | "gif" | "bmp"
+    )
+}
+
 impl StudioApp {
+    pub(super) fn request_image_button(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
+        let owner = self
+            .backend
+            .studio()
+            .filter(|owner| self.workspace_ui.owns_draft(owner))?;
+        let owner = Arc::downgrade(&owner);
+        let keyboard_owner = owner.clone();
+        let picking = self.workspace_ui.request_image_picker.is_some();
+        let label = if picking { "Choosing images…" } else { "Add images" };
+        Some(
+            button("pick-request-images", label, MUTED)
+                .tab_index(0)
+                .focus(|style| style.border_color(rgb(TEXT)))
+                .tooltip(super::perf::tip("Choose reference images to include with this request"))
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    app.pick_request_images(&owner, window, cx);
+                }))
+                .on_key_down(cx.listener(move |app, event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "enter"
+                        && event.keystroke.modifiers == Default::default()
+                        && !event.prefer_character_input
+                        && window.pending_input().is_none()
+                    {
+                        cx.stop_propagation();
+                        if !event.is_held {
+                            app.pick_request_images(&keyboard_owner, window, cx);
+                        }
+                    }
+                })),
+        )
+    }
+
+    fn pick_request_images(
+        &mut self,
+        expected_owner: &std::sync::Weak<studio_core::engine::Studio>,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !window.is_window_active()
+            || cx.active_window() != Some(window.window_handle())
+            || window.pending_input().is_some()
+            || self.workspace_ui.request_image_picker.is_some()
+            || (self.editor_visible() && !self.editor_unobstructed())
+        {
+            return;
+        }
+        let Some(studio) = self.backend.studio().filter(|s| self.workspace_ui.owns_draft(s))
+        else {
+            return;
+        };
+        let owner = Arc::downgrade(&studio);
+        if !expected_owner.ptr_eq(&owner) {
+            return;
+        }
+        let picker = Arc::new(());
+        self.workspace_ui.request_image_picker = Some(picker.clone());
+        let result = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Add reference images".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = result.await;
+            let _ = this.update(cx, move |app, cx| {
+                if !app
+                    .workspace_ui
+                    .request_image_picker
+                    .as_ref()
+                    .is_some_and(|active| Arc::ptr_eq(active, &picker))
+                {
+                    return;
+                }
+                app.workspace_ui.request_image_picker = None;
+                cx.notify();
+                if !app.backend.studio().is_some_and(|s| {
+                    owner.ptr_eq(&Arc::downgrade(&s)) && app.workspace_ui.owns_draft(&s)
+                }) {
+                    return;
+                }
+                match result {
+                    Ok(Ok(Some(paths))) => {
+                        let mut ignored = 0;
+                        for path in paths {
+                            if !request_image_path(&path) {
+                                ignored += 1;
+                            } else if !app.attachments.contains(&path) {
+                                app.attachments.push(path);
+                            }
+                        }
+                        if ignored > 0 {
+                            app.backend.log(Level::Warn, "request", format!(
+                                "{ignored} selected file(s) were skipped. Choose PNG, JPEG, WebP, TGA, PSD, GIF or BMP."
+                            ));
+                        }
+                    }
+                    Ok(Ok(None)) => {}
+                    _ => app.backend.log(Level::Warn, "request", "Could not open the image chooser."),
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub(super) fn top_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         use palette::Cmd;
         let project = self.workspace_switcher(cx);
@@ -177,6 +296,7 @@ impl StudioApp {
         form.child(div().flex().flex_wrap().items_center().gap_2()
             .child(primary("send", if manual { "Plan workflow" } else { "Start request" }, ACCENT).on_click(cx.listener(|this, _, _, cx| this.run_cmd(Cmd::Send, cx))))
             .when(!manual && self.attachments.is_empty(), |d| d.child(command("quick", "Quick edit", Cmd::QuickEdit, cx)))
+            .children(self.request_image_button(cx))
             .child(command("queue", "Save to backlog", Cmd::Enqueue, cx))
             .when_some(self.local_request_ticket(cx), |d, ticket| {
                 d.child(command("save-local-draft", "Save draft", Cmd::SaveLocalDraft(ticket), cx)
@@ -185,7 +305,7 @@ impl StudioApp {
             .child(div().flex_1()).child(mic))
             .child(hint(if manual { "Select a step to edit its instructions. Move it earlier with ← or remove it with ×." } else if self.attachments.is_empty() {
                 "AI chooses relevant modules. Quick edit skips planning. Drop images here for reference."
-            } else { "Images are included with your request. Click a filename to remove it." }))
+            } else { "Use the remove button on an image to leave it out of the request." }))
     }
 
     pub(super) fn project_actions(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
