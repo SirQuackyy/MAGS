@@ -1181,14 +1181,16 @@ impl Db {
 
     /// Append a request to the end of the backlog.
     pub fn backlog_add(&self, prompt: &str, labels: &[String], refs: &[PathBuf], priority: i64) -> Result<i64> {
-        self.with(|c| {
-            let pos: i64 = c.query_row("SELECT COALESCE(MAX(position),0)+1 FROM backlog", [], |r| r.get(0))?;
-            c.execute(
-                "INSERT INTO backlog(position,prompt,labels,refs,priority,status,created_ms) VALUES(?1,?2,?3,?4,?5,'queued',?6)",
-                params![pos, prompt, serde_json::to_string(labels).unwrap(), serde_json::to_string(refs).unwrap(), priority.clamp(1, 5), now_ms()],
-            )?;
-            Ok(c.last_insert_rowid())
-        })
+        self.with(|c| Self::backlog_insert(c, prompt, labels, refs, priority))
+    }
+
+    pub(crate) fn backlog_insert(c: &Connection, prompt: &str, labels: &[String], refs: &[PathBuf], priority: i64) -> rusqlite::Result<i64> {
+        let pos: i64 = c.query_row("SELECT COALESCE(MAX(position),0)+1 FROM backlog", [], |r| r.get(0))?;
+        c.execute(
+            "INSERT INTO backlog(position,prompt,labels,refs,priority,status,created_ms) VALUES(?1,?2,?3,?4,?5,'queued',?6)",
+            params![pos, prompt, serde_json::to_string(labels).unwrap(), serde_json::to_string(refs).unwrap(), priority.clamp(1, 5), now_ms()],
+        )?;
+        Ok(c.last_insert_rowid())
     }
 
     /// Every backlog item in queue order.

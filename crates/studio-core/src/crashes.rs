@@ -1174,6 +1174,45 @@ pub fn link_backlog(db: &Db, signature: &str, backlog_id: i64) -> Result<()> {
     db.with(|c| c.execute("UPDATE crash_groups SET backlog_id=?2, status='filed' WHERE signature=?1", params![signature, backlog_id]).map(|_| ()))
 }
 
+/// Queue and link one open crash in the same write transaction.
+pub(crate) fn queue_bug(db: &Db, signature: &str) -> Result<Option<(i64, CrashGroup)>> {
+    ensure_schema(db)?;
+    db.with(|conn| {
+        let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+        let group = tx.query_row(
+            &format!("SELECT {GROUP_COLS} FROM crash_groups WHERE signature=?1 AND status='open' AND backlog_id IS NULL"),
+            [signature], row_to_group,
+        ).optional()?;
+        let Some(group) = group else { return Ok(None) };
+        let (prompt, labels, priority) = bug_request(&group);
+        let id = Db::backlog_insert(&tx, prompt.trim(), &labels, &[], priority)?;
+        tx.execute(
+            "UPDATE crash_groups SET backlog_id=?2, status='filed' WHERE signature=?1",
+            params![signature, id],
+        )?;
+        tx.commit()?;
+        Ok(Some((id, group)))
+    })
+}
+
+/// Ignore only a group still open and unfiled when the action executes.
+pub fn ignore_open(db: &Db, signature: &str) -> Result<bool> {
+    ensure_schema(db)?;
+    db.with(|c| c.execute(
+        "UPDATE crash_groups SET status='ignored' WHERE signature=?1 AND status='open' AND backlog_id IS NULL",
+        [signature],
+    ).map(|count| count == 1))
+}
+
+/// Reopen an ignored group and preserve any previously filed bug.
+pub fn reopen_ignored(db: &Db, signature: &str) -> Result<bool> {
+    ensure_schema(db)?;
+    db.with(|c| c.execute(
+        "UPDATE crash_groups SET status=CASE WHEN backlog_id IS NULL THEN 'open' ELSE 'filed' END WHERE signature=?1 AND status='ignored'",
+        [signature],
+    ).map(|count| count == 1))
+}
+
 /// Backlog request for a group: `(prompt, labels, priority)`.
 pub fn bug_request(g: &CrashGroup) -> (String, Vec<String>, i64) {
     let mut p = format!("Fix crash: {}\n\n", g.title);
@@ -1469,6 +1508,32 @@ SymInit: Symbol-SearchPath: 'C:/Games/SkyRunner', symOptions: 534, UserName: 'te
         set_status(&db, &audio.signature, "ignored").unwrap();
         assert_eq!(groups(&db, Some("open")).unwrap().len(), 0);
         assert!(set_status(&db, &audio.signature, "bogus").is_err());
+    }
+
+    #[test]
+    fn concurrent_filing_links_one_bug_and_rejects_stale_ignore() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("crashes.sqlite");
+        let db = Db::open(&path).unwrap();
+        let reports = parse_unity_log(PLAYER_LOG_WIN, "Player.log", 1, false);
+        ingest(&db, &reports).unwrap();
+        let signature = signature(&reports[0]);
+        let peer = Db::open(&path).unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let results = std::thread::scope(|scope| {
+            let from_peer = scope.spawn(|| {
+                barrier.wait();
+                queue_bug(&peer, &signature).unwrap()
+            });
+            barrier.wait();
+            [queue_bug(&db, &signature).unwrap(), from_peer.join().unwrap()]
+        });
+        let filed: Vec<_> = results.into_iter().flatten().collect();
+        assert_eq!(filed.len(), 1);
+        assert_eq!(db.backlog_items().unwrap().len(), 1);
+        assert!(!ignore_open(&peer, &signature).unwrap());
+        let group = group(&peer, &signature).unwrap().unwrap();
+        assert_eq!((group.backlog_id, group.status.as_str()), (Some(filed[0].0), "filed"));
     }
 
     #[test]

@@ -1242,6 +1242,15 @@ impl Studio {
         Ok(id)
     }
 
+    pub fn enqueue_crash_bug(&self, signature: &str) -> Result<Option<(i64, crate::crashes::CrashGroup)>> {
+        let filed = crate::crashes::queue_bug(&self.db, signature)?;
+        if filed.is_some() {
+            self.emit(StudioEvent::BacklogChanged);
+            self.wake.notify_waiters();
+        }
+        Ok(filed)
+    }
+
     pub fn backlog(&self) -> Result<Vec<BacklogItem>> {
         self.db.backlog_items()
     }
