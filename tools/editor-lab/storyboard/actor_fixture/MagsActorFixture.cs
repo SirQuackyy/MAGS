@@ -23,6 +23,10 @@ public static class MagsActorFixture
     const string Folder = "Assets/MagsActorFixture";
     const string ScenePath = Folder + "/Beacon.unity";
     const string Controller = Folder + "/Beacon.controller";
+    const string ContactClip = Folder + "/Foot contact.anim";
+    const string Foot = "LeftFoot";
+    const float ContactTime = 0.375f;
+    const float RestHeight = 0.25f;
     static readonly string[] Inputs = {
         ".mags-disposable", ".mags-timeline-issued", "Assets/Editor/PierLab.cs", North, North + ".meta",
         Timeline, Timeline + ".meta", "Design/cutscenes/MagsPierCues.toml", "Assets/MagsPierCues/Bell.wav",
@@ -35,7 +39,7 @@ public static class MagsActorFixture
     {
         public string ticket = null, rootHash = null, script = null;
         public string[] hashes = null;
-        public bool blends = false;
+        public bool blends = false, contact = false;
     }
 
     [Serializable]
@@ -44,6 +48,14 @@ public static class MagsActorFixture
         public string ticket, scene, controller, target, sceneHash, controllerHash;
         public int pid;
         public bool clean, blends;
+        public ContactReceipt contact;
+    }
+
+    [Serializable]
+    sealed class ContactReceipt
+    {
+        public string clip, clipHash, clipGuid, bone;
+        public float timeSeconds, before, contact, after, restored;
     }
 
     static void Need(bool ok, string why)
@@ -93,6 +105,63 @@ public static class MagsActorFixture
             "changed fixture inputs or bridge");
     }
 
+    static EditorCurveBinding FootHeight() =>
+        EditorCurveBinding.FloatCurve(Foot, typeof(Transform), "m_LocalPosition.y");
+
+    static AnimationClip CreateContactClip()
+    {
+        var clip = new AnimationClip { name = "Foot contact", frameRate = 24f };
+        var height = new AnimationCurve(
+            new Keyframe(0f, RestHeight),
+            new Keyframe(ContactTime, 0f),
+            new Keyframe(0.75f, RestHeight));
+        AnimationUtility.SetEditorCurve(clip, FootHeight(), height);
+        AssetDatabase.CreateAsset(clip, ContactClip);
+        AssetDatabase.SaveAssetIfDirty(clip);
+        return clip;
+    }
+
+    static ContactReceipt VerifyContact(Scene scene, Animator animator, AnimatorState state)
+    {
+        var clip = state.motion as AnimationClip;
+        var foot = animator.transform.Find(Foot);
+        Need(clip && foot && AssetDatabase.GetAssetPath(clip) == ContactClip &&
+            clip.frameRate == 24f && clip.length == 0.75f && !EditorUtility.IsDirty(clip) &&
+            !AnimationMode.InAnimationMode() && foot.localPosition.y == RestHeight,
+            "unexpected animation source or rig");
+        var keys = AnimationUtility.GetEditorCurve(clip, FootHeight())?.keys;
+        Need(keys != null && keys.Select(k => k.time).SequenceEqual(new[] { 0f, ContactTime, 0.75f }) &&
+            keys.Select(k => k.value).SequenceEqual(new[] { RestHeight, 0f, RestHeight }),
+            "wrong saved contact key");
+        float Sample(float time)
+        {
+            AnimationMode.BeginSampling();
+            try
+            {
+                AnimationMode.SampleAnimationClip(animator.gameObject, clip, time);
+                return foot.localPosition.y;
+            }
+            finally { AnimationMode.EndSampling(); }
+        }
+        var receipt = new ContactReceipt {
+            clip = ContactClip, clipHash = Hash(ContactClip), clipGuid = AssetDatabase.AssetPathToGUID(ContactClip),
+            bone = Foot, timeSeconds = ContactTime
+        };
+        AnimationMode.StartAnimationMode();
+        try
+        {
+            receipt.before = Sample(0.25f);
+            receipt.contact = Sample(ContactTime);
+            receipt.after = Sample(0.5f);
+        }
+        finally { AnimationMode.StopAnimationMode(); }
+        receipt.restored = foot.localPosition.y;
+        Need(receipt.before > 0f && Mathf.Abs(receipt.contact) < 0.00001f && receipt.after > 0f &&
+            receipt.restored == RestHeight && !scene.isDirty && receipt.clipHash == Hash(ContactClip),
+            "failed to sample and restore contact");
+        return receipt;
+    }
+
     public static void BuildFixture()
     {
         string root = new DirectoryInfo(Application.dataPath).Parent.FullName.Replace('\\', '/');
@@ -139,6 +208,7 @@ public static class MagsActorFixture
         controller.AddParameter("Powered", AnimatorControllerParameterType.Bool);
         var graph = controller.layers.Single().stateMachine;
         var idle = graph.AddState("Idle");
+        if (intent.contact) idle.motion = CreateContactClip();
         graph.defaultState = idle;
         var edge = idle.AddTransition(graph.AddState("Lit"));
         edge.hasExitTime = false;
@@ -160,6 +230,12 @@ public static class MagsActorFixture
         var beacon = new GameObject("Beacon", typeof(Animator));
         beacon.transform.SetParent(pier.transform, false);
         beacon.GetComponent<Animator>().runtimeAnimatorController = controller;
+        if (intent.contact)
+        {
+            var foot = new GameObject(Foot);
+            foot.transform.SetParent(beacon.transform, false);
+            foot.transform.localPosition = Vector3.up * RestHeight;
+        }
         Absent(ScenePath);
         Absent(ScenePath + ".meta");
         Need(EditorSceneManager.SaveScene(scene, ScenePath) && !scene.isDirty, "could not save the new scene");
@@ -188,9 +264,10 @@ public static class MagsActorFixture
             ? route.hasFixedDuration && route.duration == 0.25f && route.orderedInterruption &&
                 route.interruptionSource == TransitionInterruptionSource.DestinationThenSource && route.offset == 0.125f
             : route.duration == 0, "wrong saved blend settings");
+        var contact = intent.contact ? VerifyContact(saved, animator, first) : null;
         CheckInputs(intent);
         var ready = new Receipt {
-            blends = intent.blends,
+            blends = intent.blends, contact = contact,
             ticket = intent.ticket, pid = System.Diagnostics.Process.GetCurrentProcess().Id,
             scene = ScenePath, controller = Controller, target = "Pier/Beacon", clean = true,
             sceneHash = Hash(ScenePath), controllerHash = Hash(Controller)

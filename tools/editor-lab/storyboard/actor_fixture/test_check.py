@@ -77,8 +77,8 @@ class ActorFixtureGuards(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             fixture.verify(self.lab, self.pid)
 
-    def sample(self, blends=False):
-        token = fixture.prepare(self.lab, blends)
+    def sample(self, blends=False, contact=False):
+        token = fixture.prepare(self.lab, blends, contact)
         record = self.lab / fixture.RECORD
         (record / "issued").write_text(token)
         (self.lab / fixture.FOLDER).mkdir()
@@ -89,6 +89,14 @@ class ActorFixtureGuards(unittest.TestCase):
         ready = dict(ticket=token, pid=self.pid, blends=blends, scene=fixture.SCENE, target=fixture.TARGET,
                      controller=fixture.CONTROLLER, clean=True, sceneHash=fixture.digest(self.lab / fixture.SCENE),
                      controllerHash=fixture.digest(self.lab / fixture.CONTROLLER))
+        if contact:
+            path = self.lab / fixture.CONTACT
+            path.write_bytes(b"opaque clip")
+            guid = "f" * 32
+            (self.lab / (fixture.CONTACT + ".meta")).write_text(f"guid: {guid}\n")
+            ready["contact"] = dict(clip=fixture.CONTACT, clipHash=fixture.digest(path),
+                                    clipGuid=guid, bone="LeftFoot", timeSeconds=0.375,
+                                    before=0.07, contact=0, after=0.07, restored=0.25)
         (record / "ready.json").write_text(json.dumps(ready))
         hb = self.lab / "Library/AgentBridge/heartbeat.json"
         hb.parent.mkdir(parents=True)
@@ -108,6 +116,22 @@ class ActorFixtureGuards(unittest.TestCase):
             path.write_text(json.dumps({**result, "blends": bad}))
             with self.assertRaises(RuntimeError):
                 fixture.verify(self.lab, self.pid)
+
+    def test_contact_receipt_requires_exact_key_and_current_clip_with_matching_metadata(self):
+        self.sample(contact=True)
+        path = self.lab / fixture.RECORD / "ready.json"
+        result = json.loads(path.read_text())
+        self.assertEqual(fixture.verify(self.lab, self.pid)["contact"], result["contact"])
+        for key, bad in (("timeSeconds", 0.376), ("contact", False), ("restored", None),
+                         ("clip", fixture.SCENE), ("clipGuid", "0" * 32)):
+            changed = {**result, "contact": {**result["contact"], key: bad}}
+            path.write_text(json.dumps(changed))
+            with self.assertRaises(RuntimeError):
+                fixture.verify(self.lab, self.pid)
+        path.write_text(json.dumps(result))
+        (self.lab / fixture.CONTACT).write_bytes(b"replaced")
+        with self.assertRaises(RuntimeError):
+            fixture.verify(self.lab, self.pid)
 
     def test_verification_only_reads_and_checks_identity_and_receipt(self):
         heartbeat = self.sample()

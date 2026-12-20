@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import time
 import uuid
 
@@ -27,6 +28,7 @@ SCRIPT = "Assets/Editor/MagsActorFixture.cs"
 FOLDER = "Assets/MagsActorFixture"
 SCENE = FOLDER + "/Beacon.unity"
 CONTROLLER = FOLDER + "/Beacon.controller"
+CONTACT = FOLDER + "/Foot contact.anim"
 TARGET = "Pier/Beacon"
 
 
@@ -68,8 +70,8 @@ def inputs(root):
     return before
 
 
-def prepare(root, blends=False):
-    need(type(blends) is bool, "Invalid blend fixture request")
+def prepare(root, blends=False, contact=False):
+    need(type(blends) is bool and type(contact) is bool, "Invalid actor fixture request")
     before = inputs(root)
     fresh(root, "Temp/UnityLockfile")
     heartbeat = checked(root, "Library/AgentBridge/heartbeat.json")
@@ -82,13 +84,27 @@ def prepare(root, blends=False):
     code = HERE / Path(SCRIPT).name
     ticket = uuid.uuid4().hex
     intent = dict(ticket=ticket, rootHash=encoded_hash(root.as_posix()), hashes=before,
-                  script=digest(code), blends=blends)
+                  script=digest(code), blends=blends, contact=contact)
     folder.mkdir(mode=0o700)
     with (folder / "prepared.json").open("x", encoding="utf-8") as stream:
         json.dump(intent, stream)
     with (root / SCRIPT).open("xb") as stream:
         stream.write(code.read_bytes())
     return ticket
+
+
+def verify_contact(root, data):
+    need(isinstance(data, dict) and data.get("clip") == CONTACT
+         and data.get("bone") == "LeftFoot", "Missing or wrong saved contact clip")
+    guid = data.get("clipGuid", "")
+    need(isinstance(guid, str) and re.fullmatch("[0-9a-f]{32}", guid)
+         and f"guid: {guid}" in checked(root, CONTACT + ".meta").read_text().splitlines()
+         and data.get("clipHash") == digest(checked(root, CONTACT)), "Changed saved contact clip")
+    need(data.get("timeSeconds") == 0.375 and data.get("restored") == 0.25
+         and all(type(data.get(k)) in (int, float) for k in ("before", "contact", "after"))
+         and 0 < data["before"] < 0.25 and abs(data["contact"]) < 0.00001
+         and 0 < data["after"] < 0.25, "Wrong contact time, sample or restored pose")
+    return data
 
 
 def verify(root, pid):
@@ -104,6 +120,8 @@ def verify(root, pid):
     blends = intent.get("blends", False)
     need(type(blends) is bool and result.get("blends", False) is blends,
          "Wrong blend fixture receipt")
+    contact = intent.get("contact", False)
+    need(type(contact) is bool, "Wrong contact fixture intent")
     need(uuid.UUID(hex=ticket).hex == ticket and checked(root, RECORD + "/issued").read_text() == ticket
          and intent["rootHash"] == encoded_hash(root.as_posix()) and intent["hashes"] == before
          and intent["script"] == digest(checked(root, SCRIPT)) == digest(HERE / Path(SCRIPT).name),
@@ -121,9 +139,12 @@ def verify(root, pid):
          and 0 <= time.time_ns() // 1_000_000 - heartbeat["utcMs"] < 6000
          and all(heartbeat[k] is False for k in ("isCompiling", "isPlaying", "isUpdating"))
          and heartbeat["busyJobId"] is None, "Wrong, stale or busy Editor")
-    return dict(scope="saved fixture and fresh Editor heartbeat", pid=pid, blends=blends,
-                request=dict(target=TARGET, scenePath=SCENE), inputsUnchanged=True,
-                sceneHash=result["sceneHash"], controllerHash=result["controllerHash"])
+    verified = dict(scope="saved fixture and fresh Editor heartbeat", pid=pid, blends=blends,
+                    request=dict(target=TARGET, scenePath=SCENE), inputsUnchanged=True,
+                    sceneHash=result["sceneHash"], controllerHash=result["controllerHash"])
+    if contact:
+        verified["contact"] = verify_contact(root, result.get("contact"))
+    return verified
 
 
 if __name__ == "__main__":
@@ -132,11 +153,12 @@ if __name__ == "__main__":
     cli.add_argument("root", type=Path)
     cli.add_argument("--pid", type=int)
     cli.add_argument("--blends", action="store_true", help="Prepare the ordered blend replay variant")
+    cli.add_argument("--contact", action="store_true", help="Prepare and sample a saved foot contact key")
     args = cli.parse_args()
-    if args.blends and args.action != "prepare":
-        cli.error("--blends is a preparation option")
+    if (args.blends or args.contact) and args.action != "prepare":
+        cli.error("--blends and --contact are preparation options")
     lab = args.root.absolute()
     if args.action == "prepare":
-        print(prepare(lab, args.blends))
+        print(prepare(lab, args.blends, args.contact))
     else:
         print(json.dumps(verify(lab, args.pid)))

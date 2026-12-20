@@ -96,3 +96,18 @@ steps use the in-memory cue draft. The verifier checks unchanged script,
 scene, controller and source trees after replay. This checks authored
 settings and their display. It does not run an Animator or predict
 which interruption wins during playback.
+
+## Verify a saved contact pose
+
+Prepare a fresh clone using `--contact` with the same guarded launch and
+verification steps. This variant binds a saved 24 fps clip to the controller's
+Idle state. The left foot reaches the floor at 0.375 seconds, nine frames into
+the clip. After reopening the scene, the Editor samples the foot before, at
+and after that exact key, exits Animation mode and checks the restored
+transform and clean scene. The verifier records the exact clip path, GUID,
+SHA-256 and sampled heights. A changed clip or metadata invalidates the receipt.
+
+The variant checks attached Editor sampling using a saved Animator binding.
+To accept the desktop review workflow, exercise the matching clip and feedback
+in MAGS separately. A receipt from this fixture does not establish a desktop
+tab switch, transition playback or final display timing.
