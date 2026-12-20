@@ -1036,28 +1036,18 @@ fn ring(w: usize, h: usize, tw: usize, spans: &[(usize, usize)]) -> (Vec<String>
 }
 
 impl crate::engine::Studio {
-    fn vehicles_bridge(&self) -> Result<crate::unity::UnityBridge> {
-        let cfg = self.config();
-        let mut b = crate::unity::UnityBridge::new(&self.paths.root, cfg.unity.editor_path.clone());
-        b.eval_cli = cfg.unity.eval_cli.clone();
-        if !b.is_online() {
-            bail!("open the project in Unity first (vehicle profiles are written by the Editor bridge)");
-        }
-        Ok(b)
-    }
-
     /// Create or update the VehicleProfile asset (and optionally assign it to a controller).
     pub async fn vehicle_profile_apply(&self, p: &VehicleProfile, path: Option<&str>, assign_to: Option<&str>) -> Result<Value> {
-        let b = self.vehicles_bridge()?;
-        let opts = crate::unity::CallOptions { timeout: std::time::Duration::from_secs(30), role: "studio".into(), allow_batch: false };
-        b.call("vehicle_profile_apply", apply_request(p, path, assign_to), &opts).await?.into_result()
+        let session = crate::editor_session::EditorSession::attach(&self.paths.root).await?;
+        session.reconcile_pending_writes()?;
+        session.request("vehicle_profile_apply", apply_request(p, path, assign_to)).await
     }
 
     /// Build a test track blockout in the open Editor (`level_build`).
     pub async fn vehicle_test_track_build(&self, t: &TestTrack, scene_path: Option<&str>) -> Result<Value> {
-        let b = self.vehicles_bridge()?;
-        let opts = crate::unity::CallOptions { timeout: std::time::Duration::from_secs(120), role: "studio".into(), allow_batch: false };
-        b.call("level_build", track_build_request(t, scene_path), &opts).await?.into_result()
+        let session = crate::editor_session::EditorSession::attach(&self.paths.root).await?;
+        session.reconcile_pending_writes()?;
+        session.request("level_build", track_build_request(t, scene_path)).await
     }
 }
 

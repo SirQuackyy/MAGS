@@ -288,7 +288,8 @@ impl EditorSession {
             timeout: Duration::from_secs(match name {
                 // Unity's modal destination chooser waits for the user on the main thread.
                 "editor_objects" if dialog => SAVE_DIALOG_SECONDS,
-                "run_tests" => 120,
+                "run_tests" | "level_build" => 120,
+                "feel_profile_apply" | "vehicle_profile_apply" => 30,
                 "lighting_study" if args["op"] == "compare" => 40,
                 "lighting_bake_reviewed" if args["op"] == "start" => 3600,
                 "lighting_bake_reviewed" => 30,

@@ -322,7 +322,14 @@ mod tests {
             pid: 71,
             epoch: Some("shown".into()),
             version: "fixture".into(),
-            commands: ["editor_objects", "lighting_study", "build_scene_order"]
+            commands: [
+                "editor_objects",
+                "lighting_study",
+                "build_scene_order",
+                "feel_profile_apply",
+                "vehicle_profile_apply",
+                "level_build",
+            ]
                 .map(String::from)
                 .into_iter()
                 .collect(),
@@ -343,6 +350,9 @@ mod tests {
             ("editor_objects", json!({"action":"assetMove"})),
             ("lighting_study", json!({"op":"apply"})),
             ("build_scene_order", json!({})),
+            ("feel_profile_apply", json!({})),
+            ("vehicle_profile_apply", json!({})),
+            ("level_build", json!({})),
         ] {
             let failure = session.request(name, args).await.unwrap_err();
             assert_eq!(failure.to_string(), WAIT);
