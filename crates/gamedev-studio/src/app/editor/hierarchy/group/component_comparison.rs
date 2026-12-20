@@ -121,7 +121,8 @@ pub(super) fn panel(app: &StudioApp, group: &Value, selected: usize, cx: &mut Co
         if let Some(state) = item.state() {
             line = line.child(label(state));
         }
-        let line = line.children(super::boolean::panel(app, item.type_name, cx))
+        let line = line.children(super::boolean::panel(app, item.type_name, Some(item.assembly), cx))
+            .children(super::boolean::panel(app, item.type_name, None, cx))
             .id(("group-component-row", index));
         #[cfg(debug_assertions)]
         let line = match index {

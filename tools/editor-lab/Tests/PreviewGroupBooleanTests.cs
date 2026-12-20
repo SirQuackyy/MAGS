@@ -169,4 +169,42 @@ public sealed class PreviewGroupBooleanTests
         Undo.PerformUndo();
         Assert.That(a.useGravity && b.useGravity);
     }
+    [UnityTest]
+    public IEnumerator ComponentHeaderReviewsMixedRendererStateAndUndoesOnlyTheExactTargets()
+    {
+        var a = first.AddComponent<MeshRenderer>();
+        var b = second.AddComponent<MeshRenderer>();
+        var untouched = neighbor.AddComponent<MeshRenderer>();
+        b.enabled = false;
+        foreach (var item in Updates(4)) yield return item;
+
+        JObject EnabledRequest(Type type)
+        {
+            var request = Request(type, "enabled", true);
+            request["assembly"] = type.Assembly.GetName().Name;
+            return request;
+        }
+
+        var wrongAssembly = EnabledRequest(typeof(MeshRenderer));
+        wrongAssembly["assembly"] = "Unrelated.Assembly";
+        Reject(wrongAssembly);
+        Reject(EnabledRequest(typeof(Transform)));
+
+        var cancel = Review(EnabledRequest(typeof(MeshRenderer)), "cancel");
+        Assert.That((bool)Run(cancel)["cancelled"]);
+        Assert.That(a.enabled && !b.enabled && untouched.enabled);
+
+        var apply = Review(EnabledRequest(typeof(MeshRenderer)), "apply");
+        var rows = (JArray)apply["targets"];
+        Assert.That((bool)rows.Single(r => (string)r["id"] == Id(first))["before"], Is.True);
+        Assert.That((bool)rows.Single(r => (string)r["id"] == Id(second))["before"], Is.False);
+        foreach (var item in Updates(3)) yield return item;
+        Assert.That((int)Run(apply)["changed"], Is.EqualTo(1));
+        Assert.That(a.enabled && b.enabled && untouched.enabled);
+        Reject(apply);
+        Undo.PerformUndo();
+        Assert.That(a.enabled && !b.enabled && untouched.enabled);
+        Assert.That(neighbor.transform.localPosition, Is.EqualTo(Vector3.right));
+    }
+
 }

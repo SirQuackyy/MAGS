@@ -10,8 +10,8 @@ using Object = UnityEngine.Object;
 
 namespace Studio.AgentBridge
 {
-    // An explicit field allowlist keeps third-party drawers and arbitrary
-    // serialized paths out of multi-object writes. Unity owns all values.
+    // Only the native component header switch and named built-in properties
+    // are editable here. Unity owns the values and Undo group.
     internal static class EditorGroupBoolean
     {
         const string Stale = "The reviewed components changed or expired. Review the group again.";
@@ -62,6 +62,12 @@ namespace Studio.AgentBridge
 
         static bool Read(Component component, string path)
         {
+            if (path == null)
+            {
+                var issue = EditorInspectorEdit.ToggleIssue(component);
+                if (issue != "") throw new CliException(issue);
+                return EditorUtility.GetObjectEnabled(component) == 1;
+            }
             using (var record = new SerializedObject(component))
             using (var property = record.FindProperty(path))
             {
@@ -101,6 +107,8 @@ namespace Studio.AgentBridge
 
             string field = CliArgs.RequireStr(args, "field");
             string type = CliArgs.RequireStr(args, "type");
+            bool enabled = field == "enabled";
+            string assembly = enabled ? CliArgs.RequireStr(args, "assembly") : null;
             bool value = (bool)args["value"];
             var components = new List<Component>();
             var signatures = new List<string>();
@@ -119,11 +127,13 @@ namespace Studio.AgentBridge
                 if (slots.Length > 64 || slots.Any(component => !component))
                     throw new CliException("Resolve missing scripts or inspect this group in Unity.");
                 var matches = slots.Select((component, slot) => (component, slot))
-                    .Where(entry => entry.component.GetType().FullName == type).ToArray();
+                    .Where(entry => entry.component.GetType().FullName == type &&
+                        (assembly == null || entry.component.GetType().Assembly.GetName().Name == assembly))
+                    .ToArray();
                 if (matches.Length != 1)
                     throw new CliException("Review objects with one matching component each.");
                 var (component, slot) = matches[0];
-                string path = PathFor(field, component.GetType());
+                string path = enabled ? null : PathFor(field, component.GetType());
                 if (EditorInspectorEdit.ComponentIssue(component) != "" ||
                     PrefabUtility.GetPrefabInstanceStatus(go) == PrefabInstanceStatus.MissingAsset ||
                     PrefabUtility.IsPartOfImmutablePrefab(component))
@@ -189,9 +199,9 @@ namespace Studio.AgentBridge
                     throw new CliException(Stale);
             }
             Verify();
-            string path = PathFor(shown.Field, shown.Components[0].GetType());
-            var changed = shown.Components.Where((_, i) => (bool)shown.Targets[i]["before"] != shown.Value)
-                .Cast<Object>().ToArray();
+            bool enabled = shown.Field == "enabled";
+            string path = enabled ? null : PathFor(shown.Field, shown.Components[0].GetType());
+            var changed = shown.Components.Where((_, i) => (bool)shown.Targets[i]["before"] != shown.Value).ToArray();
             var scene = shown.Components[0].gameObject.scene;
             void Readback()
             {
@@ -199,9 +209,22 @@ namespace Studio.AgentBridge
                     shown.Components.Any(component => component.gameObject.scene != scene || Read(component, path) != shown.Value))
                     throw new CliException("Unity did not confirm the reviewed component values.");
             }
-            EditorInspectorEdit.GroupChange(shown.Components[0].gameObject,
-                shown.Field == "isTrigger" ? "MAGS Edit Selected Collider Triggers" : "MAGS Edit Selected Rigidbody Gravity",
-                () =>
+            string label = enabled ? "MAGS Toggle Selected " + shown.Components[0].GetType().Name :
+                shown.Field == "isTrigger" ? "MAGS Edit Selected Collider Triggers" : "MAGS Edit Selected Rigidbody Gravity";
+            EditorInspectorEdit.GroupChange(shown.Components[0].gameObject, label, () =>
+            {
+                if (enabled)
+                {
+                    Undo.RecordObjects(changed, label);
+                    foreach (var component in changed)
+                    {
+                        if (!component || Read(component, path) == shown.Value) throw new CliException(Stale);
+                        EditorUtility.SetObjectEnabled(component, shown.Value);
+                        if (PrefabUtility.IsPartOfPrefabInstance(component))
+                            PrefabUtility.RecordPrefabInstancePropertyModifications(component);
+                    }
+                }
+                else
                 {
                     using (var record = new SerializedObject(changed))
                     using (var property = record.FindProperty(path))
@@ -213,8 +236,9 @@ namespace Studio.AgentBridge
                         property.boolValue = shown.Value;
                         if (!record.ApplyModifiedProperties()) throw new CliException("Unity rejected the group edit.");
                     }
-                    Readback();
-                }, Readback, Verify);
+                }
+                Readback();
+            }, Readback, Verify);
             return new JObject
             {
                 ["applied"] = true, ["field"] = shown.Field, ["value"] = shown.Value,

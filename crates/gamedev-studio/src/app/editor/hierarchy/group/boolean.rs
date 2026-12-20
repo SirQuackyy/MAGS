@@ -27,8 +27,19 @@ fn field_for(type_name: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
-fn request(e: &Editor, type_name: &str, value: bool) -> Option<Value> {
-    let (field, _) = field_for(type_name)?;
+fn request(
+    e: &Editor,
+    type_name: &str,
+    assembly: Option<&str>,
+    field: &str,
+    value: bool,
+) -> Option<Value> {
+    let enabled = field == "enabled";
+    if enabled {
+        assembly.filter(|name| !name.is_empty())?;
+    } else if assembly.is_some() || field_for(type_name)?.0 != field {
+        return None;
+    }
     let s = &e.state;
     let group = &s["selectionGroup"];
     let rows = members(s);
@@ -36,6 +47,7 @@ fn request(e: &Editor, type_name: &str, value: bool) -> Option<Value> {
         || !e.modern
         || e.tree.limited
         || s["editGroupBoolean"] != 1
+        || (enabled && s["editGroupEnabled"] != 1)
         || s["playing"] != false
         || !s["selection"].is_null()
         || !group["reason"].is_null()
@@ -58,13 +70,20 @@ fn request(e: &Editor, type_name: &str, value: bool) -> Option<Value> {
     let mut matching = comparison["types"]
         .as_array()?
         .iter()
-        .filter(|r| r["type"] == type_name);
+        .filter(|r| r["type"] == type_name && assembly.is_none_or(|name| r["assembly"] == name));
     let component = matching.next()?;
     if matching.next().is_some()
         || component["min"] != 1
         || component["max"] != 1
         || component["objects"].as_u64() != Some(n)
         || component["total"].as_u64() != Some(n)
+        || (enabled
+            && (component["withoutToggle"] != 0
+                || component["enabled"]
+                    .as_u64()?
+                    .checked_add(component["disabled"].as_u64()?)?
+                    != n
+                || component[if value { "disabled" } else { "enabled" }].as_u64()? == 0))
     {
         return None;
     }
@@ -81,10 +100,26 @@ fn request(e: &Editor, type_name: &str, value: bool) -> Option<Value> {
         }
         expected.push(id);
     }
-    Some(json!({
+    let mut args = json!({
         "action":OP,"stage":"review","id":null,"expectedEpoch":s["epoch"],"revision":s["revision"],
         "treeRevision":e.tree_revision,"type":type_name,"field":field,"value":value,"expected":expected
-    }))
+    });
+    if let Some(name) = assembly {
+        args["assembly"] = json!(name);
+    }
+    Some(args)
+}
+
+fn current_request(e: &Editor, args: &Value) -> bool {
+    request(
+        e,
+        args["type"].as_str().unwrap_or_default(),
+        args["assembly"].as_str(),
+        args["field"].as_str().unwrap_or_default(),
+        args["value"].as_bool().unwrap_or_default(),
+    )
+    .as_ref()
+        == Some(args)
 }
 
 fn target_count(args: &Value, targets: &Value) -> Option<usize> {
@@ -112,12 +147,7 @@ impl Review {
         Arc::ptr_eq(&self.owner, &e.keys)
             && self.snapshot == e.tree.snapshot
             && Instant::now() < self.expires
-            && self.request["type"]
-                .as_str()
-                .zip(self.request["value"].as_bool())
-                .and_then(|(name, value)| request(e, name, value))
-                .as_ref()
-                == Some(&self.request)
+            && current_request(e, &self.request)
     }
     fn current(&self, e: &Editor, window: gpui::AnyWindowHandle) -> bool {
         self.window == window && self.valid(e)
@@ -135,7 +165,7 @@ impl Editor {
                 || !token.bytes().all(|b| b.is_ascii_hexdigit())
                 || reply["field"] != args["field"]
                 || reply["value"] != args["value"]
-                || request(self, args["type"].as_str()?, args["value"].as_bool()?)?.ne(args)
+                || !current_request(self, args)
             {
                 return None;
             }
@@ -174,7 +204,34 @@ fn applied(args: &Value, state: &Value) -> bool {
         .map(Vec::as_slice)
         .unwrap_or_default();
     let rows = members(state);
+    let confirmed_enabled = || {
+        let comparison = &state["selectionGroup"]["componentComparison"];
+        let Some(types) = comparison["types"].as_array() else {
+            return false;
+        };
+        if comparison["limited"] != false {
+            return false;
+        }
+        let mut matching = types
+            .iter()
+            .filter(|row| row["type"] == args["type"] && row["assembly"] == args["assembly"]);
+        let Some(row) = matching.next() else {
+            return false;
+        };
+        matching.next().is_none()
+            && row["min"] == 1
+            && row["max"] == 1
+            && row["total"].as_u64() == Some(expected.len() as u64)
+            && row[if args["value"] == true {
+                "enabled"
+            } else {
+                "disabled"
+            }]
+            .as_u64()
+                == Some(expected.len() as u64)
+    };
     reply["applied"] == true
+        && (args["field"] != "enabled" || confirmed_enabled())
         && reply["field"] == args["field"]
         && reply["value"] == args["value"]
         && reply["targets"] == args["targets"]
@@ -233,12 +290,7 @@ fn action(
                     || e.capture
                     || e.drag.is_some()
                     || e.tree.pending_select.is_some()
-                    || shown["type"]
-                        .as_str()
-                        .zip(shown["value"].as_bool())
-                        .and_then(|(name, value)| request(e, name, value))
-                        .as_ref()
-                        != Some(&shown)
+                    || !current_request(e, &shown)
                 {
                     return;
                 }
@@ -286,7 +338,12 @@ fn visible_review<'a>(app: &'a StudioApp, cx: &gpui::App) -> Option<&'a Arc<Revi
 pub(super) fn review_panel(app: &StudioApp, cx: &mut Context<StudioApp>) -> Option<Div> {
     let e = &app.editor;
     let review = visible_review(app, cx)?;
-    let (_, label_text) = field_for(review.request["type"].as_str()?)?;
+    let type_name = review.request["type"].as_str()?;
+    let label_text = if review.request["field"] == "enabled" {
+        format!("{} Enabled", type_name.rsplit('.').next()?)
+    } else {
+        field_for(type_name)?.1.to_owned()
+    };
     let count = target_count(&review.request, &review.targets)?;
     let answer = if review.request["value"] == true {
         "On"
@@ -358,14 +415,33 @@ pub(super) fn review_panel(app: &StudioApp, cx: &mut Context<StudioApp>) -> Opti
     Some(body)
 }
 
-pub(super) fn panel(app: &StudioApp, type_name: &str, cx: &mut Context<StudioApp>) -> Option<Div> {
+pub(super) fn panel(
+    app: &StudioApp,
+    type_name: &str,
+    assembly: Option<&str>,
+    cx: &mut Context<StudioApp>,
+) -> Option<Div> {
     if visible_review(app, cx).is_some() {
         return None;
     }
     let e = &app.editor;
-    let (_, label_text) = field_for(type_name)?;
-    let yes = request(e, type_name, true)?;
-    let no = request(e, type_name, false)?;
+    if assembly.is_some() {
+        let mut buttons = row();
+        let mut available = false;
+        for (value, tag, title) in [
+            (false, "group-enabled-off", "Review disable"),
+            (true, "group-enabled-on", "Review enable"),
+        ] {
+            if let Some(shown) = request(e, type_name, assembly, "enabled", value) {
+                available = true;
+                buttons = buttons.child(action(e, tag, title, "review", shown, None, cx));
+            }
+        }
+        return available.then_some(buttons);
+    }
+    let (field, label_text) = field_for(type_name)?;
+    let yes = request(e, type_name, None, field, true)?;
+    let no = request(e, type_name, None, field, false)?;
     Some(
         div()
             .flex()
@@ -414,5 +490,39 @@ mod tests {
         wrong = good;
         wrong[1]["slot"] = json!(0);
         assert!(target_count(&args, &wrong).is_none());
+    }
+
+    #[test]
+    fn component_header_requires_capability_exact_assembly_and_a_change() {
+        let mut e = Editor::default();
+        e.connected = true;
+        e.modern = true;
+        e.tree_revision = json!(41);
+        let members =
+            json!([{"id":"one","scene":"P","name":"A"},{"id":"two","scene":"P","name":"B"}]);
+        e.tree.rebuild(members.as_array().unwrap(), false);
+        let component = json!({"type":"UnityEngine.MeshRenderer","assembly":"UnityEngine.CoreModule",
+            "objects":2,"min":1,"max":1,"total":2,"enabled":0,"disabled":2,"withoutToggle":0});
+        let mut lookalike = component.clone();
+        lookalike["assembly"] = json!("Custom");
+        lookalike["disabled"] = json!(0);
+        lookalike["enabled"] = json!(2);
+        e.state = json!({"epoch":"editor","treeRevision":41,"revision":38,"playing":false,
+            "selection":null,"editGroupBoolean":1,"activeScene":"P","selectionGroup":{
+            "primary":"one","count":2,"members":members,"componentComparison":{"limited":false,
+            "missingSlots":0,"types":[component,lookalike]}}});
+        let make = |e: &Editor, assembly: Option<&str>, value| {
+            request(e, "UnityEngine.MeshRenderer", assembly, "enabled", value)
+        };
+        assert!(make(&e, Some("UnityEngine.CoreModule"), true).is_none());
+        e.state["editGroupEnabled"] = json!(1);
+        assert!(make(&e, None, true).is_none());
+        assert!(make(&e, Some("UnityEngine.CoreModule"), false).is_none());
+        assert!(make(&e, Some("Custom"), true).is_none());
+        let shown = make(&e, Some("UnityEngine.CoreModule"), true).unwrap();
+        assert_eq!(shown["assembly"], "UnityEngine.CoreModule");
+        assert!(current_request(&e, &shown));
+        e.state["selectionGroup"]["componentComparison"]["types"][0]["withoutToggle"] = json!(1);
+        assert!(!current_request(&e, &shown));
     }
 }
