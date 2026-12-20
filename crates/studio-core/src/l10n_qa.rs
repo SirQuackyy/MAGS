@@ -597,7 +597,16 @@ pub fn latest_run(root: &Path) -> Option<QaRun> {
 }
 
 pub fn shot_for<'a>(run: &'a QaRun, screen: &str, locale: &str, resolution: Option<&str>) -> Option<&'a Shot> {
-    run.shots.iter().find(|s| s.screen == screen && s.locale == locale && resolution.is_none_or(|r| s.resolution == r))
+    run.shots.iter().find(|s| {
+        s.screen == screen
+            && s.locale == locale
+            && resolution.is_none_or(|r| s.resolution == r)
+            // Older runs could point different cells at the same overwritten file.
+            && !run.shots.iter().any(|other| {
+                other.png.eq_ignore_ascii_case(&s.png)
+                    && (other.screen != s.screen || other.locale != s.locale || other.resolution != s.resolution)
+            })
+    })
 }
 
 pub fn report_markdown(run: &QaRun) -> String {
@@ -778,24 +787,32 @@ pub fn offline_capture(root: &Path, run_id: &str, screens: &[Screen], locales: &
         res.warnings.push(format!("offline: {scenes} scene(s) skipped — uGUI / TextMeshPro screens are only measured in Unity"));
     }
     let opts_res: Vec<studio_media::uxml::Resolution> = resolutions.iter().map(|(w, h)| studio_media::uxml::Resolution::new(resolution_label(*w, *h), *w, *h)).collect();
-    for sc in screens.iter().filter(|s| s.kind == ScreenKind::Uxml) {
+    for (screen_index, sc) in screens.iter().enumerate().filter(|(_, s)| s.kind == ScreenKind::Uxml) {
         let path = root.join(&sc.path);
         let Ok(doc) = std::fs::read_to_string(&path) else {
             res.warnings.push(format!("{}: unreadable", sc.path));
             continue;
         };
-        for (locale, texts) in locales {
+        for (locale_index, (locale, texts)) in locales.iter().enumerate() {
             let (subst, pairs) = substitute_uxml(&doc, texts);
-            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("screen");
-            // dot-prefixed copy next to the original so relative style sheets resolve; Unity ignores it
-            let tmp = path.with_file_name(format!(".{stem}.l10nqa-{}.uxml", locale.replace(|c: char| !c.is_ascii_alphanumeric(), "_")));
-            if std::fs::write(&tmp, &subst).is_err() {
+            // Keep the hidden copy beside the original for relative styles. Concurrent runs get
+            // separate temp files and Unity ignores their dot-prefixed names.
+            let parent = path.parent().unwrap_or(root);
+            let staged = tempfile::Builder::new().prefix(".l10nqa-").suffix(".uxml").tempfile_in(parent);
+            let tmp = match staged {
+                Ok(tmp) => tmp,
+                Err(e) => {
+                    res.warnings.push(format!("{} ({locale}): {e}", sc.path));
+                    continue;
+                }
+            };
+            if let Err(e) = std::fs::write(tmp.path(), &subst) {
+                res.warnings.push(format!("{} ({locale}): {e}", sc.path));
                 continue;
             }
-            let out_dir = shots_dir.join(format!("{}-{}", stem, locale.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "_")));
-            let opts = studio_media::uxml::MatrixOptions { resolutions: opts_res.clone(), out_dir: Some(out_dir.clone()), ..Default::default() };
-            let report = studio_media::uxml::render_matrix(&tmp, &opts);
-            let _ = std::fs::remove_file(&tmp);
+            let out_dir = shots_dir.join(format!("{screen_index}-{locale_index}"));
+            let opts = studio_media::uxml::MatrixOptions { resolutions: opts_res.clone(), out_dir: Some(out_dir), ..Default::default() };
+            let report = studio_media::uxml::render_matrix(tmp.path(), &opts);
             let report = match report {
                 Ok(r) => r,
                 Err(e) => {
@@ -1284,6 +1301,7 @@ mod tests {
         let ui = root.join("Assets/_Project/UI");
         std::fs::create_dir_all(ui.join("Sub")).unwrap();
         std::fs::write(ui.join("Menu.uxml"), "<ui:UXML xmlns:ui=\"UnityEngine.UIElements\">\n  <ui:Button name=\"play\" text=\"Play\" style=\"width: 120px; height: 40px; font-size: 20px; white-space: nowrap;\" />\n</ui:UXML>\n").unwrap();
+        std::fs::write(ui.join("Sub/Menu.uxml"), r#"<ui:UXML xmlns:ui="UnityEngine.UIElements"><ui:Label text="Different menu" style="width: 210px; height: 100px;" /></ui:UXML>"#).unwrap();
         std::fs::write(ui.join("Sub/Hud.uxml"), "<ui:UXML xmlns:ui=\"UnityEngine.UIElements\"><ui:Label text=\"HP\" /></ui:UXML>").unwrap();
         std::fs::write(ui.join(".Menu.l10n-check.uxml"), "x").unwrap();
         std::fs::create_dir_all(root.join("Assets/Fonts")).unwrap();
@@ -1291,7 +1309,7 @@ mod tests {
         let st = QaSettings { screens: vec!["Assets/Scenes/Main.unity".into(), "Assets/../x.uxml".into()], ..Default::default() };
         let screens = discover_screens(root, &st);
         let paths: Vec<&str> = screens.iter().map(|s| s.path.as_str()).collect();
-        assert_eq!(paths, ["Assets/Scenes/Main.unity", "Assets/_Project/UI/Menu.uxml", "Assets/_Project/UI/Sub/Hud.uxml"]);
+        assert_eq!(paths, ["Assets/Scenes/Main.unity", "Assets/_Project/UI/Menu.uxml", "Assets/_Project/UI/Sub/Hud.uxml", "Assets/_Project/UI/Sub/Menu.uxml"]);
         assert_eq!(screens[0].kind, ScreenKind::Scene);
         assert!(st.validate().is_ok());
         assert!(QaSettings { resolutions: vec!["big".into()], ..Default::default() }.validate().is_err());
@@ -1312,6 +1330,10 @@ mod tests {
         assert!(issues.iter().any(|i| i.kind == IssueKind::Overflow && i.locale == "de" && i.source_text.as_deref() == Some("Play")), "{issues:?}");
         assert!(issues.iter().any(|i| i.kind == IssueKind::MissingGlyphs && i.locale == "ru" && i.missing.len() == 6), "{issues:?}");
         assert!(!cap.shots.is_empty() && cap.shots.iter().all(|s| root.join(&s.png).is_file()));
+        let menus = cap.shots.iter().filter(|shot| shot.locale == "de" && shot.screen.ends_with("/Menu.uxml")).collect::<Vec<_>>();
+        assert_eq!(menus.len(), 2);
+        assert_ne!(menus[0].png, menus[1].png);
+        assert_ne!(std::fs::read(root.join(&menus[0].png)).unwrap(), std::fs::read(root.join(&menus[1].png)).unwrap());
         // temporary copies are gone
         let left: Vec<String> = std::fs::read_dir(&ui).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.contains("l10nqa")).collect();
         assert!(left.is_empty(), "{left:?}");

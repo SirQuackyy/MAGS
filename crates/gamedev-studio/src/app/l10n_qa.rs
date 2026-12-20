@@ -200,7 +200,12 @@ impl StudioApp {
                 .children(run.locales.iter().map(|l| div().w(px(78.)).text_xs().text_color(rgb(MUTED)).child(l.clone()))),
         );
         for (si, sc) in run.screens.iter().enumerate() {
-            let mut row = div().flex().gap_1().items_center().child(div().w(px(170.)).text_xs().text_color(rgb(TEXT)).truncate().child(sc.title.clone()));
+            let repeated_title = run.screens.iter().any(|other| other.title == sc.title && other.path != sc.path);
+            let mut row = div().flex().gap_1().items_center().child(
+                div().w(px(170.)).text_xs().text_color(rgb(TEXT))
+                    .when(!repeated_title, |label| label.truncate())
+                    .child(if repeated_title { sc.path.clone() } else { sc.title.clone() }),
+            );
             for (li, l) in run.locales.iter().enumerate() {
                 let c = s.cells.get(&sc.path).and_then(|r| r.get(l)).cloned().unwrap_or_default();
                 let selected = ui.sel.as_ref().is_some_and(|(p, x)| p == &sc.path && x == l);
@@ -262,6 +267,7 @@ impl StudioApp {
                         cx.notify();
                     })))
             })));
+        out = out.child(div().text_xs().text_color(rgb(MUTED)).child(screen.clone()));
         let shot = |locale: &str| capture_path(root.as_ref()?, &run, &screen, locale, res);
         let source = shot(&run.source_locale);
         let localized = shot(&locale);
@@ -355,9 +361,10 @@ impl StudioApp {
                             .flex()
                             .flex_col()
                             .flex_1()
-                            .child(div().text_xs().text_color(rgb(TEXT)).truncate().child(format!("{} · “{}”", i.element, i.text.chars().take(90).collect::<String>())))
+                            .min_w_0()
+                            .child(div().text_xs().text_color(rgb(TEXT)).when(!on, |d| d.truncate()).child(format!("{} · “{}”", i.element, i.text)))
                             .child(div().text_xs().text_color(rgb(if i.severity == Severity::Error { ERR } else { MUTED })).child(i.detail.clone()))
-                            .when_some(i.source_text.clone(), |d, src| d.child(div().text_xs().text_color(rgb(MUTED)).truncate().child(format!("source: {src}")))),
+                            .when_some(i.source_text.clone(), |d, src| d.child(div().text_xs().text_color(rgb(MUTED)).when(!on, |d| d.truncate()).child(format!("Source · {src}")))),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.l10n_qa_ui.picked.remove(&id) {
@@ -434,6 +441,13 @@ mod tests {
         assert_eq!(capture_path(&root, &run, "menu", "de", "1920x1080"), Some(root.join(&png)));
         assert!(capture_path(&root, &run, "menu", "de", "2560x1080").is_none());
         assert!(capture_path(&root, &run, "menu", "en", "1920x1080").is_none());
+        let mut other = run.shots[0].clone();
+        other.screen = "elsewhere/menu".into();
+        other.png = other.png.to_ascii_uppercase();
+        run.shots.push(other);
+        assert!(capture_path(&root, &run, "menu", "de", "1920x1080").is_none());
+        run.shots.pop();
+        assert_eq!(capture_path(&root, &run, "menu", "de", "1920x1080"), Some(root.join(&png)));
         std::fs::remove_file(root.join(&png)).unwrap();
         assert!(capture_path(&root, &run, "menu", "de", "1920x1080").is_none());
         run.shots[0].png = "unrelated.png".into();

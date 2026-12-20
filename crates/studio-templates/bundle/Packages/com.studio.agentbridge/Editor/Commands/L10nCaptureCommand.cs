@@ -130,13 +130,6 @@ namespace Studio.AgentBridge
             return null;
         }
 
-        internal static string Slug(string s)
-        {
-            var sb = new System.Text.StringBuilder();
-            foreach (char c in s) sb.Append(char.IsLetterOrDigit(c) || c == '-' ? c : '_');
-            return sb.ToString();
-        }
-
         /// <summary>Characters (as strings) a font asset / Font cannot draw; whitespace and controls skipped.</summary>
         internal static JArray MissingGlyphs(object font, string text)
         {
@@ -461,12 +454,20 @@ namespace Studio.AgentBridge
             if (themes.Length == 0 && warnings.Count < 50) warnings.Add("no PanelSettings / ThemeStyleSheet asset in the project — screens render without the default theme");
         }
 
+        static void WriteShot(CliJobContext job, string screen, string locale, string res, Texture2D texture)
+        {
+            string outDir = (string)job.State["outDir"];
+            Directory.CreateDirectory(outDir);
+            // Persisted job and task identifiers distinguish screens with the same file name.
+            int index = JUtil.Int(job.State["next"], 0);
+            string name = $"{job.Id}-{index}.png";
+            File.WriteAllBytes(Path.Combine(outDir, name), texture.EncodeToPNG());
+            ((JArray)job.State["shots"]).Add(new JObject { ["screen"] = screen, ["locale"] = locale, ["resolution"] = res, ["png"] = (string)job.State["outRel"] + "/" + name });
+        }
+
         static void SaveShot(CliJobContext job, string screen, string locale, string res, RenderTexture rt)
         {
             if (rt == null) return;
-            string outDir = (string)job.State["outDir"];
-            Directory.CreateDirectory(outDir);
-            string name = L10nCaptureCommand.Slug(Path.GetFileNameWithoutExtension(screen)) + "__" + L10nCaptureCommand.Slug(locale) + "__" + res + ".png";
             RenderTexture prev = RenderTexture.active;
             var tex = new Texture2D(rt.width, rt.height, TextureFormat.RGB24, false);
             try
@@ -474,14 +475,13 @@ namespace Studio.AgentBridge
                 RenderTexture.active = rt;
                 tex.ReadPixels(new Rect(0, 0, rt.width, rt.height), 0, 0, false);
                 tex.Apply(false);
-                File.WriteAllBytes(Path.Combine(outDir, name), tex.EncodeToPNG());
+                WriteShot(job, screen, locale, res, tex);
             }
             finally
             {
                 RenderTexture.active = prev;
                 UnityEngine.Object.Destroy(tex);
             }
-            ((JArray)job.State["shots"]).Add(new JObject { ["screen"] = screen, ["locale"] = locale, ["resolution"] = res, ["png"] = (string)job.State["outRel"] + "/" + name });
         }
 
         // ---------------------------------------------------------- uGUI / TextMeshPro scenes
@@ -567,12 +567,14 @@ namespace Studio.AgentBridge
                     Texture2D shot = ScreenCapture.CaptureScreenshotAsTexture(1);
                     if (shot != null)
                     {
-                        string outDir = (string)job.State["outDir"];
-                        Directory.CreateDirectory(outDir);
-                        string name = L10nCaptureCommand.Slug(Path.GetFileNameWithoutExtension(screen)) + "__" + L10nCaptureCommand.Slug(locale) + "__" + res + ".png";
-                        File.WriteAllBytes(Path.Combine(outDir, name), shot.EncodeToPNG());
-                        UnityEngine.Object.Destroy(shot);
-                        ((JArray)job.State["shots"]).Add(new JObject { ["screen"] = screen, ["locale"] = locale, ["resolution"] = res, ["png"] = (string)job.State["outRel"] + "/" + name });
+                        try
+                        {
+                            WriteShot(job, screen, locale, res, shot);
+                        }
+                        finally
+                        {
+                            UnityEngine.Object.Destroy(shot);
+                        }
                     }
                     s_sceneSources = null;
                     job.State["next"] = JUtil.Int(job.State["next"], 0) + 1;
