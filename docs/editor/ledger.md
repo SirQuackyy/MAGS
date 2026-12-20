@@ -3929,3 +3929,13 @@ Product revision `21ab5474a983c208fef42d2c00a8e0cb031f636c` lets a desktop revie
 All 24 focused locked merge tests and all 396 matching signed Mac paint observations passed. The native Mac replay advanced the disposable project branch while Merge Review was open. A local fixture gate held the background verification until the reviewer clicked Recheck. The pane showed “Checking integration,” then showed candidate `18ba8d3090ab199d37e4efb999dd41232e41ead4` and target `7281b96f053cdd559df4909c8472a49cc83c664b`. Git and SQLite matched both values. The replay recorded one gate execution, one reviewer click, zero ready notices and no merge. The failure and stale-candidate outcomes were exercised by the focused core tests. The native replay used local Git, SQLite and a disposable workflow seeded from P320. Unity and cloud were outside this test.
 
 See `pass100/merge-join-p323/{source.sha,executable.sha256,phone-merge-tests.log,paint-summary.log,native.log,verified.json,merge-in-flight.png,merge-rechecked.png}`. Coverage remains 130 of 175 action groups.
+
+### Reopen Projects with a saved scene and pending work · P325
+
+The matching P323 signed Mac app cold-opened a disposable checkout. Native pointer and keyboard input opened Projects. The dock displayed the last saved North Pier scene, the branch, one independently verified dirty path, one plan awaiting approval and one queued request. SQLite and Git matched before and after the replay, with zero task rows and no worker start. The fixture reused a copy of the saved-scene receipt from P322 and the North Pier Blueprint from P320. The first attempt failed to read the fixture database before the app launched. A subsequent read succeeded and the same isolated replay passed. Live Unity, running workers and an asset awaiting review remain open for the combined Home case.
+
+See `pass100/home-work-p325/{stage.log,first-native.log,native.log,paths-before.txt,paths-after.txt,saved-scene-with-work.png}`. Coverage remains 130 of 175 action groups.
+
+### Reclaim rebuildable Unity fixture caches · P326
+
+Retired Bee build intermediates and ShaderCache in three inactive, explicitly marked Unity fixtures from P192, P267 and P268. They held 357,400 KiB of allocated blocks. Available free space rose by 261,640 KiB during the measured interval while tests were running. The source packages, PackageCache, screenshots and run receipts were kept. The active performance fixture was excluded. See `pass100/storage-cleanup-p326/verified.json`.
