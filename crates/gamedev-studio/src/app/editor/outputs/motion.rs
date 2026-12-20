@@ -154,7 +154,6 @@ fn recorded_key(browser: &Browser) -> Option<RecordedAnimationKey> {
     if browser.loading || browser.error.is_some() || browser.motion.playback.is_some() {
         return None;
     }
-    browser.motion.project_request.as_ref()?;
     let photo = browser.loaded.as_ref()?.photo.as_ref()?;
     let (angle, sample) = browser.motion.selection?;
     let layout = layout(browser, photo)?;
@@ -182,15 +181,31 @@ pub(super) fn unity_key_action(
     cx: &mut Context<StudioApp>,
 ) -> Option<gpui::Stateful<Div>> {
     let key = recorded_key(browser)?;
-    let request = browser.motion.project_request.as_ref()?.clone();
     let root = browser.root.as_ref()?.clone();
-    app.recorded_animation_ready(&root).then_some(())?;
-    Some(tool("open-recorded-unity-key", "Inspect Unity key", false)
+    let from_project = browser.motion.project_request.is_some();
+    let title = if from_project { "Inspect Unity key" } else { "Compare to Unity key" };
+    let candidate = app.recorded_animation_candidate(
+        &root, &key.model_sha, browser.motion.project_request.as_ref(),
+    );
+    let Some((path, request)) = candidate else {
+        return (!from_project).then(|| {
+            label(title)
+                .id("recorded-unity-key-unavailable")
+                .flex_none()
+                .mx_2()
+                .tooltip(crate::app::perf::tip(
+                    "Attach Unity in Edit Mode and select the matching source model in Project before reopening this sheet",
+                ))
+        });
+    };
+    let hint = if from_project {
+        "Look for this exact clip and sample time in the attached Editor".into()
+    } else {
+        format!("Look for this exact clip and time on the selected Project model · {}", path.display())
+    };
+    Some(inspect_control(tool("open-recorded-unity-key", title, false), true)
         .flex_none()
-        .tab_index(0)
-        .tooltip(crate::app::perf::tip(
-            "Look for this exact clip and sample time in the attached Editor",
-        ))
+        .tooltip(crate::app::perf::tip(hint))
         .on_click(OutputScope::inspect(scope, browser, cx, move |app, w, cx| {
             if !w.is_window_active() || !app.editor_unobstructed()
                 || recorded_key(&app.editor.outputs).as_ref() != Some(&key)
@@ -198,6 +213,9 @@ pub(super) fn unity_key_action(
                 return;
             }
             let Some(source) = app.recorded_animation_source(&root, &request) else { return };
+            if source != path {
+                return;
+            }
             app.tab = app.editor.outputs.return_tab();
             app.retire_output_browser(cx);
             app.editor_command(Command::Panel(Panel::Project), cx);

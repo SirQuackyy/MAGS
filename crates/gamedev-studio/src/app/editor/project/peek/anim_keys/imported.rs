@@ -249,9 +249,29 @@ impl Peek {
 }
 
 impl StudioApp {
-    pub(in crate::app::editor) fn recorded_animation_ready(&self, root: &Path) -> bool {
+    fn recorded_animation_ready(&self, root: &Path) -> bool {
         keys::available(&self.editor)
             && self.editor.link.as_ref().is_some_and(|link| link.root == root)
+    }
+
+    pub(in crate::app::editor) fn recorded_animation_candidate(
+        &self,
+        root: &Path,
+        model_sha: &str,
+        project_request: Option<&std::sync::Weak<()>>,
+    ) -> Option<(std::path::PathBuf, std::sync::Weak<()>)> {
+        if !self.recorded_animation_ready(root) {
+            return None;
+        }
+        let (path, token) = self.editor.project.tool_selection()?;
+        let peek = self.editor.project.peek.as_ref()?;
+        if project_request.is_some_and(|request| !request.ptr_eq(&token))
+            || !peek.supports_imported_clips()
+            || !matches!(&peek.preview, Some(Preview::Media(_, AssetKind::Model, sha)) if sha == model_sha)
+        {
+            return None;
+        }
+        Some((path.to_owned(), token))
     }
 
     pub(in crate::app::editor) fn recorded_animation_source(
