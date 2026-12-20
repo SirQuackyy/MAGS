@@ -1,4 +1,4 @@
-//! Compare saved recordings on one time scale without starting audition.
+//! Compare saved and staged recordings on one time scale without starting audition.
 use super::*;
 use gpui::{Div, px, relative};
 use std::fs::File;
@@ -20,14 +20,16 @@ pub(super) struct Take {
 
 #[derive(Clone, PartialEq, Eq)]
 enum Origin {
-    Saved,
+    Matrix { staged: bool },
     Staged { recipe: String, created_ms: i64 },
 }
 
 impl Take {
     pub(super) fn new(row: &dubbing::Row, cell: &dubbing::Cell) -> Self {
         Self {
-            origin: Origin::Saved,
+            origin: Origin::Matrix {
+                staged: matches!(cell.status, dubbing::CellStatus::NeedsReview),
+            },
             line: row.line_id.clone(),
             locale: cell.locale.clone(),
             source: row.source_clip.clone(),
@@ -67,17 +69,14 @@ impl Take {
                     .iter()
                     .find(|row| row.line_id == self.line)
                     .is_some_and(|row| {
-                        row.source_clip == self.source
-                            && row.cells.iter().any(|cell| {
-                                cell.locale == self.locale && cell.path == self.localized
-                            })
+                        row.cells.iter().any(|cell| Take::new(row, cell) == *self)
                     })
             })
     }
 
     fn compare(&self, root: &Path) -> [Sample; 2] {
         let current = || match self.origin {
-            Origin::Saved => true,
+            Origin::Matrix { .. } => true,
             Origin::Staged { .. } => self.pending(&DubPending::load(root)),
         };
         if !current() {
@@ -209,14 +208,15 @@ impl StudioApp {
             return panel.child(
                 div()
                     .text_color(rgb(MUTED))
-                    .child("Reading saved recordings…"),
+                    .child("Reading recordings…"),
             );
         }
         let action = if current.is_some() {
             "Refresh waveforms"
         } else {
             match take.origin {
-                Origin::Saved => "Compare waveforms",
+                Origin::Matrix { staged: false } => "Compare waveforms",
+                Origin::Matrix { staged: true } => "Compare staged file",
                 Origin::Staged { .. } => "Compare staged take",
             }
         };
@@ -224,7 +224,8 @@ impl StudioApp {
             let length = |sample: &Sample| sample.as_ref().map_or(0., |s| s.peaks.duration);
             let seconds = length(source).max(length(localized));
             let (snapshot, translation) = match take.origin {
-                Origin::Saved => ("Saved recording snapshots", "Localized waveform"),
+                Origin::Matrix { staged: false } => ("Saved recording snapshots", "Localized waveform"),
+                Origin::Matrix { staged: true } => ("Staged file", "Staged dub waveform"),
                 Origin::Staged { .. } => ("Staged recording snapshots", "Staged dub waveform"),
             };
             panel = if matches!(localized, Err(reason) if *reason == STAGED_CHANGED) {

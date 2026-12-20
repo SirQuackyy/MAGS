@@ -203,6 +203,10 @@ impl StudioApp {
             .filter(|s| !s.trim().is_empty());
         let source = row.source_clip.clone();
         let dub = cell.path.clone();
+        let queued = self.dub_ui.pending.items.iter().any(|item| {
+            item.line_id == row.line_id && item.locale == cell.locale
+                && dub.as_deref() == Some(item.staged.as_str())
+        });
         let comparison = |label: String, text: Option<&str>, empty: &'static str| {
             let text = text.map(|s| {
                 let mut chars = s.chars();
@@ -228,7 +232,11 @@ impl StudioApp {
                 .child(comparison("Source dialogue".into(), Some(&row.text), "No source text"))
                 .child(comparison(format!("{} translation", cell.locale), text.map(String::as_str), "No saved translation")))
             .when_some(cell.note.clone(), |card, note| card.child(div().text_xs().text_color(rgb(WARN)).child(note)))
-            .child(self.dub_waveforms(waveforms::Take::new(row, cell), "dub-waveforms".into(), cx))
+            .when(queued, |card| card.child(div().text_xs().text_color(rgb(MUTED))
+                .child("Compare this take in the review queue above.")))
+            .when(!queued, |card| card.child(self.dub_waveforms(
+                waveforms::Take::new(row, cell), "dub-waveforms".into(), cx,
+            )))
             .child(div().flex().flex_wrap().gap_2().items_center()
                 .when_some(source, |bar, path| bar.child(button("dub-line-source", "Play source", MUTED)
                     .on_click(cx.listener(move |app, _, _, cx| {
@@ -500,11 +508,6 @@ impl StudioApp {
                             .child(chip(format!("{:.1}s vs {:.1}s {}", it.duration_s, it.source_duration_s, ratio), if flagged { WARN } else { MUTED })),
                     )
                     .when(flagged, |d| d.child(div().text_xs().text_color(rgb(WARN)).child(it.flags.join(" · "))))
-                    .child(self.dub_waveforms(
-                        waveforms::Take::staged(it),
-                        SharedString::from(format!("dub-staged-waveforms-{i}")),
-                        cx,
-                    ))
                     .child(
                         div()
                             .flex()
@@ -525,7 +528,12 @@ impl StudioApp {
                                 this.dub_decide(Some(id_r.clone()), loc_r.clone(), false);
                                 cx.notify();
                             }))),
-                    ),
+                    )
+                    .child(self.dub_waveforms(
+                        waveforms::Take::staged(it),
+                        SharedString::from(format!("dub-staged-waveforms-{i}")),
+                        cx,
+                    )),
             );
         }
 
