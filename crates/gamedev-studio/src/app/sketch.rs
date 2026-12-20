@@ -7,12 +7,13 @@
 
 use super::StudioApp;
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
-use gpui::{div, prelude::*, px, rgb, Context, Entity, MouseButton, MouseMoveEvent, PathPromptOptions, SharedString};
+use gpui::{div, img, prelude::*, px, rgb, Context, Entity, MouseButton, MouseMoveEvent, ObjectFit, PathPromptOptions, RenderImage, SharedString};
 use std::path::PathBuf;
+use std::sync::Arc;
 use studio_core::events::Level;
 use studio_core::level_sketch::{self as ls, Export, Sketch, SketchEditor, Tile};
 use studio_core::Role;
-use studio_media::color_cluster::Clustered;
+use studio_media::color_cluster::{self, Clustered};
 
 const SIZES: [(&str, usize, usize); 4] = [("Small", 24, 16), ("Medium", 32, 20), ("Large", 48, 32), ("Huge", 64, 40)];
 const MODES: [(&str, &str); 3] = [("blockout", "3D blockout"), ("probuilder", "ProBuilder"), ("tilemap", "2D Tilemap")];
@@ -41,10 +42,39 @@ impl SketchTool {
 }
 
 pub struct ImportState {
-    pub image: PathBuf,
-    pub clustered: Clustered,
-    pub mapping: Vec<Tile>,
-    pub colors: usize,
+    image: PathBuf,
+    source: image::RgbaImage,
+    preview: Arc<RenderImage>,
+    clustered: Clustered,
+    mapping: Vec<Tile>,
+    colors: usize,
+}
+
+impl ImportState {
+    fn load(image: PathBuf, width: usize, height: usize) -> anyhow::Result<Self> {
+        let source = color_cluster::load(&image)?;
+        let clustered = color_cluster::cluster(&source, width, height, 5)?;
+        let mapping = clustered.palette.iter().map(|p| ls::suggest_tile(p.rgb)).collect();
+        let preview = super::lighting::to_render_image(
+            image::DynamicImage::ImageRgba8(source.clone()).thumbnail(400, 280).to_rgba8(),
+        );
+        Ok(Self { image, source, preview, clustered, mapping, colors: 5 })
+    }
+
+    fn recluster(&mut self, change: isize) -> anyhow::Result<()> {
+        let colors = self.colors.saturating_add_signed(change).clamp(2, 8);
+        if colors != self.colors {
+            let clustered = color_cluster::cluster(&self.source, self.clustered.width, self.clustered.height, colors)?;
+            self.mapping = clustered.palette.iter().map(|p| ls::suggest_tile(p.rgb)).collect();
+            self.clustered = clustered;
+            self.colors = colors;
+        }
+        Ok(())
+    }
+
+    fn proposal(&self, name: &str) -> anyhow::Result<Sketch> {
+        ls::from_clusters(name, self.clustered.width, self.clustered.height, &self.clustered.cells, &self.mapping)
+    }
 }
 
 pub struct SketchUi {
@@ -62,6 +92,7 @@ pub struct SketchUi {
     pub mode: &'static str,
     pub name: Entity<TextInput>,
     pub import: Option<ImportState>,
+    import_request: u64,
     pub busy: Option<&'static str>,
     /// Validation of the current editor state (recomputed when `version` changes).
     pub export: Option<Result<Export, String>>,
@@ -86,6 +117,7 @@ impl SketchUi {
             mode: "blockout",
             name: cx.new(|cx| TextInput::new(cx, "Level name (e.g. Crypt 01)", false)),
             import: None,
+            import_request: 0,
             busy: None,
             export: None,
             version: 1,
@@ -119,19 +151,29 @@ pub fn preview_cells(tool: SketchTool, a: (usize, usize), b: (usize, usize)) -> 
 }
 
 impl StudioApp {
-    fn sketch_load_list(&mut self) {
-        let Some(root) = self.backend.studio().map(|s| s.paths.root.clone()) else { return };
-        if self.sketch.root.as_ref() != Some(&root) {
-            self.sketch.root = Some(root.clone());
-            self.sketch.editor = None;
+    fn sketch_clear_import(&mut self, cx: &mut Context<Self>) {
+        self.sketch.import_request += 1;
+        if let Some(import) = self.sketch.import.take() {
+            cx.drop_image(import.preview, None);
         }
-        self.sketch.names = ls::list(&root);
+    }
+
+    fn sketch_load_list(&mut self, cx: &mut Context<Self>) {
+        let root = self.backend.studio().map(|s| s.paths.root.clone());
+        if self.sketch.root != root {
+            self.sketch_clear_import(cx);
+            self.sketch.root = root.clone();
+            self.sketch.editor = None;
+            self.sketch.changed();
+        }
+        self.sketch.names = root.as_deref().map(ls::list).unwrap_or_default();
     }
 
     fn sketch_open(&mut self, name: &str, cx: &mut Context<Self>) {
         let Some(root) = self.sketch.root.clone() else { return };
         match ls::load(&root, name).and_then(|s| SketchEditor::new(&s)) {
             Ok(e) => {
+                self.sketch_clear_import(cx);
                 let n = e.name.clone();
                 self.sketch.name.update(cx, |t, _| t.text = n);
                 self.sketch.editor = Some(e);
@@ -147,6 +189,7 @@ impl StudioApp {
         let (_, w, h) = SIZES[self.sketch.size.min(SIZES.len() - 1)];
         match Sketch::new(&name, w, h).and_then(|s| SketchEditor::new(&s)) {
             Ok(e) => {
+                self.sketch_clear_import(cx);
                 self.sketch.editor = Some(e);
                 self.sketch.changed();
                 self.sketch_save();
@@ -221,34 +264,48 @@ impl StudioApp {
     }
 
     fn sketch_import(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.sketch.root.clone() else { return };
+        self.sketch.import_request += 1;
+        let request = self.sketch.import_request;
         let w = self.sketch.editor.as_ref().map(|e| e.width()).unwrap_or(SIZES[self.sketch.size].1);
         let h = self.sketch.editor.as_ref().map(|e| e.height()).unwrap_or(SIZES[self.sketch.size].2);
         let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Pick a photo / drawing of the level".into()) });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx.await else { return };
             let Some(img) = paths.into_iter().next() else { return };
+            let result = cx.background_executor().spawn(async move { ImportState::load(img, w, h) }).await;
             let _ = this.update(cx, |app, cx| {
-                app.sketch_cluster(img, w, h, 5);
+                if app.sketch.import_request != request
+                    || !app.backend.studio().is_some_and(|s| s.paths.root == root)
+                {
+                    return;
+                }
+                match result {
+                    Ok(import) => {
+                        app.sketch_clear_import(cx);
+                        app.sketch.import = Some(import);
+                    }
+                    Err(e) => app.backend.log(Level::Error, "sketch", format!("{e:#}")),
+                }
                 cx.notify();
             });
         })
         .detach();
     }
 
-    fn sketch_cluster(&mut self, image: PathBuf, w: usize, h: usize, k: usize) {
-        match studio_media::color_cluster::cluster_file(&image, w, h, k) {
-            Ok(c) => {
-                let mapping = c.palette.iter().map(|p| ls::suggest_tile(p.rgb)).collect();
-                self.sketch.import = Some(ImportState { image, clustered: c, mapping, colors: k });
+    fn sketch_recluster(&mut self, change: isize) {
+        if let Some(import) = self.sketch.import.as_mut() {
+            if let Err(e) = import.recluster(change) {
+                self.backend.log(Level::Error, "sketch", format!("{e:#}"));
             }
-            Err(e) => self.backend.log(Level::Error, "sketch", format!("{e:#}")),
         }
     }
 
-    fn sketch_apply_import(&mut self) {
-        let Some(imp) = self.sketch.import.take() else { return };
+    fn sketch_apply_import(&mut self, cx: &mut Context<Self>) {
+        self.sketch_load_list(cx);
+        let Some(imp) = self.sketch.import.as_ref() else { return };
         let name = self.sketch.editor.as_ref().map(|e| e.name.clone()).unwrap_or_else(|| "Imported".into());
-        match ls::from_clusters(&name, imp.clustered.width, imp.clustered.height, &imp.clustered.cells, &imp.mapping) {
+        match imp.proposal(&name) {
             Ok(s) => {
                 let r = match self.sketch.editor.as_mut() {
                     Some(ed) => ed.replace(&s),
@@ -256,8 +313,10 @@ impl StudioApp {
                 };
                 if let Err(e) = r {
                     self.backend.log(Level::Error, "sketch", format!("{e:#}"));
+                } else {
+                    self.sketch_clear_import(cx);
+                    self.sketch.changed();
                 }
-                self.sketch.changed();
             }
             Err(e) => self.backend.log(Level::Error, "sketch", format!("{e:#}")),
         }
@@ -318,7 +377,7 @@ impl StudioApp {
 
     pub(super) fn sketch_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = self.nav.sections.clone();
-        self.sketch_load_list();
+        self.sketch_load_list(cx);
         self.sketch.refresh_export();
         let intro = div().text_xs().text_color(rgb(MUTED)).child(
             "Paint a level, or import a photo of one you drew on paper. The same checks as the level generator run as you draw (goal reachable, every enemy/pickup reachable, pacing by distance). Build it in Unity as a blockout, ProBuilder or 2D Tilemap — or send it to an agent to decorate. Agents use the level_sketch tool.",
@@ -342,6 +401,9 @@ impl StudioApp {
         let mut sizes = div().flex().flex_wrap().gap_1();
         for (i, (label, w, h)) in SIZES.iter().enumerate() {
             sizes = sizes.child(toggle(format!("sk-size-{i}"), format!("{label} {w}×{h}"), ui.size == i).on_click(cx.listener(move |this, _, _, cx| {
+                if this.sketch.editor.is_none() && this.sketch.size != i {
+                    this.sketch_clear_import(cx);
+                }
                 this.sketch.size = i;
                 cx.notify();
             })));
@@ -613,20 +675,37 @@ impl StudioApp {
                     .child(picks),
             );
         }
-        // live preview of the mapping
         let (w, h) = (imp.clustered.width, imp.clustered.height);
-        let cell = (360.0 / w.max(1) as f32).clamp(3.0, 10.0);
-        let mut grid = div().flex().flex_col().bg(rgb(BG)).p_1();
-        for y in 0..h {
-            let mut row = div().flex();
-            for x in 0..w {
-                let t = imp.mapping.get(imp.clustered.cells[y * w + x] as usize).copied().unwrap_or(Tile::Empty);
-                row = row.child(div().w(px(cell)).h(px(cell)).flex_none().bg(rgb(t.color())));
+        let proposal = imp.proposal("Preview").and_then(|s| s.cells());
+        let cell = (272.0 / w.max(h).max(1) as f32).min(10.0);
+        let mut grid = div().flex().flex_col().gap_1().p_2().bg(rgb(BG)).rounded_md()
+            .child(section("Mapped tiles"));
+        match &proposal {
+            Ok(tiles) => {
+                let mut tile_grid = div().flex().flex_col();
+                for tiles in tiles.chunks_exact(w) {
+                    let mut row = div().flex();
+                    for tile in tiles {
+                        row = row.child(div().w(px(cell)).h(px(cell)).flex_none().bg(rgb(tile.color())));
+                    }
+                    tile_grid = tile_grid.child(row);
+                }
+                grid = grid.child(tile_grid);
             }
-            grid = grid.child(row);
+            Err(e) => grid = grid.child(div().text_xs().text_color(rgb(MUTED)).child(format!("{e:#}"))),
         }
-        let (image, colors) = (imp.image.clone(), imp.colors);
-        let (image2, k2) = (imp.image.clone(), imp.colors);
+        let source = div().flex().flex_col().gap_1().p_2().bg(rgb(BG)).rounded_md()
+            .w(px((w as f32 * cell).max(160.0)))
+            .child(section("Source drawing"))
+            .child(img(imp.preview.clone()).w_full().h(px(192.0)).object_fit(ObjectFit::Contain));
+        let apply = if proposal.is_ok() {
+            primary("sk-imp-ok", "Use mapped tiles", OK).on_click(cx.listener(|this, _, _, cx| {
+                this.sketch_apply_import(cx);
+                cx.notify();
+            })).into_any_element()
+        } else {
+            div().into_any_element()
+        };
         div()
             .flex()
             .flex_col()
@@ -638,28 +717,56 @@ impl StudioApp {
             .child(section(format!("IMPORT · {} → {}×{} cells, {} colours", imp.image.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), w, h, imp.clustered.palette.len())))
             .child(div().text_xs().text_color(rgb(MUTED)).child("Map each colour of your drawing to a tile. Coloured blobs for spawn / goal / enemy / pickup become one marker each."))
             .child(rows)
-            .child(grid)
+            .child(div().flex().flex_wrap().items_start().gap_2().child(source).child(grid))
             .child(
                 div()
                     .flex()
                     .gap_1()
-                    .child(primary("sk-imp-ok", "✓ Use this", OK).on_click(cx.listener(|this, _, _, cx| {
-                        this.sketch_apply_import();
+                    .flex_wrap()
+                    .child(apply)
+                    .child(button("sk-imp-k-", "Fewer colours", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                        this.sketch_recluster(-1);
                         cx.notify();
                     })))
-                    .child(button("sk-imp-k-", "fewer colours", MUTED).on_click(cx.listener(move |this, _, _, cx| {
-                        this.sketch_cluster(image.clone(), w, h, colors.saturating_sub(1).max(2));
-                        cx.notify();
-                    })))
-                    .child(button("sk-imp-k+", "more colours", MUTED).on_click(cx.listener(move |this, _, _, cx| {
-                        this.sketch_cluster(image2.clone(), w, h, (k2 + 1).min(8));
+                    .child(button("sk-imp-k+", "More colours", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                        this.sketch_recluster(1);
                         cx.notify();
                     })))
                     .child(button("sk-imp-no", "Cancel", MUTED).on_click(cx.listener(|this, _, _, cx| {
-                        this.sketch.import = None;
+                        this.sketch_clear_import(cx);
                         cx.notify();
                     }))),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn import_reuses_the_selected_drawing_and_applies_the_preview_as_one_undo() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let drawing = dir.path().join("spawn.png");
+        let original = image::Rgba([24, 188, 75, 255]);
+        image::RgbaImage::from_pixel(48, 32, original).save(&drawing)?;
+        let mut import = ImportState::load(drawing.clone(), 24, 16)?;
+        image::RgbaImage::from_pixel(48, 32, image::Rgba([245, 5, 12, 255])).save(&drawing)?;
+
+        import.recluster(1)?;
+        assert_eq!(import.clustered.palette[0].rgb, [24, 188, 75]);
+        import.mapping.fill(Tile::Spawn);
+        let preview = import.proposal("Preview")?;
+        let tiles = preview.cells()?;
+        assert_eq!(tiles.iter().filter(|tile| **tile == Tile::Spawn).count(), 1);
+
+        let initial = Sketch::new("Level", 24, 16)?;
+        let mut editor = SketchEditor::new(&initial)?;
+        editor.replace(&import.proposal("Level")?)?;
+        assert_eq!(editor.to_sketch().rows, preview.rows);
+        editor.undo();
+        assert_eq!(editor.to_sketch().rows, initial.rows);
+        Ok(())
     }
 }
 

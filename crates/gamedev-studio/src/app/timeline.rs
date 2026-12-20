@@ -82,6 +82,8 @@ impl TimelineUi {
                     | "terrain-preview-fixture"
                     | "motion-contact-fixture"
                     | "golden-compare-fixture"
+                    | "accessibility-preview-fixture"
+                    | "level-sketch-preview-fixture"
             )
         )
     }
