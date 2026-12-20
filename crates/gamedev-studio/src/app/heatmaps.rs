@@ -365,7 +365,7 @@ impl StudioApp {
         &self,
         result: &Arc<RenderedHeatmap>,
         scope: Option<&PreviewScope>,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> Div {
         let result_for_click = result.clone();
         let scope = scope.cloned();
@@ -441,7 +441,7 @@ impl StudioApp {
     pub(in crate::app) fn heatmap_dock_preview(
         &self,
         scope: &PreviewScope,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> Div {
         let ui = &self.heatmap_ui;
         if ui.owner.owns(self.backend.studio().as_ref()) {
