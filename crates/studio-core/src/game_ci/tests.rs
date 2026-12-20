@@ -280,3 +280,32 @@ fn write_only_into_workflows_and_detects_changes() {
     let evil = Generated { files: vec![GeneratedFile { path: "Assets/x.yml".into(), content: String::new() }], ..g };
     assert!(write(t.path(), &evil).is_err());
 }
+
+#[test]
+fn workflow_review_guards_the_files_branch_and_commit() {
+    let t = tempfile::tempdir().unwrap();
+    let repo = git2::Repository::init(t.path()).unwrap();
+    let sig = git2::Signature::now("MAGS Fixture", "fixture@localhost").unwrap();
+    let tree = repo.find_tree(repo.index().unwrap().write_tree().unwrap()).unwrap();
+    let first = repo.commit(Some("HEAD"), &sig, &sig, "Baseline", &tree, &[]).unwrap();
+    let st = GameCiSettings { targets: vec!["webgl".into()], release: true, ..Default::default() };
+    let g = generate(&GenInput { settings: &st, facts: &facts(), itch: &itch(), android_app_bundle: false, butler: None }).unwrap();
+    let review = WorkflowReview::read(t.path(), g.clone()).unwrap();
+    assert_eq!(review.current, [None, None]);
+    assert_eq!(review.changed_paths(), [WORKFLOW_PATH, RELEASE_PATH]);
+    assert!(!t.path().join(".github").exists());
+    review.verify(t.path()).unwrap();
+    write(t.path(), &g).unwrap();
+    assert!(review.verify(t.path()).is_err());
+    let current = WorkflowReview::read(t.path(), g).unwrap();
+    assert!(current.changed_paths().is_empty());
+    current.verify(t.path()).unwrap();
+
+    repo.branch("other", &repo.find_commit(first).unwrap(), false).unwrap();
+    let original = repo.head().unwrap().name().unwrap().to_owned();
+    repo.set_head("refs/heads/other").unwrap();
+    assert!(current.verify(t.path()).is_err());
+    repo.set_head(&original).unwrap();
+    repo.commit(Some("HEAD"), &sig, &sig, "Changed revision", &tree, &[&repo.find_commit(first).unwrap()]).unwrap();
+    assert!(current.verify(t.path()).is_err());
+}
