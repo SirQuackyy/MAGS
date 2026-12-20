@@ -238,6 +238,8 @@ impl StudioApp {
                 (false, PreviewKind::AccessibilityAudit) => "Inspect color vision comparison",
                 (true, PreviewKind::LevelGenerate) => "Verifying generated level…",
                 (false, PreviewKind::LevelGenerate) => "Inspect generated level",
+                (true, PreviewKind::ImageGenerate) => "Verifying generated variants…",
+                (false, PreviewKind::ImageGenerate) => "Inspect generated variants",
                 (true, PreviewKind::LevelSketch) => "Verifying level sketch comparison…",
                 (false, PreviewKind::LevelSketch) => "Inspect source and mapped tiles",
                 (true, PreviewKind::UiResolutionMatrix | PreviewKind::UiScreenPreview) => "Verifying UI wireframes…",

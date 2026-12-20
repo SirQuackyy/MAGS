@@ -172,6 +172,18 @@ pub async fn image_generate(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
     if let Some(p) = first {
         out["__image"] = json!(p);
     }
+    if let Some(idea) = ctx.idea.clone() {
+        let ctx = ctx.clone();
+        let preview = blocking(move || {
+            studio_core::tool_preview::write_generated_images(
+                &ctx.project, &ctx.worktree, &idea, ctx.role, &images.png,
+            )
+        }).await;
+        match preview {
+            Ok(receipt) => out["previewReceipt"] = json!(receipt),
+            Err(_) => out["previewNote"] = json!("The generated files are saved. A recorded variant preview is unavailable."),
+        }
+    }
     Ok(out)
 }
 

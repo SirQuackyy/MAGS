@@ -914,6 +914,43 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn generated_image_receipt_survives_thumbnail_and_only_accepts_successful_image_calls() {
+        use crate::tool_preview::{Kind, Reference};
+        let receipt = json!({
+            "kind": Kind::ImageGenerate,
+            "effect": "generated-images",
+            "capture": "capture-1",
+            "sha256": "a".repeat(64)
+        });
+        let output = json!({"previewReceipt": receipt, "description": "fixture ".repeat(4000)});
+        let item = json!({
+            "type": "mcpToolCall", "status": "completed",
+            "server": crate::codex::agent::STUDIO_MCP_SERVER, "tool": "image_generate",
+            "result": {"content": [
+                {"type": "text", "text": output.to_string()},
+                {"type": "image", "mimeType": "image/png", "data": "fixture_thumbnail"}
+            ]}
+        });
+        let body = describe_item(&item).2;
+        assert!(!body.contains("fixture_thumbnail"));
+        let (body, truncated) = cap_body(&body, BODY_CAP);
+        assert!(truncated);
+        assert_eq!(Reference::in_event(&body).unwrap(), Reference::parse(receipt).unwrap());
+        for (path, value) in [
+            ("/tool", json!("level_generate")),
+            ("/server", json!("other-server")),
+            ("/status", json!("failed")),
+        ] {
+            let mut rejected = item.clone();
+            *rejected.pointer_mut(path).unwrap() = value;
+            assert!(Reference::in_event(&describe_item(&rejected).2).is_none());
+        }
+        let mut failed = item;
+        failed["result"]["isError"] = json!(true);
+        assert!(Reference::in_event(&describe_item(&failed).2).is_none());
+    }
+
     fn note(rec: &mut Recorder, m: &str, p: Value) {
         rec.on_notification(m, &p);
     }

@@ -29,6 +29,7 @@ const TERRAIN_PREFIX: &str = "studio-terrain-preview: ";
 const UI_SCREEN_PREVIEW_PREFIX: &str = "studio-ui-screen-preview: ";
 const UI_MATRIX_PREFIX: &str = "studio-ui-resolution-matrix: ";
 const GENERATED_LEVEL_PREFIX: &str = "studio-generated-level-preview: ";
+const GENERATED_IMAGE_PREFIX: &str = "studio-generated-image-preview: ";
 const GENERATED_LEVEL_FILE: &str = "01-generated.level.json";
 const SKETCH_PREFIX: &str = "studio-level-sketch-preview: ";
 const ACCESSIBILITY_PREFIX: &str = "studio-accessibility-preview: ";
@@ -57,16 +58,17 @@ pub enum Kind {
     AccessibilityAudit,
     LevelSketch,
     LevelGenerate,
+    ImageGenerate,
     UiResolutionMatrix,
     UiScreenPreview,
 }
 
 impl Kind {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 16] = [
         Self::Vfx, Self::Cutscene, Self::Sprite, Self::AnimationSheet, Self::AnimationFrames,
         Self::TextureUpscale, Self::ShaderPreview, Self::TerrainGenerate, Self::MotionContactSheets,
         Self::GoldenCompare, Self::AccessibilityAudit, Self::LevelSketch, Self::LevelGenerate,
-        Self::UiResolutionMatrix,
+        Self::ImageGenerate, Self::UiResolutionMatrix,
         Self::UiScreenPreview,
     ];
 
@@ -89,6 +91,7 @@ impl Kind {
             Self::AccessibilityAudit => "accessibility",
             Self::LevelSketch => "level-sketch",
             Self::LevelGenerate => "generated-levels",
+            Self::ImageGenerate => "generated-images",
             Self::UiResolutionMatrix => "ui-resolution-matrix",
             Self::UiScreenPreview => "ui-screen-preview",
         }
@@ -109,6 +112,7 @@ impl Kind {
             Self::AccessibilityAudit => "accessibility_audit",
             Self::LevelSketch => "level_sketch",
             Self::LevelGenerate => "level_generate",
+            Self::ImageGenerate => "image_generate",
             Self::UiResolutionMatrix => "ui_resolution_matrix_renderer",
             Self::UiScreenPreview => "ui_screen_generate",
         }
@@ -129,6 +133,7 @@ impl Kind {
             Self::AccessibilityAudit => "Recorded color vision comparison",
             Self::LevelSketch => "Recorded level sketch · Source left, tiles right",
             Self::LevelGenerate => "Recorded generated level",
+            Self::ImageGenerate => "Recorded generated image variants",
             Self::UiResolutionMatrix => "Recorded UI layout wireframes",
             Self::UiScreenPreview => "Proposed UI screen wireframes",
         }
@@ -157,6 +162,7 @@ impl Kind {
             Self::AccessibilityAudit => ACCESSIBILITY_PREFIX,
             Self::LevelSketch => SKETCH_PREFIX,
             Self::LevelGenerate => GENERATED_LEVEL_PREFIX,
+            Self::ImageGenerate => GENERATED_IMAGE_PREFIX,
             Self::UiResolutionMatrix => UI_MATRIX_PREFIX,
             Self::UiScreenPreview => UI_SCREEN_PREVIEW_PREFIX,
         }
@@ -493,6 +499,7 @@ impl Reference {
             Kind::AnimationSheet => manifest.files.len() == 1 && manifest.atlas.is_some(),
             Kind::ShaderPreview | Kind::TerrainGenerate | Kind::AccessibilityAudit | Kind::LevelSketch
             | Kind::LevelGenerate => manifest.files.len() == 1,
+            Kind::ImageGenerate => (1..=studio_media::imagegen::MAX_COUNT as usize).contains(&manifest.files.len()),
             Kind::GoldenCompare => manifest.files.len() == GOLDEN_IMAGES.len(),
             Kind::UiResolutionMatrix | Kind::UiScreenPreview => manifest.files.len() == studio_media::uxml::default_matrix().len(),
         };
@@ -508,6 +515,7 @@ impl Reference {
             let expected_name = match self.kind {
                 Kind::GoldenCompare => file.name == format!("{:02}-{}", index + 1, GOLDEN_IMAGES[index]),
                 Kind::LevelGenerate => file.name == GENERATED_LEVEL_FILE && file.original.is_none(),
+                Kind::ImageGenerate => file.name == generated_image_name(index) && file.original.is_none(),
                 Kind::Sprite | Kind::AnimationSheet | Kind::AnimationFrames | Kind::TextureUpscale | Kind::ShaderPreview | Kind::TerrainGenerate | Kind::MotionContactSheets | Kind::AccessibilityAudit | Kind::LevelSketch | Kind::UiResolutionMatrix | Kind::UiScreenPreview => png_name(name)
                     && file.name.starts_with(&format!("{:02}-", index + 1)),
                 Kind::Vfx | Kind::Cutscene => {
@@ -739,6 +747,43 @@ pub fn write_generated_level(
         atlas: None,
         motion: Vec::new(),
         motion_glb_sha256: None,
+    };
+    publish_preview(&folder, staged, operation, &manifest)
+}
+
+fn generated_image_name(index: usize) -> String {
+    format!("{:02}-variant.png", index + 1)
+}
+
+/// Archive the original response bytes in order, independent of the staged
+/// paths that an artist may later edit, replace or submit separately.
+pub fn write_generated_images(
+    project: &Path,
+    worktree: &Path,
+    idea: &str,
+    role: Role,
+    images: &[Vec<u8>],
+) -> Result<Reference> {
+    let kind = Kind::ImageGenerate;
+    ensure!(role.may_call(kind.tool()), "This role cannot record generated images");
+    ensure!(component(idea), "Invalid preview workflow");
+    ensure!((1..=studio_media::imagegen::MAX_COUNT as usize).contains(&images.len()), "Unexpected generated image count");
+    let mut remaining = MAX_SPRITE_BYTES;
+    for png in images {
+        ensure!(png.starts_with(b"\x89PNG\r\n\x1a\n"), "Generated preview is not a PNG");
+        remaining = remaining.checked_sub(png.len() as u64).context("Generated previews exceed the size limit")?;
+    }
+    let worktree = crate::guard::normalize_canonical_path(worktree.canonicalize()?);
+    let operation = "generate";
+    let (folder, staged) = stage_preview(project, idea, kind, operation)?;
+    let files = images.iter().enumerate().map(|(index, png)| {
+        let name = generated_image_name(index);
+        fs::write(staged.path().join(&name), png)?;
+        Ok(File { name, sha256: sha(png), original: None })
+    }).collect::<Result<Vec<_>>>()?;
+    let manifest = Manifest {
+        kind, idea: idea.to_owned(), role, worktree, files,
+        atlas: None, motion: Vec::new(), motion_glb_sha256: None,
     };
     publish_preview(&folder, staged, operation, &manifest)
 }
@@ -987,6 +1032,45 @@ fn publish_preview(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn generated_image_receipt_keeps_each_variant_order_and_owner() -> Result<()> {
+        use image::{DynamicImage, ImageFormat};
+        let project = tempfile::tempdir()?;
+        let worktree = tempfile::tempdir()?;
+        let another = tempfile::tempdir()?;
+        let mut images = Vec::new();
+        for color in [[238, 36, 13, 255], [14, 62, 215, 120]] {
+            let pixels = DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(2, 2, image::Rgba(color)));
+            let mut encoded = std::io::Cursor::new(Vec::new());
+            pixels.write_to(&mut encoded, ImageFormat::Png)?;
+            images.push(encoded.into_inner());
+        }
+        let record = |role, images: &[Vec<u8>]| write_generated_images(project.path(), worktree.path(), "idea", role, images);
+        let role = Role::UiDesign2d;
+        assert!(record(Role::AudioSound, &images).is_err());
+        assert!(record(role, &[]).is_err());
+        assert!(record(role, &[b"invalid".to_vec()]).is_err());
+        let receipt = record(role, &images)?;
+        let mut reversed = images.clone();
+        reversed.reverse();
+        let second = record(role, &reversed)?;
+        assert_ne!(receipt, second);
+        let receipt = Reference::in_event(&receipt.event_line().unwrap()).unwrap();
+        assert_eq!(receipt.kind(), Kind::ImageGenerate);
+        assert_eq!(receipt.kind().submission_kind(role), None);
+        assert!(receipt.resolve(project.path(), worktree.path(), "other", role).is_err());
+        assert!(receipt.resolve(project.path(), another.path(), "idea", role).is_err());
+        assert!(receipt.resolve(project.path(), worktree.path(), "idea", Role::Modeling3d).is_err());
+        let assets = receipt.resolve(project.path(), worktree.path(), "idea", role)?;
+        assert_eq!(assets.len(), 2);
+        for (index, asset) in assets.iter().enumerate() {
+            assert_eq!(fs::read(project.path().join(&asset.relative))?, images[index]);
+            assert_eq!(asset.sha256, sha(&images[index]));
+        }
+        assert!(fs::read_dir(worktree.path())?.next().is_none());
+        Ok(())
+    }
 
     #[test]
     fn generated_level_receipt_keeps_the_original_without_a_worktree_file() -> Result<()> {
