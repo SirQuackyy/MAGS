@@ -330,7 +330,7 @@ impl StudioApp {
             return;
         };
         if peek.animation_keys.selected != Some(index) {
-            peek.animation_keys.pose = Default::default();
+            peek.animation_keys.pose.change_key();
             peek.animation_keys.selected = Some(index);
             cx.notify();
         }

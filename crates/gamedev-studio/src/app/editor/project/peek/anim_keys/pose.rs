@@ -11,6 +11,7 @@ pub(super) struct State {
     result: Option<Arc<Pose>>,
     error: Option<String>,
     side: bool,
+    joint: Option<(String, String)>,
     note: Option<notes::Draft>,
 }
 
@@ -57,11 +58,34 @@ struct Pose {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Node {
     path: String,
     parent: i16,
     animated: bool,
     position: [f32; 3],
+    local_position: [f32; 3],
+}
+
+impl State {
+    pub(super) fn change_key(&mut self) {
+        let side = self.side;
+        let joint = self.joint.take();
+        *self = Self {
+            side,
+            joint,
+            ..Self::default()
+        };
+    }
+
+    fn joint_index(&self, pose: &Pose) -> usize {
+        self.joint
+            .as_ref()
+            .filter(|(rig, _)| *rig == pose.target.rig)
+            .and_then(|(_, path)| pose.nodes.iter().position(|node| node.path == *path))
+            .or_else(|| pose.nodes.iter().position(|node| node.animated))
+            .unwrap_or(0)
+    }
 }
 
 struct Request {
@@ -107,7 +131,11 @@ impl Request {
                 && pose.nodes.iter().enumerate().all(|(index, node)| {
                     node.path.len() <= 2048
                         && paths.insert(node.path.as_str())
-                        && node.position.iter().all(|axis| axis.abs() <= 1_000_000.)
+                        && node
+                            .position
+                            .iter()
+                            .chain(&node.local_position)
+                            .all(|axis| axis.abs() <= 1_000_000.)
                         && if index == 0 {
                             node.parent == -1 && node.path.is_empty()
                         } else {
@@ -178,6 +206,7 @@ impl Peek {
                 )
                 .children(matching.map(|pose| {
                     let side = state.side;
+                    let joint = state.joint_index(pose);
                     col()
                         .flex_none()
                         .child(label(format!(
@@ -189,7 +218,8 @@ impl Peek {
                             "Transform preview · Scene SHA {}…",
                             &pose.scene_sha256[..12]
                         )))
-                        .child(pose_canvas(pose.clone(), side))
+                        .child(pose_canvas(pose.clone(), side, joint))
+                        .child(self.animation_pose_joint(pose, joint, cx))
                         .child(
                             div()
                                 .id("project-pose-angle")
@@ -229,9 +259,86 @@ impl Peek {
                 })),
         )
     }
+    fn animation_pose_joint(
+        &self,
+        pose: &Arc<Pose>,
+        index: usize,
+        cx: &mut Context<StudioApp>,
+    ) -> Div {
+        let node = &pose.nodes[index];
+        let [x, y, z] = node.local_position;
+        let next = (index + 1) % pose.nodes.len();
+        let previous = (index + pose.nodes.len() - 1) % pose.nodes.len();
+        let button = |id, text, index: usize, cx: &mut Context<StudioApp>| {
+            let token = Arc::downgrade(&self.request);
+            let shown_pose = Arc::downgrade(pose);
+            div()
+                .id(id)
+                .flex_none()
+                .px_1()
+                .tab_index(0)
+                .cursor_pointer()
+                .hover(|d| d.bg(rgb(0x27416b)))
+                .focus(|d| d.bg(rgb(0x27416b)))
+                .child(text)
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    if !window.is_window_active() || !app.editor_unobstructed() {
+                        return;
+                    }
+                    let current_rig = Rig::selected(&app.editor);
+                    let Some(peek) = app
+                        .editor
+                        .project
+                        .peek
+                        .as_mut()
+                        .filter(|peek| peek.current(&token))
+                    else {
+                        return;
+                    };
+                    let state = &mut peek.animation_keys.pose;
+                    if let Some(pose) = state.result.as_ref().filter(|pose| {
+                        shown_pose.ptr_eq(&Arc::downgrade(pose))
+                            && Some(&pose.target) == current_rig.as_ref()
+                    }) {
+                        state.joint =
+                            Some((pose.target.rig.clone(), pose.nodes[index].path.clone()));
+                        cx.notify();
+                    }
+                }))
+        };
+        col()
+            .flex_none()
+            .child(label(format!(
+                "{} · {} / {}{}",
+                if node.path.is_empty() {
+                    &pose.rig_name
+                } else {
+                    &node.path
+                },
+                index + 1,
+                pose.nodes.len(),
+                if node.animated { " · Animated" } else { "" }
+            )))
+            .child(label(format!(
+                "Local position · X {x:.3}  Y {y:.3}  Z {z:.3}"
+            )))
+            .when(pose.nodes.len() > 1, |panel| {
+                panel.child(
+                    row()
+                        .gap_1()
+                        .child(button(
+                            "previous-pose-joint",
+                            "Previous joint",
+                            previous,
+                            cx,
+                        ))
+                        .child(button("next-pose-joint", "Next joint", next, cx)),
+                )
+            })
+    }
 }
 
-fn pose_canvas(pose: Arc<Pose>, side: bool) -> impl IntoElement {
+fn pose_canvas(pose: Arc<Pose>, side: bool, selected: usize) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds: Bounds<Pixels>, (), window, _| {
@@ -274,12 +381,26 @@ fn pose_canvas(pose: Arc<Pose>, side: bool) -> impl IntoElement {
                     }
                 }
             }
-            for (node, joint) in pose.nodes.iter().zip(points) {
+            let draw_order = (0..pose.nodes.len())
+                .filter(|&i| i != selected)
+                .chain([selected]);
+            for index in draw_order {
+                let node = &pose.nodes[index];
+                let joint = points[index];
                 let mut mark = PathBuilder::stroke(px(if node.animated { 4. } else { 2. }));
                 mark.move_to(joint - point(px(2.), px(0.)));
                 mark.line_to(joint + point(px(2.), px(0.)));
                 if let Ok(path) = mark.build() {
-                    window.paint_path(path, rgb(if node.animated { 0xffd478 } else { 0xb7c9e6 }));
+                    window.paint_path(
+                        path,
+                        rgb(if index == selected {
+                            0xffd478
+                        } else if node.animated {
+                            0x87b3fe
+                        } else {
+                            0xb7c9e6
+                        }),
+                    );
                 }
             }
         },
@@ -466,13 +587,23 @@ mod tests {
             "metadataSha256":request.report.metadata_sha256, "scene":"Assets/Stage.unity",
             "sceneSha256":scene.clip, "sceneMetadataSha256":scene.meta,
             "rig":"saved-rig", "rigName":"Beacon", "key":0, "time":0.375,
-            "nodes":[{"path":"","parent":-1,"position":[0.0,0.25,0.0],"animated":false},
-                     {"path":"LeftFoot","parent":0,"position":[0.0,0.0,0.0],"animated":true}]
+            "nodes":[{"path":"","parent":-1,"position":[0.0,0.25,0.0],"localPosition":[0.0,0.25,0.0],"animated":false},
+                     {"path":"LeftFoot","parent":0,"position":[0.0,0.0,0.0],"localPosition":[0.0,0.0,0.0],"animated":true}]
         });
-        assert_eq!(
-            request.check(response.clone(), &scene).unwrap().nodes[1].path,
-            "LeftFoot"
-        );
+        let pose = request.check(response.clone(), &scene).unwrap();
+        assert_eq!(pose.nodes[1].path, "LeftFoot");
+        assert_eq!(pose.nodes[1].local_position, [0.0, 0.0, 0.0]);
+
+        let mut state = State::default();
+        assert_eq!(state.joint_index(&pose), 1);
+        state.joint = Some((pose.target.rig.clone(), String::new()));
+        state.change_key();
+        assert_eq!(state.joint_index(&pose), 0);
+        state.joint = Some(("another rig".into(), String::new()));
+        assert_eq!(state.joint_index(&pose), 1);
+        let mut invalid = response.clone();
+        invalid["nodes"][1]["localPosition"] = json!([0.0, 1000001.0, 0.0]);
+        assert!(request.check(invalid, &scene).is_err());
 
         for (field, value) in [
             ("revision", json!(12)),
