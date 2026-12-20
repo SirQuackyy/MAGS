@@ -645,7 +645,7 @@ The palette resolves 191 registered tool IDs and common terms such as graybox, l
 - [x] Use Ctrl+K and Cmd+K to find and pin a tool. Restart, open its assigned panel, unpin and restart again. Confirm the recent item opens the same tool and that only tool IDs are persisted.
 - [x] Run the local mesh auditor without Codex from Forge. Match findings to the displayed GLB, switch between four tiers and clear the prior findings on selection change.
 - [x] Run a local texture seam check and compare narrow blend, wide blend and mirror in a repeating grid. Stage a single texture, restart, approve and verify its original dimensions without Codex.
-- [ ] Complete validated forms and disabled reasons. Keep every tool individually callable under its original grants.
+- [ ] Complete validated forms and disabled reasons. Keep every tool individually callable under its original grants. P219 shares conditional requirements between preview and request construction for 13 more tools. Seven role-scoped direct calls verified the tested prerequisites and outputs with the network disabled. See [P219](ledger.md#show-prerequisites-as-users-draft-tool-inputs--p219).
 - [ ] Attach a preview or a clear read-only report to every result and run every eligible direct action with Codex offline.
 
 The direct mesh auditor now shows the selected file, digest and budget. It explains loading, missing, oversized, unsupported and Git LFS states and binds clicks to the reviewed take. No tool grants changed.
