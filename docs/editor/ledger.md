@@ -3256,3 +3256,29 @@ Evidence under `pass100/project-notes-p209/` uses the locally signed executable 
 - `sweep.log` and `new-report.json` check all 1,528 local tool and role combinations. Of 444 grants, 274 fixture cases permitted access and 170 needed a further check. The other 1,084 had no grant. Provider and real-device evidence remain separate.
 
 Still 129 of 175 whole groups. Next verify result-oriented search, favorites and a readable clip list. The original preview displayed almost identical truncated file names.
+
+### Readable motion sheets and guidance for every tool · P210–P211
+
+From product baseline `7df7a9cfdf33e9c59448faa363b60816c11bc535`, change `6a147bddb167e29de3e484ced76ce28d278ea680` added 191 review prompts. The first desktop run found that “stack trace” could outrank the original Unity Console alias with a crash-list match. Product `c23edf8bdc26698cfeadf26a0496dea493f0ef41` gives existing matches priority. It also replaces truncated sheet filenames with numbered clips, names, angles and sample counts for complete motion sets. Mixed or invalid sets keep the ordinary file list.
+
+Evidence lives in `pass100/clip-list-p211/`. The local Mac test copy in `payload.json` has SHA-256 `c348eabd6512a3840964af54a61566ff107d39e13852a97f6bb2c82885e0ace1`.
+
+- `desktop.log` records 1,093 locked desktop tests passed. `lab.log` records 809 offline tests passed. `new-report.json` matched the previous 1,528 tool and role decisions byte for byte. The disconnected check allowed 274, referred 170 for more checks and found no grant for 1,084.
+- `workflow/verified.json` and `workflow/pose-note.png` show the second clip selected beside a saved Scene, direct pose selection, time scrubbing and recovery of a note after switching tabs. Replaced content was refused. The source was a recorded fixture with no new generation.
+- `favorites.log` covers Ctrl+K, Cmd+K, pin, restart, unpin and another restart into Recents in a disposable project.
+- `cross/result.json` covers edge and center drops, an outside cancellation, duplicate and late release rejection, transfer to the opposite dock, cold reopen and the named Art desk restore. `cross/overview.png` shows the paired Materials preview and Lighting controls with the saved Scene visible.
+- `local/verified.json` and `local/verify.py` cover 12 window captures and three unchanged assets on disposable revision `7079704c26e6f8b19293dd188bae319acd103050`. A note returned on the second clip at side, 0.750 s after reopening. The static model offered Turntable with no leaked note. “Clipped subtitle” worked by pointer. Return opened both “joint weights” and “clipped subtitle” after the Mac input helper sent a carriage return with the key code. This used a saved Scene.
+- `paint.log` covers 396 draws. Five form checks passed initially and `settings-recheck/` passed with a corrected optimized-build marker. The original draft insertion check failed and prompted the P213 layout fix.
+
+### Offline tool navigation and form reachability · P212–P213
+
+`1509aac3215a8e1d700a2b4f740c357b53147c10` added a development-only GPUI replay and an independent inventory check. Each lookup types the tool ID into the palette, requires the exact Locate command before Enter and verifies the destination, retained saved Scene and freshly painted pin control. This checks navigation without submitting tools. The first run in `pass100/tool-catalog-p212/catalog/input.log` routed all 191 entries but painted only 190 controls. `pass100/clip-list-p211/local/missing.png` shows the missing Home reference for game_context_snapshot.
+
+`605cfb5079609c73ee795fefee0572ace1ea59cb` puts guidance after editable controls. `0f7c6b939be26fc2dd9ce4f70e58b525e629e925` shows the explicitly selected Home tool in the Inspector slot and updates the Settings test's binary marker while keeping its exact route assertion.
+
+Mac development binary SHA-256 `6f34494e9efa2ff9f3f9944f30129390508b461e3d20fa078644c6acc937ebb7` is recorded in `pass100/guide-position-p213/payload.json`. The no-LTO experiment failed to link. The normal locked optimized build with debug assertions succeeded.
+
+- `desktop.log` has 1,093 passed, no failures or ignored tests. `lab.log` has 812 offline passes.
+- `forms.log` has seven passes including the previously failing draft insertion and text Undo and Redo, camera, combat, Project file, role access, Settings and silent sound comparison. The disposable project stayed unchanged.
+- `catalog/verified.json` has 191 of 191 routes, across all 56 destinations which own tools. `index.html` links each route to its review guidance and inventory roles. `check-guide.log` checks the filtering logic against the generated records. These checks do not establish direct action availability, role authorization at runtime or full visibility of every form.
+- `paint.log` covers 66 pages at three widths in both modes, 396 draws. `local/verified.json` covers 13 Mac window captures at 1180 × 772. Pointer and Return input showed Home inputs next to the saved Scene. Closing them restored Inspector. “Joint weights” and “clipped subtitle” opened Forge and Localization. The second clip note returned at side, 0.750 s after closing and reopening. A static model showed Turntable without that draft. No motion directory remained. All three source digests and disposable Git revision `b0d0bd216b9d7546be9cf955e0df433249be6937` stayed unchanged. This did not test a detached Home panel or a live Editor.

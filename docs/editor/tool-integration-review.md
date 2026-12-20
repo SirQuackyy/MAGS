@@ -8,6 +8,8 @@ The P200 inventory recheck reconciled the same 191 contracts, 66 destinations an
 
 P208 regenerated all eight roles’ tool lists in a disposable profile. All 191 IDs, the inputs and the form schemas matched. Signed Mac input also verified the paired preview with Materials, Lighting and Scene. See [P208](ledger.md#preview-the-opposite-dock-while-keeping-scene-and-lighting-open--p208).
 
+P210–P211 added [review guidance for each tool](../../crates/gamedev-studio/src/app/editor/tool-review.tsv). The palette checks IDs, names, aliases and destinations first. If those find no tool, it looks for words in the guides. Selecting a match opens its original panel. The Inspector gives a specific check for its output. The same guidance is available from the paired dock, favorites and recent tool tips. Nothing in a guide supplies evidence of execution or changes a role grant.
+
 ## What the current desktop supports
 
 - Every registered ID has one searchable primary home. Open it from Tools or the palette and keep Scene visible. The shared Inspector edits typed inputs, validates the current payload, previews inputs, checks role and runtime requirements, and can add the reviewed payload to a draft. Opening a tool or inspecting a payload has no execution side effect. A workflow step keeps its own assigned role and ordering.
@@ -710,3 +712,7 @@ Manual or routing surface. Continue to `setup`, `settings`.
 Start from selection or search text. Keep grouped tool destinations in view. Inspector covers requirements, restrictions and favorites.
 
 Manual or routing surface. Continue to `forge`, `playtests`.
+
+### Finding a tool beside Scene · P213
+
+The disconnected Mac replay opened the precise tool from its ID, retained the saved Scene and found a newly painted pin control for every tool. The inventory assigns 191 tools to 56 of the 66 pages. The other ten pages have no individual tool in the map. Home uses its Inspector slot for the selected reference. Review guidance follows editable controls so that a narrow pane still exposes actions. The searchable local guide at `pass100/guide-position-p213/index.html` lists review checks and roles. See `catalog/verified.json` in that directory for per-tool navigation results. Separate proof is still required for direct execution, live permissions and output review.
