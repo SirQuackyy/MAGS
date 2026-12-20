@@ -117,7 +117,12 @@ namespace Studio.AgentBridge
         }
 
         [CliCommand("level_build_new", Description = "Build a new level scene and save its exact reviewed layout in the attached Unity Editor.")]
-        public static object BuildNew(JObject args)
+        public static object BuildNew(JObject args) => BuildNew(args, false);
+
+        [CliCommand("vehicle_track_build_new", Description = "Save a reviewed vehicle track in a new test scene without changing the build list.")]
+        public static object BuildTrack(JObject args) => BuildNew(args, true);
+
+        static object BuildNew(JObject args, bool testTrack)
         {
             if (CliArgs.Str(args, "editorEpoch") != Bridge.Epoch)
                 throw new CliException("Unity reconnected. Review the level destination and try again.");
@@ -128,15 +133,24 @@ namespace Studio.AgentBridge
                 throw new CliException("layout exceeds the 1 MiB saved level limit");
             using var sha = SHA256.Create();
             string digest = BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
-            var result = Build(new JObject
+            var buildArgs = new JObject
             {
                 ["layout"] = layout.DeepClone(),
-                ["mode"] = CliArgs.Str(args, "mode", "blockout"),
-                ["name"] = "Level",
+                ["mode"] = testTrack ? "blockout" : CliArgs.Str(args, "mode", "blockout"),
+                ["name"] = testTrack ? "TestTrack" : "Level",
                 ["scenePath"] = destination.Scene,
                 ["replace"] = false,
                 ["force"] = false,
-            }, destination);
+                ["addToBuild"] = !testTrack,
+                ["bakeNavMesh"] = !testTrack,
+            };
+            if (testTrack)
+            {
+                buildArgs["cellSize"] = TrackDimension(args, "cellSize", 0.1f, 100f);
+                buildArgs["stepHeight"] = TrackDimension(args, "stepHeight", 0.05f, 50f);
+                buildArgs["wallHeight"] = TrackDimension(args, "wallHeight", 0.1f, 100f);
+            }
+            var result = Build(buildArgs, destination);
             if ((string)result["scene"] != destination.Scene || (bool?)result["saved"] != true)
                 throw new CliException("Unity did not save the new level scene. Inspect the current scene before retrying.");
             try
@@ -150,6 +164,14 @@ namespace Studio.AgentBridge
                 result["layoutError"] = error.Message;
             }
             return result;
+        }
+
+        static float TrackDimension(JObject args, string key, float min, float max)
+        {
+            float value = CliArgs.Float(args, key, float.NaN);
+            if (float.IsNaN(value) || value < min || value > max)
+                throw new CliException("invalid vehicle track dimension: " + key);
+            return value;
         }
 
         static void PublishLayout(string path, byte[] bytes)
@@ -225,6 +247,8 @@ namespace Studio.AgentBridge
                 }
                 if (File.Exists(ProjectPaths.Full(scenePath)))
                 {
+                    if (destination != null)
+                        throw new CliException(scenePath + " already exists. Review the destination before trying again.");
                     if (SceneManager.GetActiveScene().path != scenePath) EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
                 }
                 else

@@ -193,22 +193,15 @@ impl StudioApp {
         .detach();
     }
 
-    fn veh_build_track(&mut self, target: &ProjectAction, cx: &mut Context<Self>) {
+    fn veh_build_track(&mut self, target: &ProjectAction, t: veh::TestTrack, width: usize, cx: &mut Context<Self>) {
         let Some(s) = target.resolve(self) else { return };
         let root = s.paths.root.clone();
-        let t = match veh::test_track(self.veh_ui.track, self.veh_ui.track_scale, self.veh_ui.track_width) {
-            Ok(t) => t,
-            Err(e) => {
-                self.veh_ui.status = Some((format!("{e:#}"), ERR));
-                return;
-            }
-        };
         if !self.veh_ui.pending.insert(root.clone()) {
             return;
         }
         let scope = target.clone();
         self.veh_ui.status = Some((format!("building the {} test track…", t.kind.label()), MUTED));
-        let handle = self.backend.rt.spawn(async move { s.vehicle_test_track_build(&t, None).await });
+        let handle = self.backend.rt.spawn(async move { s.vehicle_test_track_build(&t, width).await });
         cx.spawn(async move |this, cx| {
             let r = handle.await.unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
             let _ = this.update(cx, |app, cx| {
@@ -224,7 +217,7 @@ impl StudioApp {
                     return;
                 }
                 app.veh_ui.status = Some(match r {
-                    Ok(v) => (format!("track built: {}", v["root"].as_str().or(v["name"].as_str()).unwrap_or("TestTrack")), OK),
+                    Ok(scene) => (format!("Test scene saved · {scene}"), OK),
                     Err(e) => (format!("track build failed: {e:#}"), ERR),
                 });
                 cx.notify();
@@ -446,7 +439,7 @@ impl StudioApp {
         }
 
         // test track
-        right = right.child(desk.heading("Test track", "TEST TRACK (level_build blockout in the open scene)"));
+        right = right.child(desk.heading("Test track", "Test track"));
         let mut tk = div().flex().flex_wrap().gap_1().items_center();
         for k in TrackKind::ALL {
             tk = tk.child(button(sid(&[&"veh-tk", &k.as_str()]), k.label(), if self.veh_ui.track == k { WARN } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
@@ -473,12 +466,6 @@ impl StudioApp {
             .child(button("veh-tw-i", "+", MUTED).on_click(cx.listener(|this, _, _, cx| {
                 this.veh_ui.track_width = (this.veh_ui.track_width + 1).min(6);
                 cx.notify();
-            })))
-            .child(primary("veh-track-build", if busy { "Working…" } else { "Build track" }, ACCENT).on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(target) = &target {
-                    this.veh_build_track(target, cx);
-                }
-                cx.notify();
             })));
         right = right.child(tk);
         match veh::test_track(self.veh_ui.track, scale, width) {
@@ -496,7 +483,18 @@ impl StudioApp {
                                 .child(div().size(px(7.)).rounded_xs().bg(rgb(cell_color(tile, 0).unwrap_or(MUTED))))
                                 .child(div().text_xs().text_color(rgb(MUTED)).child(label)));
                         }
-                        right = right.child(legend);
+                        right = right.child(legend)
+                            .child(div().text_xs().text_color(rgb(TEXT)).child(t.scene_path(width)))
+                            .child(div().text_xs().text_color(rgb(MUTED)).child(
+                                "Build opens a separate test scene in Unity. Save any open edits first.",
+                            ));
+                        if let Some(target) = target.filter(|_| !busy) {
+                            right = right.child(primary("veh-track-build", "Build test scene", ACCENT)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.veh_build_track(&target, t.clone(), width, cx);
+                                    cx.notify();
+                                })));
+                        }
                     }
                     Err(error) => right = right.child(div().text_xs().text_color(rgb(ERR)).child(format!("Track preview: {error:#}"))),
                 }

@@ -16,9 +16,10 @@
 
 use crate::level_sketch::{self, Sketch};
 use crate::levelgen::Layout;
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use std::io::Read;
 use std::path::Path;
 
 pub const DESIGN_DIR: &str = "Design/vehicles";
@@ -926,6 +927,19 @@ pub struct TestTrack {
     pub lap_cells: usize,
 }
 
+impl TestTrack {
+    fn destination_stem(&self, road_width: usize) -> String {
+        let kind = self.kind.as_str().replace('-', "_");
+        let road_width = road_width.clamp(2, 6);
+        format!("Track_{kind}_{}x{}_road{road_width}", self.sketch.width, self.sketch.height)
+    }
+
+    pub fn scene_path(&self, road_width: usize) -> String {
+        let stem = self.destination_stem(road_width);
+        format!("Assets/_Project/Scenes/Levels/{stem}.unity")
+    }
+}
+
 /// Draw a test track. `scale` 1..3 sizes the track (1 = compact), `width` is the road width in cells.
 pub fn test_track(kind: TrackKind, scale: usize, width: usize) -> Result<TestTrack> {
     let scale = scale.clamp(1, 3);
@@ -1043,11 +1057,38 @@ impl crate::engine::Studio {
         session.request("vehicle_profile_apply", apply_request(p, path, assign_to)).await
     }
 
-    /// Build a test track blockout in the open Editor (`level_build`).
-    pub async fn vehicle_test_track_build(&self, t: &TestTrack, scene_path: Option<&str>) -> Result<Value> {
+    /// Save the reviewed track in a new test scene through the matching attached Editor.
+    pub async fn vehicle_test_track_build(&self, track: &TestTrack, road_width: usize) -> Result<String> {
         let session = crate::editor_session::EditorSession::attach(&self.paths.root).await?;
         session.reconcile_pending_writes()?;
-        session.request("level_build", track_build_request(t, scene_path)).await
+        const COMMAND: &str = "vehicle_track_build_new";
+        ensure!(session.supports(COMMAND), "Update AgentBridge in this project to build a separate test scene. The map preview is still available.");
+        let stem = track.destination_stem(road_width);
+        let scene = track.scene_path(road_width);
+        let map = format!("Assets/_Project/Levels/{stem}.level.json");
+        let layout = serde_json::to_value(&track.layout)?;
+        let result = session.request(COMMAND, json!({
+            "stem": stem,
+            "layout": layout,
+            "cellSize": track.cell_size,
+            "stepHeight": track.step_height,
+            "wallHeight": track.wall_height,
+        })).await?;
+        ensure!(result["scene"] == scene && result["saved"] == true,
+            "Unity did not confirm the reviewed test scene. Check {scene} before trying again.");
+        ensure!(result["layout"] == map, "{scene} was saved, but the map was not confirmed: {}",
+            result["layoutError"].as_str().unwrap_or("Unity returned no saved map"));
+        let file = self.paths.root.canonicalize()?.join(&map);
+        ensure!(file.canonicalize().is_ok_and(|resolved| resolved == file) && file.is_file(),
+            "{scene} was saved, but the map is missing from the expected project path");
+        const MAX_MAP_BYTES: u64 = 1024 * 1024;
+        let mut bytes = Vec::new();
+        std::fs::File::open(file)?.take(MAX_MAP_BYTES + 1).read_to_end(&mut bytes)
+            .with_context(|| format!("{scene} was saved, but the map could not be read"))?;
+        ensure!(bytes.len() as u64 <= MAX_MAP_BYTES && result["layoutSha256"] == crate::golden::sha256_hex(&bytes)
+            && serde_json::from_slice::<Layout>(&bytes).ok().as_ref() == Some(&track.layout),
+            "{scene} was saved, but the map differs from the reviewed track");
+        Ok(scene)
     }
 }
 
@@ -1071,6 +1112,22 @@ pub fn track_build_request(t: &TestTrack, scene_path: Option<&str>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_track_variant_has_a_distinct_scene_destination() -> Result<()> {
+        let mut paths = std::collections::BTreeSet::new();
+        for kind in TrackKind::ALL {
+            for scale in 1..=3 {
+                for width in 2..=6 {
+                    let path = test_track(kind, scale, width)?.scene_path(width);
+                    assert!(path.starts_with("Assets/_Project/Scenes/Levels/Track_"));
+                    assert!(path.ends_with(".unity"));
+                    assert!(paths.insert(path));
+                }
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn presets_are_valid_distinct_and_in_range() {
