@@ -598,6 +598,8 @@ Use **Find file** to filter a proposed repair by path. The desktop keeps the ori
 
 Architecture checks use separate Git snapshots, including the named integration when another branch is checked out. Unverifiable configured snapshots block the check.
 
+The signed Mac P305 replay reverted one local merge through Workflow details, matched the pre-merge Git tree and retained the exact revert SHA in History after restarting. The 22 shared merge tests rejected old desktop and phone offers after that decision. Physical-device input and interrupted Git/SQLite reconciliation remain open. See [P305](ledger.md#keep-reverted-merges-in-workflow-history--p305).
+
 - [x] Reject an obsolete file revert, recheck after removing one change from integration and compare the surviving code diff with the merged file. Test cancellation, staged work, unrelated unstaged work and both commit parents in disposable Git fixtures.
 - [x] Exercise **Recheck merge** through native input. Toggle full width, return beside Scene, reject a stale revert, close during confirmation, reopen, revert one file and recheck. Compare the surviving text change, both merge parents and the full Git tree.
 - [x] Use Compare, Before, After and Changed pixels in final review. Change the working PNG, refresh and confirm the same 48 × 72 region. Verify both merge parents, the complete candidate tree, the image at the current branch tip and the separate decision record.
