@@ -1203,6 +1203,38 @@ pub fn save(root: &Path, set: &CameraSet) -> Result<String> {
     Ok(rel)
 }
 
+/// Replace the selected TOML only if it still matches the editor's baseline.
+pub fn replace_selected(root: &Path, relative: &str, expected: &str, text: &str) -> Result<()> {
+    use std::io::Write;
+
+    let path = Path::new(relative);
+    if path.parent() != Some(Path::new(RIGS_DIR))
+        || path.extension().is_none_or(|ext| ext != "toml")
+    {
+        bail!("Select a TOML file in {RIGS_DIR}.");
+    }
+    let path = root.join(path);
+    let actual = path.canonicalize()?;
+    if !actual.starts_with(root.canonicalize()?)
+        || !std::fs::symlink_metadata(&path)?.file_type().is_file()
+    {
+        bail!("Select a regular camera file inside the project.");
+    }
+    let set = parse(text)?;
+    let issues = validate(&set);
+    if has_errors(&issues) {
+        bail!("{}", issues.iter().filter(|issue| issue.is_error()).map(ToString::to_string).collect::<Vec<_>>().join("; "));
+    }
+    let mut pending = tempfile::NamedTempFile::new_in(path.parent().context("Camera folder missing")?)?;
+    pending.as_file().set_permissions(std::fs::metadata(&actual)?.permissions())?;
+    pending.write_all(text.as_bytes())?;
+    if std::fs::read_to_string(&actual)? != expected {
+        bail!("The camera file changed on disk. Copy your edits before reloading.");
+    }
+    pending.persist(&actual)?;
+    Ok(())
+}
+
 /// Project paths a build writes (for the merge gate / post-turn sweep).
 pub fn written_paths(p: &RigPlan, scene: Option<&str>) -> Vec<String> {
     let mut v = vec![p.blends_asset.clone()];
@@ -1342,7 +1374,12 @@ impl Studio {
     pub async fn camera_rig_build(&self, name: &str, scene_path: Option<&str>) -> Result<Value> {
         let e = find(&self.paths.root, name)?;
         let set = e.set.with_context(|| e.issues.iter().map(|i| i.to_string()).collect::<Vec<_>>().join("; "))?;
-        let plan = plan(&set)?;
+        self.build_camera_set(&set, scene_path).await
+    }
+
+    /// Use the exact set selected by the desktop editor.
+    pub async fn build_camera_set(&self, set: &CameraSet, scene_path: Option<&str>) -> Result<Value> {
+        let plan = plan(set)?;
         let bridge = bridge_for(self);
         if !bridge.is_online() {
             bail!("open the project in Unity first — camera rigs are built in the Editor");
@@ -1724,4 +1761,20 @@ mod tests {
         assert!(l.iter().any(|e| e.name == "broken" && e.set.is_none() && has_errors(&e.issues)));
         assert!(save(t.path(), &CameraSet { name: "x y".into(), ..s }).is_err());
     }
+    #[test]
+    fn camera_replace_preserves_identity_and_rejects_stale_or_invalid_writes() {
+        let root = tempfile::tempdir().unwrap();
+        let set = preset_set("cozy-isometric", "town").unwrap();
+        let original = save(root.path(), &set).unwrap();
+        let selected = set_rel("review");
+        std::fs::copy(root.path().join(&original), root.path().join(&selected)).unwrap();
+        let baseline = std::fs::read_to_string(root.path().join(&selected)).unwrap();
+        let edited = format!("# Designer note\n{baseline}");
+        replace_selected(root.path(), &selected, &baseline, &edited).unwrap();
+        assert!(replace_selected(root.path(), &selected, &baseline, &baseline).is_err());
+        assert!(replace_selected(root.path(), &selected, &edited, "name =").is_err());
+        assert_eq!(std::fs::read_to_string(root.path().join(&selected)).unwrap(), edited);
+        assert_eq!(std::fs::read_to_string(root.path().join(&original)).unwrap(), baseline);
+    }
+
 }
