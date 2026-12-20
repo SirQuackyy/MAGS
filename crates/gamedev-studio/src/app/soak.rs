@@ -1,6 +1,7 @@
 //! Soak tab: hours-long test sessions with live memory / frame-time / object-count charts and the
 //! findings (leaks, drift, error bursts, crashes) of every run.
 
+mod dock;
 mod history;
 mod timeline;
 
