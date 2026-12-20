@@ -196,7 +196,7 @@ Start from an emitter or audition an effect preset beside Scene before creating 
 
 #### Animator · `animator`
 
-Start from skeleton, rig or motion clip. Keep rig, pose, state graph and contact sheet in view. Inspector covers retargeting, avatar and root motion.
+Start from skeleton, rig or motion clip. Keep rig, pose, state graph and contact sheet in view. Inspector covers retargeting, avatar and root motion. Project also reads the connected Editor’s exact imported clip list for a selected FBX or GLB. The list identifies same-named clips by their Unity local IDs and keeps the model viewer separate from the recorded contact sheet. Imported keys and linked poses remain open.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
