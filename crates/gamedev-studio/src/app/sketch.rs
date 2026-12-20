@@ -9,7 +9,8 @@ use super::StudioApp;
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
 use gpui::{div, img, prelude::*, px, rgb, Context, Entity, MouseButton, MouseMoveEvent, ObjectFit, PathPromptOptions, RenderImage, SharedString};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
+use studio_core::engine::Studio;
 use studio_core::events::Level;
 use studio_core::level_sketch::{self as ls, Export, Sketch, SketchEditor, Tile};
 use studio_core::Role;
@@ -94,6 +95,7 @@ pub struct SketchUi {
     pub import: Option<ImportState>,
     import_request: u64,
     pub busy: Option<&'static str>,
+    cleanup: Option<CleanupProposal>,
     /// Validation of the current editor state (recomputed when `version` changes).
     pub export: Option<Result<Export, String>>,
     version: u64,
@@ -119,6 +121,7 @@ impl SketchUi {
             import: None,
             import_request: 0,
             busy: None,
+            cleanup: None,
             export: None,
             version: 1,
             export_version: 0,
@@ -127,6 +130,7 @@ impl SketchUi {
 
     fn changed(&mut self) {
         self.version += 1;
+        self.cleanup = None;
     }
 
     fn refresh_export(&mut self) {
@@ -135,6 +139,47 @@ impl SketchUi {
         }
         self.export_version = self.version;
         self.export = self.editor.as_ref().map(|e| ls::to_layout(&e.to_sketch(), 0, usize::MAX).map_err(|e| format!("{e:#}")));
+    }
+}
+
+struct CleanupProposal {
+    owner: Weak<Studio>,
+    version: u64,
+    before: Sketch,
+    after: Sketch,
+    before_tiles: Vec<Tile>,
+    after_tiles: Vec<Tile>,
+    changes: Vec<bool>,
+    count: usize,
+    validation: String,
+}
+
+impl CleanupProposal {
+    fn new(owner: Weak<Studio>, version: u64, before: Sketch, after: Sketch) -> anyhow::Result<Option<Self>> {
+        anyhow::ensure!(
+            before.width > 0 && before.width == after.width && before.height == after.height,
+            "Cleanup changed the sketch dimensions"
+        );
+        let before_tiles = before.cells()?;
+        let after_tiles = after.cells()?;
+        let changes: Vec<_> = before_tiles.iter().zip(&after_tiles).map(|(a, b)| a != b).collect();
+        let count = changes.iter().filter(|changed| **changed).count();
+        if count == 0 {
+            return Ok(None);
+        }
+        let validation = ls::to_layout(&after, 0, usize::MAX)
+            .map(|export| ls::summary(&export))
+            .unwrap_or_else(|error| format!("{error:#}"));
+        Ok(Some(Self { owner, version, before, after, before_tiles, after_tiles, changes, count, validation }))
+    }
+
+    fn matches_revision(&self, version: u64, editor: &SketchEditor) -> bool {
+        version == self.version && editor.to_sketch() == self.before
+    }
+
+    fn current(&self, owner: Option<Arc<Studio>>, ui: &SketchUi) -> bool {
+        owner.is_some_and(|active| self.owner.ptr_eq(&Arc::downgrade(&active)))
+            && ui.editor.as_ref().is_some_and(|editor| self.matches_revision(ui.version, editor))
     }
 }
 
@@ -323,25 +368,30 @@ impl StudioApp {
     }
 
     fn sketch_cleanup(&mut self, cx: &mut Context<Self>) {
+        if self.sketch.busy.is_some() || self.sketch.cleanup.is_some() {
+            return;
+        }
         let (Some(studio), Some(ed)) = (self.backend.studio(), self.sketch.editor.as_ref()) else { return };
-        let s = ed.to_sketch();
+        let before = ed.to_sketch();
+        let submitted = before.clone();
+        let owner = Arc::downgrade(&studio);
+        let version = self.sketch.version;
         self.sketch.busy = Some("the Ideation agent is cleaning up the sketch…");
-        let handle = self.backend.rt.spawn(async move { studio.sketch_cleanup(&s).await });
+        cx.notify();
+        let handle = self.backend.rt.spawn(async move {
+            let after = studio.sketch_cleanup(&submitted).await?;
+            CleanupProposal::new(owner, version, before, after)
+        });
         cx.spawn(async move |this, cx| {
             let r = handle.await;
             let _ = this.update(cx, |app, cx| {
                 app.sketch.busy = None;
                 match r {
-                    Ok(Ok(clean)) => {
-                        if let Some(ed) = app.sketch.editor.as_mut() {
-                            if let Err(e) = ed.replace(&clean) {
-                                app.backend.log(Level::Error, "sketch", format!("{e:#}"));
-                            } else {
-                                app.backend.log(Level::Info, "sketch", "cleanup applied — Undo reverts it");
-                            }
-                        }
-                        app.sketch.changed();
+                    Ok(Ok(Some(proposal))) if proposal.current(app.backend.studio(), &app.sketch) => {
+                        app.sketch.cleanup = Some(proposal);
                     }
+                    Ok(Ok(Some(_))) => app.backend.log(Level::Warn, "sketch", "The cleanup was for an earlier sketch."),
+                    Ok(Ok(None)) => app.backend.log(Level::Info, "sketch", "Cleanup returned the same tiles."),
                     Ok(Err(e)) => app.backend.log(Level::Error, "sketch", format!("{e:#}")),
                     Err(e) => app.backend.log(Level::Error, "sketch", format!("{e}")),
                 }
@@ -349,6 +399,22 @@ impl StudioApp {
             });
         })
         .detach();
+    }
+
+    fn sketch_apply_cleanup(&mut self, cx: &mut Context<Self>) {
+        let Some(proposal) = self.sketch.cleanup.take() else { return };
+        if !proposal.current(self.backend.studio(), &self.sketch) {
+            self.backend.log(Level::Warn, "sketch", "The cleanup was for an earlier sketch.");
+            cx.notify();
+            return;
+        }
+        if let Some(editor) = self.sketch.editor.as_mut() {
+            match editor.replace(&proposal.after) {
+                Ok(()) => self.sketch.changed(),
+                Err(error) => self.backend.log(Level::Error, "sketch", format!("{error:#}")),
+            }
+        }
+        cx.notify();
     }
 
     fn sketch_decorate(&mut self, role: Role) {
@@ -425,6 +491,9 @@ impl StudioApp {
 
         if let Some(imp) = &ui.import {
             out = out.child(self.sketch_import_panel(imp, cx));
+        }
+        if let Some(proposal) = &ui.cleanup {
+            out = out.child(self.sketch_cleanup_panel(proposal, cx));
         }
 
         let Some(ed) = self.sketch.editor.as_ref() else {
@@ -615,7 +684,10 @@ impl StudioApp {
             }))))
             .child(modes)
             .when(ui.busy.is_none(), |d| {
-                d.child(button("sk-clean", "✨ Ask agent to clean up", ACCENT).on_click(cx.listener(|this, _, _, cx| this.sketch_cleanup(cx))))
+                d.when(ui.cleanup.is_none(), |d| {
+                    d.child(button("sk-clean", "✨ Ask agent to clean up", ACCENT)
+                        .on_click(cx.listener(|this, _, _, cx| this.sketch_cleanup(cx))))
+                })
                     .when(valid, |d| {
                         d.child(button("sk-deco-us", "🎨 Decorate (Unity Systems)", ACCENT).on_click(cx.listener(|this, _, _, cx| {
                             this.sketch_save();
@@ -650,6 +722,31 @@ impl StudioApp {
             .into_any_element()
     }
 
+    fn sketch_cleanup_panel(&self, proposal: &CleanupProposal, cx: &mut Context<Self>) -> impl IntoElement {
+        let width = proposal.before.width;
+        let cell = (235.0 / width.max(proposal.before.height) as f32).min(10.0);
+        let comparison = div().flex().flex_wrap().items_start().gap_2()
+            .child(div().flex().flex_col().child(section("Current tiles"))
+                .child(tile_preview(&proposal.before_tiles, width, cell, Some(&proposal.changes))))
+            .child(div().flex().flex_col().child(section("Proposed tiles"))
+                .child(tile_preview(&proposal.after_tiles, width, cell, Some(&proposal.changes))));
+        let attached = self.backend.studio().is_some_and(|studio| proposal.owner.ptr_eq(&Arc::downgrade(&studio)));
+        let actions = div().flex().flex_wrap().items_center().gap_1()
+            .when(attached, |d| d.child(primary("sk-clean-apply", "Apply cleanup", OK)
+                .on_click(cx.listener(|this, _, _, cx| this.sketch_apply_cleanup(cx)))))
+            .when(!attached, |d| d.child(div().text_xs().text_color(rgb(WARN)).child("This proposal belongs to an earlier Studio session.")))
+            .child(button("sk-clean-discard", "Discard", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                this.sketch.cleanup = None;
+                cx.notify();
+            })));
+        div().flex().flex_col().gap_2().p_2().rounded_md().border_1().border_color(rgb(ACCENT))
+            .child(section("Review cleanup"))
+            .child(chip(format!("{} changed tiles", proposal.count), ACCENT))
+            .child(comparison)
+            .child(div().text_xs().text_color(rgb(MUTED)).child(proposal.validation.clone()))
+            .child(actions)
+    }
+
     fn sketch_import_panel(&self, imp: &ImportState, cx: &mut Context<Self>) -> impl IntoElement {
         let mut rows = div().flex().flex_col().gap_0p5();
         for (i, c) in imp.clustered.palette.iter().enumerate() {
@@ -682,15 +779,7 @@ impl StudioApp {
             .child(section("Mapped tiles"));
         match &proposal {
             Ok(tiles) => {
-                let mut tile_grid = div().flex().flex_col();
-                for tiles in tiles.chunks_exact(w) {
-                    let mut row = div().flex();
-                    for tile in tiles {
-                        row = row.child(div().w(px(cell)).h(px(cell)).flex_none().bg(rgb(tile.color())));
-                    }
-                    tile_grid = tile_grid.child(row);
-                }
-                grid = grid.child(tile_grid);
+                grid = grid.child(tile_preview(tiles, w, cell, None));
             }
             Err(e) => grid = grid.child(div().text_xs().text_color(rgb(MUTED)).child(format!("{e:#}"))),
         }
@@ -740,9 +829,47 @@ impl StudioApp {
     }
 }
 
+fn tile_preview(tiles: &[Tile], width: usize, cell: f32, changes: Option<&[bool]>) -> gpui::Div {
+    let mut grid = div().flex().flex_col();
+    for (y, tiles) in tiles.chunks_exact(width).enumerate() {
+        let mut row = div().flex();
+        for (x, tile) in tiles.iter().enumerate() {
+            let changed = changes.and_then(|bits| bits.get(y * width + x)).copied() == Some(true);
+            row = row.child(div().w(px(cell)).h(px(cell)).flex_none().bg(rgb(tile.color()))
+                .when(changed, |d| d.border_1().border_color(rgb(ACCENT))));
+        }
+        grid = grid.child(row);
+    }
+    grid
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleanup_preview_is_inert_until_apply_and_rejects_stale_revisions() {
+        let before = Sketch::new("Room", 12, 8).unwrap();
+        let mut editor = SketchEditor::new(&before).unwrap();
+        let mut after = before.clone();
+        after.rows[2].replace_range(2..3, "S");
+        assert!(CleanupProposal::new(Weak::new(), 1, before.clone(), before.clone())
+            .unwrap().is_none());
+        let proposal = CleanupProposal::new(Weak::new(), 1, before.clone(), after.clone())
+            .unwrap().unwrap();
+        assert_eq!(proposal.count, 1);
+        assert!(proposal.changes[2 * before.width + 2]);
+        assert_eq!(editor.to_sketch(), before);
+        assert!(proposal.matches_revision(1, &editor));
+        assert!(!proposal.matches_revision(2, &editor));
+
+        editor.replace(&proposal.after).unwrap();
+        assert_eq!(editor.to_sketch().rows, after.rows);
+        assert!(!proposal.matches_revision(1, &editor));
+        assert!(editor.undo());
+        assert_eq!(editor.to_sketch(), before);
+        assert!(!proposal.matches_revision(3, &editor));
+    }
 
     #[test]
     fn import_reuses_the_selected_drawing_and_applies_the_preview_as_one_undo() -> anyhow::Result<()> {
@@ -768,11 +895,6 @@ mod tests {
         assert_eq!(editor.to_sketch().rows, initial.rows);
         Ok(())
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     #[test]
     fn previews_follow_the_tool() {
