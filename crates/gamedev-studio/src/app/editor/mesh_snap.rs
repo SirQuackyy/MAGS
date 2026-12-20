@@ -168,20 +168,43 @@ impl Editor {
         }
     }
 
+    fn mesh_snap_invalidated(&self, g: &Gesture) -> Option<&'static str> {
+        if self.panel != Panel::Scene
+            || self.state["playing"] != false
+            || !self.mesh_snap_capable()
+        {
+            return Some("Snap cancelled. Return to an editable Scene to start again.");
+        }
+        if g.began.elapsed() >= Duration::from_secs(12)
+            || self.state["revision"] != g.scope["revision"]
+            || self.state["treeRevision"] != g.scope["treeRevision"]
+            || self.state["cameraFollow"]["session"] != g.scope["session"]
+            || self.state["selection"]["id"] != g.scope["id"]
+            || self.state["selection"]["scene"] != g.scope["scene"]
+        {
+            return Some("Snap expired or selection changed. Start again.");
+        }
+        None
+    }
+
     pub(super) fn refresh_mesh_snap(&mut self) {
-        if self.mesh_snap.gesture.as_ref().is_some_and(|g| {
-            g.step != Step::Applying
-                && (g.began.elapsed() >= Duration::from_secs(12)
-                    || self.state["revision"] != g.scope["revision"]
-                    || self.state["treeRevision"] != g.scope["treeRevision"]
-                    || self.state["cameraFollow"]["session"] != g.scope["session"])
-        }) {
+        if let Some(message) = self
+            .mesh_snap
+            .gesture
+            .as_ref()
+            .filter(|g| !g.cancelled && g.step != Step::Applying)
+            .and_then(|g| self.mesh_snap_invalidated(g))
+        {
             self.cancel_mesh_snap();
-            self.message = "Snap expired or selection changed. Start again.".into();
+            self.message = message.into();
         }
     }
 
     fn mesh_snap_sample(&mut self, point: (f32, f32), release: bool) {
+        self.refresh_mesh_snap();
+        if self.busy {
+            return;
+        }
         let Some(g) = self.mesh_snap.gesture.as_ref() else {
             return;
         };
@@ -199,17 +222,6 @@ impl Editor {
             ),
             _ => return,
         };
-        if !self.mesh_snap_capable()
-            || g.began.elapsed() >= Duration::from_secs(12)
-            || self.state["revision"] != g.scope["revision"]
-            || self.state["treeRevision"] != g.scope["treeRevision"]
-            || self.state["cameraFollow"]["session"] != g.scope["session"]
-            || self.state["selection"]["id"] != g.scope["id"]
-        {
-            self.cancel_mesh_snap();
-            self.message = "Snap expired or selection changed. Start again.".into();
-            return;
-        }
         let at = now();
         let Ok(view) = self.align_request(at) else {
             self.message = "Wait for a fresh Scene frame.".into();
@@ -510,4 +522,105 @@ pub(super) fn surface(d: Div, cx: &mut Context<StudioApp>) -> Div {
 
 pub(super) fn markers(e: &Editor) -> Marks {
     e.mesh_snap.marks()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn active_review() -> (Editor, async_channel::Receiver<(Operation, Instant)>) {
+        let (send, commands) = async_channel::bounded(4);
+        let mut editor = Editor {
+            connected: true,
+            modern: true,
+            tool: 1,
+            panel: Panel::Scene,
+            state: json!({
+                "snapEdit": 1,
+                "playing": false,
+                "revision": 8,
+                "treeRevision": 4,
+                "cameraFollow": {"session": "a"},
+                "selection": {"id": "saved-selection", "scene": "Assets/Lab.unity"}
+            }),
+            link: Some(Connection {
+                root: PathBuf::new(),
+                send,
+                updates: async_channel::bounded(1).1,
+                frames: async_channel::bounded(1).1,
+                game: async_channel::bounded(1).1,
+            }),
+            ..Editor::default()
+        };
+        editor.mesh_snap.gesture = Some(Gesture {
+            scope: json!({
+                "id": "saved-selection",
+                "scene": "Assets/Lab.unity",
+                "session": "a",
+                "revision": 8,
+                "treeRevision": 4
+            }),
+            stream: 1,
+            projection: 2,
+            began: Instant::now(),
+            token: Some("gesture".into()),
+            sequence: 3,
+            step: Step::Review,
+            source: None,
+            target: None,
+            contact: None,
+            pose: None,
+            cancelled: false,
+        });
+        (editor, commands)
+    }
+
+    #[test]
+    fn leaving_scene_releases_snap_without_committing_or_cancelling_twice() {
+        let (mut editor, commands) = active_review();
+        editor.refresh_mesh_snap();
+        assert!(commands.is_empty() && editor.mesh_snap.owns_input());
+
+        editor.panel = Panel::Inspector;
+        editor.mesh_snap_sample((0.3, 0.7), true);
+        editor.refresh_mesh_snap();
+        assert!(!editor.mesh_snap.owns_input());
+        let (Operation::Objects(args), _) = commands.try_recv().unwrap() else {
+            panic!("Expected a Unity object request");
+        };
+        assert_eq!(args["action"], "cancel");
+        assert_eq!(args["gesture"], "gesture");
+        assert!(commands.is_empty());
+    }
+
+    #[test]
+    fn scene_identity_change_while_query_is_pending_cancels_after_its_receipt() {
+        let (mut editor, commands) = active_review();
+        editor.mesh_snap.gesture.as_mut().unwrap().step = Step::ReadingTarget;
+        editor.busy = true;
+        editor.state["selection"]["scene"] = json!("Assets/Other.unity");
+        editor.refresh_mesh_snap();
+        assert!(editor.mesh_snap.gesture.as_ref().unwrap().cancelled);
+        assert!(commands.is_empty());
+
+        editor.busy = false;
+        editor.mesh_snap_receipt(&json!({"action": "snapQuery"}), Some(&json!({})));
+        let (Operation::Objects(args), _) = commands.try_recv().unwrap() else {
+            panic!("Expected a Unity object request");
+        };
+        assert_eq!(args["action"], "cancel");
+        assert_eq!(args["gesture"], "gesture");
+        assert!(commands.is_empty() && !editor.mesh_snap.owns_input());
+    }
+
+    #[test]
+    fn waiting_for_a_sent_release_never_sends_a_cancel() {
+        let (mut editor, commands) = active_review();
+        editor.mesh_snap.gesture.as_mut().unwrap().step = Step::Applying;
+        editor.state["playing"] = json!(true);
+        editor.refresh_mesh_snap();
+        assert!(commands.is_empty() && editor.mesh_snap.owns_input());
+        editor.mesh_snap_receipt(&json!({"action": "snapCommit"}), Some(&json!({})));
+        assert!(commands.is_empty() && !editor.mesh_snap.owns_input());
+    }
 }
