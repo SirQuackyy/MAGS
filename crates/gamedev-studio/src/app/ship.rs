@@ -16,8 +16,8 @@ use std::sync::{Arc, Weak};
 use studio_core::engine::Studio;
 use studio_core::build_targets::{self, BuildTarget, ModuleStatus};
 use studio_core::events::Level;
-use studio_core::project_settings::{AndroidSettings, ShipSettings};
-use studio_core::publish::{PublishCredentials, PublishPlan, PublishRequest, Secret};
+use studio_core::project_settings::{AndroidSettings, PublishSettings, ShipSettings};
+use studio_core::publish::{self, PublishCredentials, PublishPlan, PublishRequest, Secret};
 use studio_core::webgl_preview::PreviewServer;
 use toolchain_manager::Platform;
 
@@ -446,6 +446,7 @@ impl StudioApp {
     fn check_publish_plan(
         &mut self,
         studio: Arc<Studio>,
+        settings: PublishSettings,
         request: PublishRequest,
         user: Option<String>,
         cx: &mut Context<Self>,
@@ -453,9 +454,13 @@ impl StudioApp {
     ) {
         let check = Arc::new(());
         self.ship.publish_check = Some(check.clone());
-        let worker = studio.clone();
+        let root = studio.build_root(&studio.paths.root);
+        let staging = studio.paths.studio_dir().join("steam");
         let payload = request.clone();
-        let job = self.backend.rt.spawn_blocking(move || worker.publish_plan(&payload, user.as_deref()));
+        let expected_settings = settings.clone();
+        let job = self.backend.rt.spawn_blocking(move || {
+            publish::make_plan(&settings, &root, &staging, &payload, user.as_deref())
+        });
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |app, cx| {
@@ -464,7 +469,10 @@ impl StudioApp {
                 }
                 app.ship.publish_check = None;
                 if app.backend.studio().is_some_and(|active| Arc::ptr_eq(&studio, &active)) {
-                    if app.ship_request(cx) != request || app.ship_building(&studio) {
+                    if app.ship_request(cx) != request
+                        || !app.ship_form(&studio, cx).is_ok_and(|form| form.publish == expected_settings)
+                        || app.ship_building(&studio)
+                    {
                         app.backend.log(Level::Warn, "publish", "The release inputs changed. Preview the upload again.");
                     } else {
                         match result {
@@ -487,10 +495,13 @@ impl StudioApp {
             return;
         }
         self.ship.retire_publish_review();
-        if let Err(e) = self.save_ship_form(&s, cx) {
-            self.backend.log(Level::Error, "publish", format!("{e:#}"));
-            return;
-        }
+        let settings = match self.ship_form(&s, cx) {
+            Ok(form) => form.publish,
+            Err(error) => {
+                self.backend.log(Level::Error, "publish", format!("{error:#}"));
+                return;
+            }
+        };
         if self.ship.notes.read(cx).text.trim().is_empty() {
             if let Ok(notes) = s.draft_release_notes(&get(cx, &self.ship.version)) {
                 set(cx, &self.ship.notes, notes);
@@ -500,7 +511,7 @@ impl StudioApp {
         let user = (request.steam && !self.editor.in_lab()).then(|| self.backend.vault
             .get("STEAM_USERNAME").ok().flatten().map(|u| u.expose().to_owned())).flatten();
         let owner = owner.clone();
-        self.check_publish_plan(s, request, user, cx, move |app, plan, _| {
+        self.check_publish_plan(s, settings, request, user, cx, move |app, plan, _| {
             app.ship.publish_review = Some(PublishReview { owner, plan: Arc::new(plan), confirmed: false });
         });
     }
@@ -528,7 +539,7 @@ impl StudioApp {
         let request = self.ship_request(cx);
         let user = request.steam.then(|| self.backend.vault.get("STEAM_USERNAME")
             .ok().flatten().map(|u| u.expose().to_owned())).flatten();
-        self.check_publish_plan(s.clone(), request.clone(), user.clone(), cx, move |app, checked, cx| {
+        self.check_publish_plan(s.clone(), current.publish, request.clone(), user.clone(), cx, move |app, checked, cx| {
             if !app.ship_form(&s, cx).is_ok_and(|settings| settings.publish == s.ship_settings().publish) {
                 app.backend.log(Level::Warn, "publish", "Save the changed destination settings and preview uploads again.");
                 return;
@@ -860,13 +871,16 @@ impl StudioApp {
             .when_some(publish_review, |d, review| {
                 let confirm = review.confirmed;
                 let p = review.plan;
-                let ready = !p.is_empty() && !publishing;
+                let lab = self.editor.in_lab();
+                let ready = !p.is_empty() && !publishing && !lab;
                 d.child(div().text_xs().text_color(rgb(TEXT)).child(p.confirmation()))
                     .children(p.warnings.iter().map(|w| div().text_xs().text_color(rgb(WARN)).child(format!("⚠ {w}"))))
                     .children(p.commands.iter().map(|c| div().pl_2().font_family(MONO).text_xs().text_color(rgb(MUTED)).child(c.clone())))
                     .children(p.steam.iter().flat_map(|(_, _, v)| v.iter()).map(|(path, text)| {
                         div().pl_2().flex().flex_col().child(div().text_xs().text_color(rgb(MUTED)).child(path.display().to_string())).child(div().font_family(MONO).text_xs().text_color(rgb(MUTED)).child(text.clone()))
                     }))
+                    .when(lab, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Uploads are disabled in this preview project.")))
+                    .when(ready, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Save any destination changes before uploading.")))
                     .when(ready && !confirm, |d| {
                         let drawn = p.clone();
                         d.child(primary("pb-go", "Publish…", OK).on_click(cx.listener(move |this, _, _, cx| {
