@@ -654,6 +654,8 @@ P343 signed macOS input verified Enemy AI draft isolation, stale-write refusal, 
 
 P344 verified cloth range input and project reset in disposable offline fixtures. A separate signed run reviewed eight real Blender shards beside live Scene, built both Unity prefabs and matched their saved Rigidbody masses to the reviewed 358.4 kg total. Interactive shard orbit and cloth and ragdoll Play Mode remain open. See [P344](ledger.md#review-physics-fx-plans-and-build-the-exact-unity-prefabs--p344).
 
+P345 verified paged A/B Tweak comparison beside Scene. Native attached Edit Mode input applied each reviewed preset, refused externally replaced data, and reloaded the revision explicitly. The saved scene stayed unchanged and the error Console was clear. See [P345](ledger.md#compare-exact-presets-and-refuse-stale-tweak-apply--p345).
+
 Saved image generations expose their response-ordered original variants from Workflow. Signed Mac input switched variants beside Scene, rejected changed bytes on Refresh and returned to the exact event without staging or approval. See [P310](ledger.md#switch-between-the-exact-generated-images-beside-scene--p310).
 
 Saved Blend and Mirror repairs retain the actual source and repaired texture as two repeating grids. The local MCP verified both outputs and the role restrictions. Signed Mac input zoomed the Mirror comparison beside Scene, rejected a replacement and recovered the exact saved pixels. See [P311](ledger.md#review-the-exact-texture-repeat-before-and-after-repair--p311).

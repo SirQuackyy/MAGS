@@ -269,6 +269,8 @@ Start from surface material, trigger or emitter. Keep footstep mapping, impact a
 
 Start from runtime object or eligible field. Keep live play preview with original values in view. Inspector covers temporary overrides and Keep or Discard.
 
+P345 verified paged local A/B comparison, exact attached Unity Apply, refusal after replacement, and explicit reload beside Scene. Runtime review and promotion still need coverage across supported scopes.
+
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
 | `tweak_list` | Type-filtered current values on the selected target → Tweak Set |
@@ -280,8 +282,8 @@ Start from character movement profile. Keep jump arc and response curves in view
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
-| `feel_apply` | Before/after motion trace and input-to-response timing → Apply |
-| `feel_profile` | Full jump, shortest hop, timing ticks and a comparison preset → Feel Apply |
+| `feel_apply` | Feedback target and event, effect and duration preview, then a report for shake, hit-stop, flash or squash → review the generated feedback |
+| `feel_profile` | Full jump, shortest hop, timing ticks and a comparison preset → apply the selected movement profile through the attached Editor |
 
 #### Physics FX · `physics-fx`
 
