@@ -14,10 +14,10 @@ impl Layouts {
         let slot = Mode::Studio as usize;
         self.active == Mode::Studio
             && tab == Tab::Home
-            && self.windows[slot][Group::Assets as usize].is_none()
+            && self.windows[slot][Group::Assets.index()].is_none()
             && [Group::Hierarchy, Group::Inspector]
                 .iter()
-                .any(|g| self.windows[slot][*g as usize].is_none())
+                .any(|g| self.windows[slot][g.index()].is_none())
     }
 
     fn span_target(&self, tab: Tab, painted: &Self) -> Option<Move> {

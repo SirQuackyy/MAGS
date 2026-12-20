@@ -777,7 +777,7 @@ impl StudioApp {
 
     pub(super) fn project_owns_window(&self, w: &Window) -> bool {
         if self.editor.detached(Group::Assets) {
-            self.editor.windows.panes[Group::Assets as usize].as_ref().is_some_and(|a|a.handle==w.window_handle())
+            self.editor.windows.panes[Group::Assets.index()].as_ref().is_some_and(|a|a.handle==w.window_handle())
         } else {
             self.editor.windows.main==Some(w.window_handle())
         }
@@ -1231,7 +1231,7 @@ impl StudioApp {
             }
             if e.panel == Panel::Project && self.tab == Tab::Home && e.can_rename_asset() {
                 let window=if e.detached(Group::Assets) {
-                    e.windows.panes[Group::Assets as usize].as_ref().map(|p|p.handle)
+                    e.windows.panes[Group::Assets.index()].as_ref().map(|p|p.handle)
                 } else {e.windows.main};
                 if let (Some(handle),Some(path))=(window,e.project.selected().map(std::path::Path::to_path_buf)){
                     let owner=cx.weak_entity();
@@ -1450,7 +1450,7 @@ impl StudioApp {
             }
             Command::Maximize => {
                 if let Some(p) =
-                    Group::of(e.panel).and_then(|g| e.windows.panes[g as usize].as_ref())
+                    Group::of(e.panel).and_then(|g| e.windows.panes[g.index()].as_ref())
                 {
                     let handle = p.handle;
                     cx.defer(move |cx| {
@@ -1701,7 +1701,7 @@ impl StudioApp {
             } else {
                 Group::of(e.panel)
             };
-            let destination = group.and_then(|g| e.windows.panes[g as usize].as_ref())
+            let destination = group.and_then(|g| e.windows.panes[g.index()].as_ref())
                 .filter(|p| p.mode == e.mode);
             let target = destination
                 .map(|p| (p.handle, p.focus.clone()))

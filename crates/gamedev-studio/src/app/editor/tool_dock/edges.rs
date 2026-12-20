@@ -174,7 +174,7 @@ pub(in crate::app::editor) fn pane_overlay(
     Some(div().absolute().inset_1().flex().flex_wrap().children(
         Edge::ALL.into_iter().enumerate().map(|(i, edge)| {
             let token = token.clone();
-            div().id(("dock-split-target", anchor as usize * 4 + i))
+            div().id(("dock-split-target", anchor.index() * 4 + i))
                 .relative().w(gpui::relative(0.5)).h(gpui::relative(0.5)).p_1()
                 .children(mark(e, match (anchor, edge) {
                     (Pane::Context, Edge::Left) => "split-left-of-context",

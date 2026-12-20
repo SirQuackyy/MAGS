@@ -378,7 +378,7 @@ impl StudioApp {
         let active_in_extra = custom.is_some() && active_group.extra() && !detached_route;
         let route_pane = if active_in_lower { Pane::Lower }
             else if active_in_context || active_in_extra { active_group.into() } else { Pane::Tool };
-        let page_width = if let Some((page_width, _)) = custom.as_ref().and_then(|(_, sizes)| sizes[route_pane as usize]) {
+        let page_width = if let Some((page_width, _)) = custom.as_ref().and_then(|(_, sizes)| sizes[route_pane.index()]) {
             page_width
         } else if active_in_lower && !column {
             width
@@ -391,7 +391,7 @@ impl StudioApp {
         } else {
             geometry.tool_width
         };
-        let page_height = custom.as_ref().and_then(|(_, sizes)| sizes[route_pane as usize])
+        let page_height = custom.as_ref().and_then(|(_, sizes)| sizes[route_pane.index()])
             .map(|(_, height)| height)
             .or_else(|| tool_row.filter(|_| active_in_lower))
             .unwrap_or(if geometry.below && !active_in_context { geometry.tool_height } else { tool_window_height });
@@ -437,10 +437,10 @@ impl StudioApp {
             if let Some((_, sizes)) = custom.as_ref() {
                 for group in [TabGroup::Tool].into_iter().chain(TabGroup::EXTRA) {
                     let pane = Pane::from(group);
-                    if sizes[pane as usize].is_some() && (group != active_group || detached_route)
+                    if sizes[pane.index()].is_some() && (group != active_group || detached_route)
                         && (group != TabGroup::Tool || !active_in_context && !active_in_lower)
                     {
-                        secondary[pane as usize] = self.dock_preview_panel(placement, group, w, cx);
+                        secondary[pane.index()] = self.dock_preview_panel(placement, group, w, cx);
                     }
                 }
             }
@@ -1902,7 +1902,7 @@ impl StudioApp {
                         {
                             return;
                         }
-                        if let Some(pane) = &s.editor.windows.panes[owner as usize] {
+                        if let Some(pane) = &s.editor.windows.panes[owner.index()] {
                             let focus = pane.focus.clone();
                             let handle = pane.handle;
                             let app = cx.weak_entity();
@@ -2080,7 +2080,7 @@ impl StudioApp {
                     custom.is_none() && floating_panes & Pane::from(group).bit() == 0
                         && !placement.tab_list(group).is_empty()
                 }).filter_map(tabs))
-                .child(secondary[Pane::Tool as usize].take().unwrap_or(tool_body).flex_1());
+                .child(secondary[Pane::Tool.index()].take().unwrap_or(tool_body).flex_1());
             let details = col().children(tabs(TabGroup::Context)).child(context_body.flex_1())
                 .relative().children(tool_dock::edges::mark(e, "dock-context-panel"));
             #[cfg(debug_assertions)]
@@ -2124,8 +2124,9 @@ impl StudioApp {
             let (left, camera, details) = (upper(left), upper(camera), upper(details));
             let mut contents = std::array::from_fn(|_| None);
             if custom.is_some() {
+                let docked = placement.extra_groups() & !floating_panes;
                 for group in TabGroup::EXTRA {
-                    if floating_panes & Pane::from(group).bit() != 0 || placement.tab_list(group).is_empty() {
+                    if docked & Pane::from(group).bit() == 0 {
                         continue;
                     }
                     let pane = Pane::from(group);
@@ -2134,13 +2135,15 @@ impl StudioApp {
                     if group == active_group {
                         body = body.children(extra_body.take().map(|view| view.flex_1()));
                     } else {
-                        body = body.children(secondary[pane as usize].take());
+                        body = body.children(secondary[pane.index()].take());
                     }
                     #[cfg(debug_assertions)]
-                    let body = body.relative().children(tool_dock::edges::mark(e, [
-                        "dock-extra-1", "dock-extra-2", "dock-extra-3", "dock-extra-4",
-                    ][group as usize - TabGroup::EXTRA[0] as usize]));
-                    contents[pane as usize] = Some(upper(body));
+                    let body = if let TabGroup::Extra(id) = group {
+                        body.relative().children(tool_dock::edges::mark(e, &id.names().debug_id))
+                    } else {
+                        body
+                    };
+                    contents[pane.index()] = Some(upper(body));
                 }
             }
             let mut panes = row()
@@ -2150,10 +2153,10 @@ impl StudioApp {
                 .items_stretch()
                 .when(rail > 0., |d| d.child(left).child(divider(cx, 0)));
             if let Some((root, _)) = custom {
-                contents[Pane::Scene as usize] = Some(camera);
-                contents[Pane::Tool as usize] = Some(tool);
-                contents[Pane::Context as usize] = Some(details);
-                contents[Pane::Lower as usize] = lower.take();
+                contents[Pane::Scene.index()] = Some(camera);
+                contents[Pane::Tool.index()] = Some(tool);
+                contents[Pane::Context.index()] = Some(details);
+                contents[Pane::Lower.index()] = lower.take();
                 panes.child(div().min_w_0().min_h_0().flex_1()
                     .child(root.render(&mut contents, placement.topology.expect("custom layout has a topology"), e, cx)))
             } else {

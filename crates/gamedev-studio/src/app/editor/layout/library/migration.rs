@@ -184,7 +184,7 @@ fn cross_dock_repair_preserves_backup_bytes_and_refuses_stale_writes() {
     stale.tools[0].tabs.set(Tab::Vfx, true);
     assert!(stale.write(&path, false).is_err());
     assert_eq!(fs::read(&path).unwrap(), bytes);
-    let mut loaded = Layouts::load(&path);
+    let loaded = Layouts::load(&path);
     assert!(loaded.tools[0].context_tabs.has(Tab::Lighting));
     assert!(loaded.tools[1].context_tabs.is_empty());
     assert!(matches!(loaded.source, Source::Current(..)));
@@ -251,19 +251,19 @@ fn named_layout_restores_each_dock_front_without_inheriting_later_choices() {
     let leave = std::sync::Arc::downgrade(&dock.visit_token);
     restored.restore_dock_pages(&mut dock);
     assert!(leave.upgrade().is_none());
-    assert_eq!(dock.remembered_pages(Mode::Studio, placement)[TabGroup::Tool as usize], Some(Tab::Materials));
-    assert_eq!(dock.remembered_pages(Mode::Studio, placement)[TabGroup::Context as usize], Some(Tab::Vfx));
-    assert_eq!(dock.remembered_pages(Mode::Playtest, placement)[TabGroup::Tool as usize], Some(Tab::Materials));
+    assert_eq!(dock.remembered_pages(Mode::Studio, placement)[TabGroup::Tool.index()], Some(Tab::Materials));
+    assert_eq!(dock.remembered_pages(Mode::Studio, placement)[TabGroup::Context.index()], Some(Tab::Vfx));
+    assert_eq!(dock.remembered_pages(Mode::Playtest, placement)[TabGroup::Tool.index()], Some(Tab::Materials));
 
-    json["frontTabs"][TabGroup::Tool as usize] = "music".into();
-    json["frontTabs"][TabGroup::Context as usize] = "removed-tool".into();
+    json["frontTabs"][TabGroup::Tool.index()] = "music".into();
+    json["frontTabs"][TabGroup::Context.index()] = "removed-tool".into();
     let outdated: Snapshot = serde_json::from_value(json.clone()).unwrap();
     outdated.restore_dock_pages(&mut dock);
-    assert_eq!(dock.remembered_pages(Mode::Studio, placement), [None; DOCK_GROUPS]);
+    assert_eq!(dock.remembered_pages(Mode::Studio, placement), [None; TabGroup::ALL.len()]);
     json.as_object_mut().unwrap().remove("frontTabs");
     let old: Snapshot = serde_json::from_value(json).unwrap();
     old.restore_dock_pages(&mut dock);
-    assert_eq!(dock.remembered_pages(Mode::Studio, placement), [None; DOCK_GROUPS]);
+    assert_eq!(dock.remembered_pages(Mode::Studio, placement), [None; TabGroup::ALL.len()]);
 }
 
 #[test]

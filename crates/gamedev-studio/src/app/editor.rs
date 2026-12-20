@@ -18,6 +18,7 @@ pub(in crate::app) mod build_profile;
 mod camera;
 mod cached_still;
 mod components;
+mod dock_id;
 mod floating;
 mod game_status;
 mod gizmo;

@@ -105,7 +105,7 @@ impl Session<'_> {
                     let mut gesture = Gesture { tool: Tab::Lighting, edge: "tabs", start: None, hover: None };
                     let (mut row, _) = self.owner.sample(s, w, &mut gesture, "placed")?;
                     let placement = s.editor.layouts.tools[0];
-                    ensure!(placement.tab_group(Tab::Lighting) == TabGroup::Group1, "wrong saved tab owner");
+                    ensure!(placement.tab_group(Tab::Lighting) == TabGroup::EXTRA[0], "wrong saved tab owner");
                     ensure!(placement.tabs.iter().eq([Tab::Materials]), "wrong original dock tabs");
                     let mut marks = s.editor.lab_targets.borrow_mut();
                     let body = marks.remove("dock-routed-tool-body")
@@ -176,9 +176,9 @@ impl Session<'_> {
                     let placement = e.layouts.tools[0];
                     let moving = if split { Tab::Lighting } else { Tab::Materials };
                     let other = if split { Tab::Materials } else { Tab::Lighting };
-                    let other_group = if split { TabGroup::Tool } else { TabGroup::Group1 };
+                    let other_group = if split { TabGroup::Tool } else { TabGroup::EXTRA[0] };
                     ensure!(placement.tab_group(other) == other_group, "unrelated tab moved");
-                    let expected = if stage == "placed" { TabGroup::Group1 } else { TabGroup::Tool };
+                    let expected = if stage == "placed" { TabGroup::EXTRA[0] } else { TabGroup::Tool };
                     ensure!(placement.tab_group(moving) == expected, "tab transfer changed at {stage}");
                     let source = if matches!(stage, "start" | "grip") {
                         let [left, top, right, bottom]: [f32; 4] =

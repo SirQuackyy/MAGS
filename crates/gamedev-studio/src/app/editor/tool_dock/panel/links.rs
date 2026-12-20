@@ -19,7 +19,7 @@ fn link(
 ) -> impl IntoElement {
     let scope = scope.clone();
     shell::row()
-        .id((key, scope.group as usize))
+        .id((key, scope.group.index()))
         .tab_index(0)
         .h(px(28.))
         .flex_none()

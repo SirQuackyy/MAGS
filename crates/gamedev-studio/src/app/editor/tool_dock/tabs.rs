@@ -2,6 +2,7 @@
 //! never opens a project, resumes an operation or restores a transcript.
 use super::{splits::{Edge, Pane, Topology}, *};
 use crate::app::nav;
+use crate::app::editor::dock_id::{self, DockId};
 use gpui::{AppContext, Div, Stateful};
 use std::sync::Weak;
 use studio_core::engine::Studio;
@@ -12,7 +13,7 @@ pub(super) mod cross_window;
 
 // Every fixed destination except Home can be pinned. Agent lanes remain
 // transient and are outside the fixed router inventory.
-const TAB_CAPACITY: usize = nav::ALL.len() - 1;
+const TAB_CAPACITY: usize = DockId::CAPACITY;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::app::editor) struct Tabs([Option<Tab>; TAB_CAPACITY]);
@@ -95,27 +96,51 @@ pub(in crate::app::editor) enum TabGroup {
     Tool,
     Context,
     Lower,
-    Group1,
-    Group2,
-    Group3,
-    Group4,
+    Extra(DockId),
 }
 
 impl TabGroup {
-    pub(in crate::app::editor) const EXTRA: [Self; 4] = [
-        Self::Group1, Self::Group2, Self::Group3, Self::Group4,
-    ];
-    pub(in crate::app::editor) const ALL: [Self; 7] = [
-        Self::Tool, Self::Context, Self::Lower,
-        Self::Group1, Self::Group2, Self::Group3, Self::Group4,
-    ];
+
+    pub(in crate::app::editor) const BASE: [Self; 3] = [Self::Tool, Self::Context, Self::Lower];
+    pub(in crate::app::editor) const EXTRA: [Self; DockId::CAPACITY] = {
+        let mut extra = [Self::Tool; DockId::CAPACITY];
+        let mut i = 0;
+        while i < extra.len() {
+            extra[i] = Self::Extra(DockId::at(i));
+            i += 1;
+        }
+        extra
+    };
+    pub(in crate::app::editor) const ALL: [Self; 3 + DockId::CAPACITY] = {
+        let mut all = [Self::Tool; 3 + DockId::CAPACITY];
+        all[1] = Self::Context;
+        all[2] = Self::Lower;
+        let mut i = 0;
+        while i < Self::EXTRA.len() {
+            all[3 + i] = Self::EXTRA[i];
+            i += 1;
+        }
+        all
+    };
+
+    pub(in crate::app::editor) const fn index(self) -> usize {
+        match self {
+            Self::Tool => 0,
+            Self::Context => 1,
+            Self::Lower => 2,
+            Self::Extra(id) => 3 + id.index(),
+        }
+    }
 
     pub(in crate::app::editor) fn extra(self) -> bool {
-        self as usize >= Self::EXTRA[0] as usize
+        matches!(self, Self::Extra(_))
     }
 
     fn extra_index(self) -> usize {
-        self as usize - Self::EXTRA[0] as usize
+        match self {
+            Self::Extra(id) => id.index(),
+            _ => unreachable!("the built-in docks have separate slots"),
+        }
     }
 
     pub(in crate::app::editor) fn label(self) -> &'static str {
@@ -123,10 +148,7 @@ impl TabGroup {
             Self::Tool => "Tool dock",
             Self::Context => "Context dock",
             Self::Lower => "Lower dock",
-            Self::Group1 => "Dock 1",
-            Self::Group2 => "Dock 2",
-            Self::Group3 => "Dock 3",
-            Self::Group4 => "Dock 4",
+            Self::Extra(id) => &id.names().label,
         }
     }
 
@@ -157,7 +179,7 @@ impl TabGroup {
             Self::Tool => &dock.tab_scroll,
             Self::Context => &dock.context_tab_scroll,
             Self::Lower => &dock.lower_tab_scroll,
-            extra => &dock.extra_tab_scroll[extra.extra_index()],
+            extra => dock.extra_tab_scroll[extra.extra_index()].get_or_init(Default::default),
         }
     }
 
@@ -166,10 +188,7 @@ impl TabGroup {
             Self::Tool => "dock-tabs-tool-drop",
             Self::Context => "dock-tabs-context-drop",
             Self::Lower => "dock-tabs-lower-drop",
-            Self::Group1 => "dock-tabs-group-1-drop",
-            Self::Group2 => "dock-tabs-group-2-drop",
-            Self::Group3 => "dock-tabs-group-3-drop",
-            Self::Group4 => "dock-tabs-group-4-drop",
+            Self::Extra(id) => &id.names().drop_id,
         }
     }
 }
@@ -222,17 +241,18 @@ impl ExtraTabs {
 
 impl Serialize for ExtraTabs {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let groups = std::array::from_fn::<_, { TabGroup::EXTRA.len() }, _>(|i| self.tabs(i));
-        groups.serialize(serializer)
+        let length = self.entries().last().map_or(0, |(id, _)| usize::from(id) + 1)
+            .max(DockId::LEGACY_COUNT);
+        serializer.collect_seq((0..length).map(|i| self.tabs(i)))
     }
 }
 
 impl<'de> Deserialize<'de> for ExtraTabs {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let groups = <[Tabs; TabGroup::EXTRA.len()]>::deserialize(deserializer)?;
+        let groups: [Tabs; DockId::CAPACITY] = dock_id::read_slots(deserializer, DockId::LEGACY_COUNT)?;
         let mut extra = Self::default();
         for (index, tabs) in groups.into_iter().enumerate() {
-            if !extra.replace(index, tabs) {
+            if !tabs.is_empty() && !extra.replace(index, tabs) {
                 return Err(serde::de::Error::custom("Too many tabs in the extra docks"));
             }
         }
@@ -275,16 +295,21 @@ impl Placement {
         })
     }
 
-    pub(in crate::app::editor) fn extra_groups(&self) -> u8 {
-        TabGroup::EXTRA.iter().copied().filter(|&group| !group.list(self).is_empty())
-            .fold(0, |bits, group| bits | Pane::from(group).bit())
+    pub(in crate::app::editor) fn extra_groups(&self) -> u128 {
+        self.extra_tabs.entries().fold(0, |bits, (index, _)| {
+            bits | Pane::Extra(DockId::at(usize::from(index))).bit()
+        })
     }
 
     pub(super) fn valid_tab_groups(&self) -> bool {
-        TabGroup::ALL.iter().enumerate().all(|(index, group)| {
-            group.list(self).iter().all(|tab| {
-                TabGroup::ALL[..index].iter().all(|prior| !prior.list(self).has(tab))
-            })
+        let mut seen = [false; nav::ALL.len()];
+        let tabs = self.tabs.iter()
+            .chain(self.context_tabs.iter())
+            .chain(self.lower_tabs.iter())
+            .chain(self.extra_tabs.entries().map(|(_, tab)| tab));
+        tabs.into_iter().all(|tab| {
+            nav::ALL.iter().position(|&route| route == tab)
+                .is_some_and(|index| !std::mem::replace(&mut seen[index], true))
         })
     }
 
@@ -304,7 +329,9 @@ impl Placement {
                 return self.valid().then_some(self);
             }
         }
-        let group = TabGroup::EXTRA.into_iter().find(|group| group.list(&self).is_empty())?;
+        let occupied = self.extra_groups();
+        let group = TabGroup::EXTRA.into_iter()
+            .find(|&group| occupied & Pane::from(group).bit() == 0)?;
         let tree = self.topology.unwrap_or_else(|| Topology::automatic(self, lower_fraction, under_tool));
         self.topology = Some(tree.add_group(group.into(), anchor, edge)?);
         if self.has_tab(tab) {
@@ -323,7 +350,14 @@ impl Placement {
     }
 
     pub(in crate::app::editor) fn tab_group(&self, tab: Tab) -> TabGroup {
-        TabGroup::ALL.into_iter().find(|group| group.list(self).has(tab)).unwrap_or(TabGroup::Tool)
+        self.saved_tab_group(tab).unwrap_or(TabGroup::Tool)
+    }
+
+    fn saved_tab_group(&self, tab: Tab) -> Option<TabGroup> {
+        TabGroup::BASE.into_iter().find(|group| group.list(self).has(tab))
+            .or_else(|| self.extra_tabs.entries().find_map(|(index, saved)| {
+                (saved == tab).then(|| TabGroup::Extra(DockId::at(usize::from(index))))
+            }))
     }
 
     pub(in crate::app::editor) fn tab_list(&self, group: TabGroup) -> Tabs {
@@ -335,7 +369,7 @@ impl Placement {
     }
 
     pub(in crate::app::editor) fn has_tab(&self, tab: Tab) -> bool {
-        TabGroup::ALL.into_iter().any(|group| group.list(self).has(tab))
+        self.saved_tab_group(tab).is_some()
     }
 
     pub(in crate::app::editor) fn forget_tab(&mut self, tab: Tab) -> bool {
@@ -451,7 +485,7 @@ impl StudioApp {
     fn tool_tab_window(&self) -> Option<gpui::AnyWindowHandle> {
         let e = &self.editor;
         Group::tool(e.layouts.tools[e.mode as usize].tab_group(self.tab))
-            .and_then(|group| e.windows.panes[group as usize].as_ref()
+            .and_then(|group| e.windows.panes[group.index()].as_ref()
                 .filter(|pane| e.owns_pane(group, pane.handle)).map(|pane| pane.handle))
             .or(e.windows.main)
     }
@@ -665,11 +699,11 @@ pub(in crate::app::editor) fn strip(
                 ),
         );
     }
-    let mut strip = shell::strip().id(("dock-tab-strip", group as usize)).child(row);
+    let mut strip = shell::strip().id(("dock-tab-strip", group.index())).child(row);
     if let Some((_, tab)) = paired.filter(|_| e.dock.moving_tab.is_none() && e.dock.moving.is_none()) {
         let visit = Arc::downgrade(&e.dock.visit_token);
         let shown = front == Some(tab);
-        let button = div().id(("paired-preview", group as usize)).tab_index(0)
+        let button = div().id(("paired-preview", group.index())).tab_index(0)
             .flex_none().px_2().py_1().rounded_md().cursor_pointer()
             .text_color(rgb(0xacc8ff)).hover(|d| d.bg(rgb(0x354868)))
             .focus(|d| d.bg(rgb(0x2858c9)))
@@ -900,7 +934,7 @@ pub(in crate::app::editor) fn split_targets(
     e: &Editor,
     anchor: Pane,
     lower: bool,
-    floating_panes: u8,
+    floating_panes: u128,
     width: f32,
     height: f32,
     cx: &Context<StudioApp>,
@@ -917,7 +951,7 @@ pub(in crate::app::editor) fn split_targets(
             Edge::Above => ("Split above", "tab-split-scene-above"),
             Edge::Below => ("Split below", "tab-split-scene-below"),
         };
-        let target = div().id(("dock-tab-split", (anchor as usize) * Edge::ALL.len() + edge as usize))
+        let target = div().id(("dock-tab-split", (anchor.index()) * Edge::ALL.len() + edge as usize))
             .flex().absolute().items_center().justify_center()
             .border_1().border_color(rgb(0x597dbb)).rounded_md()
             .bg(gpui::rgba(0x193150a8)).text_color(rgb(0xe4eeff))
@@ -1219,9 +1253,9 @@ mod tests {
         let mut placement = Placement::default();
         placement.tabs.set(Tab::Lighting, true);
         placement.tabs.set(Tab::Materials, true);
-        assert!(placement.place_tab(Tab::Lighting, TabGroup::Group1, None).is_none());
+        assert!(placement.place_tab(Tab::Lighting, TabGroup::EXTRA[0], None).is_none());
         let split = placement.split_tab(Tab::Lighting, Pane::Tool, Edge::Right, 0.25, false).unwrap();
-        assert_eq!(split.tab_group(Tab::Lighting), TabGroup::Group1);
+        assert_eq!(split.tab_group(Tab::Lighting), TabGroup::EXTRA[0]);
         assert_eq!(split.tab_list(TabGroup::Tool).iter().collect::<Vec<_>>(), [Tab::Materials]);
         let encoded = serde_json::to_value(split).unwrap();
         assert_eq!(encoded["topology"].as_array().unwrap().len(), 9);
@@ -1230,8 +1264,8 @@ mod tests {
         assert_eq!(restored, split);
         assert!(restored.valid());
 
-        let both = restored.place_tab(Tab::Materials, TabGroup::Group1, Some(0)).unwrap();
-        assert_eq!(both.tab_list(TabGroup::Group1).iter().collect::<Vec<_>>(), [Tab::Materials, Tab::Lighting]);
+        let both = restored.place_tab(Tab::Materials, TabGroup::EXTRA[0], Some(0)).unwrap();
+        assert_eq!(both.tab_list(TabGroup::EXTRA[0]).iter().collect::<Vec<_>>(), [Tab::Materials, Tab::Lighting]);
         let mut one = both.place_tab(Tab::Lighting, TabGroup::Tool, None).unwrap();
         assert_eq!(one.topology, restored.topology);
         one.forget_tab(Tab::Materials);
@@ -1260,15 +1294,19 @@ mod tests {
     fn extra_dock_restore_rejects_missing_leaves_duplicate_tabs_and_overflow() {
         let mut placement = Placement::default();
         for (tab, group) in [
-            (Tab::Lighting, TabGroup::Group1),
-            (Tab::Materials, TabGroup::Group2),
-            (Tab::Vfx, TabGroup::Group3),
-            (Tab::Music, TabGroup::Group4),
+            (Tab::Lighting, TabGroup::EXTRA[0]),
+            (Tab::Materials, TabGroup::EXTRA[1]),
+            (Tab::Vfx, TabGroup::EXTRA[2]),
+            (Tab::Music, TabGroup::EXTRA[3]),
         ] {
             placement = placement.split_tab(tab, Pane::Tool, Edge::Below, 0.25, false).unwrap();
             assert_eq!(placement.tab_group(tab), group);
         }
-        assert!(placement.split_tab(Tab::Review, Pane::Tool, Edge::Right, 0.25, false).is_none());
+        let fifth = placement.split_tab(Tab::Review, Pane::Tool, Edge::Right, 0.25, false).unwrap();
+        assert_eq!(fifth.tab_group(Tab::Review), TabGroup::EXTRA[4]);
+        let restored: Placement = serde_json::from_value(serde_json::to_value(fifth).unwrap()).unwrap();
+        assert_eq!(restored, fifth);
+        assert!(restored.valid());
         let mut duplicate = placement;
         duplicate.tabs.set(Tab::Lighting, true);
         assert!(!duplicate.valid());
@@ -1281,17 +1319,17 @@ mod tests {
         let mut overflow = serde_json::to_value(placement).unwrap();
         let nodes = overflow["topology"].as_array_mut().unwrap();
         assert_eq!(nodes.len(), 15);
-        nodes.push(nodes[0].clone());
+        nodes.resize(2 * Pane::COUNT, nodes[0].clone());
         assert!(serde_json::from_value::<Placement>(overflow).is_err());
     }
 
     #[test]
-    fn edge_drop_moves_a_lone_dock_at_capacity_and_cold_restores_its_identity() {
+    fn edge_drop_moves_a_lone_dock_and_cold_restores_its_identity() {
         let mut placement = Placement::default();
         for tab in [Tab::Lighting, Tab::Materials, Tab::Vfx, Tab::Music] {
             placement = placement.split_tab(tab, Pane::Tool, Edge::Below, 0.25, false).unwrap();
         }
-        assert!(placement.split_tab(Tab::Lighting, Pane::Group1, Edge::Left, 0.25, false).is_none());
+        assert!(placement.split_tab(Tab::Lighting, Pane::Extra(DockId::at(0)), Edge::Left, 0.25, false).is_none());
         let moved = placement.split_tab(Tab::Lighting, Pane::Scene, Edge::Left, 0.25, false).unwrap();
         assert_eq!(moved.extra_tabs, placement.extra_tabs);
         assert_eq!(moved.extra_groups(), placement.extra_groups());
@@ -1305,15 +1343,51 @@ mod tests {
         assert_eq!(restored, moved);
         let tree = restored.topology.unwrap().view(false).unwrap();
         let rects = tree.rectangles(1600., 1000.);
-        let [dock_x, _, dock_width, _] = rects[Pane::Group1 as usize].unwrap();
-        let [scene_x, _, _, _] = rects[Pane::Scene as usize].unwrap();
+        let [dock_x, _, dock_width, _] = rects[Pane::Extra(DockId::at(0)).index()].unwrap();
+        let [scene_x, _, _, _] = rects[Pane::Scene.index()].unwrap();
         assert_eq!(dock_x + dock_width + 5., scene_x);
 
         let mut restored = restored;
         assert!(restored.tabs.set(Tab::Review, true));
-        let paired = restored.place_tab(Tab::Review, TabGroup::Group1, None).unwrap();
-        assert!(paired.split_tab(Tab::Lighting, Pane::Scene, Edge::Above, 0.25, false).is_none());
-        assert_eq!(paired.tab_list(TabGroup::Group1).iter().collect::<Vec<_>>(), [Tab::Lighting, Tab::Review]);
+        let paired = restored.place_tab(Tab::Review, TabGroup::EXTRA[0], None).unwrap();
+        let separated = paired.split_tab(Tab::Lighting, Pane::Scene, Edge::Above, 0.25, false).unwrap();
+        assert_eq!(separated.tab_group(Tab::Lighting), TabGroup::EXTRA[4]);
+        assert_eq!(separated.tab_list(TabGroup::EXTRA[0]).iter().collect::<Vec<_>>(), [Tab::Review]);
+    }
+
+    #[test]
+    fn all_pinnable_routes_can_own_a_dock_and_high_slots_survive_restore() {
+        let mut placement = Placement::default();
+        let routes = nav::ALL.iter().copied().filter(|&tab| tab != Tab::Home);
+        for (index, route) in routes.enumerate() {
+            placement = placement.split_tab(route, Pane::Tool, Edge::Below, 0.25, false).unwrap();
+            assert_eq!(placement.tab_group(route), TabGroup::EXTRA[index]);
+        }
+        let last = DockId::at(DockId::CAPACITY - 1);
+        let high = Pane::Extra(last);
+        assert!(high.index() >= 64);
+        let route = placement.tab_list(TabGroup::Extra(last)).iter().next().unwrap();
+        assert_eq!(placement.extra_groups().count_ones() as usize, DockId::CAPACITY);
+        assert!(placement.extra_groups() & high.bit() != 0);
+        placement.floating_tools[last.index()] = Some(floating::Placement::centered());
+        assert!(placement.remember_floating_tab(route));
+        let mut prefs = layout::Layouts::default();
+        prefs.tools.fill(placement);
+
+        let bytes = serde_json::to_vec(&prefs).unwrap();
+        let saved: layout::Layouts = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(saved.tools, prefs.tools);
+        let group = Group::tool(TabGroup::Extra(last)).unwrap();
+        assert_eq!(saved.placement(saved.active, group), Some(floating::Placement::centered()));
+        assert_eq!(saved.tools[0].restored_floating_tab(), Some(route));
+        let tree = saved.tools[0].topology.unwrap();
+        assert!(tree.view_without(true, high.bit()).unwrap().rectangles(1200., 900.)[high.index()].is_none());
+        let mut removed = saved.tools[0];
+        assert!(removed.forget_tab(route));
+        assert!(removed.valid());
+        assert!(removed.floating_tools[last.index()].is_none());
+        assert!(removed.extra_groups() & high.bit() == 0);
+        assert!(serde_json::from_value::<Pane>(serde_json::json!("group999")).is_err());
     }
 
     #[test]

@@ -20,7 +20,7 @@ impl Snapshot {
         }
         match group.preview_index() {
             Some(i) => self.previews[i].is_none(),
-            None => self.windows[group as usize].is_none(),
+            None => self.windows[group.index()].is_none(),
         }
     }
 

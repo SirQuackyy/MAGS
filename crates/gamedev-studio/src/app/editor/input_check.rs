@@ -860,7 +860,7 @@ impl StudioApp {
                 let count=cx.update(|cx|cx.windows().len());
                 let (panel,prefs,active)=this.update(cx,|s,_|{
                     let e=&s.editor;
-                    let target=Group::of(e.panel).and_then(|g|e.windows.panes[g as usize].as_ref()).map(|p|p.handle).or(e.windows.main);
+                    let target=Group::of(e.panel).and_then(|g|e.windows.panes[g.index()].as_ref()).map(|p|p.handle).or(e.windows.main);
                     (e.panel,e.layouts.windows[e.mode as usize].iter().flatten().count(),target)
                 }).unwrap();
                 println!("MAGS_FLOAT before={key} windows={count} expected={expected} panel={panel:?} persisted={prefs}");

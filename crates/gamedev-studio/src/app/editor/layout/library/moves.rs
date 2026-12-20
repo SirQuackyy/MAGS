@@ -32,7 +32,7 @@ impl Move {
         let panes = layouts.windows[i];
         let mut moves: Vec<_> = [Group::Hierarchy, Group::Inspector, Group::Assets]
             .into_iter()
-            .map(|g| Self::Window(g, panes[g as usize].is_none()))
+            .map(|g| Self::Window(g, panes[g.index()].is_none()))
             .collect();
         if tab == Tab::Home
             && layouts.active != Mode::Playtest
@@ -132,10 +132,7 @@ impl Move {
                     TabGroup::Tool => "Move tab to Tool dock",
                     TabGroup::Context => "Move tab to Context dock",
                     TabGroup::Lower => "Move tab to Lower dock",
-                    TabGroup::Group1 => "Move tab to Dock 1",
-                    TabGroup::Group2 => "Move tab to Dock 2",
-                    TabGroup::Group3 => "Move tab to Dock 3",
-                    TabGroup::Group4 => "Move tab to Dock 4",
+                    TabGroup::Extra(id) => &id.names().transfer,
                 },
             ),
             Self::SplitTab(tab, _, edge) => (
@@ -173,10 +170,7 @@ impl Move {
                     Group::Hierarchy => "Hierarchy",
                     Group::Inspector => "Inspector",
                     Group::Assets => "Project and Console",
-                    Group::Tool1 => "Dock 1",
-                    Group::Tool2 => "Dock 2",
-                    Group::Tool3 => "Dock 3",
-                    Group::Tool4 => "Dock 4",
+                    Group::Tool(id) => &id.names().label,
                     Group::ScenePreview | Group::GamePreview => unreachable!(),
                 },
                 if out {
@@ -285,7 +279,7 @@ impl Move {
             Self::DockAll => {
                 next.windows[i] = Default::default();
                 next.previews[i] = Default::default();
-                next.tools[i].floating_tools = Default::default();
+                next.tools[i].floating_tools.fill(None);
                 next.tools[i].forget_closed_floating_tab();
             }
             Self::Undo => {
@@ -471,8 +465,8 @@ impl Menu {
         let mut center = tile("Scene", false);
         let wide = after.active == Mode::Studio
             && after.wide_assets
-            && hidden[Group::Assets as usize].is_none();
-        if hidden[Group::Assets as usize].is_none() && !wide {
+            && hidden[Group::Assets.index()].is_none();
+        if hidden[Group::Assets.index()].is_none() && !wide {
             center = div()
                 .flex_1()
                 .flex()
@@ -1088,13 +1082,13 @@ mod tests {
     #[test]
     fn custom_dock_window_preserves_tabs_and_geometry_in_named_layouts() {
         let mut prefs = Layouts::default();
-        let place = prefs.placement(Mode::Studio, Group::Tool1);
+        let place = prefs.placement(Mode::Studio, Group::TOOLS[0]);
         assert_eq!(place, None);
-        prefs.place(Mode::Studio, Group::Tool1, Some(floating::Placement::centered()));
-        assert_eq!(prefs.placement(Mode::Studio, Group::Tool1), None);
+        prefs.place(Mode::Studio, Group::TOOLS[0], Some(floating::Placement::centered()));
+        assert_eq!(prefs.placement(Mode::Studio, Group::TOOLS[0]), None);
         prefs.tools[0] = prefs.tools[0].split_tab(Tab::Lighting, Pane::Scene, Edge::Left, 0.25, false).unwrap();
         let base = prefs;
-        let option = Move::Window(Group::Tool1, true);
+        let option = Move::Window(Group::TOOLS[0], true);
         assert!(Move::choices(prefs, Tab::Lighting, false).contains(&option));
         let mut detached = option.preview(prefs, None);
         assert!(detached.tools[0].remember_floating_tab(Tab::Lighting));
@@ -1107,7 +1101,7 @@ mod tests {
         assert_eq!(prefs.tools[0].restored_floating_tab(), Some(Tab::Lighting));
         assert_eq!(Move::DockAll.preview(detached, None), base);
         prefs.tools[0].forget_tab(Tab::Lighting);
-        assert_eq!(prefs.placement(Mode::Studio, Group::Tool1), None);
+        assert_eq!(prefs.placement(Mode::Studio, Group::TOOLS[0]), None);
         assert!(prefs.tools[0].valid());
     }
 

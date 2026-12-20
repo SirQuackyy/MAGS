@@ -72,7 +72,7 @@ impl StudioApp {
         };
         let owner = Group::of(e.panel)
             .filter(|&group| e.detached(group))
-            .map(|group| e.windows.panes[group as usize].as_ref().map(|p| p.handle))
+            .map(|group| e.windows.panes[group.index()].as_ref().map(|p| p.handle))
             .unwrap_or(e.windows.main);
         if owner != Some(window) {
             return;

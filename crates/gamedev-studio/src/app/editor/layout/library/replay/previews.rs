@@ -187,7 +187,7 @@ impl Lab {
         self.app.update(cx, |s, _| {
             self.guard(s)?;
             Ok(GROUPS.map(|g| {
-                s.editor.windows.panes[g as usize]
+                s.editor.windows.panes[g.index()]
                     .as_ref()
                     .map(|p| p.handle)
             }))
@@ -540,7 +540,7 @@ impl Lab {
                     self.guard(s)?;
                     ensure!(
                         s.editor_unobstructed()
-                            && s.editor.windows.panes[group as usize]
+                            && s.editor.windows.panes[group.index()]
                                 .as_ref()
                                 .is_some_and(|p| p.handle == handle && p.focus.is_focused(w)),
                         "monitor focus"

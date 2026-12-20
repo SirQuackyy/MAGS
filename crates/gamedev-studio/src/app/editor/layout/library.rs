@@ -10,6 +10,7 @@ mod moves;
 mod replay;
 mod thumbnail;
 use super::storage::Source;
+use super::pages::FrontTabs;
 use crate::widgets::{
     button,
     theme::{ACCENT, MUTED, WARN},
@@ -18,12 +19,6 @@ use crate::widgets::{
 use std::path::Path;
 
 const MAX_SAVES: usize = 24;
-const DOCK_GROUPS: usize = tool_dock::tabs::TabGroup::ALL.len();
-
-fn no_front_tabs(tabs: &[Option<String>; DOCK_GROUPS]) -> bool {
-    tabs.iter().all(Option::is_none)
-}
-
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 struct Snapshot {
     name: String,
@@ -32,8 +27,8 @@ struct Snapshot {
     tool: tool_dock::Placement,
     #[serde(default, rename = "activeTool", skip_serializing_if = "Option::is_none")]
     active_tool: Option<String>,
-    #[serde(default, rename = "frontTabs", skip_serializing_if = "no_front_tabs")]
-    front_tabs: [Option<String>; DOCK_GROUPS],
+    #[serde(default, rename = "frontTabs", skip_serializing_if = "FrontTabs::is_empty")]
+    front_tabs: FrontTabs,
     #[serde(default, rename = "consoleFront", skip_serializing_if = "is_centered")]
     console_front: bool,
     #[serde(default)]
@@ -85,15 +80,11 @@ impl Snapshot {
             .filter(|tab| self.tool.has_tab(*tab))
     }
     fn with_dock_pages(mut self, dock: &tool_dock::Dock) -> Self {
-        self.front_tabs = dock.remembered_pages(self.mode, self.tool)
-            .map(|tab| tab.map(|tab| crate::app::nav::meta(tab).id.to_owned()));
+        self.front_tabs = FrontTabs(dock.remembered_pages(self.mode, self.tool));
         self
     }
     fn restore_dock_pages(&self, dock: &mut tool_dock::Dock) {
-        let pages = std::array::from_fn(|index| {
-            self.front_tabs[index].as_deref().and_then(crate::app::nav::parse)
-        });
-        dock.restore_pages(self.mode, self.tool, pages);
+        dock.restore_pages(self.mode, self.tool, self.front_tabs.0);
     }
     fn apply(&self, prefs: &mut Layouts) {
         let i = self.mode as usize;
@@ -175,7 +166,7 @@ impl Shelf {
     }
 }
 impl storage::Preference for Shelf {
-    const LIMIT: usize = 65_536;
+    const LIMIT: usize = 524_288;
     fn validate(&self) -> Result<()> {
         Shelf::validate(self)
     }

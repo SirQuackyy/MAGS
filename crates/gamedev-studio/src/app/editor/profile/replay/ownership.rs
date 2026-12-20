@@ -106,9 +106,9 @@ async fn run(this: WeakEntity<StudioApp>, cx: &mut AsyncApp) -> Result<()> {
                     && !e.connected && !e.modern && !e.busy && !e.capture && e.drag.is_none()
                     && e.camera_drag.is_none() && e.delete_review.is_none() && e.mode == Mode::Studio
                     && Arc::ptr_eq(&e.keys,&lease) && e.windows.main == Some(main)
-                    && e.lab.as_ref() == Some(&lab) && e.windows.panes[Group::Hierarchy as usize].is_none()
-                    && e.windows.panes[Group::Assets as usize].is_none(), "changed editor at {i}");
-                let pane = e.windows.panes[Group::Inspector as usize].as_ref();
+                    && e.lab.as_ref() == Some(&lab) && e.windows.panes[Group::Hierarchy.index()].is_none()
+                    && e.windows.panes[Group::Assets.index()].is_none(), "changed editor at {i}");
+                let pane = e.windows.panes[Group::Inspector.index()].as_ref();
                 let floating = pane.map(|p| p.handle);
                 ensure!(detached.is_none() || detached == floating, "replaced pane at {i}");
                 let prompt = s.prompt.read(cx);

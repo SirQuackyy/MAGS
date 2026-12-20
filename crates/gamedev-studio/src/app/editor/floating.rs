@@ -5,6 +5,7 @@ use gpui::{
     AnyWindowHandle, AppContext, FocusHandle, Subscription, TitlebarOptions, WeakEntity,
     WindowBounds, WindowOptions,
 };
+use super::dock_id::DockId;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -14,37 +15,58 @@ pub enum Group {
     Assets,
     ScenePreview,
     GamePreview,
-    Tool1,
-    Tool2,
-    Tool3,
-    Tool4,
+    Tool(DockId),
 }
 use Group::*;
 mod lens;
 mod preview;
 impl Group {
-    pub(super) const TOOLS: [Self; 4] = [Tool1, Tool2, Tool3, Tool4];
-    pub(super) const ALL: [Self; 9] = [
-        Hierarchy,
-        Inspector,
-        Assets,
-        ScenePreview,
-        GamePreview,
-        Tool1,
-        Tool2,
-        Tool3,
-        Tool4,
-    ];
+    pub(super) const TOOLS: [Self; DockId::CAPACITY] = {
+        let mut tools = [Hierarchy; DockId::CAPACITY];
+        let mut i = 0;
+        while i < tools.len() {
+            tools[i] = Tool(DockId::at(i));
+            i += 1;
+        }
+        tools
+    };
+    pub(super) const ALL: [Self; 5 + DockId::CAPACITY] = {
+        let mut all = [Hierarchy; 5 + DockId::CAPACITY];
+        all[1] = Inspector;
+        all[2] = Assets;
+        all[3] = ScenePreview;
+        all[4] = GamePreview;
+        let mut i = 0;
+        while i < Self::TOOLS.len() {
+            all[5 + i] = Self::TOOLS[i];
+            i += 1;
+        }
+        all
+    };
+
+    pub(super) const fn index(self) -> usize {
+        match self {
+            Hierarchy => 0,
+            Inspector => 1,
+            Assets => 2,
+            ScenePreview => 3,
+            GamePreview => 4,
+            Tool(id) => 5 + id.index(),
+        }
+    }
 
     pub(super) fn tool_index(self) -> Option<usize> {
-        Self::TOOLS.iter().position(|&group| group == self)
+        match self {
+            Tool(id) => Some(id.index()),
+            _ => None,
+        }
     }
 
     pub(super) fn tool(tab_group: TabGroup) -> Option<Self> {
-        TabGroup::EXTRA
-            .iter()
-            .position(|&group| group == tab_group)
-            .map(|index| Self::TOOLS[index])
+        match tab_group {
+            TabGroup::Extra(id) => Some(Tool(id)),
+            _ => None,
+        }
     }
     pub(super) fn preview_index(self) -> Option<usize> {
         match self {
@@ -68,10 +90,7 @@ impl Group {
             Assets => "MAGS · Project and Console",
             ScenePreview => "MAGS · Scene preview",
             GamePreview => "MAGS · Game preview",
-            Tool1 => "MAGS · Dock 1",
-            Tool2 => "MAGS · Dock 2",
-            Tool3 => "MAGS · Dock 3",
-            Tool4 => "MAGS · Dock 4",
+            Tool(id) => &id.names().window,
         }
     }
     fn fallback(self, centered: Bounds<Pixels>, display: Option<Bounds<Pixels>>) -> Bounds<Pixels> {
@@ -99,7 +118,7 @@ impl Group {
             Inspector => (390., 660.),
             Assets => (660., 330.),
             ScenePreview | GamePreview => (850., 530.),
-            Tool1 | Tool2 | Tool3 | Tool4 => (520., 620.),
+            Tool(_) => (520., 620.),
         }
     }
 }
@@ -209,13 +228,23 @@ impl Opening {
     }
 }
 
-#[derive(Default)]
 pub(super) struct Windows {
     pub main: Option<AnyWindowHandle>,
     pub restored_tool_route: bool,
     pub panes: [Option<Pane>; Group::ALL.len()],
     opening: [Option<Arc<Opening>>; Group::ALL.len()],
     changed: Option<Instant>,
+}
+impl Default for Windows {
+    fn default() -> Self {
+        Self {
+            main: None,
+            restored_tool_route: false,
+            panes: std::array::from_fn(|_| None),
+            opening: std::array::from_fn(|_| None),
+            changed: None,
+        }
+    }
 }
 impl Windows {
     pub(super) fn retire_pending_bounds(&mut self) {
@@ -224,7 +253,7 @@ impl Windows {
 
     pub(super) fn change_layout_owner(&mut self, cx: &mut Context<StudioApp>) {
         self.changed = None;
-        self.opening = Default::default();
+        self.opening.fill(None);
         for pane in self.panes.iter_mut().filter_map(Option::take) {
             let handle = pane.handle;
             cx.defer(move |cx| {
@@ -298,12 +327,12 @@ impl Render for Floating {
 impl Editor {
     pub(super) fn owns_pane(&self, g: Group, handle: AnyWindowHandle) -> bool {
         self.layouts.placement(self.mode, g).is_some()
-            && self.windows.panes[g as usize]
+            && self.windows.panes[g.index()]
                 .as_ref()
                 .is_some_and(|p| p.handle == handle && p.mode == self.mode)
     }
     pub(super) fn detached(&self, g: Group) -> bool {
-        self.windows.panes[g as usize]
+        self.windows.panes[g.index()]
             .as_ref()
             .is_some_and(|p| p.mode == self.mode)
     }
@@ -315,7 +344,7 @@ impl Editor {
         }) {
             return;
         }
-        self.windows.opening[g as usize] = None;
+        self.windows.opening[g.index()] = None;
         let next = self
             .layouts
             .placement(self.mode, g)
@@ -342,7 +371,7 @@ impl Editor {
             self.persist_layout(false);
         }
         for group in Group::ALL {
-            let i = group as usize;
+            let i = group.index();
             let mode = self.mode;
             let placement = self.layouts.placement(mode, group).filter(|_| visible);
             if self.windows.opening[i]

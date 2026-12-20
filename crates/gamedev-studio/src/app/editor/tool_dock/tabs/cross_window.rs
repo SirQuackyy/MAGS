@@ -11,8 +11,13 @@ use std::{
     rc::{Rc, Weak as RcWeak},
 };
 
-#[derive(Default)]
 pub(in crate::app::editor) struct Strips(RefCell<[RcWeak<PaintedStrip>; TabGroup::ALL.len()]>);
+
+impl Default for Strips {
+    fn default() -> Self {
+        Self(RefCell::new(std::array::from_fn(|_| RcWeak::new())))
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Destination {
@@ -46,7 +51,7 @@ impl PaintedStrip {
             accepts_tabs,
             hits: std::array::from_fn(|_| Cell::new(None)),
         });
-        e.dock.tab_drop_strips.0.borrow_mut()[group as usize] = Rc::downgrade(&strip);
+        e.dock.tab_drop_strips.0.borrow_mut()[group.index()] = Rc::downgrade(&strip);
         strip
     }
 
@@ -108,7 +113,7 @@ pub(super) fn lift_destinations(
     let destinations = TabGroup::EXTRA
         .into_iter()
         .filter_map(|group| {
-            let pane = e.windows.panes[Group::tool(group)? as usize].as_ref()?;
+            let pane = e.windows.panes[Group::tool(group)?.index()].as_ref()?;
             (pane.mode == source.mode && pane.handle != source.window).then_some(pane.handle)
         })
         .collect::<Vec<_>>();
@@ -182,7 +187,7 @@ fn destination(
     }
     let strips = app.editor.dock.tab_drop_strips.0.borrow();
     TabGroup::ALL.into_iter().find_map(|group| {
-        let strip = strips[group as usize].upgrade()?;
+        let strip = strips[group.index()].upgrade()?;
         tracing::trace!(target: "mags_tab_drag", ?group, same_window = strip.window == source.window, same_layout = strip.layout == source.layouts, "Checking painted dock");
         if !strip.accepts_tabs
             || strip.window == source.window

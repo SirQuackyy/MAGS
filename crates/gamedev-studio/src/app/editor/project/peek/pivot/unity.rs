@@ -229,7 +229,7 @@ impl Editor {
         window: Option<gpui::AnyWindowHandle>,
     ) -> bool {
         let owner = if self.detached(Group::Assets) {
-            self.windows.panes[Group::Assets as usize]
+            self.windows.panes[Group::Assets.index()]
                 .as_ref()
                 .map(|pane| pane.handle)
         } else {

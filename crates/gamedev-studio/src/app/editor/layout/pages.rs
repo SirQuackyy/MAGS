@@ -2,29 +2,43 @@
 //! command, restore a session or write preferences just to visit a tab.
 use super::*;
 use crate::app::nav;
+use crate::app::editor::dock_id::{self, DockId};
 use tool_dock::tabs::TabGroup;
 
+const LEGACY_COUNT: usize = TabGroup::BASE.len() + DockId::LEGACY_COUNT;
 const GROUPS: usize = TabGroup::ALL.len();
 const MODES: [Mode; 3] = [Mode::Studio, Mode::Playtest, Mode::Review];
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct FrontTabs([Option<Tab>; GROUPS]);
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct FrontTabs(pub(super) [Option<Tab>; GROUPS]);
+
+impl FrontTabs {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.iter().all(Option::is_none)
+    }
+}
+
+impl Default for FrontTabs {
+    fn default() -> Self {
+        Self([None; GROUPS])
+    }
+}
 
 pub(super) fn empty(pages: &[FrontTabs; 3]) -> bool {
-    pages.iter().all(|p| p.0.iter().all(Option::is_none))
+    pages.iter().all(FrontTabs::is_empty)
 }
 
 impl Serialize for FrontTabs {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0
-            .map(|page| page.map(|t| nav::meta(t).id))
-            .serialize(serializer)
+        let length = self.0.iter().rposition(Option::is_some).map_or(0, |i| i + 1)
+            .max(LEGACY_COUNT);
+        serializer.collect_seq(self.0[..length].iter().map(|page| page.map(|t| nav::meta(t).id)))
     }
 }
 
 impl<'de> Deserialize<'de> for FrontTabs {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let ids = <[Option<String>; GROUPS]>::deserialize(deserializer)?;
+        let ids: [Option<String>; GROUPS] = dock_id::read_slots(deserializer, LEGACY_COUNT)?;
         Ok(Self(ids.map(|id| id.as_deref().and_then(nav::parse))))
     }
 }
@@ -37,12 +51,12 @@ impl Layouts {
             let mut pages = dock.remembered_pages(mode, placement);
             if let Some(tab) = active_drop.filter(|&t| mode == self.active && placement.has_tab(t))
             {
-                pages[placement.tab_group(tab) as usize] = Some(tab);
+                pages[placement.tab_group(tab).index()] = Some(tab);
             }
             // The first tab is already the fallback for an empty hint.
             self.front_tabs[index] = FrontTabs(TabGroup::ALL.map(|group| {
                 let first = placement.tab_list(group).iter().next();
-                pages[group as usize].filter(|&t| Some(t) != first)
+                pages[group.index()].filter(|&t| Some(t) != first)
             }));
         }
     }
@@ -87,7 +101,7 @@ mod tests {
             vec![Tab::Vfx, Tab::Lighting, Tab::Materials],
         );
         assert_eq!(
-            reopened.remembered_pages(mode, moved)[TabGroup::Context as usize],
+            reopened.remembered_pages(mode, moved)[TabGroup::Context.index()],
             Some(Tab::Lighting),
         );
     }
@@ -146,7 +160,7 @@ mod tests {
             dock.remembered_pages(Mode::Studio, prefs.tools[0]),
             [None; GROUPS]
         );
-        json["frontTabs"] = serde_json::to_value([[None::<&str>; GROUPS]; 3]).unwrap();
+        json["frontTabs"] = serde_json::to_value([[None::<&str>; LEGACY_COUNT]; 3]).unwrap();
         json["frontTabs"][0][0] = "retired-tool".into();
         json["frontTabs"][0][1] = "materials".into();
         let mut loaded: Layouts = serde_json::from_value(json).unwrap();

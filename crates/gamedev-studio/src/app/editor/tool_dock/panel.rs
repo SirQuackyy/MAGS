@@ -91,7 +91,7 @@ impl StudioApp {
         };
         let links = links::panel(&scope, &e.tool_list, preview.is_none(), cx);
         let title = routes::title(tab);
-        let open = div().id(("open-dock-tool", group as usize)).tab_index(0).px_2().py_1().rounded_md()
+        let open = div().id(("open-dock-tool", group.index())).tab_index(0).px_2().py_1().rounded_md()
             .cursor_pointer().hover(|d| d.bg(rgb(0x354868))).child("Open controls")
             .on_click(cx.listener(move |app, _, w, cx| {
                 if scope.current(app, w, cx) {
@@ -100,7 +100,7 @@ impl StudioApp {
                 }
             }));
         let panel = shell::col().flex_1().child(shell::strip().child(title).child(div().flex_1()).child(open))
-            .child(div().id(("tool-dock-preview", group as usize)).flex_1().min_h_0()
+            .child(div().id(("tool-dock-preview", group.index())).flex_1().min_h_0()
                 .overflow_y_scroll().p_2().children(preview).children(links));
         #[cfg(debug_assertions)]
         let panel = panel.relative().children(super::edges::mark(e, "secondary-preview-body"));

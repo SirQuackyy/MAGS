@@ -6,6 +6,7 @@ pub(super) mod panel;
 pub(super) mod splits;
 pub(super) mod tabs;
 use serde::{Deserialize, Serialize};
+use super::dock_id::{self, DockId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct Placement {
@@ -17,8 +18,9 @@ pub(super) struct Placement {
     pub lower_tabs: tabs::Tabs,
     #[serde(default, rename = "extraTabs", skip_serializing_if = "tabs::ExtraTabs::is_empty")]
     extra_tabs: tabs::ExtraTabs,
-    #[serde(default, rename = "floatingTools", skip_serializing_if = "no_floating_tools")]
-    pub(super) floating_tools: [Option<floating::Placement>; tabs::TabGroup::EXTRA.len()],
+    #[serde(default = "empty_floating_tools", rename = "floatingTools", skip_serializing_if = "no_floating_tools",
+        serialize_with = "serialize_floating_tools", deserialize_with = "deserialize_floating_tools")]
+    pub(super) floating_tools: [Option<floating::Placement>; DockId::CAPACITY],
     #[serde(default, rename = "activeFloatingTool", skip_serializing_if = "Option::is_none",
         serialize_with = "tabs::serialize_optional_tab", deserialize_with = "tabs::deserialize_optional_tab")]
     active_floating_tool: Option<Tab>,
@@ -32,7 +34,25 @@ pub(super) struct Placement {
     pub side_fraction: f32,
     pub lower_fraction: f32,
 }
-fn no_floating_tools(places: &[Option<floating::Placement>; tabs::TabGroup::EXTRA.len()]) -> bool {
+fn empty_floating_tools() -> [Option<floating::Placement>; DockId::CAPACITY] {
+    [None; DockId::CAPACITY]
+}
+
+fn serialize_floating_tools<S: serde::Serializer>(
+    places: &[Option<floating::Placement>; DockId::CAPACITY], serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let length = places.iter().rposition(Option::is_some).map_or(0, |i| i + 1)
+        .max(DockId::LEGACY_COUNT);
+    places[..length].serialize(serializer)
+}
+
+fn deserialize_floating_tools<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<[Option<floating::Placement>; DockId::CAPACITY], D::Error> {
+    dock_id::read_slots(deserializer, DockId::LEGACY_COUNT)
+}
+
+fn no_floating_tools(places: &[Option<floating::Placement>; DockId::CAPACITY]) -> bool {
     places.iter().all(Option::is_none)
 }
 fn is_trailing(v: &bool) -> bool {
@@ -45,7 +65,7 @@ impl Default for Placement {
             context_tabs: Default::default(),
             lower_tabs: Default::default(),
             extra_tabs: Default::default(),
-            floating_tools: Default::default(),
+            floating_tools: empty_floating_tools(),
             active_floating_tool: None,
             topology: None,
             below: false,
@@ -151,7 +171,6 @@ pub(super) enum ContextTab {
     Agent,
 }
 
-#[derive(Default)]
 pub(super) struct Dock {
     pub history: Vec<Tab>,
     pages: [[Option<Tab>; tabs::TabGroup::ALL.len()]; 3],
@@ -159,7 +178,7 @@ pub(super) struct Dock {
     pub tab_scroll: gpui::ScrollHandle,
     pub context_tab_scroll: gpui::ScrollHandle,
     pub lower_tab_scroll: gpui::ScrollHandle,
-    pub extra_tab_scroll: [gpui::ScrollHandle; tabs::TabGroup::EXTRA.len()],
+    pub extra_tab_scroll: [std::cell::OnceCell<gpui::ScrollHandle>; DockId::CAPACITY],
     pub moving: Option<std::sync::Arc<()>>,
     pub moving_tab: Option<tabs::MovingTab>,
     #[cfg(target_os = "macos")]
@@ -176,6 +195,33 @@ pub(super) struct Dock {
     pub asset_column: bool,
     pub asset_visit: std::sync::Arc<()>,
     pub(super) snap: Option<shell::snap::Pin>,
+}
+impl Default for Dock {
+    fn default() -> Self {
+        Self {
+            history: Default::default(),
+            pages: [[None; tabs::TabGroup::ALL.len()]; 3],
+            visit_token: Default::default(),
+            tab_scroll: Default::default(),
+            context_tab_scroll: Default::default(),
+            lower_tab_scroll: Default::default(),
+            extra_tab_scroll: std::array::from_fn(|_| Default::default()),
+            moving: Default::default(),
+            moving_tab: Default::default(),
+            #[cfg(target_os = "macos")]
+            tab_drop_strips: Default::default(),
+            context: Default::default(),
+            tree: Default::default(),
+            scene_focus: Default::default(),
+            expanded: Default::default(),
+            split_resize: Default::default(),
+            asset_row: Default::default(),
+            asset_focus: Default::default(),
+            asset_column: Default::default(),
+            asset_visit: Default::default(),
+            snap: Default::default(),
+        }
+    }
 }
 impl Dock {
     // Focus callbacks can both run between two paints. A later activation
@@ -225,7 +271,7 @@ impl Dock {
 
     pub(super) fn remember_page(&mut self, mode: Mode, placement: Placement, tab: Tab) {
         if placement.has_tab(tab) {
-            self.pages[mode as usize][placement.tab_group(tab) as usize] = Some(tab);
+            self.pages[mode as usize][placement.tab_group(tab).index()] = Some(tab);
         }
     }
 
@@ -240,7 +286,7 @@ impl Dock {
         placement: Placement,
     ) -> [Option<Tab>; tabs::TabGroup::ALL.len()] {
         tabs::TabGroup::ALL.map(|group| {
-            self.pages[mode as usize][group as usize]
+            self.pages[mode as usize][group.index()]
                 .filter(|&tab| placement.tab_list(group).has(tab))
         })
     }
@@ -252,7 +298,7 @@ impl Dock {
         pages: [Option<Tab>; tabs::TabGroup::ALL.len()],
     ) {
         self.pages[mode as usize] = tabs::TabGroup::ALL.map(|group| {
-            pages[group as usize].filter(|&tab| placement.tab_list(group).has(tab))
+            pages[group.index()].filter(|&tab| placement.tab_list(group).has(tab))
         });
         self.visit_token = std::sync::Arc::new(());
     }
@@ -266,7 +312,7 @@ impl Dock {
 
     fn page(&self, mode: Mode, placement: Placement, group: tabs::TabGroup) -> Option<Tab> {
         let tabs = placement.tab_list(group);
-        self.pages[mode as usize][group as usize].filter(|&tab| tabs.has(tab))
+        self.pages[mode as usize][group.index()].filter(|&tab| tabs.has(tab))
             .or_else(|| tabs.iter().next())
     }
 
@@ -346,15 +392,15 @@ mod tests {
         let mut reconnected = Dock::default();
         reconnected.recover_front_tabs(&previous, placements);
         assert_eq!(
-            reconnected.remembered_pages(Mode::Studio, placements[0])[TabGroup::Tool as usize],
+            reconnected.remembered_pages(Mode::Studio, placements[0])[TabGroup::Tool.index()],
             Some(Tab::Materials)
         );
         assert_eq!(
-            reconnected.remembered_pages(Mode::Studio, placements[0])[TabGroup::Context as usize],
+            reconnected.remembered_pages(Mode::Studio, placements[0])[TabGroup::Context.index()],
             None
         );
         assert_eq!(
-            reconnected.remembered_pages(Mode::Playtest, placements[1])[TabGroup::Tool as usize],
+            reconnected.remembered_pages(Mode::Playtest, placements[1])[TabGroup::Tool.index()],
             Some(Tab::Lighting)
         );
         assert!(!reconnected.scene_focus);
@@ -367,14 +413,14 @@ mod tests {
         let placement = Placement::default()
             .split_tab(Tab::Lighting, splits::Pane::Scene, splits::Edge::Left, 0.25, false).unwrap()
             .split_tab(Tab::Materials, splits::Pane::Scene, splits::Edge::Right, 0.25, false).unwrap();
-        let placement = placement.place_tab(Tab::Materials, TabGroup::Group1, None).unwrap();
+        let placement = placement.place_tab(Tab::Materials, TabGroup::EXTRA[0], None).unwrap();
         let mut dock = Dock::default();
         dock.remember_page(Mode::Studio, placement, Tab::Materials);
-        assert_eq!(dock.page(Mode::Studio, placement, TabGroup::Group1), Some(Tab::Materials));
-        assert_eq!(dock.page(Mode::Playtest, placement, TabGroup::Group1), Some(Tab::Lighting));
+        assert_eq!(dock.page(Mode::Studio, placement, TabGroup::EXTRA[0]), Some(Tab::Materials));
+        assert_eq!(dock.page(Mode::Playtest, placement, TabGroup::EXTRA[0]), Some(Tab::Lighting));
 
         let moved = placement.place_tab(Tab::Materials, TabGroup::Tool, None).unwrap();
-        assert_eq!(dock.page(Mode::Studio, moved, TabGroup::Group1), Some(Tab::Lighting));
+        assert_eq!(dock.page(Mode::Studio, moved, TabGroup::EXTRA[0]), Some(Tab::Lighting));
         assert_eq!(dock.page(Mode::Studio, moved, TabGroup::Tool), Some(Tab::Materials));
     }
 

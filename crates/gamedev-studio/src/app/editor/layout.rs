@@ -82,7 +82,7 @@ impl Layouts {
         }
         match group.preview_index() {
             Some(n) => self.previews[i][n],
-            None => self.windows[i][group as usize],
+            None => self.windows[i][group.index()],
         }
     }
     pub(super) fn place(&mut self, mode: Mode, group: Group, value: Option<floating::Placement>) {
@@ -96,7 +96,7 @@ impl Layouts {
         }
         match group.preview_index() {
             Some(n) => self.previews[i][n] = value,
-            None => self.windows[i][group as usize] = value,
+            None => self.windows[i][group.index()] = value,
         }
     }
 }
@@ -210,7 +210,7 @@ impl Layouts {
 }
 
 impl storage::Preference for Layouts {
-    const LIMIT: usize = 16_384;
+    const LIMIT: usize = 65_536;
     fn validate(&self) -> Result<()> {
         ensure!(
             self.version == 1 && self.preset_revision == 2,
@@ -328,7 +328,7 @@ impl Editor {
         self.install_layout(mode);
         self.save_layout();
         if reset {
-            self.dock.restore_pages(mode, Default::default(), Default::default());
+            self.dock.restore_pages(mode, Default::default(), pages::FrontTabs::default().0);
         }
     }
     fn install_layout(&mut self, mode: Mode) {

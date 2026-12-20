@@ -1,33 +1,48 @@
 //! A dock tree divides the workspace around its existing pane owners.
 use super::{tabs::TabGroup, *};
+use crate::app::editor::dock_id::DockId;
 use gpui::{Bounds, Div, MouseDownEvent};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::rc::Rc;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app::editor) enum Pane {
     Scene,
     Tool,
     Context,
     Lower,
-    Group1,
-    Group2,
-    Group3,
-    Group4,
+    Extra(DockId),
 }
 
 impl Pane {
-    pub(in crate::app::editor) const COUNT: usize = 8;
-    const BUILT_IN: u8 = 0b1111;
-    pub(in crate::app::editor) const ALL: [Self; Self::COUNT] = [
-        Self::Scene, Self::Tool, Self::Context, Self::Lower,
-        Self::Group1, Self::Group2, Self::Group3, Self::Group4,
-    ];
+    pub(in crate::app::editor) const COUNT: usize = 4 + DockId::CAPACITY;
+    const BUILT_IN: u128 = 0b1111;
+    pub(in crate::app::editor) const ALL: [Self; Self::COUNT] = {
+        let mut panes = [Self::Scene; Self::COUNT];
+        panes[1] = Self::Tool;
+        panes[2] = Self::Context;
+        panes[3] = Self::Lower;
+        let mut i = 4;
+        while i < panes.len() {
+            panes[i] = Self::Extra(DockId::at(i - 4));
+            i += 1;
+        }
+        panes
+    };
 
-    pub(in crate::app::editor) fn bit(self) -> u8 {
-        1 << self as u8
+    pub(in crate::app::editor) const fn index(self) -> usize {
+        match self {
+            Self::Scene => 0,
+            Self::Tool => 1,
+            Self::Context => 2,
+            Self::Lower => 3,
+            Self::Extra(id) => 4 + id.index(),
+        }
+    }
+
+    pub(in crate::app::editor) fn bit(self) -> u128 {
+        1 << self.index()
     }
 
     pub(in crate::app::editor) fn present(self, placement: &Placement) -> bool {
@@ -48,10 +63,33 @@ impl Pane {
             Self::Tool => "Tool",
             Self::Context => "Context",
             Self::Lower => "Lower",
-            Self::Group1 => "Dock 1",
-            Self::Group2 => "Dock 2",
-            Self::Group3 => "Dock 3",
-            Self::Group4 => "Dock 4",
+            Self::Extra(id) => &id.names().label,
+        }
+    }
+}
+
+impl Serialize for Pane {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(match self {
+            Self::Scene => "scene",
+            Self::Tool => "tool",
+            Self::Context => "context",
+            Self::Lower => "lower",
+            Self::Extra(id) => &id.names().key,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for Pane {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let key = String::deserialize(deserializer)?;
+        match key.as_str() {
+            "scene" => Ok(Self::Scene),
+            "tool" => Ok(Self::Tool),
+            "context" => Ok(Self::Context),
+            "lower" => Ok(Self::Lower),
+            key => DockId::from_key(key).map(Self::Extra)
+                .ok_or_else(|| serde::de::Error::custom("Unknown dock pane")),
         }
     }
 }
@@ -62,10 +100,7 @@ impl From<TabGroup> for Pane {
             TabGroup::Tool => Self::Tool,
             TabGroup::Context => Self::Context,
             TabGroup::Lower => Self::Lower,
-            TabGroup::Group1 => Self::Group1,
-            TabGroup::Group2 => Self::Group2,
-            TabGroup::Group3 => Self::Group3,
-            TabGroup::Group4 => Self::Group4,
+            TabGroup::Extra(id) => Self::Extra(id),
         }
     }
 }
@@ -177,8 +212,8 @@ impl Topology {
         Self(nodes, len)
     }
 
-    fn decode(self) -> Option<(Branch, u8)> {
-        fn read(nodes: &[Node], cursor: &mut usize, seen: &mut u8) -> Option<Branch> {
+    fn decode(self) -> Option<(Branch, u128)> {
+        fn read(nodes: &[Node], cursor: &mut usize, seen: &mut u128) -> Option<Branch> {
             let index = *cursor;
             *cursor += 1;
             match *nodes.get(index)? {
@@ -205,7 +240,7 @@ impl Topology {
         (cursor == self.1 && seen & Pane::BUILT_IN == Pane::BUILT_IN).then_some((root, seen))
     }
 
-    pub(super) fn valid(self, extra: u8) -> bool {
+    pub(super) fn valid(self, extra: u128) -> bool {
         self.decode().is_some_and(|(_, seen)| seen == Pane::BUILT_IN | extra)
     }
 
@@ -213,7 +248,7 @@ impl Topology {
         self.view_without(lower, 0)
     }
 
-    pub(in crate::app::editor) fn view_without(self, lower: bool, hidden: u8) -> Option<Branch> {
+    pub(in crate::app::editor) fn view_without(self, lower: bool, hidden: u128) -> Option<Branch> {
         let (mut root, _) = self.decode()?;
         for pane in Pane::ALL {
             if hidden & pane.bit() != 0 || pane == Pane::Lower && !lower {
@@ -318,7 +353,7 @@ impl Branch {
     pub(in crate::app::editor) fn rectangles(&self, width: f32, height: f32) -> [Option<[f32; 4]>; Pane::COUNT] {
         fn walk(branch: &Branch, [x, y, width, height]: [f32; 4], rects: &mut [Option<[f32; 4]>; Pane::COUNT]) {
             match branch {
-                Branch::Leaf(pane) => rects[*pane as usize] = Some([x, y, width, height]),
+                Branch::Leaf(pane) => rects[pane.index()] = Some([x, y, width, height]),
                 Branch::Split { vertical, first, children, .. } => {
                     let ratio = f32::from(*first) / 100.;
                     if *vertical {
@@ -403,7 +438,7 @@ impl Branch {
         self, panes: &mut [Option<Div>; Pane::COUNT], topology: Topology, e: &Editor, cx: &mut Context<StudioApp>,
     ) -> Div {
         match self {
-            Self::Leaf(pane) => panes[pane as usize].take().unwrap_or_else(div).size_full().overflow_hidden(),
+            Self::Leaf(pane) => panes[pane.index()].take().unwrap_or_else(div).size_full().overflow_hidden(),
             Self::Split { vertical, first, index, children } => {
                 let [a, b] = *children;
                 let fraction = gpui::relative(f32::from(first) / 100.);
@@ -541,8 +576,8 @@ mod tests {
                     let moved = original.move_pane(source, anchor, edge).unwrap();
                     let full = moved.view(true).unwrap().rectangles(1400., 900.);
                     assert!(full[..4].iter().all(Option::is_some));
-                    let a = full[source as usize].unwrap();
-                    let b = full[anchor as usize].unwrap();
+                    let a = full[source.index()].unwrap();
+                    let b = full[anchor.index()].unwrap();
                     let distance = match edge {
                         Edge::Left => b[0] - (a[0] + a[2]),
                         Edge::Right => a[0] - (b[0] + b[2]),
@@ -551,7 +586,7 @@ mod tests {
                     };
                     assert!((distance - 5.).abs() < 0.01);
                     let folded = moved.view(false).unwrap().rectangles(1400., 900.);
-                    assert!(folded[Pane::Lower as usize].is_none());
+                    assert!(folded[Pane::Lower.index()].is_none());
                     assert!(folded[..3].iter().all(Option::is_some));
                     let encoded = serde_json::to_vec(&moved).unwrap();
                     assert_eq!(serde_json::from_slice::<Topology>(&encoded).unwrap(), moved);
@@ -568,9 +603,9 @@ mod tests {
         let preserved = serde_json::to_vec(&topology).unwrap();
         let fitted = topology.view(false).unwrap().fit(1060., 780.).unwrap();
         let rects = fitted.rectangles(1060., 780.);
-        assert!(rects[Pane::Tool as usize].unwrap()[2] >= 260.);
-        assert!(rects[Pane::Context as usize].unwrap()[2] >= 208.);
-        assert!(rects[Pane::Scene as usize].unwrap()[2] >= 220.);
+        assert!(rects[Pane::Tool.index()].unwrap()[2] >= 260.);
+        assert!(rects[Pane::Context.index()].unwrap()[2] >= 208.);
+        assert!(rects[Pane::Scene.index()].unwrap()[2] >= 220.);
         assert!(topology.view(false).unwrap().fit(670., 780.).is_none());
         assert_eq!(serde_json::to_vec(&topology).unwrap(), preserved);
     }
