@@ -663,6 +663,7 @@ impl StudioApp {
         }
         let epoch = self.cutscene_ui.epoch.clone();
         let can_preview = self.editor_visible();
+        let revision = self.cutscene_ui.revision.clone();
         let t = &mut self.cutscene_ui.transport;
         let Some((root, _, plan)) = &t.source else {
             return div();
@@ -767,7 +768,7 @@ impl StudioApp {
                     }),
                 ),
             );
-            if let Some(asset) = t.selected_voice_source() {
+            if let Some((asset, revision)) = t.selected_voice_source().zip(revision) {
                 let epoch = epoch.clone();
                 let selected = t.selected;
                 cue_actions = cue_actions.child(
@@ -779,12 +780,18 @@ impl StudioApp {
                             let transport = &s.cutscene_ui.transport;
                             if !w.is_window_active() || !s.editor_unobstructed()
                                 || !s.cutscene_panel(&epoch)
+                                || !s.cutscene_ui.current(&revision)
                                 || transport.selected != selected
                                 || !transport.source.as_ref().is_some_and(|(_, _, now)| {
                                     Arc::ptr_eq(now, &plan)
                                 })
                                 || transport.selected_voice_source().as_ref() != Some(&asset)
                             {
+                                return;
+                            }
+                            if !revision.matches_disk() {
+                                s.refresh_cutscenes(true, cx);
+                                cx.notify();
                                 return;
                             }
                             s.cutscene_ui.transport.started = None;

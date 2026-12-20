@@ -151,6 +151,100 @@ impl StudioApp {
                 },
             )));
         }
+        let cues: Vec<_> = transport
+            .tracks
+            .events
+            .iter()
+            .enumerate()
+            .filter(|(_, mark)| {
+                mark.lane == tracks::Lane::Voice && plan.audio[mark.index].shot == shot.id
+            })
+            .collect();
+        let focused = cues
+            .iter()
+            .position(|(event, _)| transport.selected == Some(*event));
+        let audio = focused.map(|index| &plan.audio[cues[index].1.index]);
+        let cue_label = audio.map(|cue| {
+            let name = Path::new(&cue.path)
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy();
+            let status = transport.waves.status(&cue.path).map_or_else(
+                |reason| reason.to_owned(),
+                |peaks| format!("{:.2} s recording", peaks.duration),
+            );
+            format!("{name} · Cue at {:.3} s · {status}", cue.time)
+        });
+        let waveform = audio.and_then(|cue| {
+            let peaks = transport.waves.status(&cue.path).ok()?;
+            let interval = peaks.envelope.len().div_ceil(48);
+            Some(div().h(px(28.)).flex().items_center().gap(px(1.)).children(
+                peaks.envelope.chunks(interval).map(|samples| {
+                    let peak = samples.iter().copied().fold(0.0, f32::max);
+                    div().flex_1().h(px(2. + 26. * peak)).bg(rgb(0x57dfaf))
+                }),
+            ))
+        });
+        if !cues.is_empty() {
+            let mut cue_controls = div().flex().flex_wrap().gap_1();
+            for (id, label, index) in [
+                (
+                    "story-dock-cue-previous",
+                    "Previous cue",
+                    focused.and_then(|i| i.checked_sub(1)),
+                ),
+                (
+                    "story-dock-cue-next",
+                    if focused.is_some() {
+                        "Next cue"
+                    } else {
+                        "Select audio cue"
+                    },
+                    Some(focused.map_or(0, |i| i + 1)).filter(|&i| i < cues.len()),
+                ),
+            ] {
+                if let Some(index) = index {
+                    cue_controls = cue_controls.child(button(id, label, ACCENT).on_click(
+                        self.dock_cue_action(
+                            scope,
+                            revision,
+                            DockCueAction::Select(cues[index].0),
+                            cx,
+                        ),
+                    ));
+                }
+            }
+            if let Some(asset) = transport.selected_voice_source() {
+                cue_controls = cue_controls.child(
+                    button("story-dock-inspect-cue", "Inspect source clip", ACCENT).on_click(
+                        self.dock_cue_action(scope, revision, DockCueAction::Inspect(asset), cx),
+                    ),
+                );
+            } else if focused.is_some() {
+                cue_controls = cue_controls.child(
+                    button("story-dock-refresh-cue", "Refresh source", MUTED).on_click(
+                        self.dock_cue_action(scope, revision, DockCueAction::Refresh, cx),
+                    ),
+                );
+            }
+            controls = controls.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(cue_label.map(|label| {
+                        div()
+                            .truncate()
+                            .text_color(rgb(MUTED))
+                            .id("story-dock-cue-status")
+                            .tooltip(tip(label.clone()))
+                            .child(label)
+                    }))
+                    .children(waveform)
+                    .child(cue_controls),
+            );
+        }
         let still = div()
             .w_full()
             .h(px(156.))
@@ -195,6 +289,74 @@ impl StudioApp {
             .child(controls)
             .child(still)
     }
+    fn dock_cue_action(
+        &self,
+        scope: &PreviewScope,
+        revision: &Arc<Revision>,
+        action: DockCueAction,
+        cx: &Context<Self>,
+    ) -> impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static + use<> {
+        let scope = scope.clone();
+        let revision = Arc::downgrade(revision);
+        let transport = &self.cutscene_ui.transport;
+        let plan = transport
+            .source
+            .as_ref()
+            .map(|(_, _, plan)| Arc::downgrade(plan));
+        let shot = transport.shot();
+        let selection = transport.selected;
+        cx.listener(move |app, _, w, cx| {
+            let Some(revision) = revision.upgrade() else {
+                return;
+            };
+            let ui = &app.cutscene_ui;
+            let t = &ui.transport;
+            if !scope.current(app, w, cx)
+                || !ui.current(&revision)
+                || !ui.same_engine(app.backend.studio().as_ref())
+                || ui.loaded_root != app.output_root()
+                || ui.busy.is_some()
+                || t.trim_active()
+                || t.mix.open
+                || t.dragging
+                || t.shot() != shot
+                || t.selected != selection
+                || !t.source.as_ref().is_some_and(|(_, _, current)| {
+                    plan.as_ref()
+                        .is_some_and(|old| old.ptr_eq(&Arc::downgrade(current)))
+                })
+            {
+                return;
+            }
+            if !revision.matches_disk() {
+                app.refresh_cutscenes(true, cx);
+                cx.notify();
+                return;
+            }
+            let t = &mut app.cutscene_ui.transport;
+            if let DockCueAction::Inspect(asset) = &action {
+                if t.selected_voice_source().as_ref() == Some(asset) {
+                    t.started = None;
+                    app.inspect_saved_capture(vec![asset.clone()], "Cutscene audio cue", cx);
+                }
+                return;
+            }
+            if let DockCueAction::Select(event) = action {
+                t.select(event);
+            }
+            if let Some((root, _, plan)) = &t.source {
+                t.waves.refresh = true;
+                t.waves.update(root, plan, cx);
+            }
+            cx.notify();
+        })
+    }
+}
+
+enum DockCueAction {
+    Select(usize),
+    Inspect(studio_core::tool_preview::Asset),
+    Refresh,
 }
 
 impl Transport {
