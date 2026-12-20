@@ -29,6 +29,7 @@ impl StudioApp {
             ui.report = None;
             ui.story = 0;
             ui.selected = None;
+            ui.selected_finding = None;
             ui.plan = None;
             ui.status = None;
             ui.generating = false;
