@@ -634,7 +634,7 @@ A fresh local merge then showed the exact non-collider lantern moving from (0°,
 
 **Partial** · Depends on M05 M06 · Reference pages 02,10,16
 
-Secondary tool docks offer the owning controls, favorites and related panels for all 65 pinnable destinations. These routes cover 190 registered tools. Home retains the remaining tool. Eight specialized previews show local results when available. Opening a panel never executes its tool. Route coverage alone does not verify every tool’s inputs or outputs.
+Secondary tool docks offer the owning controls, favorites and related panels for all 65 pinnable destinations. These routes cover 190 registered tools. Home retains the remaining tool. Eight specialized previews show local results when available. Opening a panel never executes its tool. Route coverage alone does not verify every tool’s inputs or outputs. P208 verified opening and closing the paired Materials preview alongside Lighting and Scene after a cold restart. The fixture showed the empty state.
 
 Tools on iPhone now uses the same 66 destinations and 191 tool IDs. The workspace directory supplies role forms. A panel can suggest files by format, open the checkpoint preview, and prepare a contextual plan. Restricted tools remain restricted.
 

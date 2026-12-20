@@ -6,6 +6,8 @@ MAGS engine-redesign audit against desktop source `d5086b4a3b1656c106fd21e8f4a12
 
 The P200 inventory recheck reconciled the same 191 contracts, 66 destinations and eight roles using the existing role inventory and source. Per-tool execution and preview acceptance remain open. See [P200](ledger.md#recheck-dock-tab-transfer-and-inventory-on-the-signed-macos-build--p200).
 
+P208 regenerated all eight roles’ tool lists in a disposable profile. All 191 IDs, the inputs and the form schemas matched. Signed Mac input also verified the paired preview with Materials, Lighting and Scene. See [P208](ledger.md#preview-the-opposite-dock-while-keeping-scene-and-lighting-open--p208).
+
 ## What the current desktop supports
 
 - Every registered ID has one searchable primary home. Open it from Tools or the palette and keep Scene visible. The shared Inspector edits typed inputs, validates the current payload, previews inputs, checks role and runtime requirements, and can add the reviewed payload to a draft. Opening a tool or inspecting a payload has no execution side effect. A workflow step keeps its own assigned role and ordering.

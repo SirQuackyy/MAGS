@@ -3232,3 +3232,15 @@ The tested desktop revision was `236dbf255568614a4517ae0bb8a8a58546794df2`. The 
 `8c5de5e6a5ed9cc3ff399c293f78fb51710feace` adds negative fixture checks. See `pass100/motion-return-p207/` with `input/verified.json`, `input/pose-note.png`, `keys/result.json`, `desktop.log` (1,089 passed) and `workflow-fixtures.log` (13 passed). The first lab sweep skipped one optional receipt check. With copies of the original scene58/fourth, compound2-pair and compound2-imported receipts, all 808 lab tests passed in `pass100/paired-preview-p208/lab.log`. This reused recorded Unity results.
 
 Original product baseline `7df7a9cfdf33e9c59448faa363b60816c11bc535`. The 28 milestones still have 129 of 175 action groups verified. Next run the paired-preview switch after a cross-dock cold launch, including closure and named restore.
+
+### Preview the opposite dock while keeping Scene and Lighting open · P208
+
+Product `4b1a1a5b1cdecb09ed798780e0794eb63ce173db` adds Preview and Hide preview to paired tabs. The front tool keeps its controls, Inspector and Codex. The other dock shows its local output or instructions for obtaining one without invoking a tool. Replay checks at `6a0e4217985effad7fa031bf47ab5cb76df42276` reject missing or repeated preview markers and changed layout preferences.
+
+In `pass100/paired-preview-p208/`, signed Mac input with a disposable project and a saved Scene passed four edge drops, canceled drag, duplicate center refusal, late release refusal, Lighting transfer, cold restart, showing and hiding Materials in separate bounds and restoring Art desk. See `cross/result.json` and `cross/preview.png`. The project stayed unchanged. The image shows first-use Materials guidance. No material was generated.
+
+- `desktop.log` records 1,090 locked Rust tests passed. `lab-final.log` records 809 offline lab tests passed using the copied receipts. `tabs-fixtures.log` covers 20 tab cases.
+- `paint.log` records 396 forced paint callbacks across 66 destinations in solo and workflow at three sizes. This checks drawing only.
+- `tools/result.log` and `tools/sha256.txt` record local MCP catalog regeneration with executable SHA-256 `0911a4029c834ee701c907ce409b7cc93e4ef364c289c36e6564cb3f4ddf540a`. The role inventory, tool inputs and forms matched the checked-in files byte for byte. Listing 191 tools across eight roles and 66 destinations provides no evidence of provider execution.
+
+The original baseline remains `7df7a9cfdf33e9c59448faa363b60816c11bc535`. No additional whole group closed. Next verify local GLB note recovery after closing Review.
