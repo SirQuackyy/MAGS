@@ -928,6 +928,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn review_waits_for_the_one_running_check_and_reads_the_exact_candidate() {
+        let (dir, studio, id) = fixture().await;
+        let old = studio.checked_merge_target(&id).unwrap();
+        fs::write(dir.path().join("separate.txt"), "independent edit").unwrap();
+        commit_all(dir.path(), "advance merge target").unwrap();
+        let base = git(dir.path(), &["rev-parse", "HEAD"]).unwrap();
+        assert!(studio.checked_merge_target(&id).is_err());
+        assert!(studio.executing.lock().insert(id.clone()));
+        let running = studio.executing_reservation(&id);
+        let (review, checked) = tokio::join!(
+            studio.clone().check_finished_merge_from_review(&id),
+            async {
+                let busy = studio.clone().check_finished_merge(&id).await.unwrap_err();
+                assert_eq!(busy.to_string(), "Workflow already executing");
+                drop(running);
+                studio.clone().check_finished_merge(&id).await.unwrap();
+                studio.checked_merge_target(&id).unwrap()
+            }
+        );
+        review.unwrap();
+        assert_eq!(checked.base, base.trim());
+        assert_ne!(checked.head, old.head);
+        assert!(studio.checked_merge_target(&id).unwrap() == checked);
+        assert!(studio.main_merge_commit(&id).is_none());
+        studio.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn review_waiting_for_checks_surfaces_a_block_and_never_retries_it() {
+        let (_dir, studio, id) = fixture().await;
+        let blocked = format!("merge-blocked:{id}");
+        let receipt = format!("merge-done:{id}");
+        assert!(studio.executing.lock().insert(id.clone()));
+        let running = studio.executing_reservation(&id);
+        let (review, ()) = tokio::join!(
+            studio.clone().check_finished_merge_from_review(&id),
+            async {
+                studio.db.meta_delete(&receipt).unwrap();
+                studio.db.meta_set(&blocked, "Candidate failed verification").unwrap();
+                drop(running);
+            }
+        );
+        assert_eq!(review.unwrap_err().to_string(), "Candidate failed verification");
+        assert!(studio.db.meta_get(&receipt).unwrap().is_none());
+        assert!(studio.checked_merge_target(&id).is_err());
+        studio.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn revert_recheck_and_apply_bind_the_displayed_file_and_surviving_diff() {
         let (dir, s, id) = fixture().await;
         let shown = s.checked_merge_target(&id).unwrap();

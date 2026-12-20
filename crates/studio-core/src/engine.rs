@@ -2659,8 +2659,39 @@ impl Studio {
     /// Retry integration checks without entering the task scheduler, running
     /// autopilot or publishing. Only finished, approved workflows are eligible.
     pub async fn check_finished_merge(self: Arc<Self>, idea: &str) -> Result<()> {
+        self.check_finished_merge_inner(idea, false).await
+    }
+
+    /// Let an open review follow an overlapping check and validate its receipt.
+    pub async fn check_finished_merge_from_review(self: Arc<Self>, idea: &str) -> Result<()> {
+        self.check_finished_merge_inner(idea, true).await
+    }
+
+    async fn check_finished_merge_inner(self: Arc<Self>, idea: &str, from_review: bool) -> Result<()> {
         self.can_recheck_finished_merge(idea)?;
-        if !self.executing.lock().insert(idea.to_owned()) { bail!("Workflow already executing"); }
+        let acquired = self.executing.lock().insert(idea.to_owned());
+        if !acquired {
+            if !from_review {
+                bail!("Workflow already executing");
+            }
+            tokio::time::timeout(Duration::from_secs(90), async {
+                loop {
+                    // Register before reading the reservation so its release cannot be missed.
+                    let wake = self.wake.notified();
+                    if !self.executing.lock().contains(idea) {
+                        break;
+                    }
+                    wake.await;
+                }
+            })
+            .await
+            .context("Checks are still running. Recheck to refresh this review.")?;
+            self.can_recheck_finished_merge(idea)?;
+            if let Some(reason) = self.db.meta_get(&format!("merge-blocked:{idea}"))? {
+                bail!("{reason}");
+            }
+            return self.checked_merge_target(idea).map(|_| ());
+        }
         let _execution=self.executing_reservation(idea);
         let result = async {
             let marker=format!("merge-recheck:{idea}");

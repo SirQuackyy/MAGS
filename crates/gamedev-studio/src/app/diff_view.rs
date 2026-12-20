@@ -742,7 +742,10 @@ impl StudioApp {
         let idea = rv.idea.clone();
         let bound = Arc::downgrade(&studio);
         let task = self.backend.rt.spawn(async move {
-            studio.check_finished_merge(&idea).await.map_err(|e| format!("{e:#}"))
+            studio
+                .check_finished_merge_from_review(&idea)
+                .await
+                .map_err(|e| format!("{e:#}"))
         });
         cx.spawn(async move |this, cx| {
             let outcome = task.await.unwrap_or_else(|e| Err(format!("Checks interrupted · {e}")));
