@@ -8,6 +8,8 @@ The P200 inventory recheck reconciled the same 191 contracts, 66 destinations an
 
 P208 regenerated all eight roles’ tool lists in a disposable profile. All 191 IDs, the inputs and the form schemas matched. Signed Mac input also verified the paired preview with Materials, Lighting and Scene. See [P208](ledger.md#preview-the-opposite-dock-while-keeping-scene-and-lighting-open--p208).
 
+P230 repeated the compiled inventory check for all eight roles, covering 444 grants and the original 66 destinations. P232 executed six network-disabled direct calls across Terrain, Accessibility, Model Audit and Localization with input hashes preserved. The audit continues to track preview navigation and direct execution independently. See [P232](ledger.md#run-four-specialist-tools-directly-with-codex-offline--p232).
+
 P210–P211 added [review guidance for each tool](../../crates/gamedev-studio/src/app/editor/tool-review.tsv). The palette checks IDs, names, aliases and destinations first. If those find no tool, it looks for words in the guides. Selecting a match opens its original panel. The Inspector gives a specific check for its output. The same guidance is available from the paired dock, favorites and recent tool tips. Nothing in a guide supplies evidence of execution or changes a role grant.
 
 ## What the current desktop supports
