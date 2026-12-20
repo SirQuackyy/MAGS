@@ -3,15 +3,17 @@
 //! (`level_build`) into `Assets/_Project/Scenes/Levels/<Name>.unity`.
 
 use super::StudioApp;
+use super::editor::PreviewScope;
 use crate::backend::Backend;
 use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use anyhow::{bail, Result};
-use gpui::{div, prelude::*, px, rgb, Context, Entity, SharedString};
+use gpui::{canvas, div, point, prelude::*, px, rgb, size, Bounds, Context, Div, Entity,
+    Pixels, SharedString, Window};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use studio_core::events::{Level, StudioEvent};
-use studio_core::levelgen::{self, DifficultyCurve, GenParams, LevelKind, Layout, RoomRole};
+use studio_core::levelgen::{self, grid::Terrain, DifficultyCurve, GenParams, LevelKind, Layout, MarkerKind, RoomRole};
 use studio_core::unity::{CallOptions, UnityBridge};
 
 const SIZES: [(&str, usize, usize); 3] = [("Small", 32, 20), ("Medium", 48, 32), ("Large", 72, 44)];
@@ -29,6 +31,8 @@ pub struct LevelGenUi {
     pub layout: Option<Result<Layout, String>>,
     pub busy: bool,
     revision: u64,
+    map: Option<Arc<LevelMap>>,
+    show_route: bool,
 }
 
 impl LevelGenUi {
@@ -45,6 +49,8 @@ impl LevelGenUi {
             layout: None,
             busy: false,
             revision: 0,
+            map: None,
+            show_route: false,
         }
     }
 
@@ -95,14 +101,22 @@ impl StudioApp {
     fn regenerate_level(&mut self, cx: &mut Context<Self>) {
         let p = self.levelgen.params();
         self.levelgen.busy = true;
+        self.levelgen.map = None;
         self.levelgen.revision = self.levelgen.revision.wrapping_add(1);
         let revision = self.levelgen.revision;
-        let task = cx.background_executor().spawn(async move { levelgen::generate(&p).map_err(|e| format!("{e:#}")) });
+        let task = cx.background_executor().spawn(async move {
+            levelgen::generate(&p)
+                .and_then(|layout| Ok((LevelMap::new(&layout)?, layout)))
+                .map_err(|e| format!("{e:#}"))
+        });
         cx.spawn(async move |this, cx| {
             let r = task.await;
             let _ = this.update(cx, |app, cx| {
                 if revision != app.levelgen.revision { return; }
-                app.levelgen.layout = Some(r);
+                app.levelgen.layout = Some(r.map(|(map, layout)| {
+                    app.levelgen.map = Some(Arc::new(map));
+                    layout
+                }));
                 app.levelgen.busy = false;
                 cx.notify();
             });
@@ -110,7 +124,10 @@ impl StudioApp {
         .detach();
     }
 
-    fn build_level(&mut self, cx: &mut Context<Self>) {
+    fn build_level(&mut self, revision: u64, cx: &mut Context<Self>) {
+        if self.levelgen.busy || self.levelgen.revision != revision {
+            return;
+        }
         let Some(root) = self.backend.studio().map(|s| s.paths.root.clone()) else {
             self.backend.log(Level::Warn, "level", "open a project first");
             return;
@@ -206,33 +223,34 @@ impl StudioApp {
             _ if ui.busy => div().text_sm().text_color(rgb(MUTED)).child("Updating preview…").into_any_element(),
             None => div().text_xs().text_color(rgb(MUTED)).child("Generating…").into_any_element(),
             Some(Err(e)) => div().text_xs().text_color(rgb(ERR)).child(e.clone()).into_any_element(),
-            Some(Ok(l)) => layout_view(l, self.nav.window_width, wide).into_any_element(),
+            Some(Ok(l)) => layout_view(l, self.level_map_preview(None, cx)).into_any_element(),
         };
         let stem = match &ui.layout {
             Some(Ok(l)) => level_stem(&ui.name.read(cx).text, l),
             _ => "Level".into(),
         };
         let can_build = matches!(&ui.layout, Some(Ok(_))) && !ui.busy;
+        let revision = ui.revision;
         let ascii = match &ui.layout {
             _ if ui.busy => None,
             Some(Ok(l)) => Some(format!("{}\n{}", l.summary(), l.ascii())),
             _ => None,
         };
 
+        let controls = sections.panel("Layout")
+            .child(crate::app::desk::caption("Layout type"))
+            .child(kinds)
+            .child(crate::app::desk::caption("Map size"))
+            .child(sizes)
+            .child(crate::app::desk::caption("Difficulty curve"))
+            .child(curves)
+            .child(crate::app::desk::caption("Enemy density"))
+            .child(density)
+            .child(seed_row);
+        let preview = sections.panel("Map preview").child(body);
+        let (first, second) = if wide { (controls, preview) } else { (preview, controls) };
         div().flex().flex_col().gap_3()
-            .child(crate::app::desk::pair(wide,
-                sections.panel("Layout")
-                .child(crate::app::desk::caption("Layout type"))
-                .child(kinds)
-                .child(crate::app::desk::caption("Map size"))
-                .child(sizes)
-                .child(crate::app::desk::caption("Difficulty curve"))
-                .child(curves)
-                .child(crate::app::desk::caption("Enemy density"))
-                .child(density)
-                .child(seed_row),
-                sections.panel("Map preview")
-                .child(body)))
+            .child(crate::app::desk::pair(wide, first, second))
             .child(sections.panel("Build in Unity")
                 .child(crate::app::desk::caption("Scene name"))
                 .child(ui.name.clone())
@@ -244,7 +262,7 @@ impl StudioApp {
                     .flex_wrap()
                     .gap_1()
                     .when(can_build, |d| {
-                        d.child(primary("lg-build", format!("Build Scenes/Levels/{stem}.unity"), OK).on_click(cx.listener(|this, _, _, cx| this.build_level(cx))))
+                        d.child(primary("lg-build", format!("Build Scenes/Levels/{stem}.unity"), OK).on_click(cx.listener(move |this, _, _, cx| this.build_level(revision, cx))))
                     })
                     .when_some(ascii, |d, text| {
                         d.child(button("lg-copy", "Copy ASCII", ACCENT).on_click(cx.listener(move |_, _, _, cx| {
@@ -256,25 +274,125 @@ impl StudioApp {
                 "Writes Assets/_Project/Levels/<Name>.level.json and opens/creates the level scene in the connected Editor (refuses if another open scene has unsaved changes). 3D builds are re-checked on a temporary NavMesh; with AI Navigation installed a NavMesh is baked too.",
             )))
     }
+
+    pub(super) fn levels_dock_preview(&self, scope: &PreviewScope, cx: &Context<Self>) -> Div {
+        let body = map_column();
+        if self.levelgen.busy {
+            return body.child("Updating map preview…");
+        }
+        match &self.levelgen.layout {
+            Some(Ok(layout)) => body
+                .child(div().text_color(rgb(TEXT)).child(layout.summary()))
+                .child(self.level_map_preview(Some(scope), cx)),
+            Some(Err(error)) => body.text_color(rgb(ERR)).child(error.clone()),
+            None => body.child("Open Levels controls to generate a layout."),
+        }
+    }
+
+    fn level_map_preview(&self, scope: Option<&PreviewScope>, cx: &Context<Self>) -> Div {
+        let body = map_column();
+        let Some(map) = self.levelgen.map.clone() else { return body };
+        let show = self.levelgen.show_route;
+        let Some(steps) = map.route.len().checked_sub(1) else {
+            return body.child(map.view(false)).child("No reachable spawn-to-goal route.");
+        };
+        let scope = scope.cloned();
+        let revision = self.levelgen.revision;
+        let toggle = move |app: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
+            if !app.levelgen.busy
+                && app.levelgen.revision == revision
+                && scope.as_ref().map_or(app.tab == super::Tab::Levels, |scope| scope.current(app, w, cx))
+            {
+                app.levelgen.show_route = !app.levelgen.show_route;
+                cx.notify();
+            }
+        };
+        let toggle_key = toggle.clone();
+        body.child(div().flex().flex_wrap().items_center().gap_2()
+            .child(button("lg-route", if show { "Hide route" } else { "Show route" }, if show { ACCENT } else { MUTED })
+                .tab_index(0)
+                .focus(|d| d.border_color(rgb(ACCENT)).bg(rgb(PANEL2)))
+                .on_click(cx.listener(move |app, _, w, cx| toggle(app, w, cx)))
+                .on_key_down(cx.listener(move |app, event: &gpui::KeyDownEvent, w, cx| {
+                    if event.keystroke.key != "enter"
+                        || event.keystroke.modifiers != Default::default()
+                        || event.prefer_character_input || w.pending_input().is_some()
+                    { return; }
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        toggle_key(app, w, cx);
+                    }
+                })))
+            .child(format!("Spawn → goal · {steps} steps")))
+            .child(map.view(show))
+    }
 }
 
-fn layout_view(l: &Layout, width: f32, wide: bool) -> impl IntoElement {
-    let heights = l.height_cells().ok().flatten();
-    let available = ((width - 260.) / if wide { 2. } else { 1. } - 52.).clamp(210., 580.);
-    let cell = (available / l.width.max(1) as f32).clamp(2.0, 12.0);
-    let mut grid = div().flex().flex_col().bg(rgb(BG)).p_1();
-    for (y, row) in l.grid.iter().enumerate() {
-        let mut r = div().flex();
-        for (x, c) in row.bytes().enumerate() {
-            let level = heights.as_ref().map(|h| h[y * l.width + x]).unwrap_or(0);
-            let d = div().w(px(cell)).h(px(cell)).flex_none();
-            r = r.child(match cell_color(c, level) {
-                Some(col) => d.bg(rgb(col)),
-                None => d,
-            });
-        }
-        grid = grid.child(r);
+fn map_column() -> Div {
+    div().flex().flex_col().min_w_0().gap_2().text_xs().text_color(rgb(MUTED))
+}
+
+struct LevelMap {
+    width: usize,
+    height: usize,
+    colors: Vec<Option<u32>>,
+    route: Vec<(usize, usize)>,
+}
+
+impl LevelMap {
+    fn new(layout: &Layout) -> Result<Self> {
+        let grid = layout.to_grid()?;
+        let heights = layout.height_cells()?;
+        let colors = layout.grid.iter().flat_map(|row| row.bytes()).enumerate()
+            .map(|(i, glyph)| cell_color(glyph, heights.as_ref().map_or(0, |h| h[i])))
+            .collect();
+        let marker = |kind| layout.markers.iter()
+            .find(|m| m.kind == kind && m.x < grid.w && m.y < grid.h)
+            .map(|m| (m.x, m.y));
+        let route = marker(MarkerKind::Spawn).zip(marker(MarkerKind::Goal))
+            .and_then(|(start, goal)| Terrain::new(&grid, heights.as_deref(), &layout.ramps).path(start, goal))
+            .unwrap_or_default();
+        Ok(Self { width: grid.w, height: grid.h, colors, route })
     }
+
+    fn view(self: Arc<Self>, show_route: bool) -> impl IntoElement {
+        let inset = 6.;
+        div().w_full().h(px(172.)).flex_none().bg(rgb(BG)).child(canvas(
+            |_, _, _| (),
+            move |bounds: Bounds<Pixels>, (), w, _| {
+                let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                let cell = ((width - 2. * inset) / self.width as f32)
+                    .min((height - 2. * inset) / self.height as f32);
+                if cell <= 0. { return; }
+                let origin = bounds.origin + point(
+                    px((width - self.width as f32 * cell) / 2.),
+                    px((height - self.height as f32 * cell) / 2.),
+                );
+                let center = |x: usize, y: usize| origin + point(
+                    px((x as f32 + 0.5) * cell), px((y as f32 + 0.5) * cell),
+                );
+                for (i, &color) in self.colors.iter().enumerate() {
+                    if let Some(color) = color {
+                        let top = origin + point(px((i % self.width) as f32 * cell), px((i / self.width) as f32 * cell));
+                        w.paint_quad(gpui::fill(Bounds::new(top, size(px(cell), px(cell))), rgb(color)));
+                    }
+                }
+                if let (true, Some((&start, rest))) = (show_route, self.route.split_first()) {
+                    let mut path = gpui::PathBuilder::stroke(px((cell * 0.4).max(1.)));
+                    path.move_to(center(start.0, start.1));
+                    for &(x, y) in rest {
+                        path.line_to(center(x, y));
+                    }
+                    if let Ok(path) = path.build() {
+                        w.paint_path(path, rgb(0xFFDEF5));
+                    }
+                }
+            },
+        ).size_full())
+    }
+}
+
+fn layout_view(l: &Layout, map: Div) -> impl IntoElement {
     // pacing along the critical path
     let mut bars = div().flex().items_end().gap_0p5().h(px(44.));
     for id in &l.critical_path {
@@ -305,7 +423,7 @@ fn layout_view(l: &Layout, width: f32, wide: bool) -> impl IntoElement {
         .flex_col()
         .gap_1()
         .child(div().text_xs().text_color(rgb(TEXT)).child(l.summary()))
-        .child(grid)
+        .child(map)
         .child(legend)
         .child(div().text_xs().text_color(rgb(MUTED)).child("Pacing along the critical path (spawn → goal):"))
         .child(bars)
@@ -351,6 +469,22 @@ fn write_layout(root: &Path, rel: &str, layout: &Layout) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_routes_agree_with_layout_validation_and_stop_at_the_goal() {
+        for kind in LevelKind::ALL {
+            let layout = levelgen::generate(&GenParams::new(kind, 40, 30, 7)).unwrap();
+            let map = LevelMap::new(&layout).unwrap();
+            assert_eq!(map.route.len().checked_sub(1), layout.validation.path_length, "{kind:?}");
+            for (kind, cell) in [(MarkerKind::Spawn, map.route.first()), (MarkerKind::Goal, map.route.last())] {
+                let marker = layout.markers.iter().find(|marker| marker.kind == kind).unwrap();
+                assert_eq!(cell, Some(&(marker.x, marker.y)));
+            }
+            let mut blocked = layout;
+            blocked.grid.iter_mut().for_each(|row| *row = "#".repeat(blocked.width));
+            assert!(LevelMap::new(&blocked).unwrap().route.is_empty());
+        }
+    }
 
     #[test]
     fn colours_and_names() {

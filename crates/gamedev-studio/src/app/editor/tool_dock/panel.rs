@@ -63,6 +63,7 @@ impl StudioApp {
             owner: self.backend.studio().as_ref().map(Arc::downgrade),
         };
         let preview = match tab {
+            Tab::Levels => Some(self.levels_dock_preview(&scope, cx)),
             Tab::Lighting => Some(self.lighting_dock_preview(&scope, cx)),
             Tab::Materials => Some(self.material_dock_preview(&scope, cx)),
             Tab::Vfx => Some(self.vfx_dock_preview(&scope, cx)),
