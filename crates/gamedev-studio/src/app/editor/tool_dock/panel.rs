@@ -77,6 +77,7 @@ impl StudioApp {
             Tab::Heatmaps => Some(self.heatmap_dock_preview(&scope, cx)),
             Tab::Soak => Some(self.soak_dock_preview(&scope, cx)),
             Tab::Crashes => Some(self.crashes_dock_preview(&scope, cx)),
+            Tab::Licenses => Some(self.licenses_dock_preview(&scope, cx)),
             _ => None,
         };
         let links = links::panel(&scope, &e.tool_list, preview.is_none(), cx);

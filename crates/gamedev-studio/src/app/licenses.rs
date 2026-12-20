@@ -3,9 +3,9 @@
 //! the audit can't identify, and "Write files" → Docs/LICENSES.md, Docs/CREDITS.md and the
 //! credits JSON the `credits` starter kit shows in game.
 
-use super::StudioApp;
+use super::{StudioApp, Tab, editor::{OutputScope, PreviewScope}};
 use crate::widgets::{button, chip, primary, theme::*, TextInput};
-use gpui::{div, prelude::*, px, rgb, Context, Entity, SharedString};
+use gpui::{App, ClickEvent, Context, Div, Entity, SharedString, Window, div, prelude::*, px, rgb};
 use std::sync::{Arc, Weak};
 use studio_core::engine::Studio;
 use studio_core::events::Level;
@@ -224,12 +224,8 @@ impl StudioApp {
         }
     }
 
-    pub(super) fn licenses_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let desk = self.nav.sections.clone();
-        let Some(studio) = self.backend.studio() else {
-            return div().text_xs().text_color(rgb(MUTED)).child("Open a Unity project first (Setup tab).").into_any_element();
-        };
-        let owner = Arc::downgrade(&studio);
+    fn bind_licenses(&mut self, studio: &Arc<Studio>, cx: &mut Context<Self>) {
+        let owner = Arc::downgrade(studio);
         let generation = self.backend.project_generation();
         if self.licenses.project_generation != generation
             || !self.licenses.owner.as_ref().is_some_and(|previous| previous.ptr_eq(&owner))
@@ -238,6 +234,66 @@ impl StudioApp {
             self.licenses.owner = Some(owner);
             self.licenses.project_generation = generation;
         }
+    }
+
+    fn credit_review_click<F>(
+        &self,
+        dock: Option<&PreviewScope>,
+        review: &Arc<CreditReview>,
+        cx: &Context<Self>,
+        change: F,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static + use<F>
+    where
+        F: Fn(&mut Self, &mut Context<Self>) + 'static,
+    {
+        let scope = OutputScope::capture(self);
+        let dock = dock.cloned();
+        let review = Arc::downgrade(review);
+        cx.listener(move |app, _, window, cx| {
+            let visible = match &dock {
+                Some(scope) => scope.current(app, window, cx),
+                None => app.tab == Tab::Licenses && window.is_window_active(),
+            };
+            if visible
+                && scope.as_ref().is_some_and(|scope| scope.current(app))
+                && app.licenses.review.as_ref().is_some_and(|active| review.ptr_eq(&Arc::downgrade(active)))
+            {
+                change(app, cx);
+                cx.notify();
+            }
+        })
+    }
+
+    pub(in crate::app) fn licenses_dock_preview(&self, scope: &PreviewScope, cx: &Context<Self>) -> Div {
+        let panel = div().flex().flex_col().gap_2().text_xs();
+        let owns = self.licenses.project_generation == self.backend.project_generation()
+            && self.backend.studio().is_some_and(|studio| {
+                self.licenses.owner.as_ref().is_some_and(|owner| owner.ptr_eq(&Arc::downgrade(&studio)))
+            });
+        if owns && (self.licenses.review.is_some() || self.licenses.running || self.licenses.writing) {
+            return panel.child(self.licenses_credit_preview(Some(scope), cx));
+        }
+        let scope = scope.clone();
+        panel.child(div().child(button("lic-dock-scan", "Scan for credits", ACCENT)
+            .on_click(cx.listener(move |app, _, window, cx| {
+                if scope.current(app, window, cx) {
+                    if let Some(studio) = app.backend.studio() {
+                        app.bind_licenses(&studio, cx);
+                        app.licenses_run(cx);
+                    }
+                }
+            }))))
+            .when(owns && self.licenses.credit_error.is_some(), |panel| {
+                panel.child(div().text_color(rgb(ERR)).child(self.licenses.credit_error.clone().unwrap_or_default()))
+            })
+    }
+
+    pub(super) fn licenses_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let desk = self.nav.sections.clone();
+        let Some(studio) = self.backend.studio() else {
+            return div().text_xs().text_color(rgb(MUTED)).child("Open a Unity project first (Setup tab).").into_any_element();
+        };
+        self.bind_licenses(&studio, cx);
         if self.licenses.audit.is_none() && !self.licenses.running && self.licenses.error.is_none() {
             self.licenses_run(cx);
         }
@@ -387,6 +443,20 @@ impl StudioApp {
 
         // ---------------------------------------------------------------- outputs
         col = col.child(desk.heading("Credits", "Credits"));
+        col = col.child(self.licenses_credit_preview(None, cx));
+        col = col.child(button("lic-kit", "Install credits screen (starter kit)", ACCENT).on_click(cx.listener(|app, _, _, cx| {
+            app.licenses_install_kit();
+            cx.notify();
+        })));
+        col.into_any_element()
+    }
+
+    fn licenses_credit_preview(&self, dock: Option<&PreviewScope>, cx: &Context<Self>) -> Div {
+        let ui = &self.licenses;
+        let mut col = div().flex().flex_col().gap_2();
+        if ui.running {
+            return col.child(div().text_xs().text_color(rgb(MUTED)).child("Scanning licenses and credits…"));
+        }
         if let Some(error) = &ui.credit_error {
             col = col.child(div().text_xs().text_color(rgb(ERR)).child(error.clone()));
         }
@@ -402,10 +472,9 @@ impl StudioApp {
                     SharedString::from(format!("lic-out-{index}")),
                     format!("{name} · {status}"),
                     if ui.credit_file == index { ACCENT } else { MUTED },
-                ).on_click(cx.listener(move |app, _, _, cx| {
+                ).on_click(self.credit_review_click(dock, review, cx, move |app, _| {
                     app.licenses.credit_file = index;
                     app.licenses.credit_page = 0;
-                    cx.notify();
                 })));
             }
             let file = &review.files()[ui.credit_file];
@@ -423,15 +492,13 @@ impl StudioApp {
             col = col
                 .child(tabs)
                 .child(div().flex().flex_wrap().gap_1().items_center()
-                    .child(button("lic-current", "Current file", if ui.show_current { ACCENT } else { MUTED }).on_click(cx.listener(|app, _, _, cx| {
+                    .child(button("lic-current", "Current file", if ui.show_current { ACCENT } else { MUTED }).on_click(self.credit_review_click(dock, review, cx, |app, _| {
                         app.licenses.show_current = true;
                         app.licenses.credit_page = 0;
-                        cx.notify();
                     })))
-                    .child(button("lic-proposed", "Proposed file", if ui.show_current { MUTED } else { ACCENT }).on_click(cx.listener(|app, _, _, cx| {
+                    .child(button("lic-proposed", "Proposed file", if ui.show_current { MUTED } else { ACCENT }).on_click(self.credit_review_click(dock, review, cx, |app, _| {
                         app.licenses.show_current = false;
                         app.licenses.credit_page = 0;
-                        cx.notify();
                     }))))
                 .child(div().text_xs().text_color(rgb(MUTED)).child(file.path))
                 .child(div().id("lic-credit-code").max_h(px(260.)).overflow_y_scroll().p_2().bg(rgb(PANEL2))
@@ -441,34 +508,28 @@ impl StudioApp {
                     .child(chip(format!("Page {} of {page_count}", page + 1), MUTED));
                 if page > 0 {
                     pages = pages.child(button("lic-prev-page", "Previous", MUTED)
-                        .on_click(cx.listener(move |app, _, _, cx| {
+                        .on_click(self.credit_review_click(dock, review, cx, move |app, _| {
                             app.licenses.credit_page = page - 1;
-                            cx.notify();
                         })));
                 }
                 if page + 1 < page_count {
                     pages = pages.child(button("lic-next-page", "Next", ACCENT)
-                        .on_click(cx.listener(move |app, _, _, cx| {
+                        .on_click(self.credit_review_click(dock, review, cx, move |app, _| {
                             app.licenses.credit_page = page + 1;
-                            cx.notify();
                         })));
                 }
                 col = col.child(pages);
             }
             if ui.writing {
                 col = col.child(div().text_xs().text_color(rgb(MUTED)).child("Checking the audit and writing credits…"));
-            } else if review.files().iter().any(licenses::CreditFile::changed) {
+            } else if dock.is_none() && review.files().iter().any(licenses::CreditFile::changed) {
                 col = col.child(primary("lic-write", "Write previewed files", OK)
-                    .on_click(cx.listener(|app, _, _, cx| app.licenses_write(cx))));
+                    .on_click(self.credit_review_click(dock, review, cx, |app, cx| app.licenses_write(cx))));
             }
-        } else if !ui.running {
+        } else if dock.is_none() {
             col = col.child(button("lic-review-rescan", "Refresh credits preview", ACCENT)
                 .on_click(cx.listener(|app, _, _, cx| app.licenses_run(cx))));
         }
-        col = col.child(button("lic-kit", "Install credits screen (starter kit)", ACCENT).on_click(cx.listener(|app, _, _, cx| {
-            app.licenses_install_kit();
-            cx.notify();
-        })));
-        col.into_any_element()
+        col
     }
 }
