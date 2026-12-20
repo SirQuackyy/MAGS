@@ -3,9 +3,9 @@
 //! out as Markdown, Steam event BBCode or HTML (itch.io / blogs). Posting is always manual.
 
 use super::design_doc::markdown;
-use super::StudioApp;
+use super::{StudioApp, Tab, editor::PreviewScope};
 use crate::widgets::{button, chip, primary, theme::*, TextInput};
-use gpui::{div, img, prelude::*, px, rgb, Context, Entity};
+use gpui::{App, ClickEvent, Div, Window as GpuiWindow, div, img, prelude::*, px, rgb, Context, Entity};
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use studio_core::engine::Studio;
@@ -77,6 +77,20 @@ impl Window {
 
 fn media_rel_links(md: &str) -> Vec<String> {
     dl::export(md, ExportFormat::Markdown).1
+}
+
+fn draft_preview(studio: &Studio, text: &str) -> Div {
+    let (_, body) = dl::front_matter(text);
+    let mut pics = div().flex().flex_wrap().gap_1().pt_1();
+    for media in media_rel_links(text).into_iter().take(6) {
+        let card = match studio.devlog_media_path(&media) {
+            Some(path) if !media.ends_with(".mp4") => div().child(img(path).w(px(160.)).max_h(px(100.))),
+            Some(_) => div().text_xs().text_color(rgb(MUTED)).child(media),
+            None => div().text_xs().text_color(rgb(WARN)).child(format!("Unavailable in this project · {media}")),
+        };
+        pics = pics.child(card);
+    }
+    div().p_2().rounded_md().bg(rgb(BG)).child(markdown(body)).child(pics)
 }
 
 impl StudioApp {
@@ -293,6 +307,159 @@ impl StudioApp {
         });
     }
 
+    fn devlog_preview_click<F>(
+        &self,
+        dock: Option<&PreviewScope>,
+        cx: &Context<Self>,
+        apply: F,
+    ) -> impl Fn(&ClickEvent, &mut GpuiWindow, &mut App) + 'static + use<F>
+    where
+        F: Fn(&mut StudioApp, &mut Context<StudioApp>) + 'static,
+    {
+        let owner = self.devlog.owner.clone();
+        let generation = self.devlog.project_generation;
+        let editor = self.devlog.editor.as_ref().map(Entity::entity_id);
+        let dock = dock.cloned();
+        let app = cx.weak_entity();
+        move |_, window, cx| {
+            let _ = app.update(cx, |app, cx| {
+                let visible = dock.as_ref().map_or_else(
+                    || app.tab == Tab::Devlog && window.is_window_active(),
+                    |scope| scope.current(app, window, cx),
+                );
+                if visible
+                    && owner.as_ref().is_some_and(|owner| app.owns_devlog_task(owner, generation))
+                    && editor == app.devlog.editor.as_ref().map(Entity::entity_id)
+                {
+                    apply(app, cx);
+                    cx.notify();
+                }
+            });
+        }
+    }
+
+    fn devlog_export_panel(
+        &self, studio: &Studio, text: &str, dock: Option<&PreviewScope>, cx: &Context<Self>,
+    ) -> Div {
+        let ui = &self.devlog;
+        let (format_id, source_id, page_id) = if dock.is_some() {
+            ("dl-dock-format", "dl-dock-source", "dl-dock-page")
+        } else {
+            ("dl-exp", "dl-export-source", "dl-export-page")
+        };
+        let mut formats = div().flex().flex_wrap().gap_1();
+        let draft: Arc<str> = text.into();
+        for (index, format) in ExportFormat::ALL.into_iter().enumerate() {
+            let active = ui.export_preview.as_ref().is_some_and(|preview| preview.format == format);
+            let draft = draft.clone();
+            formats = formats.child(button((format_id, index as u64),
+                format.label(), if active { ACCENT } else { MUTED })
+                .on_click(self.devlog_preview_click(dock, cx, move |app, cx| {
+                    if app.devlog_text(cx) == draft.as_ref() {
+                        app.devlog_preview_export(format, cx);
+                    }
+                })));
+        }
+        let out = div().flex().flex_col().gap_1().child(formats);
+        let Some(preview) = &ui.export_preview else { return out };
+        if preview.source != text {
+            return out.child(div().text_xs().text_color(rgb(WARN))
+                .child("Draft changed. Select a format again to refresh its preview."));
+        }
+        const PAGE_LINES: usize = 120;
+        let count = preview.text.lines().count().div_ceil(PAGE_LINES).max(1);
+        let page = preview.page.min(count - 1);
+        let format = preview.format;
+        let mut out = out.child(div().id((source_id, page as u64))
+            .max_h(px(250.)).overflow_y_scroll().p_2().bg(rgb(PANEL2)).text_xs().font_family(MONO)
+            .children(preview.text.lines().skip(page * PAGE_LINES).take(PAGE_LINES).map(|line| {
+                div().child(if line.is_empty() { " ".to_owned() } else { line.to_owned() })
+            })));
+        if dock.is_none() {
+            let draft = draft.clone();
+            out = out.child(button("dl-copy", if ui.copied { "Copied" } else { "Copy previewed export" }, ACCENT)
+                .on_click(self.devlog_preview_click(dock, cx, move |app, cx| {
+                    if app.devlog.export_preview.as_ref().is_some_and(|preview| {
+                        preview.format == format && preview.source == draft.as_ref()
+                    }) {
+                        app.devlog_copy_export(cx);
+                    }
+                })));
+        }
+        if count > 1 {
+            let mut pages = div().flex().items_center().gap_1()
+                .child(chip(format!("Page {} of {count}", page + 1), MUTED));
+            for (label, destination) in [
+                ("Previous", page.checked_sub(1)),
+                ("Next", (page + 1 < count).then_some(page + 1)),
+            ] {
+                if let Some(destination) = destination {
+                    let draft = draft.clone();
+                    pages = pages.child(button((page_id, destination as u64), label, ACCENT)
+                        .on_click(self.devlog_preview_click(dock, cx, move |app, cx| {
+                            if app.devlog_text(cx) != draft.as_ref() {
+                                return;
+                            }
+                            if let Some(preview) = &mut app.devlog.export_preview {
+                                if preview.format == format && preview.source == draft.as_ref() && preview.page == page {
+                                    preview.page = destination;
+                                }
+                            }
+                        })));
+                }
+            }
+            out = out.child(pages);
+        }
+        out.children(preview.media.iter().map(|media| {
+            let description = if studio.devlog_media_path(media).is_some() {
+                format!("Include media · {media}")
+            } else {
+                format!("Missing media · {media}")
+            };
+            div().text_xs().text_color(rgb(MUTED)).child(description)
+        }))
+    }
+
+    pub(super) fn devlog_dock_preview(&self, scope: &PreviewScope, cx: &Context<Self>) -> Div {
+        let mut out = div().flex().flex_col().gap_2().text_sm();
+        let Some(studio) = self.devlog_owner() else {
+            return out.child("Open Devlog controls to load this project's drafts.");
+        };
+        let dirty = self.devlog_has_edits(cx);
+        let ui = &self.devlog;
+        if !dirty && !ui.drafts.is_empty() {
+            let choices = ui.drafts.iter().take(12).enumerate().map(|(index, draft)| {
+                let rel = draft.path.clone();
+                let selected = ui.open.as_deref() == Some(rel.as_str());
+                button(("dl-dock-draft", index as u64), draft.title.clone(), if selected { ACCENT } else { MUTED })
+                    .on_click(self.devlog_preview_click(Some(scope), cx, move |app, cx| {
+                        if app.devlog.open.as_deref() != Some(rel.as_str())
+                            && app.devlog.drafts.iter().any(|draft| draft.path == rel)
+                        {
+                            app.devlog_open(rel.clone(), cx);
+                        }
+                    }))
+            });
+            out = out.child(div().flex().flex_wrap().gap_1().children(choices));
+            if ui.drafts.len() > 12 {
+                out = out.child(div().text_xs().text_color(rgb(MUTED)).child("Open controls for all drafts."));
+            }
+        }
+        if let Some(rel) = &ui.open {
+            let name = rel.rsplit('/').next().unwrap_or(rel);
+            let text = self.devlog_text(cx);
+            out = out.child(chip(format!("{name} · {}", if dirty { "Unsaved draft" } else { "Saved draft" }), MUTED))
+                .child(draft_preview(&studio, &text))
+                .child(self.devlog_export_panel(&studio, &text, Some(scope), cx));
+        }
+        if ui.open.is_none() && ui.drafts.is_empty() {
+            out = out.child("No saved drafts. Open Devlog controls to prepare a draft.");
+        }
+        out.when_some(ui.error.clone(), |out, error| {
+            out.child(div().text_xs().text_color(rgb(ERR)).child(error))
+        })
+    }
+
     pub(super) fn devlog_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let desk = self.nav.sections.clone();
         let Some(studio) = self.backend.studio() else {
@@ -506,80 +673,12 @@ impl StudioApp {
                 out = out.child(div().text_xs().text_color(rgb(ERR)).child(error.clone()));
             }
             let draft_body = if preview {
-                let (_, body) = dl::front_matter(&text);
-                let mut pv = div().p_2().rounded_md().bg(rgb(BG)).child(markdown(body));
-                let mut pics = div().flex().flex_wrap().gap_1().pt_1();
-                for media in media_rel_links(&text).into_iter().take(6) {
-                    let card = match studio.devlog_media_path(&media) {
-                        Some(path) if !media.ends_with(".mp4") => div().child(img(path).w(px(160.)).max_h(px(100.))),
-                        Some(_) => div().text_xs().text_color(rgb(MUTED)).child(media),
-                        None => div().text_xs().text_color(rgb(WARN)).child(format!("Unavailable in this project · {media}")),
-                    };
-                    pics = pics.child(card);
-                }
-                pv = pv.child(pics);
-                pv
+                draft_preview(&studio, &text)
             } else {
                 div().min_h(px(260.)).child(ed)
             };
-            let mut formats = div().flex().flex_wrap().gap_1();
-            for (index, format) in ExportFormat::ALL.into_iter().enumerate() {
-                let active = ui.export_preview.as_ref().is_some_and(|preview| preview.format == format);
-                formats = formats.child(button(("dl-exp", index as u64), format.label(), if active { ACCENT } else { MUTED })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.devlog_preview_export(format, cx);
-                        cx.notify();
-                    })));
-            }
-            out = out.child(desk.heading("Export", "Export preview")).child(formats);
-            if let Some(preview) = &ui.export_preview {
-                if preview.source != text {
-                    out = out.child(div().text_xs().text_color(rgb(WARN)).child("Draft changed. Select a format again to refresh its preview."));
-                } else {
-                    const PAGE_LINES: usize = 120;
-                    let count = preview.text.lines().count().div_ceil(PAGE_LINES).max(1);
-                    let page = preview.page.min(count - 1);
-                    let lines = preview.text.lines().skip(page * PAGE_LINES).take(PAGE_LINES);
-                    out = out
-                        .child(div().id(("dl-export-source", page as u64)).max_h(px(250.)).overflow_y_scroll()
-                            .p_2().bg(rgb(PANEL2)).text_xs().font_family(MONO)
-                            .children(lines.map(|line| {
-                                div().child(if line.is_empty() { " ".to_owned() } else { line.to_owned() })
-                            })))
-                        .child(button("dl-copy", if ui.copied { "Copied" } else { "Copy previewed export" }, ACCENT)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.devlog_copy_export(cx);
-                                cx.notify();
-                            })));
-                    if count > 1 {
-                        let mut pages = div().flex().items_center().gap_1()
-                            .child(chip(format!("Page {} of {count}", page + 1), MUTED));
-                        for (label, destination) in [
-                            ("Previous", page.checked_sub(1)),
-                            ("Next", (page + 1 < count).then_some(page + 1)),
-                        ] {
-                            if let Some(destination) = destination {
-                                pages = pages.child(button(("dl-export-page", destination as u64), label, ACCENT)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(preview) = &mut this.devlog.export_preview {
-                                            preview.page = destination;
-                                        }
-                                        cx.notify();
-                                    })));
-                            }
-                        }
-                        out = out.child(pages);
-                    }
-                    for media in &preview.media {
-                        let description = if studio.devlog_media_path(media).is_some() {
-                            format!("Include media · {media}")
-                        } else {
-                            format!("Missing media · {media}")
-                        };
-                        out = out.child(div().text_xs().text_color(rgb(MUTED)).child(description));
-                    }
-                }
-            }
+            out = out.child(desk.heading("Export", "Export preview"))
+                .child(self.devlog_export_panel(&studio, &text, None, cx));
             out = out.child(draft_body);
         }
         out.into_any_element()
