@@ -2,17 +2,18 @@
 //! events, drawn over a top-down capture of the level. Data comes from the recorder's
 //! `positions` / `telemetry` in `Tests/Replays/*/log.json`.
 
-use super::StudioApp;
-use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
-use gpui::{div, img, prelude::*, px, rgb, Context, Entity, SharedString};
+use super::{StudioApp, editor::PreviewScope, workspace::draft_owner::Owner};
+use crate::widgets::{TextInput, button, chip, primary, section, theme::*};
+use gpui::{Context, Div, Entity, ObjectFit, SharedString, Window, div, img, prelude::*, px, rgb};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use studio_core::events::Level;
+use std::sync::Arc;
 use studio_core::heatmap::{self, HeatFilter, HeatLayer, HeatSession, MapInfo, MapTransform};
+use studio_core::{engine::Studio, events::Level, guard::resolve_in_root};
 use studio_media::heatmap::{Peak, RenderOptions};
 
-#[derive(Debug, Clone)]
-pub struct HeatResult {
+#[derive(Debug)]
+struct HeatResult {
     pub image: PathBuf,
     pub sessions: usize,
     pub points: usize,
@@ -22,7 +23,34 @@ pub struct HeatResult {
     pub hotspots: Vec<([f64; 2], f32)>,
 }
 
+struct RenderedHeatmap {
+    scene: String,
+    layer: HeatLayer,
+    data: HeatResult,
+    _files: tempfile::TempDir,
+}
+
+impl RenderedHeatmap {
+    fn summary(&self) -> String {
+        let r = &self.data;
+        let volume = match self.layer {
+            HeatLayer::Positions => format!("{:.0} s of play", r.total),
+            _ => format!("{:.0} event(s)", r.total),
+        };
+        let map = if r.on_map {
+            "Level map"
+        } else {
+            "Telemetry grid"
+        };
+        format!(
+            "{} · {} recording(s) · {} point(s) · {} off map · {volume}",
+            map, r.sessions, r.points, r.off_map
+        )
+    }
+}
+
 pub struct HeatmapUi {
+    owner: Owner<Studio>,
     sessions: Vec<HeatSession>,
     scene: Option<String>,
     layer: HeatLayer,
@@ -31,29 +59,82 @@ pub struct HeatmapUi {
     excluded: BTreeSet<String>,
     sigma: f32,
     opacity: f32,
-    result: Option<HeatResult>,
+    result: Option<Arc<RenderedHeatmap>>,
+    hotspot: Option<usize>,
+    job: Option<Arc<()>>,
+    error: Option<String>,
     loaded_ms: i64,
     busy: Option<&'static str>,
 }
 
 impl Default for HeatmapUi {
     fn default() -> Self {
-        Self { sessions: vec![], scene: None, layer: HeatLayer::Positions, since_days: None, build: None, excluded: BTreeSet::new(), sigma: 12.0, opacity: 0.75, result: None, loaded_ms: 0, busy: None }
+        Self {
+            owner: Owner::default(),
+            hotspot: None,
+            job: None,
+            error: None,
+            sessions: vec![],
+            scene: None,
+            layer: HeatLayer::Positions,
+            since_days: None,
+            build: None,
+            excluded: BTreeSet::new(),
+            sigma: 12.0,
+            opacity: 0.75,
+            result: None,
+            loaded_ms: 0,
+            busy: None,
+        }
     }
 }
 
 /// Render `layer` for the filtered sessions over the stored map (or a frame around the data).
-pub fn render_heatmap(sessions: &[HeatSession], filter: &HeatFilter, layer: &HeatLayer, map: Option<&MapInfo>, sigma: f32, opacity: f32, out: &Path) -> anyhow::Result<HeatResult> {
+fn render_heatmap(
+    sessions: &[HeatSession],
+    filter: &HeatFilter,
+    layer: &HeatLayer,
+    map: Option<&MapInfo>,
+    sigma: f32,
+    opacity: f32,
+    out: &Path,
+) -> anyhow::Result<HeatResult> {
     let c = heatmap::collect(sessions, filter, layer);
-    let deaths = if *layer == HeatLayer::Positions { heatmap::collect(sessions, filter, &HeatLayer::Deaths).points } else { vec![] };
+    anyhow::ensure!(
+        !c.points.is_empty(),
+        "No {} in the selected recordings.",
+        layer.label()
+    );
+    let deaths = if *layer == HeatLayer::Positions {
+        heatmap::collect(sessions, filter, &HeatLayer::Deaths).points
+    } else {
+        vec![]
+    };
     let t: MapTransform = match map {
         Some(m) => m.transform,
-        None => MapTransform::fit(&c.points, heatmap::guess_plane(&c.points), 1024, 0.08).ok_or_else(|| anyhow::anyhow!("no {} in the selected recordings", layer.label()))?,
+        None => MapTransform::fit(&c.points, heatmap::guess_plane(&c.points), 1024, 0.08)
+            .ok_or_else(|| anyhow::anyhow!("no {} in the selected recordings", layer.label()))?,
     };
     let (px_points, off_map) = heatmap::to_pixels(&c.points, &t);
-    let markers: Vec<(f64, f64)> = heatmap::to_pixels(&deaths, &t).0.into_iter().map(|p| (p.0, p.1)).collect();
-    let opts = RenderOptions { sigma_px: sigma, opacity, ..Default::default() };
-    let r = studio_media::heatmap::render(map.map(|m| m.image.as_path()), t.width, t.height, &px_points, &markers, opts, out)?;
+    let markers: Vec<(f64, f64)> = heatmap::to_pixels(&deaths, &t)
+        .0
+        .into_iter()
+        .map(|p| (p.0, p.1))
+        .collect();
+    let opts = RenderOptions {
+        sigma_px: sigma,
+        opacity,
+        ..Default::default()
+    };
+    let r = studio_media::heatmap::render(
+        map.map(|m| m.image.as_path()),
+        t.width,
+        t.height,
+        &px_points,
+        &markers,
+        opts,
+        out,
+    )?;
     Ok(HeatResult {
         image: out.to_owned(),
         sessions: c.sessions.len(),
@@ -61,18 +142,32 @@ pub fn render_heatmap(sessions: &[HeatSession], filter: &HeatFilter, layer: &Hea
         off_map,
         total: c.total,
         on_map: r.on_map,
-        hotspots: r.peaks.iter().map(|p: &Peak| (t.pixel_to_world(p.x as f64 + 0.5, p.y as f64 + 0.5), p.value)).collect(),
+        hotspots: r
+            .peaks
+            .iter()
+            .map(|p: &Peak| {
+                (
+                    t.pixel_to_world(p.x as f64 + 0.5, p.y as f64 + 0.5),
+                    p.value,
+                )
+            })
+            .collect(),
     })
 }
 
 impl StudioApp {
     fn refresh_heatmaps(&mut self, force: bool) {
+        let active = self.backend.studio();
+        if !self.heatmap_ui.owner.owns(active.as_ref()) {
+            self.heatmap_ui = HeatmapUi::default();
+            self.heatmap_ui.owner.bind(active.as_ref());
+        }
         let now = studio_core::db::now_ms();
         if !force && now - self.heatmap_ui.loaded_ms < 5000 {
             return;
         }
         self.heatmap_ui.loaded_ms = now;
-        if let Some(s) = self.backend.studio() {
+        if let Some(s) = active {
             self.heatmap_ui.sessions = s.heat_sessions();
             if self.heatmap_ui.scene.is_none() {
                 self.heatmap_ui.scene = heatmap::busiest_scene(&self.heatmap_ui.sessions);
@@ -82,93 +177,313 @@ impl StudioApp {
 
     fn heat_filter(&self, cx: &Context<Self>) -> HeatFilter {
         let ui = &self.heatmap_ui;
-        let build = ui.build.as_ref().map(|b| b.read(cx).text.trim().to_owned()).filter(|b| !b.is_empty());
-        let names: Vec<String> = ui.sessions.iter().filter(|s| !ui.excluded.contains(&s.name)).map(|s| s.name.clone()).collect();
+        let build = ui
+            .build
+            .as_ref()
+            .map(|b| b.read(cx).text.trim().to_owned())
+            .filter(|b| !b.is_empty());
         HeatFilter {
             scene: ui.scene.clone(),
-            since_ms: ui.since_days.map(|d| studio_core::db::now_ms() - d as i64 * 86_400_000),
+            since_ms: ui
+                .since_days
+                .map(|d| studio_core::db::now_ms() - d as i64 * 86_400_000),
             until_ms: None,
             build,
-            // an explicit list only when the user excluded some
-            sessions: if ui.excluded.is_empty() { vec![] } else { names },
+            sessions: vec![],
         }
     }
 
+    fn start_heat_job(&mut self, label: &'static str) -> Arc<()> {
+        let job = Arc::new(());
+        self.heatmap_ui.busy = Some(label);
+        self.heatmap_ui.error = None;
+        self.heatmap_ui.job = Some(job.clone());
+        job
+    }
+
+    fn finish_heat_job(&mut self, job: &Arc<()>) -> bool {
+        let ui = &mut self.heatmap_ui;
+        if !ui.owner.owns(self.backend.studio().as_ref())
+            || !ui
+                .job
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, job))
+        {
+            return false;
+        }
+        ui.job = None;
+        ui.busy = None;
+        true
+    }
+
     fn render_heat(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
+        let Some(s) = self
+            .backend
+            .studio()
+            .filter(|s| self.heatmap_ui.owner.owns(Some(s)))
+        else {
+            return;
+        };
         let filter = self.heat_filter(cx);
         let ui = &self.heatmap_ui;
-        let (sessions, layer, sigma, opacity) = (ui.sessions.clone(), ui.layer.clone(), ui.sigma, ui.opacity);
+        let sessions = selected_recordings(&ui.sessions, &ui.excluded, &filter);
+        if sessions.is_empty() {
+            self.heatmap_ui.error =
+                Some("No included recordings match the current filters.".into());
+            return;
+        }
+        let (layer, sigma, opacity) = (ui.layer.clone(), ui.sigma, ui.opacity);
         let root = s.paths.root.clone();
         let scene = ui.scene.clone().unwrap_or_default();
-        // a new file per render (images are cached by path); the previous one is removed
-        let out = root.join(heatmap::OUT_DIR).join(format!("{}-{}-{}.png", heatmap::map_key(&scene), layer.slug(), studio_core::db::now_ms()));
-        self.heatmap_ui.busy = Some("rendering…");
+        let job = self.start_heat_job("Rendering…");
         self.run_bg(
             "heatmap",
             async move {
-                Ok(tokio::task::spawn_blocking(move || {
+                let rendered = tokio::task::spawn_blocking(move || {
                     let map = heatmap::load_map(&root, &scene);
-                    render_heatmap(&sessions, &filter, &layer, map.as_ref(), sigma, opacity, &out)
+                    let (dir, _) = resolve_in_root(&root, heatmap::OUT_DIR)?;
+                    std::fs::create_dir_all(&dir)?;
+                    let files = tempfile::Builder::new()
+                        .prefix("desktop-")
+                        .tempdir_in(dir)?;
+                    let data = render_heatmap(
+                        &sessions,
+                        &filter,
+                        &layer,
+                        map.as_ref(),
+                        sigma,
+                        opacity,
+                        &files.path().join("heatmap.png"),
+                    )?;
+                    Ok::<_, anyhow::Error>(RenderedHeatmap {
+                        scene,
+                        layer,
+                        data,
+                        _files: files,
+                    })
                 })
-                .await?)
+                .await
+                .unwrap_or_else(|error| Err(error.into()));
+                Ok(rendered)
             },
             cx,
-            |app, r: anyhow::Result<HeatResult>| {
-                app.heatmap_ui.busy = None;
-                match r {
-                    Ok(res) => {
-                        if let Some(old) = app.heatmap_ui.result.replace(res) {
-                            let _ = std::fs::remove_file(old.image);
-                        }
+            move |app, rendered| {
+                if !app.finish_heat_job(&job) {
+                    return;
+                }
+                match rendered {
+                    Ok(result) => {
+                        app.heatmap_ui.result = Some(Arc::new(result));
+                        app.heatmap_ui.hotspot = None;
                     }
-                    Err(e) => app.backend.log(Level::Warn, "heatmap", format!("{e:#}")),
+                    Err(error) => {
+                        app.heatmap_ui.error = Some(error.to_string());
+                        app.backend
+                            .log(Level::Warn, "heatmap", format!("{error:#}"));
+                    }
                 }
             },
         );
     }
 
     fn capture_heat_map(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
-        let Some(scene) = self.heatmap_ui.scene.clone() else {
-            self.backend.log(Level::Warn, "heatmap", "no recording names a scene yet — record a playtest first");
+        let Some(s) = self
+            .backend
+            .studio()
+            .filter(|s| self.heatmap_ui.owner.owns(Some(s)))
+        else {
             return;
         };
-        self.heatmap_ui.busy = Some("capturing level…");
-        self.run_bg("heatmap", async move { Ok(s.heatmap_capture_map(&scene, 1024).await) }, cx, |app, r: anyhow::Result<MapInfo>| {
-            app.heatmap_ui.busy = None;
-            match r {
-                Ok(_) => {}
-                Err(e) => app.backend.log(Level::Error, "heatmap", format!("{e:#}")),
-            }
-        });
+        let Some(scene) = self.heatmap_ui.scene.clone() else {
+            self.backend.log(
+                Level::Warn,
+                "heatmap",
+                "No recording names a scene yet. Record a playtest first.",
+            );
+            return;
+        };
+        let job = self.start_heat_job("Capturing level…");
+        self.run_bg(
+            "heatmap",
+            async move { Ok(s.heatmap_capture_map(&scene, 1024).await) },
+            cx,
+            move |app, result| {
+                if app.finish_heat_job(&job) {
+                    if let Err(error) = result {
+                        app.backend
+                            .log(Level::Error, "heatmap", format!("{error:#}"));
+                    }
+                }
+            },
+        );
     }
 
-    fn export_heat(&mut self) {
-        let (Some(s), Some(res)) = (self.backend.studio(), self.heatmap_ui.result.as_ref()) else { return };
-        let stamp = jiff::Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%Y%m%d-%H%M").to_string();
-        let rel = heatmap::export_rel(self.heatmap_ui.scene.as_deref().unwrap_or("level"), &self.heatmap_ui.layer, &stamp);
-        let dst = s.paths.root.join(&rel);
-        let r = dst.parent().map(std::fs::create_dir_all).transpose().and_then(|_| std::fs::copy(&res.image, &dst).map(|_| ()));
-        match r {
-            Ok(()) => self.backend.log(Level::Info, "heatmap", format!("exported {rel}")),
-            Err(e) => self.backend.log(Level::Error, "heatmap", format!("export failed: {e}")),
+    fn export_heat(&mut self, res: &Arc<RenderedHeatmap>) {
+        let Some(s) = self
+            .backend
+            .studio()
+            .filter(|s| self.heatmap_ui.owner.owns(Some(s)))
+        else {
+            return;
+        };
+        if !self
+            .heatmap_ui
+            .result
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, res))
+        {
+            return;
         }
+        let stamp = jiff::Timestamp::now()
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .strftime("%Y%m%d-%H%M%S")
+            .to_string();
+        let rel = heatmap::export_rel(&res.scene, &res.layer, &stamp);
+        let r = (|| -> anyhow::Result<()> {
+            let (dst, _) = resolve_in_root(&s.paths.root, &rel)?;
+            let parent = dst
+                .parent()
+                .ok_or_else(|| anyhow::anyhow!("Missing export folder."))?;
+            std::fs::create_dir_all(parent)?;
+            let mut preview = std::fs::File::open(&res.data.image)?;
+            let mut draft = tempfile::NamedTempFile::new_in(parent)?;
+            std::io::copy(&mut preview, draft.as_file_mut())?;
+            draft.persist_noclobber(dst)?;
+            Ok(())
+        })();
+        match r {
+            Ok(()) => self
+                .backend
+                .log(Level::Info, "heatmap", format!("exported {rel}")),
+            Err(e) => self
+                .backend
+                .log(Level::Error, "heatmap", format!("export failed: {e}")),
+        }
+    }
+
+    fn heatmap_preview(
+        &self,
+        result: &Arc<RenderedHeatmap>,
+        scope: Option<&PreviewScope>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let result_for_click = result.clone();
+        let scope = scope.cloned();
+        let selected = self.heatmap_ui.hotspot.and_then(|i| {
+            result.data.hotspots.get(i).map(|&(world, value)| {
+                format!(
+                    "Hot spot {} · ({:.1}, {:.1}) world units · {:.0}% of peak",
+                    i + 1,
+                    world[0],
+                    world[1],
+                    value * 100.0
+                )
+            })
+        });
+        let choices = result.data.hotspots.iter().enumerate().map(|(i, _)| {
+            let result = result_for_click.clone();
+            let scope = scope.clone();
+            button(
+                ("heatmap-hotspot", i),
+                format!("Hot spot {}", i + 1),
+                if self.heatmap_ui.hotspot == Some(i) {
+                    ACCENT
+                } else {
+                    MUTED
+                },
+            )
+            .on_click(cx.listener(move |app, _, window: &mut Window, cx| {
+                let visible = scope.as_ref().map_or_else(
+                    || app.tab == super::Tab::Heatmaps,
+                    |scope| scope.current(app, window, cx),
+                );
+                let ui = &mut app.heatmap_ui;
+                if visible
+                    && ui.owner.owns(app.backend.studio().as_ref())
+                    && ui
+                        .result
+                        .as_ref()
+                        .is_some_and(|current| Arc::ptr_eq(current, &result))
+                {
+                    ui.hotspot = Some(i);
+                    cx.notify();
+                }
+            }))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .text_xs()
+            .child(div().text_color(rgb(MUTED)).child("Last rendered preview"))
+            .child(div().text_color(rgb(TEXT)).child(format!(
+                "{} · {}",
+                if result.scene.is_empty() {
+                    "All recordings"
+                } else {
+                    &result.scene
+                },
+                result.layer.label()
+            )))
+            .child(div().text_color(rgb(MUTED)).child(result.summary()))
+            .child(
+                img(result.data.image.clone())
+                    .w_full()
+                    .h(px(if scope.is_some() { 204. } else { 300. }))
+                    .object_fit(ObjectFit::Contain),
+            )
+            .child(div().flex().flex_wrap().gap_1().children(choices))
+            .when_some(selected, |d, text| {
+                d.child(div().text_color(rgb(TEXT)).child(text))
+            })
+    }
+
+    pub(in crate::app) fn heatmap_dock_preview(
+        &self,
+        scope: &PreviewScope,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let ui = &self.heatmap_ui;
+        if ui.owner.owns(self.backend.studio().as_ref()) {
+            if let Some(result) = &ui.result {
+                return self.heatmap_preview(result, Some(scope), cx);
+            }
+        }
+        div()
+            .text_xs()
+            .text_color(rgb(MUTED))
+            .child("Render a recording in Heatmaps to compare it beside Scene.")
     }
 
     pub(super) fn heatmaps_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = self.nav.sections.clone();
         self.refresh_heatmaps(false);
         if self.heatmap_ui.build.is_none() {
-            self.heatmap_ui.build = Some(cx.new(|cx| TextInput::new(cx, "Build filter: commit prefix, branch or app version (empty = all)", false)));
+            self.heatmap_ui.build = Some(cx.new(|cx| {
+                TextInput::new(
+                    cx,
+                    "Build filter: commit prefix, branch or app version (empty = all)",
+                    false,
+                )
+            }));
         }
         let root = self.backend.studio().map(|s| s.paths.root.clone());
         let filter = self.heat_filter(cx);
         let ui = &self.heatmap_ui;
-        let map = root.as_ref().zip(ui.scene.as_ref()).and_then(|(r, s)| heatmap::load_map(r, s));
-        let events = heatmap::event_names(&ui.sessions, &HeatFilter { sessions: vec![], ..filter.clone() });
+        let map = root
+            .as_ref()
+            .zip(ui.scene.as_ref())
+            .and_then(|(r, s)| heatmap::load_map(r, s));
+        let events = heatmap::event_names(&ui.sessions, &filter);
 
-        let mut scenes: Vec<String> = ui.sessions.iter().map(|s| s.scene.clone()).filter(|s| !s.is_empty()).collect::<BTreeSet<_>>().into_iter().collect();
+        let mut scenes: Vec<String> = ui
+            .sessions
+            .iter()
+            .map(|s| s.scene.clone())
+            .filter(|s| !s.is_empty())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
         if scenes.is_empty() {
             scenes.extend(ui.scene.clone());
         }
@@ -177,15 +492,29 @@ impl StudioApp {
             .enumerate()
             .map(|(i, sc)| {
                 let on = ui.scene.as_deref() == Some(sc.as_str());
-                let label = Path::new(&sc).file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_else(|| sc.clone());
-                button(("hm-scene", i as u64), label, if on { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
+                let label = Path::new(&sc)
+                    .file_stem()
+                    .map(|x| x.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| sc.clone());
+                button(
+                    ("hm-scene", i as u64),
+                    label,
+                    if on { ACCENT } else { MUTED },
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
                     this.heatmap_ui.scene = Some(sc.clone());
                     cx.notify();
                 }))
             })
             .collect();
         let mut layers: Vec<HeatLayer> = vec![HeatLayer::Positions, HeatLayer::Deaths];
-        layers.extend(events.keys().filter(|n| !heatmap::is_death(n)).take(12).map(|n| HeatLayer::Event(n.clone())));
+        layers.extend(
+            events
+                .keys()
+                .filter(|n| !heatmap::is_death(n))
+                .take(12)
+                .map(|n| HeatLayer::Event(n.clone())),
+        );
         let layer_btns: Vec<_> = layers
             .into_iter()
             .enumerate()
@@ -195,22 +524,37 @@ impl StudioApp {
                     HeatLayer::Event(n) => format!("{n} ({})", events.get(n).copied().unwrap_or(0)),
                     other => other.label(),
                 };
-                button(("hm-layer", i as u64), label, if on { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
+                button(
+                    ("hm-layer", i as u64),
+                    label,
+                    if on { ACCENT } else { MUTED },
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
                     this.heatmap_ui.layer = l.clone();
                     cx.notify();
                 }))
             })
             .collect();
-        let date_btns: Vec<_> = [(None, "all time"), (Some(1u32), "24 h"), (Some(7), "7 days"), (Some(30), "30 days")]
-            .into_iter()
-            .enumerate()
-            .map(|(i, (d, label))| {
-                button(("hm-date", i as u64), label, if ui.since_days == d { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
-                    this.heatmap_ui.since_days = d;
-                    cx.notify();
-                }))
-            })
-            .collect();
+        let date_btns: Vec<_> = [
+            (None, "all time"),
+            (Some(1u32), "24 h"),
+            (Some(7), "7 days"),
+            (Some(30), "30 days"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (d, label))| {
+            button(
+                ("hm-date", i as u64),
+                label,
+                if ui.since_days == d { ACCENT } else { MUTED },
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.heatmap_ui.since_days = d;
+                cx.notify();
+            }))
+        })
+        .collect();
         let step = |id: &'static str, label: &'static str, f: fn(&mut HeatmapUi)| {
             button(id, label, MUTED).on_click(cx.listener(move |this, _, _, cx| {
                 f(&mut this.heatmap_ui);
@@ -219,9 +563,18 @@ impl StudioApp {
         };
 
         let mut rows = vec![];
-        for (ix, s) in ui.sessions.iter().filter(|s| ui.scene.as_deref().is_none_or(|sc| s.scene == sc)).enumerate() {
+        for (ix, s) in ui
+            .sessions
+            .iter()
+            .filter(|s| ui.scene.as_deref().is_none_or(|sc| s.scene == sc))
+            .enumerate()
+        {
             let on = !ui.excluded.contains(&s.name);
-            let deaths = s.events.iter().filter(|e| heatmap::is_death(&e.name)).count();
+            let deaths = s
+                .events
+                .iter()
+                .filter(|e| heatmap::is_death(&e.name))
+                .count();
             let n = s.name.clone();
             rows.push(
                 div()
@@ -230,7 +583,12 @@ impl StudioApp {
                     .gap_2()
                     .items_center()
                     .cursor_pointer()
-                    .child(div().text_xs().text_color(rgb(if on { ACCENT } else { MUTED })).child(if on { "●" } else { "○" }))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(if on { ACCENT } else { MUTED }))
+                            .child(if on { "●" } else { "○" }),
+                    )
                     .child(div().text_xs().text_color(rgb(TEXT)).child(s.name.clone()))
                     .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
                         "{} · {:.0} s · {} samples · {} death(s){}",
@@ -238,7 +596,11 @@ impl StudioApp {
                         s.duration_s,
                         s.positions.len(),
                         deaths,
-                        if s.build.label().is_empty() { String::new() } else { format!(" · {}", s.build.label()) }
+                        if s.build.label().is_empty() {
+                            String::new()
+                        } else {
+                            format!(" · {}", s.build.label())
+                        }
                     )))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.heatmap_ui.excluded.remove(&n) {
@@ -249,7 +611,11 @@ impl StudioApp {
             );
         }
         let busy = ui.busy;
+        let error = ui.error.clone();
         let res = ui.result.clone();
+        let preview = res
+            .as_ref()
+            .map(|result| self.heatmap_preview(result, None, cx));
         let build_input = ui.build.clone();
 
         div()
@@ -304,32 +670,59 @@ impl StudioApp {
                         }
                         cx.notify();
                     })))
-                    .child(button("hm-export", "Export PNG → Docs/Playtests/", MUTED).on_click(cx.listener(|this, _, _, cx| {
-                        this.export_heat();
+                    .when_some(res, |d, result| d.child(button("hm-export", "Export preview PNG", MUTED).on_click(cx.listener(move |this, _, _, cx| {
+                        this.export_heat(&result);
                         cx.notify();
-                    })))
+                    }))))
                     .child(button("hm-refresh", "Refresh", MUTED).on_click(cx.listener(|this, _, _, cx| {
                         this.refresh_heatmaps(true);
                         cx.notify();
                     }))),
             )
-                .when_some(res, |d, r| {
-                d.child(div().text_xs().text_color(rgb(OK)).child(format!(
-                    "{} session(s) · {} point(s){} · {}{}",
-                    r.sessions,
-                    r.points,
-                    if r.off_map > 0 { format!(" ({} off the map)", r.off_map) } else { String::new() },
-                    if matches!(self.heatmap_ui.layer, HeatLayer::Positions) { format!("{:.0} s of play", r.total) } else { format!("{:.0} event(s)", r.total) },
-                    if r.on_map { "" } else { " · no level map" }
-                )))
-                .child(img(r.image.clone()).w(px(530.)))
-                .child(section("HOT SPOTS (world coordinates)"))
-                .children(r.hotspots.iter().map(|(w, v)| div().text_xs().text_color(rgb(TEXT)).child(format!("({:.1}, {:.1}) — {:.0}%", w[0], w[1], v * 100.0))))
-            }))
+                .when_some(error, |d, error| d.child(div().text_xs().text_color(rgb(WARN)).child(error)))
+                .children(preview)
+            )
             .child(sections.panel("Recordings")
                 .child(section(SharedString::from(format!("RECORDINGS ({}) — click to include/exclude", rows.len()))))
                 .when(rows.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No recordings with heatmap data for this level yet.")))
                 .children(rows)
                 .child(div().flex().gap_1().child(chip(format!("{} recording(s) total", ui.sessions.len()), MUTED))))
+    }
+}
+
+fn selected_recordings(
+    sessions: &[HeatSession],
+    excluded: &BTreeSet<String>,
+    filter: &HeatFilter,
+) -> Vec<HeatSession> {
+    sessions
+        .iter()
+        .filter(|session| !excluded.contains(&session.name) && filter.matches(session))
+        .cloned()
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn excluded_recordings_never_fall_back_to_all() {
+        let one = heatmap::parse_session("one", "Tests/Replays/one", r#"{}"#).unwrap();
+        let two = heatmap::parse_session("two", "Tests/Replays/two", r#"{}"#).unwrap();
+        let sessions = [one, two];
+        let filter = HeatFilter::default();
+        assert_eq!(
+            selected_recordings(&sessions, &BTreeSet::from(["one".into()]), &filter)[0].name,
+            "two"
+        );
+        assert!(
+            selected_recordings(
+                &sessions,
+                &BTreeSet::from(["one".into(), "two".into()]),
+                &filter
+            )
+            .is_empty()
+        );
     }
 }

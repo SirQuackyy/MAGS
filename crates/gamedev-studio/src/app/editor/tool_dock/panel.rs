@@ -74,6 +74,7 @@ impl StudioApp {
             Tab::StoreKit => Some(self.store_kit_dock_preview(&scope, cx)),
             Tab::Golden => Some(self.golden_dock_preview(&scope, cx)),
             Tab::Accessibility => Some(self.accessibility_dock_preview(&scope, cx)),
+            Tab::Heatmaps => Some(self.heatmap_dock_preview(&scope, cx)),
             Tab::Soak => Some(self.soak_dock_preview(&scope, cx)),
             _ => None,
         };
