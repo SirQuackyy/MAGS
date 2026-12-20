@@ -1,4 +1,4 @@
-//! Read-only native pointer replay for two disposable Ink stories.
+//! Read-only native pointer replay for two disposable Ink stories and an optional lint handoff.
 use super::*;
 use crate::app::nav::Tab;
 use gpui::{
@@ -24,6 +24,7 @@ fn target(group: &str, index: usize) -> Option<&'static str> {
         ("story", 1) => Some("dialogue-primary"),
         ("branch", 0) => Some("dialogue-first-edge"),
         ("branch", 2) => Some("dialogue-third-edge"),
+        ("finding", 0) => Some("dialogue-finding"),
         ("start", 0) => Some("dialogue-start"),
         _ => None,
     }
@@ -66,15 +67,20 @@ impl StudioApp {
         self.narrative_ui.replay_started = true;
         self._tasks.push(cx.spawn(async move |this, cx| {
             use Duration as D;
-            let expected = [
+            let show_finding = crate::app::editor::lab()
+                .is_some_and(|root| root.join(".mags-dialogue-finding").is_file());
+            let mut expected = vec![
                 ("Alternate", "(root)", "The salvage run starts.", Some("dialogue-first-edge")),
                 ("Alternate", "harbor", "The salvage ship is early.", Some("dialogue-primary")),
                 ("Primary", "(root)", "The expedition starts.", Some("dialogue-first-edge")),
                 ("Primary", "harbor", "Meet at the lantern.", Some("dialogue-third-edge")),
                 ("Primary", "vault", "The vault door is sealed.", Some("dialogue-start")),
-                ("Primary", "(root)", "The expedition starts.", None),
+                ("Primary", "(root)", "The expedition starts.", show_finding.then_some("dialogue-finding")),
             ];
-            'steps: for (folder, node, line, next) in expected {
+            if show_finding {
+                expected.push(("Alternate", "harbor", "The salvage ship is early.", None));
+            }
+            'steps: for (step, (folder, node, line, next)) in expected.into_iter().enumerate() {
                 for _ in 0..32 {
                     cx.background_executor().timer(D::from_millis(170)).await;
                     let Ok(Some((window, anchor, scene))) = this.update(cx, |app, cx| {
@@ -82,7 +88,8 @@ impl StudioApp {
                             return None;
                         }
                         let (window, scene) = app.dialogue_replay_scene(cx)?;
-                        Some((window, app.nav.sections.anchor("Dialogue graph"), scene))
+                        let section = if next == Some("dialogue-finding") { "Findings" } else { "Dialogue graph" };
+                        Some((window, app.nav.sections.anchor(section), scene))
                     }) else { continue };
                     let Some(anchor) = anchor else { continue };
                     let _ = this.update(cx, |app, _| app.editor.lab_targets.borrow_mut().clear());
@@ -99,15 +106,34 @@ impl StudioApp {
                             || !dialogue_lines(report, story, node).any(|entry| entry.text == line)
                             || dialogue_lines(report, story, node).any(|entry| !entry.file.contains(folder))
                         { return None; }
+                        let finding_location = if step == 6 && show_finding {
+                            let finding = ui.selected_finding.as_ref()?;
+                            let exact_choice = dialogue_lines(report, story, node).any(|entry| {
+                                Some(entry.line) == finding.line
+                                    && Some(&entry.file) == finding.file.as_ref()
+                                    && entry.text.contains("Inspect missing cargo")
+                            });
+                            if !exact_choice || finding.kind != "unknown-target"
+                                || !finding.message.contains("MissingCargo")
+                            {
+                                return None;
+                            }
+                            Some(finding.location())
+                        } else {
+                            None
+                        };
                         let position = match next {
                             Some(key) => Some(app.editor.lab_targets.borrow_mut().remove(key)?.center()),
                             None => None,
                         };
-                        println!("MAGS_DIALOGUE {}", serde_json::json!({"story":folder,"node":node,"line":line,"savedScene":scene}));
+                        println!("MAGS_DIALOGUE {}", serde_json::json!({"story":folder,"node":node,"line":line,"savedScene":scene,"findingLocation":finding_location}));
                         Some(position)
                     }) else { continue };
                     if folder == "Primary" && node == "harbor" {
                         cx.background_executor().timer(D::from_millis(4500)).await;
+                    }
+                    if step == 6 && show_finding {
+                        cx.background_executor().timer(D::from_secs(5)).await;
                     }
                     if let Some(position) = hit {
                         let _ = cx.update_window(window, |_, w, a| {

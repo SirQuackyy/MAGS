@@ -29,6 +29,7 @@ pub struct NarrativeUi {
     scanning: bool,
     story: usize,
     selected: Option<String>,
+    selected_finding: Option<Finding>,
     brief: Option<Entity<TextInput>>,
     new_char: Option<Entity<TextInput>>,
     /// Set by "Generate voices…": shown for confirmation, nothing is sent before Confirm.
@@ -77,6 +78,25 @@ fn dialogue_lines<'a>(
     })
 }
 
+/// Only lints whose subject represents a section can select a graph node.
+fn finding_story(report: &NarrativeReport, finding: &Finding) -> Option<usize> {
+    if !matches!(
+        finding.kind.as_str(),
+        "unknown-target" | "no-start" | "unused-function" | "unreachable"
+            | "choice-nowhere" | "loose-end" | "duplicate-id"
+    ) {
+        return None;
+    }
+    let file = finding.file.as_ref()?;
+    finding.line?;
+    let mut owners = report.stories.iter().enumerate().filter(|(_, story)| story.files.contains(file));
+    let (index, _) = owners.next()?;
+    if owners.next().is_some() {
+        return None;
+    }
+    report.graphs.get(index)?.nodes.iter().any(|node| node.id == finding.subject).then_some(index)
+}
+
 fn dialogue_button(
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
@@ -122,6 +142,7 @@ impl StudioApp {
                     });
                     ui.selected = node.or_else(|| report.graphs.get(ui.story)?.nodes.first().map(|n| n.id.clone()));
                     ui.voice_take = Default::default();
+                    ui.selected_finding = None;
                     ui.report = Some(report);
                 }
                 Err(error) => app.backend.log(Level::Error, "narrative", format!("Dialogue scan failed: {error}")),
@@ -131,6 +152,7 @@ impl StudioApp {
 
     fn select_dialogue_node(&mut self, node: String) {
         self.narrative_ui.selected = Some(node);
+        self.narrative_ui.selected_finding = None;
         self.narrative_ui.voice_take = Default::default();
     }
 
@@ -156,6 +178,7 @@ impl StudioApp {
         let no_id = report.lines.iter().filter(|l| l.kind == LineKind::Line && l.id.is_none()).count();
         let story_ix = ui.story.min(report.stories.len().saturating_sub(1));
         let selected = ui.selected.clone();
+        let selected_finding = ui.selected_finding.clone();
         let story = report.stories.get(story_ix);
         let graph = report.graphs.get(story_ix);
         let plan = ui.plan.clone();
@@ -298,6 +321,7 @@ impl StudioApp {
                             .and_then(|g| g.nodes.first())
                             .map(|n| n.id.clone());
                         ui.voice_take = Default::default();
+                        ui.selected_finding = None;
                         cx.notify();
                     }))
             })));
@@ -307,6 +331,7 @@ impl StudioApp {
             let belongs = |file: &str| story.files.iter().any(|f| f == file);
             let here = report.findings.iter().filter(|f| {
                 f.subject == sel && f.file.as_deref().is_some_and(belongs)
+                    && selected_finding.as_ref() != Some(*f)
             });
             let lines = dialogue_lines(&report, story, sel);
             let line_count = lines.clone().count();
@@ -314,6 +339,21 @@ impl StudioApp {
                 .child(div().text_xs().text_color(rgb(MUTED)).child(story.main_file.clone()))
                 .child(div().text_xs().text_color(rgb(ACCENT)).child(format!("{sel} · {line_count} script lines")))
                 .child(div().text_xs().text_color(rgb(MUTED)).child("Read-only branch map · Ink logic is not executed"))
+                .when_some(selected_finding.as_ref().filter(|f| f.subject == sel), |d, finding| {
+                    let exact_line = lines.clone().find(|line| {
+                        finding.file.as_deref() == Some(line.file.as_str()) && finding.line == Some(line.line)
+                    });
+                    d.child(div()
+                        .id("nv-finding-source")
+                        .p_2().rounded_md().bg(rgb(PANEL2))
+                        .flex().flex_col().gap_1()
+                        .child(div().text_xs().text_color(rgb(severity_color(finding.severity))).child(finding.message.clone()))
+                        .child(div().text_xs().font_family(MONO).text_color(rgb(MUTED)).child(finding.location()))
+                        .when_some(exact_line, |d, line| {
+                            d.child(div().text_xs().text_color(rgb(TEXT)).child(line.text.clone()))
+                        })
+                        .child(div().text_xs().text_color(rgb(TEXT)).child(finding.hint.clone())))
+                })
                 .child(div().flex().flex_wrap().gap_1()
                     .when_some(start, |row, start| row.child(
                         dialogue_button("nv-story-start", "Story start", MUTED, "start", 0, cx)
@@ -358,7 +398,39 @@ impl StudioApp {
         if report.findings.is_empty() && !report.stories.is_empty() {
             root = root.child(div().text_xs().text_color(rgb(OK)).child("dialogue_check is clean."));
         }
-        root = root.children(report.findings.iter().take(200).enumerate().map(|(i, f)| finding_row(i, f)));
+        let owner = self.backend.studio().map(|studio| Arc::downgrade(&studio));
+        root = root.children(report.findings.iter().take(200).enumerate().map(|(i, finding)| {
+            let row = div().flex().items_start().gap_2()
+                .child(div().flex_1().min_w_0().child(finding_row(i, finding)));
+            if scanning || finding_story(&report, finding).is_none() {
+                return row;
+            }
+            let finding = finding.clone();
+            let owner = owner.clone();
+            row.child(dialogue_button(("nv-finding", i as u64), "Show branch", ACCENT, "finding", i, cx)
+                .flex_shrink_0()
+                .tab_index(0)
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    let ui = &app.narrative_ui;
+                    if ui.scanning || !owner.as_ref().zip(app.backend.studio()).is_some_and(|(owner, studio)| {
+                        owner.ptr_eq(&Arc::downgrade(&studio))
+                    }) {
+                        return;
+                    }
+                    let Some(report) = &ui.report else { return };
+                    if report.findings.get(i) != Some(&finding) {
+                        return;
+                    }
+                    let Some(story) = finding_story(report, &finding) else { return };
+                    app.select_dialogue_node(finding.subject.clone());
+                    app.narrative_ui.story = story;
+                    app.narrative_ui.selected_finding = Some(finding.clone());
+                    if let Some(anchor) = app.nav.sections.anchor("Dialogue graph") {
+                        anchor.scroll_to(window, cx);
+                    }
+                    cx.notify();
+                })))
+        }));
 
         // characters
         root = root.child(desk.heading("Characters", SharedString::from(format!("CHARACTERS ({})", report.characters.len()))));
@@ -415,5 +487,32 @@ impl StudioApp {
                     cx.notify();
                 }))),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_finding_selects_only_the_story_owning_its_source_section() {
+        let report = narrative::analyze_files(
+            &[
+                ("Assets/A.ink".into(), "-> harbor\n=== harbor ===\n-> missing\n".into()),
+                ("Assets/B.ink".into(), "-> harbor\n=== harbor ===\n-> END\n".into()),
+            ],
+            vec![],
+        );
+        let finding = report.findings.iter().find(|f| f.kind == "unknown-target").unwrap();
+        assert_eq!(finding_story(&report, finding), Some(0));
+        let mut unrelated = finding.clone();
+        unrelated.kind = "unused-variable".into();
+        assert_eq!(finding_story(&report, &unrelated), None);
+        let mut no_location = finding.clone();
+        no_location.line = None;
+        assert_eq!(finding_story(&report, &no_location), None);
+        let mut ambiguous = report.clone();
+        ambiguous.stories[1].files.push(finding.file.clone().unwrap());
+        assert_eq!(finding_story(&ambiguous, finding), None);
     }
 }
