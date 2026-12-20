@@ -126,6 +126,7 @@ impl StudioApp {
         self.feel_track_project(active.as_ref(), cx);
         self.veh_track_project(active.as_ref(), cx);
         self.camera_track_project(active.as_ref());
+        self.ai_track_project(active.as_ref(), cx);
         if !self.workspace_ui.draft_owner.owns(active.as_ref()) {
             let cur = active.as_ref().map(|s| s.paths.root.clone());
             self.asset_index = Default::default();

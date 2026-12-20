@@ -60,6 +60,8 @@ namespace Game.Starter.AI
         /// <summary>Stable id while playing (name#n) used by the studio's debugger.</summary>
         public string DebugId { get; private set; }
         internal BTContext Context => _ctx;
+        internal string BuiltSourcePath { get; private set; }
+        internal string BuiltSourceHash { get; private set; }
         public BTPerceptionData Perception => overridePerception || tree == null ? perception : tree.perception;
 
         void Awake()
@@ -104,6 +106,8 @@ namespace Game.Starter.AI
             _ctx = new BTContext { Brain = this, Board = Board };
             _root = null;
             _nodes = Array.Empty<BTNode>();
+            BuiltSourcePath = tree != null ? tree.sourcePath : null;
+            BuiltSourceHash = tree != null ? tree.sourceHash : null;
             if (tree == null) return;
             if (tree.keys != null)
             {
