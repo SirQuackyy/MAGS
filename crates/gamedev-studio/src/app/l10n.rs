@@ -166,9 +166,33 @@ impl StudioApp {
                 let total = rows.len();
                 let pages = total.div_ceil(REVIEW_PAGE_SIZE);
                 rows.sort_by_key(|p| p.flags.is_empty());
-                card = card.child(div().text_xs().text_color(rgb(MUTED)).child(format!(
-                    "Page {} of {pages} · {total} proposed translations", snapshot.page + 1
-                )));
+                let mut navigation = div().flex().flex_wrap().items_center().gap_2().child(
+                    div().text_xs().text_color(rgb(MUTED)).child(format!(
+                        "Page {} of {pages} · {total} proposed translations",
+                        snapshot.page + 1,
+                    )),
+                );
+                for (label, next) in [
+                    ("Previous", snapshot.page.checked_sub(1)),
+                    ("Next", (snapshot.page + 1 < pages).then_some(snapshot.page + 1)),
+                ] {
+                    if let Some(next) = next {
+                        let locale = locale.clone();
+                        navigation = navigation.child(
+                            button((label, ix as u64), label, ACCENT).on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if this.backend.project_generation() == generation {
+                                        if let Some(review) = this.l10n_ui.reviews.get_mut(&locale) {
+                                            review.page = next;
+                                            cx.notify();
+                                        }
+                                    }
+                                },
+                            )),
+                        );
+                    }
+                }
+                card = card.child(navigation);
                 for p in rows.into_iter().skip(snapshot.page * REVIEW_PAGE_SIZE).take(REVIEW_PAGE_SIZE) {
                     card = card.child(
                         div()
@@ -181,33 +205,17 @@ impl StudioApp {
                             .children(p.flags.iter().map(|f| div().text_xs().text_color(rgb(WARN)).child(format!("⚠ {f}")))),
                     );
                 }
-                let mut actions = div().flex().flex_wrap().gap_2();
-                for (label, next) in [
-                    ("Previous", snapshot.page.checked_sub(1)),
-                    ("Next", (snapshot.page + 1 < pages).then_some(snapshot.page + 1)),
-                ] {
-                    if let Some(next) = next {
-                        let locale = locale.clone();
-                        actions = actions.child(button((label, ix as u64), label, ACCENT).on_click(cx.listener(move |this, _, _, cx| {
-                            if this.backend.project_generation() == generation {
-                                if let Some(review) = this.l10n_ui.reviews.get_mut(&locale) {
-                                    review.page = next;
-                                    cx.notify();
-                                }
-                            }
-                        })));
-                    }
-                }
                 if stale {
                     card = card.child(div().text_xs().text_color(rgb(WARN)).child("Proposals changed. Close and reopen this review for the latest version."));
                 } else if !ui.review_busy {
-                    actions = actions
-                        .child(button(("l10n-acc", ix as u64), format!("Apply {total} to Unity"), OK)
-                            .on_click(cx.listener(move |this, _, _, cx| this.decide_locale_review(&la, true, generation, cx))))
-                        .child(button(("l10n-rej", ix as u64), format!("Reject {total} proposals"), ERR)
-                            .on_click(cx.listener(move |this, _, _, cx| this.decide_locale_review(&lr, false, generation, cx))));
+                    card = card.child(
+                        div().flex().flex_wrap().gap_2()
+                            .child(button(("l10n-acc", ix as u64), format!("Apply {total} to Unity"), OK)
+                                .on_click(cx.listener(move |this, _, _, cx| this.decide_locale_review(&la, true, generation, cx))))
+                            .child(button(("l10n-rej", ix as u64), format!("Reject {total} proposals"), ERR)
+                                .on_click(cx.listener(move |this, _, _, cx| this.decide_locale_review(&lr, false, generation, cx)))),
+                    );
                 }
-                card = card.child(actions);
             }
             review.push(card);
         }
