@@ -18,8 +18,12 @@ async fn fixture() -> (tempfile::TempDir, Arc<Studio>) {
     let mut cfg = StudioConfig::default();
     cfg.harness.notifications = false;
     let s = Studio::open(dir.path(), cfg, tx).await.unwrap();
-    for job in s.background.lock().drain(..) {
+    let jobs = std::mem::take(&mut *s.background.lock());
+    for job in &jobs {
         job.abort();
+    }
+    for job in jobs {
+        let _ = job.await;
     }
     s.cfg.write().autopilot.enabled = true;
     s.cfg.write().autopilot.auto_approve_blueprints = true;
@@ -30,7 +34,7 @@ fn card(s: &Studio, prompt: &str, mut bp: FeatureBlueprint) -> (i64, String) {
     assert!(s.db.claim_backlog(id).unwrap());
     assert!(!s.db.claim_backlog(id).unwrap());
     let i =
-        s.db.create_linked_idea(prompt, prompt, "Full-Feature", None, None, Some(id))
+        s.db.create_linked_idea(prompt, prompt, "Full-Feature", None, None, Some(id), None)
             .unwrap()
             .unwrap();
     bp.title = prompt.lines().next().unwrap().into();

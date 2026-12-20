@@ -938,9 +938,12 @@ impl Studio {
             self.ideate(&prompt).await?;
             return Ok(None);
         }
-        let idea = self.db.create_linked_idea(&title_from(&prompt), &prompt, c.kind.label(), source.as_deref(),None,queued)?.context("Workflow creation failed")?;
+        let title = title_from(&prompt);
+        let idea = self.db
+            .create_linked_idea(&title, &prompt, c.kind.label(), source.as_deref(), None, queued, Some(&c))?
+            .context("Workflow creation failed")?;
         if queued.is_none() && source.is_none() {self.enroll_direct(&idea)?;}
-        self.emit(StudioEvent::IdeaCreated { idea: idea.clone(), title: title_from(&prompt) });
+        self.emit(StudioEvent::IdeaCreated { idea: idea.clone(), title });
         if let Err(err)=self.clone().plan(&idea, &c).await {
             self.record_plan_failure(&idea, &format!("{err:#}"))?;
             return Err(err);
@@ -1693,7 +1696,9 @@ impl Studio {
                 let c = router::classify(&format!("Feature request: {prompt}"), &["feature".to_owned()]);
                 anyhow::ensure!(c.kind == TaskKind::FullFeature, "Expected a feature plan");
                 let title = title_from(&prompt);
-                let Some(created) = self.db.create_idea_once(&title, &prompt, c.kind.label(), None, Some(&ticket))? else { return Ok(()); };
+                let Some(created) = self.db.create_linked_idea(
+                    &title, &prompt, c.kind.label(), None, Some(&ticket), None, Some(&c),
+                )? else { return Ok(()); };
                 self.enroll_direct(&created)?;
                 self.emit(StudioEvent::IdeaCreated { idea: created.clone(), title });
                 self.emit(StudioEvent::Classified { idea: Some(created.clone()), prompt, classification: c.clone() });
@@ -1774,6 +1779,7 @@ impl Studio {
                 tokio::spawn(self.clone().execute(idea.clone()));
             }
             GateDecision::EditConstraints { constraints } => {
+                let c = self.db.workflow_route(&row)?;
                 if let Some((ticket, expected)) = approval {
                     self.db.review_from_phone(&idea, ticket, expected, Some(&constraints.join("\n")))?;
                     self.emit(StudioEvent::Gate { idea: idea.clone(), state: GateState::Revising });
@@ -1783,7 +1789,6 @@ impl Studio {
                     self.db.claim_local_review(&idea,row.blueprint.as_ref().context("No draft")?,Some(&all))?;
                     self.emit(StudioEvent::Gate{idea:idea.clone(),state:GateState::Revising});
                 }
-                let c = router::classify(&row.prompt, &[]);
                 if let Err(e) = self.clone().plan(&idea, &c).await {
                     if let Some((ticket, _)) = approval {
                         self.db.meta_set(&format!("mags-plan-error:{idea}"), "failed")?;

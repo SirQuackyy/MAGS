@@ -13,6 +13,7 @@ mod planning;
 use crate::blueprint::{AssetKind, FeatureBlueprint, GateState};
 use crate::dag::{TaskNode, TaskStatus};
 use crate::roles::Role;
+use crate::router::Classification;
 use anyhow::{Context, Result};
 use parking_lot::Mutex;
 use rusqlite::{params, Connection, ErrorCode, OpenFlags, OptionalExtension};
@@ -397,11 +398,12 @@ impl Db {
     // must never launch a second orchestrator, including after an app restart.
     pub(crate) fn create_idea_once(&self, title: &str, prompt: &str, kind: &str,
                                   source: Option<&str>, ticket: Option<&str>) -> Result<Option<String>> {
-        self.create_linked_idea(title, prompt, kind, source, ticket, None)
+        self.create_linked_idea(title, prompt, kind, source, ticket, None, None)
     }
 
     pub(crate) fn create_linked_idea(&self, title: &str, prompt: &str, kind: &str,
-            source: Option<&str>, ticket: Option<&str>, backlog: Option<i64>) -> Result<Option<String>> {
+            source: Option<&str>, ticket: Option<&str>, backlog: Option<i64>,
+            route: Option<&Classification>) -> Result<Option<String>> {
         let slug = slugify(title, 32);
         let mut conn = self.conn.lock();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -420,8 +422,21 @@ impl Db {
         if let Some(n) = backlog {
             anyhow::ensure!(tx.execute("UPDATE backlog SET idea_id=?2,note='Preparing blueprint' WHERE id=?1 AND status='running' AND idea_id IS NULL",params![n,id])?==1,"Planning request changed");
         }
+        if let Some(route) = route {
+            tx.execute(
+                "INSERT INTO meta(key,value) VALUES(?1,?2)",
+                params![format!("workflow-route:{id}"), serde_json::to_string(route)?],
+            )?;
+        }
         tx.commit()?;
         Ok(Some(id))
+    }
+
+    pub(crate) fn workflow_route(&self, row: &IdeaRow) -> Result<Classification> {
+        match self.meta_get(&format!("workflow-route:{}", row.id))? {
+            Some(route) => Ok(serde_json::from_str(&route)?),
+            None => Ok(crate::router::classify_saved_workflow(&row.prompt, &row.kind)),
+        }
     }
 
     pub fn set_gate(&self, idea: &str, gate: GateState) -> Result<()> {

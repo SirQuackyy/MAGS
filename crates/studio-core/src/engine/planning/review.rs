@@ -95,7 +95,7 @@ impl Studio {
     pub(super) fn schedule_reassessment(self: &Arc<Self>, row: &IdeaRow, queue: Option<i64>) {
         let this = self.clone();
         let id = row.id.clone();
-        let class = router::classify(&row.prompt, &[]);
+        let route = self.db.workflow_route(row);
         if !self.autopilot.lock().revising.insert(id.clone()){return;}
         let key=id.clone();let owner=self.clone();
         let slot=crate::engine::slots::on_exit(move||{
@@ -104,7 +104,11 @@ impl Studio {
         });
         tokio::spawn(async move {
             let _slot=slot;
-            if let Err(err) = this.clone().plan_checked(&id, &class, true).await {
+            let result = match route {
+                Ok(class) => this.clone().plan_checked(&id, &class, true).await,
+                Err(err) => Err(err),
+            };
+            if let Err(err) = result {
                 this.log(
                     Level::Warn,
                     "autopilot",

@@ -83,12 +83,21 @@ async fn plan(fake: &mut FakeServer, root: &Path, prefix: &str, revised: bool) {
     )
     .await;
 
+    review(fake, root, prefix, [Role::UnitySystems, Role::QaTelemetry]).await;
+}
+
+async fn review<const N: usize>(
+    fake: &mut FakeServer,
+    root: &Path,
+    prefix: &str,
+    roles: [Role; N],
+) {
     let mut started = 0;
     let mut reviewed = std::collections::BTreeSet::new();
-    while reviewed.len() < 2 {
+    while reviewed.len() < roles.len() {
         let request = fake.recv().await;
         if request["method"] == "thread/start" {
-            assert!(started < 2);
+            assert!(started < roles.len());
             assert_eq!(request["params"]["cwd"], root.to_str().unwrap());
             started += 1;
             fake.reply(
@@ -101,14 +110,169 @@ async fn plan(fake: &mut FakeServer, root: &Path, prefix: &str, revised: bool) {
         }
         let prompt = request["params"]["input"][0]["text"].as_str().unwrap();
         assert!(prompt.contains("ADVERSARIAL CRITIQUE PASS"));
-        let role = [Role::UnitySystems, Role::QaTelemetry]
-            .into_iter()
+        let role = roles
+            .iter()
+            .copied()
             .find(|role| prompt.contains(&format!("as the {} agent", role.display_name())))
-            .expect("expected a Unity Systems or QA reviewer");
+            .expect("expected an independent reviewer");
         assert!(reviewed.insert(role));
         let turn = accept_turn(fake, &request).await;
         complete(fake, &turn, r#"{"findings":[]}"#).await;
     }
+}
+
+#[tokio::test]
+async fn scoped_routes_keep_their_blueprints_and_rejections_separate() {
+    timeout(Duration::from_secs(20), scoped_routes())
+        .await
+        .expect("Scoped route fixture timed out");
+}
+
+async fn scoped_routes() {
+    let (dir, studio) = fixture().await;
+    let root = dir.path().canonicalize().unwrap();
+    {
+        let mut config = studio.cfg.write();
+        config.autopilot.enabled = false;
+        config.codex.path = Some(root.join("no-provider-executable"));
+    }
+    let cfg = studio.cfg.read().clone();
+    let (client, mut fake) = pair();
+    studio.inject_server(client).await;
+
+    let code_prompt = "Fix the NullReferenceException in SaveManager when loading slot 2";
+    let code_review = async {
+        start(&mut fake, "code-plan", |path| assert_eq!(path, root)).await;
+        let request = fake.recv().await;
+        let prompt = request["params"]["input"][0]["text"].as_str().unwrap();
+        assert!(prompt.contains("classified as Code-Only"));
+        assert!(prompt.contains("): unity-systems, qa-telemetry."));
+        assert!(prompt.contains(code_prompt));
+        let turn = accept_turn(&mut fake, &request).await;
+        complete(
+            &mut fake,
+            &turn,
+            &serde_json::to_string(&blueprint(false)).unwrap(),
+        )
+        .await;
+        review(
+            &mut fake,
+            &root,
+            "code",
+            [Role::UnitySystems, Role::QaTelemetry],
+        )
+        .await;
+    };
+    let (id, ()) = tokio::join!(
+        studio.clone().submit(code_prompt.into(), vec![], None),
+        code_review
+    );
+    let code = id.unwrap().unwrap();
+
+    // Prompt alone routes to Full Feature. The issue label intentionally
+    // scopes it to asset work and adds Audio to the suggested roles.
+    let asset_prompt = "Produce a lantern prop mesh for the inventory system";
+    let asset_review = async {
+        start(&mut fake, "asset-plan", |path| assert_eq!(path, root)).await;
+        let request = fake.recv().await;
+        let prompt = request["params"]["input"][0]["text"].as_str().unwrap();
+        assert!(prompt.contains("classified as Asset-Only"));
+        assert!(prompt.contains("): 3d-modeling, audio-sound."));
+        assert!(prompt.contains(asset_prompt));
+        let mut card = sample();
+        card.tasks
+            .retain(|task| matches!(task.id.as_str(), "hook" | "qa"));
+        card.tasks[0].produces_assets = vec![card.assets[0].id.clone()];
+        card.tasks[1].deps = vec!["hook".into()];
+        let turn = accept_turn(&mut fake, &request).await;
+        complete(&mut fake, &turn, &serde_json::to_string(&card).unwrap()).await;
+        review(
+            &mut fake,
+            &root,
+            "asset",
+            [Role::UnitySystems, Role::QaTelemetry, Role::Modeling3d],
+        )
+        .await;
+    };
+    let (id, ()) = tokio::join!(
+        studio
+            .clone()
+            .submit(asset_prompt.into(), vec!["audio".into()], None),
+        asset_review
+    );
+    let asset = id.unwrap().unwrap();
+
+    for (id, kind, request) in [
+        (&code, crate::router::TaskKind::CodeOnly, code_prompt),
+        (&asset, crate::router::TaskKind::AssetOnly, asset_prompt),
+    ] {
+        let row = studio.db.idea(id).unwrap().unwrap();
+        assert_eq!(row.kind, kind.label());
+        assert_eq!(row.prompt, request);
+        assert_eq!(row.gate, GateState::AwaitingApproval);
+        assert!(studio.db.tasks(id).unwrap().is_empty());
+    }
+    studio
+        .clone()
+        .decide_gate(
+            code.clone(),
+            GateDecision::Reject {
+                reason: "Handled by a separate change.".into(),
+            },
+        )
+        .await
+        .unwrap();
+
+    studio.shutdown().await;
+    drop(studio);
+    let (restored, _events) = reopen(&root, cfg).await;
+    let (client, mut fake) = pair();
+    restored.inject_server(client).await;
+    let constraint = "Deliver a mesh only. Keep inventory code unchanged.";
+    let revise = async {
+        let mut card = restored
+            .db
+            .idea(&asset)
+            .unwrap()
+            .unwrap()
+            .blueprint
+            .unwrap();
+        card.summary = constraint.into();
+        start(&mut fake, "asset-revision", |path| assert_eq!(path, root)).await;
+        let request = fake.recv().await;
+        let prompt = request["params"]["input"][0]["text"].as_str().unwrap();
+        assert!(prompt.contains("classified as Asset-Only"));
+        assert!(prompt.contains("): 3d-modeling, audio-sound."));
+        assert!(prompt.contains(constraint));
+        let turn = accept_turn(&mut fake, &request).await;
+        complete(&mut fake, &turn, &serde_json::to_string(&card).unwrap()).await;
+        review(
+            &mut fake,
+            &root,
+            "asset-revised",
+            [Role::UnitySystems, Role::QaTelemetry, Role::Modeling3d],
+        )
+        .await;
+    };
+    let (revision, ()) = tokio::join!(
+        restored.clone().decide_gate(
+            asset.clone(),
+            GateDecision::EditConstraints {
+                constraints: vec![constraint.into()]
+            },
+        ),
+        revise
+    );
+    revision.unwrap();
+    let code = restored.db.idea(&code).unwrap().unwrap();
+    let asset = restored.db.idea(&asset).unwrap().unwrap();
+    assert_eq!(code.gate, GateState::Rejected);
+    assert_eq!(asset.gate, GateState::AwaitingApproval);
+    assert_eq!(asset.blueprint.unwrap().constraints, [constraint]);
+    assert_eq!(restored.db.ideas().unwrap().len(), 2);
+    assert!(restored.db.tasks(&code.id).unwrap().is_empty());
+    assert!(restored.db.tasks(&asset.id).unwrap().is_empty());
+    assert!(restored.worktrees.list().unwrap().is_empty());
 }
 
 fn put(root: &Path, path: &str, text: &str) {

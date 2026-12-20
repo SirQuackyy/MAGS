@@ -172,6 +172,18 @@ pub fn classify(prompt: &str, labels: &[String]) -> Classification {
     classify_opts(prompt, labels, false)
 }
 
+/// Rebuild the planning route from the saved workflow kind. Issue labels and
+/// explicit feature requests can override what the prompt alone would suggest.
+pub(crate) fn classify_saved_workflow(prompt: &str, kind: &str) -> Classification {
+    let label = match kind {
+        "Code-Only" => "code-only",
+        "Asset-Only" => "asset",
+        "Full-Feature" => "feature",
+        _ => return classify(prompt, &[]),
+    };
+    classify(prompt, &[label.to_owned()])
+}
+
 /// Like [`classify`]; with `quick_auto`, prompts that [`looks_like_quick_edit`] route to Quick Edit too.
 pub fn classify_opts(prompt: &str, labels: &[String], quick_auto: bool) -> Classification {
     // Keep ordered drafts on the blueprint path, even if quick edits are automatic.
