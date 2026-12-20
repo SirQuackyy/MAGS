@@ -163,7 +163,7 @@ fn reviewed_file(root: &Path, rel: &str, limit: u64, optional: bool) -> Result<O
     if body.starts_with(b"version https://git-lfs.github.com/spec/v1") {
         bail!("Download the Git LFS asset before reviewing: {rel}");
     }
-    let hash = format!("{:x}", Sha256::digest(&body));
+    let hash = Sha256::digest(&body).iter().map(|byte| format!("{byte:02x}")).collect();
     Ok(Some((body, hash)))
 }
 
@@ -361,7 +361,7 @@ impl StudioApp {
         let ui = &self.physfx;
         let busy = active.as_ref().and_then(|studio| ui.pending.get(&studio.paths.root).copied());
         let target = active.as_ref().filter(|_| busy.is_none()).map(|studio| ProjectAction::capture(self, studio));
-        let mut run_button = |id: &'static str, title: &'static str, color: u32, run: fn(&mut Self, ProjectAction, &mut Context<Self>)| {
+        let run_button = |id: &'static str, title: &'static str, color: u32, run: fn(&mut Self, ProjectAction, &mut Context<Self>)| {
             match target.clone() {
                 Some(project) => primary(id, title, color).on_click(cx.listener(move |app, _, _, cx| {
                     run(app, project.clone(), cx);
