@@ -22,7 +22,7 @@ use crate::widgets::{
     theme::{ACCENT, MUTED, OK, WARN},
     TextInput,
 };
-use gpui::{Context, Entity};
+use gpui::{Context, Entity, Subscription};
 use std::sync::{Arc, Weak};
 use studio_core::engine::Studio;
 
@@ -68,6 +68,7 @@ pub(in crate::app::editor) struct Form {
     scope: Scope,
     key: Arc<()>,
     fields: Vec<Entry>,
+    observers: Vec<Subscription>,
     show_options: bool,
     access_role: Option<studio_core::Role>,
     access_visit: Option<Arc<access::Visit>>,
@@ -141,9 +142,12 @@ impl Form {
     pub(in crate::app::editor) fn tray(&self, cx: &Context<StudioApp>) -> Value {
         json!({"valid":self.payload(cx).is_ok(),"preview":self.shown.as_deref()==Some(r#"{"name":"LanternDash"}"#),"rows":self.fields.len()})
     }
+    #[cfg(debug_assertions)]
+    pub(in crate::app::editor) fn catalog_preview(&self, cx: &Context<StudioApp>) -> Value {
+        json!({"payload":self.payload(cx).ok(),"shown":self.shown,"options":self.show_options})
+    }
     fn new(scope: Scope, spec: &'static Schema, cx: &mut Context<StudioApp>) -> Self {
         let mut fields = vec![];
-        let key = Arc::new(());
         for (required, names) in [(true, spec.required), (false, spec.optional)] {
             for name in names.split_ascii_whitespace().filter(|n| *n != "-") {
                 // Pagination credentials belong only in the provider session.
@@ -159,8 +163,26 @@ impl Form {
                             || matches!(contracts::kind(schema), "array" | "object" | "JSON"),
                     )
                 });
+                fields.push(Entry {
+                    name,
+                    required,
+                    input,
+                });
+            }
+        }
+        let show_options = spec.required == "-"
+            && required::groups(spec.id, |_| None).is_empty()
+            && !fields.iter().any(|field| required::selector(spec.id, field.name));
+        Self::bind(scope, fields, show_options, cx)
+    }
+
+    fn bind(scope: Scope, fields: Vec<Entry>, show_options: bool, cx: &mut Context<StudioApp>) -> Self {
+        let key = Arc::new(());
+        let observers = fields
+            .iter()
+            .map(|entry| {
                 let observed = Arc::downgrade(&key);
-                cx.observe(&input, move |app, _, cx| {
+                cx.observe(&entry.input, move |app, _, cx| {
                     if let Some(form) = app
                         .editor
                         .tool_form
@@ -183,19 +205,14 @@ impl Form {
                         cx.notify();
                     }
                 })
-                .detach();
-                fields.push(Entry {
-                    name,
-                    required,
-                    input,
-                });
-            }
-        }
+            })
+            .collect();
         Self {
             scope,
             key,
             fields,
-            show_options: spec.required == "-",
+            observers,
+            show_options,
             access_role: None,
             access_visit: None,
             access_controls: Arc::new(()),
@@ -209,6 +226,13 @@ impl Form {
             preview_key: Arc::new(()),
             note: "",
         }
+    }
+
+    pub(in crate::app::editor) fn reconnect(self, cx: &mut Context<StudioApp>) -> Self {
+        // Keep the input entities and their edit history. The previous form,
+        // including its asynchronous work and access visit, loses its key.
+        drop(self.observers);
+        Self::bind(self.scope, self.fields, self.show_options, cx)
     }
 
     fn read(&self, entry: &Entry, cx: &Context<StudioApp>) -> Result<Option<Value>, String> {
@@ -263,6 +287,19 @@ impl Form {
         }
         if choices.is_empty() {
             item = item.child(entry.input.clone());
+            #[cfg(debug_assertions)]
+            if self.scope.tool == "ai_tree_check" && entry.name == "path"
+                && favorite_check::catalog::conditional()
+            {
+                item = item.relative().child(gpui::canvas(|_, _, _| {}, {
+                    let app = cx.weak_entity();
+                    move |bounds, _, _, cx| {
+                        if let Some(app) = app.upgrade() {
+                            app.read(cx).editor.lab_targets.borrow_mut().insert("catalog-path", bounds);
+                        }
+                    }
+                }).absolute().top_0().left_0().size_full());
+            }
             if self.scope.tool != "shader_preview" || entry.name != "material" {
                 item = item.children(self.project_file(app, i, entry, cx));
             }
@@ -283,6 +320,12 @@ impl Form {
                 );
                 #[cfg(debug_assertions)]
                 let choice = match (self.scope.tool, entry.name, value.as_str()) {
+                    ("ai_tree_check", "catalog", "true" | "false")
+                        if favorite_check::catalog::conditional() =>
+                    {
+                        let mark = if value == "true" { "catalog-true" } else { "catalog-false" };
+                        routes::measure_tool(mark, true, choice, cx)
+                    }
                     ("ability_design", "action", "template") => favorite_check::access::target("access-template", choice, cx),
                     ("ability_design", "action", "save") => favorite_check::access::target("access-save", choice, cx),
                     ("sfx_generate", "preset", "coin") => favorite_check::sound::target("fx-coin", choice, cx),

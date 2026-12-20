@@ -1771,6 +1771,10 @@ impl StudioApp {
                 e.release();
                 next.journal = std::mem::take(&mut e.journal);
                 next.panel = e.panel;
+                if visible {
+                    next.tool_detail = e.tool_detail;
+                    next.tool_form = e.tool_form.take().map(|form| form.reconnect(cx));
+                }
             }
             next.legacy = e.legacy;
             next.layout_root = Self::project_layout_root(&next, studio.as_ref())

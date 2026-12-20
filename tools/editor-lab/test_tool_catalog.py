@@ -2,7 +2,7 @@
 import json
 import unittest
 
-from tool_catalog import catalog, verify
+from tool_catalog import CONDITIONAL, catalog, verify
 
 
 class CatalogTests(unittest.TestCase):
@@ -30,3 +30,25 @@ class CatalogTests(unittest.TestCase):
                       [self.row(still=False), done], [self.row(pinPainted=False), done]]:
             with self.subTest(lines=lines), self.assertRaises(ValueError):
                 verify(lines, self.expected)
+
+    def test_conditional_states_are_ordered_and_require_fresh_paint(self):
+        steps = [
+            "MAGS_CATALOG_CONDITIONAL " + json.dumps(dict(
+                target=target, path=path, canPreview=ready, shown=shown, still=True
+            ))
+            for target, path, ready, shown in CONDITIONAL
+        ]
+        done = "MAGS_CATALOG_DONE"
+        good = [self.row(), *steps, done]
+        verify(good, self.expected, conditional=True)
+        with self.assertRaises(ValueError):
+            verify(good, self.expected)
+        for bad in (
+            [self.row(), *steps[:-1], done],
+            [self.row(), steps[1], steps[0], *steps[2:], done],
+            [*good, steps[0]],
+            [self.row(), steps[0], steps[1], steps[2].replace('"path": false', '"path": true'),
+             *steps[3:], done],
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                verify(bad, self.expected, conditional=True)

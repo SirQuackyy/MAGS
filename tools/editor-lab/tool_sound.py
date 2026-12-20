@@ -123,7 +123,7 @@ def binary_pin(binary):
 
 
 def prepare(out, capture, hold, *, phase="sound"):
-    need(phase in ("sound", "catalog"), "Unsupported offline replay")
+    need(phase in ("sound", "catalog", "catalog-conditional"), "Unsupported offline replay")
     need(500 <= hold <= 10000 and not os.path.lexists(out) and out.parent.is_dir()
          and out == out.resolve(), "Use a new output and a 500–10000 ms hold")
     image = file(capture, 16 << 20)
@@ -132,7 +132,8 @@ def prepare(out, capture, hold, *, phase="sound"):
     out.mkdir(mode=0o700)
     lab = out / "Project"
     (lab / "Assets").mkdir(parents=True)
-    for name in (".mags-disposable", f".mags-{phase}-lab"):
+    marker = "catalog" if phase == "catalog-conditional" else phase
+    for name in (".mags-disposable", f".mags-{marker}-lab"):
         (lab / name).touch(exist_ok=False)
     frame = lab / "Library/AgentBridge/shots/snapshot.png"
     frame.parent.mkdir(parents=True)
