@@ -1,8 +1,8 @@
 # MAGS desktop overhaul checklist
 
-**14–19 December 2026 · engine-redesign · local development**
+**14–20 December 2026 · engine-redesign · local development**
 
-The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 129 locally verified and 46 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
+The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 130 locally verified and 45 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
 
 The reference is the graphite and cobalt design. Keep Studio as the default layout inside the flagged editor and preserve the current shell until parity. Place the user’s current work in the center. Put navigation and inputs on the left, properties and decisions on the right, and related files, diagnostics or timing underneath. Use the same project, selection and revision when moving between them.
 
@@ -16,9 +16,9 @@ The table counts each action group once. A group can need several platform or de
 | Home, workflows, Merge and Quick Edit | M10, M11, M13 | 14 of 17 | 3 | 82% |
 | Workspace, conflicts, cloud and Companion | M17, M18, M19, M20, M21 | 19 of 26 | 7 | 73% |
 | Baseline, Unity connection, Scene transport and Play | M00, M01, M02, M03, M04 | 9 of 15 | 6 | 60% |
-| Editor state, layouts, authoring, keyboard and QA | M05, M05K, M06, M07, M08, M08K, M09, M09K | 30 of 46 | 16 | 65% |
+| Editor state, layouts, authoring, keyboard and QA | M05, M05K, M06, M07, M08, M08K, M09, M09K | 31 of 46 | 15 | 67% |
 | Build Profiles, acceptance and rollout | M22, M23, M24 | 9 of 14 | 5 | 64% |
-| **Total** | **28 milestones** | **129 of 175** | **46** | **73.7%** |
+| **Total** | **28 milestones** | **130 of 175** | **45** | **74.3%** |
 
 ## Phone and desktop
 
@@ -421,7 +421,7 @@ Ctrl and Cmd Undo and Redo dispatched to Unity. Scene tool selection, session co
 - [x] Use F2 in Hierarchy and Project. Exercise draft cancellation and Unity Undo for a prefab, then use Return and Escape during a Project asset move review.
 - [x] In the Mac lab, align the saved Pier to a fresh Scene frame using Ctrl+Shift+F and Cmd+Shift+F. Check one Unity Undo per action, pose and dirty-state restoration, and no writes from Inspector focus, held keys or IME input.
 - [x] Exercise Ctrl and Cmd New/Open Scene in GPUI with a scripted modern Editor. Check explicit cancellation, bounded dialog requests and refusal on the older bridge.
-- [ ] Verify Unity's actual scene picker and all-scenes Save, Discard and Cancel flows, including reimport and activation changes. P193 exercised Unity's Open picker and both dirty scenes. Cancel retained the in-memory edits, Don't Save preserved the saved hashes, and Save persisted both edits after a fresh launch. P195 refused a target changed during the native prompt, reimported it with unchanged bytes and separately rejected a stale active-scene request. Activation while the native modal is already open remains untested. See [P193](ledger.md#save-discard-or-cancel-across-two-dirty-scenes--p193) and [P195](ledger.md#reject-a-changed-scene-target-and-an-outdated-active-scene--p195).
+- [x] Verify Unity's actual scene picker and all-scenes Save, Discard and Cancel flows, including reimport and activation changes. P193 exercised Unity's Open picker and both dirty scenes. Cancel retained the in-memory edits, Don't Save preserved the saved hashes, and Save persisted both edits after a fresh launch. P195 refused a target changed during the native prompt, reimported it with unchanged bytes and separately rejected a stale active-scene request. P292 queued activation while the actual native dirty-scene prompt was visible. Unity deferred activation until Cancel, then activated Harbour with both dirty objects and all scene files preserved. See [P193](ledger.md#save-discard-or-cancel-across-two-dirty-scenes--p193), [P195](ledger.md#reject-a-changed-scene-target-and-an-outdated-active-scene--p195) and [P292](ledger.md#queue-scene-activation-while-the-native-save-prompt-is-open--p292).
 - [ ] Finish every scene action behind Q W E R T Y, pivot and global/local controls, clipboard types, selection and snapping.
 - [x] Invoke Unity’s Edit menu after one bridge transaction. Observe the selected angle and dirty flag in MAGS through Undo, Redo and save without reselection.
 - [ ] Test a new edit after Undo, Ctrl+Y on Windows/Linux and no writes in wrong focus. Repeat menu history with an active native drag.
@@ -636,7 +636,7 @@ A fresh local merge then showed the exact non-collider lantern moving from (0°,
 
 Each of the 191 tools has a short “What to check” guide. The palette also searches those guides when names and aliases find no match. Try “joint weights” for the mesh auditor or “clipped subtitle” for localization QA. “Stack trace” retains the original Unity Console route. The guide describes what to inspect and makes no claim about the result.
 
-Secondary tool docks offer the owning controls, favorites and related panels for all 65 pinnable destinations. These routes cover 190 registered tools. Home retains the remaining tool. Specialized docks show local results for Lighting, Materials, VFX, Cutscenes, Music, Surface Audio, Terrain, Scene Dressing, Store Kit, Golden tests, Accessibility, Soak, Heatmaps, Crashes, and Credits. Signed fixtures exercised two crash stacks and the Credits proposal and original beside Scene with another tool in view. The signed Mac paint sweep covered 528 combinations across 66 destinations. See P280, P282 and P283 in the [ledger](ledger.md). P276 used native input against Unity 6000.5.10f1 to switch the Accessibility simulation beside live Scene and Golden tests. Opening a panel never executes its tool. Route coverage alone does not verify every tool’s inputs or outputs. P208 verified opening and closing the paired Materials preview alongside Lighting and Scene after a cold restart. The fixture showed the empty state.
+Secondary tool docks offer the owning controls, favorites and related panels for all 65 pinnable destinations. These routes cover 190 registered tools. Home retains the remaining tool. Specialized docks show local results for Lighting, Materials, VFX, Cutscenes, Music, Surface Audio, Terrain, Scene Dressing, Store Kit, Golden tests, Accessibility, Soak, Heatmaps, Crashes, and Credits. Signed fixtures exercised two crash stacks and the Credits proposal and original beside Scene with another tool in view. The signed Mac paint sweep covered 528 combinations across 66 destinations. See P280, P282 and P283 in the [ledger](ledger.md). P276 used native input against Unity 6000.5.10f1 to switch the Accessibility simulation beside live Scene and Golden tests. Opening a panel never executes its tool. Route coverage alone does not verify every tool’s inputs or outputs. P208 verified opening and closing the paired Materials preview alongside Lighting and Scene after a cold restart. The fixture showed the empty state. P288 verified the recorded Build Profiles diagnostics for Android and P289 verified Coverage gap navigation with distinct source files, both through signed Mac input beside Scene.
 
 Tools on iPhone now uses the same 66 destinations and 191 tool IDs. The workspace directory supplies role forms. A panel can suggest files by format, open the checkpoint preview, and prepare a contextual plan. Restricted tools remain restricted.
 

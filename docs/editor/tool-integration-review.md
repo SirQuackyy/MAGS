@@ -453,7 +453,7 @@ Start from assembly or dependency. Keep module graph and constraint violations i
 
 #### Coverage · `coverage`
 
-Start from class, system or candidate SHA. Keep coverage map and missing cases in view. Inspector covers test generator inputs and evidence.
+Start from class, system or candidate SHA. Keep coverage map and missing cases in view. Inspector covers test generator inputs and evidence. P289 verified native local analysis and the two high-risk type-to-source switches beside Scene. The dock labels measured line coverage unavailable for the static scan.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
@@ -464,7 +464,7 @@ Start from class, system or candidate SHA. Keep coverage map and missing cases i
 
 #### Upgrades · `upgrades`
 
-Start from package or save schema. Keep version and migration diff in view. Inspector covers compatibility, backup and rollback.
+Start from package or save schema. Keep version and migration diff in view. Inspector covers compatibility, backup and rollback. P290 verified native switching between two saved Editor migrations and two dependency candidates beside the saved Scene. The dock distinguishes manual review from a safe candidate. Registry queries, installations and migrations remain with the full controls.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
@@ -631,7 +631,7 @@ Start from release candidate. Keep readiness by revision and target in view. Ins
 
 #### Ship & publish · `ship`
 
-Start from build profile or platform. Keep scene list, artifacts and build history in view. Inspector covers runner, modules, signing and explicit publish plan.
+Start from build profile or platform. Keep scene list, artifacts and build history in view. Inspector covers runner, modules, signing and explicit publish plan. Signed Mac input in P288 switched to Android and opened the last build, support, signing and scene-order views beside Golden Tests and Scene without changing the tracked fixture.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
@@ -668,7 +668,7 @@ Draft generation prepares an unsaved candidate. The dock shows the exact Markdow
 
 #### Localization · `localization`
 
-Start from string table, locale or screen. Keep language comparison and overflow captures in view. Inspector covers missing entries, RTL and fallback. The signed desktop draft preview compares measured MAGS text wrapping at two widths and three subtitle limits. Smart-string fit depends on runtime values. Unity typography is still open.
+Start from string table, locale or screen. Keep language comparison and overflow captures in view. Inspector covers missing entries, RTL and fallback. The signed desktop draft preview compares measured MAGS text wrapping at two widths and three subtitle limits. Smart-string fit depends on runtime values. Unity typography is still open. P291 verified locale selection, flagged-first ordering and previous/next proposal navigation in the signed Mac dock with Scene visible. All saved proposal records and project files were preserved.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
