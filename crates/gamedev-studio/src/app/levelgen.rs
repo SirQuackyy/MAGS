@@ -1,17 +1,20 @@
 //! Levels tab: generate a layout (BSP / cave / WFC / 3D graybox) with a seed, preview it as a
 //! coloured grid with its pacing curve, regenerate, and build it in Unity through the bridge
-//! (`level_build`) into `Assets/_Project/Scenes/Levels/<Name>.unity`.
+//! (`level_build_new`) into `Assets/_Project/Scenes/Levels/<Name>.unity`.
 
 use super::StudioApp;
 use super::editor::PreviewScope;
 use crate::backend::Backend;
 use crate::widgets::{button, chip, primary, theme::*, TextInput};
-use anyhow::{bail, Result};
+use anyhow::{bail, ensure, Context as _, Result};
 use gpui::{canvas, div, point, prelude::*, px, rgb, size, Bounds, Context, Div, Entity,
     FocusHandle, Pixels, SharedString, Stateful, Window};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+#[cfg(test)]
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
+use studio_core::editor_session::EditorSession;
 use studio_core::events::{Level, StudioEvent};
 use studio_core::levelgen::{self, grid::Terrain, DifficultyCurve, GenParams, LevelKind, Layout, MarkerKind, RoomRole};
 use studio_core::unity::{CallOptions, UnityBridge};
@@ -258,6 +261,7 @@ impl StudioApp {
             .child(sections.panel("Build in Unity")
                 .child(crate::app::desk::caption("Scene name"))
                 .child(ui.name.clone())
+                .child(crate::app::desk::caption("Use a new name. Builds open a new scene and save its reviewed map in Project."))
                 .child(crate::app::desk::caption("Build mode"))
                 .child(modes)
                 .child(
@@ -266,7 +270,7 @@ impl StudioApp {
                     .flex_wrap()
                     .gap_1()
                     .when(can_build, |d| {
-                        d.child(primary("lg-build", format!("Build Scenes/Levels/{stem}.unity"), OK).on_click(cx.listener(move |this, _, _, cx| this.build_level(revision, cx))))
+                        d.child(primary("lg-build", format!("Build new Scenes/Levels/{stem}.unity"), OK).on_click(cx.listener(move |this, _, _, cx| this.build_level(revision, cx))))
                     })
                     .when_some(ascii, |d, text| {
                         d.child(button("lg-copy", "Copy ASCII", ACCENT).on_click(cx.listener(move |_, _, _, cx| {
@@ -471,18 +475,35 @@ fn layout_view(l: &Layout, map: Div) -> impl IntoElement {
         }))
 }
 
-/// Write the layout into the project and build it through the bridge (explicit click only).
+/// Build exactly the reviewed layout in an unused destination (explicit click only).
 pub async fn build_in_unity(b: Arc<Backend>, root: PathBuf, layout: Layout, stem: String, mode: &'static str) -> Result<()> {
-    let bridge = UnityBridge::new(&root, b.config().unity.editor_path.clone());
-    if !bridge.is_online() {
-        bail!("Unity is not connected — open the project in the Editor, then build again");
+    let root = root.canonicalize()?;
+    let session = EditorSession::attach(&root).await
+        .context("Connect the matching Unity Editor before building a level")?;
+    if !session.supports("level_new_destination") || !session.supports("level_build_new") {
+        bail!("Update AgentBridge in this project to build a new level from MAGS. The map preview is still available.");
     }
-    let json_rel = format!("Assets/_Project/Levels/{stem}.level.json");
-    write_layout(&root, &json_rel, &layout)?;
+    session.reconcile_pending_writes()?;
+    let bridge = UnityBridge::new(&root, None);
+    let mut opts = CallOptions { timeout: Duration::from_secs(8), role: "studio".into(), allow_batch: false };
+    let ready = bridge.call_live("level_new_destination", serde_json::json!({ "stem": stem }), &opts)
+        .await?.into_result()?;
     let scene = format!("Assets/_Project/Scenes/Levels/{stem}.unity");
-    let opts = CallOptions { timeout: Duration::from_secs(600), role: "studio".into(), allow_batch: false };
-    let args = serde_json::json!({ "layout": layout, "mode": mode, "name": "Level", "scenePath": scene });
-    let r = bridge.call("level_build", args, &opts).await?.into_result()?;
+    let json_rel = format!("Assets/_Project/Levels/{stem}.level.json");
+    ensure!(ready["scene"] == scene && ready["layout"] == json_rel, "Unity reported another build destination");
+    let epoch = ready["editorEpoch"].as_str().filter(|epoch| !epoch.is_empty())
+        .context("Unity did not identify the level build session")?;
+    session.validate().context("Unity changed before the build. Reconnect and review the destination")?;
+    opts.timeout = Duration::from_secs(600);
+    let args = serde_json::json!({ "layout": layout, "mode": mode, "stem": stem, "editorEpoch": epoch });
+    let r = bridge.call_interactive("level_build_new", args, &opts).await
+        .context("Level build unconfirmed. Check the destination in Unity and reconnect for the original receipt.")?
+        .into_result()?;
+    ensure!(r["saved"] == true && r["scene"] == scene, "Unity did not confirm the reviewed scene was saved");
+    if r["layout"] != json_rel {
+        let reason = r["layoutError"].as_str().unwrap_or("Unity returned no saved map");
+        bail!("{scene} was saved, but the level map was not confirmed: {reason}");
+    }
     let unreachable = r.pointer("/navmesh/unreachable").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
     let nav = match r.pointer("/navmesh/ok").and_then(|v| v.as_bool()) {
         Some(true) => "NavMesh: every marker reachable".to_string(),
@@ -494,6 +515,7 @@ pub async fn build_in_unity(b: Arc<Backend>, root: PathBuf, layout: Layout, stem
     Ok(())
 }
 
+#[cfg(test)]
 fn write_layout(root: &Path, rel: &str, layout: &Layout) -> Result<()> {
     let path = root.join(rel);
     if let Some(dir) = path.parent() {

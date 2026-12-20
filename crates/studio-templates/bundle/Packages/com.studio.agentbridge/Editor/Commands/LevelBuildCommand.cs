@@ -26,8 +26,126 @@ namespace Studio.AgentBridge
         const int MaxCells = 40000;
         static readonly string[] Kinds = { "floor", "wall", "ramp", "hazard", "spawn", "goal", "enemy", "pickup", "door", "water" };
 
+        const string SceneFolder = "Assets/_Project/Scenes/Levels";
+        const string LayoutFolder = "Assets/_Project/Levels";
+
+        sealed class Destination
+        {
+            public readonly string Assets, Scene, Layout;
+            public Destination(string stem)
+            {
+                Assets = SceneFolder + "/" + stem;
+                Scene = Assets + ".unity";
+                Layout = LayoutFolder + "/" + stem + ".level.json";
+            }
+        }
+
+        static Destination CheckNewDestination(JObject args)
+        {
+            if (EditorApplication.isPlayingOrWillChangePlaymode)
+                throw new CliException("exit Play Mode before building a level");
+            string stem = CliArgs.RequireStr(args, "stem");
+            if (stem.Length > 100 || !stem.All(c => (c >= 'A' && c <= 'Z') ||
+                (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'))
+                throw new CliException("choose a level name with up to 100 letters, numbers or underscores");
+            for (int i = 0; i < SceneManager.sceneCount; i++)
+                if (SceneManager.GetSceneAt(i).isDirty)
+                    throw new CliException("save or close unsaved Unity scenes before building a new level");
+            var destination = new Destination(stem);
+            foreach (string path in new[] { destination.Scene, destination.Layout, destination.Assets })
+                RequireUnusedDestination(path);
+            return destination;
+        }
+
+        static FileAttributes? Attributes(string path)
+        {
+            try { return File.GetAttributes(path); }
+            catch (FileNotFoundException) { return null; }
+            catch (DirectoryNotFoundException) { return null; }
+        }
+
+        static void RequireUnusedDestination(string assetPath)
+        {
+            string file = ProjectPaths.Full(assetPath);
+            string parent = ProjectPaths.Root;
+            string[] parts = assetPath.Split('/');
+            foreach (string part in parts.Take(parts.Length - 1))
+            {
+                parent = Path.Combine(parent, part);
+                if (Attributes(parent) is FileAttributes flags &&
+                    ((flags & FileAttributes.ReparsePoint) != 0 || (flags & FileAttributes.Directory) == 0))
+                    throw new CliException("level destinations must use project folders without links");
+            }
+            if (Attributes(file).HasValue || Attributes(file + ".meta").HasValue
+                || !string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(assetPath, AssetPathToGUIDOptions.OnlyExistingAssets)))
+                throw new CliException(assetPath + " already exists. Choose a new level name to keep both builds.");
+        }
+
+        [CliCommand("level_new_destination", Description = "Check the unused destinations for a new level scene and layout.")]
+        public static object NewDestination(JObject args)
+        {
+            var destination = CheckNewDestination(args);
+            return new { editorEpoch = Bridge.Epoch, scene = destination.Scene, layout = destination.Layout };
+        }
+
+        [CliCommand("level_build_new", Description = "Build a new level scene and save its exact reviewed layout in the attached Unity Editor.")]
+        public static object BuildNew(JObject args)
+        {
+            if (CliArgs.Str(args, "editorEpoch") != Bridge.Epoch)
+                throw new CliException("Unity reconnected. Review the level destination and try again.");
+            var destination = CheckNewDestination(args);
+            var layout = args["layout"] as JObject ?? throw new CliException("layout (object) is required");
+            string json = layout.ToString(Newtonsoft.Json.Formatting.Indented) + "\n";
+            if (System.Text.Encoding.UTF8.GetByteCount(json) > 1024 * 1024)
+                throw new CliException("layout exceeds the 1 MiB saved level limit");
+            var result = Build(new JObject
+            {
+                ["layout"] = layout.DeepClone(),
+                ["mode"] = CliArgs.Str(args, "mode", "blockout"),
+                ["name"] = "Level",
+                ["scenePath"] = destination.Scene,
+                ["replace"] = false,
+                ["force"] = false,
+            }, destination);
+            if ((string)result["scene"] != destination.Scene || (bool?)result["saved"] != true)
+                throw new CliException("Unity did not save the new level scene. Inspect the current scene before retrying.");
+            try
+            {
+                PublishLayout(destination.Layout, json);
+                result["layout"] = destination.Layout;
+            }
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is CliException)
+            {
+                result["layoutError"] = error.Message;
+            }
+            return result;
+        }
+
+        static void PublishLayout(string path, string json)
+        {
+            RequireUnusedDestination(path);
+            string folder = Path.GetDirectoryName(path).Replace('\\', '/');
+            AssetFolders.Ensure(folder);
+            string destination = ProjectPaths.Full(path);
+            string staged = Path.Combine(Path.GetDirectoryName(destination), "." + Guid.NewGuid().ToString("N") + ".tmp");
+            try
+            {
+                using (var file = new FileStream(staged, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                using (var writer = new StreamWriter(file, new System.Text.UTF8Encoding(false)))
+                    writer.Write(json);
+                File.Move(staged, destination);
+            }
+            finally
+            {
+                if (File.Exists(staged)) File.Delete(staged);
+            }
+            AssetDatabase.ImportAsset(path);
+        }
+
         [CliCommand("level_build", Description = "Build a generated level layout as 3D blockout/ProBuilder geometry or a 2D Tilemap and check marker reachability on a temporary NavMesh.")]
-        public static object Run(JObject args)
+        public static object Run(JObject args) => Build(args, null);
+
+        static JObject Build(JObject args, Destination destination)
         {
             if (!(args["layout"] is JObject layoutJson)) throw new CliException("layout (object) is required");
             LevelLayout layout = LevelLayout.Parse(layoutJson);
@@ -63,6 +181,8 @@ namespace Studio.AgentBridge
                     if (open.isDirty && open.path != scenePath && !CliArgs.Bool(args, "force", false))
                         throw new CliException($"scene '{(string.IsNullOrEmpty(open.path) ? open.name : open.path)}' has unsaved changes; save it first or pass force:true to discard them");
                 }
+                if (destination != null)
+                    RequireUnusedDestination(scenePath);
                 if (File.Exists(ProjectPaths.Full(scenePath)))
                 {
                     if (SceneManager.GetActiveScene().path != scenePath) EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
@@ -82,6 +202,7 @@ namespace Studio.AgentBridge
             }
 
             var settings = new BlockoutBuilder.Settings { CellSize = opts.Mode == "tilemap" ? 1f : opts.CellSize, WallHeight = opts.WallHeight, Mode2D = opts.Mode == "tilemap", RootName = opts.RootName };
+            if (destination != null) settings.AssetFolder = destination.Assets;
             Built built = opts.Mode == "tilemap" ? BuildTilemap(layout, opts, settings, warnings) : Build3D(layout, opts, settings, warnings);
             Undo.RegisterCreatedObjectUndo(built.Root, "Level build");
             Selection.activeGameObject = built.Root;
@@ -95,16 +216,22 @@ namespace Studio.AgentBridge
             JObject bake = null;
             if (opts.Mode != "tilemap" && CliArgs.Bool(args, "bakeNavMesh", true))
             {
-                if (createdScene) SaveNewScene(scene, scenePath);
-                bake = BakeSurface(built, scene, warnings);
+                if (createdScene && destination == null) SaveNewScene(scene, scenePath);
+                bake = BakeSurface(built, scene, warnings, destination?.Assets);
             }
 
             EditorSceneManager.MarkSceneDirty(scene);
             bool saved = false;
             if (CliArgs.Bool(args, "save", true))
             {
-                if (createdScene && string.IsNullOrEmpty(scene.path)) SaveNewScene(scene, scenePath);
-                if (!string.IsNullOrEmpty(scene.path)) saved = EditorSceneManager.SaveScene(scene);
+                if (createdScene && string.IsNullOrEmpty(scene.path))
+                {
+                    if (destination != null) RequireUnusedDestination(scenePath);
+                    SaveNewScene(scene, scenePath);
+                    saved = true;
+                }
+                else if (!string.IsNullOrEmpty(scene.path))
+                    saved = EditorSceneManager.SaveScene(scene);
             }
             if (!string.IsNullOrEmpty(scenePath) && CliArgs.Bool(args, "addToBuild", true) && !string.IsNullOrEmpty(scene.path))
             {
@@ -232,7 +359,7 @@ namespace Studio.AgentBridge
 
         static Material Mat(string type, BlockoutBuilder.Settings s, Built b)
         {
-            b.Assets.Add(BlockoutBuilder.MaterialFolder + "/Blockout_" + Capitalize(type) + ".mat");
+            b.Assets.Add(BlockoutBuilder.MaterialPath(type, s));
             return BlockoutBuilder.MaterialFor(type, s);
         }
 
@@ -366,7 +493,7 @@ namespace Studio.AgentBridge
                     var res = new BlockoutBuilder.Result { Root = holder.gameObject };
                     BlockoutBuilder.Marker3D(res, s, kind, y, rows, x);
                     if (res.Spawn.HasValue) b.Spawn = res.Spawn;
-                    b.Assets.Add(BlockoutBuilder.MaterialFolder + "/Blockout_" + Capitalize(kind) + ".mat");
+                    b.Assets.Add(BlockoutBuilder.MaterialPath(kind, s));
                     b.Count(kind);
                 }
             }
@@ -524,7 +651,7 @@ namespace Studio.AgentBridge
                         var res = new BlockoutBuilder.Result { Root = holder };
                         BlockoutBuilder.Marker2D(res, s, kind, y, rows, x);
                         if (res.Spawn.HasValue) b.Spawn = res.Spawn;
-                        b.Assets.Add(BlockoutBuilder.SquareSpritePath);
+                        b.Assets.Add(s.SquareSpritePath);
                     }
                     b.Count(kind);
                 }
@@ -561,18 +688,20 @@ namespace Studio.AgentBridge
                 if (custom == null) throw new CliException("tileMap." + kind + ": no TileBase asset at " + path + " (prefabs are used for markers only in tilemap mode)");
                 return custom;
             }
-            const string folder = "Assets/_Project/Art/Tiles/Blockout";
+            string folder = s.AssetFolder == BlockoutBuilder.MaterialFolder
+                ? "Assets/_Project/Art/Tiles/Blockout"
+                : s.AssetFolder;
             string assetPath = folder + "/Tile_" + Capitalize(kind) + ".asset";
             b.Assets.Add(assetPath);
             var existing = AssetDatabase.LoadAssetAtPath<Tile>(assetPath);
             if (existing != null) return existing;
             AssetFolders.Ensure(folder);
             var tile = ScriptableObject.CreateInstance<Tile>();
-            tile.sprite = BlockoutBuilder.SquareSprite();
+            tile.sprite = BlockoutBuilder.SquareSprite(s);
             tile.color = s.Colors.TryGetValue(kind, out Color c) ? c : Color.gray;
             tile.colliderType = collider;
             AssetDatabase.CreateAsset(tile, assetPath);
-            b.Assets.Add(BlockoutBuilder.SquareSpritePath);
+            b.Assets.Add(s.SquareSpritePath);
             return tile;
         }
 
@@ -675,7 +804,7 @@ namespace Studio.AgentBridge
         }
 
         /// <summary>Bake + save a NavMeshSurface when the AI Navigation package is installed.</summary>
-        static JObject BakeSurface(Built b, Scene scene, JArray warnings)
+        static JObject BakeSurface(Built b, Scene scene, JArray warnings, string assetFolder = null)
         {
             Type surfaceType = ProBuilderShim.FindType("Unity.AI.Navigation.NavMeshSurface");
             if (surfaceType == null) return new JObject { ["baked"] = false, ["reason"] = "AI Navigation (com.unity.ai.navigation) is not installed" };
@@ -689,9 +818,9 @@ namespace Studio.AgentBridge
                 build.Invoke(surface, null);
                 var data = surfaceType.GetProperty("navMeshData")?.GetValue(surface) as NavMeshData;
                 if (data == null) return new JObject { ["baked"] = false, ["reason"] = "the bake produced no NavMeshData" };
-                string folder = string.IsNullOrEmpty(scene.path)
+                string folder = assetFolder ?? (string.IsNullOrEmpty(scene.path)
                     ? "Assets/_Project/Scenes/NavMesh"
-                    : (Path.GetDirectoryName(scene.path) ?? "Assets").Replace('\\', '/') + "/" + Path.GetFileNameWithoutExtension(scene.path);
+                    : (Path.GetDirectoryName(scene.path) ?? "Assets").Replace('\\', '/') + "/" + Path.GetFileNameWithoutExtension(scene.path));
                 AssetFolders.Ensure(folder);
                 string asset = folder + "/NavMesh-" + b.Root.name + ".asset";
                 if (AssetDatabase.LoadAssetAtPath<NavMeshData>(asset) != null) AssetDatabase.DeleteAsset(asset);

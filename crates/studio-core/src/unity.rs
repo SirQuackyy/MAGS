@@ -728,6 +728,11 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn picked_up_level_build_holds_other_edits_until_original_receipt() -> Result<()> {
+        picked_up_write_holds_other_edits("level_build_new", json!({ "stem": "NorthPier" })).await
+    }
+
+    #[tokio::test]
     async fn picked_up_import_fix_holds_other_edits_until_original_receipt() -> Result<()> {
         picked_up_write_holds_other_edits(
             "import_fix",
@@ -777,6 +782,7 @@ pub(crate) mod tests {
         assert!(marker.is_file());
         for (command, args) in [
             ("terrain_build_new", json!({"name":"Other"})),
+            ("level_build_new", json!({"stem":"Other"})),
             ("import_fix", json!({"platform":"Android","fixes":[{"path":"Assets/Beacon.png","kind":"texture","settings":{"maxSize":1024}}]})),
             ("editor_objects", json!({"action":"commit"})),
         ] {

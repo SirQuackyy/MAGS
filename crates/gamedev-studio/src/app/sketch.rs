@@ -681,7 +681,7 @@ impl StudioApp {
             .flex_wrap()
             .gap_1()
             .items_center()
-            .when(valid, |d| d.child(primary("sk-build", format!("⤴ Build → Scenes/Levels/{stem}.unity"), OK).on_click(cx.listener(|this, _, _, cx| {
+            .when(valid, |d| d.child(primary("sk-build", format!("Build new Scenes/Levels/{stem}.unity"), OK).on_click(cx.listener(|this, _, _, cx| {
                 this.sketch_save();
                 this.sketch_build();
                 cx.notify();

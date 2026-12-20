@@ -114,7 +114,6 @@ namespace Studio.AgentBridge
     internal static class BlockoutBuilder
     {
         internal const string MaterialFolder = "Assets/_Project/Art/Materials/Blockout";
-        internal const string SquareSpritePath = MaterialFolder + "/BlockoutSquare.png";
         const int SquarePixels = 32;
 
         static readonly string[] KnownTypes = { "floor", "wall", "platform", "spawn", "pickup", "enemy", "goal", "hazard", "empty" };
@@ -126,6 +125,8 @@ namespace Studio.AgentBridge
             public float PlatformHeight = 1f;
             public bool Mode2D;
             public string RootName = "Blockout";
+            public string AssetFolder = MaterialFolder;
+            public string SquareSpritePath => AssetFolder + "/BlockoutSquare.png";
             public Vector3 Origin = Vector3.zero;
             public readonly Dictionary<char, string> Legend = DefaultLegend();
             public readonly Dictionary<string, Color> Colors = DefaultColors();
@@ -337,10 +338,13 @@ namespace Studio.AgentBridge
 
         static string Capitalize(string s) => string.IsNullOrEmpty(s) ? s : char.ToUpperInvariant(s[0]) + s.Substring(1);
 
+        internal static string MaterialPath(string type, Settings s) =>
+            s.AssetFolder + "/Blockout_" + Capitalize(type) + ".mat";
+
         internal static Material MaterialFor(string type, Settings s)
         {
-            AssetFolders.Ensure(MaterialFolder);
-            string path = MaterialFolder + "/Blockout_" + Capitalize(type) + ".mat";
+            AssetFolders.Ensure(s.AssetFolder);
+            string path = MaterialPath(type, s);
             Color color = s.Colors.TryGetValue(type, out Color c) ? c : Color.gray;
             var m = AssetDatabase.LoadAssetAtPath<Material>(path);
             bool created = false;
@@ -370,7 +374,7 @@ namespace Studio.AgentBridge
             float x = (col + run * 0.5f) * cs;
             float y = (rows - 1 - row) * cs + (platform ? cs - height * 0.5f : cs * 0.5f);
             GameObject go = Sprite2D(result.Root.transform, Capitalize(tile == "wall" ? "ground" : tile) + (run > 1 ? "_x" + run : ""),
-                new Vector3(x, y, 0), new Vector3(run * cs, height, 1), Color2D(tile, s));
+                new Vector3(x, y, 0), new Vector3(run * cs, height, 1), Color2D(tile, s), s);
             var box = go.AddComponent<BoxCollider2D>();
             if (platform)
             {
@@ -397,25 +401,25 @@ namespace Studio.AgentBridge
                     go.tag = "Respawn";
                     go.transform.SetParent(result.Root.transform, false);
                     go.transform.localPosition = center;
-                    Sprite2D(go.transform, "SpawnMarker", Vector3.zero, new Vector3(cs * 0.6f, cs * 0.1f, 1), Color2D("spawn", s));
+                    Sprite2D(go.transform, "SpawnMarker", Vector3.zero, new Vector3(cs * 0.6f, cs * 0.1f, 1), Color2D("spawn", s), s);
                     result.Spawn = result.Root.transform.TransformPoint(center);
                     break;
                 }
                 case "pickup":
                 {
-                    GameObject go = Sprite2D(result.Root.transform, "Pickup", center, Vector3.one * cs * 0.4f, Color2D("pickup", s));
+                    GameObject go = Sprite2D(result.Root.transform, "Pickup", center, Vector3.one * cs * 0.4f, Color2D("pickup", s), s);
                     go.AddComponent<CircleCollider2D>().isTrigger = true;
                     break;
                 }
                 case "enemy":
                 {
-                    GameObject go = Sprite2D(result.Root.transform, "Enemy", center, Vector3.one * cs * 0.8f, Color2D("enemy", s));
+                    GameObject go = Sprite2D(result.Root.transform, "Enemy", center, Vector3.one * cs * 0.8f, Color2D("enemy", s), s);
                     go.AddComponent<BoxCollider2D>();
                     break;
                 }
                 default:
                 {
-                    GameObject go = Sprite2D(result.Root.transform, "Goal", center, new Vector3(cs * 0.6f, cs, 1), Color2D("goal", s));
+                    GameObject go = Sprite2D(result.Root.transform, "Goal", center, new Vector3(cs * 0.6f, cs, 1), Color2D("goal", s), s);
                     go.tag = "Finish";
                     go.AddComponent<BoxCollider2D>().isTrigger = true;
                     break;
@@ -430,24 +434,25 @@ namespace Studio.AgentBridge
             return s.Colors.TryGetValue(key, out Color c) ? c : Color.gray;
         }
 
-        internal static GameObject Sprite2D(Transform parent, string name, Vector3 localPos, Vector3 scale, Color color)
+        internal static GameObject Sprite2D(Transform parent, string name, Vector3 localPos, Vector3 scale, Color color, Settings s = null)
         {
             var go = new GameObject(name);
             go.transform.SetParent(parent, false);
             go.transform.localPosition = localPos;
             go.transform.localScale = scale;
             var sr = go.AddComponent<SpriteRenderer>();
-            sr.sprite = SquareSprite();
+            sr.sprite = SquareSprite(s ?? new Settings());
             sr.color = color;
             return go;
         }
 
         /// <summary>A white 1×1-unit square sprite asset (created on first use).</summary>
-        internal static Sprite SquareSprite()
+        internal static Sprite SquareSprite(Settings s)
         {
-            var existing = AssetDatabase.LoadAssetAtPath<Sprite>(SquareSpritePath);
+            string path = s.SquareSpritePath;
+            var existing = AssetDatabase.LoadAssetAtPath<Sprite>(path);
             if (existing != null) return existing;
-            AssetFolders.Ensure(MaterialFolder);
+            AssetFolders.Ensure(s.AssetFolder);
             var tex = new Texture2D(SquarePixels, SquarePixels, TextureFormat.RGBA32, false);
             try
             {
@@ -455,14 +460,14 @@ namespace Studio.AgentBridge
                 for (int i = 0; i < pixels.Length; i++) pixels[i] = new Color32(255, 255, 255, 255);
                 tex.SetPixels32(pixels);
                 tex.Apply(false);
-                File.WriteAllBytes(ProjectPaths.Full(SquareSpritePath), tex.EncodeToPNG());
+                File.WriteAllBytes(ProjectPaths.Full(path), tex.EncodeToPNG());
             }
             finally
             {
                 UnityEngine.Object.DestroyImmediate(tex);
             }
-            AssetDatabase.ImportAsset(SquareSpritePath, ImportAssetOptions.ForceSynchronousImport);
-            if (AssetImporter.GetAtPath(SquareSpritePath) is TextureImporter ti)
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+            if (AssetImporter.GetAtPath(path) is TextureImporter ti)
             {
                 ti.textureType = TextureImporterType.Sprite;
                 ti.spriteImportMode = SpriteImportMode.Single;
@@ -471,8 +476,8 @@ namespace Studio.AgentBridge
                 ti.mipmapEnabled = false;
                 ti.SaveAndReimport();
             }
-            Sprite sprite = AssetDatabase.LoadAssetAtPath<Sprite>(SquareSpritePath);
-            if (sprite == null) throw new CliException("could not create " + SquareSpritePath);
+            Sprite sprite = AssetDatabase.LoadAssetAtPath<Sprite>(path);
+            if (sprite == null) throw new CliException("could not create " + path);
             return sprite;
         }
     }
