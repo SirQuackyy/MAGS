@@ -16,14 +16,36 @@ use super::{
 };
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
 use gpui::{canvas, div, point, prelude::*, px, rgb, Bounds, Context, Entity, PathBuilder, Pixels, SharedString};
-use studio_core::feel_tuner::{self, Arc as JumpArc, FeelDesign, FIELDS};
+use studio_core::feel_tuner::{self, Arc as JumpArc, ArcPoint, FeelDesign, FIELDS};
 
 const CELLS: usize = 24;
 const ARC_H: f32 = 230.0;
+const SCRUB_STEPS: usize = 24;
+
+enum Comparison {
+    BuiltIn(FeelDesign),
+    Saved(String, FeelDesign),
+}
+
+impl Comparison {
+    fn design(&self) -> &FeelDesign {
+        match self {
+            Self::BuiltIn(design) | Self::Saved(_, design) => design,
+        }
+    }
+
+    fn title(&self) -> &str {
+        match self {
+            Self::BuiltIn(design) => &design.name,
+            Self::Saved(name, _) => name,
+        }
+    }
+}
 
 pub struct FeelTunerUi {
     design: FeelDesign,
-    compare: Option<String>,
+    compare: Option<Comparison>,
+    scrub: f64,
     saved: Vec<String>,
     owner: Owner<Studio>,
     name: Entity<TextInput>,
@@ -38,6 +60,7 @@ impl FeelTunerUi {
         Self {
             design,
             compare: None,
+            scrub: 0.,
             saved: vec![],
             owner: Owner::default(),
             name: cx.new(|cx| {
@@ -75,6 +98,7 @@ impl StudioApp {
         });
         self.feel_set_design(FeelDesign::default(), cx);
         self.feel_ui.compare = None;
+        self.feel_ui.scrub = 0.;
         self.feel_ui.status = None;
         self.feel_ui.saved = active.map_or_else(Vec::new, |s| feel_tuner::list(&s.paths.root));
     }
@@ -83,6 +107,7 @@ impl StudioApp {
         let name = d.name.clone();
         self.feel_ui.name.update(cx, |t, _| t.text = name);
         self.feel_ui.design = d;
+        self.feel_ui.scrub = 0.;
     }
 
     fn feel_current(&self, cx: &Context<Self>) -> FeelDesign {
@@ -164,16 +189,44 @@ impl StudioApp {
         }
         root = root.child(presets);
         let save_target = target.clone();
-        let mut cmp = div().flex().flex_wrap().gap_1().items_center().child(div().text_xs().text_color(rgb(MUTED)).child("Compare arc with:"));
-        for (i, p) in feel_tuner::presets().into_iter().enumerate() {
-            let on = self.feel_ui.compare.as_deref() == Some(p.name.as_str());
-            let n = p.name.clone();
-            cmp = cmp.child(button(sid(&[&"ft-cmp", &i]), p.name.clone(), if on { WARN } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
-                this.feel_ui.compare = if this.feel_ui.compare.as_deref() == Some(n.as_str()) { None } else { Some(n.clone()) };
-                cx.notify();
-            })));
+        let mut cmp = div().flex().flex_wrap().gap_1().items_center()
+            .child(div().text_xs().text_color(rgb(MUTED)).child("Compare with"));
+        for (i, preset) in feel_tuner::presets().into_iter().enumerate() {
+            let label = preset.name.clone();
+            let chosen = matches!(&self.feel_ui.compare, Some(Comparison::BuiltIn(current)) if current.name == label);
+            cmp = cmp.child(button(sid(&[&"ft-cmp", &i]), label, if chosen { WARN } else { MUTED })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.feel_ui.compare = Some(Comparison::BuiltIn(preset.clone()));
+                    cx.notify();
+                })));
         }
-        root = root.child(cmp);
+        for (i, name) in self.feel_ui.saved.clone().into_iter().enumerate() {
+            let target = target.clone();
+            let chosen = matches!(&self.feel_ui.compare, Some(Comparison::Saved(current, _)) if current == &name);
+            cmp = cmp.child(button(sid(&[&"ft-cmp-file", &i]), format!("Saved {name}"), if chosen { WARN } else { MUTED })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(studio) = target.as_ref().and_then(|target| target.resolve(this)) {
+                        match feel_tuner::load(&studio.paths.root, &name) {
+                            Ok(design) => {
+                                this.feel_ui.compare = Some(Comparison::Saved(name.clone(), design));
+                                this.feel_ui.status = None;
+                            }
+                            Err(error) => {
+                                this.feel_ui.compare = None;
+                                this.feel_ui.status = Some((format!("{error:#}"), ERR));
+                            }
+                        }
+                    }
+                    cx.notify();
+                })));
+        }
+        root = root.child(cmp.when(self.feel_ui.compare.is_some(), |row| {
+            row.child(button("ft-clear-cmp", "Clear comparison", MUTED)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.feel_ui.compare = None;
+                    cx.notify();
+                })))
+        }));
 
         // ------------------------------------------------------------ name + actions
         let applying = active.as_ref().is_some_and(|s| self.feel_ui.pending.contains(&s.paths.root));
@@ -222,8 +275,16 @@ impl StudioApp {
             inputs = inputs.child(self.feel_row(f.key, cx));
         }
         let arc = feel_tuner::sample_arc(&d, 0.01);
-        let compare = self.feel_ui.compare.as_deref().and_then(feel_tuner::preset).map(|p| feel_tuner::sample_arc(&p, 0.01));
-        let mut right = div().flex().flex_col().gap_1().child(desk.heading("Jump arc", "JUMP ARC (full speed)")).child(arc_view(&arc, compare.as_ref()));
+        let compare = self.feel_ui.compare.as_ref()
+            .map(|comparison| feel_tuner::sample_arc(comparison.design(), 0.01));
+        let duration = compare.as_ref().map_or(arc.landing.t, |other| arc.landing.t.max(other.landing.t));
+        let time = self.feel_ui.scrub * duration;
+        let sample = sample_at(&arc.points, time);
+        let reference_sample = compare.as_ref().map(|other| sample_at(&other.points, time));
+        let mut right = div().flex().flex_col().gap_1()
+            .child(desk.heading("Jump arc", "JUMP ARC (full speed)"))
+            .child(arc_view(&arc, compare.as_ref(), sample, reference_sample))
+            .child(self.feel_scrub(duration, arc.apex.t, arc.landing.t, sample, reference_sample, cx));
         right = right.child(
             div()
                 .flex()
@@ -231,7 +292,7 @@ impl StudioApp {
                 .gap_2()
                 .child(div().text_xs().text_color(rgb(ACCENT)).child("━ full jump"))
                 .child(div().text_xs().text_color(rgb(MUTED)).child("━ shortest hop (released at once)"))
-                .when(compare.is_some(), |d| d.child(div().text_xs().text_color(rgb(WARN)).child(format!("━ {}", self.feel_ui.compare.clone().unwrap_or_default()))))
+                .when(compare.is_some(), |d| d.child(div().text_xs().text_color(rgb(WARN)).child(format!("━ {}", self.feel_ui.compare.as_ref().map_or("", Comparison::title)))))
                 .child(div().text_xs().text_color(rgb(TEXT)).child("• every 0.1 s")),
         );
         // derived
@@ -273,6 +334,41 @@ impl StudioApp {
         )
     }
 
+    fn feel_scrub(
+        &self, duration: f64, apex: f64, landing: f64, sample: ArcPoint,
+        reference: Option<ArcPoint>, cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let seek = |fraction: f64| cx.listener(move |this: &mut StudioApp, _: &gpui::ClickEvent, _, cx| {
+            this.feel_ui.scrub = fraction.clamp(0., 1.);
+            cx.notify();
+        });
+        let mut track = div().h(px(18.)).flex().gap_px();
+        for index in 0..=SCRUB_STEPS {
+            let fraction = index as f64 / SCRUB_STEPS as f64;
+            track = track.child(div().id(("ft-scrub", index as u64)).flex_1().h_full()
+                .rounded_xs().cursor_pointer()
+                .bg(rgb(if fraction <= self.feel_ui.scrub { ACCENT } else { BORDER }))
+                .on_click(seek(fraction)));
+        }
+        let normalized = |time: f64| if duration > 0. { time / duration } else { 0. };
+        let readout = |name: &str, point: ArcPoint, color: u32| {
+            div().text_xs().text_color(rgb(color))
+                .child(format!("{name} · {} m forward · {} m high", fmt(point.x), fmt(point.y)))
+        };
+        div().flex().flex_col().gap_1()
+            .child(track)
+            .child(div().flex().flex_wrap().gap_2().items_center()
+                .child(button("ft-scrub-launch", "Launch", MUTED).on_click(seek(0.)))
+                .child(button("ft-scrub-apex", "Apex", MUTED).on_click(seek(normalized(apex))))
+                .child(button("ft-scrub-land", "Land", MUTED).on_click(seek(normalized(landing))))
+                .child(div().text_xs().text_color(rgb(TEXT))
+                    .child(format!("{} s / {} s", fmt(self.feel_ui.scrub * duration), fmt(duration)))))
+            .child(readout("Draft", sample, ACCENT))
+            .when_some(reference.zip(self.feel_ui.compare.as_ref()), |panel, (point, comparison)| {
+                panel.child(readout(comparison.title(), point, WARN))
+            })
+    }
+
     fn feel_row(&self, key: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
         let spec = FIELDS.iter().find(|f| f.key == key).expect("known field");
         let v = self.feel_ui.design.get(key).unwrap_or(spec.min);
@@ -301,9 +397,18 @@ impl StudioApp {
     }
 }
 
+fn sample_at(samples: &[ArcPoint], time: f64) -> ArcPoint {
+    let next = samples.partition_point(|sample| sample.t < time);
+    let last = *samples.last().expect("jump trajectories have a landing point");
+    let Some(right) = samples.get(next).copied() else { return last };
+    let Some(left) = next.checked_sub(1).map(|index| samples[index]) else { return right };
+    let weight = (time - left.t) / (right.t - left.t);
+    ArcPoint { t: time, x: left.x + weight * (right.x - left.x), y: left.y + weight * (right.y - left.y) }
+}
+
 /// Trajectory drawing: ground line, the full arc, the shortest hop, an optional comparison arc,
 /// the apex marker and 0.1 s timing ticks.
-fn arc_view(arc: &JumpArc, compare: Option<&JumpArc>) -> impl IntoElement {
+fn arc_view(arc: &JumpArc, compare: Option<&JumpArc>, sample: ArcPoint, reference: Option<ArcPoint>) -> impl IntoElement {
     let max_x = [Some(arc), compare].iter().flatten().map(|a| a.landing.x).fold(1.0f64, f64::max) * 1.05;
     let max_y = [Some(arc), compare].iter().flatten().map(|a| a.apex.y).fold(0.5f64, f64::max) * 1.15;
     let pad = 24.0f32;
@@ -315,6 +420,8 @@ fn arc_view(arc: &JumpArc, compare: Option<&JumpArc>) -> impl IntoElement {
     let cmp: Vec<(f32, f32)> = compare.map(|c| c.points.iter().map(|p| to_plot(p.x, p.y)).collect()).unwrap_or_default();
     let ticks: Vec<(f32, f32)> = arc.ticks.iter().map(|p| to_plot(p.x, p.y)).collect();
     let apex = to_plot(arc.apex.x, arc.apex.y);
+    let draft = to_plot(sample.x, sample.y);
+    let reference = reference.map(|point| to_plot(point.x, point.y));
     let ground_y = ARC_H - pad;
     let apex_label = format!("apex {} m @ {} s", fmt(arc.apex.y), fmt(arc.apex.t));
     let land_label = format!("lands {} m @ {} s", fmt(arc.landing.x), fmt(arc.landing.t));
@@ -367,6 +474,13 @@ fn arc_view(arc: &JumpArc, compare: Option<&JumpArc>) -> impl IntoElement {
                             }
                             let x = x_at(apex.0);
                             line(&[(x, apex.1), (x, ground_y)], 1.0, PANEL2);
+                            for ((x, y), color) in reference.map(|point| (point, WARN))
+                                .into_iter().chain([(draft, ACCENT)]) {
+                                let x = x_at(x);
+                                line(&[(x, y), (x, ground_y)], 1.0, color);
+                                line(&[(x - 4.0, y), (x + 4.0, y)], 3.0, color);
+                                line(&[(x, y - 4.0), (x, y + 4.0)], 3.0, color);
+                            }
                         },
                     )
                     .absolute()
@@ -378,4 +492,24 @@ fn arc_view(arc: &JumpArc, compare: Option<&JumpArc>) -> impl IntoElement {
                 .child(div().text_xs().text_color(rgb(ACCENT)).child(apex_label))
                 .child(div().text_xs().text_color(rgb(MUTED)).child(land_label)),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrub_interpolates_on_a_shared_clock_and_holds_the_landing() {
+        let origin = ArcPoint { t: 0., x: 0., y: 0. };
+        let peak = ArcPoint { t: 1., x: 4., y: 2. };
+        let land = ArcPoint { t: 2., x: 8., y: 0. };
+        let samples = [origin, peak, land];
+
+        assert_eq!(sample_at(&samples, 0.), origin);
+        assert_eq!(sample_at(&samples, 0.5), ArcPoint { t: 0.5, x: 2., y: 1. });
+        assert_eq!(sample_at(&samples, 1.), peak);
+        assert_eq!(sample_at(&samples, 2.), land);
+        assert_eq!(sample_at(&samples, 3.), land);
+        assert_eq!(sample_at(&[origin], 1.), origin);
+    }
 }
