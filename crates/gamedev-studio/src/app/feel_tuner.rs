@@ -12,7 +12,6 @@ use gpui::{canvas, div, point, prelude::*, px, rgb, Bounds, Context, Entity, Pat
 use studio_core::feel_tuner::{self, Arc, FeelDesign, FIELDS};
 
 const CELLS: usize = 24;
-const ARC_W: f32 = 560.0;
 const ARC_H: f32 = 230.0;
 
 pub struct FeelTunerUi {
@@ -144,8 +143,9 @@ impl StudioApp {
             div()
                 .flex()
                 .gap_1()
+                .flex_wrap()
                 .items_center()
-                .child(div().w(px(240.)).child(self.feel_ui.name.clone()))
+                .child(div().w(px(240.)).max_w_full().child(self.feel_ui.name.clone()))
                 .child(button("ft-save", "Save design", OK).on_click(cx.listener(|this, _, _, cx| {
                     let d = this.feel_current(cx);
                     if let Some(s) = this.backend.studio() {
@@ -174,7 +174,7 @@ impl StudioApp {
         }
 
         // ------------------------------------------------------------ inputs | preview
-        let mut inputs = div().flex().flex_col().gap_0p5().w(px(470.));
+        let mut inputs = div().flex().flex_col().gap_0p5();
         let mut group = "";
         for f in FIELDS {
             if f.group != group {
@@ -189,6 +189,7 @@ impl StudioApp {
         right = right.child(
             div()
                 .flex()
+                .flex_wrap()
                 .gap_2()
                 .child(div().text_xs().text_color(rgb(ACCENT)).child("━ full jump"))
                 .child(div().text_xs().text_color(rgb(MUTED)).child("━ shortest hop (released at once)"))
@@ -221,7 +222,17 @@ impl StudioApp {
         for i in issues {
             right = right.child(div().text_xs().text_color(rgb(WARN)).child(format!("• {}", i.message)));
         }
-        root.child(div().flex().gap_3().items_start().when(self.nav.window_width < 1160., |d| d.flex_col()).child(inputs).child(right.when(self.nav.window_width >= 1160., |d| d.flex_1()).when(self.nav.window_width < 1160., |d| d.w_full())))
+        root.child(
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_wrap()
+                .gap_3()
+                .items_start()
+                .child(right.w(px(400.)).max_w_full().min_w_0().flex_grow(1.))
+                .child(inputs.w(px(400.)).max_w_full().min_w_0().flex_grow(1.)),
+        )
     }
 
     fn feel_row(&self, key: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
@@ -259,58 +270,74 @@ fn arc_view(arc: &Arc, compare: Option<&Arc>) -> impl IntoElement {
     let max_y = [Some(arc), compare].iter().flatten().map(|a| a.apex.y).fold(0.5f64, f64::max) * 1.15;
     let pad = 24.0f32;
     // x fills the width, y the height (axes scale independently; the labels give the metres)
-    let sx = (ARC_W - 2.0 * pad) as f64 / max_x;
     let sy = (ARC_H - 2.0 * pad) as f64 / max_y;
-    let to_px = move |x: f64, y: f64| (pad + (x * sx) as f32, ARC_H - pad - (y * sy) as f32);
-    let full: Vec<(f32, f32)> = arc.points.iter().map(|p| to_px(p.x, p.y)).collect();
-    let hop: Vec<(f32, f32)> = arc.short_hop.iter().map(|p| to_px(p.x, p.y)).collect();
-    let cmp: Vec<(f32, f32)> = compare.map(|c| c.points.iter().map(|p| to_px(p.x, p.y)).collect()).unwrap_or_default();
-    let ticks: Vec<(f32, f32)> = arc.ticks.iter().map(|p| to_px(p.x, p.y)).collect();
-    let apex = to_px(arc.apex.x, arc.apex.y);
-    let ground = (to_px(0.0, 0.0), to_px(max_x, 0.0));
+    let to_plot = move |x: f64, y: f64| ((x / max_x) as f32, ARC_H - pad - (y * sy) as f32);
+    let full: Vec<(f32, f32)> = arc.points.iter().map(|p| to_plot(p.x, p.y)).collect();
+    let hop: Vec<(f32, f32)> = arc.short_hop.iter().map(|p| to_plot(p.x, p.y)).collect();
+    let cmp: Vec<(f32, f32)> = compare.map(|c| c.points.iter().map(|p| to_plot(p.x, p.y)).collect()).unwrap_or_default();
+    let ticks: Vec<(f32, f32)> = arc.ticks.iter().map(|p| to_plot(p.x, p.y)).collect();
+    let apex = to_plot(arc.apex.x, arc.apex.y);
+    let ground_y = ARC_H - pad;
     let apex_label = format!("apex {} m @ {} s", fmt(arc.apex.y), fmt(arc.apex.t));
     let land_label = format!("lands {} m @ {} s", fmt(arc.landing.x), fmt(arc.landing.t));
-    let land = to_px(arc.landing.x, 0.0);
     div()
-        .relative()
-        .w(px(ARC_W))
-        .h(px(ARC_H))
-        .bg(rgb(BG))
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(BORDER))
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_1()
         .child(
-            canvas(
-                |_, _, _| {},
-                move |b: Bounds<Pixels>, _, window, _| {
-                    let at = |p: (f32, f32)| point(b.origin.x + px(p.0), b.origin.y + px(p.1));
-                    let mut line = |pts: &[(f32, f32)], width: f32, color: u32| {
-                        if pts.len() < 2 {
-                            return;
-                        }
-                        let mut pb = PathBuilder::stroke(px(width));
-                        pb.move_to(at(pts[0]));
-                        for p in &pts[1..] {
-                            pb.line_to(at(*p));
-                        }
-                        if let Ok(path) = pb.build() {
-                            window.paint_path(path, rgb(color));
-                        }
-                    };
-                    line(&[ground.0, ground.1], 1.0, BORDER);
-                    line(&cmp, 1.5, WARN);
-                    line(&hop, 1.2, MUTED);
-                    line(&full, 2.0, ACCENT);
-                    for t in &ticks {
-                        line(&[(t.0 - 2.0, t.1), (t.0 + 2.0, t.1)], 2.0, TEXT);
-                        line(&[(t.0, t.1 - 2.0), (t.0, t.1 + 2.0)], 2.0, TEXT);
-                    }
-                    line(&[(apex.0, apex.1), (apex.0, ground.0 .1)], 1.0, PANEL2);
-                },
-            )
-            .absolute()
-            .size_full(),
+            div()
+                .h(px(ARC_H))
+                .w_full()
+                .relative()
+                .overflow_hidden()
+                .bg(rgb(BG))
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(BORDER))
+                .child(
+                    canvas(
+                        |_, _, _| {},
+                        move |b: Bounds<Pixels>, _, window, _| {
+                            let width = f32::from(b.size.width);
+                            let inset = pad.min(width * 0.15);
+                            let x_at = |x: f32| inset + x * (width - 2.0 * inset);
+                            let at = |p: (f32, f32)| point(b.origin.x + px(p.0), b.origin.y + px(p.1));
+                            let mut line = |pts: &[(f32, f32)], width: f32, color: u32| {
+                                if pts.len() < 2 {
+                                    return;
+                                }
+                                let mut pb = PathBuilder::stroke(px(width));
+                                pb.move_to(at(pts[0]));
+                                for &(x, y) in &pts[1..] {
+                                    pb.line_to(at((x, y)));
+                                }
+                                if let Ok(path) = pb.build() {
+                                    window.paint_path(path, rgb(color));
+                                }
+                            };
+                            line(&[(x_at(0.0), ground_y), (x_at(1.0), ground_y)], 1.0, BORDER);
+                            for (samples, width, color) in [(&cmp, 1.5, WARN), (&hop, 1.2, MUTED), (&full, 2.0, ACCENT)] {
+                                let path: Vec<_> = samples.iter().map(|&(x, y)| (x_at(x), y)).collect();
+                                line(&path, width, color);
+                            }
+                            for &(x, y) in &ticks {
+                                let x = x_at(x);
+                                line(&[(x - 2.0, y), (x + 2.0, y)], 2.0, TEXT);
+                                line(&[(x, y - 2.0), (x, y + 2.0)], 2.0, TEXT);
+                            }
+                            let x = x_at(apex.0);
+                            line(&[(x, apex.1), (x, ground_y)], 1.0, PANEL2);
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                ),
         )
-        .child(div().absolute().left(px((apex.0 - 60.0).max(4.0))).top(px((apex.1 - 18.0).max(2.0))).text_xs().text_color(rgb(ACCENT)).child(apex_label))
-        .child(div().absolute().left(px((land.0 - 150.0).max(4.0))).top(px(land.1 + 4.0)).text_xs().text_color(rgb(MUTED)).child(land_label))
+        .child(
+            div().flex().flex_wrap().gap_2()
+                .child(div().text_xs().text_color(rgb(ACCENT)).child(apex_label))
+                .child(div().text_xs().text_color(rgb(MUTED)).child(land_label)),
+        )
 }

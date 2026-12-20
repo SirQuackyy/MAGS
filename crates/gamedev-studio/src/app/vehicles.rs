@@ -8,18 +8,20 @@
 //! * derived numbers: top speed (and what limits it), 0–100 km/h, peak power, kW/t, front/rear
 //!   weight, top speed per gear, plus review warnings
 //! * Save, Apply to Unity (`vehicle_profile_apply`, optionally onto a scene object's controller)
-//! * a test-track generator (oval / figure-8 / hill-climb) with an ASCII preview and Build
+//! * a test-track generator (oval / figure-8 / hill-climb) with a map preview and Build
 //!   (`level_build` blockout)
 //!
 //! Every action is also an agent tool (`vehicle_profile`, `vehicle_apply`, `vehicle_test_track`).
 
+use std::sync::Arc;
+
+use super::levelgen::{cell_color, LevelMap};
 use super::StudioApp;
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
 use gpui::{canvas, div, point, prelude::*, px, rgb, Bounds, Context, Entity, PathBuilder, Pixels, SharedString};
 use studio_core::vehicles::{self as veh, Differential, Drivetrain, TrackKind, VehicleKind, VehicleProfile, FIELDS};
 
 const CELLS: usize = 24;
-const CURVE_W: f32 = 420.0;
 const CURVE_H: f32 = 140.0;
 /// Columns of the clickable torque-curve grid (rpm fraction steps) and rows (torque steps).
 const GRID_X: usize = 20;
@@ -186,7 +188,7 @@ impl StudioApp {
         let has_project = self.backend.studio().is_some();
         let busy = self.veh_ui.busy;
         let mut root = div().flex().flex_col().gap_1().child(div().text_xs().text_color(rgb(MUTED)).child(
-            "Tune cars, boats and hovercraft. The numbers on the right are estimates from the same physics the kit uses (torque curve × gears, grip, drag). Apply to Unity writes a VehicleProfile asset (vehicles starter kit) — every value is [Tweakable], so keep tuning in Play Mode from the Tweak tab. Docs: docs/environment-and-vehicles.md.",
+            "Tune cars, boats and hovercraft. The performance readouts are estimates from the same physics the kit uses (torque curve × gears, grip, drag). Apply to Unity writes a VehicleProfile asset (vehicles starter kit) — every value is [Tweakable], so keep tuning in Play Mode from the Tweak tab. Docs: docs/environment-and-vehicles.md.",
         ));
 
         // ------------------------------------------------------------ presets + saved + actions
@@ -215,9 +217,10 @@ impl StudioApp {
                 .flex()
                 .flex_wrap()
                 .gap_1()
+                .flex_wrap()
                 .items_center()
-                .child(div().w(px(220.)).child(self.veh_ui.name.clone()))
-                .child(div().w(px(300.)).child(self.veh_ui.assign_to.clone()))
+                .child(div().w(px(220.)).max_w_full().child(self.veh_ui.name.clone()))
+                .child(div().w(px(300.)).max_w_full().child(self.veh_ui.assign_to.clone()))
                 .child(button("veh-save", "Save", OK).on_click(cx.listener(|this, _, _, cx| {
                     let p = this.veh_current(cx);
                     if let Some(s) = this.backend.studio() {
@@ -270,7 +273,7 @@ impl StudioApp {
         root = root.child(kinds);
 
         // ------------------------------------------------------------ fields | derived
-        let mut inputs = div().flex().flex_col().gap_0p5().w(px(470.));
+        let mut inputs = div().flex().flex_col().gap_0p5();
         let mut group = "";
         for f in veh::fields_for(p.kind) {
             if f.group != group {
@@ -301,7 +304,7 @@ impl StudioApp {
         for (k, v) in rows {
             table = table.child(div().flex().gap_2().child(div().w(px(140.)).text_xs().text_color(rgb(MUTED)).child(k)).child(div().flex_1().text_xs().text_color(rgb(TEXT)).child(v)));
         }
-        right = right.child(table);
+
 
         if p.kind == VehicleKind::Car {
             // torque curve editor
@@ -372,6 +375,7 @@ impl StudioApp {
             right = right.child(gears);
         }
 
+        right = right.child(table);
         let issues = veh::review(&p);
         right = right.child(desk.heading("Notes", "Notes"));
         if issues.is_empty() {
@@ -419,13 +423,38 @@ impl StudioApp {
         right = right.child(tk);
         match veh::test_track(self.veh_ui.track, scale, width) {
             Ok(t) => {
-                right = right.child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} × {} cells of {} m · lap ≈ {} m", t.sketch.rows.first().map(|r| r.chars().count()).unwrap_or(0), t.sketch.rows.len(), f2(t.cell_size), f2(t.lap_cells as f32 * t.cell_size))));
-                right = right.child(div().font_family(MONO).text_xs().text_color(rgb(TEXT)).flex().flex_col().children(t.sketch.rows.iter().map(|r| div().child(r.clone()))));
+                right = right.child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} × {} cells of {} m · {} ≈ {} m", t.sketch.width, t.sketch.height, f2(t.cell_size), if t.kind == TrackKind::HillClimb { "run" } else { "lap" }, f2(t.lap_cells as f32 * t.cell_size))));
+                match LevelMap::new(&t.layout) {
+                    Ok(map) => {
+                        right = right.child(Arc::new(map).view(false, 184.));
+                        let mut legend = div().flex().flex_wrap().gap_2();
+                        for (tile, label) in [(b'.', "Road"), (b'#', "Barrier"), (b'/', "Ramp"), (b'S', "Start"), (b'G', "Finish")] {
+                            if !t.sketch.rows.iter().any(|row| row.as_bytes().contains(&tile)) {
+                                continue;
+                            }
+                            legend = legend.child(div().flex().items_center().gap_1()
+                                .child(div().size(px(7.)).rounded_xs().bg(rgb(cell_color(tile, 0).unwrap_or(MUTED))))
+                                .child(div().text_xs().text_color(rgb(MUTED)).child(label)));
+                        }
+                        right = right.child(legend);
+                    }
+                    Err(error) => right = right.child(div().text_xs().text_color(rgb(ERR)).child(format!("Track preview: {error:#}"))),
+                }
             }
             Err(e) => right = right.child(div().text_xs().text_color(rgb(ERR)).child(format!("{e:#}"))),
         }
 
-        root.child(div().flex().gap_3().items_start().when(self.nav.window_width < 1160., |d| d.flex_col()).child(inputs).child(right.when(self.nav.window_width >= 1160., |d| d.flex_1()).when(self.nav.window_width < 1160., |d| d.w_full())))
+        root.child(
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_wrap()
+                .gap_3()
+                .items_start()
+                .child(right.w(px(400.)).max_w_full().min_w_0().flex_grow(1.))
+                .child(inputs.w(px(400.)).max_w_full().min_w_0().flex_grow(1.)),
+        )
     }
 
     fn veh_row(&self, key: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
@@ -459,15 +488,15 @@ impl StudioApp {
         let torque: Vec<(f32, f32)> = (0..=60)
             .map(|i| {
                 let x = i as f32 / 60.0;
-                (x * CURVE_W, CURVE_H - veh::curve(&p.torque_curve, x).clamp(0.0, 1.0) * (CURVE_H - 6.0) - 3.0)
+                (x, CURVE_H - veh::curve(&p.torque_curve, x).clamp(0.0, 1.0) * (CURVE_H - 6.0) - 3.0)
             })
             .collect();
         // power = torque × rpm, normalised to its own peak
         let pw: Vec<f32> = (0..=60).map(|i| i as f32 / 60.0).map(|x| veh::curve(&p.torque_curve, x) * x).collect();
         let peak = pw.iter().copied().fold(1e-6f32, f32::max);
-        let power: Vec<(f32, f32)> = pw.iter().enumerate().map(|(i, v)| (i as f32 / 60.0 * CURVE_W, CURVE_H - v / peak * (CURVE_H - 6.0) - 3.0)).collect();
-        let points: Vec<(f32, f32)> = p.torque_curve.iter().map(|q| (q[0] * CURVE_W, CURVE_H - q[1].clamp(0.0, 1.0) * (CURVE_H - 6.0) - 3.0)).collect();
-        let shift = (p.shift_up_rpm / p.max_rpm.max(1.0)).clamp(0.0, 1.0) * CURVE_W;
+        let power: Vec<(f32, f32)> = pw.iter().enumerate().map(|(i, v)| (i as f32 / 60.0, CURVE_H - v / peak * (CURVE_H - 6.0) - 3.0)).collect();
+        let points: Vec<(f32, f32)> = p.torque_curve.iter().map(|q| (q[0], CURVE_H - q[1].clamp(0.0, 1.0) * (CURVE_H - 6.0) - 3.0)).collect();
+        let shift = (p.shift_up_rpm / p.max_rpm.max(1.0)).clamp(0.0, 1.0);
         let sel = self.veh_ui.selected_point;
         let mut grid = div().absolute().size_full().flex().flex_col();
         for r in 0..GRID_Y {
@@ -499,7 +528,8 @@ impl StudioApp {
             .child(
                 div()
                     .relative()
-                    .w(px(CURVE_W))
+                    .w_full()
+                    .overflow_hidden()
                     .h(px(CURVE_H))
                     .bg(rgb(BG))
                     .rounded_md()
@@ -509,7 +539,8 @@ impl StudioApp {
                         canvas(
                             |_, _, _| {},
                             move |b: Bounds<Pixels>, _, window, _| {
-                                let at = |p: (f32, f32)| point(b.origin.x + px(p.0), b.origin.y + px(p.1));
+                                let width = f32::from(b.size.width);
+                                let at = |p: (f32, f32)| point(b.origin.x + px(p.0 * width), b.origin.y + px(p.1));
                                 let mut line = |pts: &[(f32, f32)], width: f32, color: u32| {
                                     if pts.len() < 2 {
                                         return;
@@ -524,7 +555,7 @@ impl StudioApp {
                                     }
                                 };
                                 for i in 1..4 {
-                                    let x = CURVE_W * i as f32 / 4.0;
+                                    let x = i as f32 / 4.0;
                                     line(&[(x, 0.0), (x, CURVE_H)], 1.0, PANEL2);
                                 }
                                 line(&[(shift, 0.0), (shift, CURVE_H)], 1.0, ERR);
@@ -532,7 +563,8 @@ impl StudioApp {
                                 line(&torque, 2.0, ACCENT);
                                 for (i, q) in points.iter().enumerate() {
                                     let r = if i == sel { 5.0 } else { 3.0 };
-                                    line(&[(q.0 - r, q.1), (q.0 + r, q.1)], 2.0, if i == sel { OK } else { TEXT });
+                                    let dx = r / width.max(1.0);
+                                    line(&[(q.0 - dx, q.1), (q.0 + dx, q.1)], 2.0, if i == sel { OK } else { TEXT });
                                     line(&[(q.0, q.1 - r), (q.0, q.1 + r)], 2.0, if i == sel { OK } else { TEXT });
                                 }
                             },
@@ -542,7 +574,7 @@ impl StudioApp {
                     )
                     .child(grid),
             )
-            .child(div().flex().gap_2().child(div().text_xs().text_color(rgb(ACCENT)).child("━ torque")).child(div().text_xs().text_color(rgb(WARN)).child("━ power (relative)")).child(div().text_xs().text_color(rgb(ERR)).child("| shift-up rpm")).child(div().text_xs().text_color(rgb(OK)).child("+ selected point")))
+            .child(div().flex().flex_wrap().gap_2().child(div().text_xs().text_color(rgb(ACCENT)).child("━ torque")).child(div().text_xs().text_color(rgb(WARN)).child("━ power (relative)")).child(div().text_xs().text_color(rgb(ERR)).child("| shift-up rpm")).child(div().text_xs().text_color(rgb(OK)).child("+ selected point")))
     }
 }
 

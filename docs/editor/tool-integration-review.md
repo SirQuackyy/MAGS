@@ -281,7 +281,7 @@ Start from character movement profile. Keep jump arc and response curves in view
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
 | `feel_apply` | Before/after motion trace and input-to-response timing → Apply |
-| `feel_profile` | Response curves and recorded input trace → Feel Apply |
+| `feel_profile` | Full jump, shortest hop, timing ticks and a comparison preset → Feel Apply |
 
 #### Physics FX · `physics-fx`
 
@@ -301,8 +301,8 @@ Start from vehicle controller. Keep torque and speed charts with test track in v
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
 | `vehicle_apply` | Input-aligned handling traces and property diff → Apply |
-| `vehicle_profile` | Editable steering/braking curves with metrics → Vehicle Apply |
-| `vehicle_test_track` | Track layout and maneuver checkpoints → Playtest |
+| `vehicle_profile` | Editable torque curve, relative power and performance estimates → Vehicle Apply |
+| `vehicle_test_track` | Generated road, ramps, barriers and start/finish map → Build Track → Playtest |
 
 #### Cameras · `cameras`
 

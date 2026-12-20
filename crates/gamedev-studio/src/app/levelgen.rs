@@ -463,7 +463,7 @@ pub(in crate::app) struct LevelMap {
 }
 
 impl LevelMap {
-    fn new(layout: &Layout) -> Result<Self> {
+    pub(in crate::app) fn new(layout: &Layout) -> Result<Self> {
         let grid = layout.to_grid()?;
         let heights = layout.height_cells()?;
         let colors = grid.cells.iter().copied().enumerate()

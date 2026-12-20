@@ -83,14 +83,14 @@ surface_audio_map	Check each surface against its assigned clips and missing cues
 tweak_list	Check the selected target, value types and current settings.
 tweak_set	Compare the property value with its original and verify the reset value.
 feel_apply	Compare input latency and motion before and after with the same input.
-feel_profile	Check the response curve against the recorded input trace.
+feel_profile	Compare the full jump and shortest hop with a preset. Check apex, landing time and distance.
 cloth_setup	Check pinned vertices and cloth clipping across the animation.
 destructible_build	Compare intact and fractured shapes, collider counts and debris limits.
 fracture_mesh	Check shard count and size against the destruction budget.
 ragdoll_build	Check collider overlap, joint limits and the starting pose.
 vehicle_apply	Compare handling with identical steering and braking inputs.
-vehicle_profile	Check steering and braking curves against target speeds.
-vehicle_test_track	Verify track layout and checkpoints for each maneuver.
+vehicle_profile	Check the torque and relative power curves, the shift point and the estimated performance.
+vehicle_test_track	Review the generated road, ramps, barriers, start and finish before building the test track.
 camera_rig	Check subject framing, lens settings and safe areas.
 camera_rig_build	Verify the camera target and new scene objects before applying changes.
 camera_rig_live	Check the attached camera and follow behavior while the subject moves.
