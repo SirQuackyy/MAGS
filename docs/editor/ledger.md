@@ -3939,3 +3939,39 @@ See `pass100/home-work-p325/{stage.log,first-native.log,native.log,paths-before.
 ### Reclaim rebuildable Unity fixture caches · P326
 
 Retired Bee build intermediates and ShaderCache in three inactive, explicitly marked Unity fixtures from P192, P267 and P268. They held 357,400 KiB of allocated blocks. Available free space rose by 261,640 KiB during the measured interval while tests were running. The source packages, PackageCache, screenshots and run receipts were kept. The active performance fixture was excluded. See `pass100/storage-cleanup-p326/verified.json`.
+
+### Preview local request references beside Scene · P324 and P328
+
+Product revisions `b65dc8cd61a26f7637977dfd287008634dd3cc1d` and `3494d79c73fe60f6210702fef5beb4ed1e7beec2`. Each unsent attachment opens a read-only image preview with dimensions and a detail control. Decoding runs away from the UI, bounds source size and dimensions, and discards outdated reads after the file selection or project changes. The first signed replay found that the second attachment's control clipped in a narrow Agent dock. The second revision gives each attachment its own row and opens the image in the Inspector beside Scene. The exact second revision passed all 1,133 locked release desktop tests. See `pass100/request-reference-p328/desktop-tests.log` and the retained first-build captures in `pass100/request-reference-p324/compact-diagnostic/`.
+
+### Inspect the exact recorded task turn from Workflow · P327
+
+Product revision `5a2cafa3ae97e41f666ce8ed2e9f5598d3fe8fa9`. The selected task can open a finished turn's saved Git range as a read-only review. Task, workflow, thread and turn identity are checked before showing the result. The focused locked core test passed including mismatched task, workflow and thread, an unfinished turn and a replaced receipt. See `pass100/task-changes-p327/{core-release-tests.log,expected-changes.json}`.
+
+### Check workflow, layout and frame analyzers · P330
+
+At `3494d79c73fe60f6210702fef5beb4ed1e7beec2`, 39 Python fixture tests passed for the workflow task, tool tab order, row and column docking, stale-layout guard, Scene review and frame analysis scripts. These tests check saved or synthetic records. See `pass100/editor-fixture-p330/harness-checked.log`. The first invocation included a nonexistent test module. It is retained in `harness.log`.
+
+The locked release tests and evidence are tracked separately from the scheduled combined 30 fps measurement.
+
+### Preview Forge references in their tool context · P329
+
+Product revision `b7aaec6b6db418befeecab3c55928e4fd9f41057`. Signed macOS GPUI native input opened Harbor/beacon.png and Foundry/beacon.png in the Forge panel with Scene still visible. The two images measured 41,978 blue and 40,499 orange pixels, respectively. Closing the preview restored the Forge panel. Git HEAD and status and the counts of ideas, tasks and queued work matched before and after. Unity was offline and network was denied for the disposable fixture. See `pass100/forge-references-p329-native/{native.log,forge-harbor.png,forge-foundry.png,forge-restored.png}`.
+
+Dropping a file while Forge was open exposed a separate navigation issue. The application routed the drop to Home. The passing replay attached both files before opening Forge and used the dedicated References section controls. See `pass100/forge-references-p329/{native.log,forge-open.png,forge-two.png}` for the first test.
+
+### Reclaim retired caches and binaries · P331 and P332
+
+Removed regenerated caches from five inactive disposable Unity fixtures, then removed only seven retired signed test executables. Process and path checks confirmed those files were outside the installed product and active jobs. Each retired executable retains its source revision, hash, logs and screenshots. The second pass alone increased available space by 1.40 GiB. See `pass100/storage-cleanup-p331/verified.json` and `pass100/storage-cleanup-p332/verified.json`.
+
+### Reconcile the task summary and actual turn ID · P333
+
+Product revision `6e74630a68684e9e2af93d7f83aa9ced81564b63`. The first signed Workflow replay refused the saved diff. A trace using a copy of the same project's records reproduced the incorrect lookup with the worker summary. Looking up the recorded turn IDs returned the expected Core and QA Git ranges. The task Inspector now reads the thread and turn using the exact workflow and task IDs, with a regression that stores both the worker's summary and the turn ID. See `pass100/task-changes-p327/trace/{summary-as-turn.log,lookup.log}`.
+
+### Pan a named reference at preview resolution · P334
+
+Product revision `8bc3298f834eec550d47defaa0ac6d26f96f10fb`. Signed native macOS GPUI input showed full parent folder and filename for both test references. Enlarge displayed the decoded thumbnail at native preview size and kept the Scene pane visible. Vertical and horizontal scroll each changed a measured crop without moving the preview controls. The crop changed by 969 and 16,334 pixels, respectively. Fit restored the original pixel count. Closing restored the attachment controls and an unreadable third image received a visible error. The fixture retained the original Git SHA, working status and workflow counts. Unity was offline and the fixture had local access only. See `pass100/reference-detail-p334/{native.log,harbor-preview.png,harbor-panned.png,foundry-preview.png,unavailable-preview.png}`.
+
+### Reclaim three additional retired native lab executables · P336
+
+The three earlier exact-hash copies were confined to disposable evidence bundles. Process and open-file checks preceded retirement. Their source SHAs, executable digests and existing test evidence were retained. Available space rose by about 789 MiB. See `pass100/storage-cleanup-p336/verified.json`.
