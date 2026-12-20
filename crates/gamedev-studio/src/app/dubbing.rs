@@ -228,7 +228,7 @@ impl StudioApp {
                 .child(comparison("Source dialogue".into(), Some(&row.text), "No source text"))
                 .child(comparison(format!("{} translation", cell.locale), text.map(String::as_str), "No saved translation")))
             .when_some(cell.note.clone(), |card, note| card.child(div().text_xs().text_color(rgb(WARN)).child(note)))
-            .child(self.dub_waveforms(waveforms::Take::new(row, cell), cx))
+            .child(self.dub_waveforms(waveforms::Take::new(row, cell), "dub-waveforms".into(), cx))
             .child(div().flex().flex_wrap().gap_2().items_center()
                 .when_some(source, |bar, path| bar.child(button("dub-line-source", "Play source", MUTED)
                     .on_click(cx.listener(move |app, _, _, cx| {
@@ -286,6 +286,7 @@ impl StudioApp {
             Err(e) => self.dub_ui.status = Some(format!("{e:#}")),
         }
         self.dub_ui.pending = pending;
+        self.dub_ui.waveforms = None;
         self.dub_ui.loaded_ms = 0;
     }
 
@@ -499,6 +500,11 @@ impl StudioApp {
                             .child(chip(format!("{:.1}s vs {:.1}s {}", it.duration_s, it.source_duration_s, ratio), if flagged { WARN } else { MUTED })),
                     )
                     .when(flagged, |d| d.child(div().text_xs().text_color(rgb(WARN)).child(it.flags.join(" · "))))
+                    .child(self.dub_waveforms(
+                        waveforms::Take::staged(it),
+                        SharedString::from(format!("dub-staged-waveforms-{i}")),
+                        cx,
+                    ))
                     .child(
                         div()
                             .flex()

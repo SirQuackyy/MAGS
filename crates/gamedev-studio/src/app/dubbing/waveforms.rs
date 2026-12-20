@@ -7,18 +7,27 @@ use std::path::Path;
 use studio_media::audio::peaks::{Peaks, pcm16};
 
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
+const STAGED_CHANGED: &str = "The pending take changed. Read saved Dialogue to reload it.";
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Take {
+    origin: Origin,
     line: String,
     locale: String,
     source: Option<String>,
     localized: Option<String>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum Origin {
+    Saved,
+    Staged { recipe: String, created_ms: i64 },
+}
+
 impl Take {
     pub(super) fn new(row: &dubbing::Row, cell: &dubbing::Cell) -> Self {
         Self {
+            origin: Origin::Saved,
             line: row.line_id.clone(),
             locale: cell.locale.clone(),
             source: row.source_clip.clone(),
@@ -26,7 +35,29 @@ impl Take {
         }
     }
 
+    pub(super) fn staged(item: &dubbing::PendingDub) -> Self {
+        Self {
+            origin: Origin::Staged {
+                recipe: item.hash.clone(),
+                created_ms: item.created_ms,
+            },
+            line: item.line_id.clone(),
+            locale: item.locale.clone(),
+            source: (!item.source_clip.is_empty()).then(|| item.source_clip.clone()),
+            localized: Some(item.staged.clone()),
+        }
+    }
+
+    fn pending(&self, pending: &DubPending) -> bool {
+        pending.items.iter().any(|item| {
+            item.line_id == self.line && item.locale == self.locale && Self::staged(item) == *self
+        })
+    }
+
     fn current(&self, ui: &DubUi) -> bool {
+        if let Origin::Staged { .. } = self.origin {
+            return self.pending(&ui.pending);
+        }
         ui.selected_line
             .as_ref()
             .is_some_and(|(line, locale)| line == &self.line && locale == &self.locale)
@@ -42,6 +73,25 @@ impl Take {
                             })
                     })
             })
+    }
+
+    fn compare(&self, root: &Path) -> [Sample; 2] {
+        let current = || match self.origin {
+            Origin::Saved => true,
+            Origin::Staged { .. } => self.pending(&DubPending::load(root)),
+        };
+        if !current() {
+            return [Err(STAGED_CHANGED), Err(STAGED_CHANGED)];
+        }
+        let samples = [
+            read(root, self.source.as_deref()),
+            read(root, self.localized.as_deref()),
+        ];
+        if current() {
+            samples
+        } else {
+            [Err(STAGED_CHANGED), Err(STAGED_CHANGED)]
+        }
     }
 }
 
@@ -139,7 +189,7 @@ fn lane(title: &'static str, sample: &Sample, seconds: f64, color: u32) -> Div {
 }
 
 impl StudioApp {
-    pub(super) fn dub_waveforms(&self, take: Take, cx: &Context<Self>) -> Div {
+    pub(super) fn dub_waveforms(&self, take: Take, id: SharedString, cx: &Context<Self>) -> Div {
         let current = self
             .dub_ui
             .waveforms
@@ -165,32 +215,41 @@ impl StudioApp {
         let action = if current.is_some() {
             "Refresh waveforms"
         } else {
-            "Compare waveforms"
+            match take.origin {
+                Origin::Saved => "Compare waveforms",
+                Origin::Staged { .. } => "Compare staged take",
+            }
         };
         if let Some([source, localized]) = current.and_then(|view| view.samples.as_ref()) {
             let length = |sample: &Sample| sample.as_ref().map_or(0., |s| s.peaks.duration);
             let seconds = length(source).max(length(localized));
-            panel = panel
-                .child(div().text_color(rgb(MUTED)).child(if seconds > 0. {
-                    format!("Saved recording snapshots · shared time scale 0–{seconds:.3} s")
-                } else {
-                    "Saved recording snapshots · no waveforms available".into()
-                }))
-                .child(lane("Source waveform", source, seconds, ACCENT))
-                .child(lane("Localized waveform", localized, seconds, OK));
+            let (snapshot, translation) = match take.origin {
+                Origin::Saved => ("Saved recording snapshots", "Localized waveform"),
+                Origin::Staged { .. } => ("Staged recording snapshots", "Staged dub waveform"),
+            };
+            panel = if matches!(localized, Err(reason) if *reason == STAGED_CHANGED) {
+                panel.child(div().text_color(rgb(WARN)).child(STAGED_CHANGED))
+            } else {
+                panel
+                    .child(div().text_color(rgb(MUTED)).child(if seconds > 0. {
+                        format!("{snapshot} · shared time scale 0–{seconds:.3} s")
+                    } else {
+                        format!("{snapshot} · no waveforms available")
+                    }))
+                    .child(lane("Source waveform", source, seconds, ACCENT))
+                    .child(lane(translation, localized, seconds, OK))
+            };
         }
-        panel.child(
-            div().child(button("dub-waveforms", action, MUTED).on_click(cx.listener(
-                move |app, _, w, cx| {
-                    if w.is_window_active()
-                        && app.tab == super::super::Tab::Localization
-                        && (!app.editor_visible() || app.editor_unobstructed())
-                    {
-                        app.load_dub_waveforms(take.clone(), cx);
-                    }
-                },
-            ))),
-        )
+        panel.child(div().child(button(id, action, MUTED).on_click(cx.listener(
+            move |app, _, w, cx| {
+                if w.is_window_active()
+                    && app.tab == super::super::Tab::Localization
+                    && (!app.editor_visible() || app.editor_unobstructed())
+                {
+                    app.load_dub_waveforms(take.clone(), cx);
+                }
+            },
+        ))))
     }
 
     fn load_dub_waveforms(&mut self, take: Take, cx: &mut Context<Self>) {
@@ -211,7 +270,7 @@ impl StudioApp {
         let request = Arc::new(());
         let expected = Arc::downgrade(&request);
         let root = studio.paths.root.clone();
-        let files = [take.source.clone(), take.localized.clone()];
+        let reading = take.clone();
         ui.waveforms = Some(Comparison {
             take: take.clone(),
             request,
@@ -220,16 +279,14 @@ impl StudioApp {
         self.run_bg(
             "dubbing waveforms",
             async move {
-                Ok(tokio::task::spawn_blocking(move || {
-                    files.map(|path| read(&root, path.as_deref()))
-                })
-                .await
-                .unwrap_or_else(|_| {
-                    [
-                        Err("Waveform preview was interrupted"),
-                        Err("Waveform preview was interrupted"),
-                    ]
-                }))
+                Ok(tokio::task::spawn_blocking(move || reading.compare(&root))
+                    .await
+                    .unwrap_or_else(|_| {
+                        [
+                            Err("Waveform preview was interrupted"),
+                            Err("Waveform preview was interrupted"),
+                        ]
+                    }))
             },
             cx,
             move |app, samples| {
