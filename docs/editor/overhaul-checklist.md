@@ -1069,6 +1069,8 @@ At `0b8df5c` the locked offline workspace run passed 1,645 tests with 19 ignored
 - [ ] Complete one disposable north-pier feature from request through revisions, QA, local merge, revert and recovery. Compare against all 16 states.
 - [ ] Repeat the full soak after the image-retirement fix. Run macOS, Windows, Linux, physical monitors, assistive input, real phone and separately authorized live service tests.
 
+The P304 North Pier fixture passed the local request, revision, QA, exact-candidate merge, revert and restart path. Codex responses were scripted. Git, Studio worktrees and SQLite were live local operations. The signed Mac Blueprint preview and six paint configurations also passed. The complete 16-state comparison stays open. See [the North Pier evidence](ledger.md#verify-the-approved-north-pier-workflow-in-an-isolated-checkout--p304).
+
 On 89a4a7bc a fresh Unity 6000.5.10f1 arm64 project with URP 17.5.0 and Input System 1.20.0 compiled without warnings or errors. The attached Editor passed 360 EditMode and two virtual-input PlayMode tests. Startup, compile, EditMode, PlayMode and shutdown Console checks were clean. All 47 rows and the source manifest matched before normal exit.
 
 In a fresh project, 28c5fab9 passed 373 attached EditMode and two virtual-input PlayMode tests. The compiler had zero errors and warnings. Each of the five Console samples contained allocator notices from import. The lab closed with the 47-row source unchanged. The Console and remaining prerequisite procedures need a fresh run.
