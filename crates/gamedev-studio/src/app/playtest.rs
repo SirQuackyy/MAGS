@@ -2,11 +2,11 @@
 //! turn one into a QA regression test, and replay all of them (on demand or after each merge
 //! into your project). Failing replays become backlog bugs.
 
-use super::{editor::OutputScope, StudioApp, Tab};
-use std::sync::Arc;
+use super::{editor::{OutputScope, PreviewScope}, StudioApp, Tab};
+use std::sync::{Arc, Weak};
 use studio_core::engine::Studio;
 use crate::widgets::{button, chip, primary, section, theme::*};
-use gpui::{div, img, prelude::*, px, rgb, Context, SharedString};
+use gpui::{div, img, prelude::*, px, rgb, Context, Div, SharedString};
 use serde_json::Value;
 use studio_core::events::{Level, StudioEvent};
 use studio_core::playtest::{self, Playtest, PlaytestSettings, ReplayReport};
@@ -14,6 +14,7 @@ use studio_core::playtest::{self, Playtest, PlaytestSettings, ReplayReport};
 #[derive(Default)]
 pub struct PlaytestUi {
     session: Arc<()>,
+    owner: Option<Weak<Studio>>,
     list: Vec<Playtest>,
     report: Option<ReplayReport>,
     settings: PlaytestSettings,
@@ -22,6 +23,7 @@ pub struct PlaytestUi {
     status: Option<Value>,
     busy: Option<&'static str>,
     preview_request: Option<Arc<()>>,
+    preview_error: Option<&'static str>,
 }
 
 /// A feature was merged into the user's project (not an undo).
@@ -60,22 +62,33 @@ impl StudioApp {
         }
         self.playtest_ui.loaded_ms = now;
         if let Some(s) = self.backend.studio() {
+            self.playtest_ui.owner = Some(Arc::downgrade(&s));
             self.playtest_ui.list = s.playtests();
             self.playtest_ui.report = ReplayReport::load(&s.paths.root);
             self.playtest_ui.settings = PlaytestSettings::load(&s.paths.root);
         }
     }
 
-    fn inspect_playtest(&mut self, recording: Playtest, scope: OutputScope, cx: &mut Context<Self>) {
+    fn inspect_playtest(
+        &mut self, recording: Playtest, scope: OutputScope, dock: Option<PreviewScope>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(root) = self.output_root().filter(|_| {
-            self.editor_visible() && self.tab == Tab::Playtests
-                && scope.current(self) && self.playtest_ui.list.contains(&recording)
+            self.editor_visible() && scope.current(self)
+                && dock.as_ref().map_or(self.tab == Tab::Playtests, |dock| dock.visible(self))
+                && self.playtest_ui.list.contains(&recording)
         }) else { return; };
         let request = Arc::new(());
         self.playtest_ui.preview_request = Some(request.clone());
+        self.playtest_ui.preview_error = None;
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let assets = cx.background_executor().spawn(async move {
-                recording.preview_files(&root)
+                if playtest::list(&root).contains(&recording) {
+                    Some(recording.preview_files(&root))
+                } else {
+                    None
+                }
             }).await;
             let _ = this.update(cx, |app, cx| {
                 let ui = &mut app.playtest_ui;
@@ -83,17 +96,74 @@ impl StudioApp {
                     return;
                 }
                 ui.preview_request = None;
-                if app.tab != Tab::Playtests || !scope.current(app) {
+                if !scope.current(app)
+                    || !dock.as_ref().map_or(app.tab == Tab::Playtests, |dock| dock.visible(app))
+                    || !app.editor_unobstructed()
+                {
                     return;
                 }
-                if assets.is_empty() {
-                    app.backend.log(Level::Warn, "playtest", "No readable captures or recording files.");
-                    cx.notify();
-                } else {
-                    app.inspect_saved_capture(assets, "Playtest recording", cx);
+                match assets {
+                    Some(assets) if !assets.is_empty() => {
+                        app.inspect_saved_capture(assets, "Playtest recording", cx);
+                    }
+                    other => {
+                        let message = if other.is_some() {
+                            "No readable captures or recording files."
+                        } else {
+                            "Recording changed. Refresh Playtests before opening it."
+                        };
+                        app.playtest_ui.preview_error = Some(message);
+                        app.backend.log(Level::Warn, "playtest", message);
+                        cx.notify();
+                    }
                 }
             });
         }).detach();
+    }
+
+    pub(super) fn playtest_dock_preview(&self, dock: &PreviewScope, cx: &Context<Self>) -> Div {
+        let mut out = div().flex().flex_col().gap_2().text_sm();
+        let ui = &self.playtest_ui;
+        let Some(scope) = OutputScope::capture(self).filter(|_| {
+            self.backend.studio().is_some_and(|studio| {
+                ui.owner.as_ref().is_some_and(|owner| owner.ptr_eq(&Arc::downgrade(&studio)))
+            })
+        }) else {
+            return out.child("Open Playtests controls to load this project's recordings.");
+        };
+        if let Some(report) = &ui.report {
+            out = out.child(chip(format!(
+                "Saved replay · {}/{} passed · {}",
+                report.outcomes.len() - report.failed(), report.outcomes.len(),
+                crate::widgets::ts_label(report.finished_ms),
+            ), if report.failed() == 0 { OK } else { ERR }));
+        }
+        if let Some(error) = ui.preview_error {
+            out = out.child(div().text_xs().text_color(rgb(WARN)).child(error));
+        }
+        if ui.list.is_empty() {
+            return out.child("No recordings yet under Tests/Replays/.");
+        }
+        for (index, recording) in ui.list.iter().take(12).enumerate() {
+            let selected = recording.clone();
+            let scope = scope.clone();
+            let dock = dock.clone();
+            out = out.child(div().flex().flex_col().gap_1().p_2().rounded_md().bg(rgb(PANEL2))
+                .child(button(("pt-dock-recording", index as u64), recording.name.clone(), ACCENT)
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        if dock.current(app, window, cx) {
+                            app.inspect_playtest(selected.clone(), scope.clone(), Some(dock.clone()), cx);
+                        }
+                    })))
+                .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+                    "{:.1} s · {} events · {} captures · {} errors",
+                    recording.duration_s, recording.events, recording.shots().len(), recording.errors().len(),
+                ))));
+        }
+        if ui.list.len() > 12 {
+            out = out.child(div().text_xs().text_color(rgb(MUTED)).child("Open controls for all recordings."));
+        }
+        out
     }
 
     /// Called from the event pump after a merge into the project.
@@ -264,7 +334,7 @@ impl StudioApp {
                                 let recording = p.clone();
                                 d.child(button(("pt-inspect-recording", ix as u64), "Inspect recording", ACCENT)
                                     .on_click(cx.listener(move |app, _, _, cx| {
-                                        app.inspect_playtest(recording.clone(), scope.clone(), cx);
+                                        app.inspect_playtest(recording.clone(), scope.clone(), None, cx);
                                     })))
                             })
                             .child(button(("pt-reg", ix as u64), "Make regression test", ACCENT).on_click(cx.listener(move |this, _, _, cx| {
@@ -349,6 +419,7 @@ impl StudioApp {
             .child(sections.panel("Recordings")
                 .child(section(SharedString::from(format!("RECORDINGS ({})", ui.list.len()))))
                 .when(empty, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No recordings yet under Tests/Replays/.")))
+                .when_some(ui.preview_error, |d, error| d.child(div().text_xs().text_color(rgb(WARN)).child(error)))
                 .children(cards))
             .child(sections.panel("Replay settings")
                 .child(toggle("pt-after-merge", "Replay all playtests after each merge into my project (needs the Editor open)", st.replay_after_merge, |s| s.replay_after_merge = !s.replay_after_merge))

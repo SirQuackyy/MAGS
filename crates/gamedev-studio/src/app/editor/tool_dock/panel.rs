@@ -80,6 +80,7 @@ impl StudioApp {
             Tab::Release => Some(self.release_dock_preview(&scope, cx)),
             Tab::GameCi => Some(self.game_ci_dock_preview(&scope, cx)),
             Tab::Licenses => Some(self.licenses_dock_preview(&scope, cx)),
+            Tab::Playtests => Some(self.playtest_dock_preview(&scope, cx)),
             Tab::Devlog => Some(self.devlog_dock_preview(&scope, cx)),
             _ => None,
         };
