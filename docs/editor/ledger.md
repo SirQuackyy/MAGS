@@ -3881,3 +3881,11 @@ Product revision `77d77f7adef46fb2d7c3323e9a1afb2944c0dd58` opens the native ima
 The locked desktop suite passed 1,129 tests. The matching signed Mac app passed 396 paint observations across both shells and three sizes. Native input canceled the picker with Escape, reopened it, selected one image and dragged a different image with the same filename into the request. Both containing folders remained visible beside the labeled offline Scene. No request was submitted. Before and after Git and SQLite receipts matched for all three fixture projects. Early attempts captured the main window instead of the picker or failed picker assertions. The passing run selected the file row explicitly. Multi-file selection in one picker visit and switching projects while the picker is open remain unverified.
 
 See `pass100/request-picker-p318/{source.sha,desktop-build.log,desktop-tests.log,sign.log,paint-summary.log,native-mixed.log,picker-images-before.json,picker-images-after.json,picker-images-selected.png,picker-images-plus-drag.png}`. Coverage remains 130 of 175 action groups.
+
+### Keep keyboard navigation after opening or switching a project · P319
+
+Product revision `cd2ccd15` restores editor focus when Recent Projects accepts a switch or opens an unloaded project. A signed replay before the fix reproduced Cmd+K failing in the new project while Find tool still worked. The preceding project had accepted the shortcut.
+
+The locked desktop suite passed 1,129 tests. The matching signed Mac app passed 396 paint observations across two shells and three window sizes. Native pointer and keyboard input opened Foundry, used Cmd+K to reach Projects and switched back to the already loaded Pier engine. Cmd+K opened the palette in Pier and Escape restored the saved Pier draft. Foundry and Pier each showed their own branch status. The Git and SQLite receipts matched before and after. This replay used offline disposable projects.
+
+See `pass100/integration-p319/{source.sha,executable.sha256,desktop-tests.log,paint-summary.log,native.log,native-after.log,native-warm.log,warm-verified.json,foundry-command-palette.png,pier-draft-returned.png}`. Coverage remains 130 of 175 action groups.
