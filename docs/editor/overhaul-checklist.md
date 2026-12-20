@@ -1177,9 +1177,9 @@ The observed state is distinguished from the proposed interaction and the remain
 
 **Reference**  Scene and Game fill the upper area, Inspector moves left, workflow and replay fill the lower area.
 
-**Current evidence**  Current Playtest keeps a wide Inspector at right and project tiles below. Narrow views have substantial letterboxing. A final-frame HUD is visible, and hidden Game capture can stall.
+**Current evidence**  The attached Unity replay shows the Inspector at left, Scene and Game side by side, and Workflows and Playtests below. The replay captured the final HUD, a single trigger crossing, pause and step, and a nonzero listener signal. The archived narrow viewport shows letterboxing. Hidden Game stall recovery and sustained 30 fps remain open. See `pass100/split-event-z-lab/{pair.png,verified.json}`.
 
-- [ ] Reflow into the page 6 arrangement on explicit Playtest selection. Put current input owner, Escape hint and freshness on the relevant viewport. Put event markers, timestamps and QA results directly below Game.
+- [ ] Rehearse the page 6 layout from explicit Playtest selection through input capture and stop. Verify the owner, Escape hint and freshness on the relevant viewport. Verify event markers, timestamps and QA results directly below Game.
 - [ ] Measure usable pixels and latency at laptop and monitor sizes. Reproduce one crossing, a missed trigger, pause, step, focus loss, a hidden Game and Stop. Never conceal a stalled feed.
 
 ### 07 · Merge · M13 · M23
