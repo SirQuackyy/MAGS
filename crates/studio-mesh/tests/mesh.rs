@@ -259,6 +259,13 @@ fn contact_sheets_have_expected_dimensions() {
     assert!((swing.frame_times_s[2] - 0.5).abs() < 1e-6);
     assert!(!swing.loop_seam_error.as_ref().unwrap().seamless);
 
+    assert!(swing.root_displacements_m.is_none());
+    let walk = rep.sheets.iter().find(|s| s.clip.as_deref() == Some("Walk")).unwrap();
+    assert_eq!(
+        walk.root_displacements_m.as_deref(),
+        Some([[0., 0., 0.], [0., 0., 0.5], [0., 0., 1.], [0., 0., 1.5], [0., 0., 2.]].as_slice())
+    );
+
     // Static file → one turntable sheet.
     let cube = common::cube_gltf(dir.path(), "crate.gltf", [-0.5, 0.0, -0.5], [0.5, 1.0, 0.5], true, 1.0);
     let rep = render_contact_sheets(&cube, &out, &opts).unwrap();

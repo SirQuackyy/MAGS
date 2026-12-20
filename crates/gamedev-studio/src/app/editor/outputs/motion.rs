@@ -464,6 +464,25 @@ pub(super) fn view(
             height += RULER_HEIGHT;
         }
     }
+    if let Some([x, y, z]) = selected.and_then(|(_, index)| {
+        layout.root_displacements_m.as_ref()?.get(index).copied()
+    }) {
+        let displacement = label(format!("Root Δ · X {x:.3} · Y {y:.3} · Z {z:.3} m"))
+            .id("motion-root-displacement")
+            .px_2()
+            .h(px(22.))
+            .truncate()
+            .tooltip(crate::app::perf::tip(
+                "Unpinned model-space root displacement from clip time zero at this recorded sample.",
+            ));
+        controls = controls.child(routes::measure_tool(
+            "motion-root-displacement",
+            true,
+            displacement,
+            cx,
+        ));
+        height += 22.;
+    }
     if browser.motion.compare_start {
         if let Some(seam) = layout.loop_seam {
             let metric = label(format!(
@@ -542,6 +561,7 @@ fn loop_uses_last_index_and_matches_camera_without_losing_scrubbed_pose() {
         cell_height: 16,
         header_height: 8,
         loop_seam: None,
+        root_displacements_m: None,
     };
     state.selection = Some((1, 1));
     state.toggle_start(&layout);
@@ -586,6 +606,7 @@ fn sheet_clicks_exclude_headers_and_use_half_open_cells() {
         cell_height: 16,
         header_height: 8,
         loop_seam: None,
+        root_displacements_m: None,
     };
     assert_eq!(sample_at(&layout, (31, 7)), None);
     assert_eq!(sample_at(&layout, (31, 23)), Some((0, 0)));
@@ -638,6 +659,7 @@ fn clip_labels_require_complete_motion_sets_and_preserve_distinct_rows() {
         cell_height: 16,
         header_height: 0,
         loop_seam: None,
+        root_displacements_m: None,
     };
     let mut browser = Browser::default();
     browser.tool_set = true;

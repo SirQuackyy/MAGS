@@ -30,7 +30,10 @@ struct Revision {
 impl Revision {
     fn new(file: usize, sha: &str, layout: &MotionLayout) -> Option<Self> {
         layout.extent()?;
-        let geometry = Sha256::digest(serde_json::to_vec(layout).ok()?).into();
+        // Supplemental measurements do not change the identity of the image cells.
+        let mut geometry = layout.clone();
+        geometry.root_displacements_m = None;
+        let geometry = Sha256::digest(serde_json::to_vec(&geometry).ok()?).into();
         Some(Self {
             file,
             sha: sha.to_owned(),
@@ -400,6 +403,7 @@ mod tests {
             cell_height: 256,
             header_height: 24,
             loop_seam: None,
+            root_displacements_m: None,
         };
         let marker = Revision::new(0, "abc", &layout).unwrap();
         assert!(Revision::new(1, "abc", &layout).unwrap() != marker);
@@ -420,6 +424,8 @@ mod tests {
         ));
         assert!(reference(&layout, &marker, (0, 0), "Foot slides").unwrap() != note);
         assert!(reference(&layout, &marker, (0, 2), "Foot slides").is_none());
+        layout.root_displacements_m = Some(vec![[0.; 3], [1., 0., 0.]]);
+        assert!(Revision::new(0, "abc", &layout).unwrap() == marker);
         layout.angles[0] = "front".into();
         assert!(Revision::new(0, "abc", &layout).unwrap() != marker);
         layout.times_s[0] = 0.499_875;

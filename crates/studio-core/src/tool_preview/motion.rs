@@ -13,6 +13,9 @@ pub struct MotionLayout {
     pub header_height: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_seam: Option<MotionSeam>,
+    /// Model-space displacement in meters from the unpinned root at clip time zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_displacements_m: Option<Vec<[f32; 3]>>,
 }
 
 /// Difference between the source clip's exact endpoints with horizontal root
@@ -48,6 +51,11 @@ impl MotionLayout {
             || self.loop_seam.is_some_and(|seam| {
                 self.clip.is_none()
                     || MotionSeam::measured(seam.position_m, seam.rotation_deg).is_none()
+            })
+            || self.root_displacements_m.as_ref().is_some_and(|samples| {
+                self.clip.is_none()
+                    || samples.len() != self.times_s.len()
+                    || samples.iter().flatten().any(|value| !value.is_finite())
             })
             || !(1..=1024).contains(&self.cell_width)
             || !(1..=1024).contains(&self.cell_height)

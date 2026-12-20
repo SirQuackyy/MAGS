@@ -215,6 +215,7 @@ fn render(
             cell_width: sheet.cell_width,
             cell_height: sheet.cell_height,
             header_height: contact_sheet::HEADER_HEIGHT,
+            root_displacements_m: sheet.root_displacements_m,
             loop_seam: sheet.loop_seam_error.as_ref().and_then(|seam| {
                 studio_core::tool_preview::MotionSeam::measured(seam.position_m, seam.rotation_deg)
             }),

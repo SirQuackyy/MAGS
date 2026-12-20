@@ -1115,6 +1115,7 @@ mod tests {
             cell_height: 32,
             header_height: 2,
             loop_seam: None,
+            root_displacements_m: None,
         };
         let role = Role::AnimationRigging;
         let write = |layouts, glb_sha256| write_motion_contact_sheets(
@@ -1131,7 +1132,17 @@ mod tests {
         assert!(write(Vec::new(), Some(glb_sha.clone())).is_err());
         assert!(write(vec![layout.clone()], Some("not-a-sha".into())).is_err());
         let seam = MotionSeam::measured(0.0125, 3.25).unwrap();
-        let measured = MotionLayout { loop_seam: Some(seam), ..layout.clone() };
+        let displacement = vec![[0., 0., 0.], [0., 0., 0.5], [0., 0., 1.]];
+        let measured = MotionLayout {
+            loop_seam: Some(seam),
+            root_displacements_m: Some(displacement.clone()),
+            ..layout.clone()
+        };
+        let wrong_sample_count = MotionLayout {
+            root_displacements_m: Some(vec![[0.; 3]]),
+            ..layout.clone()
+        };
+        assert!(write(vec![wrong_sample_count], None).is_err());
         assert!(MotionSeam::measured(-1., 0.).is_none());
         assert!(MotionSeam::measured(0., f32::NAN).is_none());
         assert!(MotionSeam::measured(0., 240.).is_none());
@@ -1145,6 +1156,7 @@ mod tests {
         assert_eq!(captured.glb_sha256.as_deref(), Some(glb_sha.as_str()));
         let layouts = captured.layouts;
         assert_eq!(layouts[0].loop_seam, Some(seam));
+        assert_eq!(layouts[0].root_displacements_m.as_ref(), Some(&displacement));
         assert_eq!(layouts[0].cell(1, 2), Some([64, 34, 32, 32]));
         assert_eq!(layouts[0].cell(2, 0), None);
         assert!(read(&receipt, Role::Modeling3d).is_err());

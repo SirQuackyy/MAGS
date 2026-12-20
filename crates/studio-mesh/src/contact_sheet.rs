@@ -93,6 +93,8 @@ pub struct SheetInfo {
     pub cell_width: u32,
     pub cell_height: u32,
     pub loop_seam_error: Option<LoopSeamError>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root_displacements_m: Option<Vec<[f32; 3]>>,
 }
 
 /// Result of [`render_contact_sheets`].
@@ -178,6 +180,7 @@ pub fn render_contact_sheets_with_check(
             cell_width: cw,
             cell_height: ch,
             loop_seam_error: None,
+            root_displacements_m: None,
         });
     }
 
@@ -188,9 +191,22 @@ pub fn render_contact_sheets_with_check(
         // Fixed camera: union of bounds over every sampled pose.
         let mut bmin = Vec3::splat(f32::INFINITY);
         let mut bmax = Vec3::splat(f32::NEG_INFINITY);
+        let root = scene.root_motion_node(ci).map(|node| {
+            let start = anim::sample_pose(scene, Some(ci), 0., true).node_position(node);
+            (node, start)
+        });
+        let mut displacements = root.map(|_| Vec::with_capacity(times.len()));
         for &t in &times {
             check()?;
             let pose = anim::sample_pose(scene, Some(ci), t, opts.root_motion);
+            if let (Some((node, start)), Some(samples)) = (root, &mut displacements) {
+                let position = if opts.root_motion {
+                    pose.node_position(node)
+                } else {
+                    anim::sample_pose(scene, Some(ci), t, true).node_position(node)
+                };
+                samples.push((position - start).to_array());
+            }
             if let Some((a, b)) = anim::pose_bounds(scene, &pose) {
                 bmin = bmin.min(a);
                 bmax = bmax.max(b);
@@ -242,6 +258,9 @@ pub fn render_contact_sheets_with_check(
             cell_width: cw,
             cell_height: ch,
             loop_seam_error: Some(seam),
+            root_displacements_m: displacements.filter(|samples| {
+                samples.iter().flatten().all(|value| value.is_finite())
+            }),
         });
     }
 

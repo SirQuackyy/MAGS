@@ -247,7 +247,7 @@ pub(in crate::app) fn measure_tool(
         | "saved-ui-matrix-4k" | "saved-ui-matrix-ultrawide" | "saved-ui-matrix-tall"
         | "vfx-sample-sheet" | "play-animation" | "next-animation"
         | "motion-loop" | "motion-angle-second" | "motion-sample-fourth" | "motion-full-sheet" | "motion-sheet-canvas" | "motion-time-ruler"
-        | "motion-loop-seam" | "mark-motion-note" | "jump-motion-note" | "save-motion-note")
+        | "motion-loop-seam" | "motion-root-displacement" | "mark-motion-note" | "jump-motion-note" | "save-motion-note")
         && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("workflow-tasks")
         && recorded_capture_enabled();
     #[cfg(debug_assertions)]
