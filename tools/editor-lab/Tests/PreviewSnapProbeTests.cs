@@ -55,6 +55,36 @@ public sealed class PreviewSnapProbeTests
     bool Take(object t) => (bool)ticket.GetMethod("Take").Invoke(t,new object[]{sample});
     bool Release(object t) => (bool)ticket.GetMethod("TakeRelease").Invoke(t,new object[]{sample});
 
+    [Test]
+    public void FreeLeaseCannotBecomeAnAxisOrSurfaceMove()
+    {
+        begin["snapFree"]=1;
+        Assert.IsNull(Create(),"A read-only probe cannot negotiate a free move");
+        begin.Remove("snapProbe");
+        begin["snapEdit"]=1;
+        begin["axis"]=1;
+        Assert.IsNull(Create());
+        begin["axis"]=0;
+        var edit=Create();
+        Assert.NotNull(edit);
+        Assert.IsFalse(Take(edit),"A free lease rejects an unmarked sample");
+        sample["snapFree"]=0;
+        Assert.IsFalse(Take(edit),"The mode cannot change mid-gesture");
+        sample["snapFree"]=1;
+        Assert.IsTrue(Take(edit));
+        sample["action"]="snapCommit";
+        sample["kind"]="surface";
+        sample["sequence"]=9;
+        sample["planMove"]=1;
+        Assert.IsFalse(Release(edit));
+        sample["kind"]="targetVertex";
+        sample["position"]=new JArray(1,2,3);
+        Assert.IsFalse(Release(edit));
+        sample.Remove("position");
+        Assert.IsTrue(Release(edit));
+        Assert.IsFalse(Release(edit));
+    }
+
     [TestCase("surface")]
     [TestCase("targetVertex")]
     public void ReleaseRequiresWritableBeginAndASeparateFrame(string kind)
@@ -258,6 +288,31 @@ public sealed class PreviewSnapProbeTests
             Assert.IsFalse(Check());
         }
         finally { EditorSceneManager.ClosePreviewScene(scene); }
+    }
+
+    [TestCase("snapQuery",null,"Editor changed or busy")]
+    [TestCase("snapCommit",null,"Editor changed or busy")]
+    [TestCase("snapQuery","snapEdit","Invalid desktop snap request.")]
+    [TestCase("snapCommit","snapProbe","Invalid desktop snap request.")]
+    [TestCase("update",null,"Invalid desktop snap request.")]
+    public void DesktopFreeVertexSamplesPassOnlyTheExpectedCommandGate(
+        string action,string beginMarker,string expected)
+    {
+        sample["editorEpoch"]="obsolete-fixture-epoch";
+        sample["action"]=action;
+        sample["snapFree"]=1;
+        if (beginMarker!=null) sample[beginMarker]=1;
+        var pending=Find("Bridge").GetField("s_snapRequest",BindingFlags.Static|BindingFlags.NonPublic);
+        Assert.NotNull(pending);
+        var previous=pending.GetValue(null);
+        try
+        {
+            pending.SetValue(null,sample);
+            var run=Find("EditorObjects").GetMethod("Run");
+            var error=Assert.Throws<TargetInvocationException>(()=>run.Invoke(null,new object[]{sample}));
+            Assert.AreEqual(expected,error.InnerException.Message);
+        }
+        finally { pending.SetValue(null,previous); }
     }
 
     [TestCase(true)]

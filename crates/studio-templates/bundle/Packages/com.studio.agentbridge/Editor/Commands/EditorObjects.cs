@@ -296,8 +296,10 @@ namespace Studio.AgentBridge
         {
             if (Bridge.IsSnapRequest(args))
             {
-                if (!Bridge.DesktopSnapRequest(args) ||
-                    ((args["snapProbe"]!=null || args["snapEdit"]!=null || args["snapFree"]!=null) && (string)args["action"]!="begin"))
+                string action=(string)args["action"];
+                bool begins=args["snapProbe"]!=null || args["snapEdit"]!=null;
+                bool misplacedFree=args["snapFree"]!=null && action!="snapQuery" && action!="snapCommit";
+                if (!Bridge.DesktopSnapRequest(args) || (action!="begin" && (begins || misplacedFree)))
                     throw new CliException("Invalid desktop snap request.");
 #if !(UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX))
                 throw new CliException("Scene snapping requires a supported Scene camera.");

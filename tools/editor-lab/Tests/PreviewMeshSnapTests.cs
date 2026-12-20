@@ -507,8 +507,40 @@ public sealed class PreviewMeshSnapTests
         Rejected(Probe(captured,"SourceVertex",UV(Apex(source))),"stale");
     }
 
-    object Planner(object captured,int axis=0,bool global=false) =>
-        Activator.CreateInstance(type.GetNestedType("MovePlanner"),new object[]{captured,axis,global});
+    object Planner(object captured,int axis=0,bool global=false,bool free=false) =>
+        Activator.CreateInstance(type.GetNestedType("MovePlanner"),new object[]{captured,axis,global,free});
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void FreeVertexUsesTheCapturedParentSpaceWithoutWriting(bool parented)
+    {
+        if (parented)
+        {
+            var parent = Node("Scaled coordinate frame").transform;
+            parent.position = new Vector3(-.25f,.5f,-1);
+            parent.rotation = Quaternion.Euler(0,0,30);
+            parent.localScale = new Vector3(2,3,4);
+            root.transform.SetParent(parent,true);
+        }
+        target.transform.position = new Vector3(.8f,.35f,5);
+        var before = root.transform.localPosition;
+        var delta = Apex(target)-Apex(source);
+        var expected = before + (root.transform.parent ? root.transform.parent.InverseTransformVector(delta) : delta);
+        var captured = Capture();
+        var planner = Planner(captured,free:true);
+        Assert.IsNull(SamplePlan(planner,captured,"sourceVertex",10,UV(Apex(source))));
+        var hit = Probe(captured,"TargetVertex",UV(Apex(target)));
+        Assert.AreEqual("",Field<string>(hit,"Issue"));
+        var review = (JObject)planner.GetType().GetMethod("Review").Invoke(planner,new[]{hit,"targetVertex",(object)11L});
+        Assert.AreEqual("",(string)review["issue"]);
+        Assert.IsTrue((bool)review["freeVertex"]);
+        Assert.IsNull(review["value"]);
+        for (int i=0;i<3;i++) Assert.AreEqual(expected[i],(float)review["position"][i],.00001f);
+        var released = Probe(captured,"TargetVertex",UV(Apex(target)));
+        var commit = (JObject)planner.GetType().GetMethod("Release").Invoke(planner,new[]{released,"targetVertex",(object)12L});
+        Assert.IsTrue(JToken.DeepEquals(review,commit));
+        Assert.AreEqual(before,root.transform.localPosition);
+    }
 
     JObject SamplePlan(object planner,object captured,string kind,long sequence,Vector2 uv,bool request=false,string issue="")
     {
