@@ -83,18 +83,24 @@ impl StudioApp {
             'steps: for (step, (folder, node, line, next)) in expected.into_iter().enumerate() {
                 for _ in 0..32 {
                     cx.background_executor().timer(D::from_millis(170)).await;
-                    let Ok(Some((window, anchor, scene))) = this.update(cx, |app, cx| {
+                    let Ok(Some((window, anchor, scroll, scene))) = this.update(cx, |app, cx| {
                         if !eligible(app) || app.tab != Tab::Narrative {
                             return None;
                         }
                         let (window, scene) = app.dialogue_replay_scene(cx)?;
                         let section = if next == Some("dialogue-finding") { "Findings" } else { "Dialogue graph" };
-                        Some((window, app.nav.sections.anchor(section), scene))
+                        Some((window, app.nav.sections.anchor(section), app.nav.sections.scroll.clone(), scene))
                     }) else { continue };
                     let Some(anchor) = anchor else { continue };
                     let _ = this.update(cx, |app, _| app.editor.lab_targets.borrow_mut().clear());
                     let _ = cx.update_window(window, |_, w, a| {
                         anchor.scroll_to(w, a);
+                        w.refresh();
+                        w.draw(a).clear(a);
+                    });
+                    // Scroll anchors update on the next frame. Measure the new layout before input.
+                    cx.background_executor().timer(D::from_millis(90)).await;
+                    let _ = cx.update_window(window, |_, w, a| {
                         w.refresh();
                         w.draw(a).clear(a);
                     });
@@ -123,7 +129,13 @@ impl StudioApp {
                             None
                         };
                         let position = match next {
-                            Some(key) => Some(app.editor.lab_targets.borrow_mut().remove(key)?.center()),
+                            Some(key) => {
+                                let center = app.editor.lab_targets.borrow_mut().remove(key)?.center();
+                                if !scroll.bounds().contains(&center) {
+                                    return None;
+                                }
+                                Some(center)
+                            }
                             None => None,
                         };
                         println!("MAGS_DIALOGUE {}", serde_json::json!({"story":folder,"node":node,"line":line,"savedScene":scene,"findingLocation":finding_location}));
