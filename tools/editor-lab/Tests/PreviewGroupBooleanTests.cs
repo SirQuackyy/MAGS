@@ -172,11 +172,28 @@ public sealed class PreviewGroupBooleanTests
     [UnityTest]
     public IEnumerator ComponentHeaderReviewsMixedRendererStateAndUndoesOnlyTheExactTargets()
     {
-        var a = first.AddComponent<MeshRenderer>();
-        var b = second.AddComponent<MeshRenderer>();
-        var untouched = neighbor.AddComponent<MeshRenderer>();
-        b.enabled = false;
-        foreach (var item in Updates(4)) yield return item;
+        MeshRenderer a, b, untouched;
+        bool hierarchyChanged = false;
+        void OnHierarchy() => hierarchyChanged = true;
+        EditorApplication.hierarchyChanged += OnHierarchy;
+        try
+        {
+            a = first.AddComponent<MeshRenderer>();
+            b = second.AddComponent<MeshRenderer>();
+            untouched = neighbor.AddComponent<MeshRenderer>();
+            b.enabled = false;
+            // A component addition can publish a deferred hierarchy notification
+            // after several editor updates. Unity correctly expires offers on it.
+            neighbor.name = "Unselected renderer";
+            var deadline = EditorApplication.timeSinceStartup + 5;
+            while (!hierarchyChanged)
+            {
+                Assert.Less(EditorApplication.timeSinceStartup, deadline, "Missing hierarchy notification");
+                yield return null;
+            }
+            foreach (var item in Updates(3)) yield return item;
+        }
+        finally { EditorApplication.hierarchyChanged -= OnHierarchy; }
 
         JObject EnabledRequest(Type type)
         {
