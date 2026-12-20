@@ -602,7 +602,7 @@ impl StudioApp {
                     cx.notify();
                 }))));
         } else {
-            if !self.model.ideation.is_empty() {
+            if self.model.latest_ideation_reply.is_some() || !self.pitches.is_empty() {
                 list = list.child(command("replies", "View ideation replies and pitches", palette::Cmd::Tab(Tab::Pitches), cx));
             }
             let mut filters = div().flex().flex_wrap().gap_2();

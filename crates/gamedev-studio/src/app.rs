@@ -656,6 +656,9 @@ impl StudioApp {
         self.revising_checkouts = s.db.review_revision_checkouts().unwrap_or_default();
         self.review = s.db.review_items(None).unwrap_or_default().into_iter().filter(|i| !matches!(i.status, ReviewStatus::Superseded)).rev().collect();
         self.pitches = s.db.pitches().unwrap_or_default();
+        if let Ok(reply) = s.db.latest_ideation_reply() {
+            self.model.latest_ideation_reply = reply;
+        }
         if let Some(idea) = &self.model.selected_idea {
             self.checkpoints = s.db.checkpoints(idea).unwrap_or_default();
         }
@@ -1516,7 +1519,7 @@ impl StudioApp {
 
     fn pitches_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = self.nav.sections.clone();
-        let latest = self.model.ideation.last().map(|(t, _)| t.clone());
+        let latest = self.model.latest_ideation_reply.clone();
         let issues = self.issues.clone();
         div()
             .flex()

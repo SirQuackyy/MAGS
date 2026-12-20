@@ -76,6 +76,10 @@ CREATE TABLE IF NOT EXISTS pitches (
     id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, body TEXT NOT NULL, cost TEXT NOT NULL,
     status TEXT NOT NULL, reason TEXT, promoted_idea TEXT, created_ms INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ideation_replies (
+    id INTEGER PRIMARY KEY, thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, reply TEXT NOT NULL,
+    pitch_ids TEXT NOT NULL DEFAULT '[]', created_ms INTEGER NOT NULL, UNIQUE(thread_id,turn_id)
+);
 CREATE TABLE IF NOT EXISTS telemetry (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ts_ms INTEGER NOT NULL, idea_id TEXT, task_id TEXT, role TEXT,
     kind TEXT NOT NULL, value REAL, data TEXT
@@ -1132,13 +1136,49 @@ impl Db {
     // -------------------------------------------------------------- pitches
 
     pub fn insert_pitch(&self, title: &str, body: &str, cost: &serde_json::Value) -> Result<i64> {
-        self.with(|c| {
-            c.execute(
-                "INSERT INTO pitches(title,body,cost,status,created_ms) VALUES(?1,?2,?3,'new',?4)",
-                params![title, body, cost.to_string(), now_ms()],
-            )?;
-            Ok(c.last_insert_rowid())
-        })
+        self.with(|c| Self::insert_pitch_row(c, title, body, cost, now_ms()))
+    }
+
+    fn insert_pitch_row(
+        conn: &Connection, title: &str, body: &str, cost: &serde_json::Value, created_ms: i64,
+    ) -> rusqlite::Result<i64> {
+        conn.execute(
+            "INSERT INTO pitches(title,body,cost,status,created_ms) VALUES(?1,?2,?3,'new',?4)",
+            params![title, body, cost.to_string(), created_ms],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    /// A completed turn and its pitches must become visible together.
+    pub(crate) fn record_ideation_reply(
+        &self, thread: &str, turn: &str, reply: &str,
+        pitches: &[(String, String, serde_json::Value)],
+    ) -> Result<Option<Vec<i64>>> {
+        anyhow::ensure!(!thread.is_empty() && !turn.is_empty(), "Ideation turn identity is missing");
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let created_ms = now_ms();
+        if tx.execute(
+            "INSERT INTO ideation_replies(thread_id,turn_id,reply,created_ms) VALUES(?1,?2,?3,?4)
+             ON CONFLICT(thread_id,turn_id) DO NOTHING",
+            params![thread, turn, reply, created_ms],
+        )? == 0 {
+            return Ok(None);
+        }
+        let reply_id = tx.last_insert_rowid();
+        let ids = pitches.iter()
+            .map(|(title, body, cost)| Self::insert_pitch_row(&tx, title, body, cost, created_ms))
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        tx.execute(
+            "UPDATE ideation_replies SET pitch_ids=?2 WHERE id=?1",
+            params![reply_id, serde_json::to_string(&ids)?],
+        )?;
+        tx.commit()?;
+        Ok(Some(ids))
+    }
+
+    pub fn latest_ideation_reply(&self) -> Result<Option<String>> {
+        self.with(|c| c.query_row("SELECT reply FROM ideation_replies ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).optional())
     }
 
     pub fn pitches(&self) -> Result<Vec<PitchRow>> {
@@ -1416,6 +1456,31 @@ mod tests {
                 assert_eq!(reopened.meta_get(&format!("test-client-{client}")).unwrap().as_deref(), Some("ready"));
             }
         }
+    }
+
+    #[test]
+    fn ideation_reply_and_pitches_are_atomic_and_idempotent() {
+        let db = Db::open_in_memory().unwrap();
+        let pitches = [
+            ("Pier".into(), "Use the beacon.".into(), serde_json::json!({"scripts": 1})),
+            ("Harbor".into(), "Use the old gate.".into(), serde_json::json!({"models": 1})),
+        ];
+        db.with(|c| c.execute_batch(
+            "CREATE TRIGGER interrupt_pitch BEFORE INSERT ON pitches WHEN NEW.title='Harbor'
+             BEGIN SELECT RAISE(ABORT, 'write interrupted'); END;"
+        )).unwrap();
+        assert!(db.record_ideation_reply("thread", "turn", "Two ideas", &pitches).is_err());
+        assert!(db.pitches().unwrap().is_empty());
+        assert!(db.latest_ideation_reply().unwrap().is_none());
+        db.with(|c| c.execute_batch("DROP TRIGGER interrupt_pitch")).unwrap();
+
+        let ids = db.record_ideation_reply("thread", "turn", "Two ideas", &pitches).unwrap().unwrap();
+        assert_eq!(ids.len(), 2);
+        assert_eq!(db.record_ideation_reply("thread", "turn", "Duplicate", &pitches).unwrap(), None);
+        assert_eq!(db.latest_ideation_reply().unwrap().as_deref(), Some("Two ideas"));
+        assert_eq!(db.pitches().unwrap().len(), 2);
+        assert_eq!(db.record_ideation_reply("thread", "later", "No new pitch this time", &[]).unwrap(), Some(vec![]));
+        assert_eq!(db.latest_ideation_reply().unwrap().as_deref(), Some("No new pitch this time"));
     }
 
     #[test]

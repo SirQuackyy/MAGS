@@ -78,7 +78,7 @@ pub struct Model {
     pub health: HealthSnapshot,
     pub paused_until_ms: Option<i64>,
     pub pause_reason: String,
-    pub ideation: Vec<(String, Vec<i64>)>,
+    pub latest_ideation_reply: Option<String>,
     pub review_dirty: bool,
     pub toasts: VecDeque<(String, String)>,
     pub build: Option<(bool, String)>,
@@ -203,10 +203,9 @@ impl Model {
                     l.state = LaneState::Thinking;
                 }
             }
-            StudioEvent::IdeationReply { text, pitch_ids, .. } => {
-                self.ideation.push((text, pitch_ids));
+            StudioEvent::IdeationReply { .. } | StudioEvent::ReviewQueueChanged => {
+                self.review_dirty = true;
             }
-            StudioEvent::ReviewQueueChanged => self.review_dirty = true,
             StudioEvent::RateLimit { paused_until_ms, reason } => {
                 self.paused_until_ms = paused_until_ms.filter(|t| *t > 0);
                 self.pause_reason = reason;

@@ -271,7 +271,7 @@ impl StudioApp {
                     this.go_tab(Tab::Activity);
                     cx.notify();
                 })))))
-            .when(!self.model.ideation.is_empty(), |d| d.child(button("see-pitches", "View ideation replies and pitches", ACCENT).on_click(cx.listener(|this, _, _, cx| { this.go_tab(Tab::Pitches); cx.notify(); }))))
+            .when(self.model.latest_ideation_reply.is_some() || !self.pitches.is_empty(), |d| d.child(button("see-pitches", "View ideation replies and pitches", ACCENT).on_click(cx.listener(|this, _, _, cx| { this.go_tab(Tab::Pitches); cx.notify(); }))))
             .when(!needs_rows.is_empty(), |d| d.child(section("NEEDS YOUR REVIEW")).children(needs_rows))
             .when(project, |d| d.child(self.workflows(true, cx)))
             .when(!next_rows.is_empty(), |d| d.child(section("NEXT STEPS")).children(next_rows))

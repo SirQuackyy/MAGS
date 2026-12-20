@@ -416,6 +416,7 @@ pub struct CommandRecord {
 
 #[derive(Debug, Clone)]
 pub struct TurnOutcome {
+    pub thread_id: String,
     pub turn_id: String,
     pub status: TurnStatus,
     pub final_message: String,
@@ -567,6 +568,7 @@ impl AgentSession {
         (ctl.sink)(AgentEvent::TurnStarted { turn_id: turn_id.clone() });
 
         let mut out = TurnOutcome {
+            thread_id: self.thread_id.clone(),
             turn_id: turn_id.clone(),
             status: TurnStatus::InProgress,
             final_message: String::new(),

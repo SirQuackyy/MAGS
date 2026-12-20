@@ -287,6 +287,74 @@ async fn wait_for_candidate(studio: &Studio, id: &str) {
     }
 }
 
+#[tokio::test]
+async fn ideation_saves_only_completed_turns_in_the_active_project() {
+    timeout(Duration::from_secs(15), ideation_journey())
+        .await
+        .expect("Ideation fixture timed out");
+}
+
+async fn ideation_journey() {
+    let (dir, studio) = fixture().await;
+    let root = dir.path().canonicalize().unwrap();
+    let cfg = studio.cfg.read().clone();
+    let (client, mut fake) = pair();
+    studio.inject_server(client).await;
+
+    let answer = "## Pier signals\nRe-use the existing beacon.";
+    let json = |reply: &str| json!({
+        "reply": reply,
+        "pitches": [{
+            "title": "Pier signal",
+            "pitch": "Add a route along the pier.",
+            "buildsOn": ["Existing beacon"],
+            "scope": {"scripts": 1, "models": 0, "animations": 0, "uiScreens": 0, "sfx": 0}
+        }]
+    });
+    let prompt = "Brainstorm ideas for the pier.";
+    let (first, ()) = tokio::join!(studio.clone().submit(prompt.into(), vec![], None), async {
+        start(&mut fake, "ideation-thread", |path| assert_eq!(path, root)).await;
+        ideation_turn(&mut fake, "accepted", "completed", &json(answer)).await;
+    });
+    assert_eq!(first.unwrap(), None);
+    let pitches = studio.db.pitches().unwrap();
+    assert_eq!(pitches.len(), 1);
+    assert!(pitches[0].body.contains("Existing beacon"));
+    assert_eq!(pitches[0].cost["scripts"], 1);
+
+    let (failed, ()) = tokio::join!(studio.clone().submit(prompt.into(), vec![], None), async {
+        ideation_turn(&mut fake, "partial", "failed", &json("Unfinished draft")).await;
+    });
+    assert!(failed.unwrap_err().to_string().contains("ideation turn Failed"));
+    assert!(studio.db.ideas().unwrap().is_empty());
+
+    studio.shutdown().await;
+    drop(studio);
+    let (restored, _events) = reopen(&root, cfg).await;
+    assert_eq!(restored.db.latest_ideation_reply().unwrap().as_deref(), Some(answer));
+    assert_eq!(restored.db.pitches().unwrap().len(), 1);
+    assert!(!root.join("worktrees").exists() || fs::read_dir(root.join("worktrees")).unwrap().next().is_none());
+
+    let (_other_dir, other) = fixture().await;
+    assert_eq!(other.db.latest_ideation_reply().unwrap(), None);
+    assert!(other.db.pitches().unwrap().is_empty());
+    other.shutdown().await;
+    restored.shutdown().await;
+}
+
+async fn ideation_turn(fake: &mut FakeServer, turn: &str, status: &str, data: &Value) {
+    let request = fake.recv().await;
+    assert_eq!(request["method"], "turn/start");
+    let thread = request["params"]["threadId"].as_str().unwrap();
+    assert_eq!(thread, "ideation-thread");
+    assert!(request["params"]["input"][0]["text"].as_str().unwrap().contains("game_context_snapshot"));
+    fake.reply(&request, json!({"turn":{"id":turn,"items":[],"status":"inProgress"}})).await;
+    fake.send(json!({"method":"item/agentMessage/delta","params":{
+        "threadId":thread,"turnId":turn,"itemId":"reply","delta":data.to_string()}})).await;
+    fake.send(json!({"method":"turn/completed","params":{
+        "threadId":thread,"turn":{"id":turn,"items":[],"status":status}}})).await;
+}
+
 async fn reopen(root: &Path, cfg: StudioConfig) -> (Arc<Studio>, EventRx) {
     let (tx, rx) = crate::events::channel();
     let owner = Studio::open(root, cfg, tx).await.unwrap();

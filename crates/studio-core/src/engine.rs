@@ -964,22 +964,28 @@ impl Studio {
              Scope & Asset Cost Estimate. Respond with JSON matching the output schema: `reply` is your markdown answer.)"
         );
         let out = session.drive(&text, Some(ideation_schema()), &ctl).await?;
+        if out.status != TurnStatus::Completed {
+            bail!("ideation turn {:?}: {}", out.status, out.error.map(|e| e.message).unwrap_or_default());
+        }
         let parsed = blueprint::extract_json(&out.final_message).unwrap_or_else(|| json!({"reply": out.final_message, "pitches": []}));
-        let mut ids = vec![];
-        for p in parsed["pitches"].as_array().cloned().unwrap_or_default() {
+        let reply = parsed["reply"].as_str().unwrap_or(&out.final_message);
+        let mut pitches = Vec::new();
+        for p in parsed["pitches"].as_array().into_iter().flatten() {
             let title = p["title"].as_str().unwrap_or("Pitch").to_owned();
             let body = format!(
                 "{}\n\n**Builds on:** {}",
                 p["pitch"].as_str().unwrap_or_default(),
                 p["buildsOn"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default()
             );
-            ids.push(self.db.insert_pitch(&title, &body, &p["scope"])?);
+            pitches.push((title, body, p["scope"].clone()));
         }
-        self.emit(StudioEvent::IdeationReply {
-            thread_id: session.thread_id.clone(),
-            text: parsed["reply"].as_str().unwrap_or(&out.final_message).to_owned(),
-            pitch_ids: ids,
-        });
+        if let Some(pitch_ids) = self.db.record_ideation_reply(&out.thread_id, &out.turn_id, reply, &pitches)? {
+            self.emit(StudioEvent::IdeationReply {
+                thread_id: out.thread_id,
+                text: reply.to_owned(),
+                pitch_ids,
+            });
+        }
         Ok(())
     }
 
