@@ -308,6 +308,8 @@ Start from vehicle controller. Keep torque and speed charts with test track in v
 
 Start from camera rig or tracked subject. Keep framing, safe areas and live camera view in view. Inspector covers lens, follow target and damping.
 
+P342 verified exact per-project drafts and attached Edit Mode capture of two selectable states beside the Scene feed. Open follow-through includes safe areas, blend playback, Cinemachine, and carrying the selected rig into Cutscenes and Playtests.
+
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
 | `camera_rig` | Rig graph and framing with safe zones → Camera Preview |
