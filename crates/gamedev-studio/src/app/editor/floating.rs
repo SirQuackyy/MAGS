@@ -25,7 +25,15 @@ mod preview;
 impl Group {
     pub(super) const TOOLS: [Self; 4] = [Tool1, Tool2, Tool3, Tool4];
     pub(super) const ALL: [Self; 9] = [
-        Hierarchy, Inspector, Assets, ScenePreview, GamePreview, Tool1, Tool2, Tool3, Tool4,
+        Hierarchy,
+        Inspector,
+        Assets,
+        ScenePreview,
+        GamePreview,
+        Tool1,
+        Tool2,
+        Tool3,
+        Tool4,
     ];
 
     pub(super) fn tool_index(self) -> Option<usize> {
@@ -33,7 +41,10 @@ impl Group {
     }
 
     pub(super) fn tool(tab_group: TabGroup) -> Option<Self> {
-        TabGroup::EXTRA.iter().position(|&group| group == tab_group).map(|index| Self::TOOLS[index])
+        TabGroup::EXTRA
+            .iter()
+            .position(|&group| group == tab_group)
+            .map(|index| Self::TOOLS[index])
     }
     pub(super) fn preview_index(self) -> Option<usize> {
         match self {
@@ -62,6 +73,25 @@ impl Group {
             Tool3 => "MAGS · Dock 3",
             Tool4 => "MAGS · Dock 4",
         }
+    }
+    fn fallback(self, centered: Bounds<Pixels>, display: Option<Bounds<Pixels>>) -> Bounds<Pixels> {
+        let (Some(index), Some(display)) = (self.preview_index(), display) else {
+            return centered;
+        };
+        // Keep both title bars reachable when two previews open on one
+        // display. Valid saved positions still take precedence.
+        let direction = if index == 0 { -1. } else { 1. };
+        let offset = |screen: Pixels, window: Pixels| {
+            ((f32::from(screen) - f32::from(window)) * 0.5).clamp(0., 36.)
+        };
+        Bounds::new(
+            point(
+                centered.origin.x + px(direction * offset(display.size.width, centered.size.width)),
+                centered.origin.y
+                    + px(direction * offset(display.size.height, centered.size.height)),
+            ),
+            centered.size,
+        )
     }
     fn size(self) -> (f32, f32) {
         match self {
@@ -95,32 +125,37 @@ impl Placement {
         }
         // A reachable title bar is required. Prefer the display containing
         // most of the saved window, independent of enumeration order.
-        let candidate = screens.iter().filter_map(|bounds| {
-            let [left, top, right, bottom] = [
-                f32::from(bounds.origin.x),
-                f32::from(bounds.origin.y),
-                f32::from(bounds.right()),
-                f32::from(bounds.bottom()),
-            ];
-            if ![left, top, right, bottom].into_iter().all(f32::is_finite)
-                || right - left < 260. || bottom - top < 180.
-                || y < top - 1. || y + 32. > bottom
-            {
-                return None;
-            }
-            let overlap = right.min(x + w) - left.max(x);
-            if overlap < 100. {
-                return None;
-            }
-            let area = overlap * (bottom.min(y + h) - top.max(y)).max(0.);
-            Some((area, left, top, right, bottom))
-        }).max_by(|a, b| {
-            a.0.total_cmp(&b.0)
-                .then_with(|| b.1.total_cmp(&a.1))
-                .then_with(|| b.2.total_cmp(&a.2))
-                .then_with(|| a.3.total_cmp(&b.3))
-                .then_with(|| a.4.total_cmp(&b.4))
-        });
+        let candidate = screens
+            .iter()
+            .filter_map(|bounds| {
+                let [left, top, right, bottom] = [
+                    f32::from(bounds.origin.x),
+                    f32::from(bounds.origin.y),
+                    f32::from(bounds.right()),
+                    f32::from(bounds.bottom()),
+                ];
+                if ![left, top, right, bottom].into_iter().all(f32::is_finite)
+                    || right - left < 260.
+                    || bottom - top < 180.
+                    || y < top - 1.
+                    || y + 32. > bottom
+                {
+                    return None;
+                }
+                let overlap = right.min(x + w) - left.max(x);
+                if overlap < 100. {
+                    return None;
+                }
+                let area = overlap * (bottom.min(y + h) - top.max(y)).max(0.);
+                Some((area, left, top, right, bottom))
+            })
+            .max_by(|a, b| {
+                a.0.total_cmp(&b.0)
+                    .then_with(|| b.1.total_cmp(&a.1))
+                    .then_with(|| b.2.total_cmp(&a.2))
+                    .then_with(|| a.3.total_cmp(&b.3))
+                    .then_with(|| a.4.total_cmp(&b.4))
+            });
         let Some((_, left, top, right, bottom)) = candidate else {
             return fallback;
         };
@@ -274,7 +309,9 @@ impl Editor {
     }
     pub(super) fn toggle_window(&mut self, g: Group) {
         if g.tool_index().is_some_and(|index| {
-            self.layouts.tools[self.mode as usize].tab_list(TabGroup::EXTRA[index]).is_empty()
+            self.layouts.tools[self.mode as usize]
+                .tab_list(TabGroup::EXTRA[index])
+                .is_empty()
         }) {
             return;
         }
@@ -340,7 +377,11 @@ impl Editor {
             let queued = request.clone();
             self.windows.opening[i] = Some(request.clone());
             let (width, height) = group.size();
-            let fallback = Bounds::centered(None, gpui::size(px(width), px(height)), cx);
+            let centered = Bounds::centered(None, gpui::size(px(width), px(height)), cx);
+            let fallback = group.fallback(
+                centered,
+                cx.primary_display().map(|display| display.visible_bounds()),
+            );
             let displays = cx
                 .displays()
                 .iter()
@@ -537,18 +578,35 @@ impl Editor {
 }
 impl StudioApp {
     fn floating_tool(
-        &mut self, window: Group, group: TabGroup, focus: FocusHandle,
-        w: &mut Window, cx: &mut Context<Self>,
+        &mut self,
+        window: Group,
+        group: TabGroup,
+        focus: FocusHandle,
+        w: &mut Window,
+        cx: &mut Context<Self>,
     ) -> gpui::Div {
         let placement = self.editor.layouts.tools[self.editor.mode as usize];
         let active = placement.tab_group(self.tab) == group;
         let tabs = tool_dock::tabs::strip(
-            &self.editor, self.tab, group, true, w, self.backend.studio(), cx,
+            &self.editor,
+            self.tab,
+            group,
+            true,
+            w,
+            self.backend.studio(),
+            cx,
         );
-        let return_to_dock = div().id("reattach-tool-dock").cursor_pointer().px_2()
-            .py_1().rounded_md().hover(|d| d.bg(rgb(0x354868))).child("Return to dock")
+        let return_to_dock = div()
+            .id("reattach-tool-dock")
+            .cursor_pointer()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .hover(|d| d.bg(rgb(0x354868)))
+            .child("Return to dock")
             .on_click(cx.listener(move |app, _, w, cx| {
-                if app.editor_unobstructed() && w.is_window_active()
+                if app.editor_unobstructed()
+                    && w.is_window_active()
                     && cx.active_window() == Some(w.window_handle())
                     && app.editor.owns_pane(window, w.window_handle())
                 {
@@ -556,30 +614,56 @@ impl StudioApp {
                     cx.notify();
                 }
             }));
-        let page = active.then(|| {
-            let width = f32::from(w.viewport_size().width);
-            let height = f32::from(w.viewport_size().height);
-            let saved = (self.nav.window_width, self.nav.window_height);
-            (self.nav.window_width, self.nav.window_height) = (width, height);
-            let page = if self.tab == Tab::Review {
-                self.output_page(width, height - 64., cx).into_any_element()
-            } else {
-                self.workspace_content(cx, Some(height)).into_any_element()
-            };
-            (self.nav.window_width, self.nav.window_height) = saved;
-            page
-        }).or_else(|| self.dock_preview_panel(placement, group, w, cx).map(IntoElement::into_any_element));
+        let page = active
+            .then(|| {
+                let width = f32::from(w.viewport_size().width);
+                let height = f32::from(w.viewport_size().height);
+                let saved = (self.nav.window_width, self.nav.window_height);
+                (self.nav.window_width, self.nav.window_height) = (width, height);
+                let page = if self.tab == Tab::Review {
+                    self.output_page(width, height - 64., cx).into_any_element()
+                } else {
+                    self.workspace_content(cx, Some(height)).into_any_element()
+                };
+                (self.nav.window_width, self.nav.window_height) = saved;
+                page
+            })
+            .or_else(|| {
+                self.dock_preview_panel(placement, group, w, cx)
+                    .map(IntoElement::into_any_element)
+            });
         let available = self.editor_unobstructed();
-        let dock = shell::col().size_full().text_xs().text_color(rgb(0xe1e5ed))
-            .id("floating-tool-dock").track_focus(&focus)
+        let dock = shell::col()
+            .size_full()
+            .text_xs()
+            .text_color(rgb(0xe1e5ed))
+            .id("floating-tool-dock")
+            .track_focus(&focus)
             .on_action(cx.listener(StudioApp::detached_tool_tab_action))
             .on_key_down(cx.listener(StudioApp::detached_tool_tab_key))
-            .child(shell::strip().child(group.label()).child(div().flex_1()).child(return_to_dock))
+            .child(
+                shell::strip()
+                    .child(group.label())
+                    .child(div().flex_1())
+                    .child(return_to_dock),
+            )
             .children(tabs)
-            .when_some(page, |d, page| d.child(div().min_h_0().flex_1().overflow_hidden().child(page)))
-            .when(!available, |d| d.relative().child(div().absolute().inset_0().occlude()
-                .flex().items_center().justify_center().bg(gpui::rgba(0x181c23e8))
-                .child("Finish the dialog in the main workspace")));
+            .when_some(page, |d, page| {
+                d.child(div().min_h_0().flex_1().overflow_hidden().child(page))
+            })
+            .when(!available, |d| {
+                d.relative().child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(gpui::rgba(0x181c23e8))
+                        .child("Finish the dialog in the main workspace"),
+                )
+            });
         div().size_full().child(dock)
     }
 }
@@ -617,6 +701,33 @@ impl StudioApp {
     }
 }
 #[test]
+fn preview_fallbacks_cascade_within_the_visible_display_and_keep_valid_saved_bounds() {
+    let bounds = |x, y, w, h| Bounds::new(point(px(x), px(y)), gpui::size(px(w), px(h)));
+    let display = bounds(-1200., 40., 1000., 550.);
+    let centered = bounds(-1125., 50., 850., 530.);
+    let scene = ScenePreview.fallback(centered, Some(display));
+    let game = GamePreview.fallback(centered, Some(display));
+    assert_eq!(scene, bounds(-1161., 40., 850., 530.));
+    assert_eq!(game, bounds(-1089., 60., 850., 530.));
+    assert_eq!(Inspector.fallback(centered, Some(display)), centered);
+    assert_eq!(GamePreview.fallback(centered, None), centered);
+    assert_eq!(ScenePreview.fallback(display, Some(display)), display);
+    assert_eq!(
+        Placement([7000., 7000., 640., 480.]).recover(&[display], game),
+        game
+    );
+    let saved = bounds(-1100., 100., 640., 480.);
+    assert_eq!(
+        Placement::from_bounds(saved).recover(&[display], scene),
+        saved
+    );
+    assert_eq!(
+        Placement::from_bounds(saved).recover(&[display], game),
+        saved
+    );
+}
+
+#[test]
 fn disconnected_displays_and_negative_origins() {
     let screen = Placement([-1200., 25., 1200., 750.]);
     let b = Bounds::new(point(px(-1200.), px(25.)), gpui::size(px(1200.), px(750.)));
@@ -646,8 +757,14 @@ fn straddling_window_restores_to_the_display_with_the_most_visible_area() {
     let target = screen(0., 100., 850., 650.);
     assert_eq!(saved.recover(&[left, right], fallback), target);
     assert_eq!(saved.recover(&[right, left], fallback), target);
-    assert_eq!(saved.recover(&[left], fallback), screen(-850., 100., 850., 650.));
-    assert_eq!(saved.recover(&[screen(4000., 0., 1000., 800.)], fallback), fallback);
+    assert_eq!(
+        saved.recover(&[left], fallback),
+        screen(-850., 100., 850., 650.)
+    );
+    assert_eq!(
+        saved.recover(&[screen(4000., 0., 1000., 800.)], fallback),
+        fallback
+    );
 }
 
 #[test]

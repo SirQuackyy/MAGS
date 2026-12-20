@@ -135,6 +135,7 @@ def verify(raw, phase, saved=None):
             else:
                 need(place is None and pane is None, "Closed monitor remained open")
         if value == "saved":
+            need(placements[0][:2] != placements[1][:2], "Preview launch origins overlap")
             check_named(layout, row["named"])
         elif phase == "open":
             need(row["named"] is None, "Premature save")
@@ -197,7 +198,7 @@ def run(args):
     with (out/"result.json").open("x") as stream:
         json.dump(dict(scope="Mac GPUI, disconnected Studio with saved Scene and offline Game",
                        windows=2, states=13, inputProbes=21, escapeCloses=4, namedLayout=NAME, coldRestart=True,
-                       resizedWindows=2, verifiedBounds=saved["layout"]["previews"][0],
+                       resizedWindows=2, distinctDefaultOrigins=True, verifiedBounds=saved["layout"]["previews"][0],
                        noGameInput=True, closedWhileAwaitingProject=True,
                        unchangedProject=True, binary=exe, namedSHA256=shelf), stream, indent=2)
     print("Verified two resized preview windows and physical placements, input isolation, four Escape closes, cold restart and named restore")

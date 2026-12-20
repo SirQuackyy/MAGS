@@ -112,6 +112,11 @@ class MonitorReceipts(unittest.TestCase):
             ]:
                 self.reject(old, new, restart)
 
+    def test_rejects_preview_windows_with_the_same_default_origin(self):
+        overlap = self.open.replace("-680.0, 50.0", "12.0, 34.0")
+        with self.assertRaisesRegex(ValueError, "Preview launch origins overlap"):
+            views.verify(overlap, "open")
+
     def test_no_sentinel_even_if_preferences_and_snapshot_agree(self):
         zero = self.open.replace('[12.0, 34.0, 742.0, 454.0]', '[0, 0, 0, 0]')
         with self.assertRaises(ValueError):
