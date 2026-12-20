@@ -1,0 +1,467 @@
+use super::*;
+use gpui::{Bounds, PathBuilder, Pixels, canvas, point};
+
+const COMMAND: &str = "animation_pose_read";
+
+#[derive(Default)]
+pub(super) struct State {
+    pending: Option<Arc<()>>,
+    result: Option<Arc<Pose>>,
+    error: Option<String>,
+    side: bool,
+}
+
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct Rig {
+    rig: String,
+    revision: u64,
+    scene: String,
+}
+
+impl Rig {
+    fn selected(editor: &Editor) -> Option<Self> {
+        let selection = &editor.state["selection"];
+        let rig = selection["id"].as_str()?;
+        let scene = selection["scene"].as_str()?;
+        (editor.connected
+            && editor.state["animationPose"] == 1
+            && editor.state["playing"] == false
+            && selection["dirty"] == false
+            && selection["prefab"] == false
+            && rig.starts_with("GlobalObjectId_V1-")
+            && scene.starts_with("Assets/")
+            && scene.ends_with(".unity"))
+        .then_some(Self {
+            rig: rig.to_owned(),
+            revision: editor.state["revision"].as_u64()?,
+            scene: scene.to_owned(),
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Pose {
+    #[serde(flatten)]
+    target: Rig,
+    rig_name: String,
+    scene_sha256: String,
+    scene_metadata_sha256: String,
+    key: usize,
+    time: f64,
+    nodes: Vec<Node>,
+}
+
+#[derive(Deserialize)]
+struct Node {
+    path: String,
+    parent: i16,
+    animated: bool,
+    position: [f32; 3],
+}
+
+struct Request {
+    report: Arc<Report>,
+    rig: Rig,
+    index: usize,
+}
+
+impl Request {
+    fn check(&self, value: Value, scene: &Fingerprints) -> Result<Pose> {
+        let clip = &self.report;
+        for (field, expected) in [
+            ("epoch", clip.epoch.as_str()),
+            ("path", clip.path.as_str()),
+            ("guid", clip.guid.as_str()),
+            ("localId", clip.local_id.as_str()),
+            ("sha256", clip.sha256.as_str()),
+            ("metadataSha256", clip.metadata_sha256.as_str()),
+        ] {
+            ensure!(
+                value[field] == expected,
+                "Unity returned a different clip or session."
+            );
+        }
+        ensure!(
+            value["assetRevision"] == clip.asset_revision,
+            "The Unity clip revision changed."
+        );
+        let pose: Pose =
+            serde_json::from_value(value).context("Incomplete Unity pose response.")?;
+        ensure!(
+            pose.target == self.rig
+                && pose.scene_sha256 == scene.clip
+                && pose.scene_metadata_sha256 == scene.meta
+                && pose.key == self.index
+                && (pose.time - clip.keys[self.index].time).abs() <= 0.000001,
+            "Unity returned a different rig, scene or pose time."
+        );
+        let mut paths = std::collections::HashSet::new();
+        ensure!(
+            (1..=256).contains(&pose.nodes.len())
+                && pose.rig_name.len() <= 512
+                && pose.nodes.iter().enumerate().all(|(index, node)| {
+                    node.path.len() <= 2048
+                        && paths.insert(node.path.as_str())
+                        && node.position.iter().all(|axis| axis.abs() <= 1_000_000.)
+                        && if index == 0 {
+                            node.parent == -1 && node.path.is_empty()
+                        } else {
+                            node.parent >= 0
+                                && (node.parent as usize) < index
+                                && node.path.rsplit_once('/').map_or("", |(path, _)| path)
+                                    == pose.nodes[node.parent as usize].path
+                        }
+                })
+                && pose.nodes.iter().any(|node| node.animated),
+            "Invalid Unity pose hierarchy."
+        );
+        Ok(pose)
+    }
+}
+
+impl Peek {
+    pub(super) fn animation_pose(
+        &self,
+        editor: &Editor,
+        report: &Arc<Report>,
+        cx: &mut Context<StudioApp>,
+    ) -> Option<Div> {
+        let index = self.animation_keys.selected?;
+        if editor.state["animationPose"] != 1 {
+            return None;
+        }
+        let state = &self.animation_keys.pose;
+        let rig = Rig::selected(editor);
+        let matching = state
+            .result
+            .as_ref()
+            .filter(|pose| Some(&pose.target) == rig.as_ref());
+        let message = if state.pending.is_some() {
+            Some("Sampling the selected rig in Unity…")
+        } else if rig.is_none() {
+            Some("Select a rig in a saved scene to preview its pose.")
+        } else if let Some(error) = state.error.as_deref() {
+            Some(error)
+        } else if state.result.is_some() && matching.is_none() {
+            Some("The rig selection changed. Sample the pose again.")
+        } else {
+            None
+        };
+        let token = Arc::downgrade(&self.request);
+        let active_report = Arc::downgrade(report);
+        Some(
+            col()
+                .flex_none()
+                .gap_1()
+                .children(message.map(|message| label(message.to_owned())))
+                .children(
+                    self.tool_link(
+                        editor,
+                        "project-sample-animation-pose",
+                        if matching.is_some() {
+                            "Resample rig pose"
+                        } else {
+                            "Sample rig pose"
+                        },
+                        "Sample this key on a transform copy of the selected rig",
+                        cx,
+                        move |app, root, source, _, cx| {
+                            app.sample_project_pose(root, source, index, &active_report, cx);
+                        },
+                    )
+                    .filter(|_| state.pending.is_none() && rig.is_some()),
+                )
+                .children(matching.map(|pose| {
+                    let side = state.side;
+                    col()
+                        .flex_none()
+                        .child(label(format!(
+                            "Rig pose · {} · {} joints",
+                            pose.rig_name,
+                            pose.nodes.len()
+                        )))
+                        .child(label(format!(
+                            "Transform preview · Scene SHA {}…",
+                            &pose.scene_sha256[..12]
+                        )))
+                        .child(pose_canvas(pose.clone(), side))
+                        .child(
+                            div()
+                                .id("project-pose-angle")
+                                .text_xs()
+                                .px_1()
+                                .tab_index(0)
+                                .cursor_pointer()
+                                .hover(|d| d.bg(rgb(0x27416b)))
+                                .child(if side {
+                                    "Side · Switch to front"
+                                } else {
+                                    "Front · Switch to side"
+                                })
+                                .on_click(cx.listener(move |app, _, window, cx| {
+                                    if !window.is_window_active() || !app.editor_unobstructed() {
+                                        return;
+                                    }
+                                    if let Some(peek) = app
+                                        .editor
+                                        .project
+                                        .peek
+                                        .as_mut()
+                                        .filter(|peek| peek.current(&token))
+                                    {
+                                        peek.animation_keys.pose.side = !side;
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                })),
+        )
+    }
+}
+
+fn pose_canvas(pose: Arc<Pose>, side: bool) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds: Bounds<Pixels>, (), window, _| {
+            let horizontal = if side { 2 } else { 0 };
+            let positions: Vec<_> = pose
+                .nodes
+                .iter()
+                .map(|node| [node.position[horizontal], node.position[1]])
+                .collect();
+            let (min, max) = positions.iter().fold(
+                ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]),
+                |(min, max), &[x, y]| {
+                    (
+                        [min[0].min(x), min[1].min(y)],
+                        [max[0].max(x), max[1].max(y)],
+                    )
+                },
+            );
+            let width = f32::from(bounds.size.width);
+            let height = f32::from(bounds.size.height);
+            let scale = ((width - 18.).max(0.) / (max[0] - min[0]).max(0.05))
+                .min((height - 18.).max(0.) / (max[1] - min[1]).max(0.05));
+            let points: Vec<_> = positions
+                .into_iter()
+                .map(|[x, y]| {
+                    bounds.origin
+                        + point(
+                            px(width / 2. + (x - (max[0] + min[0]) / 2.) * scale),
+                            px(height / 2. - (y - (max[1] + min[1]) / 2.) * scale),
+                        )
+                })
+                .collect();
+            for (index, node) in pose.nodes.iter().enumerate() {
+                if node.parent >= 0 {
+                    let mut line = PathBuilder::stroke(px(1.5));
+                    line.move_to(points[node.parent as usize]);
+                    line.line_to(points[index]);
+                    if let Ok(path) = line.build() {
+                        window.paint_path(path, rgb(0x6b9eeb));
+                    }
+                }
+            }
+            for (node, joint) in pose.nodes.iter().zip(points) {
+                let mut mark = PathBuilder::stroke(px(if node.animated { 4. } else { 2. }));
+                mark.move_to(joint - point(px(2.), px(0.)));
+                mark.line_to(joint + point(px(2.), px(0.)));
+                if let Ok(path) = mark.build() {
+                    window.paint_path(path, rgb(if node.animated { 0xffd478 } else { 0xb7c9e6 }));
+                }
+            }
+        },
+    )
+    .w_full()
+    .h(px(64.))
+    .bg(rgb(0x131a26))
+}
+
+impl StudioApp {
+    fn sample_project_pose(
+        &mut self,
+        root: &Path,
+        source: &Path,
+        index: usize,
+        active_report: &std::sync::Weak<Report>,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(scope), Some(rig), Some(report)) = (
+            outputs::OutputScope::capture(self),
+            Rig::selected(&self.editor),
+            active_report.upgrade(),
+        ) else {
+            return;
+        };
+        if !report.current(&self.editor) || index >= report.keys.len() {
+            return;
+        }
+        let Some(peek) = self.editor.project.peek.as_mut().filter(|peek| {
+            peek.path == source
+                && peek.animation_keys.selected == Some(index)
+                && peek.animation_keys.pose.pending.is_none()
+                && peek
+                    .animation_keys
+                    .report
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &report))
+        }) else {
+            return;
+        };
+        let selection = Arc::downgrade(&peek.request);
+        let pending = Arc::new(());
+        let pending_token = Arc::downgrade(&pending);
+        peek.animation_keys.pose = State {
+            pending: Some(pending),
+            ..Default::default()
+        };
+        let root = root.to_owned();
+        let source = source.to_owned();
+        let request = Request {
+            report: report.clone(),
+            rig,
+            index,
+        };
+        let (read_root, read_source) = (root.clone(), source.clone());
+        let read_token = pending_token.clone();
+        let task = self.backend.rt.spawn(async move {
+            let clip = &request.report;
+            let editor = EditorSession::attach(&read_root).await?;
+            ensure!(
+                editor.epoch.as_deref() == Some(clip.epoch.as_str())
+                    && editor.supports(COMMAND)
+                    && !editor.validate()?.is_playing,
+                "Reconnect to the same idle Unity Editor before sampling."
+            );
+            let saved_clip = fingerprints(&read_root, &read_source)?;
+            ensure!(
+                saved_clip.clip == clip.sha256 && saved_clip.meta == clip.metadata_sha256,
+                "The saved clip changed. Refresh Unity keys."
+            );
+            let scene = Path::new(&request.rig.scene);
+            let saved_scene = fingerprints(&read_root, scene)?;
+            ensure!(read_token.strong_count() != 0, "Selection changed.");
+            let value = editor.request(COMMAND, json!({
+                "path":clip.path, "guid":clip.guid, "localId":clip.local_id, "sha256":clip.sha256,
+                "metadataSha256":clip.metadata_sha256, "assetRevision":clip.asset_revision,
+                "revision":request.rig.revision, "rig":request.rig.rig, "key":index
+            })).await?;
+            ensure!(
+                !editor.validate()?.is_playing
+                    && saved_clip == fingerprints(&read_root, &read_source)?
+                    && saved_scene == fingerprints(&read_root, scene)?,
+                "The saved rig or clip changed during sampling."
+            );
+            request.check(value, &saved_scene)
+        });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = task
+                .await
+                .context("Unity pose sampling was interrupted.")
+                .and_then(|result| result);
+            let _ = this.update(cx, |app, cx| {
+                let current = scope.current(app)
+                    && app.editor.project.current_tool_selection(&root, &selection)
+                        == Some(source.as_path())
+                    && report.current(&app.editor);
+                let rig = Rig::selected(&app.editor);
+                if let Some(peek) = app.editor.project.peek.as_mut().filter(|peek| {
+                    peek.current(&selection)
+                        && peek
+                            .animation_keys
+                            .pose
+                            .pending
+                            .as_ref()
+                            .is_some_and(|pending| pending_token.ptr_eq(&Arc::downgrade(pending)))
+                }) {
+                    let state = &mut peek.animation_keys.pose;
+                    state.pending = None;
+                    match result {
+                        Ok(pose) if current && Some(&pose.target) == rig.as_ref() => {
+                            state.result = Some(Arc::new(pose))
+                        }
+                        _ if !current => {
+                            state.error = Some("Refresh the clip and current rig.".into())
+                        }
+                        Ok(_) => {
+                            state.error =
+                                Some("The rig changed. Choose it again and resample.".into())
+                        }
+                        Err(error) => state.error = Some(error.to_string()),
+                    };
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pose_requires_exact_clip_key_saved_scene_and_rig() {
+        let request = Request {
+            report: Arc::new(Report {
+                epoch: "attached".into(),
+                asset_revision: 4,
+                path: "Assets/Walk.anim".into(),
+                guid: "clip".into(),
+                local_id: "7400000".into(),
+                sha256: "a".repeat(64),
+                metadata_sha256: "b".repeat(64),
+                duration: 0.75,
+                frame_rate: 24.,
+                curves: 1,
+                keys: vec![Key {
+                    time: 0.375,
+                    count: 1,
+                }],
+            }),
+            rig: Rig {
+                rig: "saved-rig".into(),
+                revision: 11,
+                scene: "Assets/Stage.unity".into(),
+            },
+            index: 0,
+        };
+        let scene = Fingerprints {
+            clip: "c".repeat(64),
+            meta: "d".repeat(64),
+        };
+        let response = json!({
+            "epoch":"attached", "assetRevision":4, "revision":11, "path":"Assets/Walk.anim",
+            "guid":"clip", "localId":"7400000", "sha256":request.report.sha256,
+            "metadataSha256":request.report.metadata_sha256, "scene":"Assets/Stage.unity",
+            "sceneSha256":scene.clip, "sceneMetadataSha256":scene.meta,
+            "rig":"saved-rig", "rigName":"Beacon", "key":0, "time":0.375,
+            "nodes":[{"path":"","parent":-1,"position":[0.0,0.25,0.0],"animated":false},
+                     {"path":"LeftFoot","parent":0,"position":[0.0,0.0,0.0],"animated":true}]
+        });
+        assert_eq!(
+            request.check(response.clone(), &scene).unwrap().nodes[1].path,
+            "LeftFoot"
+        );
+
+        for (field, value) in [
+            ("revision", json!(12)),
+            ("assetRevision", json!(5)),
+            ("rig", json!("different-rig")),
+            ("time", json!(0.5)),
+            ("sceneSha256", json!("different-scene")),
+            ("sha256", json!("different-clip")),
+        ] {
+            let mut altered = response.clone();
+            altered[field] = value;
+            assert!(request.check(altered, &scene).is_err(), "{field}");
+        }
+        let mut altered = response;
+        altered["nodes"][1]["parent"] = json!(1);
+        assert!(request.check(altered, &scene).is_err());
+    }
+}

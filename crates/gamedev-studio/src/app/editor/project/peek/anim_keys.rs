@@ -2,6 +2,8 @@ use super::*;
 use anyhow::Context as _;
 use serde::Deserialize;
 
+mod pose;
+
 const COMMAND: &str = "animation_clip_read";
 const BYTE_LIMIT: u64 = 16 * 1024 * 1024;
 
@@ -11,6 +13,7 @@ pub(super) struct State {
     report: Option<Arc<Report>>,
     selected: Option<usize>,
     error: Option<String>,
+    pose: pose::State,
 }
 
 #[derive(Deserialize)]
@@ -205,66 +208,65 @@ impl Peek {
         );
         let token = Arc::downgrade(&self.request);
         Some(
-            col()
-                .flex_1()
-                .min_h_0()
-                .text_xs()
-                .child(label(format!(
-                    "Unity keys · {:.3} s · {:.2} fps · {} curves",
-                    report.duration, report.frame_rate, report.curves,
-                )))
-                .child(label(format!(
-                    "Timing only · File SHA {}…",
-                    &report.sha256[..12]
-                )))
-                .child(label(if report.keys.is_empty() {
-                    "No curve keys".into()
-                } else {
-                    marker
-                }))
-                .child(
-                    div()
-                        .id("project-animation-keys")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .children(report.keys.iter().enumerate().map(|(index, key)| {
-                            let token = token.clone();
-                            let report = Arc::downgrade(report);
-                            div()
-                                .id(("project-animation-key", index))
-                                .px_1()
-                                .h(px(22.))
-                                .cursor_pointer()
-                                .tab_index(0)
-                                .hover(|d| d.bg(rgb(0x27416b)))
-                                .focus(|d| d.bg(rgb(0x27416b)))
-                                .when(self.animation_keys.selected == Some(index), |d| {
-                                    d.bg(rgb(0x294775))
-                                })
-                                .child(format!("{:.6} s   ·   {} keys", key.time, key.count))
-                                .on_click(cx.listener(move |app, _, window, cx| {
-                                    if !window.is_window_active() || !app.editor_unobstructed() {
-                                        return;
+            div().flex_1().min_h_0().child(
+                col()
+                    .id("project-animation-keys")
+                    .overflow_y_scroll()
+                    .flex_1()
+                    .min_h_0()
+                    .text_xs()
+                    .child(label(format!(
+                        "Unity keys · {:.3} s · {:.2} fps · {} curves",
+                        report.duration, report.frame_rate, report.curves,
+                    )))
+                    .child(label(format!("Saved clip SHA {}…", &report.sha256[..12])))
+                    .child(label(if report.keys.is_empty() {
+                        "No curve keys".into()
+                    } else {
+                        marker
+                    }))
+                    .children(self.animation_pose(editor, report, cx))
+                    .children(report.keys.iter().enumerate().map(|(index, key)| {
+                        let token = token.clone();
+                        let report = Arc::downgrade(report);
+                        div()
+                            .id(("project-animation-key", index))
+                            .px_1()
+                            .h(px(22.))
+                            .flex_none()
+                            .cursor_pointer()
+                            .tab_index(0)
+                            .hover(|d| d.bg(rgb(0x27416b)))
+                            .focus(|d| d.bg(rgb(0x27416b)))
+                            .when(self.animation_keys.selected == Some(index), |d| {
+                                d.bg(rgb(0x294775))
+                            })
+                            .child(format!("{:.6} s   ·   {} keys", key.time, key.count))
+                            .on_click(cx.listener(move |app, _, window, cx| {
+                                if !window.is_window_active() || !app.editor_unobstructed() {
+                                    return;
+                                }
+                                let valid = report
+                                    .upgrade()
+                                    .is_some_and(|report| report.current(&app.editor));
+                                if let Some(peek) =
+                                    app.editor.project.peek.as_mut().filter(|peek| {
+                                        valid
+                                            && peek.current(&token)
+                                            && peek.animation_keys.report.as_ref().is_some_and(
+                                                |active| report.ptr_eq(&Arc::downgrade(active)),
+                                            )
+                                    })
+                                {
+                                    if peek.animation_keys.selected != Some(index) {
+                                        peek.animation_keys.pose = Default::default();
                                     }
-                                    let valid = report
-                                        .upgrade()
-                                        .is_some_and(|report| report.current(&app.editor));
-                                    if let Some(peek) =
-                                        app.editor.project.peek.as_mut().filter(|peek| {
-                                            valid
-                                                && peek.current(&token)
-                                                && peek.animation_keys.report.as_ref().is_some_and(
-                                                    |active| report.ptr_eq(&Arc::downgrade(active)),
-                                                )
-                                        })
-                                    {
-                                        peek.animation_keys.selected = Some(index);
-                                        cx.notify();
-                                    }
-                                }))
-                        })),
-                ),
+                                    peek.animation_keys.selected = Some(index);
+                                    cx.notify();
+                                }
+                            }))
+                    })),
+            ),
         )
     }
 }

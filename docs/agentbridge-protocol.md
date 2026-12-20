@@ -769,6 +769,30 @@ displaying a report and invalidates it when the Editor session or asset revision
 changes. Choosing a time only selects a row. Pose sampling and rig binding
 require separate actions.
 
+### Isolated transform pose
+
+When the attached Editor advertises `animation_pose_read` and status
+reports `animationPose: 1`, the desktop can sample a key on the
+currently selected saved rig. The desktop role sends the clip report's
+`path`, `guid`, `localId`, `sha256`, `metadataSha256`, `assetRevision`
+and `editorEpoch`, the saved `rig` GlobalObjectId and the current object
+`revision`. `key` is the zero-based index in the verified timing report.
+
+Unity samples an isolated copy of the transform hierarchy in a private
+preview scene. It returns the exact input identities, the scene path and
+its two saved hashes, the sampled seconds, and up to 256 joints. Each
+joint has a relative `path`, its earlier `parent` index or `-1`,
+whether a curve binds to it, and its `position` in the rig parent's
+coordinate space and `localPosition` relative to its own parent.
+The desktop checks both pairs of hashes and the selected rig again before
+displaying the pose. Selection, active scene, dirty state and the Undo
+group must survive the read. There is no batch fallback.
+
+The preview handles only transform curves with unambiguous paths on a
+saved non-prefab hierarchy. For humanoid retargeting, object-reference
+curves, prefab rigs, skinned rendering, constraints, Animator transitions
+and Timeline playback, open the rig in Unity.
+
 `cutscene_build` (Edit Mode) creates under `Cutscene_<name>` (replacing an
 earlier build):
 

@@ -153,6 +153,17 @@ namespace Studio.AgentBridge
             };
         }
 
+        internal static GameObject AnimationRig(string id, long expected)
+        {
+            var state = State();
+            var go = Selection.activeGameObject;
+            if (Selection.count != 1 || !go || lastProtected || revision != expected ||
+                (string)state["selection"]?["id"] != id || !GlobalObjectId.TryParse(id, out var stable) ||
+                stable.targetObjectId == 0 || GlobalObjectId.GlobalObjectIdentifierToObjectSlow(stable) != go)
+                throw new CliException("Select the same saved rig again and refresh the pose.");
+            return go;
+        }
+
         static JObject State()
         {
             if (generation!=Bridge.Epoch)
@@ -186,7 +197,7 @@ namespace Studio.AgentBridge
                 ["groupSelection"]=1, ["selectionGroup"]=group, ["editGroupLights"]=1, ["editGroupBoolean"]=1,
                 ["sceneDocuments"]=1, ["sceneSet"]=EditorSceneDocuments.Scope(),
                 ["saveAsScope"]=1, ["documentScene"]=saveAs.IsValid() ? saveAs.path : null,
-                ["componentInspector"]=1, ["animationClipKeys"]=true, ["assetUsage"]=1, ["assetVerify"]=true, ["assetMoves"]=true, ["assetReceipt"]=2, ["assetRevision"]=EditorAssets.Revision,
+                ["componentInspector"]=1, ["animationClipKeys"]=true, ["animationPose"]=1, ["assetUsage"]=1, ["assetVerify"]=true, ["assetMoves"]=true, ["assetReceipt"]=2, ["assetRevision"]=EditorAssets.Revision,
                 ["assetSpritePivot"]=EditorAssets.SpritePivotAvailable,
                 ["assetThumbnails"]=true, ["propertyEditing"]=true, ["objectRename"]=true, ["objectDeleteReview"]=1, ["treeRevision"]=treeRevision, ["moveSnap"]=Vector(EditorSnapSettings.move),
                 ["rotationSnap"]=EditorSnapSettings.rotate, ["scaleSnap"]=EditorSnapSettings.scale,
