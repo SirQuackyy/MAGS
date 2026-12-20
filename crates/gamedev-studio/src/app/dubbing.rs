@@ -456,18 +456,29 @@ impl StudioApp {
                             .child(primary("dub-go", format!("Generate {n} clip(s)"), OK).on_click(cx.listener(|this, _, _, cx| {
                                 let Some(s) = this.backend.studio() else { return };
                                 let owner = Arc::downgrade(&s);
-                                if !this.dub_ui.owner.as_ref().is_some_and(|current| owner.ptr_eq(current)) {
+                                if this.dub_ui.running || this.dub_ui.deciding
+                                    || !this.dub_ui.owner.as_ref().is_some_and(|current| owner.ptr_eq(current))
+                                {
                                     return;
                                 }
                                 let Some(p) = this.dub_ui.plan.take() else { return };
                                 this.dub_ui.running = true;
                                 let fut = this.backend.run_dubs(s.paths.root.clone(), p);
-                                this.run_bg("dubbing", fut, cx, move |app, r: crate::backend::voice_dub::DubRun| {
+                                this.run_bg("dubbing", async move { Ok(fut.await) }, cx, move |app, result| {
                                     if !app.backend.studio().is_some_and(|studio| owner.ptr_eq(&Arc::downgrade(&studio))) {
                                         return;
                                     }
                                     app.dub_ui.running = false;
                                     app.dub_ui.loaded_ms = 0;
+                                    let r = match result {
+                                        Ok(run) => run,
+                                        Err(error) => {
+                                            let message = format!("Dubbing stopped · {error:#}");
+                                            app.backend.log(Level::Warn, "dubbing", message.clone());
+                                            app.dub_ui.status = Some(message);
+                                            return;
+                                        }
+                                    };
                                     let msg = format!(
                                         "{} dub(s) ready for review{}{}{}",
                                         r.generated.len(),

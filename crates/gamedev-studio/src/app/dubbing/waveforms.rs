@@ -6,7 +6,7 @@ use std::io::Read;
 use std::path::Path;
 use studio_media::audio::peaks::{Peaks, pcm16};
 
-use dubbing::WAVEFORM_MAX_BYTES;
+use studio_core::dubbing::WAVEFORM_MAX_BYTES;
 const STAGED_CHANGED: &str = "The pending take changed. Read saved Dialogue to reload it.";
 
 #[derive(Clone, PartialEq, Eq)]
