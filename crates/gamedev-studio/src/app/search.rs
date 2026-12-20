@@ -12,6 +12,7 @@ pub enum Kind {
     Action,
     RecentTool,
     Tab,
+    Tool,
     Idea,
     Backlog,
     Doc,
@@ -25,6 +26,7 @@ impl Kind {
             Kind::Action => "Actions",
             Kind::RecentTool => "Recent tools",
             Kind::Tab => "Tabs",
+            Kind::Tool => "Studio tools",
             Kind::Idea => "Features",
             Kind::Backlog => "Backlog",
             Kind::Doc => "Docs",
@@ -258,12 +260,18 @@ pub fn index_assets(root: &Path, cap: usize) -> Vec<String> {
 }
 
 /// Search items for every fixed tab (label + group, keywords from the nav table).
-pub fn tab_items() -> Vec<Item> {
+pub fn tab_items(editor_visible: bool) -> Vec<Item> {
     nav::ALL
         .iter()
         .map(|t| {
             let m = nav::meta(*t);
-            Item { kind: Kind::Tab, label: format!("{} {}", m.icon, m.label), detail: m.group.label().to_owned(), keywords: m.keywords.to_owned(), keys: String::new(), cmd: Cmd::Tab(*t) }
+            let title = if editor_visible { super::editor::routes::title(*t) } else { m.label };
+            let keywords = if title == m.label {
+                m.keywords.to_owned()
+            } else {
+                format!("{} {}", m.label, m.keywords)
+            };
+            Item { kind: Kind::Tab, label: format!("{} {title}", m.icon), detail: m.group.label().to_owned(), keywords, keys: String::new(), cmd: Cmd::Tab(*t) }
         })
         .collect()
 }
@@ -395,12 +403,15 @@ mod tests {
 
     #[test]
     fn every_tab_is_searchable_by_name() {
-        let items = tab_items();
-        for t in nav::ALL {
-            let m = nav::meta(*t);
-            let r = rank(&items, m.label, 50, 50);
-            assert!(r.iter().take(3).any(|h| matches!(h.item.cmd, Cmd::Tab(x) if x == *t)), "{} not in the top results for its own name", m.label);
+        for editor_visible in [false, true] {
+            let items = tab_items(editor_visible);
+            for t in nav::ALL {
+                let title = if editor_visible { super::super::editor::routes::title(*t) } else { nav::meta(*t).label };
+                let r = rank(&items, title, 50, 50);
+                assert!(r.iter().take(3).any(|h| matches!(h.item.cmd, Cmd::Tab(x) if x == *t)), "{title} not in the top results for its own name");
+            }
         }
+        let items = tab_items(false);
         let r = rank(&items, "ragdoll", 5, 5);
         assert!(matches!(r[0].item.cmd, Cmd::Tab(nav::Tab::PhysicsFx)), "keywords find tabs");
     }

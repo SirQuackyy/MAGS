@@ -258,7 +258,7 @@ impl StudioApp {
         if self.editor_visible() {
             items.extend(self.editor.palette_tools(&query));
         }
-        items.extend(search::tab_items());
+        items.extend(search::tab_items(self.editor_visible()));
         if !query.trim().is_empty() {
             items.extend(self.model.ideas.iter().filter(|(_, v)| !v.discarded && !v.title.is_empty()).map(|(id, v)| search::Item {
                 kind: search::Kind::Idea,
@@ -532,7 +532,7 @@ impl StudioApp {
                     .gap_1()
                     .child(self.palette_input.clone())
                     .children(rows)
-                    .child(div().text_xs().text_color(rgb(MUTED)).child("Search tabs, actions, features, backlog, docs and assets · ↑/↓ select · Enter open · Esc close")),
+                    .child(div().text_xs().text_color(rgb(MUTED)).child("↑/↓ select · Enter open · Esc close")),
             )
     }
 }

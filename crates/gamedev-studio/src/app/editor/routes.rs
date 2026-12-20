@@ -172,7 +172,7 @@ fn matching_locations(q: &str, use_guides: bool) -> Vec<search::Item> {
                     (format!("{readable} {}", guide.terms), format!("{title} · {}", guide.text))
                 };
                 Some(search::Item {
-                    kind: search::Kind::Tab,
+                    kind: search::Kind::Tool,
                     label: id.into(),
                     detail,
                     keywords,
@@ -461,6 +461,26 @@ mod tests {
             assert!(tool_hint(lookup(id).unwrap().0, id).ends_with(tip));
         }
         assert_eq!(review_tip("removed-tool"), "");
+    }
+
+    #[test]
+    fn build_search_keeps_the_build_profiles_tab_beside_matching_tools() {
+        for query in ["build", "build profiles"] {
+            let mut items = locations(query);
+            if query == "build" {
+                assert!(items.len() > 6, "build should exceed the tool group limit");
+            }
+            items.extend(search::tab_items(true));
+            items.extend(search::doc_items("example/mags"));
+            let hits = search::rank(&items, query, 6, 24);
+            let build_tab = hits
+                .iter()
+                .find(|hit| hit.item.cmd == palette::Cmd::Tab(Tab::Ship))
+                .expect("Build Profiles should remain visible");
+            assert_eq!(build_tab.item.kind, search::Kind::Tab);
+            assert!(build_tab.item.label.ends_with("Build Profiles"));
+            assert!(hits.iter().any(|hit| hit.item.kind == search::Kind::Tool));
+        }
     }
 
     #[test]
