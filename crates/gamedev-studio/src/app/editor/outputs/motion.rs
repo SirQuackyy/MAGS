@@ -26,6 +26,66 @@ pub(super) struct State {
     scrub: Option<gpui::Subscription>,
     pub(super) notes: MotionNotes,
     pub(super) project_request: Option<Weak<()>>,
+    workflow_event: Option<Weak<()>>,
+}
+
+pub(in crate::app::editor) struct RecordedMotionReturn {
+    event: Weak<()>,
+    root: PathBuf,
+    files: Vec<Item>,
+    chosen: Item,
+    layouts: Vec<MotionLayout>,
+    notes: MotionNotes,
+    selection: (usize, usize),
+    comparison: Comparison,
+    show_root_path: bool,
+    with_scene: bool,
+}
+
+impl RecordedMotionReturn {
+    fn capture(app: &StudioApp) -> Option<Self> {
+        let browser = &app.editor.outputs;
+        let event = browser.motion.workflow_event.as_ref()?;
+        if !app.recorded_motion_event_current(event) || browser.return_tab() != Tab::Blueprint {
+            return None;
+        }
+        Some(Self {
+            event: event.clone(),
+            root: browser.root.clone()?,
+            chosen: browser.chosen.clone()?,
+            layouts: sheets(browser)?.to_vec(),
+            files: browser.files.clone(),
+            notes: browser.motion.notes.clone(),
+            selection: browser.motion.selection?,
+            comparison: browser.motion.comparison,
+            show_root_path: browser.motion.show_root_path,
+            with_scene: app.editor.review_with_scene(),
+        })
+    }
+
+    pub(in crate::app::editor) fn current(&self, app: &StudioApp) -> bool {
+        app.tab != Tab::Review && app.recorded_motion_event_current(&self.event)
+    }
+
+    pub(in crate::app::editor) fn reopen(self, app: &mut StudioApp, cx: &mut Context<StudioApp>) {
+        app.tab = Tab::Blueprint;
+        // Open by expected digest through the same decoder as the initial
+        // Workflow preview, so a changed capture cannot reuse a cached pose.
+        app.open_tool_set(self.root, self.files, self.chosen, cx);
+        app.set_saved_motion_layouts(self.layouts, self.notes, cx);
+        app.set_recorded_motion_event(self.event);
+        let browser = &mut app.editor.outputs;
+        browser.motion.seek(Some(self.selection));
+        browser.motion.comparison = self.comparison;
+        browser.motion.show_root_path = self.show_root_path;
+        browser.present(self.with_scene);
+    }
+}
+
+impl StudioApp {
+    pub(in crate::app) fn set_recorded_motion_event(&mut self, event: Weak<()>) {
+        self.editor.outputs.motion.workflow_event = Some(event);
+    }
 }
 
 struct Playback {
@@ -216,11 +276,12 @@ pub(super) fn unity_key_action(
             if source != path {
                 return;
             }
+            let return_to_sheet = RecordedMotionReturn::capture(app);
             app.tab = app.editor.outputs.return_tab();
             app.retire_output_browser(cx);
             app.editor_command(Command::Panel(Panel::Project), cx);
             w.focus(&app.pane_focus(w), cx);
-            app.read_recorded_animation_key(&root, &source, key.clone(), cx);
+            app.read_recorded_animation_key(&root, &source, key.clone(), return_to_sheet, cx);
         })))
 }
 

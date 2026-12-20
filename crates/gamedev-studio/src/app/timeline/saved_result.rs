@@ -105,6 +105,16 @@ fn result_button(id: &'static str, label: &'static str, color: u32) -> gpui::Sta
 }
 
 impl StudioApp {
+    pub(in crate::app) fn recorded_motion_event_current(&self, event: &Weak<()>) -> bool {
+        self.timeline_ui.saved_result.as_ref().is_some_and(|saved| {
+            event.ptr_eq(&saved.controls)
+                && saved.same_recording(self)
+                && saved.preview.as_ref().is_some_and(|receipt| {
+                    receipt.kind() == PreviewKind::MotionContactSheets
+                })
+        })
+    }
+
     #[cfg(debug_assertions)]
     pub(in crate::app) fn lab_reset_motion_event_notes(&mut self) -> bool {
         let Some(saved) = self.timeline_ui.saved_result.as_mut().filter(|saved| {
@@ -334,6 +344,9 @@ impl StudioApp {
                                     None => notes,
                                 };
                                 app.set_saved_motion_layouts(motion.layouts, notes.with_saved(saved), cx);
+                                if app.recorded_motion_event_current(&ticket) {
+                                    app.set_recorded_motion_event(ticket);
+                                }
                                 if is_atlas {
                                     app.set_output_atlas(atlas, cx);
                                 }

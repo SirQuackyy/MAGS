@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::editor::project::RecordedAnimationKey;
+use crate::app::editor::{outputs::RecordedMotionReturn, project::RecordedAnimationKey};
 
 mod keys;
 
@@ -13,6 +13,7 @@ pub(in super::super) struct State {
     keys: keys::State,
     recorded: Option<RecordedAnimationKey>,
     recorded_notice: Option<String>,
+    return_to_sheet: Option<(outputs::OutputScope, RecordedMotionReturn)>,
 }
 
 impl State {
@@ -169,6 +170,37 @@ impl Peek {
             .bg(rgb(0x16191e))
             .text_xs()
             .child(label("Unity imported clips"));
+        let back = self.imported_clips.return_to_sheet.as_ref().and_then(|_| {
+            let active = active.clone();
+            self.tool_link(
+                editor,
+                "project-return-to-recorded-pose",
+                "Back to recorded pose",
+                "Reopen the same Workflow sheet, angle and sample",
+                cx,
+                move |app, _, _, w, cx| {
+                    if w.pending_input().is_some() || cx.active_window() != Some(w.window_handle()) {
+                        return;
+                    }
+                    let current = app.editor.project.peek.as_ref().is_some_and(|peek| {
+                        peek.imported_clips.active.as_ref().is_some_and(|id| {
+                            active.ptr_eq(&Arc::downgrade(id))
+                        }) && peek.imported_clips.return_to_sheet.as_ref().is_some_and(|(scope, back)| {
+                            scope.current(app) && back.current(app)
+                        })
+                    });
+                    if !current {
+                        return;
+                    }
+                    let peek = app.editor.project.peek.as_mut().expect("checked current selection");
+                    if let Some((_, back)) = peek.imported_clips.return_to_sheet.take() {
+                        w.focus(&app.focus, cx);
+                        back.reopen(app, cx);
+                    }
+                },
+            )
+        });
+        let body = body.children(back);
         let report = match &self.imported_clips.result {
             None => return Some(body.child(label("Reading the attached Editor…"))),
             Some(Err(error)) => return Some(body.child(label(error.clone()))),
@@ -291,13 +323,14 @@ impl StudioApp {
         root: &Path,
         source: &Path,
         key: RecordedAnimationKey,
+        return_to_sheet: Option<RecordedMotionReturn>,
         cx: &mut Context<Self>,
     ) {
-        self.load_imported_clips(root, source, Some(key), cx);
+        self.load_imported_clips(root, source, Some(key), return_to_sheet, cx);
     }
 
     fn read_imported_clips(&mut self, root: &Path, source: &Path, cx: &mut Context<Self>) {
-        self.load_imported_clips(root, source, None, cx);
+        self.load_imported_clips(root, source, None, None, cx);
     }
 
     fn load_imported_clips(
@@ -305,6 +338,7 @@ impl StudioApp {
         root: &Path,
         source: &Path,
         recorded: Option<RecordedAnimationKey>,
+        return_to_sheet: Option<RecordedMotionReturn>,
         cx: &mut Context<Self>,
     ) {
         let Some(scope) = outputs::OutputScope::capture(self) else {
@@ -340,6 +374,7 @@ impl StudioApp {
         peek.imported_clips = State {
             active: Some(active),
             recorded,
+            return_to_sheet: return_to_sheet.map(|back| (scope.clone(), back)),
             ..State::default()
         };
 

@@ -44,6 +44,7 @@ use studio_core::review::{ImportReceipt, Recovery};
 mod movie;
 mod motion;
 pub(in crate::app) use motion::MotionNotes;
+pub(in crate::app::editor) use motion::RecordedMotionReturn;
 const BLUE: u32 = 0x305ece;
 const LINE: u32 = 0x121519;
 
