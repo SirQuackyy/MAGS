@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::str::FromStr;
 
+pub const SAVED_LEVEL_PREVIEW_LIMIT: u64 = 1024 * 1024;
 pub const MAX_SIZE: usize = 128;
 pub const MAX_WFC_SIZE: usize = 64;
 pub const MAX_LEVEL: u8 = 9;

@@ -195,3 +195,42 @@ fn queued_actions_do_not_survive_reselecting_the_same_file() {
     report = State::default();
     assert!(!report.owns(&owner) && owner.upgrade().is_none());
 }
+
+#[test]
+fn level_map_uses_the_verified_snapshot_beyond_the_generic_json_budget() {
+    use studio_core::levelgen::{generate, GenParams, LevelKind};
+
+    let layout = generate(&GenParams::new(LevelKind::Bsp, 48, 32, 1)).unwrap();
+    let mut bytes = vec![b' '; 65536];
+    bytes.extend_from_slice(&serde_json::to_vec(&layout).unwrap());
+    let (_tmp, mut item) = fixture("Design/Outputs/reviewed.LEVEL.JSON", &bytes);
+    item.expected_sha = Some(studio_core::review::forge::digest(&bytes));
+
+    let data = inspect_active(&item, || true).unwrap();
+    let level = data.level.as_ref().unwrap();
+    assert_eq!(level.map.dimensions(), (48, 32));
+    assert_eq!(level.seed, layout.used_seed);
+    assert_eq!(level.map.route_steps(), Some(107));
+    assert!(!level.show_route);
+    assert!(data.json_report.is_none());
+    let browser = Browser { loaded: Some(data), ..Default::default() };
+    assert!(!browser.show_file_report());
+
+    let path = item.file().unwrap();
+    bytes[0] = b'\n';
+    fs::write(&path, &bytes).unwrap();
+    let error = inspect_active(&item, || true).err().unwrap();
+    assert!(error.to_string().contains("Recorded capture file changed"));
+
+    item.expected_sha = None;
+    fs::write(&path, br#"{"version":1,"grid":["SG"]}"#).unwrap();
+    let data = inspect_active(&item, || true).unwrap();
+    assert!(data.level.is_none());
+    assert!(data.text.unwrap().contains("Saved level could not be read"));
+
+    let over = vec![b' '; crate::app::levelgen::SAVED_LEVEL_PREVIEW_LIMIT as usize + 1];
+    fs::write(&path, over).unwrap();
+    let data = inspect_active(&item, || true).unwrap();
+    assert!(data.level.is_none());
+    assert!(data.text.unwrap().contains("1 MiB preview limit"));
+}

@@ -204,7 +204,7 @@ async fn level_generate(ctx: &Ctx, a: &Value) -> Result<Value> {
     } else {
         "Put the ASCII preview and seed in the pitch; Unity Systems builds it with unity_level_build."
     };
-    Ok(json!({
+    let mut result = json!({
         "summary": layout.summary(),
         "seed": layout.seed,
         "valid": layout.validation.ok,
@@ -213,7 +213,22 @@ async fn level_generate(ctx: &Ctx, a: &Value) -> Result<Value> {
         "layout": layout,
         "saved": saved,
         "next": next,
-    }))
+    });
+    if let Some(idea) = ctx.idea.clone() {
+        let project = ctx.project.clone();
+        let worktree = ctx.worktree.clone();
+        let role = ctx.role;
+        match crate::gen::blocking(move || {
+            studio_core::tool_preview::write_generated_level(&project, &worktree, &idea, role, &layout)
+        }).await {
+            Ok(receipt) => result["previewReceipt"] = json!(receipt),
+            Err(error) => {
+                tracing::warn!(%error, "Could not archive the generated level");
+                result["previewStatus"] = json!("The level was generated but could not be saved for Review.");
+            }
+        }
+    }
+    Ok(result)
 }
 
 /// Read + validate the layout argument of `unity_level_build`.

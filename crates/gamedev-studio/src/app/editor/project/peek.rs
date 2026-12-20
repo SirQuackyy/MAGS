@@ -3,7 +3,7 @@
 use super::super::shell::col;
 use super::clip::Clip;
 use super::*;
-use crate::app::levelgen::{route_button, LevelMap};
+use crate::app::levelgen::{is_saved_level, route_button, LevelMap, SAVED_LEVEL_PREVIEW_LIMIT};
 use crate::preview::AssetPreview;
 use sha2::{Digest, Sha256};
 use std::io::Write;
@@ -87,9 +87,8 @@ fn read(root: &Path, rel: &Path, active: impl Fn() -> bool) -> Result<Preview> {
     {
         return Ok(Preview::Clip(Clip::load(root, rel, active)?));
     }
-    if rel.file_name().is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().ends_with(".level.json")) {
-        const LIMIT: u64 = 1024 * 1024;
-        if size > LIMIT {
+    if is_saved_level(rel) {
+        if size > SAVED_LEVEL_PREVIEW_LIMIT {
             return Ok(Preview::Note("Saved level exceeds the 1 MiB preview limit.".into()));
         }
         let mut data = Vec::new();

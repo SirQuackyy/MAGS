@@ -83,6 +83,12 @@ pub(super) fn read(
     check(&file)?;
     let keep = if bytes <= 4096 || (decode && item.category() == "Image" && bytes <= 64 * MIB) {
         bytes as usize
+    } else if decode && crate::app::levelgen::is_saved_level(&item.rel) {
+        if bytes <= crate::app::levelgen::SAVED_LEVEL_PREVIEW_LIMIT {
+            bytes as usize
+        } else {
+            0
+        }
     } else if decode && item.category() == "Text" {
         65536
     } else {
@@ -245,7 +251,9 @@ impl Browser {
                 || self
                     .loaded
                     .as_ref()
-                    .is_some_and(|d| d.photo.is_none() && d.text.is_none() && d.json_report.is_none()))
+                    .is_some_and(|d| {
+                        d.photo.is_none() && d.text.is_none() && d.json_report.is_none() && d.level.is_none()
+                    }))
     }
 
     pub(super) fn file_report(

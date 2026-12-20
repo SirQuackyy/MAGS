@@ -236,6 +236,8 @@ impl StudioApp {
                 (false, PreviewKind::TerrainGenerate) => "Inspect terrain map",
                 (true, PreviewKind::AccessibilityAudit) => "Verifying color vision comparison…",
                 (false, PreviewKind::AccessibilityAudit) => "Inspect color vision comparison",
+                (true, PreviewKind::LevelGenerate) => "Verifying generated level…",
+                (false, PreviewKind::LevelGenerate) => "Inspect generated level",
                 (true, PreviewKind::LevelSketch) => "Verifying level sketch comparison…",
                 (false, PreviewKind::LevelSketch) => "Inspect source and mapped tiles",
                 (true, PreviewKind::UiResolutionMatrix | PreviewKind::UiScreenPreview) => "Verifying UI wireframes…",

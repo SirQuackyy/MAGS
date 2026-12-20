@@ -28,6 +28,8 @@ const CONTACT_SHEET_PREFIX: &str = "studio-motion-contact-sheets: ";
 const TERRAIN_PREFIX: &str = "studio-terrain-preview: ";
 const UI_SCREEN_PREVIEW_PREFIX: &str = "studio-ui-screen-preview: ";
 const UI_MATRIX_PREFIX: &str = "studio-ui-resolution-matrix: ";
+const GENERATED_LEVEL_PREFIX: &str = "studio-generated-level-preview: ";
+const GENERATED_LEVEL_FILE: &str = "01-generated.level.json";
 const SKETCH_PREFIX: &str = "studio-level-sketch-preview: ";
 const ACCESSIBILITY_PREFIX: &str = "studio-accessibility-preview: ";
 const SHADER_PREFIX: &str = "studio-shader-preview: ";
@@ -54,15 +56,17 @@ pub enum Kind {
     GoldenCompare,
     AccessibilityAudit,
     LevelSketch,
+    LevelGenerate,
     UiResolutionMatrix,
     UiScreenPreview,
 }
 
 impl Kind {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::Vfx, Self::Cutscene, Self::Sprite, Self::AnimationSheet, Self::AnimationFrames,
         Self::TextureUpscale, Self::ShaderPreview, Self::TerrainGenerate, Self::MotionContactSheets,
-        Self::GoldenCompare, Self::AccessibilityAudit, Self::LevelSketch, Self::UiResolutionMatrix,
+        Self::GoldenCompare, Self::AccessibilityAudit, Self::LevelSketch, Self::LevelGenerate,
+        Self::UiResolutionMatrix,
         Self::UiScreenPreview,
     ];
 
@@ -84,6 +88,7 @@ impl Kind {
             Self::GoldenCompare => "golden-comparisons",
             Self::AccessibilityAudit => "accessibility",
             Self::LevelSketch => "level-sketch",
+            Self::LevelGenerate => "generated-levels",
             Self::UiResolutionMatrix => "ui-resolution-matrix",
             Self::UiScreenPreview => "ui-screen-preview",
         }
@@ -103,6 +108,7 @@ impl Kind {
             Self::GoldenCompare => "golden_compare",
             Self::AccessibilityAudit => "accessibility_audit",
             Self::LevelSketch => "level_sketch",
+            Self::LevelGenerate => "level_generate",
             Self::UiResolutionMatrix => "ui_resolution_matrix_renderer",
             Self::UiScreenPreview => "ui_screen_generate",
         }
@@ -122,6 +128,7 @@ impl Kind {
             Self::GoldenCompare => "Recorded Golden comparison",
             Self::AccessibilityAudit => "Recorded color vision comparison",
             Self::LevelSketch => "Recorded level sketch · Source left, tiles right",
+            Self::LevelGenerate => "Recorded generated level",
             Self::UiResolutionMatrix => "Recorded UI layout wireframes",
             Self::UiScreenPreview => "Proposed UI screen wireframes",
         }
@@ -149,6 +156,7 @@ impl Kind {
             Self::GoldenCompare => GOLDEN_COMPARE_PREFIX,
             Self::AccessibilityAudit => ACCESSIBILITY_PREFIX,
             Self::LevelSketch => SKETCH_PREFIX,
+            Self::LevelGenerate => GENERATED_LEVEL_PREFIX,
             Self::UiResolutionMatrix => UI_MATRIX_PREFIX,
             Self::UiScreenPreview => UI_SCREEN_PREVIEW_PREFIX,
         }
@@ -483,7 +491,8 @@ impl Reference {
             Kind::Cutscene => (2..=crate::cutscene::MAX_SHOTS + 1).contains(&manifest.files.len()),
             Kind::Sprite | Kind::AnimationFrames | Kind::TextureUpscale | Kind::MotionContactSheets => (1..=MAX_SPRITES).contains(&manifest.files.len()),
             Kind::AnimationSheet => manifest.files.len() == 1 && manifest.atlas.is_some(),
-            Kind::ShaderPreview | Kind::TerrainGenerate | Kind::AccessibilityAudit | Kind::LevelSketch => manifest.files.len() == 1,
+            Kind::ShaderPreview | Kind::TerrainGenerate | Kind::AccessibilityAudit | Kind::LevelSketch
+            | Kind::LevelGenerate => manifest.files.len() == 1,
             Kind::GoldenCompare => manifest.files.len() == GOLDEN_IMAGES.len(),
             Kind::UiResolutionMatrix | Kind::UiScreenPreview => manifest.files.len() == studio_media::uxml::default_matrix().len(),
         };
@@ -498,6 +507,7 @@ impl Reference {
             );
             let expected_name = match self.kind {
                 Kind::GoldenCompare => file.name == format!("{:02}-{}", index + 1, GOLDEN_IMAGES[index]),
+                Kind::LevelGenerate => file.name == GENERATED_LEVEL_FILE && file.original.is_none(),
                 Kind::Sprite | Kind::AnimationSheet | Kind::AnimationFrames | Kind::TextureUpscale | Kind::ShaderPreview | Kind::TerrainGenerate | Kind::MotionContactSheets | Kind::AccessibilityAudit | Kind::LevelSketch | Kind::UiResolutionMatrix | Kind::UiScreenPreview => png_name(name)
                     && file.name.starts_with(&format!("{:02}-", index + 1)),
                 Kind::Vfx | Kind::Cutscene => {
@@ -700,6 +710,39 @@ pub fn write_level_sketch_preview(
     write_single_png(project, worktree, idea, role, Kind::LevelSketch, png)
 }
 
+/// Archive the generated grid, including heights and markers, from the original tool result.
+pub fn write_generated_level(
+    project: &Path,
+    worktree: &Path,
+    idea: &str,
+    role: Role,
+    layout: &crate::levelgen::Layout,
+) -> Result<Reference> {
+    let kind = Kind::LevelGenerate;
+    ensure!(role.may_call(kind.tool()), "This role cannot record generated levels");
+    ensure!(component(idea), "Invalid preview workflow");
+    let bytes = serde_json::to_vec(layout)?;
+    ensure!(bytes.len() as u64 <= crate::levelgen::SAVED_LEVEL_PREVIEW_LIMIT, "Generated map exceeds the preview limit");
+    let operation = "generate";
+    let (folder, staged) = stage_preview(project, idea, kind, operation)?;
+    fs::write(staged.path().join(GENERATED_LEVEL_FILE), &bytes)?;
+    let manifest = Manifest {
+        kind,
+        idea: idea.to_owned(),
+        role,
+        worktree: crate::guard::normalize_canonical_path(worktree.canonicalize()?),
+        files: vec![File {
+            name: GENERATED_LEVEL_FILE.to_owned(),
+            sha256: sha(&bytes),
+            original: None,
+        }],
+        atlas: None,
+        motion: Vec::new(),
+        motion_glb_sha256: None,
+    };
+    publish_preview(&folder, staged, operation, &manifest)
+}
+
 /// Preserve all wireframes of a single UI matrix run in their report order.
 pub fn write_ui_wireframes(
     kind: Kind,
@@ -849,17 +892,7 @@ fn write_png_preview(
     ensure!((1..=MAX_SPRITES).contains(&paths.len()), "Sprite preview supports up to {MAX_SPRITES} images");
     ensure!(operation != "pack_atlas" || paths.len() == 1, "Expected one atlas PNG");
     let root = crate::guard::normalize_canonical_path(source.canonicalize()?);
-    let mut folder = project.canonicalize()?;
-    for name in [".gamedev-studio", "previews", idea, kind.folder(), operation] {
-        folder.push(name);
-        match fs::create_dir(&folder) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error.into()),
-        }
-        ensure!(folder.symlink_metadata()?.is_dir(), "Sprite preview directory is redirected");
-    }
-    let staged = tempfile::Builder::new().prefix(".capture-").tempdir_in(&folder)?;
+    let (folder, staged) = stage_preview(project, idea, kind, operation)?;
     let mut remaining = MAX_SPRITE_BYTES;
     let mut files = Vec::with_capacity(paths.len());
     for (index, path) in paths.iter().enumerate() {
@@ -909,22 +942,73 @@ fn write_png_preview(
         worktree: crate::guard::normalize_canonical_path(worktree.canonicalize()?),
         files, atlas, motion: motion.to_vec(), motion_glb_sha256,
     };
-    let bytes = serde_json::to_vec(&manifest)?;
+    publish_preview(&folder, staged, operation, &manifest)
+}
+
+fn stage_preview(
+    project: &Path,
+    idea: &str,
+    kind: Kind,
+    operation: &str,
+) -> Result<(PathBuf, tempfile::TempDir)> {
+    let mut folder = project.canonicalize()?;
+    for name in [".gamedev-studio", "previews", idea, kind.folder(), operation] {
+        folder.push(name);
+        match fs::create_dir(&folder) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+        ensure!(folder.symlink_metadata()?.is_dir(), "Preview directory is redirected");
+    }
+    let staged = tempfile::Builder::new().prefix(".capture-").tempdir_in(&folder)?;
+    Ok((folder, staged))
+}
+
+fn publish_preview(
+    folder: &Path,
+    staged: tempfile::TempDir,
+    operation: &str,
+    manifest: &Manifest,
+) -> Result<Reference> {
+    let bytes = serde_json::to_vec(manifest)?;
     ensure!(bytes.len() as u64 <= SPRITE_RECEIPT_LIMIT, "Preview receipt exceeds its size limit");
     fs::write(staged.path().join(RECEIPT), &bytes)?;
     let capture = staged.path().file_name().and_then(|name| name.to_str())
-        .and_then(|name| name.strip_prefix('.')).context("Invalid sprite preview directory")?
+        .and_then(|name| name.strip_prefix('.')).context("Invalid preview directory")?
         .to_owned();
     let destination = folder.join(&capture);
-    ensure!(!destination.exists(), "Sprite preview destination already exists");
+    ensure!(!destination.exists(), "Preview destination already exists");
     fs::rename(staged.path(), destination)?;
-    Ok(Reference { kind, effect: operation.to_owned(), capture, sha256: sha(&bytes) })
+    Ok(Reference { kind: manifest.kind, effect: operation.to_owned(), capture, sha256: sha(&bytes) })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn generated_level_receipt_keeps_the_original_without_a_worktree_file() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let worktree = tempfile::tempdir()?;
+        let params = crate::levelgen::GenParams::new(crate::levelgen::LevelKind::Bsp, 48, 32, 1);
+        let layout = crate::levelgen::generate(&params)?;
+        let role = Role::UnitySystems;
+        assert!(write_generated_level(project.path(), worktree.path(), "idea", Role::AudioSound, &layout).is_err());
+        let receipt = write_generated_level(project.path(), worktree.path(), "idea", role, &layout)?;
+        assert!(fs::read_dir(worktree.path())?.next().is_none());
+        let receipt = Reference::in_event(&receipt.event_line().unwrap()).unwrap();
+        assert_eq!(receipt.kind().tool(), "level_generate");
+        assert!(receipt.resolve(project.path(), worktree.path(), "other", role).is_err());
+        assert!(receipt.resolve(project.path(), project.path(), "idea", role).is_err());
+        assert!(receipt.resolve(project.path(), worktree.path(), "idea", Role::IdeationGeneralist).is_err());
+        let asset = &receipt.resolve(project.path(), worktree.path(), "idea", role)?[0];
+        let bytes = fs::read(project.path().join(&asset.relative))?;
+        assert_eq!(bytes, serde_json::to_vec(&layout)?);
+        assert_eq!(sha(&bytes), asset.sha256);
+        Ok(())
+    }
 
     #[test]
     fn shader_preview_requires_the_matching_reply_and_preserves_its_pixels() -> Result<()> {

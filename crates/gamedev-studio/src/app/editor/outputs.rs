@@ -289,6 +289,12 @@ struct Photo {
 }
 const RECORDED_MEDIA_UNAVAILABLE: &str = "Recorded media preview unavailable · check the media and included files";
 
+struct LevelPreview {
+    map: Arc<crate::app::levelgen::LevelMap>,
+    seed: u64,
+    show_route: bool,
+}
+
 struct Loaded {
     archive: Option<tempfile::TempDir>,
     recorded_media: Option<versions::Media>,
@@ -303,6 +309,7 @@ struct Loaded {
     included: Vec<studio_core::review::IncludedFile>,
     text: Option<String>,
     json_report: Option<result_report::Document>,
+    level: Option<LevelPreview>,
     caption: Option<String>,
     shader: Option<shader::Status>,
 }
@@ -454,6 +461,7 @@ fn decode_bounded(item: &Item, active: impl Fn() -> bool, limit_mib: u64) -> Res
         included,
         text: None,
         json_report: None,
+        level: None,
         caption: None,
         shader: None,
     };
@@ -549,6 +557,23 @@ fn decode_bounded(item: &Item, active: impl Fn() -> bool, limit_mib: u64) -> Res
                 result.caption = Some("Image could not be decoded within preview limits.".into())
             }
         }
+    } else if crate::app::levelgen::is_saved_level(&item.rel) {
+        use crate::app::levelgen::{LevelMap, SAVED_LEVEL_PREVIEW_LIMIT};
+        if bytes > SAVED_LEVEL_PREVIEW_LIMIT {
+            result.text = Some("Saved level exceeds the 1 MiB preview limit.".into());
+        } else {
+            match LevelMap::saved(&input) {
+                Ok((map, seed)) => result.level = Some(LevelPreview {
+                    map: Arc::new(map),
+                    seed,
+                    show_route: false,
+                }),
+                Err(_) => result.text = Some(
+                    "Saved level could not be read. Check the layout format, grid size and heights."
+                        .into(),
+                ),
+            }
+        }
     } else if item.extension() == "json" {
         match result_report::Document::local(&input, bytes) {
             Ok(report) => result.json_report = Some(report),
@@ -585,6 +610,7 @@ pub(super) struct Browser {
     loading: bool,
     limited: bool,
     loaded: Option<Loaded>,
+    level_route_focus: Option<gpui::FocusHandle>,
     report: file_report::State,
     importer_check: importer_check::State,
     error: Option<String>,
@@ -716,6 +742,7 @@ impl Browser {
     }
     fn release(&mut self, cx: &mut Context<StudioApp>) {
         self.channels.clear(cx);
+        self.level_route_focus = None;
         self.atlas = Default::default();
         self.sheet_install = Default::default();
         self.report = Default::default();
@@ -911,6 +938,60 @@ pub(in crate::app) struct OutputScope {
     root: PathBuf,
     studio: Option<std::sync::Weak<studio_core::engine::Studio>>,
     visit: std::sync::Weak<()>,
+}
+
+impl LevelPreview {
+    fn view(
+        &self,
+        focus: Option<&gpui::FocusHandle>,
+        scope: &Option<OutputScope>,
+        height: f32,
+        cx: &Context<StudioApp>,
+    ) -> impl IntoElement {
+        let (width, cells_high) = self.map.dimensions();
+        let mut controls = row().flex_wrap().gap_2();
+        if let Some(steps) = self.map.route_steps() {
+            controls = controls.child(label(format!("Spawn → goal · {steps} steps")));
+            if let (Some(focus), Some(scope)) = (focus, scope.clone()) {
+                let snapshot = Arc::downgrade(&self.map);
+                controls = controls.child(crate::app::levelgen::route_button(
+                    "output-level-route", self.show_route, focus,
+                    move |app, window, cx| {
+                        if !scope.reviewing(app)
+                            || !app.editor_visible()
+                            || !app.editor_unobstructed()
+                            || !window.is_window_active()
+                            || cx.active_window() != Some(window.window_handle())
+                        {
+                            return;
+                        }
+                        let panel = &mut app.editor.outputs;
+                        if panel.scan || panel.loading || panel.confirm || panel.pending.is_some() {
+                            return;
+                        }
+                        if let Some(level) = panel.loaded.as_mut()
+                            .and_then(|loaded| loaded.level.as_mut())
+                            .filter(|level| snapshot.ptr_eq(&Arc::downgrade(&level.map)))
+                        {
+                            level.show_route = !level.show_route;
+                            cx.notify();
+                        }
+                    }, cx,
+                ));
+            }
+        } else {
+            controls = controls.child(label("No reachable spawn-to-goal route."));
+        }
+        div()
+            .id("output-level-map")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_2()
+            .child(label(format!("Saved level · {width} × {cells_high} · seed {}", self.seed)))
+            .child(controls)
+            .child(self.map.clone().view(self.show_route, (height - 66.).max(110.)))
+    }
 }
 
 impl OutputScope {
@@ -1407,6 +1488,8 @@ impl StudioApp {
                         } else {
                             None
                         };
+                        b.level_route_focus = data.level.as_ref()
+                            .map(|_| cx.focus_handle().tab_index(0).tab_stop(true));
                         b.loaded = Some(data);
                         motion::hydrate_notes(b, cx);
                         if let Some(index) = position {
@@ -2900,6 +2983,9 @@ impl StudioApp {
                         .w(px(if model { viewer.read(cx).model_review_width(w, h) } else { (w - 26.).max(340.) }))
                         .child(viewer.clone()),
                 )
+                .into_any_element()
+        } else if let Some(level) = b.loaded.as_ref().and_then(|l| l.level.as_ref()) {
+            level.view(b.level_route_focus.as_ref().filter(|_| inspect_enabled), &scope, h, cx)
                 .into_any_element()
         } else if let Some(report) = b.loaded.as_ref().and_then(|l| l.json_report.as_ref()) {
             div()

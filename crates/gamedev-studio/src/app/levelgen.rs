@@ -9,9 +9,8 @@ use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use anyhow::{bail, ensure, Context as _, Result};
 use gpui::{canvas, div, point, prelude::*, px, rgb, size, Bounds, Context, Div, Entity,
     FocusHandle, Pixels, SharedString, Stateful, Window};
-use std::path::PathBuf;
-#[cfg(test)]
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use studio_core::editor_session::EditorSession;
@@ -37,6 +36,7 @@ pub struct LevelGenUi {
     map: Option<Arc<LevelMap>>,
     show_route: bool,
     route_focus: FocusHandle,
+    pending_builds: BTreeSet<PathBuf>,
 }
 
 impl LevelGenUi {
@@ -56,6 +56,7 @@ impl LevelGenUi {
             map: None,
             show_route: false,
             route_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            pending_builds: BTreeSet::new(),
         }
     }
 
@@ -142,9 +143,48 @@ impl StudioApp {
         let Some(Ok(layout)) = self.levelgen.layout.clone() else { return };
         let stem = level_stem(&self.levelgen.name.read(cx).text, &layout);
         let mode = self.levelgen.mode;
-        let b = self.backend.clone();
-        self.backend.log(Level::Info, "level", format!("building {stem} in Unity ({mode})…"));
-        self.backend.spawn("level", async move { build_in_unity(b, root, layout, stem, mode).await });
+        self.start_level_build(root, layout, stem, mode, cx);
+    }
+
+    pub(super) fn level_build_pending(&self, root: &Path) -> bool {
+        self.levelgen.pending_builds.contains(root)
+    }
+
+    pub(super) fn start_level_build(
+        &mut self,
+        root: PathBuf,
+        layout: Layout,
+        stem: String,
+        mode: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(studio) = self.backend.studio().filter(|studio| studio.paths.root == root) else {
+            return;
+        };
+        if self.editor_visible() && !self.editor_unobstructed() {
+            return;
+        }
+        if !self.levelgen.pending_builds.insert(root.clone()) {
+            return;
+        }
+        let owner = Arc::downgrade(&studio);
+        let backend = self.backend.clone();
+        backend.log(Level::Info, "level", format!("building {stem} in Unity ({mode})…"));
+        self.env_bg(build_in_unity(backend, root.clone(), layout, stem, mode), cx, move |app, result, _| {
+            app.levelgen.pending_builds.remove(&root);
+            let (title, body) = match result {
+                Ok(message) => ("Level built", message),
+                Err(error) => {
+                    let message = format!("{error:#}");
+                    app.backend.log(Level::Warn, "level", message.clone());
+                    ("Level build unsuccessful", message)
+                }
+            };
+            if app.backend.studio().is_some_and(|current| owner.ptr_eq(&Arc::downgrade(&current))) {
+                let _ = app.backend.tx.try_send(StudioEvent::Toast { title: title.into(), body });
+            }
+        });
+        cx.notify();
     }
 
     pub(super) fn levels_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -236,7 +276,9 @@ impl StudioApp {
             Some(Ok(l)) => level_stem(&ui.name.read(cx).text, l),
             _ => "Level".into(),
         };
-        let can_build = matches!(&ui.layout, Some(Ok(_))) && !ui.busy;
+        let building = self.backend.studio()
+            .is_some_and(|studio| self.level_build_pending(&studio.paths.root));
+        let can_build = matches!(&ui.layout, Some(Ok(_))) && !ui.busy && !building;
         let revision = ui.revision;
         let ascii = match &ui.layout {
             _ if ui.busy => None,
@@ -272,6 +314,7 @@ impl StudioApp {
                     .when(can_build, |d| {
                         d.child(primary("lg-build", format!("Build new Scenes/Levels/{stem}.unity"), OK).on_click(cx.listener(move |this, _, _, cx| this.build_level(revision, cx))))
                     })
+                    .when(building, |d| d.child(chip("Building in Unity…", MUTED)))
                     .when_some(ascii, |d, text| {
                         d.child(button("lg-copy", "Copy ASCII", ACCENT).on_click(cx.listener(move |_, _, _, cx| {
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
@@ -345,6 +388,14 @@ pub(in crate::app) fn route_button(
 
 fn map_column() -> Div {
     div().flex().flex_col().min_w_0().gap_2().text_xs().text_color(rgb(MUTED))
+}
+
+pub(in crate::app) use studio_core::levelgen::SAVED_LEVEL_PREVIEW_LIMIT;
+
+pub(in crate::app) fn is_saved_level(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| {
+        name.to_string_lossy().to_ascii_lowercase().ends_with(".level.json")
+    })
 }
 
 pub(in crate::app) struct LevelMap {
@@ -476,7 +527,7 @@ fn layout_view(l: &Layout, map: Div) -> impl IntoElement {
 }
 
 /// Build exactly the reviewed layout in an unused destination (explicit click only).
-pub async fn build_in_unity(b: Arc<Backend>, root: PathBuf, layout: Layout, stem: String, mode: &'static str) -> Result<()> {
+async fn build_in_unity(b: Arc<Backend>, root: PathBuf, layout: Layout, stem: String, mode: &'static str) -> Result<String> {
     let root = root.canonicalize()?;
     let session = EditorSession::attach(&root).await
         .context("Connect the matching Unity Editor before building a level")?;
@@ -511,8 +562,7 @@ pub async fn build_in_unity(b: Arc<Backend>, root: PathBuf, layout: Layout, stem
         None => r.pointer("/navmesh/reason").and_then(|v| v.as_str()).unwrap_or("NavMesh not checked").to_string(),
     };
     b.log(Level::Info, "level", format!("built {scene}: {} objects · {nav} · {}", r["objects"], r["warnings"]));
-    let _ = b.tx.try_send(StudioEvent::Toast { title: "Level built".into(), body: format!("{scene} — {nav}") });
-    Ok(())
+    Ok(format!("{scene} — {nav}"))
 }
 
 #[cfg(test)]

@@ -194,6 +194,7 @@ mod tests {
             included: vec![],
             text: None,
             json_report: None,
+            level: None,
             caption: None,
             shader: None,
             shader_reference: None,

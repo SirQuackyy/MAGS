@@ -429,7 +429,7 @@ impl StudioApp {
         });
     }
 
-    fn sketch_build(&mut self) {
+    fn sketch_build(&mut self, cx: &mut Context<Self>) {
         let (Some(root), Some(Ok(ex))) = (self.sketch.root.clone(), self.sketch.export.clone()) else { return };
         if !ex.layout.validation.ok {
             self.backend.log(Level::Warn, "sketch", format!("fix the sketch first: {}", ex.layout.validation.issues.join("; ")));
@@ -437,9 +437,7 @@ impl StudioApp {
         }
         let stem = self.sketch.editor.as_ref().map(|e| ls::stem(&e.name)).unwrap_or_else(|| "Sketch".into());
         let mode = self.sketch.mode;
-        let b = self.backend.clone();
-        self.backend.log(Level::Info, "sketch", format!("building {stem} in Unity ({mode})…"));
-        self.backend.spawn("sketch", async move { super::levelgen::build_in_unity(b, root, ex.layout, stem, mode).await });
+        self.start_level_build(root, ex.layout, stem, mode, cx);
     }
 
     pub(super) fn sketch_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -676,16 +674,21 @@ impl StudioApp {
         }
         let stem = ls::stem(&ed.name);
         let ascii = ed.to_sketch().ascii();
+        let building = ui.root.as_deref().is_some_and(|root| self.level_build_pending(root));
         let actions = div()
             .flex()
             .flex_wrap()
             .gap_1()
             .items_center()
-            .when(valid, |d| d.child(primary("sk-build", format!("Build new Scenes/Levels/{stem}.unity"), OK).on_click(cx.listener(|this, _, _, cx| {
-                this.sketch_save();
-                this.sketch_build();
-                cx.notify();
+            .when(valid && !building, |d| d.child(primary("sk-build", format!("Build new Scenes/Levels/{stem}.unity"), OK).on_click(cx.listener(|this, _, _, cx| {
+                if this.sketch.root.as_deref().is_some_and(|root| !this.level_build_pending(root))
+                    && (!this.editor_visible() || this.editor_unobstructed())
+                {
+                    this.sketch_save();
+                    this.sketch_build(cx);
+                }
             }))))
+            .when(building, |d| d.child(chip("Building in Unity…", MUTED)))
             .child(modes)
             .when(ui.busy.is_none(), |d| {
                 d.when(ui.cleanup.is_none(), |d| {
