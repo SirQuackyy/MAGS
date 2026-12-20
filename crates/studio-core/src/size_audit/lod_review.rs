@@ -132,22 +132,45 @@ impl LodReview {
 }
 
 fn asset_path(project: &Path, relative: &str) -> Result<PathBuf> {
-    let path = Path::new(relative);
     ensure!(
-        path.starts_with("Assets") && path.components().count() > 1
-            && path.components().all(|c| matches!(c, Component::Normal(_)))
-            && !relative.contains(['\\', ':']) && !relative.chars().any(char::is_control),
+        !relative.contains(['\\', ':'])
+            && !relative.chars().any(char::is_control),
         "LOD assets must be under Assets/"
     );
-    let path = project.join(path);
+    let names = relative.strip_prefix("Assets/").context("LOD assets must be under Assets/")?;
+    let path = Path::new(names);
     ensure!(
-        path.parent().context("Missing asset directory")?.canonicalize()?.starts_with(project.join("Assets")),
-        "LOD asset directory is redirected"
+        !names.is_empty() && names.split('/').all(|name| !matches!(name, "" | "." | ".."))
+            && path.components().all(|component| matches!(component, Component::Normal(_))),
+        "Use normalized LOD asset paths"
     );
-    if let Ok(metadata) = path.symlink_metadata() {
-        ensure!(metadata.is_file(), "LOD assets must be regular files");
+    let mut directory = project.join("Assets");
+    ensure!(ordinary(&directory.symlink_metadata()?, true), "LOD asset directory is redirected");
+    if let Some(parent) = path.parent() {
+        for segment in parent.components() {
+            directory.push(segment.as_os_str());
+            ensure!(ordinary(&directory.symlink_metadata()?, true), "LOD asset directory is redirected");
+        }
+    }
+    let path = directory.join(path.file_name().context("Missing LOD asset name")?);
+    match path.symlink_metadata() {
+        Ok(metadata) => ensure!(ordinary(&metadata, false), "LOD assets must be regular files"),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
     }
     Ok(path)
+}
+
+fn ordinary(metadata: &fs::Metadata, directory: bool) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const REPARSE_POINT: u32 = 0x0400;
+        if metadata.file_attributes() & REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    if directory { metadata.is_dir() } else { metadata.is_file() }
 }
 
 fn vacant(path: &Path) -> Result<()> {
@@ -167,6 +190,42 @@ fn vacant(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asset_paths_require_the_same_normalized_spelling_as_unity() -> Result<()> {
+        let (_root, review) = draft()?;
+        assert!(asset_path(&review.project, "Assets/./Bridge.glb").is_err());
+        assert!(asset_path(&review.project, "Assets//Bridge.glb").is_err());
+        assert!(asset_path(&review.project, "Assets/Inner/../Bridge.glb").is_err());
+        assert!(asset_path(&review.project, &review.source)?.is_file());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn publish_refuses_a_reviewed_directory_redirected_inside_assets() -> Result<()> {
+        let (root, mut review) = draft()?;
+        let assets = root.path().join("Assets");
+        let original = assets.join("Original");
+        let reviewed = assets.join("Reviewed");
+        fs::create_dir(&reviewed)?;
+        fs::rename(root.path().join(&review.source), reviewed.join("Bridge.glb"))?;
+        for path in std::iter::once(&mut review.source)
+            .chain(std::iter::once(&mut review.prefab))
+            .chain(review.variants.iter_mut().map(|variant| &mut variant.destination))
+        {
+            *path = path.replacen("Assets/", "Assets/Reviewed/", 1);
+        }
+        review.check()?;
+        fs::rename(&reviewed, &original)?;
+        std::os::unix::fs::symlink(&original, &reviewed)?;
+
+        assert!(review.publish_variants().unwrap_err().to_string().contains("redirected"));
+        assert!(!original.join("Bridge_LOD1.glb").exists());
+        assert!(!original.join("Bridge_LOD2.glb").exists());
+        assert_eq!(fs::read(original.join("Bridge.glb"))?, [0]);
+        Ok(())
+    }
 
     fn draft() -> Result<(tempfile::TempDir, LodReview)> {
         let project = tempfile::tempdir()?;

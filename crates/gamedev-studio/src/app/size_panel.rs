@@ -442,11 +442,14 @@ impl StudioApp {
         {
             return;
         }
+        self.size_ui.findings = None;
+        self.size_ui.audited = None;
         let work = publish_lods(studio.paths.root.clone(), review);
         self.size_spawn(&studio, "Applying reviewed LODs…", work, |app, done, cx| {
             app.size_clear_lod_review(cx);
             app.size_ui.lod_result = Some(done);
             app.size_ui.build = None;
+            app.size_run_audit(cx);
         }, cx);
     }
 
@@ -572,12 +575,9 @@ impl StudioApp {
                 .child(div().text_xs().text_color(rgb(MUTED)).child(
                     "Geometry Preview opens beside Scene. Unity creates the prefab only after Apply.",
                 ));
-            for (level, ((path, _), height)) in review.targets().zip(lod::HEIGHTS).enumerate() {
-                card = card.child(div().text_xs().font_family(MONO).text_color(rgb(TEXT))
-                    .child(format!("LOD{level} · {:.0}% screen height · {path}", height * 100.0)));
-            }
             let preview = review.clone();
             let cancel = review.clone();
+            let apply = review.clone();
             let actions = div().flex().flex_wrap().gap_1()
                 .child(button("sz-lod-preview", "Geometry Preview", ACCENT).on_click(cx.listener(move |app, _, _, cx| {
                     let Some(studio) = app.size_owner() else { return };
@@ -589,7 +589,7 @@ impl StudioApp {
                     }
                 })))
                 .child(primary("sz-lod-apply", "Apply in Unity", WARN).on_click(cx.listener(move |app, _, _, cx| {
-                    app.size_publish_lods(review.clone(), cx);
+                    app.size_publish_lods(apply.clone(), cx);
                 })))
                 .child(button("sz-lod-cancel", "Cancel", MUTED).on_click(cx.listener(move |app, _, _, cx| {
                     if app.size_owner().is_some()
@@ -598,7 +598,12 @@ impl StudioApp {
                         cx.notify();
                     }
                 })));
-            col = col.child(card.child(actions));
+            card = card.child(actions);
+            for (level, ((path, _), height)) in review.targets().zip(lod::HEIGHTS).enumerate() {
+                card = card.child(div().text_xs().font_family(MONO).text_color(rgb(TEXT))
+                    .child(format!("LOD{level} · {:.0}% screen height · {path}", height * 100.0)));
+            }
+            col = col.child(card);
         }
         if let Some((message, files)) = &ui.lod_result {
             col = col.child(div().flex().flex_wrap().gap_2().items_center()
