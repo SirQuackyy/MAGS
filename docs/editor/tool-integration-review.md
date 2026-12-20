@@ -688,7 +688,7 @@ Start from string table, locale or screen. Keep language comparison and overflow
 |---|---|
 | `l10n_visual_qa` | Resolution-matched screenshot pair and clipping overlay beside Scene, with explicit missing-capture feedback verified on macOS fixtures → string/source inspector and live Unity capture acceptance |
 | `localization_string_extractor` | Direct UXML and C# preview with source locations, skipped literals and existing-cell conflicts → explicit conditional write of an English source CSV. Signed Mac input showed the preview beside Scene and refused a stale write. Live Unity import remains open. |
-| `unity_localization_tables` | Locale review pages with full source and proposal text, flags and a stale-snapshot check → apply a reviewed batch and await Unity confirmation. Signed Mac input verified pagination, stale rejection and a fresh decision affecting only the reviewed locale. Live table round trip remains open. |
+| `unity_localization_tables` | Compare full source, saved target and proposed text beside Scene. Signed Mac input against attached Unity refused a stale batch, then applied and reopened exactly the approved French table. Verify new-locale, missing-table and older-bridge cases. See [P384](ledger.md#compare-saved-unity-translations-before-applying--p384). |
 
 ### Settings
 
