@@ -371,7 +371,7 @@ Start from screen or selected control. Keep navigation graph and resolution prev
 |---|---|
 | `input_rebind_ui_create` | Focused UI prototype and key conflict highlights → review prefab |
 | `ui_flow` | State graph and runnable screen routes → review flow |
-| `ui_resolution_matrix_renderer` | Responsive screenshot matrix with size, mask and clipping overlays → inspect variant |
+| `ui_resolution_matrix_renderer` | Saved wireframes for 1080p, 4K, 21:9 and 16:10 with overlap, clipping, offscreen and safe-area overlays → select the exact variant beside Scene. Unity typography has separate verification. |
 | `ui_screen_generate` | Interactive layout at multiple sizes with source controls → stage UI |
 
 #### Tutorial · `tutorial`
