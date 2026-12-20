@@ -3148,7 +3148,6 @@ impl StudioApp {
             .min_h_0()
             .items_stretch()
             .gap(px(1.))
-            .on_key_down(cx.listener(Self::review_key))
             .when(!show_details, |d| d.child(list))
             .child(center)
             .when(!compact || show_details, |d| d.child(detail))

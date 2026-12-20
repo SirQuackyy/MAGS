@@ -1843,7 +1843,9 @@ impl Render for StudioApp {
                     && this.nav.repair_preview.take().is_some() {
                     cx.stop_propagation();
                     cx.notify();
+                    return;
                 }
+                this.review_key(ev, _window, cx);
             }))
             .on_key_down(cx.listener(Self::editor_key))
             .on_key_up(cx.listener(Self::game_key_up))

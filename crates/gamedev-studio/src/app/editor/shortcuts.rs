@@ -804,19 +804,23 @@ impl StudioApp {
         }
     }
 
-    // Review buttons are native tab stops, so their key events bubble through
-    // the output pane without giving the editor's root shortcuts exact focus.
-    pub(super) fn review_key(&mut self, ev: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if resolve(&ev.keystroke) != Some(Command::Cancel)
-            || self.tab != Tab::Review
-            || !self.editor_visible()
-            || !self.editor_unobstructed()
-            || !self.editor_input_owner(w, cx, "review key")
-            || self.editor.delete_review.is_some()
-            || self.editor.outputs.text_focused(w, cx)
-            || self.editor.camera_drag.is_some()
-            || self.editor.capture
-        {
+    // A control can retain focus across the asynchronous handoff into Review.
+    // Handle Cancel in the main window before dispatch to individual controls.
+    pub(in crate::app) fn review_key(&mut self, ev: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.tab != Tab::Review || resolve(&ev.keystroke) != Some(Command::Cancel) {
+            return;
+        }
+        let prompt = self.prompt.read(cx);
+        let text_focused = self.editor.outputs.text_focused(w, cx)
+            || prompt.focus_handle().is_focused(w);
+        let modal = !self.editor_unobstructed() || self.editor.delete_review.is_some()
+            || self.editor.library.open() || self.editor.components.field_open();
+        let main_window = self.editor.windows.main == Some(w.window_handle())
+            && self.editor_input_owner(w, cx, "review key");
+        let inspecting = self.editor_visible() && main_window && !modal && !text_focused;
+        let scene_owns_cancel = self.editor.camera_drag.is_some() || self.editor.capture;
+        tracing::debug!(inspecting, main_window, text_focused, modal, scene_owns_cancel, held = ev.is_held, "Review Cancel");
+        if !inspecting || scene_owns_cancel {
             return;
         }
         cx.stop_propagation();
