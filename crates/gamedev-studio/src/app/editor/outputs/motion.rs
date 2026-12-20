@@ -19,39 +19,80 @@ pub(super) struct State {
     pub layouts: Vec<MotionLayout>,
     pub(super) selection: Option<(usize, usize)>,
     pub(super) press: Option<gpui::Point<Pixels>>,
-    pub(super) compare_start: bool,
+    comparison: Comparison,
     show_root_path: bool,
     scrub: Option<gpui::Subscription>,
     pub(super) notes: MotionNotes,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Comparison {
+    #[default]
+    Off,
+    LoopEnds,
+    Pinned(usize),
+}
+
 impl State {
-    // The left pose always comes from the selected camera's first recorded cell.
-    // The right pose is the ordinary selection, including scrubbing and feedback.
-    pub(super) fn start_cell(&self, layout: &MotionLayout) -> Option<[u32; 4]> {
+    pub(super) fn comparing(&self) -> bool {
+        self.comparison != Comparison::Off
+    }
+
+    // Keep the same camera on both sides. Only the right pose follows the playhead.
+    fn reference(&self, layout: &MotionLayout) -> Option<(usize, [u32; 4])> {
         let (angle, sample) = self.selection?;
-        if !self.compare_start || !can_compare(layout) {
+        if !can_compare(layout) {
             return None;
         }
         layout.cell(angle, sample)?;
-        layout.cell(angle, 0)
+        let reference = match self.comparison {
+            Comparison::Off => return None,
+            Comparison::LoopEnds => 0,
+            Comparison::Pinned(sample) => sample,
+        };
+        Some((reference, layout.cell(angle, reference)?))
+    }
+
+    #[cfg(any(test, debug_assertions))]
+    pub(super) fn start_cell(&self, layout: &MotionLayout) -> Option<[u32; 4]> {
+        self.reference(layout).map(|(_, cell)| cell)
     }
 
     fn toggle_start(&mut self, layout: &MotionLayout) {
         if !can_compare(layout) {
             return;
         }
-        if !self.compare_start {
+        self.comparison = if self.comparison == Comparison::LoopEnds {
+            Comparison::Off
+        } else {
             let angle = self.selection.map_or(0, |(angle, _)| angle);
             self.selection = Some((angle, layout.times_s.len() - 1));
+            Comparison::LoopEnds
+        };
+        self.scrub = None;
+    }
+
+    fn toggle_pin(&mut self, layout: &MotionLayout) {
+        if !can_compare(layout) {
+            return;
         }
-        self.compare_start = !self.compare_start;
+        let Some((angle, sample)) = self.selection else {
+            return;
+        };
+        if layout.cell(angle, sample).is_none() {
+            return;
+        }
+        self.comparison = if matches!(self.comparison, Comparison::Pinned(_)) {
+            Comparison::Off
+        } else {
+            Comparison::Pinned(sample)
+        };
         self.scrub = None;
     }
 
     pub(super) fn reset(&mut self) {
         self.selection = None;
-        self.compare_start = false;
+        self.comparison = Comparison::Off;
         self.show_root_path = false;
         self.press = None;
         self.scrub = None;
@@ -351,7 +392,7 @@ pub(super) fn view(
                     motion.scrub = None;
                     motion.selection = next;
                     if next.is_none() {
-                        motion.compare_start = false;
+                        motion.comparison = Comparison::Off;
                     }
                     if leaving_note {
                         window.focus(&app.pane_focus(window), cx);
@@ -389,12 +430,12 @@ pub(super) fn view(
         let compare = layout.clone();
         let toggle = tool(
             "motion-loop",
-            if browser.motion.compare_start {
+            if browser.motion.comparison == Comparison::LoopEnds {
                 "Single pose"
             } else {
                 "Loop ends"
             },
-            browser.motion.compare_start,
+            browser.motion.comparison == Comparison::LoopEnds,
         )
         .flex_none()
         .tab_index(0)
@@ -443,12 +484,35 @@ pub(super) fn view(
                 cx,
             )));
         }
-        controls = controls.child(
+        let mut sample_row = row().min_w_0().child(
             div()
                 .id("motion-samples")
+                .min_w_0()
+                .flex_1()
                 .overflow_x_scroll()
                 .child(samples),
         );
+        if can_compare(layout) && selected.is_some() {
+            let pinned = matches!(browser.motion.comparison, Comparison::Pinned(_));
+            let layout = layout.clone();
+            let pin = inspect_control(
+                tool("motion-pin-pose", if pinned { "Clear A" } else { "Pin as A" }, pinned),
+                true,
+            )
+            .flex_none()
+            .mr_1()
+            .tooltip(crate::app::perf::tip(if pinned {
+                "Return to the current pose without changing its recorded time."
+            } else {
+                "Keep this recorded time on the left while you scrub the pose on the right."
+            }))
+            .on_click(OutputScope::inspect(scope, browser, cx, move |app, _, cx| {
+                app.editor.outputs.motion.toggle_pin(&layout);
+                cx.notify();
+            }));
+            sample_row = sample_row.child(routes::measure_tool("motion-pin-pose", true, pin, cx));
+        }
+        controls = controls.child(sample_row);
         height = 62.;
         if let Some(scope) = scope
             .clone()
@@ -510,7 +574,7 @@ pub(super) fn view(
             height += path::HEIGHT;
         }
     }
-    if browser.motion.compare_start {
+    if browser.motion.comparison == Comparison::LoopEnds {
         if let Some(seam) = layout.loop_seam {
             let metric = label(format!(
                 "In-place seam · {:.1} mm · {:.2}°",
@@ -535,7 +599,12 @@ pub(super) fn view(
     }
     let crop = selected.and_then(|(angle, sample)| {
         let source = layout.cell(angle, sample)?;
-        if let Some(first) = browser.motion.start_cell(layout) {
+        if let Some((index, first)) = browser.motion.reference(layout) {
+            let caption = if browser.motion.comparison == Comparison::LoopEnds {
+                format!("Start · {:.3} s", layout.times_s[index])
+            } else {
+                format!("A · {:.3} s", layout.times_s[index])
+            };
             let pane = |caption: String, cell| {
                 col()
                     .flex_1()
@@ -551,7 +620,7 @@ pub(super) fn view(
                     .min_h_0()
                     .gap_px()
                     .bg(rgb(PANEL2))
-                    .child(pane(format!("Start · {:.3} s", layout.times_s[0]), first))
+                    .child(pane(caption, first))
                     .child(pane(
                         format!("{} · {:.3} s", layout.angles[angle], layout.times_s[sample]),
                         source,
@@ -601,15 +670,49 @@ fn loop_uses_last_index_and_matches_camera_without_losing_scrubbed_pose() {
     assert_eq!(state.start_cell(&layout), None);
     state.toggle_start(&layout);
     state.reset();
-    assert!(state.selection.is_none() && !state.compare_start);
+    assert!(state.selection.is_none() && !state.comparing());
     for times in [vec![], vec![0.], vec![1., 1.], vec![1., 0.]] {
         layout.times_s = times;
         state.toggle_start(&layout);
-        assert!(state.selection.is_none() && !state.compare_start);
+        assert!(state.selection.is_none() && !state.comparing());
     }
     layout.clip = None;
     layout.times_s = vec![0.];
     assert!(!can_compare(&layout));
+}
+
+#[test]
+fn pinned_pose_keeps_its_time_and_follows_the_current_camera() {
+    let mut state = State::default();
+    let layout = MotionLayout {
+        clip: Some("Step".into()),
+        angles: vec!["front".into(), "side".into()],
+        times_s: vec![0., 0.25, 0.5, 1.],
+        cell_width: 32,
+        cell_height: 16,
+        header_height: 8,
+        loop_seam: None,
+        root_displacements_m: None,
+    };
+    state.toggle_pin(&layout);
+    assert!(!state.comparing());
+    state.selection = Some((0, 1));
+    state.toggle_pin(&layout);
+    state.selection = Some((0, 2));
+    assert_eq!(state.reference(&layout), Some((1, [32, 8, 32, 16])));
+    state.selection = Some((1, 3));
+    assert_eq!(state.reference(&layout), Some((1, [32, 24, 32, 16])));
+    state.toggle_pin(&layout);
+    assert_eq!(state.selection, Some((1, 3)));
+    assert!(!state.comparing());
+    state.toggle_pin(&layout);
+    state.toggle_start(&layout);
+    assert_eq!(state.reference(&layout), Some((0, [0, 24, 32, 16])));
+    state.toggle_pin(&layout);
+    assert_eq!(state.reference(&layout), Some((3, [96, 24, 32, 16])));
+    state.reset();
+    assert!(!state.comparing());
+    assert!(state.reference(&layout).is_none());
 }
 
 #[test]

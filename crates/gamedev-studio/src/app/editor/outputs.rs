@@ -3202,7 +3202,7 @@ impl StudioApp {
         };
         let mut footer = row().h(px(33.)).flex_none();
         if showing_motion_crop {
-            let hint = if b.motion.compare_start {
+            let hint = if b.motion.comparing() {
                 "Recorded poses · Scrub and annotate the right pose"
             } else {
                 "Recorded sample · Cropped from the verified sheet"
