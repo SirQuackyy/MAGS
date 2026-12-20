@@ -349,8 +349,8 @@ Open Narrative beside Scene and choose the story by its project-relative path. B
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
-| `dialogue_check` | Dialogue flags with exact line and branch → edit dialogue draft |
-| `dialogue_lines` | Branching script with line IDs and placeholder cues → voice or localization |
+| `dialogue_check` | Exact finding path, line and branch verified by the offline role tool. Show branch opens a unique source in the Narrative dock. Quick Edit handoff remains open. |
+| `dialogue_lines` | Speaker filtering, stable IDs and dynamic-line markers verified by the offline role tool. Narrative groups the transcript by story and branch. Voice and localization handoffs remain open. |
 | `voice_dub` | Source/dub audition with rights and locale → Stage |
 | `voice_dub_status` | Durable job status and existing artifacts → review returned dub |
 | `voice_lines_generate` | Voice take waveform and captions → Stage |
