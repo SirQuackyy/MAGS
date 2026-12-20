@@ -342,6 +342,137 @@ async fn ideation_journey() {
     restored.shutdown().await;
 }
 
+#[tokio::test]
+async fn ideation_finishes_after_switch_without_loading_into_the_new_project() {
+    use crate::workspace::{BackgroundPolicy, Engines};
+
+    timeout(Duration::from_secs(15), async {
+        let (engines, _, events) = Engines::for_desktop();
+        let [pier, foundry] = [init_repo(), init_repo()];
+        let [pier_root, foundry_root] =
+            [&pier, &foundry].map(|dir| dir.path().canonicalize().unwrap());
+        let open = |root: PathBuf| {
+            move |tx| async move {
+                let mut cfg = StudioConfig::default();
+                cfg.blender.host.clear();
+                cfg.harness.notifications = false;
+                let studio = Studio::open(&root, cfg, tx).await?;
+                for job in studio.background.lock().drain(..) {
+                    job.abort();
+                }
+                Ok(studio)
+            }
+        };
+        let (source, _) = engines
+            .activate(
+                &pier_root,
+                BackgroundPolicy::KeepRunning,
+                1,
+                open(pier_root.clone()),
+            )
+            .await
+            .unwrap();
+        let (client, mut fake) = pair();
+        source.inject_server(client).await;
+
+        let reply = "Use the existing beacon at the pier.";
+        let data = json!({
+            "reply": reply,
+            "pitches": [{
+                "title": "Pier signal",
+                "pitch": "Guide the player to the existing beacon.",
+                "buildsOn": ["Existing beacon"],
+                "scope": {"scripts": 0, "models": 0, "animations": 0, "uiScreens": 0, "sfx": 0}
+            }]
+        });
+        let (submitted, destination) = tokio::join!(
+            source
+                .clone()
+                .submit("Brainstorm ideas for the pier.".into(), vec![], None),
+            async {
+                start(&mut fake, "pier-ideation", |path| {
+                    assert_eq!(path, pier_root)
+                })
+                .await;
+                let request = fake.recv().await;
+                let turn = accept_turn(&mut fake, &request).await;
+                assert_eq!(source.db.latest_ideation_reply().unwrap(), None);
+                let (destination, switched) = engines
+                    .activate(
+                        &foundry_root,
+                        BackgroundPolicy::KeepRunning,
+                        1,
+                        open(foundry_root.clone()),
+                    )
+                    .await
+                    .unwrap();
+                assert!(switched.closed.is_empty() && switched.paused.is_empty());
+                assert_eq!(
+                    engines.active_root().as_deref(),
+                    Some(foundry_root.as_path())
+                );
+                complete(&mut fake, &turn, &data.to_string()).await;
+                destination
+            }
+        );
+        assert_eq!(submitted.unwrap(), None);
+
+        // This warning travels behind the completed reply in Pier's event channel.
+        // Wait for it before asserting that neither inbox got the original reply.
+        source.emit(StudioEvent::log(
+            Level::Warn,
+            "fixture",
+            "Pier turn finished",
+        ));
+        loop {
+            let batch = events.next_batch().await.unwrap();
+            assert!(batch.iter().all(|event| !matches!(event, StudioEvent::IdeationReply { .. })));
+            if batch.iter().any(|event| {
+                matches!(event, StudioEvent::Log { source, message, .. }
+                    if source.ends_with("/fixture") && message == "Pier turn finished")
+            }) {
+                break;
+            }
+        }
+        assert!(engines.desktop_events(&source).is_empty());
+        assert!(
+            engines
+                .desktop_events(&destination)
+                .iter()
+                .all(|event| { !matches!(event, StudioEvent::IdeationReply { .. }) })
+        );
+        assert_eq!(destination.db.latest_ideation_reply().unwrap(), None);
+        assert!(destination.db.pitches().unwrap().is_empty());
+        assert!(destination.db.ideas().unwrap().is_empty());
+
+        let (restored, switched) = engines
+            .activate(
+                &pier_root,
+                BackgroundPolicy::KeepRunning,
+                1,
+                open(pier_root.clone()),
+            )
+            .await
+            .unwrap();
+        assert!(switched.reused && Arc::ptr_eq(&source, &restored));
+        assert_eq!(
+            restored.db.latest_ideation_reply().unwrap().as_deref(),
+            Some(reply)
+        );
+        assert_eq!(restored.db.pitches().unwrap().len(), 1);
+        assert!(restored.db.ideas().unwrap().is_empty());
+        assert!(
+            engines
+                .desktop_events(&restored)
+                .iter()
+                .all(|event| { !matches!(event, StudioEvent::IdeationReply { .. }) })
+        );
+        engines.shutdown_all().await;
+    })
+    .await
+    .expect("Ideation switch never reached the background event barrier");
+}
+
 async fn ideation_turn(fake: &mut FakeServer, turn: &str, status: &str, data: &Value) {
     let request = fake.recv().await;
     assert_eq!(request["method"], "turn/start");
