@@ -636,15 +636,21 @@ pub(super) fn view(
             ));
         routes::measure_tool(id, true, action, cx)
     };
-    let mut angles = row().gap_1().child(button(
-        "motion-full-sheet",
-        "Full sheet".into(),
-        None,
-        selected.is_none(),
-        cx,
-    ));
+    let mut angles = row()
+        .id("motion-angles")
+        .min_w_0()
+        .flex_1()
+        .gap_1()
+        .overflow_x_scroll()
+        .child(button(
+            "motion-full-sheet",
+            "Full sheet".into(),
+            None,
+            selected.is_none(),
+            cx,
+        ));
     for (index, name) in layout.angles.iter().enumerate() {
-        angles = angles.child(div().id(("motion-angle", index)).child(button(
+        angles = angles.child(div().id(("motion-angle", index)).flex_none().child(button(
             if index == 1 {
                 "motion-angle-second"
             } else {
@@ -727,14 +733,7 @@ pub(super) fn view(
         .gap_1()
         .p_1()
         .children(playback)
-        .child(
-            div()
-                .id("motion-angles")
-                .min_w_0()
-                .flex_1()
-                .overflow_x_scroll()
-                .child(angles),
-        )
+        .child(angles)
         .children(loop_toggle);
     let mut controls = col()
         .flex_none()
@@ -742,9 +741,16 @@ pub(super) fn view(
         .child(angles_strip);
     let mut height = 33.;
     if layout.clip.is_some() {
-        let mut samples = row().gap_1().px_1().pb_1();
+        let mut samples = row()
+            .id("motion-samples")
+            .min_w_0()
+            .flex_1()
+            .gap_1()
+            .px_1()
+            .pb_1()
+            .overflow_x_scroll();
         for (index, time) in layout.times_s.iter().enumerate() {
-            samples = samples.child(div().id(("motion-sample", index)).child(button(
+            samples = samples.child(div().id(("motion-sample", index)).flex_none().child(button(
                 if index == 3 {
                     "motion-sample-fourth"
                 } else {
@@ -760,14 +766,7 @@ pub(super) fn view(
                 cx,
             )));
         }
-        let mut sample_row = row().min_w_0().child(
-            div()
-                .id("motion-samples")
-                .min_w_0()
-                .flex_1()
-                .overflow_x_scroll()
-                .child(samples),
-        );
+        let mut sample_row = row().min_w_0().child(samples);
         if can_compare(layout) && selected.is_some() {
             let pinned = matches!(browser.motion.comparison, Comparison::Pinned(_));
             let layout = layout.clone();
