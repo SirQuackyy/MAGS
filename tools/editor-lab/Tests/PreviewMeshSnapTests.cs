@@ -554,13 +554,14 @@ public sealed class PreviewMeshSnapTests
         var hit=Probe(captured,"Surface",end);
         Assert.AreEqual("",Field<string>(hit,"Issue"));
         var expected=before+Field<Vector3>(hit,"Point")-Apex(source);
-        var review=SamplePlan(planner,captured,"surface",11,end,true);
+        var review=(JObject)planner.GetType().GetMethod("Review").Invoke(planner,new[]{hit,"surface",(object)11L});
         Assert.AreEqual("",(string)review["issue"]);
         Assert.IsTrue((bool)review["freeSurface"]);
         Assert.IsNull(review["freeVertex"]);
         Assert.IsNull(review["value"]);
         for (int i=0;i<3;i++) Assert.AreEqual(expected[i],(float)review["position"][i],.00001f);
-        var commit=(JObject)planner.GetType().GetMethod("Release").Invoke(planner,new[]{hit,"surface",(object)12L});
+        var released=Probe(captured,"Surface",end);
+        var commit=(JObject)planner.GetType().GetMethod("Release").Invoke(planner,new[]{released,"surface",(object)12L});
         Assert.IsTrue(JToken.DeepEquals(review,commit));
         Assert.AreEqual(before,root.transform.localPosition);
     }
