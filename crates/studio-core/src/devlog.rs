@@ -612,15 +612,17 @@ pub struct DraftInfo {
 
 pub fn list_drafts(root: &Path) -> Vec<DraftInfo> {
     let mut out = vec![];
-    let Ok(rd) = std::fs::read_dir(root.join(DEVLOG_DIR)) else { return out };
+    let Ok((directory, _)) = crate::guard::resolve_in_root(root, DEVLOG_DIR) else { return out };
+    let Ok(rd) = std::fs::read_dir(directory) else { return out };
     for e in rd.flatten() {
         let p = e.path();
         if p.extension().and_then(|x| x.to_str()) != Some("md") {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(&p) else { continue };
+        let rel = format!("{DEVLOG_DIR}/{}", e.file_name().to_string_lossy());
+        let Ok(checked) = checked_draft_path(root, &rel) else { continue };
+        let Ok(text) = std::fs::read_to_string(checked) else { continue };
         let (fm, body) = front_matter(&text);
-        let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
         out.push(DraftInfo {
             title: fm.get("title").cloned().unwrap_or_else(|| p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()),
             date: fm.get("date").cloned().unwrap_or_default(),
@@ -639,7 +641,14 @@ pub fn checked_draft_path(root: &Path, rel: &str) -> Result<PathBuf> {
     if !rel.starts_with(&format!("{DEVLOG_DIR}/")) || !rel.ends_with(".md") || rel.split('/').any(|c| c == ".." || c.is_empty()) || rel[DEVLOG_DIR.len() + 1..].contains('/') {
         bail!("devlog drafts live in {DEVLOG_DIR}/*.md");
     }
-    Ok(root.join(rel))
+    let (path, _) = crate::guard::resolve_in_root(root, &rel)?;
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) if !meta.is_file() => bail!("Devlog drafts must use regular files in the project."),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(path)
 }
 
 // ------------------------------------------------------------------ export
@@ -967,5 +976,29 @@ mod tests {
             assert!(checked_draft_path(t.path(), bad).is_err(), "{bad}");
         }
         assert!(checked_draft_path(t.path(), "Docs/Devlog/2026-12-11-dash-boss.md").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ignores_symlinked_drafts_and_external_draft_directories() {
+        let project = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let directory = project.path().join(DEVLOG_DIR);
+        std::fs::create_dir_all(&directory).unwrap();
+        let actual = directory.join("actual.md");
+        std::fs::write(&actual, "A local draft").unwrap();
+        let link = directory.join("alias.md");
+        std::os::unix::fs::symlink(&actual, &link).unwrap();
+        assert!(checked_draft_path(project.path(), "Docs/Devlog/alias.md").is_err());
+        assert_eq!(list_drafts(project.path()).len(), 1);
+        std::fs::remove_file(link).unwrap();
+        std::fs::remove_file(actual).unwrap();
+        std::fs::remove_dir(&directory).unwrap();
+
+        std::fs::write(outside.path().join("outside.md"), "Outside the project").unwrap();
+        std::os::unix::fs::symlink(outside.path(), directory).unwrap();
+        assert!(list_drafts(project.path()).is_empty());
+        assert!(checked_draft_path(project.path(), "Docs/Devlog/outside.md").is_err());
+        assert!(checked_draft_path(project.path(), "Docs/Devlog/new.md").is_err());
     }
 }

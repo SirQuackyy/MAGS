@@ -90,8 +90,12 @@ impl Studio {
         Ok(Activity { since_ms: since, until_ms: until, features, decisions, bugs_closed, perf, playtests, next_up, media })
     }
 
-    /// Write a draft with the Ideation agent; `template_only` (or no activity) skips the agent.
-    pub async fn devlog_generate(self: Arc<Self>, opts: DevlogOptions, template_only: bool) -> Result<String> {
+    /// Prepare the exact candidate the desktop can preview before an explicit save.
+    pub async fn devlog_prepare(
+        self: Arc<Self>,
+        opts: DevlogOptions,
+        template_only: bool,
+    ) -> Result<(String, String)> {
         let _busy = Busy::take()?;
         let act = self.devlog_activity(&opts)?;
         if act.is_empty() {
@@ -107,10 +111,16 @@ impl Studio {
             dl::draft_from_json(v.first().context("no reply")?, &act, &opts, &date)?
         };
         let path = dl::draft_path(&self.paths.root, &draft);
-        std::fs::create_dir_all(path.parent().expect("Docs/Devlog"))?;
-        std::fs::write(&path, dl::render_markdown(&draft))?;
-        let rel = path.strip_prefix(&self.paths.root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-        self.log(Level::Info, "devlog", format!("draft written: {rel} ({} section(s))", draft.sections.len()));
+        let rel = path.strip_prefix(&self.paths.root)?.to_string_lossy().replace('\\', "/");
+        let _ = dl::checked_draft_path(&self.paths.root, &rel)?;
+        Ok((rel, dl::render_markdown(&draft)))
+    }
+
+    /// Generate and save for the existing explicit background job.
+    pub async fn devlog_generate(self: Arc<Self>, opts: DevlogOptions, template_only: bool) -> Result<String> {
+        let (rel, text) = self.clone().devlog_prepare(opts, template_only).await?;
+        self.devlog_save_review(&rel, &text, None)?;
+        self.log(Level::Info, "devlog", format!("draft written: {rel}"));
         Ok(rel)
     }
 
@@ -128,6 +138,38 @@ impl Studio {
         std::fs::write(&p, text).with_context(|| format!("saving {rel}"))
     }
 
+    pub fn devlog_save_review(&self, rel: &str, text: &str, expected: Option<&str>) -> Result<()> {
+        use std::io::Write;
+
+        let p = dl::checked_draft_path(&self.paths.root, rel)?;
+        let parent = p.parent().context("Devlog drafts need a parent folder")?;
+        std::fs::create_dir_all(parent)?;
+        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+        temp.write_all(text.as_bytes())?;
+        if let Some(expected) = expected {
+            Self::verify_devlog_source(&p, expected)?;
+            temp.as_file().set_permissions(std::fs::metadata(&p)?.permissions())?;
+            temp.persist(&p).with_context(|| format!("saving {rel}"))?;
+        } else {
+            temp.persist_noclobber(&p).with_context(|| format!("creating {rel}"))?;
+        }
+        Ok(())
+    }
+
+    pub fn devlog_delete_review(&self, rel: &str, expected: &str) -> Result<()> {
+        let p = dl::checked_draft_path(&self.paths.root, rel)?;
+        Self::verify_devlog_source(&p, expected)?;
+        std::fs::remove_file(&p).with_context(|| format!("deleting {rel}"))
+    }
+
+    fn verify_devlog_source(path: &std::path::Path, expected: &str) -> Result<()> {
+        anyhow::ensure!(
+            std::fs::read_to_string(path).ok().as_deref() == Some(expected),
+            "The saved draft changed on disk. Reopen it before saving or deleting."
+        );
+        Ok(())
+    }
+
     pub fn devlog_delete(&self, rel: &str) -> Result<()> {
         let p = dl::checked_draft_path(&self.paths.root, rel)?;
         std::fs::remove_file(&p).with_context(|| format!("deleting {rel}"))
@@ -140,10 +182,11 @@ impl Studio {
 
     /// Absolute path of a project-relative media file (for previews).
     pub fn devlog_media_path(&self, rel: &str) -> Option<PathBuf> {
-        if rel.split(['/', '\\']).any(|c| c == "..") {
+        if std::path::Path::new(rel).is_absolute() || rel.split(['/', '\\']).any(|c| c == "..") {
             return None;
         }
-        Some(self.paths.root.join(rel)).filter(|p| p.is_file())
+        let (path, _) = crate::guard::resolve_in_root(&self.paths.root, rel).ok()?;
+        path.is_file().then_some(path)
     }
 }
 
