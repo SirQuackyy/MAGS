@@ -40,6 +40,7 @@ pub(super) fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn key(sample: usize) -> Key {
         Key {
