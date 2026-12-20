@@ -690,7 +690,7 @@ The Terrain panel opens local loose and archived texture candidates beside Scene
 
 P244 verified repeat selection of one sketch in separate staged turns and retained explicit Apply and Save. P246 verified the exact Narrative branch and finding beside Scene. P247 verified a Progression re-check that preserved selection and blocked the invalid route. P248 and P249 passed direct offline Tutorial and Items role checks. Signed Mac input also finished the Tutorial rehearsal and verified an exact Items weight save. See the P244–P249 entries in the evidence ledger.
 
-The palette searches all 66 destination names and groups callable tools separately. Signed macOS input checked wrapping between offscreen results and opened Build Profiles while the saved Scene remained visible. See [P261–P262](ledger.md#keep-studio-pages-visible-when-tools-match-the-same-search--p261).
+The palette searches all 66 destination names and groups callable tools separately. Signed macOS input checked wrapping between offscreen results and opened Build Profiles while the saved Scene remained visible. See [P261–P262](ledger.md#keep-studio-pages-visible-when-tools-match-the-same-search--p261). Asset matches use Project’s bounded background index. Signed macOS input opened the exact image beside Scene and returned to Build Profiles using Escape. See [P263–P264](ledger.md#search-project-assets-without-blocking-the-palette--p263).
 
 **Acceptance**  Inventory diff has no unexplained omissions. Manual mode runs without Codex. No role gains privileges through a bundle.
 
