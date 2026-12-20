@@ -517,7 +517,7 @@ Start from scenario and target machine. Keep frame, memory and error timelines i
 
 #### Crashes · `crashes`
 
-Start from crash or player log. Keep symbolized trace and reproduction steps in view. Inspector covers build identity, platform and evidence.
+Start from crash or player log. Keep symbolized trace and reproduction steps in view. Inspector covers build identity, platform and evidence. P282 used signed Mac input to select two exact crash stacks beside Golden tests and Scene. The offline database regression also verified one linked backlog bug across competing filing attempts.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
@@ -627,7 +627,7 @@ Start from release candidate. Keep readiness by revision and target in view. Ins
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
 | `release_prepare` | Artifact/target plan and diffs with required checks → release review |
-| `release_status` | Artifact receipts, signing/build state and source commit → inspect existing release |
+| `release_status` | Artifact receipts, signing/build state and source commit → inspect existing release. P285 refreshed and inspected cached readiness beside Crashes and Scene, then opened Golden Tests with Scene still visible. No release operation ran. |
 
 #### Ship & publish · `ship`
 
@@ -650,7 +650,7 @@ Start from pipeline or commit. Keep job graph and log excerpts in view. Inspecto
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
-| `game_ci_preview` | The offline role fixture verified the proposed workflow files, branch, PlayMode and Windows/WebGL targets. Signed Mac input rejected a stale review and committed only the reviewed file against the expected local parent, with an unrelated staged file preserved. Hosted execution remains open. |
+| `game_ci_preview` | The offline role fixture verified the proposed workflow files, branch, PlayMode and Windows/WebGL targets. Signed Mac input rejected a stale review and committed only the reviewed file against the expected local parent, with an unrelated staged file preserved. P284 switched current and proposed workflow files beside Golden Tests and Scene, preserving all tracked input bytes and the index. Hosted execution remains open. |
 
 #### Licenses · `licenses`
 
@@ -658,7 +658,7 @@ Start from dependency or asset set. Keep attribution and unresolved rights in vi
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
-| `license_audit` | Asset/license/attribution table with unresolved entries → project-scoped current and proposed credits files → explicit Write after a fresh audit. Offline role checks passed, and signed desktop input rejected stale credits and preserved both handwritten lines on Write. |
+| `license_audit` | Asset/license/attribution table with unresolved entries → project-scoped current and proposed credits files → explicit Write after a fresh audit. Offline role checks passed, and signed desktop input rejected stale credits and preserved both handwritten lines on Write. P283 switched between current and proposed files beside Scene and preserved the handwritten credit without writing any files. |
 
 #### Devlog · `devlog`
 
