@@ -7,6 +7,7 @@ use studio_core::tool_preview::MotionLayout;
 
 const RULER_HEIGHT: f32 = 20.;
 const RULER_INSET: f32 = 8.;
+const NOTE_MARK: u32 = 0xffbe75;
 
 #[derive(Default)]
 pub(super) struct State {
@@ -151,6 +152,7 @@ struct Ruler {
     scope: OutputScope,
     visit: Weak<()>,
     times: Rc<[f32]>,
+    noted_samples: Rc<[bool]>,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
@@ -197,7 +199,7 @@ impl Ruler {
             .bg(rgb(BG))
             .cursor_pointer()
             .tooltip(crate::app::perf::tip(
-                "Drag to scrub captured poses. Use the time buttons with the keyboard.",
+                "Drag to scrub captured poses. Amber marks show notes for this camera. Use the time buttons with the keyboard.",
             ))
             .child(
                 canvas(
@@ -224,6 +226,11 @@ impl Ruler {
                         }
                         if let Some(&time) = selected.and_then(|index| paint.times.get(index)) {
                             w.paint_quad(bar(position(time) - 2., 3., 4., 14., ACCENT));
+                        }
+                        for (&time, &noted) in paint.times.iter().zip(paint.noted_samples.iter()) {
+                            if noted {
+                                w.paint_quad(bar(position(time) - 2., 0., 4., 3., NOTE_MARK));
+                            }
                         }
                     },
                 )
@@ -427,6 +434,9 @@ pub(super) fn view(
                 scope,
                 visit: Arc::downgrade(&browser.decision_visit),
                 times: Rc::from(layout.times_s.as_slice()),
+                noted_samples: (0..layout.times_s.len())
+                    .map(|index| marks.contains(&(angle, index)))
+                    .collect(),
                 bounds: Rc::new(Cell::new(None)),
             };
             controls = controls.child(ruler.view(selected.map(|(_, index)| index), cx));

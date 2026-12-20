@@ -94,9 +94,14 @@ fn reference(
         .as_ref()
         .map(|sha| format!("GLB SHA-256 {sha}\n"))
         .unwrap_or_default();
+    let geometry: String = revision.geometry.iter().map(|byte| format!("{byte:02x}")).collect();
     Some(format!(
-        "{heading}\n{model}Sheet SHA-256 {}\n{}",
+        "{heading}\nRecorded time {} s · sheet {} · angle {}\n{model}Sheet SHA-256 {}\nLayout SHA-256 {}\n{}",
+        layout.times_s[sample],
+        revision.file + 1,
+        angle + 1,
         revision.sha,
+        geometry,
         text.trim()
     ))
 }
@@ -110,8 +115,9 @@ pub(super) fn controls(
     let motion = &browser.motion;
     let selected = motion.selection;
     let notes = motion.notes.drafts.borrow();
-    let mut matching = notes.iter().filter(|n| n.revision == revision);
-    let active = matching.clone().find(|n| Some(n.cell) == selected);
+    let active = notes
+        .iter()
+        .find(|n| n.revision == revision && Some(n.cell) == selected);
     let mut bar = row().h(px(32.)).px_1().gap_1().flex_none();
     if let Some(note) = active {
         let input = note.input.clone();
@@ -184,18 +190,8 @@ pub(super) fn controls(
     } else {
         bar = bar.child(label("Session notes").flex_1().min_w_0().truncate());
     }
-    // Advance from the current note and wrap back to the first marked pose.
-    let next = if active.is_some() {
-        matching
-            .clone()
-            .skip_while(|n| Some(n.cell) != selected)
-            .nth(1)
-            .or_else(|| matching.next())
-    } else {
-        matching.next()
-    };
-    if let Some(next) = next.filter(|n| Some(n.cell) != selected) {
-        let cell = next.cell;
+    let marked = notes.iter().filter(|n| n.revision == revision).map(|n| n.cell);
+    if let Some(cell) = next_note(marked, selected) {
         let go = inspect_control(tool("jump-motion-note", "Next note", false), true).on_click(
             OutputScope::inspect(scope, browser, cx, move |app, w, cx| {
                 let b = &mut app.editor.outputs;
@@ -214,6 +210,15 @@ pub(super) fn controls(
         return None;
     }
     Some(bar)
+}
+
+fn next_note(cells: impl Iterator<Item = CellId>, selected: Option<CellId>) -> Option<CellId> {
+    // Visit notes in the selected camera first, in sample order, then wrap
+    // through the other cameras. Exact cell indices also work at tied times.
+    let (camera, sample) = selected.unwrap_or_default();
+    cells
+        .filter(|&cell| Some(cell) != selected)
+        .min_by_key(|&(angle, index)| (angle < camera, angle, angle == camera && index < sample, index))
 }
 
 #[cfg(test)]
@@ -242,14 +247,30 @@ mod tests {
             ..model.clone()
         };
         assert!(other != model && marker != model);
-        assert_eq!(
-            note,
-            "Walk · side · sample 2 · 0.500 s\nSheet SHA-256 abc\nFoot slides"
-        );
+        assert_eq!(note, format!(
+            "Walk · side · sample 2 · 0.500 s\nRecorded time 0.5 s · sheet 1 · angle 1\nSheet SHA-256 abc\nLayout SHA-256 {}\nFoot slides",
+            studio_core::golden::sha256_hex(&serde_json::to_vec(&layout).unwrap()),
+        ));
         assert!(reference(&layout, &marker, (0, 0), "Foot slides").unwrap() != note);
         assert!(reference(&layout, &marker, (0, 2), "Foot slides").is_none());
         layout.angles[0] = "front".into();
         assert!(Revision::new(0, "abc", &layout).unwrap() != marker);
+        layout.times_s[0] = 0.499_875;
+        let subframe = Revision::new(1, "abc", &layout).unwrap();
+        assert!(reference(&layout, &subframe, (0, 0), "Heel")
+            .unwrap()
+            .contains("Recorded time 0.499875 s · sheet 2 · angle 1"));
+    }
+
+    #[test]
+    fn note_navigation_follows_samples_in_a_camera_instead_of_creation_order() {
+        let marks = [(2, 7), (0, 8), (1, 9), (1, 1), (1, 6)];
+        let next = |selected| next_note(marks.into_iter(), selected);
+        assert_eq!(next(None), Some((0, 8)));
+        assert_eq!(next(Some((1, 3))), Some((1, 6)));
+        assert_eq!(next(Some((1, 9))), Some((1, 1)));
+        assert_eq!(next(Some((2, 7))), Some((0, 8)));
+        assert_eq!(next_note([(0, 0)].into_iter(), Some((0, 0))), None);
     }
 }
 
