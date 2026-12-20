@@ -270,11 +270,17 @@ impl Form {
     fn field(&self, app: &StudioApp, i: usize, entry: &Entry, group: Option<&[&str]>, cx: &mut Context<StudioApp>) -> Div {
         let prop = &FORMS[self.scope.tool]["properties"][entry.name];
         let choices = choices(prop);
+        let field_label = match (self.scope.tool, entry.name) {
+            ("ai_tree_check", "catalog") | ("blender_queue_lock", "listTools") => "Mode",
+            ("dressing_plan", "probe") => "Area source",
+            ("golden_compare", "run") => "Saved capture run",
+            _ => entry.name,
+        };
         let mut item = col().flex_none().min_w_0().gap_1().child(
             row()
                 .gap_1()
                 .flex_wrap()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(entry.name))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(field_label))
                 .child(label(match group {
                     Some([_]) => "Required for this action".to_owned(),
                     Some(fields) => format!("Use {}", fields.join(" or ")),
@@ -308,10 +314,19 @@ impl Form {
             for (j, value) in choices.into_iter().enumerate() {
                 let key = Arc::downgrade(&self.key);
                 let selected = value == entry.input.read(cx).text;
+                let choice_label = match (self.scope.tool, entry.name, value.as_str()) {
+                    ("ai_tree_check", "catalog", "true") => "Browse catalog",
+                    ("ai_tree_check", "catalog", "false") => "Check a tree",
+                    ("blender_queue_lock", "listTools", "true") => "Browse tools",
+                    ("blender_queue_lock", "listTools", "false") => "Use a tool",
+                    ("dressing_plan", "probe", "true") => "Reuse saved probe",
+                    ("dressing_plan", "probe", "false") => "Specify an area",
+                    _ => value.as_str(),
+                };
                 let title = if selected {
-                    format!("✓ {value}")
+                    format!("✓ {choice_label}")
                 } else {
-                    value.clone()
+                    choice_label.to_owned()
                 };
                 let choice = button(
                     (SharedString::from(format!("tool-choice-{i}")), j),

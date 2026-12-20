@@ -65,8 +65,14 @@ pub(super) fn seed(studio: &Studio, idea: &str, home: &Path) -> Result<()> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(error) => return Err(error.into()),
         };
+        let glb_sha256 = match std::fs::read_to_string(home.join("motion-source.sha256")) {
+            Ok(sha) => Some(sha),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        let motion = tool_preview::RecordedMotion { layouts, glb_sha256 };
         let receipt = tool_preview::write_motion_contact_sheets(
-            root, root, idea, role(), directory.path(), &filenames, &layouts,
+            root, root, idea, role(), directory.path(), &filenames, &motion,
         )?;
         return record(studio, "motion-contact-fixture", "Fixture motion", kind(), json!({"previewReceipt":receipt}));
     }
@@ -409,6 +415,12 @@ pub(super) async fn run(lab: &Lab<'_>, cx: &mut AsyncApp, hold: u64) -> Result<(
         ensure!(lab.app.update(cx, |s, cx| s.lab_motion_cell() == Some([768, 280, 256, 256])
             && s.lab_motion_note().is_some_and(|input| input.read(cx).text == FOOTFALL))?,
             "The note or pose was lost after switching tabs");
+        let from_receipt = receipt.recorded_motion(&root, &root, &lab.f.id, role())?.glb_sha256;
+        let expected_glb = from_receipt.as_ref().map(|sha| format!("GLB SHA-256 {sha}"));
+        let text = lab.app.update(cx, |s, cx| s.lab_motion_note_text(cx))?
+            .context("Reopened note reference missing")?;
+        ensure!(text.lines().find(|line| line.starts_with("GLB SHA-256 ")) == expected_glb.as_deref(),
+            "Reopened note did not identify the recorded GLB");
         println!("MAGS_FLOW_CAPTURE motion-note-reopened");
         wait(cx, hold).await;
         lab.click(cx, "motion-full-sheet").await?;

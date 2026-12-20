@@ -278,7 +278,7 @@ impl StudioApp {
                                 project.upgrade()?.recorded_sprite_task(&idea, &thread, id).ok()
                             });
                             let vfx_times = receipt.vfx_frame_times(&assets);
-                            let motion = receipt.motion_layouts(&root, &worktree, &idea, role)?;
+                            let motion = receipt.recorded_motion(&root, &worktree, &idea, role)?;
                             Ok::<_, anyhow::Error>((assets, sprite, is_atlas, atlas, vfx_times, motion))
                         })
                         .await;
@@ -301,7 +301,11 @@ impl StudioApp {
                                 window.focus(&app.focus, cx);
                                 app.inspect_saved_capture(assets, source, cx);
                                 app.set_saved_vfx_times(vfx_times, cx);
-                                app.set_saved_motion_layouts(motion, notes, cx);
+                                let notes = match motion.glb_sha256 {
+                                    Some(sha) => notes.for_model(sha),
+                                    None => notes,
+                                };
+                                app.set_saved_motion_layouts(motion.layouts, notes, cx);
                                 if is_atlas {
                                     app.set_output_atlas(atlas, cx);
                                 }

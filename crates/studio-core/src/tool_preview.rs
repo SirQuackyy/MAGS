@@ -157,6 +157,8 @@ struct Manifest {
     atlas: Option<IncludedFile>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     motion: Vec<MotionLayout>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    motion_glb_sha256: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -172,6 +174,12 @@ struct File {
 pub struct Asset {
     pub relative: PathBuf,
     pub sha256: String,
+}
+
+#[derive(Default)]
+pub struct RecordedMotion {
+    pub layouts: Vec<MotionLayout>,
+    pub glb_sha256: Option<String>,
 }
 
 pub struct VerifiedSprite {
@@ -336,14 +344,14 @@ impl Reference {
         }).collect())
     }
 
-    pub fn motion_layouts(
+    pub fn recorded_motion(
         &self, project: &Path, worktree: &Path, idea: &str, role: Role,
-    ) -> Result<Vec<MotionLayout>> {
+    ) -> Result<RecordedMotion> {
         if self.kind != Kind::MotionContactSheets {
-            return Ok(Vec::new());
+            return Ok(RecordedMotion::default());
         }
         let (_, manifest) = self.open_manifest(project, worktree, idea, role)?;
-        Ok(manifest.motion)
+        Ok(RecordedMotion { layouts: manifest.motion, glb_sha256: manifest.motion_glb_sha256 })
     }
 
     /// Read the saved timestamps from the ordered, receipt-verified file names.
@@ -488,6 +496,12 @@ impl Reference {
                     && manifest.motion.iter().all(|layout| layout.extent().is_some())),
             "Invalid motion contact sheet layout"
         );
+        ensure!(
+            manifest.motion_glb_sha256.as_deref().is_none_or(|sha| {
+                self.kind == Kind::MotionContactSheets && !manifest.motion.is_empty() && digest(sha)
+            }),
+            "Invalid motion source revision"
+        );
         Ok((folder, manifest))
     }
 }
@@ -528,6 +542,7 @@ pub fn write(
         files,
         atlas: None,
         motion: Vec::new(),
+        motion_glb_sha256: None,
     };
     let bytes = serde_json::to_vec(&manifest)?;
     ensure!(
@@ -606,10 +621,10 @@ pub fn write_motion_contact_sheets(
     role: Role,
     source: &Path,
     paths: &[&str],
-    layouts: &[MotionLayout],
+    motion: &RecordedMotion,
 ) -> Result<Reference> {
     ensure!(role.may_call("animation_contact_sheet_renderer"), "This role cannot record motion contact sheets");
-    write_png_preview(project, worktree, idea, role, PngPreview::Motion { source, paths, layouts })
+    write_png_preview(project, worktree, idea, role, PngPreview::Motion { source, paths, motion })
 }
 
 /// Persist the PNG from this matched mailbox response in the Workflow's preview cache.
@@ -701,7 +716,7 @@ enum PngPreview<'a> {
     Frames { source: &'a Path, paths: &'a [&'a str] },
     Upscale { source: &'a Path, paths: &'a [&'a str] },
     Shader { path: &'a str },
-    Motion { source: &'a Path, paths: &'a [&'a str], layouts: &'a [MotionLayout] },
+    Motion { source: &'a Path, paths: &'a [&'a str], motion: &'a RecordedMotion },
     Terrain { source: &'a Path },
     Golden { source: &'a Path },
 }
@@ -713,12 +728,17 @@ fn write_png_preview(
     role: Role,
     mode: PngPreview<'_>,
 ) -> Result<Reference> {
-    let motion = match &mode {
-        PngPreview::Motion { paths, layouts, .. } => {
+    let (motion, motion_glb_sha256) = match &mode {
+        PngPreview::Motion { paths, motion, .. } => {
+            let layouts = motion.layouts.as_slice();
             ensure!(layouts.is_empty() || paths.len() == layouts.len(), "Missing motion sheet layout");
-            *layouts
+            ensure!(
+                motion.glb_sha256.as_deref().is_none_or(|sha| !layouts.is_empty() && digest(sha)),
+                "Invalid motion source revision"
+            );
+            (layouts, motion.glb_sha256.clone())
         }
-        _ => &[],
+        _ => (&[][..], None),
     };
     let image_path;
     let (kind, operation, source, paths) = match mode {
@@ -799,7 +819,7 @@ fn write_png_preview(
     let manifest = Manifest {
         kind, idea: idea.to_owned(), role,
         worktree: crate::guard::normalize_canonical_path(worktree.canonicalize()?),
-        files, atlas, motion: motion.to_vec(),
+        files, atlas, motion: motion.to_vec(), motion_glb_sha256,
     };
     let bytes = serde_json::to_vec(&manifest)?;
     ensure!(bytes.len() as u64 <= SPRITE_RECEIPT_LIMIT, "Preview receipt exceeds its size limit");
@@ -940,6 +960,7 @@ mod tests {
             files,
             atlas: None,
             motion: Vec::new(),
+            motion_glb_sha256: None,
         };
         let bytes = serde_json::to_vec(&manifest).unwrap();
         let path = folder.join(RECEIPT);
@@ -1007,13 +1028,23 @@ mod tests {
             header_height: 2,
         };
         let role = Role::AnimationRigging;
-        let write = |layouts| write_motion_contact_sheets(
-            project.path(), project.path(), "motion", role, source.path(), &["recorded.png"], layouts,
+        let write = |layouts, glb_sha256| write_motion_contact_sheets(
+            project.path(), project.path(), "motion", role, source.path(), &["recorded.png"],
+            &RecordedMotion { layouts, glb_sha256 },
         );
-        let read = |receipt: &Reference, role| receipt.motion_layouts(project.path(), project.path(), "motion", role);
-        assert!(read(&write(&[])?, role)?.is_empty());
-        let receipt = write(std::slice::from_ref(&layout))?;
-        let layouts = read(&receipt, role)?;
+        let read = |receipt: &Reference, role| receipt.recorded_motion(project.path(), project.path(), "motion", role);
+        let legacy = read(&write(Vec::new(), None)?, role)?;
+        assert!(legacy.layouts.is_empty() && legacy.glb_sha256.is_none());
+        let legacy_layouts = read(&write(vec![layout.clone()], None)?, role)?;
+        assert_eq!(legacy_layouts.layouts.len(), 1);
+        assert!(legacy_layouts.glb_sha256.is_none());
+        let glb_sha = sha(b"Private model bytes");
+        assert!(write(Vec::new(), Some(glb_sha.clone())).is_err());
+        assert!(write(vec![layout.clone()], Some("not-a-sha".into())).is_err());
+        let receipt = write(vec![layout.clone()], Some(glb_sha.clone()))?;
+        let captured = read(&receipt, role)?;
+        assert_eq!(captured.glb_sha256.as_deref(), Some(glb_sha.as_str()));
+        let layouts = captured.layouts;
         assert_eq!(layouts[0].cell(1, 2), Some([64, 34, 32, 32]));
         assert_eq!(layouts[0].cell(2, 0), None);
         assert!(read(&receipt, Role::Modeling3d).is_err());
@@ -1023,7 +1054,7 @@ mod tests {
         fs::write(manifest, altered)?;
         assert!(read(&receipt, role).is_err());
         let bad = MotionLayout { cell_width: 33, ..layout.clone() };
-        assert!(write(&[bad]).is_err());
+        assert!(write(vec![bad], None).is_err());
         let turntable = MotionLayout { clip: None, times_s: vec![0.0], ..layout };
         assert_eq!(turntable.cell(1, 0), Some([32, 2, 32, 32]));
         Ok(())
@@ -1037,7 +1068,7 @@ mod tests {
         let names = ["first.png", "second.png"];
         let role = Role::AnimationRigging;
         let write = |role| write_motion_contact_sheets(
-            project.path(), worktree.path(), "motion", role, source.path(), &names, &[],
+            project.path(), worktree.path(), "motion", role, source.path(), &names, &RecordedMotion::default(),
         );
         let resolve = |receipt: &Reference| receipt.resolve(project.path(), worktree.path(), "motion", role);
         let png = |label: &str| [b"\x89PNG\r\n\x1a\n".as_slice(), label.as_bytes()].concat();

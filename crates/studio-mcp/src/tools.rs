@@ -5,7 +5,8 @@
 use crate::Ctx;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use studio_core::guard::{resolve_in_root, Verdict, WriteGuard};
@@ -353,7 +354,13 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
                     opts.show_skeleton = b;
                 }
                 let scratch = tempfile::tempdir()?;
-                let mut report = studio_mesh::contact_sheet::render_contact_sheets(&abs, scratch.path(), &opts)?;
+                let (mut report, glb_sha256) = {
+                    let model_dir = tempfile::tempdir()?;
+                    let snapshot = motion_glb_snapshot(&abs, model_dir.path())?;
+                    let input = snapshot.as_ref().map_or(abs.as_path(), |(path, _)| path);
+                    let report = studio_mesh::contact_sheet::render_contact_sheets(input, scratch.path(), &opts)?;
+                    (report, snapshot.map(|(_, sha)| sha))
+                };
                 let names = report.sheets.iter().map(|sheet| {
                     sheet.png_path.file_name().and_then(|name| name.to_str()).context("Invalid motion contact sheet filename")
                 }).collect::<Result<Vec<_>>>()?;
@@ -365,9 +372,10 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
                     cell_height: sheet.cell_height,
                     header_height: studio_mesh::contact_sheet::HEADER_HEIGHT,
                 }).collect();
+                let motion = studio_core::tool_preview::RecordedMotion { layouts, glb_sha256 };
                 let idea = ctx.idea.as_deref().unwrap_or("adhoc");
                 let archived = studio_core::tool_preview::write_motion_contact_sheets(
-                    &ctx.project, &ctx.worktree, idea, ctx.role, scratch.path(), &names, &layouts,
+                    &ctx.project, &ctx.worktree, idea, ctx.role, scratch.path(), &names, &motion,
                 ).and_then(|receipt| {
                     let files = receipt.resolve(&ctx.project, &ctx.worktree, idea, ctx.role)?;
                     anyhow::ensure!(files.len() == report.sheets.len(), "Incomplete motion contact sheets");
@@ -394,6 +402,9 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
                     }
                 };
                 result["source"] = json!(source);
+                if let Some(sha) = motion.glb_sha256 {
+                    result["sourceGlbSha256"] = json!(sha);
+                }
                 Ok(result)
             })
             .await
@@ -627,6 +638,32 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
     }
 }
 
+/// Give the rendered bytes a revision only when the complete binary container
+/// fits the review bound and has no external resources. The renderer opens the
+/// private copy, so concurrent project edits cannot change the captured poses.
+fn motion_glb_snapshot(path: &Path, scratch: &Path) -> Result<Option<(PathBuf, String)>> {
+    use studio_core::review::{forge, resources};
+
+    if !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("glb")) {
+        return Ok(None);
+    }
+    let file = std::fs::File::open(path)?;
+    if file.metadata()?.len() > forge::LIMIT {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    file.take(forge::LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > forge::LIMIT || !bytes.starts_with(b"glTF") {
+        return Ok(None);
+    }
+    if !matches!(resources::gltf_review_resources_from_slice(&bytes), Ok(paths) if paths.is_empty()) {
+        return Ok(None);
+    }
+    let snapshot = scratch.join(path.file_name().context("Invalid motion model name")?);
+    std::fs::write(&snapshot, &bytes)?;
+    Ok(Some((snapshot, forge::digest(&bytes))))
+}
+
 /// Evaluate a profiler capture against budgets (defaults: p95 ≤ 16.6 ms).
 pub fn profiler_gate(r: &Value, a: &Value) -> Value {
     let max_ms = a.get("maxFrameMsP95").and_then(Value::as_f64).unwrap_or(16.6);
@@ -663,6 +700,43 @@ pub fn profiler_gate(r: &Value, a: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn motion_glb_receipt_matches_the_private_render_input() -> Result<()> {
+        fn binary_glb(json: &[u8]) -> Vec<u8> {
+            let len = json.len().next_multiple_of(4);
+            let mut bytes = b"glTF".to_vec();
+            bytes.extend(2u32.to_le_bytes());
+            bytes.extend(((20 + len) as u32).to_le_bytes());
+            bytes.extend((len as u32).to_le_bytes());
+            bytes.extend(b"JSON");
+            bytes.extend(json);
+            bytes.resize(20 + len, b' ');
+            bytes
+        }
+
+        let source = tempfile::tempdir()?;
+        let path = source.path().join("Beacon.GLB");
+        let model = binary_glb(br#"{"asset":{"version":"2.0"}}"#);
+        std::fs::write(&path, &model)?;
+        let scratch = tempfile::tempdir()?;
+        let (snapshot, sha) = motion_glb_snapshot(&path, scratch.path())?.unwrap();
+        assert_eq!(snapshot.file_name(), path.file_name());
+
+        let external = binary_glb(br#"{"asset":{"version":"2.0"},"images":[{"uri":"skin.png"}]}"#);
+        std::fs::write(&path, external)?;
+        assert!(motion_glb_snapshot(&path, scratch.path())?.is_none());
+        assert_eq!(std::fs::read(snapshot)?, model);
+        assert_eq!(sha, studio_core::review::forge::digest(&model));
+
+        let fbx = source.path().join("Beacon.fbx");
+        assert!(motion_glb_snapshot(&fbx, scratch.path())?.is_none());
+        let opaque = source.path().join("opaque.glb");
+        std::fs::write(&opaque, br#"{"asset":{"version":"2.0"}}"#)?;
+        assert!(motion_glb_snapshot(&opaque, scratch.path())?.is_none());
+        Ok(())
+    }
+
 
     /// Every tool the MCP server can serve (plugin tools are per-project and excluded).
     fn registry() -> Vec<&'static str> {

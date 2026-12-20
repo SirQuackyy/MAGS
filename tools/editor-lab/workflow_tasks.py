@@ -354,7 +354,7 @@ def database(root, seed, tree, blob, revisions=None, recorded_tool=False, record
         need(recorded == expected_record, "A recorded tool event was changed or executed")
 
 
-def run(binary, out, hold_ms, retry=False, recorded_tool=False, capture_inputs=None, capture_kind="1", motion_layouts=None):
+def run(binary, out, hold_ms, retry=False, recorded_tool=False, capture_inputs=None, capture_kind="1", motion_layouts=None, motion_source_sha=None):
     need(sys.platform == "darwin" and 0 <= hold_ms <= 3500, "Use a Mac and a hold of 0–3500 ms")
     binary = binary.resolve(strict=True)
     need(binary.is_file() and os.access(binary, os.X_OK), "Missing development desktop")
@@ -396,6 +396,10 @@ def run(binary, out, hold_ms, retry=False, recorded_tool=False, capture_inputs=N
         layout_data = motion_layouts.read_bytes()
         need(len(layout_data) <= 64 * 1024, "Oversized motion fixture manifest")
         (out / "motion-layouts.json").write_bytes(layout_data)
+    if motion_source_sha is not None:
+        need(motion_layouts is not None and re.fullmatch("[a-f0-9]{64}", motion_source_sha),
+             "Motion source requires a valid digest and motion layouts")
+        (out / "motion-source.sha256").write_text(motion_source_sha)
     log = out / "input.log"
     with log.open("x") as stream:
         subprocess.run([binary], cwd=out, env=env, stdout=stream, stderr=subprocess.STDOUT,
@@ -408,6 +412,8 @@ def run(binary, out, hold_ms, retry=False, recorded_tool=False, capture_inputs=N
              capture_kind if capture_inputs else False)
     result.update(verifiedInputTree=tree, verifiedOutputBlob=blob, fixtureRecordsMatch=True,
                   recordedTokenRows=0, logSha256=sha(log.read_bytes()), binarySha256=binary_hash)
+    if motion_source_sha is not None:
+        result.update(motionNoteReferenceGlbSha256=motion_source_sha)
     with (out / "verified.json").open("x") as stream:
         json.dump(result, stream, indent=2)
         stream.write("\n")
@@ -441,9 +447,10 @@ if __name__ == "__main__":
     mode.add_argument("--recorded-golden", type=Path, nargs=3, metavar=("STILL", "EXPECTED", "ACTUAL"),
                       help="Open the three reported Golden images beside Scene and reject a replacement")
     parser.add_argument("--motion-layouts", type=Path, help="Replay angle and sample selection using recorded layout metadata")
+    parser.add_argument("--motion-source-sha", help="Verify the pose note reference against the supplied GLB digest")
     args = parser.parse_args()
     capture_kind = next((kind for kind, selected in (
         ("golden", args.recorded_golden), ("motion", args.recorded_motion), ("terrain", args.recorded_terrain), ("shader", args.recorded_shader), ("upscale", args.recorded_upscale),
         ("cutscene", args.recorded_cutscene)) if selected), "1")
     run(args.binary, args.out, args.hold_ms, args.retry, "shader-check" if args.recorded_shader_check else args.recorded_tool,
-        args.recorded_golden or args.recorded_motion or args.recorded_terrain or args.recorded_shader or args.recorded_upscale or args.recorded_cutscene or args.recorded_capture, capture_kind, args.motion_layouts)
+        args.recorded_golden or args.recorded_motion or args.recorded_terrain or args.recorded_shader or args.recorded_upscale or args.recorded_cutscene or args.recorded_capture, capture_kind, args.motion_layouts, args.motion_source_sha)

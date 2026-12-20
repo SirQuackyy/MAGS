@@ -46,7 +46,7 @@ pub(in crate::app) struct MotionNotes {
 }
 
 impl MotionNotes {
-    pub(in crate::app::editor) fn for_model(&self, sha: String) -> Self {
+    pub(in crate::app) fn for_model(&self, sha: String) -> Self {
         Self {
             drafts: self.drafts.clone(),
             model_sha: Some(sha),
@@ -276,6 +276,14 @@ mod tests {
 
 #[cfg(debug_assertions)]
 impl StudioApp {
+    pub(in crate::app) fn lab_motion_note_text(&self, cx: &App) -> Option<String> {
+        let browser = &self.editor.outputs;
+        let revision = Revision::current(browser)?;
+        let cell = browser.motion.selection?;
+        let note = self.lab_motion_note()?;
+        reference(browser.motion.layouts.get(revision.file)?, &revision, cell, &note.read(cx).text)
+    }
+
     pub(in crate::app) fn lab_motion_note(&self) -> Option<Entity<TextInput>> {
         let browser = &self.editor.outputs;
         let revision = Revision::current(browser)?;
