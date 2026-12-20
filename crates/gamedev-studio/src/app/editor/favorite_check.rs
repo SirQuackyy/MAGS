@@ -3,6 +3,7 @@
 use super::*;
 pub(super) mod access;
 pub(super) mod sound;
+mod catalog;
 mod shader;
 use gpui::{
     AppContext, EntityInputHandler, Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -26,6 +27,13 @@ impl StudioApp {
     }
 }
 async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
+    if catalog::enabled() {
+        if let Err(reason) = catalog::run(&this, cx).await {
+            eprintln!("MAGS_CATALOG_ABORT {reason}");
+        }
+        cx.update(|app| app.quit());
+        return;
+    }
     if access::enabled() {
         if let Err(reason) = access::run(&this, cx).await {
             eprintln!("MAGS_ACCESS_ABORT {reason}");

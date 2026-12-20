@@ -122,7 +122,8 @@ def binary_pin(binary):
         return hashlib.sha256(data).hexdigest()
 
 
-def prepare(out, capture, hold):
+def prepare(out, capture, hold, *, phase="sound"):
+    need(phase in ("sound", "catalog"), "Unsupported offline replay")
     need(500 <= hold <= 10000 and not os.path.lexists(out) and out.parent.is_dir()
          and out == out.resolve(), "Use a new output and a 500–10000 ms hold")
     image = file(capture, 16 << 20)
@@ -131,7 +132,7 @@ def prepare(out, capture, hold):
     out.mkdir(mode=0o700)
     lab = out / "Project"
     (lab / "Assets").mkdir(parents=True)
-    for name in (".mags-disposable", ".mags-sound-lab"):
+    for name in (".mags-disposable", f".mags-{phase}-lab"):
         (lab / name).touch(exist_ok=False)
     frame = lab / "Library/AgentBridge/shots/snapshot.png"
     frame.parent.mkdir(parents=True)
@@ -141,9 +142,11 @@ def prepare(out, capture, hold):
                APPDATA=str(prefs), XDG_DATA_HOME=str(out/"data"), LANG="en_US.UTF-8",
                MAGS_EDITOR="1", MAGS_DISABLE_STREAM="1", MAGS_CHECK_DRAW="1",
                MAGS_CHECK_INPUT="favorite-tools", MAGS_EDITOR_START="lighting",
-               MAGS_PIN_PHASE="sound", MAGS_SOUND_HOLD_MS=str(hold), MAGS_EDITOR_LAB=str(lab),
+               MAGS_PIN_PHASE=phase, MAGS_EDITOR_LAB=str(lab),
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ALLOW_PROTOCOL="",
                GIT_CEILING_DIRECTORIES=str(out), GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
+    if phase == "sound":
+        env["MAGS_SOUND_HOLD_MS"] = str(hold)
     return lab, env
 
 

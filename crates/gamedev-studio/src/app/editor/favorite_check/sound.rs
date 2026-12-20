@@ -80,6 +80,8 @@ pub(super) fn clean(root: &Path) -> bool {
         ".mags-sound-lab"
     } else if super::access::enabled() {
         ".mags-access-lab"
+    } else if super::catalog::enabled() {
+        ".mags-catalog-lab"
     } else {
         return false;
     };
