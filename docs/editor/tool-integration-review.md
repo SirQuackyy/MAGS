@@ -97,7 +97,7 @@ Start from a layout specification or seed. Levels shows the generated grid and t
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
-| `level_generate` | Signed P297 input verified the direct seeded map and route toggle beside Scene, plus switch to Lighting with the same draft. Keyboard activation, recorded Workflow output and Unity blockout comparison remain open. |
+| `level_generate` | Signed P297–P299 input verified seeded and saved maps beside Scene, route controls with pointer and keyboard, and switching to Lighting with the same generated draft. Recorded Workflow output and Unity blockout comparison remain open. |
 | `unity_blockout` | Selectable primitive ghosts and footprint → Scene |
 | `unity_level_build` | Before/after generated geometry with route connectivity → scene review |
 | `unity_scene_graph` | Searchable hierarchy with stable object selection → Scene and Inspector |
