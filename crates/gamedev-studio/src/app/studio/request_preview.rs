@@ -168,23 +168,14 @@ impl StudioApp {
             .and_then(Path::file_name)
             .map(|folder| Path::new(folder).join(file))
             .unwrap_or_else(|| PathBuf::from(file));
-        let title = format!("Reference preview · {}", display.display());
         let path_tip = preview.path.display().to_string();
         let close = Arc::downgrade(&preview.request);
         let preview_toolbar = div()
             .flex()
             .items_center()
+            .justify_between()
             .gap_2()
-            .child(
-                div()
-                    .id("request-reference-name")
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_xs()
-                    .tooltip(super::super::perf::tip(path_tip))
-                    .child(title),
-            )
+            .child(hint("Reference preview"))
             .child(preview_control(
                 "close-request-preview",
                 "Close preview",
@@ -238,18 +229,34 @@ impl StudioApp {
                                 },
                             )),
                     )
-                    .child(
+                    .child(if preview.detail {
+                        let size = picture.image.size(0);
+                        div()
+                            .id("request-reference-detail")
+                            .w_full()
+                            .h(px(240.))
+                            .overflow_scroll()
+                            .rounded_md()
+                            .bg(rgb(RAIL))
+                            .child(
+                                img(picture.image.clone())
+                                    .w(px(usize::from(size.width) as f32))
+                                    .h(px(usize::from(size.height) as f32)),
+                            )
+                            .into_any_element()
+                    } else {
                         div()
                             .w_full()
-                            .h(px(if preview.detail { 300. } else { 138. }))
+                            .h(px(138.))
                             .rounded_md()
                             .bg(rgb(RAIL))
                             .child(
                                 img(picture.image.clone())
                                     .size_full()
                                     .object_fit(ObjectFit::Contain),
-                            ),
-                    )
+                            )
+                            .into_any_element()
+                    })
             }
         };
         Some(
@@ -262,6 +269,15 @@ impl StudioApp {
                 .border_color(rgb(BORDER))
                 .p_2()
                 .child(preview_toolbar)
+                .child(
+                    div()
+                        .id("request-reference-name")
+                        .w_full()
+                        .truncate()
+                        .text_xs()
+                        .tooltip(super::super::perf::tip(path_tip))
+                        .child(display.display().to_string()),
+                )
                 .child(body),
         )
     }
