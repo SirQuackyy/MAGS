@@ -226,6 +226,7 @@ def keyboard_transfer(args, binary, out, root, previous, exe, before):
     cold = base.launch(args, binary, out, root, "tabs-cross-cold")
     need(len(cold) == 1 and cold[0]["saved"] == after_layout and cold[0]["modified"] == rows[-1]["modified"],
          "Keyboard transfer did not reopen unchanged")
+    verify_paired_preview((out/"tabs-cross-cold.log").read_text(), root/base.ACTIVE, after_layout, rows[-1]["modified"])
     restored = base.launch(args, binary, out, root, "tabs-cross-restored")
     need([row["step"] for row in restored] == ["initial", "restored"]
          and restored[-1]["saved"] == before_layout and restored[-1]["named"] == previous["named"]
@@ -235,6 +236,19 @@ def keyboard_transfer(args, binary, out, root, previous, exe, before):
     need(base.files(root) == before and base.digest(binary) == exe, "Project or build changed")
     print("Passed keyboard transfer preview, cancellation, apply, restart and named restore")
     return dict(canceled=True, applied=True, coldReopen=True, namedRestore=True)
+
+
+def verify_paired_preview(log, active, saved, modified):
+    # The native replay checks both pane bounds, clicks Hide preview and
+    # checks the active tool and window before it can report DONE.
+    stages = [line for line in log.splitlines()
+              if line.startswith(("MAGS_PAIRED_PREVIEW", "MAGS_TOOL_DRAG"))]
+    need(len(stages) == 3 and stages[0].startswith("MAGS_TOOL_DRAG ")
+         and stages[1:] == ["MAGS_PAIRED_PREVIEW opening", "MAGS_TOOL_DRAG_DONE"],
+         "Missing, duplicate or interrupted paired preview")
+    need(active.is_file() and not active.is_symlink() and active.stat().st_size < 16_384
+         and str(active.stat().st_mtime_ns) == modified and json.loads(active.read_bytes()) == saved,
+         "Preview changed the active layout")
 
 
 def pointer_reorder(args, binary, out, root, previous, exe, before, cross=False, lower=False):
@@ -275,6 +289,8 @@ def pointer_reorder(args, binary, out, root, previous, exe, before, cross=False,
             committed = final["modified"]
         else:
             need(final["modified"] == committed, "Restart rewrote tab order")
+            if phase == "tabs-cross-cold":
+                verify_paired_preview((out/f"{phase}.log").read_text(), root/base.ACTIVE, final["layout"], committed)
         need(base.files(root) == before and base.digest(binary) == exe, "Project or executable changed")
     if cross:
         restored = base.launch(args, binary, out, root, f"{name}-restored")
@@ -288,6 +304,7 @@ def pointer_reorder(args, binary, out, root, previous, exe, before, cross=False,
         print("Passed cross-panel drag, stale release, cold reopen and named restore")
         group = "lower" if lower else "context"
         return dict(tool=final["tabs"], rejectedLateRelease=True, coldReopen=True, namedRestore=True,
-                    **{group: final["layout"]["tools"][0][destination]})
+                    **{group: final["layout"]["tools"][0][destination]},
+                    **({} if lower else {"pairedPreview": "materials"}))
     print("Passed tab drag, stale release after blur, and restart")
     return dict(order=final["tabs"], rejectedLateRelease=True, coldReopen=True)

@@ -1,5 +1,7 @@
 """Synthetic event, paint and disk evidence only."""
 from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 import tool_tabs as tabs
@@ -131,6 +133,28 @@ class ToolTabs(unittest.TestCase):
             for invalid in (keys, prior + keys + "\n" + keys, prior.replace(origin, "visited") + keys):
                 with self.assertRaises(ValueError):
                     tabs.read_keys(phase, invalid)
+
+    def test_paired_preview_requires_one_completed_toggle_and_unchanged_preferences(self):
+        with TemporaryDirectory() as folder:
+            active = Path(folder)/"layout.json"
+            active.write_text('{"version":1}')
+            modified = str(active.stat().st_mtime_ns)
+            start = 'MAGS_TOOL_DRAG {"step":"placed"}'
+            opened = 'MAGS_PAIRED_PREVIEW opening'
+            done = 'MAGS_TOOL_DRAG_DONE'
+            def verify(*lines):
+                tabs.verify_paired_preview("\n".join(lines), active, {"version": 1}, modified)
+            verify(start, opened, done)
+            for bad in [(start, done), (start, opened), (start, opened, opened, done),
+                        (opened, start, done), (start, done, opened)]:
+                with self.assertRaises(ValueError):
+                    verify(*bad)
+            with self.assertRaises(ValueError):
+                tabs.verify_paired_preview("\n".join([start, opened, done]), active, {"version": 1}, "0")
+            active.write_text('{"version":2}')
+            modified = str(active.stat().st_mtime_ns)
+            with self.assertRaises(ValueError):
+                verify(start, opened, done)
 
     def test_no_extra_layout_mutation_or_menu_action(self):
         initial, phases = make()
