@@ -4,6 +4,8 @@
 //! Undo step in Unity) or Remove. Agents do the same through `dressing_probe` / `dressing_plan` /
 //! `dressing_apply`.
 
+mod prefab_preview;
+
 use super::editor::PreviewScope;
 use super::lighting::to_render_image;
 use super::StudioApp;
@@ -35,6 +37,7 @@ pub struct SceneDressingUi {
     pub plan: Option<DressPlan>,
     pub map: Option<Arc<RenderImage>>,
     capture: Option<Arc<RenderImage>>,
+    prefab_preview: Option<prefab_preview::Request>,
     pub busy: Option<String>,
     pub status: Option<(bool, String)>,
     owner: Weak<Studio>,
@@ -89,6 +92,7 @@ impl SceneDressingUi {
             plan: None,
             map: None,
             capture: None,
+            prefab_preview: None,
             busy: None,
             status: None,
             owner: Weak::new(),
@@ -106,6 +110,7 @@ impl SceneDressingUi {
 
     fn clear_probe(&mut self, cx: &mut Context<StudioApp>) {
         self.clear_plan();
+        self.clear_prefab_preview(cx);
         self.room = None;
         self.probe = None;
         self.catalog.clear();
@@ -345,6 +350,7 @@ impl StudioApp {
 
     fn dressing_redraw_map(&mut self, cx: &mut Context<Self>) {
         let ui = &mut self.dressing;
+        ui.clear_prefab_preview(cx);
         let next = ui.room.as_ref()
             .map(|room| to_render_image(placement_map(room, ui.plan.as_ref(), ui.selected, PLACEMENT_MAP_SIZE)));
         if let Some(old) = std::mem::replace(&mut ui.map, next) {
@@ -436,6 +442,7 @@ impl StudioApp {
         let owner = self.dressing_owner();
         self.dressing_sync_owner(owner.as_ref(), cx);
         self.dressing.clear_plan();
+        self.dressing.clear_prefab_preview(cx);
         if !self.dressing.matches_probe(self.dressing.target.read(cx).text.trim()) {
             self.dressing.clear_probe(cx);
             self.dressing.status = Some((false, "Probe the room to refresh its prefab candidates.".into()));
@@ -649,6 +656,7 @@ impl StudioApp {
                     "X {:.2} · Y {:.2} · Z {:.2} m   Yaw {:.1}°   Scale {:.2}×",
                     prop.position[0], prop.position[1], prop.position[2], prop.yaw, prop.scale
                 )))
+                .children(self.dressing_prefab_card(&prop.prefab, scope, cx))
         })
     }
 

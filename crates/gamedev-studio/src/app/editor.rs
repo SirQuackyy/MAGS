@@ -45,6 +45,7 @@ mod scratch_import;
 pub(in crate::app) use outputs::{project_path, MotionNotes, OutputScope};
 mod open_unity;
 mod playtest;
+pub(in crate::app) mod prefab_thumbnail;
 mod profile;
 mod project;
 mod repository;
