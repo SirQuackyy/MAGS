@@ -279,7 +279,6 @@ impl StudioApp {
         }
         body = body
             .child(label("Selection comparison  ·  Select one for field details."))
-            .children(boolean::review_panel(self, cx))
             .child(
                 row()
                     .id("comparison-title")

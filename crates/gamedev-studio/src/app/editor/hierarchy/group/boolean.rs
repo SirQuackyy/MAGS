@@ -253,7 +253,7 @@ fn applied(args: &Value, state: &Value) -> bool {
 }
 
 fn action(
-    e: &Editor,
+    app: &StudioApp,
     tag: &'static str,
     title: &'static str,
     stage: &'static str,
@@ -261,9 +261,19 @@ fn action(
     review: Option<Arc<Review>>,
     cx: &mut Context<StudioApp>,
 ) -> gpui::Stateful<Div> {
+    let e = &app.editor;
     let owner = e.keys.clone();
     let snapshot = e.tree.snapshot;
-    let disabled = e.busy || e.capture || e.drag.is_some() || e.tree.pending_select.is_some();
+    let disabled = e.busy
+        || e.capture
+        || e.drag.is_some()
+        || e.tree.pending_select.is_some()
+        || (review.is_none()
+            && (visible_review(app, cx).is_some()
+                || e.tree
+                    .light_review
+                    .as_ref()
+                    .is_some_and(|active| active.current(e))));
     let d = row()
         .id(tag)
         .rounded_sm()
@@ -272,72 +282,73 @@ fn action(
         .justify_center()
         .bg(rgb(if stage == "apply" { 0x2858c9 } else { 0x293547 }))
         .child(title);
-    measured(e, tag, d).when(!disabled, |d| {
-        d.cursor_pointer()
-            .hover(|d| d.bg(rgb(0x385789)))
-            .on_click(cx.listener(move |s, _, w, cx| {
-                if !s.editor_visible()
-                    || !s.editor_unobstructed()
-                    || !w.is_window_active()
-                    || s.active_inspector_window(cx) != Some(w.window_handle())
-                    || !Arc::ptr_eq(&s.editor.keys, &owner)
-                    || s.editor.tree.snapshot != snapshot
-                {
-                    return;
-                }
-                let e = &mut s.editor;
-                if e.busy
-                    || e.capture
-                    || e.drag.is_some()
-                    || e.tree.pending_select.is_some()
-                    || !current_request(e, &shown)
-                {
-                    return;
-                }
-                let mut args = shown.clone();
-                if let Some(review) = &review {
-                    if !review.current(e, w.window_handle())
-                        || e.tree
-                            .boolean_review
-                            .as_ref()
-                            .is_none_or(|active| !Arc::ptr_eq(active, review))
+    measured(e, tag, d)
+        .when(disabled, |d| d.opacity(0.55))
+        .when(!disabled, |d| {
+            d.cursor_pointer()
+                .hover(|d| d.bg(rgb(0x385789)))
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    if !s.editor_visible()
+                        || !s.editor_unobstructed()
+                        || !w.is_window_active()
+                        || s.active_inspector_window(cx) != Some(w.window_handle())
+                        || !Arc::ptr_eq(&s.editor.keys, &owner)
+                        || s.editor.tree.snapshot != snapshot
                     {
                         return;
                     }
-                    args["targets"] = review.targets.clone();
-                    args["token"] = json!(review.token);
-                    args["stage"] = json!(stage);
-                } else if e
-                    .tree
-                    .boolean_review
-                    .as_ref()
-                    .is_some_and(|r| r.current(e, w.window_handle()))
-                    || e.tree.light_review.as_ref().is_some_and(|r| r.current(e))
-                {
-                    return;
-                }
-                e.tree.boolean_review = None;
-                e.group_boolean_window = Some(w.window_handle());
-                w.focus(&s.pane_focus(w), cx);
-                if stage == "apply" {
-                    s.watch_document_focus(w, cx);
-                }
-                s.editor.object(OP, args);
-                cx.notify();
-            }))
-    })
+                    let e = &mut s.editor;
+                    if e.busy
+                        || e.capture
+                        || e.drag.is_some()
+                        || e.tree.pending_select.is_some()
+                        || !current_request(e, &shown)
+                    {
+                        return;
+                    }
+                    let mut args = shown.clone();
+                    if let Some(review) = &review {
+                        if !review.current(e, w.window_handle())
+                            || e.tree
+                                .boolean_review
+                                .as_ref()
+                                .is_none_or(|active| !Arc::ptr_eq(active, review))
+                        {
+                            return;
+                        }
+                        args["targets"] = review.targets.clone();
+                        args["token"] = json!(review.token);
+                        args["stage"] = json!(stage);
+                    } else if e
+                        .tree
+                        .boolean_review
+                        .as_ref()
+                        .is_some_and(|r| r.current(e, w.window_handle()))
+                        || e.tree.light_review.as_ref().is_some_and(|r| r.current(e))
+                    {
+                        return;
+                    }
+                    e.tree.boolean_review = None;
+                    e.group_boolean_window = Some(w.window_handle());
+                    w.focus(&s.pane_focus(w), cx);
+                    if stage == "apply" {
+                        s.watch_document_focus(w, cx);
+                    }
+                    s.editor.object(OP, args);
+                    cx.notify();
+                }))
+        })
 }
 
-fn visible_review<'a>(app: &'a StudioApp, cx: &gpui::App) -> Option<&'a Arc<Review>> {
+pub(super) fn visible_review<'a>(app: &'a StudioApp, cx: &gpui::App) -> Option<&'a Arc<Review>> {
     let review = app.editor.tree.boolean_review.as_ref()?;
     review
         .current(&app.editor, app.active_inspector_window(cx)?)
         .then_some(review)
 }
 
-pub(super) fn review_panel(app: &StudioApp, cx: &mut Context<StudioApp>) -> Option<Div> {
+fn review_panel(app: &StudioApp, review: &Arc<Review>, cx: &mut Context<StudioApp>) -> Option<Div> {
     let e = &app.editor;
-    let review = visible_review(app, cx)?;
     let type_name = review.request["type"].as_str()?;
     let label_text = if review.request["field"] == "enabled" {
         format!("{} Enabled", type_name.rsplit('.').next()?)
@@ -357,7 +368,7 @@ pub(super) fn review_panel(app: &StudioApp, cx: &mut Context<StudioApp>) -> Opti
         .min_w_0()
         .rounded_md()
         .p_2()
-        .bg(rgb(0x1b2432))
+        .bg(rgb(0x222e40))
         .child(label(format!(
             "Set {label_text} to {answer} · {count} to change"
         )))
@@ -365,7 +376,7 @@ pub(super) fn review_panel(app: &StudioApp, cx: &mut Context<StudioApp>) -> Opti
         .child(
             row()
                 .child(action(
-                    e,
+                    app,
                     "group-boolean-cancel",
                     "Cancel",
                     "cancel",
@@ -374,7 +385,7 @@ pub(super) fn review_panel(app: &StudioApp, cx: &mut Context<StudioApp>) -> Opti
                     cx,
                 ))
                 .child(action(
-                    e,
+                    app,
                     "group-boolean-apply",
                     "Apply",
                     "apply",
@@ -415,16 +426,26 @@ pub(super) fn review_panel(app: &StudioApp, cx: &mut Context<StudioApp>) -> Opti
     Some(body)
 }
 
+fn review_matches(request: &Value, type_name: &str, assembly: Option<&str>) -> bool {
+    request["type"] == type_name
+        && request["assembly"].as_str() == assembly
+        && match assembly {
+            Some(_) => request["field"] == "enabled",
+            None => field_for(type_name).is_some_and(|(field, _)| request["field"] == field),
+        }
+}
+
 pub(super) fn panel(
     app: &StudioApp,
     type_name: &str,
     assembly: Option<&str>,
+    review: Option<&Arc<Review>>,
     cx: &mut Context<StudioApp>,
 ) -> Option<Div> {
-    if visible_review(app, cx).is_some() {
-        return None;
-    }
     let e = &app.editor;
+    let review = review
+        .filter(|review| review_matches(&review.request, type_name, assembly))
+        .and_then(|review| review_panel(app, review, cx));
     if assembly.is_some() {
         let mut buttons = row();
         let mut available = false;
@@ -434,10 +455,17 @@ pub(super) fn panel(
         ] {
             if let Some(shown) = request(e, type_name, assembly, "enabled", value) {
                 available = true;
-                buttons = buttons.child(action(e, tag, title, "review", shown, None, cx));
+                buttons = buttons.child(action(app, tag, title, "review", shown, None, cx));
             }
         }
-        return available.then_some(buttons);
+        return available.then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(buttons)
+                .children(review)
+        });
     }
     let (field, label_text) = field_for(type_name)?;
     let yes = request(e, type_name, None, field, true)?;
@@ -452,7 +480,7 @@ pub(super) fn panel(
             .child(
                 row()
                     .child(action(
-                        e,
+                        app,
                         "group-boolean-off",
                         "Review off",
                         "review",
@@ -461,7 +489,7 @@ pub(super) fn panel(
                         cx,
                     ))
                     .child(action(
-                        e,
+                        app,
                         "group-boolean-on",
                         "Review on",
                         "review",
@@ -469,13 +497,43 @@ pub(super) fn panel(
                         None,
                         cx,
                     )),
-            ),
+            )
+            .children(review),
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inline_review_matches_only_the_originating_field_and_component() {
+        let enabled = json!({"type":"UnityEngine.BoxCollider","assembly":"UnityEngine.PhysicsModule",
+            "field":"enabled"});
+        let trigger = json!({"type":"UnityEngine.BoxCollider","field":"isTrigger"});
+        assert!(review_matches(
+            &enabled,
+            "UnityEngine.BoxCollider",
+            Some("UnityEngine.PhysicsModule")
+        ));
+        assert!(!review_matches(
+            &enabled,
+            "UnityEngine.BoxCollider",
+            Some("Example.Project")
+        ));
+        assert!(!review_matches(&enabled, "UnityEngine.BoxCollider", None));
+        assert!(review_matches(&trigger, "UnityEngine.BoxCollider", None));
+        assert!(!review_matches(
+            &trigger,
+            "UnityEngine.BoxCollider",
+            Some("UnityEngine.PhysicsModule")
+        ));
+        assert!(!review_matches(
+            &trigger,
+            "UnityEngine.SphereCollider",
+            None
+        ));
+    }
+
     #[test]
     fn review_counts_only_changed_slots_and_refuses_substituted_members() {
         let args = json!({"expected":["first","second"],"value":true});

@@ -112,6 +112,7 @@ pub(super) fn panel(app: &StudioApp, group: &Value, selected: usize, cx: &mut Co
     let Some(comparison) = read(group, selected as u64) else {
         return Some(body.child(label("Component comparison unavailable. Refresh the Hierarchy.")));
     };
+    let review = super::boolean::visible_review(app, cx);
     for (index, item) in comparison.rows.iter().enumerate() {
         let ambiguous = comparison.rows.iter().filter(|r| r.name == item.name).count() > 1;
         let title = if ambiguous { format!("{} · {}", item.type_name, item.assembly) } else { item.name.to_owned() };
@@ -121,8 +122,9 @@ pub(super) fn panel(app: &StudioApp, group: &Value, selected: usize, cx: &mut Co
         if let Some(state) = item.state() {
             line = line.child(label(state));
         }
-        let line = line.children(super::boolean::panel(app, item.type_name, Some(item.assembly), cx))
-            .children(super::boolean::panel(app, item.type_name, None, cx))
+        let line = line
+            .children(super::boolean::panel(app, item.type_name, Some(item.assembly), review, cx))
+            .children(super::boolean::panel(app, item.type_name, None, review, cx))
             .id(("group-component-row", index));
         #[cfg(debug_assertions)]
         let line = match index {
