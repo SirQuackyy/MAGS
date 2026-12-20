@@ -688,7 +688,9 @@ Shader Preview retains the exact Unity render in the producing Workflow. A live 
 
 The Terrain panel opens local loose and archived texture candidates beside Scene. A signed macOS input run verified the single and tiled views, an unchanged saved Scene region and zero project writes during review. Import through the separate Use texture control passed an earlier native run. The live provider thumbnail remains untested. See `pass100/terrain-texture-p119/verified.json`.
 
-P244 verified repeat selection of one sketch in separate staged turns and retained explicit Apply and Save. P246 verified the exact Narrative branch and finding beside Scene. P247 verified a Progression re-check that preserved selection and blocked the invalid route. P248 and P249 passed direct offline Tutorial and Items role checks. The native rehearsal and loot draft checks remain open. See the P244–P249 entries in the evidence ledger.
+P244 verified repeat selection of one sketch in separate staged turns and retained explicit Apply and Save. P246 verified the exact Narrative branch and finding beside Scene. P247 verified a Progression re-check that preserved selection and blocked the invalid route. P248 and P249 passed direct offline Tutorial and Items role checks. Signed Mac input also finished the Tutorial rehearsal and verified an exact Items weight save. See the P244–P249 entries in the evidence ledger.
+
+The palette searches all 66 destination names and groups callable tools separately. Signed macOS input checked wrapping between offscreen results and opened Build Profiles while the saved Scene remained visible. See [P261–P262](ledger.md#keep-studio-pages-visible-when-tools-match-the-same-search--p261).
 
 **Acceptance**  Inventory diff has no unexplained omissions. Manual mode runs without Codex. No role gains privileges through a bundle.
 
