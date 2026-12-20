@@ -9,6 +9,8 @@ use crate::widgets::{button, primary, theme::*, TextInput};
 use anyhow::{bail, Context as _, Result};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, SharedString};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::io::Read;
 use std::{collections::HashMap, path::{Path, PathBuf}};
 use std::time::Duration;
 use studio_core::{engine::Studio, events::Level};
@@ -31,6 +33,7 @@ pub struct PhysicsFxUi {
     pending: HashMap<PathBuf, &'static str>,
     status: Option<(bool, String)>,
     destruction_preview: Option<DestructionPreview>,
+    selected_chunk: usize,
 }
 
 #[derive(PartialEq)]
@@ -49,7 +52,14 @@ impl DestructionPreview {
         if fractured == intact || !fractured.to_ascii_lowercase().ends_with(".fbx") {
             bail!("Choose a separate fractured FBX.");
         }
-        let chunks = read_sidecar(root, &fractured)?;
+        let (chunks, chunk_hash) = read_sidecar(root, &fractured)?;
+        let inputs = json!({
+            "intact": reviewed_file(root, &intact, 64 << 20, false)?.map(|(_, hash)| hash),
+            "fractured": reviewed_file(root, &fractured, 64 << 20, false)?.map(|(_, hash)| hash),
+            "intactMeta": reviewed_file(root, &format!("{intact}.meta"), 1 << 20, true)?.map(|(_, hash)| hash),
+            "fracturedMeta": reviewed_file(root, &format!("{fractured}.meta"), 1 << 20, true)?.map(|(_, hash)| hash),
+            "chunks": chunk_hash,
+        });
         let options = DestructibleOptions { material: material.into(), ..Default::default() };
         let mut args = options.bridge_args(&physics_fx::asset_stem(&intact), &intact, &fractured, &chunks)?;
         if chunks.is_empty() {
@@ -58,8 +68,15 @@ impl DestructionPreview {
                 fields.remove("intactMass");
             }
         }
+        args["reviewedInputs"] = inputs;
         Ok(Self { intact, fractured, material, chunks, args })
     }
+    fn matches_draft(&self, ui: &PhysicsFxUi, cx: &Context<StudioApp>) -> bool {
+        self.intact == ui.model.read(cx).text.trim().replace('\\', "/")
+            && self.fractured == ui.fractured.read(cx).text.trim().replace('\\', "/")
+            && self.material == DENSITIES[ui.material].0
+    }
+
 }
 
 impl PhysicsFxUi {
@@ -80,6 +97,7 @@ impl PhysicsFxUi {
             pending: HashMap::new(),
             status: None,
             destruction_preview: None,
+            selected_chunk: 0,
         }
     }
 }
@@ -120,19 +138,52 @@ fn physics_asset(root: &Path, input: &str) -> Result<String> {
     Ok(path)
 }
 
-fn read_sidecar(root: &Path, fractured: &str) -> Result<Vec<physics_fx::ChunkInfo>> {
-    let fractured = Path::new(fractured);
-    let Some(stem) = fractured.file_stem().and_then(|s| s.to_str()) else { return Ok(vec![]) };
-    let beside = fractured.with_file_name(format!("{stem}.chunks.json"));
-    // Review may contain several variants with the same file name. Only use the sidecar
-    // that was placed next to this exact Assets file.
-    let raw = match std::fs::read(root.join(&beside)) {
-        Ok(raw) => raw,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-        Err(e) => return Err(e).context("Read fracture metadata"),
+// Review through ordinary project files. Keep the byte limits aligned with the
+// attached Editor check so large or linked files do not get partial review.
+fn reviewed_file(root: &Path, rel: &str, limit: u64, optional: bool) -> Result<Option<(Vec<u8>, String)>> {
+    let (path, _) = studio_core::guard::resolve_in_root(root, rel)?;
+    let mut cursor = studio_core::guard::dunce_canonical(root);
+    for part in Path::new(rel).components() {
+        cursor.push(part);
+        match cursor.symlink_metadata() {
+            Ok(info) if info.file_type().is_symlink() => bail!("Linked review input: {rel}"),
+            Ok(_) => {}
+            Err(e) if optional && e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e).with_context(|| format!("Open review input {rel}")),
+        }
+    }
+    if !path.is_file() || studio_core::guard::dunce_canonical(&path) != path {
+        bail!("Choose a regular local review input: {rel}");
+    }
+    let mut body = Vec::new();
+    std::fs::File::open(&path)?.take(limit + 1).read_to_end(&mut body)?;
+    if body.len() as u64 > limit {
+        bail!("Review input exceeds {} MiB: {rel}", limit >> 20);
+    }
+    if body.starts_with(b"version https://git-lfs.github.com/spec/v1") {
+        bail!("Download the Git LFS asset before reviewing: {rel}");
+    }
+    let hash = format!("{:x}", Sha256::digest(&body));
+    Ok(Some((body, hash)))
+}
+
+fn read_sidecar(root: &Path, fractured: &str) -> Result<(Vec<physics_fx::ChunkInfo>, Option<String>)> {
+    let path = Path::new(fractured).with_extension("chunks.json");
+    let path = path.to_str().context("Use a UTF-8 asset path")?.replace('\\', "/");
+    let Some((raw, hash)) = reviewed_file(root, &path, 1 << 20, true)? else {
+        return Ok((vec![], None));
     };
     let body: Value = serde_json::from_slice(&raw).context("Read fracture metadata")?;
-    serde_json::from_value(body["chunks"].clone()).context("Invalid fracture chunk list")
+    let chunks: Vec<physics_fx::ChunkInfo> =
+        serde_json::from_value(body["chunks"].clone()).context("Invalid fracture chunk list")?;
+    let mut names = std::collections::HashSet::new();
+    if chunks.len() > 128 || chunks.iter().any(|chunk| {
+        !chunk.volume.is_finite() || chunk.volume < 0.0 || chunk.name.trim().is_empty()
+            || !names.insert(&chunk.name) || chunk.center.iter().any(|axis| !axis.is_finite())
+    }) {
+        bail!("Fracture metadata needs at most 128 uniquely named chunks with finite geometry.");
+    }
+    Ok((chunks, Some(hash)))
 }
 
 impl StudioApp {
@@ -239,44 +290,62 @@ impl StudioApp {
         }, cx);
     }
 
-    fn physfx_destruction_plan(&self, root: &Path, cx: &Context<Self>) -> Result<DestructionPreview> {
-        DestructionPreview::load(
-            root,
-            &self.physfx.model.read(cx).text,
-            &self.physfx.fractured.read(cx).text,
-            DENSITIES[self.physfx.material].0,
-        )
-    }
-
     fn physfx_preview_destruction(&mut self, project: ProjectAction, cx: &mut Context<Self>) {
         let Some(studio) = project.resolve(self) else { return };
+        let root = studio.paths.root.clone();
+        if self.physfx.pending.contains_key(&root) { return; }
+        let intact = self.physfx.model.read(cx).text.clone();
+        let fractured = self.physfx.fractured.read(cx).text.clone();
+        let material = DENSITIES[self.physfx.material].0;
         self.physfx.status = None;
-        self.physfx.destruction_preview = match self.physfx_destruction_plan(&studio.paths.root, cx) {
-            Ok(preview) => Some(preview),
-            Err(e) => {
-                self.physfx.status = Some((false, format!("{e:#}")));
-                None
+        self.physfx.destruction_preview = None;
+        self.physfx.selected_chunk = 0;
+        self.physfx.pending.insert(root.clone(), "Reading prefab plan…");
+        let work_root = root.clone();
+        self.env_bg(async move {
+            tokio::task::spawn_blocking(move || {
+                DestructionPreview::load(&work_root, &intact, &fractured, material)
+            }).await?
+        }, cx, move |app, result, _| {
+            app.physfx.pending.remove(&root);
+            if project.resolve(app).is_none() || !app.physfx.owner.owns(Some(&studio)) {
+                return;
             }
-        };
+            match result {
+                Ok(preview) => app.physfx.destruction_preview = Some(preview),
+                Err(error) => app.physfx.status = Some((false, format!("{error:#}"))),
+            }
+        });
     }
 
     fn physfx_destructible(&mut self, project: ProjectAction, cx: &mut Context<Self>) {
         let Some(studio) = project.resolve(self) else { return };
-        let root = &studio.paths.root;
-        if self.physfx.pending.contains_key(root) { return; }
-        match self.physfx_destruction_plan(root, cx) {
-            Ok(current) if self.physfx.destruction_preview.as_ref() == Some(&current) => {
-                self.physfx_run(project, "Building destructible prefabs…", "destructible_build", current.args, cx);
-            }
-            Ok(_) => {
-                self.physfx.status = Some((false, "Inputs changed. Preview the prefab plan before building.".into()));
-                self.physfx.destruction_preview = None;
-            }
-            Err(e) => {
-                self.physfx.status = Some((false, format!("{e:#}")));
-                self.physfx.destruction_preview = None;
-            }
+        if self.physfx.pending.contains_key(&studio.paths.root) { return; }
+        let Some(preview) = self.physfx.destruction_preview.take() else { return };
+        if !preview.matches_draft(&self.physfx, cx) {
+            self.physfx.status = Some((false, "Inputs changed. Preview the prefab plan before building.".into()));
+            return;
         }
+        let root = studio.paths.root.clone();
+        let work_root = root.clone();
+        let editor = self.backend.config().unity.editor_path.clone();
+        self.physfx_start(project, "Verifying and building prefabs…", async move {
+            let args = tokio::task::spawn_blocking(move || {
+                let current = DestructionPreview::load(
+                    &work_root, &preview.intact, &preview.fractured, preview.material,
+                )?;
+                if current != preview {
+                    bail!("Reviewed files changed. Preview the prefab plan again.");
+                }
+                Ok(current.args)
+            }).await??;
+            let v = bridge_call(root, editor, "destructible_build_reviewed", args).await?;
+            Ok(format!(
+                "Built {} and {} with {} chunks",
+                v["intact"].as_str().unwrap_or("intact prefab"),
+                v["fractured"].as_str().unwrap_or("fractured prefab"), v["chunks"],
+            ))
+        }, cx);
     }
 
     pub(super) fn physics_fx_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -374,10 +443,34 @@ impl StudioApp {
         for (i, (name, dens)) in DENSITIES.iter().enumerate() {
             mats = mats.child(toggle(SharedString::from(format!("pf-mat-{i}")), format!("{name} ({dens:.0} kg/m³)"), ui.material == i).on_click(cx.listener(move |this, _, _, _| this.physfx.material = i)));
         }
-        let preview = ui.destruction_preview.as_ref().filter(|preview| {
-            preview.intact == ui.model.read(cx).text.trim().replace('\\', "/")
-                && preview.fractured == ui.fractured.read(cx).text.trim().replace('\\', "/")
-                && preview.material == DENSITIES[ui.material].0
+        let preview = ui.destruction_preview.as_ref().filter(|preview| preview.matches_draft(ui, cx));
+        let chunk_control = |cx: &mut Context<Self>, index: usize, title: &'static str, enabled| {
+            let control = button(SharedString::from(format!("pf-chunk-{title}")), title, if enabled { ACCENT } else { MUTED });
+            if enabled {
+                control.on_click(cx.listener(move |app, _, _, cx| {
+                    app.physfx.selected_chunk = index;
+                    cx.notify();
+                }))
+            } else {
+                control
+            }
+        };
+        let chunk_detail = preview.and_then(|preview| {
+            let index = ui.selected_chunk;
+            let chunk = preview.chunks.get(index)?;
+            let count = preview.chunks.len();
+            let mass = &preview.args["chunkMasses"][index]["mass"];
+            let [x, y, z] = chunk.center;
+            Some(div().p_2().bg(rgb(BG)).rounded_md().flex().flex_col().gap_1()
+                .child(div().flex().flex_wrap().gap_1().items_center()
+                    .child(chunk_control(cx, index.saturating_sub(1), "Previous chunk", index > 0))
+                    .child(div().text_xs().text_color(rgb(TEXT)).child(format!("{} of {count}", index + 1)))
+                    .child(chunk_control(cx, index + 1, "Next chunk", index + 1 < count)))
+                .child(div().text_xs().text_color(rgb(TEXT)).child(chunk.name.clone()))
+                .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+                    "{mass} kg · {:.5} m³ · {} triangles", chunk.volume, chunk.triangles,
+                )))
+                .child(div().text_xs().text_color(rgb(MUTED)).child(format!("Center {x:.3}, {y:.3}, {z:.3}"))))
         });
         let destruction = div()
             .flex()
@@ -407,6 +500,7 @@ impl StudioApp {
                     format!("{} listed chunks · {} kg total", preview.chunks.len(), preview.args["intactMass"])
                 };
                 panel.child(div().text_xs().text_color(rgb(ACCENT)).child(mass))
+                    .children(chunk_detail)
                     .child(destructible)
             })
             .child(div().text_xs().text_color(rgb(MUTED)).child("Use the Physics FX starter kit. Keep the reviewed chunk metadata next to the accepted FBX for volume-based masses."));
@@ -463,10 +557,10 @@ mod tests {
         std::fs::create_dir_all(root.join("_Staging/i/models")).unwrap();
         std::fs::write(root.join(file), "").unwrap();
         std::fs::write(root.join("_Staging/i/models/Crate_Fractured.chunks.json"), metadata).unwrap();
-        assert!(read_sidecar(root, file).unwrap().is_empty());
+        assert!(read_sidecar(root, file).unwrap().0.is_empty());
         let beside = root.join("Assets/Props/Crate_Fractured.chunks.json");
         std::fs::write(&beside, metadata).unwrap();
-        assert_eq!(read_sidecar(root, file).unwrap().len(), 1);
+        assert_eq!(read_sidecar(root, file).unwrap().0.len(), 1);
         std::fs::write(beside, "{}").unwrap();
         assert!(read_sidecar(root, file).is_err());
         assert!(physics_asset(root, "Assets/Props/../../Outside.fbx").is_err());
@@ -494,6 +588,11 @@ mod tests {
         let wood = plan();
         let stone = DestructionPreview::load(root, intact, fractured, "stone").unwrap();
         assert!(wood != without_metadata && wood != stone);
+        std::fs::write(root.join(fractured), "same path, replacement model").unwrap();
+        assert!(wood != plan());
+        let updated = plan();
+        std::fs::write(root.join(format!("{fractured}.meta")), "changed importer").unwrap();
+        assert!(updated != plan());
         assert_eq!(wood.args["chunkMasses"].as_array().unwrap().len(), 2);
         assert!(wood.args["intactMass"].as_f64().unwrap() < stone.args["intactMass"].as_f64().unwrap());
     }
