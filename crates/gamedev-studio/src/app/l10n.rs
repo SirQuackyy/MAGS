@@ -34,6 +34,15 @@ pub struct L10nUi {
     extract: extract::ExtractUi,
 }
 
+impl L10nUi {
+    fn update_pending(&mut self, pending: Pending) {
+        if self.pending != pending {
+            self.pending = pending;
+            self.dock_choice = None;
+        }
+    }
+}
+
 fn input(cx: &mut Context<StudioApp>, placeholder: &str, value: String) -> Entity<TextInput> {
     cx.new(|cx| {
         let mut t = TextInput::new(cx, placeholder, false);
@@ -198,11 +207,7 @@ impl StudioApp {
             self.l10n_ui.source = Some(input(cx, "Source locale (en)", st.source.clone()));
         }
         self.l10n_ui.settings = st;
-        let pending = s.l10n_pending();
-        if self.l10n_ui.pending != pending {
-            self.l10n_ui.dock_choice = None;
-        }
-        self.l10n_ui.pending = pending;
+        self.l10n_ui.update_pending(s.l10n_pending());
     }
 
     fn decide_locale_review(&mut self, locale: &str, accept: bool, generation: u64, cx: &mut Context<Self>) {
@@ -293,7 +298,7 @@ impl StudioApp {
                         }
                         if this.l10n_ui.reviews.remove(&lx).is_none() {
                             let Some(studio) = this.backend.studio() else { return };
-                            this.l10n_ui.pending = studio.l10n_pending();
+                            this.l10n_ui.update_pending(studio.l10n_pending());
                             let rows = this.l10n_ui.pending.for_locale(&lx).into_iter().cloned().collect::<Vec<_>>();
                             if !rows.is_empty() {
                                 this.l10n_ui.reviews.insert(lx.clone(), LocaleReview { rows, page: 0 });
