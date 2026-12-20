@@ -539,6 +539,8 @@ Start from crash or player log. Keep symbolized trace and reproduction steps in 
 
 Start from profiler capture or build. Keep frame-time, memory and size comparison in view. Inspector covers budgets, proposed fixes and verification. Size Analysis previews recorded import values, retires a pending review on platform change and retains recovery history until Unity reports an exact restore. P141 signed input covered opening, target-change dismissal and Cancel beside the saved Scene. P143 verified that the first Undo click brings the recorded settings into view. P144 separately verified the Restore button and exact Android texture settings through a fresh audit of the attached Unity importer. P146 verifies a held receipt and an explicit live Restore after a synthetic terminal failure. Reconstructing applied item details from a lost successful response, other importer types and external importer changes remain open.
 
+From a large static-mesh finding, Review LODs opens exact geometry candidates beside Scene with orbit, zoom, wireframe, and triangle counts. Apply creates the prefab using the verified candidates. Cancel discards the draft. P379 verified these handoffs with native desktop input and attached Unity on a self-contained GLB. The viewport uses the desktop geometry renderer. Unity material, lighting, and in-scene distance comparisons remain open.
+
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
 | `build_size_report` | Project-local size report, same-target delta, and current source image in Review beside Scene. P142 signed input verified the growth-to-source route. Actual packed artifact comparison remains open. |

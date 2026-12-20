@@ -781,6 +781,8 @@ Project now reviews a whole-image single PNG pivot against the imported Unity sp
 
 The model viewer now respects authored texture filtering. Ten local renderer checks passed on the Mac, including real Metal output. The native viewer replay changed detail groups and kept the original GLB intact.
 
+Performance → Import audit now opens three interactive geometry candidates beside Scene for a self-contained GLB. Native macOS input verified preview, Cancel, and explicit Apply with live Unity 6000.5.10f1. Unity confirmed the exact reviewed hashes and three prefab levels at 60%, 25%, and 6% screen height. Imported material and texture parity, other source formats, and the broader M15 action group remain open. See pass100/lod-review-p379/native-verified.json and preview-lod2.png.
+
 The local GLB viewer passed 12 native observations and seven captures with synthetic material maps. Five channel buffers matched exactly, including alternate UVs, before returning to the original orbit. Imported Unity parity across platforms is still open.
 
 Animation Review passed 22 native observations in a disposable two-clip GLB. The test checked the rendered pose, both scrub gestures, exact partial endpoint, paused stepping, fallback rate and rejection of old clip and model actions. These are review samples. Unity animation authoring has separate tests.
