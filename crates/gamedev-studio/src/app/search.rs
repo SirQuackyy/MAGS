@@ -58,18 +58,6 @@ pub struct Hit {
     pub score: i32,
 }
 
-fn word_starts(text: &str) -> Vec<usize> {
-    let mut v = vec![0];
-    let b = text.as_bytes();
-    for i in 1..b.len() {
-        let prev = b[i - 1];
-        if !(prev as char).is_alphanumeric() && (b[i] as char).is_alphanumeric() {
-            v.push(i);
-        }
-    }
-    v
-}
-
 /// Subsequence match ("gldn" in "golden tests"): score shrinks with the gaps.
 fn subsequence(word: &str, text: &str) -> Option<i32> {
     let mut gaps = 0;
@@ -96,7 +84,9 @@ fn word_score(w: &str, label: &str, keywords: &str) -> Option<i32> {
         let mut s = 100 - (pos as i32).min(40);
         if pos == 0 {
             s += 50;
-        } else if word_starts(label).contains(&pos) {
+        } else if !(label.as_bytes()[pos - 1] as char).is_alphanumeric()
+            && (label.as_bytes()[pos] as char).is_alphanumeric()
+        {
             s += 30;
         }
         if label.len() == w.len() {
@@ -116,47 +106,69 @@ fn word_score(w: &str, label: &str, keywords: &str) -> Option<i32> {
     None
 }
 
-/// Fuzzy score of `query` (every whitespace-separated word must match) against an item's
-/// label and keywords; `None` when some word does not match. Empty queries score 0.
-pub fn score(query: &str, label: &str, keywords: &str) -> Option<i32> {
-    let q = query.trim().to_lowercase();
-    if q.is_empty() {
+/// Score normalized text. Every whitespace-separated query word must match.
+fn score(query: &str, label: &str, keywords: &str) -> Option<i32> {
+    if query.is_empty() {
         return Some(0);
     }
-    let l = label.to_lowercase();
-    let k = keywords.to_lowercase();
     let mut total = 0;
-    for w in q.split_whitespace() {
-        total += word_score(w, &l, &k)?;
+    for w in query.split_whitespace() {
+        total += word_score(w, label, keywords)?;
     }
     // shorter labels are more specific
-    Some(total - (l.chars().count() as i32 / 12))
+    Some(total - (label.chars().count() as i32 / 12))
+}
+
+fn searchable_text(item: &Item) -> (String, String) {
+    (item.label.to_lowercase(), format!("{} {}", item.keywords, item.detail).to_lowercase())
+}
+
+struct IndexedAsset {
+    item: Item,
+    label: String,
+    terms: String,
+}
+
+impl From<Item> for IndexedAsset {
+    fn from(item: Item) -> Self {
+        let (label, terms) = searchable_text(&item);
+        Self { item, label, terms }
+    }
 }
 
 /// Rank items for a query, grouped by kind (groups ordered by their best hit, best first
 /// inside a group), at most `per_kind` per group and `total` overall.
 pub fn rank(items: &[Item], query: &str, per_kind: usize, total: usize) -> Vec<Hit> {
-    let mut hits: Vec<Hit> = items
+    rank_with_assets(items, &[], query, per_kind, total)
+}
+
+fn rank_with_assets(items: &[Item], assets: &[IndexedAsset], query: &str, per_kind: usize, total: usize) -> Vec<Hit> {
+    let query = query.trim().to_lowercase();
+    let mut hits: Vec<(&Item, i32)> = items
         .iter()
-        .filter_map(|it| score(query, &it.label, &format!("{} {}", it.keywords, it.detail)).map(|s| Hit { item: it.clone(), score: s }))
+        .filter_map(|item| {
+            if query.is_empty() {
+                return Some((item, 0));
+            }
+            let (label, terms) = searchable_text(item);
+            score(&query, &label, &terms).map(|score| (item, score))
+        })
+        .chain(assets.iter().filter_map(|asset| {
+            score(&query, &asset.label, &asset.terms).map(|score| (&asset.item, score))
+        }))
         .collect();
-    hits.sort_by(|a, b| b.score.cmp(&a.score).then(a.item.kind.cmp(&b.item.kind)));
+    hits.sort_by(|(a, sa), (b, sb)| sb.cmp(sa).then(a.kind.cmp(&b.kind)));
     let mut order: Vec<Kind> = vec![];
-    for h in &hits {
-        if !order.contains(&h.item.kind) {
-            order.push(h.item.kind);
+    for (item, _) in &hits {
+        if !order.contains(&item.kind) {
+            order.push(item.kind);
         }
     }
-    if query.trim().is_empty() {
-        // Empty query keeps the declared group order and stable order within each group.
-        order.sort();
-    }
-    let mut out = vec![];
-    for k in order {
-        out.extend(hits.iter().filter(|h| h.item.kind == k).take(per_kind).cloned());
-    }
-    out.truncate(total);
-    out
+    order.into_iter()
+        .flat_map(|kind| hits.iter().filter(move |(item, _)| item.kind == kind).take(per_kind))
+        .take(total)
+        .map(|(item, score)| Hit { item: (*item).clone(), score: *score })
+        .collect()
 }
 
 /// Studio documentation shipped in the repo (title per file). A test keeps this in step with
@@ -239,7 +251,7 @@ pub fn doc_url(repo: &str, file: &str) -> String {
 pub(super) struct AssetIndex {
     project: Option<(u64, PathBuf)>,
     started: Option<Instant>,
-    paths: Vec<PathBuf>,
+    items: Vec<IndexedAsset>,
 }
 
 impl AssetIndex {
@@ -261,15 +273,36 @@ impl AssetIndex {
         self.project.as_ref().is_some_and(|(known, path)| *known == generation && path == root)
     }
 
-    pub(super) fn finish(&mut self, generation: u64, root: &Path, started: Instant, paths: Vec<PathBuf>) {
+    pub(super) fn finish(&mut self, generation: u64, root: &Path, started: Instant, results: ScannedAssets) {
         if self.belongs_to(generation, root) && self.started == Some(started) {
-            self.paths = paths;
+            self.items = results.0;
         }
     }
 
-    pub(super) fn paths(&self, generation: u64, root: &Path) -> &[PathBuf] {
-        if self.belongs_to(generation, root) { &self.paths } else { &[] }
+    pub(super) fn rank(
+        &self, generation: u64, root: &Path, items: &[Item], query: &str, per_kind: usize, total: usize,
+    ) -> Vec<Hit> {
+        if !query.trim().is_empty() && self.belongs_to(generation, root) {
+            rank_with_assets(items, &self.items, query, per_kind, total)
+        } else {
+            rank(items, query, per_kind, total)
+        }
     }
+}
+
+pub(super) struct ScannedAssets(Vec<IndexedAsset>);
+
+impl ScannedAssets {
+    fn new(root: &Path, generation: u64, paths: &[PathBuf]) -> Self {
+        Self(asset_items(root, generation, paths).into_iter().map(IndexedAsset::from).collect())
+    }
+}
+
+pub(super) fn scan_asset_search(
+    root: &Path, generation: u64, cap: usize, active: impl Fn() -> bool,
+) -> Option<ScannedAssets> {
+    let paths = index_assets(root, cap, &active)?;
+    active().then(|| ScannedAssets::new(root, generation, &paths))
 }
 
 /// Project-relative paths of files under `Assets/` (no `.meta`, no hidden folders), capped.
@@ -328,6 +361,10 @@ pub fn asset_items(root: &Path, generation: u64, assets: &[PathBuf]) -> Vec<Item
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn score(query: &str, label: &str, keywords: &str) -> Option<i32> {
+        super::score(&query.trim().to_lowercase(), &label.to_lowercase(), &keywords.to_lowercase())
+    }
 
     fn item(kind: Kind, label: &str, kw: &str) -> Item {
         Item { kind, label: label.into(), detail: String::new(), keywords: kw.into(), keys: String::new(), cmd: Cmd::Send }
@@ -436,16 +473,46 @@ mod tests {
         assert!(index.begin(1, first, now));
         assert!(!index.begin(1, first, now + Duration::from_secs(30)));
         assert!(index.begin(2, second, now));
-        index.finish(1, first, now, vec!["Assets/Pier.png".into()]);
-        assert!(index.paths(2, second).is_empty());
-        index.finish(2, second, now, vec!["Assets/Island.png".into()]);
-        assert!(index.paths(3, second).is_empty(), "reopening invalidates the old session");
+        let paths = |root, generation, path: &str| ScannedAssets::new(root, generation, &[path.into()]);
+        let labels = |index: &AssetIndex, generation| {
+            index.rank(generation, second, &[], "PNG", 6, 24).into_iter()
+                .map(|hit| hit.item.label).collect::<Vec<_>>()
+        };
+        index.finish(1, first, now, paths(first, 1, "Assets/Pier.png"));
+        assert!(labels(&index, 2).is_empty());
+        index.finish(2, second, now, paths(second, 2, "Assets/Island.png"));
+        assert!(labels(&index, 3).is_empty(), "reopening invalidates the old session");
         assert!(index.begin(2, second, later));
-        assert_eq!(index.paths(2, second), [PathBuf::from("Assets/Island.png")]);
-        index.finish(2, second, now, vec!["Assets/Stale.png".into()]);
-        assert_eq!(index.paths(2, second), [PathBuf::from("Assets/Island.png")]);
-        index.finish(2, second, later, vec!["Assets/Updated.png".into()]);
-        assert_eq!(index.paths(2, second), [PathBuf::from("Assets/Updated.png")]);
+        assert_eq!(labels(&index, 2), ["Island.png"]);
+        index.finish(2, second, now, paths(second, 2, "Assets/Stale.png"));
+        assert_eq!(labels(&index, 2), ["Island.png"]);
+        index.finish(2, second, later, paths(second, 2, "Assets/Updated.png"));
+        assert_eq!(labels(&index, 2), ["Updated.png"]);
+    }
+
+    #[test]
+    fn indexed_assets_rank_like_regular_items_across_groups() {
+        let root = Path::new("pier");
+        let now = Instant::now();
+        let paths = [
+            "Assets/Harbor/North/Kite.png".into(),
+            "Assets/Harbor/South/Kite.png".into(),
+            "Assets/Props/HarborLight.png".into(),
+        ];
+        let tabs = [item(Kind::Tab, "Harbor tools", "north south"), item(Kind::Action, "Kite", "")];
+        let mut all = tabs.to_vec();
+        all.extend(asset_items(root, 1, &paths));
+        let mut index = AssetIndex::default();
+        assert!(index.begin(1, root, now));
+        index.finish(1, root, now, ScannedAssets::new(root, 1, &paths));
+        let signature = |hits: Vec<Hit>| {
+            hits.into_iter().map(|hit| (hit.item.cmd, hit.item.detail, hit.score)).collect::<Vec<_>>()
+        };
+        for query in ["HARBOR", "north kite", "kite", "south harbor", "missing"] {
+            assert_eq!(signature(index.rank(1, root, &tabs, query, 2, 4)),
+                signature(rank(&all, query, 2, 4)), "{query}");
+        }
+        assert!(index.rank(1, root, &tabs, " ", 2, 4).iter().all(|hit| hit.item.kind != Kind::Asset));
     }
 
     #[test]

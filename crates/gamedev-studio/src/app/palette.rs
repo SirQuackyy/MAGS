@@ -284,12 +284,13 @@ impl StudioApp {
                 cmd: Cmd::Tab(Tab::Backlog),
             }));
             items.extend(search::doc_items(&self.backend.config().updates.repo));
-            if let Some(root) = self.backend.studio().map(|s| s.paths.root.clone()) {
-                let generation = self.backend.project_generation();
-                items.extend(search::asset_items(&root, generation, self.asset_index.paths(generation, &root)));
-            }
         }
-        search::rank(&items, &query, if query.trim().is_empty() { 14 } else { 6 }, 24)
+        let limit = if query.trim().is_empty() { 14 } else { 6 };
+        if let Some(studio) = self.backend.studio() {
+            self.asset_index.rank(self.backend.project_generation(), &studio.paths.root, &items, &query, limit, 24)
+        } else {
+            search::rank(&items, &query, limit, 24)
+        }
     }
 
     /// Refresh the asset-name index for search (at most once a minute).
@@ -305,9 +306,9 @@ impl StudioApp {
         let scan_root = root.clone();
         let backend = Arc::downgrade(&self.backend);
         cx.spawn(async move |app, cx| {
-            let Some(paths) = cx.background_executor()
+            let Some(assets) = cx.background_executor()
                 .spawn(async move {
-                    search::index_assets(&scan_root, 20_000, || {
+                    search::scan_asset_search(&scan_root, generation, 20_000, || {
                         backend.upgrade().is_some_and(|backend| backend.project_generation() == generation)
                     })
                 })
@@ -324,7 +325,7 @@ impl StudioApp {
                     } else {
                         None
                     };
-                    app.asset_index.finish(generation, &root, started, paths);
+                    app.asset_index.finish(generation, &root, started, assets);
                     if app.palette_open {
                         if let Some(selected) = selected {
                             let updated = app.palette_matches(cx);
