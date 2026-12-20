@@ -242,8 +242,9 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
     tokio::task::spawn_blocking(f).await?
 }
 
-fn render_ui_resolution_matrix(
+pub(crate) fn render_ui_resolution_matrix(
     ctx: &Ctx,
+    kind: studio_core::tool_preview::Kind,
     source: &Path,
     mut options: studio_media::uxml::MatrixOptions,
 ) -> Result<Value> {
@@ -255,8 +256,8 @@ fn render_ui_resolution_matrix(
             .context("Missing UI matrix wireframe")
     }).collect::<Result<Vec<_>>>()?;
     let idea = ctx.idea.as_deref().unwrap_or("adhoc");
-    let archived = studio_core::tool_preview::write_ui_resolution_matrix(
-        &ctx.project, &ctx.worktree, idea, ctx.role, scratch.path(), &names,
+    let archived = studio_core::tool_preview::write_ui_wireframes(
+        kind, &ctx.project, &ctx.worktree, idea, ctx.role, scratch.path(), &names,
     ).and_then(|receipt| {
         let files = receipt.resolve(&ctx.project, &ctx.worktree, idea, ctx.role)?;
         anyhow::ensure!(files.len() == report.per_resolution.len(), "Incomplete UI matrix preview");
@@ -477,7 +478,7 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
                     _ => bail!("Unknown UI scale mode"),
                 }
             }
-            blocking(move || render_ui_resolution_matrix(&ctx, &abs, options)).await
+            blocking(move || render_ui_resolution_matrix(&ctx, studio_core::tool_preview::Kind::UiResolutionMatrix, &abs, options)).await
         }
         "audio_batch_master" => {
             let kind = studio_media::audio::AudioKind::parse(s(&a, "kind").unwrap_or("sfx")).context("unknown audio kind")?;

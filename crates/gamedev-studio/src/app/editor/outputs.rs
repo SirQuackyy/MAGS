@@ -2053,8 +2053,9 @@ impl StudioApp {
             .and_then(|it| filtered.iter().position(|r| r.same(it)));
         let count = filtered.len();
         let sheets = motion::sheets(b);
-        let matrix_source = studio_core::tool_preview::Kind::UiResolutionMatrix.source();
-        let matrix = entry.filter(|item| item.source == matrix_source)
+        use studio_core::tool_preview::Kind;
+        let matrix = entry
+            .filter(|item| [Kind::UiResolutionMatrix, Kind::UiScreenPreview].iter().any(|kind| item.source == kind.source()))
             .map(|_| studio_media::uxml::default_matrix());
         let notice = b.decision_notice.clone().map(|message| {
             col()

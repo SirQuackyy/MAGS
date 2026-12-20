@@ -45,14 +45,15 @@ actions: get (flow + checks), check (unreachable screens, dead ends, missing bac
     },
     FlowTool {
         name: "ui_screen_generate",
-        description: "Generate UI Toolkit screens from the flow's wireframes: per screen Assets/_Project/UI/Flow/Screens/<Name>.uxml + .uss (absolute %-positioned elements, colours from the project's USS variables or the style bible, hover/focus states, transitions), a C# controller Assets/_Project/Scripts/UI/Flow/<Name>Screen.cs written once (never overwritten), flow.json and UIFlowConfig.asset for the ui-flow starter kit's UIFlowRouter (push/pop, Esc/B back, button actions, d-pad focus). Every UXML is checked with the resolution matrix (1080p, 4K, 21:9, 16:10). Pass `wireframe` to replace a screen's elements first; pass `image` (a sketch/mock-up path) to see it as an image and get instructions — then call again with the wireframe you read from it. Files your role may not write are skipped and listed (2D/UI: no controllers/config; Unity Systems: everything). wireScene (Unity Systems, Unity connected) imports the assets and adds the UIFlowRouter + UIDocument to the open scene.",
+        description: "Generate UI Toolkit screens from the flow's wireframes: per screen Assets/_Project/UI/Flow/Screens/<Name>.uxml + .uss (absolute %-positioned elements, colours from the project's USS variables or the style bible, hover/focus states, transitions), a C# controller Assets/_Project/Scripts/UI/Flow/<Name>Screen.cs written once (never overwritten), flow.json and UIFlowConfig.asset for the ui-flow starter kit's UIFlowRouter (push/pop, Esc/B back, button actions, d-pad focus). Every UXML is checked with the resolution matrix (1080p, 4K, 21:9, 16:10) by default. Set previewOnly:true with a single screen id to review its four wireframes before writing any flow or Unity assets. Pass `wireframe` to replace a screen's elements first; pass `image` (a sketch/mock-up path) to see it as an image and get instructions — then call again with the wireframe you read from it. Files your role may not write are skipped and listed (2D/UI: no controllers/config; Unity Systems: everything). wireScene (Unity Systems, Unity connected) imports the assets and adds the UIFlowRouter + UIDocument to the open scene.",
         schema: || obj(json!({
             "screens": {"type":"array","items":{"type":"string"},"description":"screen ids (default: all)"},
             "screen": {"type":"string","description":"one screen id (with wireframe/image)"},
             "wireframe": {"type":"array","items":{"type":"object"},"description":"[{kind, text, x, y, w, h, action?, focus?, bind?, id?}] replaces that screen's elements (saved to flow.toml)"},
             "image": {"type":"string","description":"a sketch / mock-up image in the worktree to look at"},
             "wireScene": {"type":"boolean"},
-            "matrix": {"type":"boolean","description":"run the resolution matrix (default true)"}
+            "matrix": {"type":"boolean","description":"run the resolution matrix (default true)"},
+            "previewOnly": {"type":"boolean","description":"review a single screen at four sizes without saving or wiring it"}
         }), &[]),
     },
     FlowTool {
@@ -235,7 +236,31 @@ fn matrix(root: &std::path::Path, rels: &[String]) -> Vec<Value> {
         .collect()
 }
 
-async fn screen_generate(ctx: &Ctx, a: &Value) -> Result<Value> {
+fn render_screen_proposal(ctx: &Ctx, screen: &Screen) -> Result<Value> {
+    let scratch = tempfile::tempdir()?;
+    let source = gen::write_preview_source(&ctx.worktree, screen, scratch.path())?;
+    let mut preview = crate::tools::render_ui_resolution_matrix(
+        ctx, studio_core::tool_preview::Kind::UiScreenPreview, &source, Default::default(),
+    )?;
+    preview["uxml"] = json!(gen::uxml_rel(screen));
+    preview["stylesheets"] = json!([gen::uss_rel(screen)]);
+    preview["previewOnly"] = json!(true);
+    preview["screen"] = json!(screen.id);
+    Ok(preview)
+}
+
+async fn screen_generate(ctx: &Arc<Ctx>, a: &Value) -> Result<Value> {
+    let preview_only = a["previewOnly"].as_bool().unwrap_or(false);
+    if preview_only {
+        anyhow::ensure!(
+            a.get("screens").is_none() && a.get("image").is_none() && s(a, "screen").is_some(),
+            "Preview requires one screen id and accepts an optional wireframe"
+        );
+        anyhow::ensure!(
+            a["wireScene"].as_bool() != Some(true) && a["matrix"].as_bool() != Some(false),
+            "Preview runs the matrix and cannot wire a Unity scene"
+        );
+    }
     if let Some(img) = s(a, "image") {
         let (abs, rel) = ctx.read_path(img)?;
         let png = tokio::task::spawn_blocking(move || studio_media::color_cluster::preview_png(&abs, 1024)).await??;
@@ -243,7 +268,7 @@ async fn screen_generate(ctx: &Ctx, a: &Value) -> Result<Value> {
         let screen = s(a, "screen").unwrap_or("<screen id>");
         return Ok(json!({
             "image": rel,
-            "next": format!("Read the attached sketch and call ui_screen_generate {{screen: \"{screen}\", wireframe: [{{kind, text, x, y, w, h, action?, focus?}}…]}} on the {}×{} grid (x right, y down). Buttons get navigate:/open:/back/quit/event: actions using the flow's screen ids.", ui_flow::GRID_W, ui_flow::GRID_H),
+            "next": format!("Read the attached sketch and call ui_screen_generate {{screen: \"{screen}\", previewOnly: true, wireframe: [{{kind, text, x, y, w, h, action?, focus?}}…]}} on the {}×{} grid (x right, y down). Buttons get navigate:/open:/back/quit/event: actions using the flow's screen ids.", ui_flow::GRID_W, ui_flow::GRID_H),
             "__image_inline": {"data": base64::engine::general_purpose::STANDARD.encode(png), "mimeType": "image/png"},
         }));
     }
@@ -254,8 +279,15 @@ async fn screen_generate(ctx: &Ctx, a: &Value) -> Result<Value> {
         if let Some(w) = a.get("wireframe") {
             let els = ui_flow::parse_elements(&json!({"elements": w}))?;
             flow.screen_mut(id).with_context(|| format!("no screen `{id}` — add it with ui_flow set_screen first"))?.elements = els;
-            ctx.write_path(ui_flow::FLOW_PATH)?;
-            ui_flow::save(&ctx.worktree, &flow)?;
+            if !preview_only {
+                ctx.write_path(ui_flow::FLOW_PATH)?;
+                ui_flow::save(&ctx.worktree, &flow)?;
+            }
+        }
+        if preview_only {
+            let screen = flow.screen(id).with_context(|| format!("no screen `{id}`"))?.clone();
+            let ctx = ctx.clone();
+            return tokio::task::spawn_blocking(move || render_screen_proposal(&ctx, &screen)).await?;
         }
     }
     if let Some(o) = &only {
@@ -271,7 +303,8 @@ async fn screen_generate(ctx: &Ctx, a: &Value) -> Result<Value> {
     if let Some(idea) = ctx.idea.as_deref() {
         studio_core::forge::record_bridge_paths(&ctx.db, idea, ctx.role, &report.written)?;
     }
-    let checks = if a["matrix"].as_bool().unwrap_or(true) {
+    let matrix_enabled = a["matrix"].as_bool().unwrap_or(true);
+    let checks = if matrix_enabled {
         let r = root.clone();
         let ux = report.uxml.clone();
         tokio::task::spawn_blocking(move || matrix(&r, &ux)).await?
@@ -287,15 +320,17 @@ async fn screen_generate(ctx: &Ctx, a: &Value) -> Result<Value> {
             scene = json!({"skipped": "only Unity Systems wires the router into a scene"});
         }
     }
-    let all_pass = checks.iter().all(|c| c["pass"].as_bool().unwrap_or(false));
+    let matrix_pass = (!checks.is_empty()).then(|| checks.iter().all(|c| c["pass"] == true));
     Ok(json!({
         "report": report,
         "resolutionMatrix": checks,
         "scene": scene,
-        "next": if all_pass {
-            "Screens pass the resolution matrix. Unity Systems: wireScene:true (or the studio's Build in Unity) adds the UIFlowRouter; gameplay code calls UIFlowRouter.Instance.TriggerAction(\"Pause\") / TriggerEvent(\"PlayerDied\") for the flow's edges."
-        } else {
-            "Fix the reported overlaps / text overflows in the wireframe (bigger rects, shorter text) and generate again."
+        "resolutionMatrixPass": matrix_pass,
+        "next": match matrix_pass {
+            Some(true) => "Screens pass the resolution matrix. Unity Systems can use wireScene:true or Build in Unity to add the UIFlowRouter.",
+            Some(false) => "Review the reported layout or rendering problems and generate again.",
+            None if !matrix_enabled => "The resolution matrix was turned off for this generation.",
+            None => "No generated screens were available for the resolution matrix.",
         },
     }))
 }

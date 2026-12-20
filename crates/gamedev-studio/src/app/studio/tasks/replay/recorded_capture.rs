@@ -125,7 +125,7 @@ pub(super) fn seed(studio: &Studio, idea: &str, home: &Path) -> Result<()> {
             ensure!(source.canonicalize()? == source && source.metadata()?.len() < 4 * 1024 * 1024);
             std::fs::copy(source, directory.path().join(name))?;
         }
-        let receipt = tool_preview::write_ui_resolution_matrix(root, root, idea, role(), directory.path(), &filenames)?;
+        let receipt = tool_preview::write_ui_wireframes(kind(), root, root, idea, role(), directory.path(), &filenames)?;
         return record(studio, "ui-resolution-matrix-fixture", "Fixture UI resolution matrix", kind(), json!({"previewReceipt": receipt}));
     }
     let times = if kind() == tool_preview::Kind::Vfx { [0.5, 1.000125] } else { [0.5, 1.0] };

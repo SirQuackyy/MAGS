@@ -97,6 +97,7 @@ fn requirement(id: &str, args: &Value) -> Need {
         "shared_library_import" | "material_from_textures" | "sfx_generate" => Staging,
         "studio_job" | "backlog" | "knowledge_remember" | "tests_generate" => Workflow,
         "unity_input_record" if action == "list" => Project,
+        "ui_screen_generate" if args["previewOnly"] == true => Project,
         "cutscene_build" | "cutscene_preview" | "camera_rig_preview" | "camera_rig_live"
         | "camera_rig_build" | "unity_input_record" | "unity_play_session" | "unity_play_step"
         | "tweak_list" | "tweak_set" => Attached,

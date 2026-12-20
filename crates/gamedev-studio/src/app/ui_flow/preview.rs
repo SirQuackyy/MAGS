@@ -1,4 +1,4 @@
-use super::{gen, uf, Screen, StudioApp};
+use super::{gen, Screen, StudioApp};
 use crate::widgets::{button, chip, theme::*};
 use gpui::{div, img, prelude::*, px, rgb, Context, Div, ObjectFit, RenderImage, SharedString};
 use std::{path::Path, sync::Arc};
@@ -28,22 +28,8 @@ fn render_draft(
     draft: &Screen,
     resolution: Resolution,
 ) -> anyhow::Result<LayoutEstimate> {
-    anyhow::ensure!(uf::valid_id(&draft.id), "The screen needs a valid ID.");
-    anyhow::ensure!(
-        draft.elements.len() <= 256,
-        "Layout estimates support up to 256 elements per screen."
-    );
-    let uxml = gen::render_uxml(draft);
-    let uss = gen::render_uss(draft, &gen::project_tokens(root));
-    anyhow::ensure!(
-        uxml.len() + uss.len() <= 1024 * 1024,
-        "The generated layout exceeds 1 MiB."
-    );
     let tmp = tempfile::tempdir()?;
-    let name = gen::pascal(&draft.id);
-    let layout = tmp.path().join(format!("{name}.uxml"));
-    std::fs::write(&layout, uxml)?;
-    std::fs::write(tmp.path().join(format!("{name}.uss")), uss)?;
+    let layout = gen::write_preview_source(root, draft, tmp.path())?;
     let opts = MatrixOptions {
         resolutions: vec![resolution],
         out_dir: Some(tmp.path().join("previews")),
@@ -220,11 +206,12 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use studio_core::ui_flow::Flow;
 
     #[test]
     fn preview_checks_the_unsaved_draft_without_writing_project_files() {
         let dir = tempfile::tempdir().unwrap();
-        let mut draft = uf::Flow::starter().screens.remove(0);
+        let mut draft = Flow::starter().screens.remove(0);
         let mut overlap = draft.elements[1].clone();
         overlap.id = "extra".into();
         draft.elements.push(overlap);

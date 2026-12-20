@@ -26,6 +26,7 @@ const ANIMATION_SHEET_PREFIX: &str = "studio-animation-sheet-preview: ";
 const UPSCALE_PREFIX: &str = "studio-upscale-preview: ";
 const CONTACT_SHEET_PREFIX: &str = "studio-motion-contact-sheets: ";
 const TERRAIN_PREFIX: &str = "studio-terrain-preview: ";
+const UI_SCREEN_PREVIEW_PREFIX: &str = "studio-ui-screen-preview: ";
 const UI_MATRIX_PREFIX: &str = "studio-ui-resolution-matrix: ";
 const SKETCH_PREFIX: &str = "studio-level-sketch-preview: ";
 const ACCESSIBILITY_PREFIX: &str = "studio-accessibility-preview: ";
@@ -54,13 +55,15 @@ pub enum Kind {
     AccessibilityAudit,
     LevelSketch,
     UiResolutionMatrix,
+    UiScreenPreview,
 }
 
 impl Kind {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 14] = [
         Self::Vfx, Self::Cutscene, Self::Sprite, Self::AnimationSheet, Self::AnimationFrames,
         Self::TextureUpscale, Self::ShaderPreview, Self::TerrainGenerate, Self::MotionContactSheets,
         Self::GoldenCompare, Self::AccessibilityAudit, Self::LevelSketch, Self::UiResolutionMatrix,
+        Self::UiScreenPreview,
     ];
 
     pub fn for_tool(tool: &str) -> Option<Self> {
@@ -82,6 +85,7 @@ impl Kind {
             Self::AccessibilityAudit => "accessibility",
             Self::LevelSketch => "level-sketch",
             Self::UiResolutionMatrix => "ui-resolution-matrix",
+            Self::UiScreenPreview => "ui-screen-preview",
         }
     }
 
@@ -100,6 +104,7 @@ impl Kind {
             Self::AccessibilityAudit => "accessibility_audit",
             Self::LevelSketch => "level_sketch",
             Self::UiResolutionMatrix => "ui_resolution_matrix_renderer",
+            Self::UiScreenPreview => "ui_screen_generate",
         }
     }
 
@@ -118,6 +123,7 @@ impl Kind {
             Self::AccessibilityAudit => "Recorded color vision comparison",
             Self::LevelSketch => "Recorded level sketch · Source left, tiles right",
             Self::UiResolutionMatrix => "Recorded UI layout wireframes",
+            Self::UiScreenPreview => "Proposed UI screen wireframes",
         }
     }
 
@@ -144,6 +150,7 @@ impl Kind {
             Self::AccessibilityAudit => ACCESSIBILITY_PREFIX,
             Self::LevelSketch => SKETCH_PREFIX,
             Self::UiResolutionMatrix => UI_MATRIX_PREFIX,
+            Self::UiScreenPreview => UI_SCREEN_PREVIEW_PREFIX,
         }
     }
 
@@ -478,7 +485,7 @@ impl Reference {
             Kind::AnimationSheet => manifest.files.len() == 1 && manifest.atlas.is_some(),
             Kind::ShaderPreview | Kind::TerrainGenerate | Kind::AccessibilityAudit | Kind::LevelSketch => manifest.files.len() == 1,
             Kind::GoldenCompare => manifest.files.len() == GOLDEN_IMAGES.len(),
-            Kind::UiResolutionMatrix => manifest.files.len() == studio_media::uxml::default_matrix().len(),
+            Kind::UiResolutionMatrix | Kind::UiScreenPreview => manifest.files.len() == studio_media::uxml::default_matrix().len(),
         };
         ensure!(valid_count, "Unexpected saved capture size");
         for (index, file) in manifest.files.iter().enumerate() {
@@ -491,7 +498,7 @@ impl Reference {
             );
             let expected_name = match self.kind {
                 Kind::GoldenCompare => file.name == format!("{:02}-{}", index + 1, GOLDEN_IMAGES[index]),
-                Kind::Sprite | Kind::AnimationSheet | Kind::AnimationFrames | Kind::TextureUpscale | Kind::ShaderPreview | Kind::TerrainGenerate | Kind::MotionContactSheets | Kind::AccessibilityAudit | Kind::LevelSketch | Kind::UiResolutionMatrix => png_name(name)
+                Kind::Sprite | Kind::AnimationSheet | Kind::AnimationFrames | Kind::TextureUpscale | Kind::ShaderPreview | Kind::TerrainGenerate | Kind::MotionContactSheets | Kind::AccessibilityAudit | Kind::LevelSketch | Kind::UiResolutionMatrix | Kind::UiScreenPreview => png_name(name)
                     && file.name.starts_with(&format!("{:02}-", index + 1)),
                 Kind::Vfx | Kind::Cutscene => {
                     (index == 0 && file.name == "contact-sheet.png")
@@ -694,7 +701,8 @@ pub fn write_level_sketch_preview(
 }
 
 /// Preserve all wireframes of a single UI matrix run in their report order.
-pub fn write_ui_resolution_matrix(
+pub fn write_ui_wireframes(
+    kind: Kind,
     project: &Path,
     worktree: &Path,
     idea: &str,
@@ -702,9 +710,10 @@ pub fn write_ui_resolution_matrix(
     source: &Path,
     paths: &[&str],
 ) -> Result<Reference> {
-    ensure!(role.may_call(Kind::UiResolutionMatrix.tool()), "This role cannot record UI resolution previews");
+    ensure!(matches!(kind, Kind::UiResolutionMatrix | Kind::UiScreenPreview), "Unexpected UI preview kind");
+    ensure!(role.may_call(kind.tool()), "This role cannot record this UI preview");
     ensure!(paths.len() == studio_media::uxml::default_matrix().len(), "Expected every UI matrix wireframe");
-    write_png_preview(project, worktree, idea, role, PngPreview::UiResolutionMatrix { source, paths })
+    write_png_preview(project, worktree, idea, role, PngPreview::UiWireframes { kind, source, paths })
 }
 
 fn write_single_png(
@@ -793,7 +802,7 @@ enum PngPreview<'a> {
     Motion { source: &'a Path, paths: &'a [&'a str], motion: &'a RecordedMotion },
     Single { kind: Kind, operation: &'a str, source: &'a Path, filename: &'a str },
     Golden { source: &'a Path },
-    UiResolutionMatrix { source: &'a Path, paths: &'a [&'a str] },
+    UiWireframes { kind: Kind, source: &'a Path, paths: &'a [&'a str] },
 }
 
 fn write_png_preview(
@@ -825,7 +834,7 @@ fn write_png_preview(
             image_path = [filename];
             (kind, operation, source, image_path.as_slice())
         }
-        PngPreview::UiResolutionMatrix { source, paths } => (Kind::UiResolutionMatrix, "wireframes", source, paths),
+        PngPreview::UiWireframes { kind, source, paths } => (kind, "wireframes", source, paths),
         PngPreview::Golden { source } => (Kind::GoldenCompare, "compare", source, GOLDEN_IMAGES.as_slice()),
         PngPreview::Shader { path } => {
             image_path = [path];
@@ -1243,9 +1252,9 @@ mod tests {
             }).collect()
         };
         let first_pixels = write_images(10)?;
-        let first = write_ui_resolution_matrix(project.path(), worktree.path(), idea, role, source.path(), &names)?;
+        let first = write_ui_wireframes(Kind::UiResolutionMatrix, project.path(), worktree.path(), idea, role, source.path(), &names)?;
         let second_pixels = write_images(11)?;
-        let second = write_ui_resolution_matrix(project.path(), worktree.path(), idea, role, source.path(), &names)?;
+        let second = write_ui_wireframes(Kind::UiResolutionMatrix, project.path(), worktree.path(), idea, role, source.path(), &names)?;
         for (receipt, expected) in [(&first, first_pixels), (&second, second_pixels)] {
             assert_eq!(receipt.kind(), Kind::UiResolutionMatrix);
             assert_eq!(receipt.kind().submission_kind(role), None);
@@ -1260,14 +1269,25 @@ mod tests {
         assert!(first.resolve(project.path(), worktree.path(), "different-idea", role).is_err());
         assert!(first.resolve(project.path(), project.path(), idea, role).is_err());
         assert!(first.resolve(project.path(), worktree.path(), idea, Role::UiDesign2d).is_err());
-        assert!(write_ui_resolution_matrix(project.path(), worktree.path(), idea, Role::AudioSound, source.path(), &names).is_err());
-        assert!(write_ui_resolution_matrix(project.path(), worktree.path(), idea, role, source.path(), &names[..3]).is_err());
+        assert!(write_ui_wireframes(Kind::UiResolutionMatrix, project.path(), worktree.path(), idea, Role::AudioSound, source.path(), &names).is_err());
+        assert!(write_ui_wireframes(Kind::UiResolutionMatrix, project.path(), worktree.path(), idea, role, source.path(), &names[..3]).is_err());
+
+        assert!(write_ui_wireframes(
+            Kind::UiScreenPreview, project.path(), worktree.path(), idea, role, source.path(), &names,
+        ).is_err());
+        let systems = Role::UnitySystems;
+        let screen = write_ui_wireframes(
+            Kind::UiScreenPreview, project.path(), worktree.path(), idea, systems, source.path(), &names,
+        )?;
+        assert_eq!(screen.kind(), Kind::UiScreenPreview);
+        assert_eq!(screen.resolve(project.path(), worktree.path(), idea, systems)?.len(), names.len());
+        assert!(screen.resolve(project.path(), worktree.path(), idea, role).is_err());
         Ok(())
     }
 
     #[test]
     fn timeline_capture_uses_the_typed_history_marker() {
-        for kind in [Kind::Cutscene, Kind::AnimationFrames, Kind::TextureUpscale, Kind::ShaderPreview, Kind::TerrainGenerate, Kind::MotionContactSheets, Kind::AccessibilityAudit, Kind::LevelSketch, Kind::UiResolutionMatrix] {
+        for kind in [Kind::Cutscene, Kind::AnimationFrames, Kind::TextureUpscale, Kind::ShaderPreview, Kind::TerrainGenerate, Kind::MotionContactSheets, Kind::AccessibilityAudit, Kind::LevelSketch, Kind::UiResolutionMatrix, Kind::UiScreenPreview] {
             let reference = json!({
                 "kind":kind, "effect":"Pier", "capture":"capture-test", "sha256":sha(b"manifest")
             });

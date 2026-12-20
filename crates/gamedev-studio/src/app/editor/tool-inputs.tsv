@@ -148,7 +148,7 @@ tweak_list	unity-systems	-	filter includePrefabs
 tweak_set	unity-systems	-	changes field save target value
 ui_flow	2d-ui-design ideation-generalist orchestrator unity-systems	action	flow from save screen to trigger
 ui_resolution_matrix_renderer	2d-ui-design qa-telemetry	uxmlPath	safeZonePct scaleMode
-ui_screen_generate	2d-ui-design unity-systems	-	image matrix screen screens wireScene wireframe
+ui_screen_generate	2d-ui-design unity-systems	-	image matrix previewOnly screen screens wireScene wireframe
 unity_blockout	unity-systems	grid	cellSize legend materialColors mode name origin parent platformHeight replace save wallHeight
 unity_compile	qa-telemetry unity-systems	-	timeoutSec
 unity_console	qa-telemetry unity-systems	-	limit minLevel sinceUtcMs

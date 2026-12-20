@@ -9,7 +9,7 @@ use crate::unity_meta::deterministic_guid;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const KIT_ID: &str = "ui-flow";
 pub const UI_DIR: &str = "Assets/_Project/UI/Flow";
@@ -270,6 +270,23 @@ pub fn render_uxml(s: &Screen) -> String {
     render_children(s, None, 2, &mut out);
     out += "    </ui:VisualElement>\n</ui:UXML>\n";
     out
+}
+
+/// Write a bounded pair of generated layout sources to a caller-owned temporary directory.
+pub fn write_preview_source(root: &Path, draft: &Screen, scratch: &Path) -> Result<PathBuf> {
+    anyhow::ensure!(super::valid_id(&draft.id), "The screen needs a valid ID.");
+    anyhow::ensure!(
+        draft.elements.len() <= 256,
+        "Layout estimates support up to 256 elements per screen."
+    );
+    let uxml = render_uxml(draft);
+    let uss = render_uss(draft, &project_tokens(root));
+    anyhow::ensure!(uxml.len() + uss.len() <= 1024 * 1024, "The generated layout exceeds 1 MiB.");
+    let stem = pascal(&draft.id);
+    let source = scratch.join(format!("{stem}.uxml"));
+    std::fs::write(&source, uxml)?;
+    std::fs::write(scratch.join(format!("{stem}.uss")), uss)?;
+    Ok(source)
 }
 
 pub fn render_uss(s: &Screen, t: &StyleTokens) -> String {
