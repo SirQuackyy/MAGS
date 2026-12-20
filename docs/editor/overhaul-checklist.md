@@ -481,6 +481,8 @@ The populated Projects dock showed the last scene, queue, setup status and disti
 
 The native Resume Draft case passed on AZ after the earlier field focus failure. The handoff checks the active editor and marked text before moving focus.
 
+The P307 local Studio fixture submitted separate Code Only and Asset Only requests, rejected Code Only and reopened the project. Asset Only revision kept the original route and specialist suggestion. Neither workflow dispatched work. See [P307](ledger.md#keep-the-saved-workflow-route-through-blueprint-revision--p307).
+
 **Acceptance**  Route all five task classes. Change projects during a turn. Reopen in-progress thread without double submit.
 
 **Evidence**  pass100/resume-av.log · pass100/resume-az.log · pass100/projects-af/verified.json · pass100/home-test-af/observations.json · pass100/home-test-ad/observations.json · pass100/thread-switch-ad/verified.json · pass100/thread-switch-ac/verified.json · pass100/home-test-ac/input.log · pass100/home-test-z/input.log · matrix5.log · role-inventory.json
