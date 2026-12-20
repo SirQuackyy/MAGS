@@ -14,7 +14,9 @@ use super::graph_view::graph_view;
 use super::StudioApp;
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, MouseButton, MouseMoveEvent, SharedString};
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 use studio_core::events::Level;
 use studio_core::narrative::graph::{Finding, Severity};
@@ -32,7 +34,7 @@ pub struct UiFlowUi {
     pub element: Option<usize>,
     pub tool: ElementKind,
     pub drag: Option<((u16, u16), (u16, u16))>,
-    pub busy: Option<&'static str>,
+    builds: HashMap<PathBuf, &'static str>,
     pub report: Option<String>,
     pub matrix: Vec<(String, bool, Vec<String>)>,
     preview: preview::Preview,
@@ -60,7 +62,7 @@ impl UiFlowUi {
             element: None,
             tool: ElementKind::Button,
             drag: None,
-            busy: None,
+            builds: HashMap::new(),
             report: None,
             matrix: vec![],
             preview: preview::Preview::default(),
@@ -92,6 +94,8 @@ impl UiFlowUi {
 
     fn touch(&mut self) {
         self.dirty = true;
+        self.report = None;
+        self.matrix.clear();
         self.focus_preview.reset();
         self.recheck();
     }
@@ -144,6 +148,8 @@ impl StudioApp {
         self.ui_flow.flow = None;
         self.ui_flow.screen = None;
         self.ui_flow.dirty = false;
+        self.ui_flow.report = None;
+        self.ui_flow.matrix.clear();
         self.ui_flow.pending_select = None;
         self.ui_flow.drag = None;
         self.ui_flow.preview.clear();
@@ -162,14 +168,27 @@ impl StudioApp {
         self.ui_flow.recheck();
     }
 
-    fn ui_flow_save(&mut self) {
-        let (Some(root), Some(flow)) = (self.ui_flow.root.clone(), self.ui_flow.flow.clone()) else { return };
-        match uf::save(&root, &flow) {
-            Ok(p) => {
+    fn ui_flow_save(&mut self) -> bool {
+        let (Some(root), Some(flow), Some(studio)) = (
+            self.ui_flow.root.as_ref(),
+            self.ui_flow.flow.as_ref(),
+            self.backend.studio(),
+        ) else {
+            return false;
+        };
+        if root != &studio.paths.root || self.ui_flow.builds.contains_key(root) {
+            return false;
+        }
+        match uf::save(root, flow) {
+            Ok(path) => {
                 self.ui_flow.dirty = false;
-                self.backend.log(Level::Info, "ui-flow", format!("saved {}", p.display()));
+                self.backend.log(Level::Info, "ui-flow", format!("saved {}", path.display()));
+                true
             }
-            Err(e) => self.backend.log(Level::Error, "ui-flow", format!("{e:#}")),
+            Err(error) => {
+                self.backend.log(Level::Error, "ui-flow", format!("{error:#}"));
+                false
+            }
         }
     }
 
@@ -213,14 +232,33 @@ impl StudioApp {
     }
 
     fn ui_flow_build(&mut self, wire: bool, cx: &mut Context<Self>) {
-        let (Some(root), Some(flow)) = (self.ui_flow.root.clone(), self.ui_flow.flow.clone()) else { return };
+        let (Some(root), Some(flow), Some(studio)) = (
+            self.ui_flow.root.clone(),
+            self.ui_flow.flow.clone(),
+            self.backend.studio(),
+        ) else {
+            return;
+        };
+        if root != studio.paths.root || self.ui_flow.builds.contains_key(&root) {
+            return;
+        }
         if uf::has_errors(&self.ui_flow.findings) {
             self.backend.log(Level::Warn, "ui-flow", "fix the errors in the findings list first");
             return;
         }
-        self.ui_flow_save();
-        self.ui_flow.busy = Some(if wire { "building + wiring into Unity…" } else { "building screens…" });
-        let editor = self.backend.config().unity.editor_path.clone();
+        let bridge = wire.then(|| UnityBridge::new(&root, self.backend.config().unity.editor_path.clone()));
+        if bridge.as_ref().is_some_and(|bridge| !bridge.is_online()) {
+            self.backend.log(Level::Warn, "ui-flow", "Open the project in Unity before wiring. Use Build screens to generate files offline.");
+            return;
+        }
+        if !self.ui_flow_save() {
+            return;
+        }
+        self.ui_flow.builds.insert(root.clone(), if wire { "building + wiring into Unity…" } else { "building screens…" });
+        self.ui_flow.report = None;
+        self.ui_flow.matrix.clear();
+        let built_flow = flow.clone();
+        let build_root = root.clone();
         let fut = async move {
             let r2 = root.clone();
             let (report, matrix) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
@@ -241,8 +279,7 @@ impl StudioApp {
             })
             .await??;
             let mut scene = None;
-            if wire {
-                let bridge = UnityBridge::new(&root, editor);
+            if let Some(bridge) = bridge {
                 if !bridge.is_online() {
                     anyhow::bail!("Unity is not connected — open the project in the Editor, then Wire into Unity again (the files are written)");
                 }
@@ -256,7 +293,13 @@ impl StudioApp {
         cx.spawn(async move |this, cx| {
             let r = handle.await;
             let _ = this.update(cx, |app, cx| {
-                app.ui_flow.busy = None;
+                app.ui_flow.builds.remove(&build_root);
+                cx.notify();
+                if app.ui_flow.root.as_ref() != Some(&build_root)
+                    || !app.backend.studio().is_some_and(|active| Arc::ptr_eq(&active, &studio))
+                {
+                    return;
+                }
                 match r {
                     Ok(Ok((report, matrix, scene))) => {
                         let passed = matrix.iter().filter(|m| m.1).count();
@@ -278,13 +321,14 @@ impl StudioApp {
                             app.backend.log(Level::Warn, "ui-flow", w.clone());
                         }
                         app.backend.log(Level::Info, "ui-flow", msg.clone());
-                        app.ui_flow.report = Some(msg);
-                        app.ui_flow.matrix = matrix;
+                        if app.ui_flow.flow.as_ref() == Some(&built_flow) {
+                            app.ui_flow.report = Some(msg);
+                            app.ui_flow.matrix = matrix;
+                        }
                     }
                     Ok(Err(e)) => app.backend.log(Level::Error, "ui-flow", format!("{e:#}")),
                     Err(e) => app.backend.log(Level::Error, "ui-flow", format!("background task failed: {e}")),
                 }
-                cx.notify();
             });
         })
         .detach();
@@ -346,25 +390,26 @@ impl StudioApp {
         let g = flow.graph(&ui.findings);
         let graph = graph_view("uf-graph", &g, 220.0, ui.screen.as_deref(), |app, id| app.ui_flow.pending_select = Some(id), cx);
 
+        let busy = ui.root.as_ref().and_then(|root| ui.builds.get(root)).copied();
         let actions = div()
             .flex()
             .flex_wrap()
             .gap_1()
             .items_center()
             .child(div().text_xs().text_color(rgb(TEXT)).child(summary))
-            .when(ui.dirty, |d| d.child(primary("uf-save", "💾 Save flow", OK).on_click(cx.listener(|this, _, _, cx| {
+            .when(ui.dirty && busy.is_none(), |d| d.child(primary("uf-save", "💾 Save flow", OK).on_click(cx.listener(|this, _, _, cx| {
                 this.ui_flow_save();
                 cx.notify();
             }))))
-            .when(ui.busy.is_none(), |d| {
-                d.child(primary("uf-build", "⚙ Build screens", ACCENT).on_click(cx.listener(|this, _, _, cx| this.ui_flow_build(false, cx))))
-                    .child(button("uf-wire", "⤴ Build + wire into Unity", ACCENT).on_click(cx.listener(|this, _, _, cx| this.ui_flow_build(true, cx))))
+            .when(busy.is_none(), |d| {
+                d.child(primary("uf-build", if ui.dirty { "Save and build screens" } else { "Build screens" }, ACCENT).on_click(cx.listener(|this, _, _, cx| this.ui_flow_build(false, cx))))
+                    .child(button("uf-wire", if ui.dirty { "Save, build and wire into Unity" } else { "Build + wire into Unity" }, ACCENT).on_click(cx.listener(|this, _, _, cx| this.ui_flow_build(true, cx))))
             })
             .when(ui.selected_screen().is_some() && ui.proposal.can_request(), |d| {
                 d.child(button("uf-img", "Sketch → wireframe", ACCENT)
                     .on_click(cx.listener(|this, _, _, cx| this.ui_flow_from_image(cx))))
             })
-            .when_some(ui.busy, |d, b| d.child(chip(b, WARN)))
+            .when_some(busy, |d, b| d.child(chip(b, WARN)))
             .child(button("uf-reload", "↻ Reload from disk", MUTED).on_click(cx.listener(|this, _, _, cx| {
                 this.ui_flow.flow = None;
                 this.ui_flow.dirty = false;
