@@ -813,6 +813,8 @@ The Music dock shows the original selected stem and its waveform beside an activ
 
 A docked or detached Cutscenes panel can load a saved storyboard, browse its shots and show the exact saved cut while Materials stays active. The native macOS replay selected Beacon at 2.417 seconds, matched the rendered board to the saved still, reached the missing-still state and returned to Beacon. The full Timeline opened on the selected shot. A change to the saved script invalidated the old click and refreshed the preview before any seek. See pass100/storyboard-dock-p15/verified.json. The preview uses saved media with a labeled saved Scene.
 
+The full Cutscenes Timeline opens the exact selected recording in paused waveform Review beside Scene. The native Mac fixture scrubbed and auditioned it, returned by Escape to the original cue and playhead, repeated with another recording, and rejected a same-size replacement with the original modification timestamp. See `pass100/story-cue-review-p355/verified.json`. The adjacent Scene was a saved capture and physical audio measurement remains open.
+
 Light intensity and Undo passed on a prefab fixture. The saved storyboard plays silently at a 30 fps timebase. Select a shot, step across the cut and see missing boards. Media keys also control video samples. Music shortcuts change lane mute, solo and intensity. Mix status accounts for links, gain and active lanes.
 
 A fixed camera rendered both sun settings over 42 meshes. The native divider, Apply and Restore matched nine independent Unity observations. A separate preset check verified the scene stayed clean after Save and that an unsaved Restore remained dirty. The linked instance is checked separately.
