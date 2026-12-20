@@ -63,6 +63,12 @@ pub(in crate::app) struct MotionNotes {
 }
 
 impl MotionNotes {
+    pub(super) fn focus_in_note(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.drafts.borrow().iter().any(|draft| {
+            draft.input.read(cx).focus_handle().is_focused(window)
+        })
+    }
+
     pub(super) fn model_revision(&self) -> Option<&str> {
         self.model_sha.as_deref()
     }
@@ -195,7 +201,7 @@ pub(super) fn controls(
                 .tooltip(crate::app::perf::tip(
                     "Save this note on this computer for the exact clip, sheet and sample. Clear the text and save to remove a saved note.",
                 ))
-                .on_click(OutputScope::inspect(scope, browser, cx, move |app, _, cx| {
+                .on_click(OutputScope::inspect(scope, browser, cx, move |app, window, cx| {
                     let b = &app.editor.outputs;
                     if b.motion.selection != Some(key.cell)
                         || Revision::current(b).as_ref() != Some(&key.revision)
@@ -224,6 +230,9 @@ pub(super) fn controls(
                         return;
                     }
                     drop(drafts);
+                    if handle.focus_in_note(window, cx) {
+                        window.focus(&app.pane_focus(window), cx);
+                    }
                     *handle.storage_status.borrow_mut() = StorageStatus { saving: true, message: None };
                     let (path, key) = (path.clone(), key.clone());
                     cx.spawn(async move |app, cx| {

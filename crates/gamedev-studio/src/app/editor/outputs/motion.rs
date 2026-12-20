@@ -341,12 +341,17 @@ pub(super) fn view(
                 scope,
                 browser,
                 cx,
-                move |app, _, cx| {
+                move |app, window, cx| {
                     let motion = &mut app.editor.outputs.motion;
+                    let leaving_note = motion.selection != next
+                        && motion.notes.focus_in_note(window, cx);
                     motion.scrub = None;
                     motion.selection = next;
                     if next.is_none() {
                         motion.compare_start = false;
+                    }
+                    if leaving_note {
+                        window.focus(&app.pane_focus(window), cx);
                     }
                     cx.notify();
                 },
@@ -398,8 +403,14 @@ pub(super) fn view(
             scope,
             browser,
             cx,
-            move |app, _, cx| {
-                app.editor.outputs.motion.toggle_start(&compare);
+            move |app, window, cx| {
+                let motion = &mut app.editor.outputs.motion;
+                let previous = motion.selection;
+                let note_focused = motion.notes.focus_in_note(window, cx);
+                motion.toggle_start(&compare);
+                if note_focused && motion.selection != previous {
+                    window.focus(&app.pane_focus(window), cx);
+                }
                 cx.notify();
             },
         ));
