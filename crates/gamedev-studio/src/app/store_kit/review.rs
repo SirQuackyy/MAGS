@@ -85,7 +85,7 @@ impl MediaReview {
             .collect()
     }
 
-    pub(super) fn assets(&self, project: &Path) -> Result<Vec<studio_core::tool_preview::Asset>> {
+    fn assets(&self, project: &Path) -> Result<Vec<studio_core::tool_preview::Asset>> {
         let directory = self.stage.path().strip_prefix(project)?;
         Ok(self
             .files
@@ -95,6 +95,16 @@ impl MediaReview {
                 sha256: file.digest.clone(),
             })
             .collect())
+    }
+
+    pub(super) fn assets_for_selection(
+        &self, project: &Path, index: usize,
+    ) -> Result<Vec<studio_core::tool_preview::Asset>> {
+        let mut assets = self.assets(project)?;
+        ensure!(index < assets.len(), "The review selection is no longer available.");
+        let selected = assets.remove(index);
+        assets.insert(0, selected);
+        Ok(assets)
     }
 
     /// Copy just the files displayed in the review. Publish the completed directory in one rename.
@@ -154,6 +164,12 @@ mod tests {
         )
         .unwrap();
         assert!(!project.path().join("Marketing").exists());
+        let selected = review.assets_for_selection(project.path(), 1).unwrap();
+        assert!(selected[0].relative.ends_with("store/cover.png"));
+        assert!(selected[1].relative.ends_with("clips/preview.gif"));
+        assert!(review.assets_for_selection(project.path(), 2).is_err());
+        let unselected = review.assets_for_selection(project.path(), 0).unwrap();
+        assert_eq!(selected[0].sha256, unselected[1].sha256);
         fs::write(&cover, b"other").unwrap();
         assert!(review
             .export(project.path())

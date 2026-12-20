@@ -71,6 +71,7 @@ impl StudioApp {
             Tab::SurfaceAudio => Some(self.surface_dock_preview(&scope, cx)),
             Tab::Terrain => Some(self.terrain_dock_preview(&scope, cx)),
             Tab::SceneDressing => Some(self.dressing_dock_preview(&scope, cx)),
+            Tab::StoreKit => Some(self.store_kit_dock_preview(&scope, cx)),
             _ => None,
         };
         let links = links::panel(&scope, &e.tool_list, preview.is_none(), cx);

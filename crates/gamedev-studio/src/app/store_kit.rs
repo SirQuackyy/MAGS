@@ -5,7 +5,7 @@
 
 mod review;
 
-use super::StudioApp;
+use super::{editor::PreviewScope, StudioApp};
 use review::MediaReview;
 use std::sync::{Arc, Weak};
 use studio_core::engine::Studio;
@@ -383,6 +383,64 @@ impl StudioApp {
         .detach();
     }
 
+    fn inspect_store_kit_item(
+        &mut self,
+        shown: &Weak<MediaReview>,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(studio) = self.backend.studio() else { return };
+        if !self.owns_store_kit(&studio, self.backend.project_generation())
+            || self.output_root().as_deref() != Some(studio.paths.root.as_path())
+        {
+            return;
+        }
+        let Some(review) = self.store_kit.review.as_ref()
+            .filter(|review| shown.ptr_eq(&Arc::downgrade(review)))
+        else {
+            return;
+        };
+        if let Ok(assets) = review.assets_for_selection(&studio.paths.root, index) {
+            self.inspect_saved_capture(assets, "Store kit preview", cx);
+        }
+    }
+
+    pub(in crate::app) fn store_kit_dock_preview(
+        &self,
+        scope: &PreviewScope,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let review = self.backend.studio()
+            .filter(|studio| self.owns_store_kit(studio, self.backend.project_generation()))
+            .and(self.store_kit.review.as_ref());
+        let panel = div().flex().flex_col().min_w_0().gap_1().text_xs();
+        let Some(review) = review else {
+            return panel.text_color(rgb(MUTED))
+                .child("Open Store kit controls to prepare local screenshots, store art or a trailer.");
+        };
+        let rows = review.paths();
+        let shown = Arc::downgrade(review);
+        let mut panel = panel
+            .child(div().text_color(rgb(TEXT)).child(review.label.clone()))
+            .child(div().text_color(rgb(MUTED)).child(format!(
+                "{} staged for review", rows.len()
+            )));
+        for (index, path) in rows.iter().enumerate() {
+            let Some(name) = path.file_name() else { continue };
+            let scope = scope.clone();
+            let shown = shown.clone();
+            panel = panel.child(div().flex().items_center().min_w_0().gap_1()
+                .child(div().flex_1().truncate().child(name.to_string_lossy().into_owned()))
+                .child(button(("store-dock-inspect", index), "Inspect", ACCENT)
+                    .on_click(cx.listener(move |app, _, w, cx| {
+                        if scope.current(app, w, cx) {
+                            app.inspect_store_kit_item(&shown, index, cx);
+                        }
+                    }))));
+        }
+        panel
+    }
+
     pub(super) fn store_kit_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let desk = self.nav.sections.clone();
         let Some(studio) = self.backend.studio() else {
@@ -437,18 +495,13 @@ impl StudioApp {
                         cx.notify();
                     }))));
             }
-            let assets = review.assets(&root).ok();
             let mut variants = div().flex().flex_wrap().gap_1();
             for (index, path) in paths.iter().enumerate() {
                 let label = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-                let item = if let Some(assets) = assets.as_ref().filter(|_| self.editor_visible()) {
-                    let mut assets = assets.clone();
-                    let selected = assets.remove(index);
-                    assets.insert(0, selected);
+                let item = if self.editor_visible() {
+                    let shown = Arc::downgrade(review);
                     button(("sk-review-item", index as u64), label, MUTED).on_click(cx.listener(move |app, _, _, cx| {
-                        if app.backend.studio().is_some_and(|studio| app.owns_store_kit(&studio, generation)) {
-                            app.inspect_saved_capture(assets.clone(), "Store kit preview", cx);
-                        }
+                        app.inspect_store_kit_item(&shown, index, cx);
                     }))
                 } else {
                     let path = path.clone();
