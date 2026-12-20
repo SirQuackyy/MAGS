@@ -4,7 +4,7 @@
 
 mod extract;
 
-use super::StudioApp;
+use super::{editor::PreviewScope, StudioApp};
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
 use gpui::{div, prelude::*, rgb, Context, Entity, SharedString};
 use std::collections::BTreeMap;
@@ -25,6 +25,7 @@ pub struct L10nUi {
     settings: L10nSettings,
     pending: Pending,
     loaded_ms: i64,
+    dock_choice: Option<(String, usize)>,
     project_generation: Option<u64>,
     reviews: BTreeMap<String, LocaleReview>,
     review_busy: bool,
@@ -42,6 +43,144 @@ fn input(cx: &mut Context<StudioApp>, placeholder: &str, value: String) -> Entit
 }
 
 impl StudioApp {
+    pub(in crate::app) fn localization_dock_preview(
+        &self,
+        scope: &PreviewScope,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
+        let message = |text: String| div().text_xs().text_color(rgb(MUTED)).child(text);
+        let mut panel = div().flex().flex_col().gap_2();
+        let ui = &self.l10n_ui;
+        let generation = self.backend.project_generation();
+        if ui.project_generation != Some(generation) || self.backend.studio().is_none() {
+            return panel.child(message(
+                "Open Localization controls to load this project’s proposals.".into(),
+            ));
+        }
+        let locales = ui.pending.locales();
+        let Some(locale) = ui
+            .dock_choice
+            .as_ref()
+            .map(|(locale, _)| locale)
+            .filter(|locale| locales.contains_key(*locale))
+            .or_else(|| locales.keys().next())
+        else {
+            return panel.child(message(
+                "No proposals in the last loaded review queue.".into(),
+            ));
+        };
+        let mut locale_bar = div().flex().flex_wrap().gap_1();
+        for (index, (candidate, (count, flagged))) in locales.iter().enumerate() {
+            let scope = scope.clone();
+            let candidate = candidate.clone();
+            let selected = locale == &candidate;
+            locale_bar = locale_bar.child(
+                button(
+                    ("l10n-dock-locale", index),
+                    format!("{candidate} · {count}"),
+                    if selected { ACCENT } else { MUTED },
+                )
+                .on_click(cx.listener(move |app, _, w, cx| {
+                    if scope.current(app, w, cx)
+                        && app.l10n_ui.project_generation == Some(generation)
+                        && !app.l10n_ui.pending.for_locale(&candidate).is_empty()
+                    {
+                        app.l10n_ui.dock_choice = Some((candidate.clone(), 0));
+                        cx.notify();
+                    }
+                })),
+            );
+            if selected && *flagged > 0 {
+                locale_bar = locale_bar.child(chip(format!("{flagged} flagged"), WARN));
+            }
+        }
+        let mut rows = ui.pending.for_locale(locale);
+        rows.sort_by_key(|proposal| proposal.flags.is_empty());
+        let count = rows.len();
+        let requested = ui
+            .dock_choice
+            .as_ref()
+            .filter(|(picked, _)| locale == picked)
+            .map_or(0, |(_, pos)| *pos);
+        let pos = requested.min(count.saturating_sub(1));
+        let Some(p) = rows.get(pos) else {
+            return panel;
+        };
+        let mut nav = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .child(message(format!(
+                "{} of {count} · Last loaded proposals",
+                pos + 1
+            )));
+        for (label, target) in [
+            ("Previous", pos.checked_sub(1)),
+            ("Next", (pos + 1 < count).then_some(pos + 1)),
+        ] {
+            let Some(target) = target else {
+                nav = nav.child(message(label.into()));
+                continue;
+            };
+            let choice = ui.dock_choice.clone();
+            let active_row = (**p).clone();
+            let target_row = (*rows[target]).clone();
+            let locale = locale.clone();
+            let scope = scope.clone();
+            nav = nav.child(button(("l10n-dock-nav", target), label, ACCENT).on_click(
+                cx.listener(move |app, _, w, cx| {
+                    if !scope.current(app, w, cx)
+                        || app.l10n_ui.project_generation != Some(generation)
+                    {
+                        return;
+                    }
+                    let ui = &mut app.l10n_ui;
+                    if ui.dock_choice != choice {
+                        return;
+                    }
+                    let mut current = ui.pending.for_locale(&locale);
+                    current.sort_by_key(|proposal| proposal.flags.is_empty());
+                    if current.get(pos).copied() == Some(&active_row)
+                        && current.get(target).copied() == Some(&target_row)
+                    {
+                        ui.dock_choice = Some((locale.clone(), target));
+                        cx.notify();
+                    }
+                }),
+            ));
+        }
+        let sample = |label: &str, text: &str| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .rounded_md()
+                .p_2()
+                .bg(rgb(PANEL2))
+                .child(message(label.to_owned()))
+                .child(div().text_sm().text_color(rgb(TEXT)).child(text.to_owned()))
+        };
+        panel = panel
+            .child(locale_bar)
+            .child(nav)
+            .child(message(format!(
+                "{} / {} · {}",
+                p.collection, p.key, p.origin
+            )))
+            .child(sample(
+                &format!("Source · {}", ui.settings.source),
+                &p.source,
+            ))
+            .child(sample(&format!("Proposed · {locale}"), &p.text))
+            .children(
+                p.flags
+                    .iter()
+                    .map(|flag| div().text_xs().text_color(rgb(WARN)).child(flag.clone())),
+            );
+        panel
+    }
+
     fn refresh_l10n(&mut self, force: bool, cx: &mut Context<Self>) {
         let generation = self.backend.project_generation();
         if self.l10n_ui.project_generation != Some(generation) {
@@ -59,7 +198,11 @@ impl StudioApp {
             self.l10n_ui.source = Some(input(cx, "Source locale (en)", st.source.clone()));
         }
         self.l10n_ui.settings = st;
-        self.l10n_ui.pending = s.l10n_pending();
+        let pending = s.l10n_pending();
+        if self.l10n_ui.pending != pending {
+            self.l10n_ui.dock_choice = None;
+        }
+        self.l10n_ui.pending = pending;
     }
 
     fn decide_locale_review(&mut self, locale: &str, accept: bool, generation: u64, cx: &mut Context<Self>) {
