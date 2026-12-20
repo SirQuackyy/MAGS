@@ -1310,6 +1310,7 @@ impl Editor {
                             self.mesh_snap = Default::default();
                         } else if let Operation::Objects(args) = &op {
                             self.mesh_snap_receipt(args, None);
+                            self.refresh_console_after_mesh_snap();
                         }
                         return;
                     }
@@ -1393,6 +1394,7 @@ impl Editor {
                         ) {
                             self.object("snapshot", json!({}));
                         }
+                        self.refresh_console_after_mesh_snap();
                     }
                     Operation::Console => {
                         self.search.fresh_console();

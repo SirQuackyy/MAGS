@@ -81,6 +81,7 @@ pub(super) struct MeshSnap {
     destination: Destination,
     constraint: Constraint,
     gesture: Option<Gesture>,
+    pub(super) console_after_cancel: bool,
     pub(super) vertex_latched: bool,
     pub(super) vertex_key: Option<String>,
 }
@@ -92,6 +93,7 @@ impl Default for MeshSnap {
             destination: Destination::Surface,
             constraint: Constraint::Axis(1),
             gesture: None,
+            console_after_cancel: false,
             vertex_latched: false,
             vertex_key: None,
         }
@@ -322,8 +324,21 @@ impl Editor {
     }
 
     pub(super) fn can_leave_mesh_snap_for_panel(&self, command: Command) -> bool {
-        matches!(command, Command::Panel(Panel::Hierarchy | Panel::Inspector | Panel::Project))
+        matches!(
+            command,
+            Command::Panel(Panel::Hierarchy | Panel::Inspector | Panel::Project | Panel::Console)
+                | Command::Console
+        )
             && self.mesh_snap.gesture.as_ref().is_some_and(|gesture| gesture.step != Step::Applying)
+    }
+
+    pub(super) fn refresh_console_after_mesh_snap(&mut self) {
+        if !self.busy && !self.mesh_snap.owns_input()
+            && std::mem::take(&mut self.mesh_snap.console_after_cancel)
+            && self.panel == Panel::Console
+        {
+            self.send(Operation::Console);
+        }
     }
 
     fn mesh_snap_invalidated(&self, g: &Gesture) -> Option<&'static str> {
@@ -802,9 +817,10 @@ mod tests {
         let (mut editor, commands) = active_review();
         editor.refresh_mesh_snap();
         assert!(commands.is_empty() && editor.mesh_snap.owns_input());
-        for panel in [Panel::Hierarchy, Panel::Inspector, Panel::Project] {
+        for panel in [Panel::Hierarchy, Panel::Inspector, Panel::Project, Panel::Console] {
             assert!(editor.can_leave_mesh_snap_for_panel(Command::Panel(panel)));
         }
+        assert!(editor.can_leave_mesh_snap_for_panel(Command::Console));
         assert!(!editor.can_leave_mesh_snap_for_panel(Command::Panel(Panel::Scene)));
         assert!(!editor.can_leave_mesh_snap_for_panel(Command::Play));
 
@@ -818,6 +834,40 @@ mod tests {
         assert_eq!(args["action"], "cancel");
         assert_eq!(args["gesture"], "gesture");
         assert!(commands.is_empty());
+    }
+
+    #[test]
+    fn console_refresh_waits_for_snap_cancel_and_respects_current_focus() {
+        for still_in_console in [true, false] {
+            let (mut editor, commands) = active_review();
+            let gesture = editor.mesh_snap.gesture.as_mut().unwrap();
+            gesture.step = Step::ReadingTarget;
+            editor.busy = true;
+            editor.panel = Panel::Console;
+            editor.mesh_snap.console_after_cancel = true;
+
+            editor.refresh_mesh_snap();
+            editor.refresh_console_after_mesh_snap();
+            assert!(commands.is_empty());
+            editor.received(Reply::Result(
+                Operation::Objects(json!({"action":"snapQuery"})),
+                Ok(json!({})),
+                Instant::now(),
+            ));
+            let (cancel, start) = commands.try_recv().unwrap();
+            assert!(matches!(&cancel, Operation::Objects(args) if args["action"] == "cancel"));
+            assert!(commands.is_empty());
+
+            if !still_in_console {
+                editor.panel = Panel::Project;
+            }
+            editor.received(Reply::Result(cancel, Ok(json!({})), start));
+            if still_in_console {
+                assert!(matches!(commands.try_recv().unwrap().0, Operation::Console));
+            }
+            assert!(commands.is_empty());
+            assert!(!editor.mesh_snap.console_after_cancel);
+        }
     }
 
     #[test]

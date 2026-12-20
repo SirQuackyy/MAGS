@@ -1459,7 +1459,13 @@ impl StudioApp {
                     e.search.clear();
                 }
                 e.lower = Panel::Console;
-                e.send(Operation::Console);
+                if e.mesh_snap.owns_input() {
+                    e.mesh_snap.console_after_cancel = true;
+                    e.refresh_mesh_snap();
+                    e.refresh_console_after_mesh_snap();
+                } else {
+                    e.send(Operation::Console);
+                }
             }
             Command::Traverse(reverse) => {
                 // Palette submission first returns focus to the root. Wait
