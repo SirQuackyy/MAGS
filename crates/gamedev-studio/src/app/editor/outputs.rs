@@ -168,6 +168,18 @@ impl Item {
             })
         })
     }
+    fn recorded_comparison(&self) -> Option<(&'static str, &'static str)> {
+        use studio_core::tool_preview::Kind;
+        self.expected_sha.as_ref()?;
+        [
+            (Kind::TextureTileable, "Texture seam repair", "Source left · Repair right · 2 × 2 repeats"),
+            (Kind::TextureUpscale, "Texture upscale", "Source left · Upscale right"),
+            (Kind::LevelSketch, "Level sketch", "Source left · Interpreted tiles right"),
+        ]
+        .into_iter()
+        .find(|(kind, _, _)| self.source == kind.source())
+        .map(|(_, title, caption)| (title, caption))
+    }
     fn preview_title(&self) -> String {
         let name = self.name();
         let Some(r) = self.review.as_deref() else {
@@ -3067,20 +3079,27 @@ impl StudioApp {
                 })
                 .into_any_element()
         };
+        let comparison_heading = entry.and_then(Item::recorded_comparison);
+        let heading_title = if b.vfx_playback.is_some() {
+            "VFX playback".to_owned()
+        } else if let Some((index, sheet)) = selected.zip(sheets).and_then(|(i, layouts)| {
+            layouts.get(i).map(|layout| (i, layout))
+        }) {
+            motion::title(index, sheet)
+        } else if let Some((name, _)) = comparison_heading {
+            name.to_owned()
+        } else {
+            entry.map(Item::preview_title).unwrap_or(title)
+        };
         let mut heading = row().tab_group().px_3().h(px(44.)).flex_none().child(
             div()
+                .flex()
+                .flex_col()
                 .min_w_0()
                 .flex_1()
-                .truncate()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(if b.vfx_playback.is_some() {
-                    "VFX playback".to_owned()
-                } else if let Some((index, sheet)) = selected.zip(sheets).and_then(|(i, layouts)| {
-                    layouts.get(i).map(|layout| (i, layout))
-                }) {
-                    motion::title(index, sheet)
-                } else {
-                    entry.map(Item::preview_title).unwrap_or(title)
+                .child(div().truncate().font_weight(gpui::FontWeight::SEMIBOLD).child(heading_title))
+                .when_some(comparison_heading, |header, (_, caption)| {
+                    header.child(label(caption).truncate())
                 }),
         );
         if let Some(sha) = motion::model_revision(b).filter(|_| !b.loading && b.error.is_none()) {
@@ -3498,6 +3517,31 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn comparison_labels_belong_to_managed_results() {
+        use studio_core::tool_preview::Kind;
+
+        let mut item = Item {
+            root: PathBuf::new(),
+            rel: "01-source-and-repair.png".into(),
+            source: Kind::TextureTileable.source(),
+            review: None,
+            expected_sha: None,
+        };
+        assert_eq!(item.recorded_comparison(), None);
+        item.expected_sha = Some("verified digest".into());
+        assert_eq!(
+            item.recorded_comparison(),
+            Some(("Texture seam repair", "Source left · Repair right · 2 × 2 repeats"))
+        );
+        item.source = Kind::TextureUpscale.source();
+        assert_eq!(item.recorded_comparison(), Some(("Texture upscale", "Source left · Upscale right")));
+        item.source = Kind::LevelSketch.source();
+        assert_eq!(item.recorded_comparison(), Some(("Level sketch", "Source left · Interpreted tiles right")));
+        item.source = Kind::ImageGenerate.source();
+        assert_eq!(item.recorded_comparison(), None);
+    }
+
     #[test]
     fn linked_and_unsubmitted_files_cannot_become_review_items() {
         let d = tempfile::tempdir().unwrap();
