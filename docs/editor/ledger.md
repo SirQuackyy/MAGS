@@ -3397,7 +3397,7 @@ The signed P226 Mac payload passed 1,100 locked Rust desktop tests and all 396 G
 
 ### Recheck Review focus on the signed Mac app · P229 and P231
 
-P229 tested product `eb475b8cc4155a70746b6b8c76a6632ceafaf4bf`. Native input saved the pose note and opened Loop ends. Escape still left Review open after clicking its canvas and in the no-note case. A second native input driver reproduced the issue. P231 tested `b6e789f0e4dde7331043dbb432078d397961ac82`. Opening Preview motion beside Scene kept Scene visible, but an immediate Escape also left Review open before entering a note. See `pass100/motion-focus-p229/{payload.json,native-save.log,loop.png,return.png}` and `pass100/motion-focus-p231/{payload.json,native-start.log,start-open.png,start-return.png}`. The window capture change in P234 remains under native verification.
+P229 tested product `eb475b8cc4155a70746b6b8c76a6632ceafaf4bf`. Native input saved the pose note and opened Loop ends. Escape still left Review open after clicking its canvas and in the no-note case. A second native input driver reproduced the issue. P231 tested `b6e789f0e4dde7331043dbb432078d397961ac82`. Opening Preview motion beside Scene kept Scene visible, but an immediate Escape also left Review open before entering a note. See `pass100/motion-focus-p229/{payload.json,native-save.log,loop.png,return.png}` and `pass100/motion-focus-p231/{payload.json,native-start.log,start-open.png,start-return.png}`. P234 verified the fix with signed native input.
 
 ### Reconcile the compiled tool inventory · P230
 
@@ -3406,3 +3406,17 @@ The compiled MCP listed 191 tool IDs, 66 stable desktop destinations, eight role
 ### Run four specialist tools directly with Codex offline · P232
 
 Six role-scoped MCP calls ran with network access denied. Terrain reproduced its map and statistics for the same seed, then produced a different map for a different seed. Accessibility returned a color-vision comparison from a saved image with live capture and report writing disabled. Model Audit reported two clips from the exact GLB and checked it against the configured budget. Localization detected two strings in a disposable UXML file without writing a report. Source hashes matched before and after. See `pass100/tool-output-p232/{verified.json,run.log,island.png,accessibility.png}`. Native handoff from a managed Accessibility event is a separate check.
+
+### Archive exact Accessibility comparison pixels · P233
+
+Product `c9fa455f693c435fc435261173b6c76ebf4dc2f2` added a bounded, typed Workflow preview and uses the same encoded PNG for the inline result and its managed receipt. Locked core verification at the P236 source passed all ten preview tests. The original test expected receipt resolution to reread image data. The corrected test verifies recorded metadata and scoped access. Review verifies the file bytes separately. The first signed Mac fixture was blocked by the replay's allowed event IDs before it opened Review. See `pass100/accessibility-preview-p233/{targeted.log,targeted-retry.log,workflow/input.log}`. The P237 build includes the fixture correction.
+
+### Return from the animation sheet with native Escape · P234
+
+Product `120d8c0264029649910a13652d417c224fcd1301` and signed Mac executable SHA-256 `b53a531149c89df77e9bb93fc694760e4a3dc18033daa8e692f7d913dcb19886`. Three native replays returned to the selected GLB using Escape immediately after opening, after saving a note and comparing Loop ends, and after a process restart. Escape in the note field kept Review open. The saved side pose at 0.750 s returned after restart with the matching model and sheet digests. Each exit released temporary sheets. The fixture Git revision and asset hashes matched, and no approval or workflow rows were added. Scene displayed a saved capture and the sheet was rendered locally on CPU. See `pass100/review-window-p234/{verified.json,loop.png,note-escape.png,reopened-note.png,return.png}`.
+
+### Compare the source drawing with the resulting tiles · P235–P237
+
+Products `e6fc4e3d` and `df6af57b` use one decoded image and the final mapped grid to generate the comparison. A managed result can reopen its bounded, role-scoped PNG from the original Workflow event. The editor-lab suite ran 815 cases with one skip. See `pass100/sketch-comparison-p235/editor-lab.log`.
+
+Product `866b6a8bffb13b76609cb82caada39616851c125` adds a source snapshot and final mapped grid to direct Sketch Level import. It uses the proposal builder for preview and Apply, so connected marker blobs preview as the single marker the editor will create. Changing projects or sketches retires the import. An image selection pending during that change cannot enter the new project. Applying to an existing sketch uses its existing single-Undo operation. A test covers replacing the original image after import, marker consolidation and Undo. Signed Mac build, specialist end-to-end checks and direct native input are pending. See `pass100/sketch-direct-p237/build.log`. Checklist coverage stays at 129 of 175 while the enclosing preview and animation action groups remain open.

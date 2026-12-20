@@ -100,11 +100,11 @@ Start from layout specification or seed. Keep playable grid, spawn points and ro
 
 #### Sketch level · `sketch-level`
 
-Start from sketch or reference map. Keep editable silhouette and generated blockout in view. Inspector covers scale, grid, anchors and bounds.
+Start from a hand drawing or reference map. Direct import keeps a snapshot of the selected drawing beside the final mapped tiles, with color mapping controls and an explicit Apply. Workflow retains the tool's original comparison for later review. The saved level and Unity blockout remain distinct results.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
-| `level_sketch` | Source overlay with scale and blockout comparison → Levels |
+| `level_sketch` | Source and actual mapped tiles → Sketch Editor or original Workflow event. Native import and handoff pending. Scale overlay and Unity blockout comparison remain open. |
 
 #### Terrain · `terrain`
 
