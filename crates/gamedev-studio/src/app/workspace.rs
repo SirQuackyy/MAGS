@@ -371,7 +371,13 @@ impl StudioApp {
                         .when(!st.exists, |d| d.child(chip("folder missing", ERR)))
                         .child(div().flex_1())
                         .when(!st.active && st.exists, |d| {
-                            d.child(primary(("ws-open", i as u64), "Switch", ACCENT).on_click(cx.listener(move |this, _, _, cx| this.workspace_switch(r2.clone(), cx))))
+                            let editor = self.editor_visible();
+                            let title = if editor && !st.loaded { "Open" } else { "Switch" };
+                            d.when_some(project_home::setup_blocker(st).filter(|_| editor), |d, blocker| {
+                                d.child(chip(blocker, WARN))
+                            })
+                            .child(primary(("ws-open", i as u64), title, ACCENT)
+                                .on_click(cx.listener(move |this, _, _, cx| this.workspace_switch(r2.clone(), cx))))
                         })
                         .when(st.loaded && !st.active, |d| {
                             d.child(button(("ws-close", i as u64), "Close", MUTED).on_click(cx.listener(move |this, _, _, cx| {
@@ -404,7 +410,7 @@ impl StudioApp {
                         .gap_1()
                         .child(chip(st.unity_version.clone().map(|v| format!("Unity {v}")).unwrap_or_else(|| "no Unity project".into()), MUTED))
                         .child(chip(if st.bridge_online { "Editor online" } else { "Editor closed" }, if st.bridge_online { OK } else { MUTED }))
-                        .when(!st.initialized && st.exists, |d| d.child(chip("not initialized", WARN)))
+                        .when(!st.initialized && st.exists && (!self.editor_visible() || st.active), |d| d.child(chip("not initialized", WARN)))
                         .when(st.running_agents > 0, |d| d.child(chip(format!("{} agent(s) running", st.running_agents), OK)))
                         .when(st.open_gates > 0, |d| d.child(chip(format!("{} blueprint(s) to approve", st.open_gates), WARN)))
                         .when(st.pending_reviews > 0, |d| d.child(chip(format!("{} asset(s) to review", st.pending_reviews), WARN)))

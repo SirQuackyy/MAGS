@@ -20,6 +20,19 @@ fn recent_title(entry: &ProjectStatus, statuses: &[ProjectStatus]) -> String {
     entry.name.clone()
 }
 
+pub(super) fn setup_blocker(entry: &ProjectStatus) -> Option<&'static str> {
+    if !entry.exists {
+        return Some("Folder missing");
+    }
+    if entry.unity_version.is_none() {
+        return Some("Unity version file missing");
+    }
+    if !entry.initialized {
+        return Some("Studio setup needed");
+    }
+    None
+}
+
 impl StudioApp {
     #[cfg(debug_assertions)]
     pub(in crate::app) fn home_lab_empty(&self) -> bool {
@@ -47,6 +60,12 @@ impl StudioApp {
             .backend
             .studio()
             .filter(|s| self.workspace_ui.owns_draft(s));
+        let active = owner.as_ref().and_then(|studio| {
+            self.workspace_ui
+                .statuses
+                .iter()
+                .find(|status| status.active && status.loaded && status.root == studio.paths.root)
+        });
         let current = self.project_scene_label();
         let old = owner
             .as_ref()
@@ -108,6 +127,18 @@ impl StudioApp {
                         })))
                 }))
             .child(div().text_xs().text_color(rgb(MUTED)).child(scene))
+            .when_some(owner.as_ref().map(|_| self.workspace_repository_labels()), |d, (branch, details)| {
+                d.child(div().flex().flex_wrap().items_center().gap_1()
+                    .child(div().text_xs().text_color(rgb(TEXT)).child(branch))
+                    .child(div().text_xs().text_color(rgb(MUTED)).child(details)))
+            })
+            .when_some(active, |d, status| {
+                let work = format!(
+                    "{} running · {} plans to approve · {} assets to review",
+                    status.running_agents, status.open_gates, status.pending_reviews
+                );
+                d.child(div().text_xs().text_color(rgb(MUTED)).child(work))
+            })
             .child(div().flex().flex_wrap().gap_1()
                 .child(jump("resume-scene","Scene",Command::Panel(Panel::Scene),cx))
                 .child(jump("resume-queue","Backlog",Command::Page(Tab::Backlog),cx))
@@ -226,7 +257,8 @@ impl StudioApp {
                     }
                 };
                 let keyboard = switch.clone();
-                let control = button(("recent-switch", index as u64), "Switch", ACCENT)
+                let title = if loaded { "Switch" } else { "Open" };
+                let control = button(("recent-switch", index as u64), title, ACCENT)
                     .tab_index(0)
                     .focus(|style| style.border_color(rgb(TEXT)))
                     .on_click(cx.listener(move |app, _, w, cx| switch(app, w, cx)))
@@ -258,7 +290,13 @@ impl StudioApp {
                             card.id(("recent-label", index as u64))
                                 .tooltip(crate::app::perf::tip(tooltip)),
                         )
-                        .child(control),
+                        .child(
+                            div().flex().flex_col().items_end().gap_1()
+                                .child(control)
+                                .when_some(setup_blocker(status), |d, blocker| {
+                                    d.child(div().text_xs().text_color(rgb(WARN)).child(blocker))
+                                }),
+                        ),
                 );
             }
         }
