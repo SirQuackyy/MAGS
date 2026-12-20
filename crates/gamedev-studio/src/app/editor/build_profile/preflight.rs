@@ -150,6 +150,7 @@ pub(in crate::app::editor) struct Profile {
     pub(super) follow_issue: bool,
     pub(super) scope: Option<Scope>,
     pub(super) detail: Detail,
+    pub(super) dock_view: (Detail, usize),
     pub(super) request: Option<Arc<()>>,
     pub(super) report: Option<Report>,
     pub(super) issue: Option<Issue>,

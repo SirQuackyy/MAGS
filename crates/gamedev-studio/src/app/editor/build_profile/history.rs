@@ -342,6 +342,27 @@ impl StudioApp {
                 self.editor.repo.as_ref().and_then(|r| r.head.as_deref()),
             );
         }
+        self.display_build_receipt(panel, check)
+    }
+
+    pub(super) fn cached_build_receipt(&self, owner: &Arc<Studio>, target: BuildTarget) -> Div {
+        let check = self
+            .editor
+            .profile_check
+            .build_log
+            .as_ref()
+            .filter(|check| check.current(owner, target));
+        let panel = div().flex().flex_col().gap_1();
+        match check {
+            Some(check) if check.result.is_some() => self.display_build_receipt(panel, Some(check)),
+            Some(_) => panel.child(label("Reading the last build…")),
+            None => panel.child(label(
+                "Open Build Profiles controls to inspect the last build.",
+            )),
+        }
+    }
+
+    fn display_build_receipt(&self, panel: Div, check: Option<&Read>) -> Div {
         let Some(check) = check else { return panel };
         if check.signal != signal(self) {
             return panel

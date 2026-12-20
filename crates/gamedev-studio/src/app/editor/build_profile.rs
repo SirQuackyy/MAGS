@@ -233,6 +233,151 @@ impl StudioApp {
         actions
     }
 
+    pub(super) fn build_profile_dock_preview(
+        &self,
+        dock: &PreviewScope,
+        cx: &Context<Self>,
+    ) -> Div {
+        let Some(owner) = self
+            .backend
+            .studio()
+            .filter(|owner| self.ship.loaded_for.as_ref() == Some(&owner.paths.root))
+        else {
+            return div().child(label(
+                "Open Build Profiles controls to load this project's target.",
+            ));
+        };
+        let Some(target) = self.ship.target else {
+            return div().child(label("Choose a target in Build Profiles controls."));
+        };
+        let e = &self.editor;
+        let profile = &e.profile_check;
+        let facts = self.profile_facts(cx, target);
+        let remote = facts.as_ref().is_some_and(diagnostics::Facts::remote);
+        let scope = self.current_profile_scope();
+        let report = profile
+            .report
+            .as_ref()
+            .filter(|_| scope.is_some() && scope == profile.scope);
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(target_title(target)),
+            )
+            .child(label(if remote {
+                "Configured runner · Last recorded probe"
+            } else {
+                "Local Unity"
+            }));
+
+        let (section, page) = profile.dock_view;
+        let control = |id: &'static str, text: String, next: (Detail, usize), color: u32| {
+            let dock = dock.clone();
+            let expected = Arc::downgrade(&owner);
+            let scope = scope.clone();
+            let app = cx.weak_entity();
+            crate::widgets::button(id, text, color).on_click(move |_, window, cx| {
+                let _ = app.update(cx, |app, cx| {
+                    if dock.current(app, window, cx)
+                        && app.ship.target == Some(target)
+                        && app.editor.profile_check.dock_view == (section, page)
+                        && app
+                            .backend
+                            .studio()
+                            .is_some_and(|studio| expected.ptr_eq(&Arc::downgrade(&studio)))
+                        && scope == app.current_profile_scope()
+                    {
+                        app.editor.profile_check.dock_view = next;
+                        cx.notify();
+                    }
+                });
+            })
+        };
+        let issue = facts
+            .as_ref()
+            .and_then(|f| f.issue(target))
+            .or_else(|| report.and_then(|report| first_issue(report, target)));
+        if let Some(Blocker(detail, page, reason)) = issue {
+            panel = panel.child(control("dock-build-blocker", reason, (detail, page), WARN));
+        }
+
+        let mut views = row().flex_wrap();
+        for (id, title, detail) in [
+            ("dock-build-receipt", "Last build", Detail::Summary),
+            ("dock-build-scenes", "Scenes", Detail::Scenes),
+            ("dock-build-support", "Support", Detail::Support),
+            ("dock-build-signing", "Signing", Detail::Signing),
+        ] {
+            views = views.child(control(
+                id,
+                title.into(),
+                (detail, 0),
+                if section == detail { ACCENT } else { MUTED },
+            ));
+        }
+        let content = match section {
+            Detail::Summary => div()
+                .child(field("Player format", architecture(target).into(), 0xd5dce8))
+                .child(self.cached_build_receipt(&owner, target)),
+            Detail::Support => {
+                let status = match report {
+                    Some(report) if report.module => "Supported by attached Editor",
+                    Some(_) => "Missing in attached Editor",
+                    None => "Unchecked",
+                };
+                let details = div()
+                    .child(field("Build support", status.into(), 0xd5dce8))
+                    .child(field("License", "Unverified".into(), MUTED));
+                match &facts {
+                    Some(facts) => facts.support(details),
+                    None => details,
+                }
+            }
+            Detail::Signing if target == BuildTarget::Android => match &facts {
+                Some(facts) => facts.signing(),
+                None => div().child(label("Open Build Profiles controls to inspect saved signing settings.")),
+            },
+            Detail::Signing => div().child(field("Signing", "Unverified".into(), MUTED)),
+            Detail::Scenes => match report {
+                Some(report) => {
+                    let last = report.scenes.len().saturating_sub(1) / PAGE_SIZE;
+                    let page = page.min(last);
+                    let mut content = div().child(label(format!(
+                        "{} enabled · {} disabled · Last check", report.scenes.len(), report.disabled,
+                    )));
+                    for (index, scene) in report.scenes.iter().enumerate().skip(page * PAGE_SIZE).take(PAGE_SIZE) {
+                        let status = if !scene.found { "Missing" } else if scene.dirty { "Unsaved" }
+                            else if index == 0 { "Entry" } else { "Found" };
+                        let path = if scene.path.is_empty() { "Unresolved scene" } else { &scene.path };
+                        content = content.child(row().child(label(format!("#{index} · {status}")))
+                            .child(div().min_w_0().truncate().child(path.to_owned())));
+                    }
+                    if last > 0 {
+                        let mut pages = row().flex_wrap().child(label(format!("Page {} of {}", page + 1, last + 1)));
+                        if page > 0 {
+                            pages = pages.child(control("dock-build-prev", "Previous".into(), (Detail::Scenes, page - 1), MUTED));
+                        }
+                        if page < last {
+                            pages = pages.child(control("dock-build-next", "Next".into(), (Detail::Scenes, page + 1), MUTED));
+                        }
+                        content = content.child(pages);
+                    }
+                    content
+                }
+                None => div().child(label(if remote {
+                    "The runner builds committed scenes. Check the source and runner in Build Profiles."
+                } else {
+                    "Open Build Profiles controls and check the current scene order in Unity."
+                })),
+            },
+        };
+        panel.child(views).child(content)
+    }
+
     pub(in crate::app) fn build_profile_card(
         &self,
         selected: BuildTarget,
