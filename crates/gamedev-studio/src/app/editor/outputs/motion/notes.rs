@@ -276,7 +276,7 @@ mod tests {
 
 #[cfg(debug_assertions)]
 impl StudioApp {
-    pub(in crate::app) fn lab_motion_note_text(&self, cx: &App) -> Option<String> {
+    pub(in crate::app) fn lab_motion_note_text(&self, cx: &gpui::App) -> Option<String> {
         let browser = &self.editor.outputs;
         let revision = Revision::current(browser)?;
         let cell = browser.motion.selection?;

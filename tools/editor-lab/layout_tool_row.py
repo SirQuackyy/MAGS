@@ -1,9 +1,9 @@
 """Validate placement and routing for two distinct tool pages on one saved Studio layout."""
 from tool_drag import center, geometry, inside, need, valid_box
 
-SAVE = ("ctrl-k layouts enter tab end up up up escape escape tool-assets-toggle ctrl-shift-c "
+SAVE = ("ctrl-k layouts enter tab end up up-to-keep-tab up escape escape tool-assets-toggle ctrl-shift-c "
         "ctrl-f asset-query escape ctrl-5 ctrl-k layouts enter draft enter finish").split()
-REOPEN = ("ctrl-5 ctrl-shift-c tool-assets-toggle ctrl-k layouts enter tab end up up up up enter "
+REOPEN = ("ctrl-5 ctrl-shift-c tool-assets-toggle ctrl-k layouts enter tab end up up up-to-keep-tab up enter "
           "ctrl-k layouts enter tab end enter ctrl-k layouts enter enter finish").split()
 CHOICES = ["Window(Hierarchy, true)", "Window(GamePreview, true)", "Window(ScenePreview, true)"]
 MENU = {

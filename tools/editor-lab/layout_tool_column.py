@@ -6,7 +6,7 @@ from tool_drag import center, geometry, inside, need, valid_box
 SAVE = ("ctrl-shift-alt-j tool-assets-toggle ctrl-shift-alt-j ctrl-shift-c ctrl-f ctrl-shift-alt-j "
         "asset-query escape ctrl-5 column-narrow column-wide tool-column-toggle ctrl-shift-alt-j "
         "ctrl-k layouts enter draft enter finish").split()
-REOPEN = ("ctrl-5 ctrl-shift-c ctrl-k layouts enter tab end up up up up escape escape ctrl-k layouts "
+REOPEN = ("ctrl-5 ctrl-shift-c ctrl-k layouts enter tab end up up-to-keep-tab up up escape escape ctrl-k layouts "
           "enter tab down down down down down enter ctrl-k layouts enter tab end enter tool-column-toggle "
           "ctrl-k layouts enter enter finish").split()
 START = "Window(Hierarchy, true)"

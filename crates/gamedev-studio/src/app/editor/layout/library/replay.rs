@@ -372,6 +372,26 @@ async fn replay(this: gpui::WeakEntity<StudioApp>, cx: &mut gpui::AsyncApp) {
             state["active"] = json!(true);
             state["focus"] = json!(expected.label());
             println!("MAGS_LAYOUT {state}");
+            if step == "up-to-keep-tab" {
+                let Some(guard::Target::Menu(target @ moves::Move::KeepTab(..))) =
+                    tool_assets::expected(&phase, i + 1)
+                else {
+                    return Err("missing-keep-tab-plan");
+                };
+                let route = this.update(cx, |s, _| {
+                    let menu = s.editor.library.form.as_ref()?.moves.as_ref()?;
+                    let earlier = menu.entries.get(..menu.selected)?;
+                    let index = earlier.iter().rposition(|choice| *choice == target)?;
+                    Some(earlier[index..].iter().rev().copied().collect::<Vec<_>>())
+                }).ok().flatten().ok_or("missing-keep-tab-choice")?;
+                for choice in route {
+                    w.dispatch_keystroke(Keystroke::parse("up").unwrap(), cx);
+                    this.update(cx, |s, cx| {
+                        owner.ready(s, w, cx, guard::Target::Menu(choice), &phase, i)
+                    }).map_err(|_| "lost-owner")??;
+                }
+                return Ok(());
+            }
             if matches!(step, "column-narrow" | "column-wide") {
                 let width = if step == "column-narrow" { 1080. } else { 1310. };
                 w.resize(gpui::size(px(width), px(860.)));
