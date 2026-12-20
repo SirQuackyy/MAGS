@@ -2,6 +2,8 @@
 //! glossary + overflow check), a per-locale review queue with Accept / Reject, and a CSV round
 //! trip for human translators.
 
+mod extract;
+
 use super::StudioApp;
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
 use gpui::{div, prelude::*, rgb, Context, Entity, SharedString};
@@ -28,6 +30,7 @@ pub struct L10nUi {
     review_busy: bool,
     review_status: Option<String>,
     report: Option<L10nRunReport>,
+    extract: extract::ExtractUi,
 }
 
 fn input(cx: &mut Context<StudioApp>, placeholder: &str, value: String) -> Entity<TextInput> {
@@ -304,5 +307,6 @@ impl StudioApp {
                 .when_some(ui.review_status.clone(), |d, status| d.child(div().text_xs().text_color(rgb(TEXT)).child(status)))
                 .when(no_pending, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Nothing waiting for review.")))
                 .children(review))
+            .child(self.extraction_section(generation, cx))
     }
 }
