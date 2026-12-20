@@ -5,12 +5,7 @@ use studio_core::{timeline::Recorder, tool_preview, workspace::BackgroundPolicy}
 const EFFECT: &str = "SavedEmbers";
 const PREFAB: &str = "Assets/SavedEmbers.prefab";
 
-pub(super) fn enabled() -> bool {
-    matches!(
-        std::env::var("MAGS_WORKFLOW_RECORDED_CAPTURE").as_deref(),
-        Ok("1" | "cutscene" | "upscale" | "shader" | "terrain" | "motion" | "golden" | "accessibility" | "sketch")
-    )
-}
+pub(super) use crate::app::editor::routes::recorded_capture_enabled as enabled;
 
 fn kind() -> tool_preview::Kind {
     match std::env::var("MAGS_WORKFLOW_RECORDED_CAPTURE").as_deref() {

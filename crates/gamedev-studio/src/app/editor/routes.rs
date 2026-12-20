@@ -5,6 +5,14 @@ use crate::app::{nav, search};
 use gpui::Div;
 use std::sync::LazyLock;
 
+#[cfg(debug_assertions)]
+pub(in crate::app) fn recorded_capture_enabled() -> bool {
+    matches!(
+        std::env::var("MAGS_WORKFLOW_RECORDED_CAPTURE").as_deref(),
+        Ok("1" | "cutscene" | "upscale" | "shader" | "terrain" | "motion" | "golden" | "accessibility" | "sketch")
+    )
+}
+
 pub(in crate::app) fn title(tab: Tab) -> &'static str {
     match tab {
         Tab::Ship => "Build Profiles",
@@ -240,7 +248,7 @@ pub(in crate::app) fn measure_tool(
         | "motion-loop" | "motion-angle-second" | "motion-sample-fourth" | "motion-full-sheet" | "motion-sheet-canvas" | "motion-time-ruler"
         | "motion-loop-seam" | "mark-motion-note" | "jump-motion-note" | "save-motion-note")
         && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("workflow-tasks")
-        && matches!(std::env::var("MAGS_WORKFLOW_RECORDED_CAPTURE").as_deref(), Ok("1" | "cutscene" | "upscale" | "shader" | "terrain" | "motion" | "golden"));
+        && recorded_capture_enabled();
     #[cfg(debug_assertions)]
     let direct_shader = matches!(_name, "project-open-shader-preview" | "form-open" | "form-shader-material" | "form-shader-render"
         | "form-shader-baseline" | "form-shader-compare" | "refresh-output" | "shader-a" | "shader-wipe" | "shader-b"
