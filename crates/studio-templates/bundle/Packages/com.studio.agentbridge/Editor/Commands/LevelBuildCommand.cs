@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -121,9 +123,11 @@ namespace Studio.AgentBridge
                 throw new CliException("Unity reconnected. Review the level destination and try again.");
             var destination = CheckNewDestination(args);
             var layout = args["layout"] as JObject ?? throw new CliException("layout (object) is required");
-            string json = layout.ToString(Newtonsoft.Json.Formatting.Indented) + "\n";
-            if (System.Text.Encoding.UTF8.GetByteCount(json) > 1024 * 1024)
+            byte[] bytes = Encoding.UTF8.GetBytes(layout.ToString(Newtonsoft.Json.Formatting.Indented) + "\n");
+            if (bytes.Length > 1024 * 1024)
                 throw new CliException("layout exceeds the 1 MiB saved level limit");
+            using var sha = SHA256.Create();
+            string digest = BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
             var result = Build(new JObject
             {
                 ["layout"] = layout.DeepClone(),
@@ -137,8 +141,9 @@ namespace Studio.AgentBridge
                 throw new CliException("Unity did not save the new level scene. Inspect the current scene before retrying.");
             try
             {
-                PublishLayout(destination.Layout, json);
+                PublishLayout(destination.Layout, bytes);
                 result["layout"] = destination.Layout;
+                result["layoutSha256"] = digest;
             }
             catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is CliException)
             {
@@ -147,7 +152,7 @@ namespace Studio.AgentBridge
             return result;
         }
 
-        static void PublishLayout(string path, string json)
+        static void PublishLayout(string path, byte[] bytes)
         {
             RequireUnusedDestination(path);
             string folder = Path.GetDirectoryName(path).Replace('\\', '/');
@@ -157,8 +162,7 @@ namespace Studio.AgentBridge
             try
             {
                 using (var file = new FileStream(staged, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                using (var writer = new StreamWriter(file, new System.Text.UTF8Encoding(false)))
-                    writer.Write(json);
+                    file.Write(bytes, 0, bytes.Length);
                 File.Move(staged, destination);
             }
             finally

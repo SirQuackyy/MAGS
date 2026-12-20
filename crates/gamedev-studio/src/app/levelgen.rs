@@ -2,21 +2,23 @@
 //! coloured grid with its pacing curve, regenerate, and build it in Unity through the bridge
 //! (`level_build_new`) into `Assets/_Project/Scenes/Levels/<Name>.unity`.
 
-use super::StudioApp;
-use super::editor::PreviewScope;
+use super::{StudioApp, Tab};
+use super::editor::{OutputScope, PreviewScope};
 use crate::backend::Backend;
-use crate::widgets::{button, chip, primary, theme::*, TextInput};
+use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
 use anyhow::{bail, ensure, Context as _, Result};
 use gpui::{canvas, div, point, prelude::*, px, rgb, size, Bounds, Context, Div, Entity,
     FocusHandle, Pixels, SharedString, Stateful, Window};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 use studio_core::editor_session::EditorSession;
+use studio_core::engine::Studio;
 use studio_core::events::{Level, StudioEvent};
 use studio_core::levelgen::{self, grid::Terrain, DifficultyCurve, GenParams, LevelKind, Layout, MarkerKind, RoomRole};
 use studio_core::unity::{CallOptions, UnityBridge};
+use studio_core::tool_preview::Asset;
 
 const SIZES: [(&str, usize, usize); 3] = [("Small", 32, 20), ("Medium", 48, 32), ("Large", 72, 44)];
 const MODES: [(&str, &str); 3] = [("blockout", "3D blockout"), ("probuilder", "ProBuilder"), ("tilemap", "2D Tilemap")];
@@ -37,6 +39,7 @@ pub struct LevelGenUi {
     show_route: bool,
     route_focus: FocusHandle,
     pending_builds: BTreeSet<PathBuf>,
+    last_build: Option<Arc<LevelBuildAttempt>>,
 }
 
 impl LevelGenUi {
@@ -57,6 +60,7 @@ impl LevelGenUi {
             show_route: false,
             route_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             pending_builds: BTreeSet::new(),
+            last_build: None,
         }
     }
 
@@ -72,6 +76,21 @@ impl LevelGenUi {
         p.enemy_density = Some(self.density);
         p
     }
+}
+
+struct LevelBuildAttempt {
+    owner: Weak<Studio>,
+    source: Tab,
+    stem: String,
+    mode: &'static str,
+    title: &'static str,
+    detail: String,
+    map: Option<Asset>,
+}
+
+struct LevelBuildReceipt {
+    detail: String,
+    map: Option<Asset>,
 }
 
 /// Fill colour of one preview cell (`level` brightens raised floors).
@@ -168,23 +187,60 @@ impl StudioApp {
             return;
         }
         let owner = Arc::downgrade(&studio);
+        let source = self.tab;
+        self.levelgen.last_build = None;
         let backend = self.backend.clone();
         backend.log(Level::Info, "level", format!("building {stem} in Unity ({mode})…"));
-        self.env_bg(build_in_unity(backend, root.clone(), layout, stem, mode), cx, move |app, result, _| {
+        self.env_bg(build_in_unity(backend, root.clone(), layout, stem.clone(), mode), cx, move |app, result, _| {
             app.levelgen.pending_builds.remove(&root);
-            let (title, body) = match result {
-                Ok(message) => ("Level built", message),
+            let (title, detail, map) = match result {
+                Ok(receipt) => ("Level built", receipt.detail, receipt.map),
                 Err(error) => {
                     let message = format!("{error:#}");
                     app.backend.log(Level::Warn, "level", message.clone());
-                    ("Level build unsuccessful", message)
+                    ("Level build unsuccessful", message, None)
                 }
             };
             if app.backend.studio().is_some_and(|current| owner.ptr_eq(&Arc::downgrade(&current))) {
-                let _ = app.backend.tx.try_send(StudioEvent::Toast { title: title.into(), body });
+                let _ = app.backend.tx.try_send(StudioEvent::Toast { title: title.into(), body: detail.clone() });
+                app.levelgen.last_build = Some(Arc::new(LevelBuildAttempt { owner, source, stem, mode, title, detail, map }));
             }
         });
         cx.notify();
+    }
+
+    pub(super) fn level_build_report(&self, cx: &Context<Self>) -> Option<Div> {
+        let build = self.levelgen.last_build.as_ref()?;
+        if build.source != self.tab || !self.backend.studio().is_some_and(|studio| {
+            build.owner.ptr_eq(&Arc::downgrade(&studio))
+                && !self.level_build_pending(&studio.paths.root)
+        }) {
+            return None;
+        }
+        let mode = MODES.iter().find(|(id, _)| *id == build.mode)
+            .map_or(build.mode, |(_, title)| *title);
+        let mut report = div().flex().flex_col().min_w_0().gap_1().p_2().rounded_md().bg(rgb(PANEL2))
+            .child(section(format!("{} · {} · {mode}", build.title, build.stem)))
+            .child(div().text_xs().text_color(rgb(TEXT)).child(build.detail.clone()));
+        if let Some(map) = build.map.as_ref().filter(|_| self.editor_visible()) {
+            let map = map.clone();
+            let attempt = Arc::downgrade(build);
+            let scope = OutputScope::capture(self);
+            report = report.child(div().flex().child(
+                button("level-build-review-map", "Inspect saved level map", ACCENT)
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if app.editor_visible() && app.editor_unobstructed()
+                            && scope.as_ref().is_some_and(|scope| scope.current(app))
+                            && app.levelgen.last_build.as_ref().is_some_and(|current| {
+                                current.source == app.tab && attempt.ptr_eq(&Arc::downgrade(current))
+                            })
+                        {
+                            app.inspect_saved_capture(vec![map.clone()], "Unity level layout", cx);
+                        }
+                    })),
+            ));
+        }
+        Some(report)
     }
 
     pub(super) fn levels_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -321,6 +377,7 @@ impl StudioApp {
                         })))
                     }),
             )
+                .children(self.level_build_report(cx))
                 .child(div().text_xs().text_color(rgb(MUTED)).child(
                 "Writes Assets/_Project/Levels/<Name>.level.json and opens/creates the level scene in the connected Editor (refuses if another open scene has unsaved changes). 3D builds are re-checked on a temporary NavMesh; with AI Navigation installed a NavMesh is baked too.",
             )))
@@ -527,7 +584,7 @@ fn layout_view(l: &Layout, map: Div) -> impl IntoElement {
 }
 
 /// Build exactly the reviewed layout in an unused destination (explicit click only).
-async fn build_in_unity(b: Arc<Backend>, root: PathBuf, layout: Layout, stem: String, mode: &'static str) -> Result<String> {
+async fn build_in_unity(b: Arc<Backend>, root: PathBuf, layout: Layout, stem: String, mode: &'static str) -> Result<LevelBuildReceipt> {
     let root = root.canonicalize()?;
     let session = EditorSession::attach(&root).await
         .context("Connect the matching Unity Editor before building a level")?;
@@ -547,22 +604,56 @@ async fn build_in_unity(b: Arc<Backend>, root: PathBuf, layout: Layout, stem: St
     session.validate().context("Unity changed before the build. Reconnect and review the destination")?;
     opts.timeout = Duration::from_secs(600);
     let args = serde_json::json!({ "layout": layout, "mode": mode, "stem": stem, "editorEpoch": epoch });
-    let r = bridge.call_interactive("level_build_new", args, &opts).await
-        .context("Level build unconfirmed. Check the destination in Unity and reconnect for the original receipt.")?
-        .into_result()?;
+    let response = match bridge.call_interactive("level_build_new", args, &opts).await {
+        Err(error) if EditorSession::write_outcome_unconfirmed(&error) => {
+            return Err(error.context(
+                "Level build unconfirmed. Check the destination in Unity and reconnect for the original receipt.",
+            ));
+        }
+        result => result?,
+    };
+    let r = response.into_result()?;
     ensure!(r["saved"] == true && r["scene"] == scene, "Unity did not confirm the reviewed scene was saved");
     if r["layout"] != json_rel {
         let reason = r["layoutError"].as_str().unwrap_or("Unity returned no saved map");
         bail!("{scene} was saved, but the level map was not confirmed: {reason}");
     }
-    let unreachable = r.pointer("/navmesh/unreachable").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
-    let nav = match r.pointer("/navmesh/ok").and_then(|v| v.as_bool()) {
-        Some(true) => "NavMesh: every marker reachable".to_string(),
-        Some(false) => format!("NavMesh: {unreachable} marker(s) unreachable — see the log"),
-        None => r.pointer("/navmesh/reason").and_then(|v| v.as_str()).unwrap_or("NavMesh not checked").to_string(),
-    };
+    let nav = navmesh_report(&r["navmesh"]);
+    let map = r["layoutSha256"].as_str()
+        .filter(|sha| sha.len() == 64 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .map(|sha| Asset { relative: json_rel.into(), sha256: sha.to_ascii_lowercase() });
+    let mut detail = format!("{scene} · {nav}");
+    if map.is_none() {
+        detail.push_str(" · Open the map from Project. Unity did not report a saved map revision.");
+    }
     b.log(Level::Info, "level", format!("built {scene}: {} objects · {nav} · {}", r["objects"], r["warnings"]));
-    Ok(format!("{scene} — {nav}"))
+    Ok(LevelBuildReceipt { detail, map })
+}
+
+fn navmesh_report(nav: &serde_json::Value) -> String {
+    let reason = nav["reason"].as_str();
+    match nav["ok"].as_bool() {
+        Some(true) => match nav["goalPathMeters"].as_f64() {
+            Some(meters) => format!("NavMesh: every marker reachable · {meters:.2} m to goal"),
+            None => "NavMesh: every marker reachable".into(),
+        },
+        Some(false) => {
+            if let Some(reason) = reason {
+                return format!("NavMesh failed: {reason}");
+            }
+            let Some(markers) = nav["unreachable"].as_array().filter(|markers| !markers.is_empty()) else {
+                return "NavMesh failed: no marker details in Unity’s response".into();
+            };
+            match markers.first().and_then(|marker| Some((
+                marker["kind"].as_str()?, marker["x"].as_u64()?, marker["y"].as_u64()?,
+                marker["reason"].as_str()?,
+            ))) {
+                Some((kind, x, y, why)) => format!("NavMesh: {} unreachable · {kind} at ({x}, {y}): {why}", markers.len()),
+                None => format!("NavMesh: {} unreachable", markers.len()),
+            }
+        }
+        None => reason.unwrap_or("NavMesh not checked").into(),
+    }
 }
 
 #[cfg(test)]
@@ -578,6 +669,19 @@ fn write_layout(root: &Path, rel: &str, layout: &Layout) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reports_unreachable_spawn_and_first_divergent_marker() {
+        let failed_spawn = serde_json::json!({"ok": false, "reason": "the spawn is not on the NavMesh"});
+        assert_eq!(navmesh_report(&failed_spawn), "NavMesh failed: the spawn is not on the NavMesh");
+        let failed_marker = serde_json::json!({"ok": false, "unreachable": [
+            {"kind": "goal", "x": 2, "y": 8, "reason": "no path"},
+        ]});
+        assert_eq!(navmesh_report(&failed_marker), "NavMesh: 1 unreachable · goal at (2, 8): no path");
+        assert_eq!(navmesh_report(&serde_json::json!({"ok": true, "goalPathMeters": 12})),
+            "NavMesh: every marker reachable · 12.00 m to goal");
+        assert_eq!(navmesh_report(&serde_json::Value::Null), "NavMesh not checked");
+    }
 
     #[test]
     fn preview_routes_agree_with_layout_validation_and_stop_at_the_goal() {

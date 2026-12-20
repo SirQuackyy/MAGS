@@ -723,6 +723,7 @@ impl StudioApp {
                 .child(checks))
             .child(sections.panel("Export")
                 .child(actions)
+                .children(self.level_build_report(cx))
                 .child(div().text_xs().text_color(rgb(MUTED)).child(
                 "Build writes Assets/_Project/Levels/<Name>.level.json and builds it through the bridge (doors get a frame, water is a sunken volume off the NavMesh). Decorate starts a Quick-Edit-style task you review and merge as usual.",
             )))
