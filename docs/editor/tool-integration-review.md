@@ -82,7 +82,7 @@ Start from time box or prototype. Keep scope board and playable milestones in vi
 
 #### Scene dressing · `scene-dressing`
 
-Start from a named collider or a selected room with a saved Unity ID. The dock keeps the top-down plan beside Scene. Step through props to highlight each placement and inspect its exact prefab and transform. The tool panel controls density, seed and prop groups. Applying a reviewed plan uses the active scene revision, requests one Unity Undo group and leaves Save to the author. In-Scene ghosts and occupancy overlays remain open.
+Start from a named collider or a selected room with a saved Unity ID. The dock keeps the top-down plan beside Scene. Step through props to highlight each placement and inspect its exact prefab and transform. [P383](ledger.md#preview-planned-prefabs-beside-scene--p383) verified two imported Unity thumbnails beside the live Scene and cleared the previous thumbnail on selection change. The tool panel controls density, seed and prop groups. Applying a reviewed plan uses the active scene revision, requests one Unity Undo group and leaves Save to the author. In-Scene ghosts and occupancy overlays remain open.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
