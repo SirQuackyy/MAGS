@@ -1385,7 +1385,7 @@ Audition a candidate → compare with the current cue → loop → test in scene
 
 Select a line or shot → preview timing in context → change → scrub → round-trip
 
-- [ ] Story branch, speaker, subtitle wrapping, voice timing, camera tracks, waveforms and signals. Voice Dubbing can compare the selected saved translation and audition each available project clip. Saved source and localized waveforms share a time scale beside Scene. Signed Mac input verified the missing-take state, exact refresh after replacement and refusal of a recording outside the project. See [P357](ledger.md#compare-saved-dubbing-recordings-on-one-time-scale--p357). Synchronized playback, listening and physical-device verification remain open.
+- [ ] Story branch, speaker, subtitle wrapping, voice timing, camera tracks, waveforms and signals. Voice Dubbing can compare the selected saved translation and audition each available project clip. Saved source and localized waveforms share a time scale beside Scene. Signed Mac input verified the missing-take state, exact refresh after replacement and refusal of a recording outside the project. See [P357](ledger.md#compare-saved-dubbing-recordings-on-one-time-scale--p357). Queued dubs show the exact staged waveform beside Scene before an explicit decision. Signed Mac input verified replacement of an outdated preview and individual Accept and Reject in a disposable project. See [P358](ledger.md#compare-the-exact-pending-dub-before-a-decision--p358). Synchronized playback, listening and physical-device verification remain open.
 - [ ] Retain unsupported tracks and translated text. Switch language at the same playhead position.
 
 ### QA and accessibility testing
