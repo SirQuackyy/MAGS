@@ -635,6 +635,12 @@ pub(super) struct Browser {
     feedback: Option<Entity<TextInput>>,
 }
 impl Browser {
+    pub(super) fn text_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.feedback.as_ref().is_some_and(|input| {
+            input.read(cx).focus_handle().is_focused(window)
+        }) || self.motion.notes.focus_in_note(window, cx)
+    }
+
     pub(super) fn inspecting_forge(&self) -> bool {
         self.tool_set && self.previous == Some(Tab::Forge)
     }
@@ -3142,6 +3148,7 @@ impl StudioApp {
             .min_h_0()
             .items_stretch()
             .gap(px(1.))
+            .on_key_down(cx.listener(Self::review_key))
             .when(!show_details, |d| d.child(list))
             .child(center)
             .when(!compact || show_details, |d| d.child(detail))

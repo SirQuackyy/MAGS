@@ -68,7 +68,10 @@ impl Peek {
             "Preview motion beside Scene ↗",
             "Inspect poses from a private snapshot of this GLB",
             cx,
-            |app, root, source, _, cx| app.preview_project_motion(root, source, cx),
+            |app, root, source, window, cx| {
+                window.focus(&app.pane_focus(window), cx);
+                app.preview_project_motion(root, source, cx);
+            },
         )
     }
 }

@@ -63,7 +63,7 @@ pub(in crate::app) struct MotionNotes {
 }
 
 impl MotionNotes {
-    pub(super) fn focus_in_note(&self, window: &Window, cx: &gpui::App) -> bool {
+    pub(in crate::app::editor::outputs) fn focus_in_note(&self, window: &Window, cx: &gpui::App) -> bool {
         self.drafts.borrow().iter().any(|draft| {
             draft.input.read(cx).focus_handle().is_focused(window)
         })

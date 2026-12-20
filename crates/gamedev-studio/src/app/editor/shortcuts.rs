@@ -804,6 +804,27 @@ impl StudioApp {
         }
     }
 
+    // Review buttons are native tab stops, so their key events bubble through
+    // the output pane without giving the editor's root shortcuts exact focus.
+    pub(super) fn review_key(&mut self, ev: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if resolve(&ev.keystroke) != Some(Command::Cancel)
+            || self.tab != Tab::Review
+            || !self.editor_visible()
+            || !self.editor_unobstructed()
+            || !self.editor_input_owner(w, cx, "review key")
+            || self.editor.delete_review.is_some()
+            || self.editor.outputs.text_focused(w, cx)
+            || self.editor.camera_drag.is_some()
+            || self.editor.capture
+        {
+            return;
+        }
+        cx.stop_propagation();
+        if !ev.is_held {
+            self.editor_command(Command::Cancel, cx);
+        }
+    }
+
     pub(in crate::app) fn editor_key(
         &mut self,
         ev: &KeyDownEvent,
