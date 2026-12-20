@@ -483,6 +483,8 @@ The native Resume Draft case passed on AZ after the earlier field focus failure.
 
 The P307 local Studio fixture submitted separate Code Only and Asset Only requests, rejected Code Only and reopened the project. Asset Only revision kept the original route and specialist suggestion. Neither workflow dispatched work. See [P307](ledger.md#keep-the-saved-workflow-route-through-blueprint-revision--p307).
 
+P312 switched between two disposable desktop Studios while a scripted Ideation turn was active. The original project recovered the completed reply and pitch. The active destination showed neither, and no workflow started. See [P312](ledger.md#keep-an-in-flight-ideation-turn-with-its-project-after-switching--p312).
+
 **Acceptance**  Route all five task classes. Change projects during a turn. Reopen in-progress thread without double submit.
 
 **Evidence**  pass100/resume-av.log · pass100/resume-az.log · pass100/projects-af/verified.json · pass100/home-test-af/observations.json · pass100/home-test-ad/observations.json · pass100/thread-switch-ad/verified.json · pass100/thread-switch-ac/verified.json · pass100/home-test-ac/input.log · pass100/home-test-z/input.log · matrix5.log · role-inventory.json
