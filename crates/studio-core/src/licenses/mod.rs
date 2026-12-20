@@ -945,23 +945,133 @@ pub fn merge_credits_md(existing: Option<&str>, sections: &[CreditSection]) -> S
     out
 }
 
-/// Write `Docs/LICENSES.md`, `Docs/CREDITS.md` and the runtime credits JSON. Returns the paths.
+/// Exact on-disk and generated contents for each of the three credits outputs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreditFile {
+    pub path: &'static str,
+    pub current: Option<String>,
+    pub proposed: String,
+}
+
+impl CreditFile {
+    pub fn changed(&self) -> bool {
+        self.current.as_deref() != Some(self.proposed.as_str())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreditReview {
+    files: [CreditFile; 3],
+}
+
+impl CreditReview {
+    pub fn read(root: &Path, a: &Audit, game: &str, credit_cc0: bool, date: &str) -> Result<Self> {
+        let sections = credit_sections(a, credit_cc0);
+        let old_credits = read_credit_file(root, CREDITS_MD)?;
+        let merged = merge_credits_md(old_credits.as_deref(), &sections);
+        Ok(Self { files: [
+            CreditFile {
+                path: LICENSES_MD,
+                current: read_credit_file(root, LICENSES_MD)?,
+                proposed: render_licenses_md(a, date),
+            },
+            CreditFile {
+                path: CREDITS_MD,
+                current: old_credits,
+                proposed: merged,
+            },
+            CreditFile {
+                path: CREDITS_JSON,
+                current: read_credit_file(root, CREDITS_JSON)?,
+                proposed: serde_json::to_string_pretty(&credits_json(game, &sections))?,
+            },
+        ] })
+    }
+
+    pub fn files(&self) -> &[CreditFile; 3] {
+        &self.files
+    }
+
+    /// Reject an intervening manual change before preparing any replacement.
+    pub fn apply(&self, root: &Path) -> Result<Vec<String>> {
+        use std::io::Write;
+
+        for file in &self.files {
+            anyhow::ensure!(
+                read_credit_file(root, file.path)? == file.current,
+                "{} changed after the preview. Scan again before writing credits.", file.path
+            );
+        }
+        let mut pending = Vec::new();
+        for file in self.files.iter().filter(|file| file.changed()) {
+            let target = credit_path(root, file.path)?;
+            let parent = target.parent().context("Missing credits directory")?;
+            std::fs::create_dir_all(parent)?;
+            let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+            if let Ok(metadata) = std::fs::metadata(&target) {
+                temp.as_file().set_permissions(metadata.permissions())?;
+            }
+            temp.write_all(file.proposed.as_bytes())?;
+            pending.push((file, target, temp));
+        }
+        let mut written = Vec::new();
+        for (file, target, staged) in pending {
+            anyhow::ensure!(
+                read_credit_file(root, file.path)? == file.current,
+                "{} changed while preparing credits. Scan again before writing.", file.path
+            );
+            let result = if file.current.is_none() {
+                staged.persist_noclobber(&target)
+            } else {
+                staged.persist(&target)
+            };
+            result.with_context(|| format!("writing {}", file.path))?;
+            written.push(file.path.to_owned());
+        }
+        Ok(written)
+    }
+}
+
+fn read_credit_file(root: &Path, relative: &str) -> Result<Option<String>> {
+    use std::io::Read;
+
+    let path = credit_path(root, relative)?;
+    match std::fs::File::open(path) {
+        Ok(file) => {
+            const MAX_BYTES: u64 = 2_097_152;
+            let mut text = String::new();
+            file.take(MAX_BYTES + 1).read_to_string(&mut text).with_context(|| format!("reading {relative}"))?;
+            anyhow::ensure!(text.len() as u64 <= MAX_BYTES, "{relative} is too large to review");
+            Ok(Some(text))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("opening {relative}")),
+    }
+}
+
+fn credit_path(root: &Path, relative: &str) -> Result<PathBuf> {
+    let (path, _) = crate::guard::resolve_in_root(root, relative)?;
+    let mut current = crate::guard::dunce_canonical(root);
+    for component in Path::new(relative).components() {
+        current.push(component);
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) => anyhow::ensure!(
+                !meta.file_type().is_symlink() && crate::guard::dunce_canonical(&current) == current
+                    && (if current == path { meta.is_file() } else { meta.is_dir() }),
+                "Credits destination is not a regular path: {relative}"
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(path)
+}
+
+/// Write the exact generated credits output. Used by core callers with an existing audit.
 pub fn write_outputs(root: &Path, a: &Audit, game: &str, credit_cc0: bool, date: &str) -> Result<Vec<String>> {
-    let sections = credit_sections(a, credit_cc0);
-    let mut written = vec![];
-    let lic = root.join(LICENSES_MD);
-    std::fs::create_dir_all(lic.parent().unwrap())?;
-    std::fs::write(&lic, render_licenses_md(a, date)).context("writing Docs/LICENSES.md")?;
-    written.push(LICENSES_MD.to_owned());
-    let cred = root.join(CREDITS_MD);
-    let old = std::fs::read_to_string(&cred).ok();
-    std::fs::write(&cred, merge_credits_md(old.as_deref(), &sections)).context("writing Docs/CREDITS.md")?;
-    written.push(CREDITS_MD.to_owned());
-    let js = root.join(CREDITS_JSON);
-    std::fs::create_dir_all(js.parent().unwrap())?;
-    std::fs::write(&js, serde_json::to_vec_pretty(&credits_json(game, &sections))?)?;
-    written.push(CREDITS_JSON.to_owned());
-    Ok(written)
+    let review = CreditReview::read(root, a, game, credit_cc0, date)?;
+    review.apply(root)?;
+    Ok(review.files().iter().map(|file| file.path.to_owned()).collect())
 }
 
 // ---------------------------------------------------------------------------- merge gate

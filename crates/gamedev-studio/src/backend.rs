@@ -94,6 +94,11 @@ impl Backend {
         self.studio.lock().unwrap().clone()
     }
 
+    /// Changes when a project selection starts, including a return to a loaded project.
+    pub(crate) fn project_generation(&self) -> u64 {
+        self.open_generation.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     pub fn config(&self) -> StudioConfig {
         self.config.lock().unwrap().clone()
     }

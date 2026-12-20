@@ -274,3 +274,31 @@ fn installed_studio_kits_are_credited_as_apache_software() {
     let software = sections.iter().find(|s| s.heading == "Third-party software").expect("software section");
     assert!(software.entries.iter().any(|e| e.name == "MAGS starter kits" && e.license == "Apache-2.0"));
 }
+
+#[test]
+fn credits_review_is_read_only_and_rejects_intervening_changes() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    project(root);
+    let settings = LicenseSettings { include_studio_tools: false, ..Default::default() };
+    let scan = audit(root, &settings);
+    let old = "# Credits\n\nSpecial thanks to the playtesters.\n";
+    w(root, CREDITS_MD, old);
+    let review = CreditReview::read(root, &scan, "Pier", true, "2026-12-19").unwrap();
+    assert_eq!(review.files()[1].current.as_deref(), Some(old));
+    assert!(review.files()[1].proposed.contains("Special thanks to the playtesters."));
+    assert!(review.files()[1].proposed.contains(CREDITS_START));
+    assert!(!root.join(LICENSES_MD).exists() && !root.join(CREDITS_JSON).exists());
+
+    w(root, CREDITS_MD, "# Credits\n\nAnother person is editing.\n");
+    assert!(review.apply(root).unwrap_err().to_string().contains("Docs/CREDITS.md changed"));
+    assert!(!root.join(LICENSES_MD).exists() && !root.join(CREDITS_JSON).exists());
+
+    w(root, CREDITS_MD, old);
+    assert_eq!(review.apply(root).unwrap(), [LICENSES_MD, CREDITS_MD, CREDITS_JSON]);
+    for file in review.files() {
+        assert_eq!(std::fs::read(root.join(file.path)).unwrap(), file.proposed.as_bytes());
+    }
+    let up_to_date = CreditReview::read(root, &scan, "Pier", true, "2026-12-19").unwrap();
+    assert!(up_to_date.apply(root).unwrap().is_empty());
+}
