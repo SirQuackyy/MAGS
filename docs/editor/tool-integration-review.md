@@ -490,7 +490,7 @@ Start from scene, route or QA candidate. Keep final Game view, event ruler and r
 
 #### Heatmaps · `heatmaps`
 
-Start from run or gameplay cohort. Keep spatial overlay and event density in view. Inspector covers time range, filters and sample count.
+Start from run or gameplay cohort. Keep spatial overlay and event density in view. Inspector covers time range, filters and sample count. The paired panel inspects recorded hot spots beside the active tool and Scene. P280 verified native input, 80 fixture points and an exact preview export after the filter changed. The telemetry grid fixture used no Unity camera overlay.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
@@ -509,7 +509,7 @@ Start from baseline and new capture. Keep expected, actual and image difference 
 
 #### Soak tests · `soak`
 
-Start from scenario and target machine. Keep frame, memory and error timelines in view. Inspector covers duration, thresholds and stop conditions. Recorded findings focus the frame, memory, object and error charts. History is read in the background and scoped to the selected project and run. A saved Workflow report opens its exact run, and a stale Stop control cannot affect a replacement run.
+Start from scenario and target machine. Keep frame, memory and error timelines in view. Inspector covers duration, thresholds and stop conditions. Recorded findings focus the frame, memory, object and error charts. History is read in the background and scoped to the selected project and run. A saved Workflow report opens its exact run, and a stale Stop control cannot affect a replacement run. P279 verified a focused finding and full-recording restore on archived frame-time and allocated-memory charts beside Golden tests and a saved Scene. Live recording remains open.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|

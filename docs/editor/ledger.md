@@ -3642,3 +3642,19 @@ All 1,117 locked desktop tests passed. Signed macOS pointer and keyboard input s
 ### Refresh compiled discovery for every tool and role · P278
 
 The locked release build of `studio-mcp` from `cdd81a35e31f33488fd6ee6b0539ef17b9d8ee47` produced `gamedev-studio-mcp`. A disposable project sent `tools/list` once for each of the eight roles. The 66 approved tab IDs matched the navigation source and the 191 registered tools accounted for 444 role grants. All three regenerated files matched the checked-in inventory, desktop input table and form contracts byte for byte. The first invocation used the package name where the executable name was required. See `pass100/tool-inventory-p278/{source.sha,build.log,inventory-fixed.log,verified.json}`. The audit sent no tool execution request. Checklist coverage remains 129 of 175.
+
+### Focus archived Soak findings beside Scene · P279
+
+The paired panel shows frame-time and allocated-memory charts from the selected recording. Findings focus both charts on the recorded interval. Full recording restores the original domain. Preview controls check the active window, project and recording. Feature source was \`5b33f19efb8737de839f1aa5d20305ac7d736c4c\` with the input-context fix in \`d7e1d557\`. Signed native input used the combined release at \`560fb5fb78d22821486d372f867587bd3b5e1cf5\`.
+
+The replay opened Golden tests and Soak beside the saved Scene, focused a finding at 25–40 seconds, and restored the full recording. All five checked source files retained their hashes. The combined source passed the locked serial desktop suite with 1,118 tests. See \`pass100/soak-dock-p279/{source.sha,signed-product.sha,mac/native-first-fixed.log,mac/verified.json,mac/focused.png,mac/restored.png}\`. Live Soak recording and capture remain open. Checklist coverage remains 129 of 175.
+
+### Inspect Heatmaps beside Scene and export the reviewed render · P280
+
+Product source \`560fb5fb78d22821486d372f867587bd3b5e1cf5\`. A render keeps its scene, layer, filters and result together when controls change. All-excluded recordings cannot become an unfiltered render. A replaced request cannot publish over the active result. The paired dock can inspect sampled hot spots while another tool stays active.
+
+Signed macOS pointer and keyboard input rendered 80 points from a synthetic two-cluster recording, changed the control to Deaths, exported the displayed Time Spent preview, and selected a hot spot beside Golden tests and the offline Scene pane. The 730×1024 PNG matched the rendered preview byte for byte. All five checked fixture files retained their hashes. The first replays encountered an OCR spelling difference and a temporary render directory left after forced lab shutdown. The locked serial desktop suite passed all 1,118 tests. The parallel run exposed the unrelated notes lock issue covered in P281. See \`pass100/heatmap-p280/{source.sha,desktop-full.log,desktop-build.log,mac/native-first.log,mac/verified.json,mac/hotspot.png}\`. Attached Unity camera-overlay sampling was outside this fixture. Checklist coverage remains 129 of 175.
+
+### Release animation review note locks before dropping descriptors · P281
+
+Source \`b677dc439978edf01f0a2287be021e6c9517e4b7\`. Review note storage now explicitly unlocks as its guard exits, including early returns. The regression retains a second descriptor for the same lock after the guard drops and verifies that a new owner can acquire it. All 1,119 tests passed in the locked parallel desktop suite, including the previously intermittent append test and the new regression. See \`pass100/review-notes-lock-p281/{source.sha,desktop-full.log}\`. Checklist coverage remains 129 of 175.
