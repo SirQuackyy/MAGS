@@ -189,12 +189,18 @@ pub fn filter(all: &[Entry], query: &str) -> Vec<Entry> {
 }
 
 impl StudioApp {
+    pub(super) fn reset_palette_selection(&mut self) {
+        self.palette_sel = 0;
+        self.palette_scroll.scroll_to_item(0);
+    }
+
     pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette_open = !self.palette_open;
         self.bind_palette_batch();
-        self.palette_sel = 0;
+        self.reset_palette_selection();
         if self.palette_open {
             self.refresh_asset_index();
+            self.palette_query.clear();
             self.palette_input.update(cx, |i, _| i.text.clear());
             let fh = self.palette_input.read(cx).focus_handle();
             window.focus(&fh, cx);
@@ -468,14 +474,16 @@ impl StudioApp {
         let mut rows: Vec<gpui::AnyElement> = vec![];
         let mut last_kind = None;
         for (i, h) in matches.into_iter().enumerate() {
-            if last_kind != Some(h.item.kind) {
-                last_kind = Some(h.item.kind);
-                rows.push(div().px_2().pt_1().text_xs().text_color(rgb(MUTED)).font_weight(gpui::FontWeight::SEMIBOLD).child(h.item.kind.label().to_uppercase()).into_any_element());
-            }
+            let starts_group = last_kind != Some(h.item.kind);
+            last_kind = Some(h.item.kind);
             let cmd = h.item.cmd.clone();
             let ticket=matches!(cmd,Cmd::AcceptAllPassing).then(||self.palette_batch_token());
             rows.push(
-                div()
+                div().flex_none()
+                    .when(starts_group, |d| d.child(div().px_2().pt_1().text_xs()
+                        .text_color(rgb(MUTED)).font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(h.item.kind.label().to_uppercase())))
+                    .child(div()
                     .id(SharedString::from(format!("pal-{i}")))
                     .flex()
                     .items_center()
@@ -505,7 +513,7 @@ impl StudioApp {
                         this.close_palette(window, cx);
                         this.run_cmd(cmd.clone(), cx);
                     }))
-                    .into_any_element(),
+                    ).into_any_element(),
             );
         }
         div()
@@ -521,7 +529,6 @@ impl StudioApp {
                     .id("palette")
                     .w(px(640_f32.min(self.nav.window_width - 32.)))
                     .max_h(px(620_f32.min((self.nav.window_height - 64.).max(120.))))
-                    .overflow_y_scroll()
                     .p_2()
                     .rounded_md()
                     .bg(rgb(PANEL2))
@@ -530,9 +537,10 @@ impl StudioApp {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(self.palette_input.clone())
-                    .children(rows)
-                    .child(div().text_xs().text_color(rgb(MUTED)).child("↑/↓ select · Enter open · Esc close")),
+                    .child(div().flex_none().child(self.palette_input.clone()))
+                    .child(div().id("palette-results").min_h_0().overflow_y_scroll()
+                        .track_scroll(&self.palette_scroll).flex().flex_col().gap_1().children(rows))
+                    .child(div().flex_none().text_xs().text_color(rgb(MUTED)).child("↑/↓ select · Enter open · Esc close")),
             )
     }
 }

@@ -109,7 +109,7 @@ use crate::state::{Model, RowKind};
 use crate::widgets::{button, chip, dot, fmt_tokens, primary, section, theme::*, ts_label, InputEvent, TextInput};
 use gpui::{
     canvas, div, point, prelude::*, px, rgb, uniform_list, Bounds, Context, Entity, FocusHandle, PathBuilder, Pixels,
-    ScrollStrategy, SharedString, Task, UniformListScrollHandle, Window,
+    ScrollHandle, ScrollStrategy, SharedString, Task, UniformListScrollHandle, Window,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -266,6 +266,8 @@ pub struct StudioApp {
     /// UI flow tab (screen graph, wireframes, generated UI Toolkit screens).
     ui_flow: ui_flow::UiFlowUi,
     palette_input: Entity<TextInput>,
+    palette_query: String,
+    palette_scroll: ScrollHandle,
     palette_sel: usize,
     /// Return focus to the root after the palette closes from a keyboard event.
     palette_pending_blur: bool,
@@ -383,6 +385,15 @@ impl StudioApp {
             _ => {}
         })
         .detach();
+        cx.observe(&palette_input, |this: &mut Self, input, cx| {
+            let query = &input.read(cx).text;
+            if this.palette_query != *query {
+                this.palette_query.clone_from(query);
+                this.reset_palette_selection();
+                cx.notify();
+            }
+        })
+        .detach();
         cx.subscribe(&palette_input, |this: &mut Self, _, ev: &InputEvent, cx| {
             match ev {
                 InputEvent::Submit(_) => {
@@ -395,9 +406,11 @@ impl StudioApp {
                     }
                 }
                 InputEvent::Nav(d) => {
+                    if !this.palette_open { return }
                     let n = this.palette_matches(cx).len();
                     if n > 0 {
                         this.palette_sel = (this.palette_sel as i64 + *d as i64).rem_euclid(n as i64) as usize;
+                        this.palette_scroll.scroll_to_item(this.palette_sel);
                     }
                 }
                 InputEvent::Cancel => {
@@ -591,6 +604,8 @@ impl StudioApp {
             ui_flow: ui_flow::UiFlowUi::new(cx),
             palette_pending_blur: false,
             palette_input,
+            palette_query: String::new(),
+            palette_scroll: ScrollHandle::new(),
             palette_sel: 0,
             backlog: vec![],
             backlog_input,
