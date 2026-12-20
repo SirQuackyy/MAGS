@@ -3244,3 +3244,15 @@ In `pass100/paired-preview-p208/`, signed Mac input with a disposable project an
 - `tools/result.log` and `tools/sha256.txt` record local MCP catalog regeneration with executable SHA-256 `0911a4029c834ee701c907ce409b7cc93e4ef364c289c36e6564cb3f4ddf540a`. The role inventory, tool inputs and forms matched the checked-in files byte for byte. Listing 191 tools across eight roles and 66 destinations provides no evidence of provider execution.
 
 The original baseline remains `7df7a9cfdf33e9c59448faa363b60816c11bc535`. No additional whole group closed. Next verify local GLB note recovery after closing Review.
+
+### Recover Project pose notes while the same GLB stays selected · P209
+
+Product `6c38feb0e96edb5263da752c50a1d44af31e472c` keeps the draft with the selected model in memory. Project poses use the source GLB hash as well as the rendered sheet hash, file index, layout and exact angle/sample. Copy note includes both hashes. Copy was tested in the formatter only.
+
+Evidence under `pass100/project-notes-p209/` uses the locally signed executable in `payload.json` (SHA-256 `e779a1ba3482e846f351ba466fbc1b342e9d08c6afc3a9ea0125afff7a20e0e7`).
+
+- `local/verified.json` and `local/verify.py` check nine native Mac captures, the three source hashes and a clean disposable project at `5df7979720c3d54f25529db6886ba3719f4d4143`. With a saved Scene visible, the sheet click selected Walk slow, side, 0.750 s. After typing Check heel, closing Review released the sheet directory. Reopening created a new directory and Next note restored the text and sample. Switching models cleared the draft. The static GLB opened a turntable. See `local/motion.png`, `local/recovered.png`, `local/reset.png` and `local/static.png`. The isolated process was stopped after closing Review. No claim of session persistence or live clip editing.
+- `workflow/verified.json` and `workflow/pose-note.png` cover the separate saved Workflow route with no tool invocation. `desktop.log` has 1,090 passing locked tests. `paint.log` covers all 396 forced paints.
+- `sweep.log` and `new-report.json` check all 1,528 local tool and role combinations. Of 444 grants, 274 fixture cases permitted access and 170 needed a further check. The other 1,084 had no grant. Provider and real-device evidence remain separate.
+
+Still 129 of 175 whole groups. Next verify result-oriented search, favorites and a readable clip list. The original preview displayed almost identical truncated file names.
