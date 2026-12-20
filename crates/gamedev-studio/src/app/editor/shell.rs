@@ -475,9 +475,9 @@ impl StudioApp {
         let pin_control = self.pin_inspector_control(cx);
         let checkpoint = self.editor_checkpoint_label();
         let draft_ticket = self.local_request_ticket(cx);
-        let request_references = self.request_references(false, cx);
+        let request_references = self.request_references(false, crate::app::studio::ReferenceUse::Request, cx);
         let request_preview = self.request_preview_panel(cx);
-        let add_request_images = self.request_image_button(cx);
+        let add_request_images = self.request_image_button(crate::app::studio::ReferenceUse::Request, cx);
         let e = &mut self.editor;
         if main {
             if e.dock.snap.is_some() { e.refresh_snap(self.backend.studio().as_ref()); }
@@ -1865,21 +1865,25 @@ impl StudioApp {
                         s.editor.dock.scene_focus = false;
                     },
                 ));
-            let details = col().flex_1().child(tabs).child(match context {
-                ContextTab::Preview(_) => paired_preview.unwrap(),
-                ContextTab::Inputs => tool_inspector.unwrap(),
-                ContextTab::Agent => agent.flex_1(),
-                ContextTab::Inspector if e.detached(Group::Inspector) => {
-                    col().p_2().child(control(
-                        cx,
-                        "bring-back",
-                        "Dock Inspector",
-                        Command::Float(Group::Inspector),
-                        false,
-                    ))
-                }
-                ContextTab::Inspector => inspection,
-            });
+            let details = if previewing_reference && !e.detached(Group::Inspector) {
+                col().flex_1().child(inspection)
+            } else {
+                col().flex_1().child(tabs).child(match context {
+                    ContextTab::Preview(_) => paired_preview.unwrap(),
+                    ContextTab::Inputs => tool_inspector.unwrap(),
+                    ContextTab::Agent => agent.flex_1(),
+                    ContextTab::Inspector if e.detached(Group::Inspector) => {
+                        col().p_2().child(control(
+                            cx,
+                            "bring-back",
+                            "Dock Inspector",
+                            Command::Float(Group::Inspector),
+                            false,
+                        ))
+                    }
+                    ContextTab::Inspector => inspection,
+                })
+            };
             let mut header = if detached_route {
                 strip().child(label(routes::title(self.tab)))
             } else {

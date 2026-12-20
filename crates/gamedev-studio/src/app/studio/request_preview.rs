@@ -12,6 +12,7 @@ static PREVIEW_DECODES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_n
 
 pub(in crate::app) struct Preview {
     path: PathBuf,
+    origin: Tab,
     request: Arc<()>,
     detail: bool,
     result: Option<Result<Picture, String>>,
@@ -107,6 +108,7 @@ impl StudioApp {
         let request = Arc::new(());
         self.workspace_ui.request_preview = Some(Preview {
             path: path.clone(),
+            origin: self.tab,
             request: request.clone(),
             detail: false,
             result: None,
@@ -156,7 +158,7 @@ impl StudioApp {
     pub(in crate::app) fn request_preview_panel(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let preview = self.workspace_ui.request_preview.as_ref()?;
         let active = self.backend.studio()?;
-        if !self.workspace_ui.owns_draft(&active) || !self.attachments.contains(&preview.path) {
+        if self.tab != preview.origin || !self.workspace_ui.owns_draft(&active) || !self.attachments.contains(&preview.path) {
             return None;
         }
         let file = preview.path.file_name()?;

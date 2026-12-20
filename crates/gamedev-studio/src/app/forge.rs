@@ -130,7 +130,9 @@ impl StudioApp {
         let sections = self.nav.sections.clone();
         let wide = self.nav.window_width >= 1200.;
         let kind = self.forge.kind;
-        let attachments = self.attachments.clone();
+        let has_references = !self.attachments.is_empty();
+        let references = self.request_references(!self.editor_visible(), super::studio::ReferenceUse::Forge, cx);
+        let add_references = self.request_image_button(super::studio::ReferenceUse::Forge, cx);
         let mut kinds = vec![];
         for (k, label) in KINDS.iter().copied() {
             kinds.push(button(SharedString::from(format!("fk-{label}")), label, if k == kind { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
@@ -176,17 +178,10 @@ impl StudioApp {
             })
                 .children(img3d_opts),
                 sections.panel("References")
-                .when(attachments.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Drop PNG or JPG references here.")))
-                .child(div().flex().flex_wrap().gap_1().children(attachments.iter().enumerate().map(|(i, p)| {
-                button(("att", i as u64), format!("✕ {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), MUTED).on_click(cx.listener(move |this, _, _, cx| {
-                    if i < this.attachments.len() {
-                        let removed = this.attachments.remove(i);
-                        this.close_request_preview_for(&removed, cx);
-                    }
-                    cx.notify();
-                }))
-            })))
-                .when(!attachments.is_empty(), |d| {
+                .when(!has_references, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Choose or drop reference images for this asset.")))
+                .children(references)
+                .children(add_references)
+                .when(has_references, |d| {
                 d.child(button("tostyle", "Add these to the Style Bible references", ACCENT).on_click(cx.listener(|this, _, _, cx| {
                     let Some(s) = this.backend.studio() else { return };
                     let dir = s.paths.root.join(".gamedev-agent/style-bible");

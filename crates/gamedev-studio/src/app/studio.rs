@@ -36,9 +36,16 @@ pub(super) fn request_image_path(path: &std::path::Path) -> bool {
     )
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ReferenceUse {
+    Request,
+    Forge,
+}
+
 impl StudioApp {
     pub(super) fn request_image_button(
         &self,
+        reference_use: ReferenceUse,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Stateful<gpui::Div>> {
         let owner = self
@@ -49,11 +56,15 @@ impl StudioApp {
         let keyboard_owner = owner.clone();
         let picking = self.workspace_ui.request_image_picker.is_some();
         let label = if picking { "Choosing images…" } else { "Add images" };
+        let (id, tooltip) = match reference_use {
+            ReferenceUse::Request => ("pick-request-images", "Choose reference images to include with this request"),
+            ReferenceUse::Forge => ("pick-forge-images", "Choose reference images to guide asset generation"),
+        };
         Some(
-            button("pick-request-images", label, MUTED)
+            button(id, label, MUTED)
                 .tab_index(0)
                 .focus(|style| style.border_color(rgb(TEXT)))
-                .tooltip(super::perf::tip("Choose reference images to include with this request"))
+                .tooltip(super::perf::tip(tooltip))
                 .on_click(cx.listener(move |app, _, window, cx| {
                     app.pick_request_images(&owner, window, cx);
                 }))
@@ -187,7 +198,7 @@ impl StudioApp {
                 }))))
     }
 
-    pub(super) fn request_references(&self, inline_preview: bool, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    pub(super) fn request_references(&self, inline_preview: bool, reference_use: ReferenceUse, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let studio = self.backend.studio()?;
         if self.attachments.is_empty() || !self.workspace_ui.owns_draft(&studio) {
             return None;
@@ -197,6 +208,10 @@ impl StudioApp {
         owner.bind(Some(&studio));
         let owner = std::rc::Rc::new(owner);
         let count = self.attachments.len();
+        let (list_id, preview_id, remove_id) = match reference_use {
+            ReferenceUse::Request => ("request-references", "preview-request-reference", "remove-request-reference"),
+            ReferenceUse::Forge => ("forge-references", "preview-forge-reference", "remove-forge-reference"),
+        };
         let cards = self.attachments.iter().enumerate().map(|(i, path)| {
             let relative = path.strip_prefix(&studio.paths.root).unwrap_or(path);
             let file = relative
@@ -236,7 +251,7 @@ impl StudioApp {
                         .when_some(folder, |d, folder| d.child(hint(folder).truncate())),
                 )
                 .child(
-                    button(("preview-request-reference", i as u64), "Preview", MUTED)
+                    button((preview_id, i as u64), "Preview", MUTED)
                         .tab_index(0)
                         .focus(|style| style.border_color(rgb(TEXT)))
                         .tooltip(super::perf::tip(preview_tip))
@@ -257,7 +272,7 @@ impl StudioApp {
                         })),
                 )
                 .child(
-                    button(("remove-request-reference", i as u64), "×", MUTED)
+                    button((remove_id, i as u64), "×", MUTED)
                         .tooltip(super::perf::tip(remove_tip))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let active = this.backend.studio();
@@ -271,10 +286,11 @@ impl StudioApp {
                         })),
                 )
         });
-        let disclosure = if count == 1 {
-            "1 image will be sent with this request".to_owned()
-        } else {
-            format!("{count} images will be sent with this request")
+        let disclosure = match (reference_use, count) {
+            (ReferenceUse::Request, 1) => "1 image will be sent with this request".to_owned(),
+            (ReferenceUse::Request, n) => format!("{n} images will be sent with this request"),
+            (ReferenceUse::Forge, 1) => "1 reference image selected".to_owned(),
+            (ReferenceUse::Forge, n) => format!("{n} reference images selected"),
         };
         Some(
             div()
@@ -286,7 +302,7 @@ impl StudioApp {
                 .child(hint(disclosure))
                 .child(
                     div()
-                        .id("request-references")
+                        .id(list_id)
                         .min_w_0()
                         .max_h(px(90.))
                         .overflow_y_scroll()
@@ -323,11 +339,11 @@ impl StudioApp {
                     (!note.is_empty()).then(|| hint(format!("{} · {}", meta.label, note)))
                 })))
             .child(self.prompt.clone());
-        let form = form.children(self.request_references(true, cx));
+        let form = form.children(self.request_references(true, ReferenceUse::Request, cx));
         form.child(div().flex().flex_wrap().items_center().gap_2()
             .child(primary("send", if manual { "Plan workflow" } else { "Start request" }, ACCENT).on_click(cx.listener(|this, _, _, cx| this.run_cmd(Cmd::Send, cx))))
             .when(!manual && self.attachments.is_empty(), |d| d.child(command("quick", "Quick edit", Cmd::QuickEdit, cx)))
-            .children(self.request_image_button(cx))
+            .children(self.request_image_button(ReferenceUse::Request, cx))
             .child(command("queue", "Save to backlog", Cmd::Enqueue, cx))
             .when_some(self.local_request_ticket(cx), |d, ticket| {
                 d.child(command("save-local-draft", "Save draft", Cmd::SaveLocalDraft(ticket), cx)
