@@ -108,7 +108,7 @@ pub async fn capture_trailer(project: PathBuf, editor: Option<PathBuf>, scene: O
         bail!("open the project in the Unity Editor first (recording needs a rendered Game view)");
     }
     let out = marketing_dir(&project)?.join("trailer");
-    let rel = out.strip_prefix(&project).unwrap_or(&out).to_string_lossy().replace('\\', "/");
+    let (out, rel) = resolve_in_root(&project, &out.to_string_lossy())?;
     let mut args = json!({"durationSec": duration, "fps": 30, "resolution": "1920x1080", "outDir": rel, "name": "source"});
     if let Some(s) = scene.filter(|s| !s.trim().is_empty()) {
         args["scenePath"] = json!(s.trim());
@@ -593,7 +593,10 @@ mod tests {
         std::fs::create_dir_all(r.join("Tests/Replays/empty")).unwrap();
         assert_eq!(list_replays(r), vec!["boss_fight".to_string(), "dash.json".to_string()]);
         let d = marketing_dir(r).unwrap();
-        assert!(d.starts_with(r.join("Marketing")) && d.is_dir());
+        let (resolved, rel) = resolve_in_root(r, &d.to_string_lossy()).unwrap();
+        assert_eq!(resolved, d);
+        assert_eq!(rel, format!("Marketing/{}", d.file_name().unwrap().to_string_lossy()));
+        assert!(d.is_dir());
         assert!(std::fs::read_to_string(r.join("Marketing/.gitignore")).unwrap().contains("*.mp4"));
         let _ = std::fs::remove_dir_all(&t);
     }
