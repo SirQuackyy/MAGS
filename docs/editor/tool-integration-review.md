@@ -321,6 +321,8 @@ P342 verified exact per-project drafts and attached Edit Mode capture of two sel
 
 Start from behavior tree or active agent. Keep state trace and scene overlays in view. Inspector covers conditions, transitions and diagnostics.
 
+P343 verified saving and reopening the exact draft across two projects, stale-write refusal, and the running tree and blackboard in attached Unity Play Mode. The dock kept Scene visible. General scene overlays and trace replay remain open.
+
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
 | `ai_debug` | Live state/path overlay with playhead and event trace → AI Tree draft |
