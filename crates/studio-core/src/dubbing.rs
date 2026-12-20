@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::time::Duration;
 
@@ -45,6 +45,8 @@ pub const RAW_DIR: &str = ".gamedev-studio/dubbing/raw";
 pub const PENDING_FILE: &str = ".gamedev-studio/dubbing/pending.json";
 /// Hard cap of clips per run (cost guard).
 pub const MAX_PER_RUN: usize = 200;
+/// Maximum size of a WAV with an interactive waveform receipt.
+pub const WAVEFORM_MAX_BYTES: u64 = 8 * 1024 * 1024;
 /// Dub clips searched for in these roots (plus [`STAGE_DIR`]).
 pub const DUB_ROOTS: &[&str] = &["Assets/_Project/Audio", "_Staging", STAGE_DIR];
 
@@ -666,13 +668,29 @@ pub struct DubPending {
 
 impl DubPending {
     pub fn load(root: &Path) -> Self {
-        std::fs::read_to_string(root.join(PENDING_FILE)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        Self::read(root).unwrap_or_default()
     }
 
-    pub fn save(&self, root: &Path) -> Result<()> {
-        let p = root.join(PENDING_FILE);
-        std::fs::create_dir_all(p.parent().unwrap())?;
-        std::fs::write(&p, serde_json::to_vec_pretty(self)?)?;
+    fn read(root: &Path) -> Result<Self> {
+        let (path, _) = crate::guard::resolve_in_root(root, PENDING_FILE)?;
+        if let Ok(meta) = path.symlink_metadata() {
+            anyhow::ensure!(meta.is_file(), "Invalid pending dub file");
+        }
+        match std::fs::read_to_string(path) {
+            Ok(text) => serde_json::from_str(&text).context("Invalid pending dub file"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error).context("Could not read pending dubs"),
+        }
+    }
+
+    fn save(&self, root: &Path) -> Result<()> {
+        let path = root.join(PENDING_FILE);
+        let parent = path.parent().context("No review directory")?;
+        std::fs::create_dir_all(parent)?;
+        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+        temp.write_all(&serde_json::to_vec_pretty(self)?)?;
+        temp.as_file().sync_all()?;
+        temp.persist(path)?;
         Ok(())
     }
 
@@ -693,6 +711,95 @@ impl DubPending {
             *m.entry(i.locale.clone()).or_default() += 1;
         }
         m
+    }
+}
+
+/// Holds the project’s single writer while generation or a decision changes the queue.
+pub struct PendingWriter<'a> {
+    root: &'a Path,
+    lock: std::fs::File,
+}
+
+impl<'a> PendingWriter<'a> {
+    pub fn open(root: &'a Path) -> Result<Self> {
+        let (path, _) = crate::guard::resolve_in_root(root, ".gamedev-studio/dubbing/pending.lock")?;
+        std::fs::create_dir_all(path.parent().context("No review directory")?)?;
+        if let Ok(meta) = path.symlink_metadata() {
+            anyhow::ensure!(meta.is_file(), "Invalid pending dub lock");
+        }
+        let lock = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)?;
+        lock.try_lock().context("Another dubbing operation is updating this project")?;
+        Ok(Self { root, lock })
+    }
+
+    pub fn read(&self) -> Result<DubPending> {
+        DubPending::read(self.root)
+    }
+
+    pub fn save(&self, pending: &DubPending) -> Result<()> {
+        pending.save(self.root)
+    }
+
+    /// Check the exact row or exact locale batch the reviewer saw before touching assets.
+    pub fn decide(
+        &self,
+        line: Option<&str>,
+        locale: &str,
+        reviewed: &[PendingDub],
+        accept_dub: bool,
+        waveform_digest: Option<&str>,
+    ) -> Result<String> {
+        let mut pending = self.read()?;
+        let current = pending.items.iter().filter(|item| {
+            item.locale == locale && line.is_none_or(|id| item.line_id == id)
+        });
+        anyhow::ensure!(
+            !reviewed.is_empty() && current.eq(reviewed),
+            "Pending dubs changed. Read saved Dialogue before deciding."
+        );
+        if let Some(digest) = waveform_digest {
+            let take = reviewed.first().context("No reviewed recording")?;
+            let (clip, _) = crate::guard::resolve_in_root(self.root, &take.staged)?;
+            let meta = clip.symlink_metadata().context(
+                "Staged recording is unavailable. Refresh waveforms before deciding.",
+            )?;
+            anyhow::ensure!(
+                meta.is_file()
+                    && meta.len() <= WAVEFORM_MAX_BYTES
+                    && crate::review::sha256_file(&clip)? == digest,
+                "Staged recording changed. Refresh waveforms before deciding."
+            );
+        }
+        let before = pending.clone();
+        let outcome = match line {
+            Some(id) if accept_dub => accept(self.root, &mut pending, id, locale)
+                .map(|path| format!("accepted → {path}")),
+            Some(id) => reject(self.root, &mut pending, id, locale)
+                .map(|_| format!("{id} / {locale} rejected")),
+            None => decide_locale(self.root, &mut pending, locale, accept_dub).map(|count| {
+                let action = if accept_dub { "accepted" } else { "rejected" };
+                format!("{locale}: {count} dub(s) {action}")
+            }),
+        };
+        // The existing action can have updated the queue even when a later
+        // file in the locale fails. Do not overwrite it using a stale snapshot.
+        if pending != before {
+            self.save(&pending).context(
+                "Could not save the decision queue. Check the staged and project files before retrying.",
+            )?;
+        }
+        outcome
+    }
+}
+
+impl Drop for PendingWriter<'_> {
+    fn drop(&mut self) {
+        let _ = self.lock.unlock();
     }
 }
 
@@ -1032,6 +1139,67 @@ mod tests {
         assert_eq!(decide_locale(root, &mut pend, "fr", false).unwrap(), 1);
         assert!(!staged.exists() && pend.items.is_empty());
         assert!(accept(root, &mut pend, "k_1", "fr").is_err());
+    }
+
+    #[test]
+    fn decisions_use_the_reviewed_queue_and_waveform_under_the_writer_lock() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let clip = staged_rel("fr", "k_1");
+        let stage = root.join(&clip);
+        std::fs::create_dir_all(stage.parent().unwrap()).unwrap();
+        std::fs::write(&stage, b"original").unwrap();
+        let draft = PendingDub {
+            line_id: "k_1".into(),
+            locale: "fr".into(),
+            method: DubMethod::Tts,
+            speaker: "Ann".into(),
+            text: "Bonjour".into(),
+            staged: clip,
+            source_clip: String::new(),
+            hash: "recipe".into(),
+            duration_s: 1.0,
+            source_duration_s: 1.0,
+            ratio: Some(1.0),
+            flags: vec![],
+            created_ms: 1,
+        };
+        let snapshot = [draft.clone()];
+        let writer = PendingWriter::open(root).unwrap();
+        let mut pending = writer.read().unwrap();
+        pending.add(draft.clone());
+        writer.save(&pending).unwrap();
+        assert!(PendingWriter::open(root).is_err());
+
+        let mut replacement = draft.clone();
+        replacement.created_ms += 1;
+        pending.add(replacement.clone());
+        writer.save(&pending).unwrap();
+        let stale = writer.decide(None, "fr", &snapshot, true, None).unwrap_err();
+        assert!(stale.to_string().contains("Pending dubs changed"));
+        assert_eq!(std::fs::read(&stage).unwrap(), b"original");
+        assert!(!root.join(dub_rel("fr", "k_1")).exists());
+
+        let hash = crate::review::sha256_file(&stage).unwrap();
+        std::fs::write(&stage, b"replaced").unwrap();
+        let rows = [replacement];
+        let stale = writer.decide(Some("k_1"), "fr", &rows, true, Some(&hash)).unwrap_err();
+        assert!(stale.to_string().contains("Staged recording changed"));
+        assert_eq!(writer.read().unwrap().items, rows);
+        assert_eq!(std::fs::read(&stage).unwrap(), b"replaced");
+        let current = crate::review::sha256_file(&stage).unwrap();
+        writer.decide(Some("k_1"), "fr", &rows, true, Some(&current)).unwrap();
+        assert_eq!(std::fs::read(root.join(dub_rel("fr", "k_1"))).unwrap(), b"replaced");
+        assert!(!stage.exists());
+        assert!(writer.decide(Some("k_1"), "fr", &rows, true, Some(&current)).is_err());
+
+        drop(writer);
+        let reopened = PendingWriter::open(root).unwrap();
+        assert!(reopened.read().unwrap().items.is_empty());
+        std::fs::write(root.join(PENDING_FILE), b"{broken").unwrap();
+        assert!(reopened.read().is_err());
+        assert!(reopened.decide(None, "fr", &rows, false, None).is_err());
+        assert_eq!(std::fs::read(root.join(PENDING_FILE)).unwrap(), b"{broken");
     }
 
     #[test]

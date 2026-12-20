@@ -38,6 +38,7 @@ pub struct DubUi {
     plan: Option<DubPlan>,
     plan_inputs: Arc<()>,
     running: bool,
+    deciding: bool,
     status: Option<String>,
     player: Option<studio_media::player::AudioPlayer>,
     playing: Option<String>,
@@ -70,6 +71,16 @@ pub fn status_short(s: CellStatus) -> &'static str {
         CellStatus::NeedsTranslation => "no text",
         CellStatus::NoSourceClip => "no clip",
     }
+}
+
+#[derive(Clone)]
+struct DubDecision {
+    owner: Option<Weak<Studio>>,
+    line: Option<String>,
+    locale: String,
+    reviewed: Vec<dubbing::PendingDub>,
+    waveform_digest: Option<String>,
+    accept: bool,
 }
 
 impl StudioApp {
@@ -276,26 +287,47 @@ impl StudioApp {
         self.dub_refresh(Refresh::Passive, cx);
     }
 
-    fn dub_decide(&mut self, line: Option<String>, locale: String, accept: bool) {
-        let Some(s) = self.backend.studio() else { return };
-        let root = s.paths.root.clone();
-        let mut pending = DubPending::load(&root);
-        let r = match &line {
-            Some(id) if accept => dubbing::accept(&root, &mut pending, id, &locale).map(|p| format!("accepted → {p}")),
-            Some(id) => dubbing::reject(&root, &mut pending, id, &locale).map(|_| format!("{id} / {locale} rejected")),
-            None => dubbing::decide_locale(&root, &mut pending, &locale, accept).map(|n| format!("{locale}: {n} dub(s) {}", if accept { "accepted" } else { "rejected" })),
-        };
-        let _ = pending.save(&root);
-        match r {
-            Ok(msg) => {
-                self.backend.log(Level::Info, "dubbing", msg.clone());
-                self.dub_ui.status = Some(msg);
-            }
-            Err(e) => self.dub_ui.status = Some(format!("{e:#}")),
+    fn dub_decide(&mut self, decision: DubDecision, cx: &mut Context<Self>) {
+        let Some(studio) = self.backend.studio() else { return };
+        let owner = Arc::downgrade(&studio);
+        if self.dub_ui.deciding || self.dub_ui.running
+            || !decision.owner.as_ref().is_some_and(|old| old.ptr_eq(&owner))
+            || !self.dub_ui.owner.as_ref().is_some_and(|old| old.ptr_eq(&owner))
+        {
+            return;
         }
-        self.dub_ui.pending = pending;
-        self.dub_ui.waveforms = None;
-        self.dub_ui.loaded_ms = 0;
+        let root = studio.paths.root.clone();
+        self.dub_ui.deciding = true;
+        self.dub_ui.status = Some("Checking the queued take…".into());
+        self.run_bg(
+            "dubbing decision",
+            async move {
+                let result = tokio::task::spawn_blocking(move || {
+                    dubbing::PendingWriter::open(&root)?.decide(
+                        decision.line.as_deref(), &decision.locale, &decision.reviewed,
+                        decision.accept, decision.waveform_digest.as_deref(),
+                    )
+                }).await;
+                Ok(result.map_err(anyhow::Error::from).and_then(|decision| decision))
+            },
+            cx,
+            move |app, result| {
+                if !app.backend.studio().is_some_and(|s| owner.ptr_eq(&Arc::downgrade(&s))) {
+                    return;
+                }
+                app.dub_ui.deciding = false;
+                app.dub_ui.status = Some(match result {
+                    Ok(message) => {
+                        app.backend.log(Level::Info, "dubbing", message.clone());
+                        message
+                    }
+                    Err(error) => format!("{error:#}"),
+                });
+                app.dub_ui.waveforms = None;
+                app.dub_ui.loaded_ms = 0;
+            },
+        );
+        cx.notify();
     }
 
     pub(super) fn dubbing_section(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -463,7 +495,9 @@ impl StudioApp {
         let pending = ui.pending.clone();
         root = root.child(div().text_xs().text_color(rgb(MUTED)).mt_1().child(format!("REVIEW — {} dub(s) waiting (play the source and the dub, then Accept or Reject)", pending.items.len())));
         for (loc, n) in pending.by_locale() {
-            let (l1, l2) = (loc.clone(), loc.clone());
+            let reviewed = pending.items.iter().filter(|item| item.locale == loc).cloned().collect();
+            let accept = DubDecision { owner: ui.owner.clone(), line: None, locale: loc.clone(), reviewed, waveform_digest: None, accept: true };
+            let reject = DubDecision { accept: false, ..accept.clone() };
             root = root.child(
                 div()
                     .flex()
@@ -471,12 +505,10 @@ impl StudioApp {
                     .items_center()
                     .child(div().text_xs().text_color(rgb(TEXT)).w(gpui::px(70.)).child(format!("{loc} ({n})")))
                     .child(button(SharedString::from(format!("dub-acc-all-{loc}")), "Accept all", OK).on_click(cx.listener(move |this, _, _, cx| {
-                        this.dub_decide(None, l1.clone(), true);
-                        cx.notify();
+                        this.dub_decide(accept.clone(), cx);
                     })))
                     .child(button(SharedString::from(format!("dub-rej-all-{loc}")), "Reject all", ERR).on_click(cx.listener(move |this, _, _, cx| {
-                        this.dub_decide(None, l2.clone(), false);
-                        cx.notify();
+                        this.dub_decide(reject.clone(), cx);
                     }))),
             );
         }
@@ -488,7 +520,16 @@ impl StudioApp {
         }
         for (i, it) in pending.items.iter().take(40).enumerate() {
             let flagged = !it.flags.is_empty();
-            let (src, dub, id_a, loc_a, id_r, loc_r) = (it.source_clip.clone(), it.staged.clone(), it.line_id.clone(), it.locale.clone(), it.line_id.clone(), it.locale.clone());
+            let (src, dub) = (it.source_clip.clone(), it.staged.clone());
+            let accept = DubDecision {
+                owner: ui.owner.clone(),
+                line: Some(it.line_id.clone()),
+                locale: it.locale.clone(),
+                reviewed: vec![it.clone()],
+                waveform_digest: ui.waveforms.as_ref().and_then(|preview| preview.reviewed_digest(it)),
+                accept: true,
+            };
+            let reject = DubDecision { accept: false, ..accept.clone() };
             let ratio = it.ratio.map(|r| format!("{:+.0}%", (r - 1.0) * 100.0)).unwrap_or_default();
             root = root.child(
                 div()
@@ -521,12 +562,10 @@ impl StudioApp {
                                 cx.notify();
                             })))
                             .child(primary(SharedString::from(format!("dub-acc-{i}")), "Accept", OK).on_click(cx.listener(move |this, _, _, cx| {
-                                this.dub_decide(Some(id_a.clone()), loc_a.clone(), true);
-                                cx.notify();
+                                this.dub_decide(accept.clone(), cx);
                             })))
                             .child(button(SharedString::from(format!("dub-rej-{i}")), "Reject", ERR).on_click(cx.listener(move |this, _, _, cx| {
-                                this.dub_decide(Some(id_r.clone()), loc_r.clone(), false);
-                                cx.notify();
+                                this.dub_decide(reject.clone(), cx);
                             }))),
                     )
                     .child(self.dub_waveforms(

@@ -6,7 +6,7 @@ use std::io::Read;
 use std::path::Path;
 use studio_media::audio::peaks::{Peaks, pcm16};
 
-const MAX_BYTES: u64 = 8 * 1024 * 1024;
+use dubbing::WAVEFORM_MAX_BYTES;
 const STAGED_CHANGED: &str = "The pending take changed. Read saved Dialogue to reload it.";
 
 #[derive(Clone, PartialEq, Eq)]
@@ -106,6 +106,16 @@ pub(super) struct Comparison {
     samples: Option<[Sample; 2]>,
 }
 
+impl Comparison {
+    pub(super) fn reviewed_digest(&self, item: &dubbing::PendingDub) -> Option<String> {
+        if self.take != Take::staged(item) {
+            return None;
+        }
+        let [_, localized] = self.samples.as_ref()?;
+        Some(localized.as_ref().ok()?.hash.clone())
+    }
+}
+
 fn read(root: &Path, path: Option<&str>) -> Sample {
     let path = path.ok_or("No recording")?;
     let (file, rel) = studio_core::guard::resolve_in_root(root, path)
@@ -118,7 +128,7 @@ fn read(root: &Path, path: Option<&str>) -> Sample {
         return Err("Waveform requires a PCM16 WAV");
     }
     let size = file.metadata().map_err(|_| "Missing recording")?;
-    if !size.is_file() || size.len() > MAX_BYTES {
+    if !size.is_file() || size.len() > WAVEFORM_MAX_BYTES {
         return Err("Waveform requires a file up to 8 MiB");
     }
     let mut bytes = Vec::with_capacity(size.len() as usize);
@@ -133,7 +143,7 @@ fn read(root: &Path, path: Option<&str>) -> Sample {
         return Err("Recording changed before the read");
     }
     (&mut handle)
-        .take(MAX_BYTES + 1)
+        .take(WAVEFORM_MAX_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| "Could not read recording")?;
     let after = handle
