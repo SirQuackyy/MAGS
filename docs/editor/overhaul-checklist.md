@@ -652,6 +652,8 @@ Signed P297–P299 input showed the 107-step generated route beside Scene while 
 
 P343 signed macOS input verified Enemy AI draft isolation, stale-write refusal, building the exact tree in Unity and watching the matching agent beside live Scene. After Stop watching and Play Mode exit, the Unity error Console was clear. General scene overlays and trace replay remain open. See [P343](ledger.md#inspect-the-exact-running-enemy-ai-tree-beside-scene--p343).
 
+P344 verified cloth range input and project reset in disposable offline fixtures. A separate signed run reviewed eight real Blender shards beside live Scene, built both Unity prefabs and matched their saved Rigidbody masses to the reviewed 358.4 kg total. Interactive shard orbit and cloth and ragdoll Play Mode remain open. See [P344](ledger.md#review-physics-fx-plans-and-build-the-exact-unity-prefabs--p344).
+
 Saved image generations expose their response-ordered original variants from Workflow. Signed Mac input switched variants beside Scene, rejected changed bytes on Refresh and returned to the exact event without staging or approval. See [P310](ledger.md#switch-between-the-exact-generated-images-beside-scene--p310).
 
 Saved Blend and Mirror repairs retain the actual source and repaired texture as two repeating grids. The local MCP verified both outputs and the role restrictions. Signed Mac input zoomed the Mirror comparison beside Scene, rejected a replacement and recovered the exact saved pixels. See [P311](ledger.md#review-the-exact-texture-repeat-before-and-after-repair--p311).
