@@ -260,7 +260,7 @@ Native Mac tests at 0246c102 moved Lighting to all four edges around a saved Sce
 
 Detached Scene and Game windows reopened at their recorded positions and independent sizes in a native Mac test with 13 states and 21 input probes. A changed project or a mismatched owner withholds detached frame paints. The lab used a saved Scene and an offline Game. Physical display loss remains open.
 
-Named layout snapshots now restore the front tab independently in each dock. Locked desktop tests covered reload, mode isolation, stale placement, and loading records written before this field existed. A new native cold restore and arbitrary pane groups remain open. See `pass100/layout-front-tabs-p174/desktop.log`.
+Named layout snapshots now restore the front tab independently in each dock. Locked desktop tests covered reload, mode isolation, stale placement, and loading records written before this field existed. P205 verified a cold launch with Materials frontmost, a cross-panel move and named restore. P207 verified keyboard movement, layout Undo and the front tab after restart. See `pass100/layout-pages-p205/cross/result.json` and `pass100/motion-return-p207/keys/result.json`. Arbitrary pane groups and physical monitor changes remain open.
 
 Tools can keep the Scene visible while a saved row below holds Project and Console. The row is opt-in. Earlier tab reorder and stale layout rejection passed. In a separate cold restore, saved layout bytes matched two clean runs but focus was lost or changed before verification. Keep the restore check open.
 
@@ -633,6 +633,8 @@ A fresh local merge then showed the exact non-collider lantern moving from (0°,
 ### M14 · Tool discovery and direct use
 
 **Partial** · Depends on M05 M06 · Reference pages 02,10,16
+
+Secondary tool docks offer the owning controls, favorites and related panels for all 65 pinnable destinations. These routes cover 190 registered tools. Home retains the remaining tool. Eight specialized previews show local results when available. Opening a panel never executes its tool. Route coverage alone does not verify every tool’s inputs or outputs.
 
 Tools on iPhone now uses the same 66 destinations and 191 tool IDs. The workspace directory supplies role forms. A panel can suggest files by format, open the checkpoint preview, and prepare a contextual plan. Restricted tools remain restricted.
 
@@ -1299,7 +1301,8 @@ Select a sprite or screen → preview sizes → inspect layout → compare → s
 
 Load a rig → audition clip → scrub contacts → compare variants → send back
 
-- [ ] Skeleton, motion path, root motion, blend, loop seam, contact markers and exact-frame notes. Recorded motion sheets support angle selection and pointer scrubbing across discrete samples beside Scene. P198 and P199 verified Workflow and Project entry points. P202 verified the dock focus after scrubbing, stale-sheet refusal and return to the original Workflow event. In the signed macOS Project replay, native Escape returned to the same selected GLB and released its temporary sheet. Live pose editing and revision-linked notes remain open.
+- [ ] Skeleton, motion path, root motion, blend, loop seam, contact markers and exact-frame notes. Recorded motion sheets support angle selection and pointer scrubbing across discrete samples beside Scene. P198 and P199 verified Workflow and Project entry points. P202 verified the dock focus after scrubbing, stale-sheet refusal and return to the original Workflow event. In the signed macOS Project replay, native Escape returned to the same selected GLB and released its temporary sheet. P207 verified session notes on the second recorded sheet after switching tabs. Notes follow the sheet digest, clip layout and exact sample. Editing a live pose, linking to the Unity source clip revision and reopening notes after relaunch remain open.
+- [x] Scrub a recorded motion sheet beside Scene, mark a pose, switch tabs, reverify the event and return to that pose. Keep the same sample on a different sheet free of the note. See `pass100/motion-return-p207/input/verified.json`.
 - [ ] Select a footfall, attach feedback to the clip revision and recover the same frame after switching tabs.
 
 ### Lighting, VFX and environment
