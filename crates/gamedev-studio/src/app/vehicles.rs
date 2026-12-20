@@ -39,6 +39,7 @@ pub struct VehiclesUi {
     name: Entity<TextInput>,
     assign_to: Entity<TextInput>,
     selected_point: usize,
+    drive_sample: usize,
     track: TrackKind,
     track_scale: usize,
     track_width: usize,
@@ -61,6 +62,7 @@ impl VehiclesUi {
             }),
             assign_to: cx.new(|cx| TextInput::new(cx, "Assign to scene object (optional, e.g. Player/Car)", false)),
             selected_point: 0,
+            drive_sample: 0,
             track: TrackKind::Oval,
             track_scale: 1,
             track_width: 3,
@@ -136,6 +138,7 @@ impl StudioApp {
         self.veh_ui.name.update(cx, |t, _| t.text = name);
         self.veh_ui.profile = p;
         self.veh_ui.selected_point = 0;
+        self.veh_ui.drive_sample = 0;
         self.veh_ui.status = None;
     }
 
@@ -338,10 +341,12 @@ impl StudioApp {
             inputs = inputs.child(self.veh_row(f.key, cx));
         }
 
-        let mut right = div().flex().flex_col().gap_1();
+        let mut right = div().flex().flex_col().gap_1()
+            .child(desk.heading("Acceleration", "Acceleration preview"))
+            .child(self.veh_drive_preview(&p, cx));
         let rows: Vec<(&str, String)> = match p.kind {
             VehicleKind::Car => vec![
-                ("Top speed", format!("{} km/h ({}{})", f2(est.top_speed_kmh), est.limited_by, est.top_speed_gear.map(|g| format!(", gear {}", g + 1)).unwrap_or_default())),
+                ("Top speed", format!("{} km/h ({}{})", f2(est.top_speed_kmh), est.limited_by, est.top_speed_gear.map(|g| format!(", gear {g}")).unwrap_or_default())),
                 ("0–100 km/h", est.zero_to_100_s.map(|s| format!("{} s{}", f2(s), if est.launch_traction_limited { " (wheelspin-limited launch)" } else { "" })).unwrap_or_else(|| "doesn't reach 100 km/h".into())),
                 ("Peak power", format!("{} kW at {} rpm · {} N·m peak torque", f2(est.peak_power_kw), f2(est.peak_power_rpm), f2(est.peak_torque_nm))),
                 ("Power to weight", format!("{} kW/t", f2(est.kw_per_tonne))),
@@ -510,6 +515,69 @@ impl StudioApp {
                 .child(right.w(px(400.)).max_w_full().min_w_0().flex_grow(1.))
                 .child(inputs.w(px(400.)).max_w_full().min_w_0().flex_grow(1.)),
         )
+    }
+
+    fn veh_drive_preview(&self, profile: &VehicleProfile, cx: &mut Context<Self>) -> impl IntoElement {
+        let samples = veh::drive_preview(profile);
+        let selected = self.veh_ui.drive_sample.min(samples.len() - 1);
+        let sample = samples[selected];
+        let highest = samples.iter().map(|sample| sample.speed_kmh).fold(1.0f32, f32::max);
+        let duration = veh::DRIVE_PREVIEW_SECONDS as f32;
+        let max_speed = (highest / 20.0).ceil() * 20.0;
+        let plot: Vec<_> = samples.iter()
+            .map(|sample| (sample.time_s / duration, 1.0 - sample.speed_kmh / max_speed))
+            .collect();
+        let marker = plot[selected];
+        let seek = |index: usize| cx.listener(move |app: &mut StudioApp, _: &gpui::ClickEvent, _, cx| {
+            app.veh_ui.drive_sample = index;
+            cx.notify();
+        });
+        let mut track = div().flex().gap_px().h(px(20.));
+        for index in 0..samples.len() {
+            track = track.child(div().id(("veh-drive-sample", index as u64))
+                .flex_1().h_full().cursor_pointer()
+                .bg(rgb(if index == selected { ACCENT } else { PANEL2 }))
+                .on_click(seek(index)));
+        }
+        let gear = match sample.gear {
+            Some(gear) if sample.shifting => format!(" · shifting to gear {gear}"),
+            Some(gear) => format!(" · gear {gear}"),
+            None => String::new(),
+        };
+
+        div().flex().flex_col().gap_1()
+            .child(div().text_xs().text_color(rgb(MUTED))
+                .child(format!("Full-throttle estimate · flat ground · 0–{} km/h", f2(max_speed))))
+            .child(div().h(px(92.)).w_full().bg(rgb(BG)).rounded_md().overflow_hidden().child(
+                canvas(|_, _, _| {}, move |bounds: Bounds<Pixels>, _, window, _| {
+                    let inset = px(8.);
+                    let at = |(x, y): (f32, f32)| point(
+                        bounds.origin.x + inset + (bounds.size.width - inset * 2.).max(px(1.)) * x,
+                        bounds.origin.y + inset + (bounds.size.height - inset * 2.).max(px(1.)) * y,
+                    );
+                    let mut stroke = |points: &[(f32, f32)], width: f32, color| {
+                        let mut path = PathBuilder::stroke(px(width));
+                        path.move_to(at(points[0]));
+                        for point in &points[1..] {
+                            path.line_to(at(*point));
+                        }
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, rgb(color));
+                        }
+                    };
+                    stroke(&[(0., 0.5), (1., 0.5)], 1., PANEL2);
+                    stroke(&[(0., 1.), (1., 1.)], 1., PANEL2);
+                    stroke(&plot, 2., ACCENT);
+                    stroke(&[(marker.0, 0.), (marker.0, 1.)], 1., WARN);
+                }).size_full(),
+            ))
+            .child(track)
+            .child(div().flex().flex_wrap().gap_2().items_center()
+                .child(button("veh-drive-start", "Start", MUTED).on_click(seek(0)))
+                .child(button("veh-drive-mid", "6 s", MUTED).on_click(seek(samples.len() / 2)))
+                .child(button("veh-drive-end", "12 s", MUTED).on_click(seek(samples.len() - 1)))
+                .child(div().text_xs().text_color(rgb(TEXT))
+                    .child(format!("{} s · {} km/h{gear}", f2(sample.time_s), f2(sample.speed_kmh)))))
     }
 
     fn veh_row(&self, key: &'static str, cx: &mut Context<Self>) -> impl IntoElement {

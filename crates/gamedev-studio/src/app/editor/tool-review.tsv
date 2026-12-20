@@ -82,7 +82,7 @@ surface_audio_build	Check material assignments and footstep clips for each surfa
 surface_audio_map	Check each surface against its assigned clips and missing cues.
 tweak_list	Check the selected target, value types and current settings.
 tweak_set	Compare the property value with its original and verify the reset value.
-feel_apply	Compare input latency and motion before and after with the same input.
+feel_apply	Check the effect target, event hooks and intensity for hits, jumps, landings, pickups and death.
 feel_profile	Compare the full jump and shortest hop with a preset. Check apex, landing time and distance.
 cloth_setup	Check pinned vertices and cloth clipping across the animation.
 destructible_build	Compare intact and fractured shapes, collider counts and debris limits.
