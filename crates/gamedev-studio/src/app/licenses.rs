@@ -242,26 +242,29 @@ impl StudioApp {
         review: &Arc<CreditReview>,
         cx: &Context<Self>,
         change: F,
-    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static + use<'_, F>
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static + use<F>
     where
         F: Fn(&mut Self, &mut Context<Self>) + 'static,
     {
         let scope = OutputScope::capture(self);
         let dock = dock.cloned();
         let review = Arc::downgrade(review);
-        cx.listener(move |app, _, window, cx| {
-            let visible = match &dock {
-                Some(scope) => scope.current(app, window, cx),
-                None => app.tab == Tab::Licenses && window.is_window_active(),
-            };
-            if visible
-                && scope.as_ref().is_some_and(|scope| scope.current(app))
-                && app.licenses.review.as_ref().is_some_and(|active| review.ptr_eq(&Arc::downgrade(active)))
-            {
-                change(app, cx);
-                cx.notify();
-            }
-        })
+        let app = cx.weak_entity();
+        move |_, window, cx| {
+            let _ = app.update(cx, |app, cx| {
+                let visible = match &dock {
+                    Some(scope) => scope.current(app, window, cx),
+                    None => app.tab == Tab::Licenses && window.is_window_active(),
+                };
+                if visible
+                    && scope.as_ref().is_some_and(|scope| scope.current(app))
+                    && app.licenses.review.as_ref().is_some_and(|active| review.ptr_eq(&Arc::downgrade(active)))
+                {
+                    change(app, cx);
+                    cx.notify();
+                }
+            });
+        }
     }
 
     pub(in crate::app) fn licenses_dock_preview(&self, scope: &PreviewScope, cx: &Context<Self>) -> Div {
