@@ -145,7 +145,9 @@ namespace Studio.AgentBridge
         }
 
         [CliCommand("animation_source_clip_keys", Description = "Inspect key times for one reviewed imported model clip.")]
-        public static object ReadImportedClipKeys(JObject args)
+        public static object ReadImportedClipKeys(JObject args) => ReadImportedAnimation(args, out _);
+
+        static JObject ReadImportedAnimation(JObject args, out AnimationClip selected)
         {
             RequireAnimationInspection(args);
             if (args.Count != 8 || args["localId"]?.Type != JTokenType.String ||
@@ -162,14 +164,11 @@ namespace Studio.AgentBridge
             string sha = (string)args["sha256"], metadata = (string)args["metadataSha256"];
             void RequireSameImport()
             {
-                var actual = AssetDatabase.GetAssetDependencyHash(path);
-                if (!actual.isValid || actual.ToString() != dependency || guid != GuidAt(path) ||
-                    sha != Hash(path) || metadata != SavedAnimationImporter(path))
-                    throw new CliException("The model import changed. Read Unity clips again.");
+                RequireImportedIdentity(path, guid, dependency, sha, metadata);
             }
 
             RequireSameImport();
-            AnimationClip selected = null;
+            selected = null;
             int reviewedCount = 0;
             foreach (var clip in VisibleImportedClips(path))
             {
@@ -191,6 +190,14 @@ namespace Studio.AgentBridge
             AddClipIdentity(report, path, guid, sha, metadata, localId);
             report["dependency"] = dependency;
             return report;
+        }
+
+        static void RequireImportedIdentity(string path, string guid, string dependency, string sha, string metadata)
+        {
+            var actual = AssetDatabase.GetAssetDependencyHash(path);
+            if (!actual.isValid || actual.ToString() != dependency || guid != GuidAt(path) ||
+                sha != Hash(path) || metadata != SavedAnimationImporter(path))
+                throw new CliException("The model import changed. Read Unity clips again.");
         }
 
         static void AddClipIdentity(JObject report, string path, string guid, string sha, string metadata, long localId)

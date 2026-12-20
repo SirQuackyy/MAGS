@@ -33,7 +33,7 @@ fn guarded(command: &str, args: &Value) -> bool {
     match command {
         "ping" | "console" | "scene_graph" | "screenshot" | "build_preflight" | "viewport_open"
         | "viewport_close" | "animation_clip_read" | "animation_pose_read"
-        | "animation_source_clips" | "animation_source_clip_keys" => false,
+        | "animation_source_clips" | "animation_source_clip_keys" | "animation_source_clip_pose" => false,
         "lighting_snapshot" | "lighting_bake_status" => false,
         "lighting_bake_reviewed" | "sprite_sheet_install_reviewed"
         | "sprite_sheet_install_role_reviewed" => args["op"] != "review",
@@ -387,6 +387,7 @@ mod tests {
                 "animation_pose_read",
                 "animation_source_clips",
                 "animation_source_clip_keys",
+                "animation_source_clip_pose",
             ] {
                 assert!(Ticket::begin(
                     &mb,

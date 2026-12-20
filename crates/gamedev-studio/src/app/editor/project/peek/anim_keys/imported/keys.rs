@@ -6,8 +6,15 @@ const COMMAND: &str = "animation_source_clip_keys";
 #[derive(Default)]
 pub(super) struct State {
     request: Option<Arc<()>>,
-    result: Option<Result<KeyReport, String>>,
+    result: Option<Result<Arc<KeyReport>, String>>,
     cursor: usize,
+}
+
+impl State {
+    pub(super) fn active_key(&self) -> Option<(&Arc<KeyReport>, usize)> {
+        let report = self.result.as_ref()?.as_ref().ok()?;
+        (self.cursor < report.keys.len()).then_some((report, self.cursor))
+    }
 }
 
 struct Query {
@@ -20,10 +27,11 @@ struct Query {
 impl Query {
     fn check(&self, value: Value) -> Result<KeyReport> {
         ensure!(
-            value["dependency"] == self.dependency && value["localId"] == self.local_id,
+            value["localId"] == self.local_id,
             "Unity returned a different clip or import revision. Reopen the Unity clip list."
         );
-        self.identity.check(value, &self.hashes)
+        self.identity
+            .check(value, &self.hashes, Some(&self.dependency))
     }
 }
 
@@ -88,8 +96,11 @@ impl Peek {
                                 })
                         });
                     if let Some(peek) = app.editor.project.peek.as_mut().filter(|_| valid) {
-                        peek.imported_clips.keys.cursor = index;
-                        cx.notify();
+                        if peek.imported_clips.keys.cursor != index {
+                            peek.animation_keys.pose.change_key();
+                            peek.imported_clips.keys.cursor = index;
+                            cx.notify();
+                        }
                     }
                 }))
         };
@@ -117,6 +128,16 @@ impl Peek {
                         (state.cursor + 1 < keys.keys.len()).then_some(state.cursor + 1),
                         cx,
                     )),
+            )
+            .children(
+                self.animation_pose(editor, keys, state.cursor, cx)
+                    .map(|pose| {
+                        col()
+                            .id("project-imported-pose")
+                            .max_h(px(122.))
+                            .overflow_y_scroll()
+                            .child(pose)
+                    }),
             ),
         )
     }
@@ -231,7 +252,7 @@ impl StudioApp {
                     return;
                 };
                 peek.imported_clips.keys.result = Some(if current {
-                    result.map_err(|error| error.to_string())
+                    result.map(Arc::new).map_err(|error| error.to_string())
                 } else {
                     Err("Unity or Project changed. Reopen the Unity clip list.".into())
                 });

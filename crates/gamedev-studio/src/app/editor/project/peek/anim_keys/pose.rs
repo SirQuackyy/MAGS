@@ -4,6 +4,7 @@ use gpui::{Bounds, PathBuilder, Pixels, canvas, point};
 mod notes;
 
 const COMMAND: &str = "animation_pose_read";
+const IMPORTED_COMMAND: &str = "animation_source_clip_pose";
 
 #[derive(Default)]
 pub(super) struct State {
@@ -111,7 +112,9 @@ impl Request {
             );
         }
         ensure!(
-            value["assetRevision"] == clip.asset_revision,
+            value["assetRevision"] == clip.asset_revision
+                && value["dependency"]
+                    == clip.dependency.as_deref().map_or(Value::Null, Value::from),
             "The Unity clip revision changed."
         );
         let pose: Pose =
@@ -152,15 +155,35 @@ impl Request {
     }
 }
 
+fn supported(editor: &Editor, report: &Report) -> bool {
+    editor.state["animationPose"] == 1
+        && (report.dependency.is_none() || editor.state["animationSourceClipPose"] == true)
+}
+
 impl Peek {
+    fn is_active_pose_key(&self, report: &Arc<Report>, index: usize) -> bool {
+        if report.dependency.is_some() {
+            self.imported_clips
+                .active_key()
+                .is_some_and(|(active, cursor)| Arc::ptr_eq(active, report) && cursor == index)
+        } else {
+            self.animation_keys.selected == Some(index)
+                && self
+                    .animation_keys
+                    .report
+                    .as_ref()
+                    .is_some_and(|active| Arc::ptr_eq(active, report))
+        }
+    }
+
     pub(super) fn animation_pose(
         &self,
         editor: &Editor,
         report: &Arc<Report>,
+        index: usize,
         cx: &mut Context<StudioApp>,
     ) -> Option<Div> {
-        let index = self.animation_keys.selected?;
-        if editor.state["animationPose"] != 1 {
+        if !supported(editor, report) || !self.is_active_pose_key(report, index) {
             return None;
         }
         let state = &self.animation_keys.pose;
@@ -426,18 +449,16 @@ impl StudioApp {
         ) else {
             return;
         };
-        if !report.current(&self.editor) || index >= report.keys.len() {
+        if !report.current(&self.editor)
+            || !supported(&self.editor, &report)
+            || index >= report.keys.len()
+        {
             return;
         }
         let Some(peek) = self.editor.project.peek.as_mut().filter(|peek| {
             peek.path == source
-                && peek.animation_keys.selected == Some(index)
+                && peek.is_active_pose_key(&report, index)
                 && peek.animation_keys.pose.pending.is_none()
-                && peek
-                    .animation_keys
-                    .report
-                    .as_ref()
-                    .is_some_and(|current| Arc::ptr_eq(current, &report))
                 && !peek
                     .animation_keys
                     .pose
@@ -463,10 +484,15 @@ impl StudioApp {
         let read_token = pending_token.clone();
         let task = self.backend.rt.spawn(async move {
             let clip = &request.report;
+            let command = if clip.dependency.is_some() {
+                IMPORTED_COMMAND
+            } else {
+                COMMAND
+            };
             let editor = EditorSession::attach(&read_root).await?;
             ensure!(
                 editor.epoch.as_deref() == Some(clip.epoch.as_str())
-                    && editor.supports(COMMAND)
+                    && editor.supports(command)
                     && !editor.validate()?.is_playing,
                 "Reconnect to the same idle Unity Editor before sampling."
             );
@@ -478,11 +504,15 @@ impl StudioApp {
             let scene = Path::new(&request.rig.scene);
             let saved_scene = fingerprints(&read_root, scene)?;
             ensure!(read_token.strong_count() != 0, "Selection changed.");
-            let value = editor.request(COMMAND, json!({
+            let mut args = json!({
                 "path":clip.path, "guid":clip.guid, "localId":clip.local_id, "sha256":clip.sha256,
                 "metadataSha256":clip.metadata_sha256, "assetRevision":clip.asset_revision,
                 "revision":request.rig.revision, "rig":request.rig.rig, "key":index
-            })).await?;
+            });
+            if let Some(dependency) = &clip.dependency {
+                args["dependency"] = json!(dependency);
+            }
+            let value = editor.request(command, args).await?;
             ensure!(
                 !editor.validate()?.is_playing
                     && saved_clip == fingerprints(&read_root, &read_source)?
@@ -504,10 +534,12 @@ impl StudioApp {
                 let current = scope.current(app)
                     && app.editor.project.current_tool_selection(&root, &selection)
                         == Some(source.as_path())
-                    && report.current(&app.editor);
+                    && report.current(&app.editor)
+                    && supported(&app.editor, &report);
                 let rig = Rig::selected(&app.editor);
                 if let Some(peek) = app.editor.project.peek.as_mut().filter(|peek| {
                     peek.current(&selection)
+                        && peek.is_active_pose_key(&report, index)
                         && peek
                             .animation_keys
                             .pose
@@ -553,13 +585,14 @@ mod tests {
 
     #[test]
     fn pose_requires_exact_clip_key_saved_scene_and_rig() {
-        let request = Request {
+        let mut request = Request {
             report: Arc::new(Report {
                 epoch: "attached".into(),
                 asset_revision: 4,
                 path: "Assets/Walk.anim".into(),
                 guid: "clip".into(),
                 local_id: "7400000".into(),
+                dependency: None,
                 sha256: "a".repeat(64),
                 metadata_sha256: "b".repeat(64),
                 duration: 0.75,
@@ -620,5 +653,16 @@ mod tests {
         let mut altered = response;
         altered["nodes"][1]["parent"] = json!(1);
         assert!(request.check(altered, &scene).is_err());
+
+        let report = Arc::get_mut(&mut request.report).unwrap();
+        report.path = "Assets/Walk.glb".into();
+        report.dependency = Some("1".repeat(32));
+        let mut imported = response;
+        imported["path"] = json!(report.path);
+        assert!(request.check(imported.clone(), &scene).is_err());
+        imported["dependency"] = json!("2".repeat(32));
+        assert!(request.check(imported.clone(), &scene).is_err());
+        imported["dependency"] = json!("1".repeat(32));
+        assert!(request.check(imported, &scene).is_ok());
     }
 }

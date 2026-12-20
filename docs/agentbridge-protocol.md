@@ -812,8 +812,18 @@ whether a curve binds to it, and its `position` in the rig parent's
 coordinate space and `localPosition` relative to its own parent.
 The desktop checks both pairs of hashes and the selected rig again before
 displaying the pose. Selection, active scene, dirty state and the Undo
-group must survive the read. Both animation reads remain available while an
+group must survive the read. Animation inspection remains available while an
 earlier write receipt is unresolved. There is no batch fallback.
+
+When the attached Editor also advertises `animation_source_clip_pose` and
+reports `animationSourceClipPose: true`, the desktop can sample a key from an
+imported model clip. Send the same pose arguments plus the exact `dependency`
+from the imported timing receipt. Unity resolves the signed local ID against
+the current import and rechecks it after sampling. A temporary copy of the
+imported clip holds the last pose at the endpoint, even for looping clips.
+The reply includes the import dependency, and local pose feedback includes it
+in the stored identity. Older bridges still support their existing timing
+and standalone pose commands.
 
 Desktop pose feedback is saved locally against the exact clip and scene file
 pairs, saved rig identity and key time. Sampling the same pose in a new session

@@ -11,6 +11,8 @@ pub(super) struct Identity {
     clip: String,
     guid: String,
     local_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dependency: Option<String>,
     clip_sha: String,
     clip_meta_sha: String,
     scene: String,
@@ -27,6 +29,7 @@ impl Identity {
             clip: report.path.clone(),
             guid: report.guid.clone(),
             local_id: report.local_id.clone(),
+            dependency: report.dependency.clone(),
             clip_sha: report.sha256.clone(),
             clip_meta_sha: report.metadata_sha256.clone(),
             scene: pose.target.scene.clone(),
@@ -41,10 +44,19 @@ impl Identity {
     fn valid(&self) -> bool {
         let time = f64::from_bits(self.time_bits);
         let hex = |s: &str, length| s.len() == length && s.bytes().all(|b| b.is_ascii_hexdigit());
+        let clip = self.clip.to_ascii_lowercase();
+        let valid_clip = match &self.dependency {
+            Some(dependency) => {
+                (clip.ends_with(".fbx") || clip.ends_with(".glb"))
+                    && hex(dependency, 32)
+                    && dependency != "00000000000000000000000000000000"
+            }
+            None => clip.ends_with(".anim"),
+        };
         self.key < 512
             && (0. ..=86400.0001).contains(&time)
             && self.clip.starts_with("Assets/")
-            && self.clip.to_ascii_lowercase().ends_with(".anim")
+            && valid_clip
             && self.clip.len() <= 2048
             && self.scene.starts_with("Assets/")
             && self.scene.ends_with(".unity")
@@ -258,6 +270,7 @@ mod tests {
             clip: "Assets/Contact.anim".into(),
             guid: "1".repeat(32),
             local_id: "7400000".into(),
+            dependency: None,
             clip_sha: "a".repeat(64),
             clip_meta_sha: "b".repeat(64),
             scene: "Assets/Shot.unity".into(),
@@ -267,6 +280,18 @@ mod tests {
             key: 1,
             time_bits: 0.375f64.to_bits(),
         };
+        let previous_format = serde_json::to_value(&key).unwrap();
+        assert!(previous_format.get("dependency").is_none());
+        assert!(serde_json::from_value::<Identity>(previous_format).unwrap() == key);
+        let mut imported = key.clone();
+        imported.clip = "Assets/Contact.glb".into();
+        assert!(!imported.valid());
+        imported.dependency = Some("1".repeat(32));
+        assert!(imported.valid());
+        let previous_import = imported.clone();
+        imported.dependency = Some("2".repeat(32));
+        assert!(imported.valid() && imported != previous_import);
+
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("notes.json");
         review_notes::update(

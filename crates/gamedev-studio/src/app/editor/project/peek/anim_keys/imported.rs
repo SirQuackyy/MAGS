@@ -12,6 +12,12 @@ pub(in super::super) struct State {
     keys: keys::State,
 }
 
+impl State {
+    pub(super) fn active_key(&self) -> Option<(&Arc<super::Report>, usize)> {
+        self.keys.active_key()
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Report {
@@ -119,6 +125,7 @@ impl Peek {
                 if opened {
                     if let Some(peek) = app.editor.project.peek.as_mut() {
                         peek.imported_clips = State::default();
+                        peek.animation_keys.pose.change_key();
                         cx.notify();
                     }
                 } else {
@@ -199,6 +206,7 @@ impl Peek {
                             if peek.imported_clips.selection != Some(index) {
                                 peek.imported_clips.selection = Some(index);
                                 peek.imported_clips.keys = keys::State::default();
+                                peek.animation_keys.pose.change_key();
                             }
                             app.read_imported_key_timing(cx);
                             cx.notify();

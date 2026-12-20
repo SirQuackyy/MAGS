@@ -25,6 +25,7 @@ struct Report {
     path: String,
     guid: String,
     local_id: String,
+    dependency: Option<String>,
     sha256: String,
     metadata_sha256: String,
     duration: f64,
@@ -47,12 +48,18 @@ struct Request {
 }
 
 impl Request {
-    fn check(&self, value: Value, hashes: &Fingerprints) -> Result<Report> {
+    fn check(
+        &self,
+        value: Value,
+        hashes: &Fingerprints,
+        dependency: Option<&str>,
+    ) -> Result<Report> {
         let report: Report =
             serde_json::from_value(value).context("Incomplete Unity clip response.")?;
         ensure!(
             report.epoch == self.epoch
                 && report.asset_revision == self.asset_revision
+                && report.dependency.as_deref() == dependency
                 && report.path == self.path
                 && report.guid == self.guid
                 && report.local_id.parse::<i64>().is_ok_and(|id| id != 0)
@@ -117,7 +124,12 @@ fn capability(editor: &Editor) -> bool {
 
 impl Report {
     fn current(&self, editor: &Editor) -> bool {
-        capability(editor)
+        let supported = if self.dependency.is_some() {
+            editor.connected && editor.state["animationSourceClipKeys"] == true
+        } else {
+            capability(editor)
+        };
+        supported
             && editor.state["playing"] == false
             && editor.state["epoch"] == self.epoch
             && editor.state["assetRevision"] == self.asset_revision
@@ -227,7 +239,11 @@ impl Peek {
                         marker
                     }))
                     .children(self.animation_key_navigation(report, cx))
-                    .children(self.animation_pose(editor, report, cx))
+                    .children(
+                        self.animation_keys
+                            .selected
+                            .and_then(|index| self.animation_pose(editor, report, index, cx)),
+                    )
                     .children(report.keys.iter().enumerate().map(|(index, key)| {
                         let token = token.clone();
                         let report = Arc::downgrade(report);
@@ -388,7 +404,7 @@ impl StudioApp {
                 !editor.validate()?.is_playing && before == fingerprints(&read_root, &read_source)?,
                 "The clip changed during inspection. Refresh Project and read again."
             );
-            request.check(value, &before)
+            request.check(value, &before, None)
         });
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -461,7 +477,7 @@ mod tests {
             "curves":2,"keys":[{"time":0.0,"count":2},{"time":0.375,"count":1},{"time":1.0,"count":2}],
         });
         assert_eq!(
-            request.check(value.clone(), &hashes).unwrap().keys[1].time,
+            request.check(value.clone(), &hashes, None).unwrap().keys[1].time,
             0.375
         );
         for (field, wrong) in [
@@ -485,7 +501,7 @@ mod tests {
         ] {
             let mut invalid = value.clone();
             invalid[field] = wrong;
-            assert!(request.check(invalid, &hashes).is_err(), "{field}");
+            assert!(request.check(invalid, &hashes, None).is_err(), "{field}");
         }
     }
 }

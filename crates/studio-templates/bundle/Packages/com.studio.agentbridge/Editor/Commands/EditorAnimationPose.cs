@@ -12,18 +12,37 @@ namespace Studio.AgentBridge
     internal static partial class EditorAssets
     {
         [CliCommand("animation_pose_read", Description = "Sample one saved transform key on an isolated copy of the selected rig.")]
-        public static object ReadAnimationPose(JObject args)
+        public static object ReadAnimationPose(JObject args) => ReadPose(args, false);
+
+        [CliCommand("animation_source_clip_pose", Description = "Sample a reviewed model clip key on an isolated rig copy.")]
+        public static object ReadImportedClipPose(JObject args) => ReadPose(args, true);
+
+        static object ReadPose(JObject args, bool imported)
         {
-            if (args.Count != 10 ||
+            if (args.Count != (imported ? 11 : 10) ||
+                (imported && args["dependency"]?.Type != JTokenType.String) ||
                 new[] { "path", "guid", "editorEpoch", "localId", "sha256", "metadataSha256", "rig" }
                     .Any(key => args[key]?.Type != JTokenType.String) ||
                 new[] { "assetRevision", "revision", "key" }.Any(key => args[key]?.Type != JTokenType.Integer))
                 throw new CliException("Choose a saved rig and a current clip key.");
 
             string path = (string)args["path"];
-            var timing = (JObject)ReadAnimationClip(new JObject {
+            var identity = new JObject {
                 ["path"] = path, ["guid"] = (string)args["guid"], ["editorEpoch"] = (string)args["editorEpoch"]
-            });
+            };
+            AnimationClip clip;
+            JObject timing;
+            if (imported)
+            {
+                foreach (string field in new[] { "localId", "sha256", "metadataSha256", "assetRevision", "dependency" })
+                    identity[field] = args[field].DeepClone();
+                timing = ReadImportedAnimation(identity, out clip);
+            }
+            else
+            {
+                timing = (JObject)ReadAnimationClip(identity);
+                clip = AssetDatabase.LoadMainAssetAtPath(path) as AnimationClip;
+            }
             if (new[] { "localId", "sha256", "metadataSha256", "assetRevision" }
                 .Any(key => !JToken.DeepEquals(timing[key], args[key])))
                 throw new CliException("The clip key list expired. Refresh Unity keys.");
@@ -44,7 +63,6 @@ namespace Studio.AgentBridge
             CheckLocal(scene.path + ".meta");
             string sceneHash = Hash(scene.path), sceneMeta = Hash(scene.path + ".meta");
 
-            var clip = AssetDatabase.LoadMainAssetAtPath(path) as AnimationClip;
             if (!clip || clip.humanMotion || AnimationUtility.GetObjectReferenceCurveBindings(clip).Length != 0)
                 throw new CliException("Open this humanoid or object-reference animation in Unity.");
             var nodes = new List<PoseNode>();
@@ -62,8 +80,19 @@ namespace Studio.AgentBridge
             int previewCount = EditorSceneManager.previewSceneCount;
             var preview = EditorSceneManager.NewPreviewScene();
             var result = new JArray();
+            AnimationClip sample = null;
             try
             {
+                if (imported)
+                {
+                    sample = UnityEngine.Object.Instantiate(clip);
+                    sample.hideFlags = HideFlags.HideAndDontSave;
+                    var settings = AnimationUtility.GetAnimationClipSettings(sample);
+                    settings.loopTime = false;
+                    settings.loopBlend = false;
+                    AnimationUtility.SetAnimationClipSettings(sample, settings);
+                    sample.wrapMode = WrapMode.ClampForever;
+                }
                 var clones = new List<Transform>(nodes.Count);
                 foreach (var node in nodes)
                 {
@@ -77,7 +106,7 @@ namespace Studio.AgentBridge
                     transform.localScale = node.Source.localScale;
                     clones.Add(transform);
                 }
-                clip.SampleAnimation(clones[0].gameObject, time);
+                (sample != null ? sample : clip).SampleAnimation(clones[0].gameObject, time);
                 for (int i = 0; i < nodes.Count; i++)
                 {
                     var node = nodes[i];
@@ -88,7 +117,11 @@ namespace Studio.AgentBridge
                     });
                 }
             }
-            finally { EditorSceneManager.ClosePreviewScene(preview); }
+            finally
+            {
+                if (sample) UnityEngine.Object.DestroyImmediate(sample);
+                EditorSceneManager.ClosePreviewScene(preview);
+            }
 
             if (scene.isDirty || SceneManager.GetActiveScene() != active ||
                 !selection.SequenceEqual(Selection.objects) || Undo.GetCurrentGroup() != undo ||
@@ -99,7 +132,15 @@ namespace Studio.AgentBridge
                 sceneHash != Hash(scene.path) || sceneMeta != Hash(scene.path + ".meta"))
                 throw new CliException("Unity changed during the pose read. Refresh the clip and rig.");
 
-            return new JObject {
+            if (imported)
+            {
+                RequireImportedIdentity(path, (string)timing["guid"], (string)timing["dependency"],
+                    (string)timing["sha256"], (string)timing["metadataSha256"]);
+                if (ImportedLocalId(clip, (string)timing["guid"]).ToString(System.Globalization.CultureInfo.InvariantCulture) !=
+                    (string)timing["localId"])
+                    throw new CliException("The imported clip changed during sampling. Read Unity clips again.");
+            }
+            var pose = new JObject {
                 ["epoch"] = Bridge.Epoch, ["assetRevision"] = Revision, ["revision"] = revision,
                 ["rig"] = rigId, ["rigName"] = source.name, ["scene"] = scene.path,
                 ["sceneSha256"] = sceneHash, ["sceneMetadataSha256"] = sceneMeta,
@@ -107,6 +148,8 @@ namespace Studio.AgentBridge
                 ["sha256"] = (string)timing["sha256"], ["metadataSha256"] = (string)timing["metadataSha256"],
                 ["key"] = index, ["time"] = time, ["nodes"] = result
             };
+            if (imported) pose["dependency"] = timing["dependency"].DeepClone();
+            return pose;
         }
 
         readonly struct PoseNode
