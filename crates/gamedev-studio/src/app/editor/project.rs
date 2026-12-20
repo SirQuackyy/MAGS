@@ -7,6 +7,14 @@ mod input;
 mod organize;
 mod peek;
 pub(super) use peek::stamp as file_stamp;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct RecordedAnimationKey {
+    pub(super) name: String,
+    pub(super) model_sha: String,
+    pub(super) time: f32,
+    pub(super) duration: f32,
+}
 mod selection;
 pub(super) mod settings;
 mod thumbnail;

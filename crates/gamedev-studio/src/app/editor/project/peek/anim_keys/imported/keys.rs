@@ -7,13 +7,14 @@ const COMMAND: &str = "animation_source_clip_keys";
 pub(super) struct State {
     request: Option<Arc<()>>,
     result: Option<Result<Arc<KeyReport>, String>>,
-    cursor: usize,
+    cursor: Option<usize>,
 }
 
 impl State {
     pub(super) fn active_key(&self) -> Option<(&Arc<KeyReport>, usize)> {
         let report = self.result.as_ref()?.as_ref().ok()?;
-        (self.cursor < report.keys.len()).then_some((report, self.cursor))
+        let cursor = self.cursor?;
+        (cursor < report.keys.len()).then_some((report, cursor))
     }
 }
 
@@ -35,7 +36,7 @@ impl Query {
     }
 }
 
-fn available(editor: &Editor) -> bool {
+pub(super) fn available(editor: &Editor) -> bool {
     super::available(editor) && editor.state["animationSourceClipKeys"] == true
 }
 
@@ -66,9 +67,9 @@ impl Peek {
             keys.keys.len(),
             keys.curves,
         )));
-        let Some(key) = keys.keys.get(state.cursor) else {
+        if keys.keys.is_empty() {
             return Some(body.child(label("No curve keys")));
-        };
+        }
         let generation = Arc::downgrade(state.request.as_ref()?);
         let token = Arc::downgrade(&self.request);
         let navigation = |id, text, index: Option<usize>, cx: &mut Context<StudioApp>| {
@@ -96,14 +97,21 @@ impl Peek {
                                 })
                         });
                     if let Some(peek) = app.editor.project.peek.as_mut().filter(|_| valid) {
-                        if peek.imported_clips.keys.cursor != index {
+                        if peek.imported_clips.keys.cursor != Some(index) {
                             peek.animation_keys.pose.change_key();
-                            peek.imported_clips.keys.cursor = index;
+                            peek.imported_clips.keys.cursor = Some(index);
+                            peek.imported_clips.recorded_notice = None;
                             cx.notify();
                         }
                     }
                 }))
         };
+        let Some(cursor) = state.cursor else {
+            return Some(body.child(row().child(navigation(
+                "first-imported-key", "Browse Unity keys", Some(0), cx,
+            ))));
+        };
+        let key = keys.keys.get(cursor)?;
         Some(
             body.child(label(format!(
                 "{:.6} s · frame {:.2} · {} keys",
@@ -118,26 +126,19 @@ impl Peek {
                     .child(navigation(
                         "previous-imported-key",
                         "Previous",
-                        state.cursor.checked_sub(1),
+                        cursor.checked_sub(1),
                         cx,
                     ))
-                    .child(label(format!("{} / {}", state.cursor + 1, keys.keys.len())))
+                    .child(label(format!("{} / {}", cursor + 1, keys.keys.len())))
                     .child(navigation(
                         "next-imported-key",
                         "Next",
-                        (state.cursor + 1 < keys.keys.len()).then_some(state.cursor + 1),
+                        (cursor + 1 < keys.keys.len()).then_some(cursor + 1),
                         cx,
                     )),
             )
             .children(
-                self.animation_pose(editor, keys, state.cursor, cx)
-                    .map(|pose| {
-                        col()
-                            .id("project-imported-pose")
-                            .max_h(px(122.))
-                            .overflow_y_scroll()
-                            .child(pose)
-                    }),
+                self.animation_pose(editor, keys, cursor, cx),
             ),
         )
     }
@@ -251,20 +252,61 @@ impl StudioApp {
                 }) else {
                     return;
                 };
-                peek.imported_clips.keys.result = Some(if current {
+                let state = &mut peek.imported_clips;
+                let result = if current {
                     result.map(Arc::new).map_err(|error| error.to_string())
                 } else {
                     Err("Unity or Project changed. Reopen the Unity clip list.".into())
-                });
+                };
+                let sample = state.recorded.take();
+                if let Ok(report) = &result {
+                    let first = (!report.keys.is_empty()).then_some(0);
+                    state.keys.cursor = sample.as_ref().map_or(first, |sample| {
+                        recorded_cursor(&report.keys, sample.time)
+                    });
+                }
+                if let (Ok(_), Some(sample)) = (&result, sample) {
+                    match state.keys.cursor {
+                        Some(_) => {
+                            state.recorded_notice = Some(format!("Matched recorded sample · {:.6} s", sample.time));
+                        }
+                        None => {
+                            state.recorded_notice = Some(format!(
+                                "No exact Unity key at {:.6} s. Select a key below to inspect it.",
+                                sample.time
+                            ));
+                        }
+                    }
+                }
+                state.keys.result = Some(result);
                 cx.notify();
             });
         }).detach();
     }
 }
 
+fn recorded_cursor(keys: &[super::super::Key], time: f32) -> Option<usize> {
+    // Unity and the GLB sheet record single-precision times. Preserve that
+    // precision across JSON and never move to a nearby frame.
+    let start = keys.partition_point(|key| (key.time as f32) < time);
+    (keys.get(start).is_some_and(|key| key.time as f32 == time)
+        && !keys.get(start + 1).is_some_and(|key| key.time as f32 == time))
+        .then_some(start)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recorded_sample_requires_one_exact_key() {
+        let key = |time| super::super::super::Key { time, count: 1 };
+        let keys = [key(0.0), key(0.3), key(6.0)];
+        assert_eq!(recorded_cursor(&keys, 0.3), Some(1));
+        assert_eq!(recorded_cursor(&keys, 6.0), Some(2));
+        assert_eq!(recorded_cursor(&keys, 0.299999), None);
+        assert_eq!(recorded_cursor(&[key(0.3), key(0.300000001)], 0.3), None);
+    }
 
     #[test]
     fn imported_key_receipt_requires_the_selected_clip_and_import_revision() {

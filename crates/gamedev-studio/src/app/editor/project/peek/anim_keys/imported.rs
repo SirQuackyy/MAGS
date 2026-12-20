@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::editor::project::RecordedAnimationKey;
 
 mod keys;
 
@@ -10,6 +11,8 @@ pub(in super::super) struct State {
     result: Option<Result<Report, String>>,
     selection: Option<usize>,
     keys: keys::State,
+    recorded: Option<RecordedAnimationKey>,
+    recorded_notice: Option<String>,
 }
 
 impl State {
@@ -78,6 +81,24 @@ impl Report {
             "Invalid Unity imported clip list."
         );
         Ok(report)
+    }
+
+    fn recorded_clip(&self, key: &RecordedAnimationKey) -> Result<usize> {
+        ensure!(self.sha256 == key.model_sha, "The GLB changed after this sheet was rendered.");
+        let mut matches = self.clips.iter().enumerate().filter(|(_, clip)| clip.name == key.name);
+        let Some((index, clip)) = matches.next() else {
+            anyhow::bail!("Unity has no imported clip named {}.", key.name);
+        };
+        ensure!(
+            matches.next().is_none(),
+            "Multiple Unity clips are named {}. Choose an import manually by Unity ID.",
+            key.name
+        );
+        ensure!(
+            clip.duration as f32 == key.duration,
+            "The recorded and imported clips have different durations."
+        );
+        Ok(index)
     }
 
     fn current(&self, editor: &Editor) -> bool {
@@ -169,7 +190,9 @@ impl Peek {
             )))
             .children(selected.map(|clip| label(format!("Unity local ID {}", clip.local_id))));
         if report.clips.is_empty() {
-            return Some(body.child(label("Unity reports no imported clips for this model.")));
+            return Some(body
+                .child(label("Unity reports no imported clips for this model."))
+                .children(self.imported_clips.recorded_notice.as_ref().map(|text| label(text.clone()))));
         }
         let token = Arc::downgrade(&self.request);
         let rows = col()
@@ -205,6 +228,8 @@ impl Peek {
                         if let Some(peek) = app.editor.project.peek.as_mut().filter(|_| valid) {
                             if peek.imported_clips.selection != Some(index) {
                                 peek.imported_clips.selection = Some(index);
+                                peek.imported_clips.recorded = None;
+                                peek.imported_clips.recorded_notice = None;
                                 peek.imported_clips.keys = keys::State::default();
                                 peek.animation_keys.pose.change_key();
                             }
@@ -217,13 +242,51 @@ impl Peek {
             col()
                 .flex_none()
                 .child(body.child(rows))
+                .children(self.imported_clips.recorded_notice.as_ref().map(|text| label(text.clone())))
                 .children(self.imported_clip_key_body(editor, cx)),
         )
     }
 }
 
 impl StudioApp {
+    pub(in crate::app::editor) fn recorded_animation_ready(&self, root: &Path) -> bool {
+        keys::available(&self.editor)
+            && self.editor.link.as_ref().is_some_and(|link| link.root == root)
+    }
+
+    pub(in crate::app::editor) fn recorded_animation_source(
+        &self,
+        root: &Path,
+        token: &std::sync::Weak<()>,
+    ) -> Option<std::path::PathBuf> {
+        if !self.recorded_animation_ready(root) {
+            return None;
+        }
+        let path = self.editor.project.current_tool_selection(root, token)?;
+        self.editor.project.peek.as_ref()?.supports_imported_clips().then(|| path.to_owned())
+    }
+
+    pub(in crate::app::editor) fn read_recorded_animation_key(
+        &mut self,
+        root: &Path,
+        source: &Path,
+        key: RecordedAnimationKey,
+        cx: &mut Context<Self>,
+    ) {
+        self.load_imported_clips(root, source, Some(key), cx);
+    }
+
     fn read_imported_clips(&mut self, root: &Path, source: &Path, cx: &mut Context<Self>) {
+        self.load_imported_clips(root, source, None, cx);
+    }
+
+    fn load_imported_clips(
+        &mut self,
+        root: &Path,
+        source: &Path,
+        recorded: Option<RecordedAnimationKey>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(scope) = outputs::OutputScope::capture(self) else {
             return;
         };
@@ -240,7 +303,7 @@ impl StudioApp {
         };
         if !peek.supports_imported_clips()
             || peek.path != source
-            || peek.imported_clips.active.is_some()
+            || (recorded.is_none() && peek.imported_clips.active.is_some())
         {
             return;
         }
@@ -253,8 +316,10 @@ impl StudioApp {
         let active = Arc::new(());
         let generation = Arc::downgrade(&active);
         let token = Arc::downgrade(&peek.request);
+        peek.animation_keys.pose.change_key();
         peek.imported_clips = State {
             active: Some(active),
+            recorded,
             ..State::default()
         };
 
@@ -316,10 +381,23 @@ impl StudioApp {
                 }) else {
                     return;
                 };
+                let state = &mut peek.imported_clips;
                 if current {
-                    peek.imported_clips.result = Some(result);
+                    if let (Ok(report), Some(key)) = (&result, &state.recorded) {
+                        match report.recorded_clip(key) {
+                            Ok(index) => state.selection = Some(index),
+                            Err(error) => {
+                                state.recorded = None;
+                                state.recorded_notice = Some(error.to_string());
+                            }
+                        }
+                    }
+                    state.result = Some(result);
+                    if state.selection.is_some() {
+                        app.read_imported_key_timing(cx);
+                    }
                 } else {
-                    peek.imported_clips = State::default();
+                    *state = State::default();
                 }
                 cx.notify();
             });
@@ -331,6 +409,34 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recorded_clip_requires_unchanged_model_and_unique_exact_import_name() {
+        let clip = |name: &str, local_id: &str| Clip {
+            name: name.into(), local_id: local_id.into(), duration: 6.0, frame_rate: 60.0,
+        };
+        let mut report = Report {
+            epoch: "unity".into(), asset_revision: 4, path: "Assets/Model.glb".into(),
+            guid: "asset".into(), sha256: "a".repeat(64), metadata_sha256: "b".repeat(64),
+            dependency: "c".repeat(32), clips: vec![clip("Walk slow", "12"), clip("Walk/slow", "34")],
+        };
+        let mut key = RecordedAnimationKey {
+            name: "Walk/slow".into(), model_sha: report.sha256.clone(), time: 0.75, duration: 6.0,
+        };
+        assert_eq!(report.recorded_clip(&key).unwrap(), 1);
+        key.name = "walk/slow".into();
+        assert!(report.recorded_clip(&key).is_err());
+        key.name = "Walk slow".into();
+        assert_eq!(report.recorded_clip(&key).unwrap(), 0);
+        key.duration = 2.0;
+        assert!(report.recorded_clip(&key).is_err());
+        key.duration = 6.0;
+        key.model_sha = "d".repeat(64);
+        assert!(report.recorded_clip(&key).is_err());
+        key.model_sha = report.sha256.clone();
+        report.clips.push(clip("Walk slow", "56"));
+        assert!(report.recorded_clip(&key).is_err());
+    }
 
     #[test]
     fn duplicate_names_keep_separate_unity_ids_and_stale_imports_are_refused() {

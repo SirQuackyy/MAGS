@@ -129,7 +129,7 @@ impl StudioApp {
                 if current {
                     match result {
                         Ok(((files, sheets), saved)) if same_file => {
-                            app.inspect_project_motion(files, sheets, notes.with_saved(saved), cx);
+                            app.inspect_project_motion(files, sheets, notes.with_saved(saved), token.clone(), cx);
                         }
                         Err(error) if same_file => peek.motion = State::Unavailable(error.to_string()),
                         _ => peek.motion = State::Unavailable(

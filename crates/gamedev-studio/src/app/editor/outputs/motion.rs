@@ -2,6 +2,7 @@
 mod notes;
 mod path;
 use super::*;
+use crate::app::editor::project::RecordedAnimationKey;
 pub(in crate::app) use notes::MotionNotes;
 use std::{cell::Cell, rc::Rc, sync::Weak};
 use studio_core::tool_preview::MotionLayout;
@@ -24,6 +25,7 @@ pub(super) struct State {
     show_root_path: bool,
     scrub: Option<gpui::Subscription>,
     pub(super) notes: MotionNotes,
+    pub(super) project_request: Option<Weak<()>>,
 }
 
 struct Playback {
@@ -146,6 +148,62 @@ pub(super) fn model_revision(browser: &Browser) -> Option<&str> {
     let photo = browser.loaded.as_ref()?.photo.as_ref()?;
     layout(browser, photo)?;
     browser.motion.notes.model_revision()
+}
+
+fn recorded_key(browser: &Browser) -> Option<RecordedAnimationKey> {
+    if browser.loading || browser.error.is_some() || browser.motion.playback.is_some() {
+        return None;
+    }
+    browser.motion.project_request.as_ref()?;
+    let photo = browser.loaded.as_ref()?.photo.as_ref()?;
+    let (angle, sample) = browser.motion.selection?;
+    let layout = layout(browser, photo)?;
+    layout.cell(angle, sample)?;
+    let name = layout.clip.as_ref()?;
+    // The GLB reader supplies clip_<index> for unnamed animations.
+    if name.trim().is_empty()
+        || name.strip_prefix("clip_").is_some_and(|index| index.parse::<usize>().is_ok())
+        || browser.motion.layouts.iter().filter(|sheet| sheet.clip.as_ref() == Some(name)).count() != 1
+    {
+        return None;
+    }
+    Some(RecordedAnimationKey {
+        name: name.clone(),
+        model_sha: browser.motion.notes.model_revision()?.to_owned(),
+        time: *layout.times_s.get(sample)?,
+        duration: *layout.times_s.last()?,
+    })
+}
+
+pub(super) fn unity_key_action(
+    app: &StudioApp,
+    browser: &Browser,
+    scope: &Option<OutputScope>,
+    cx: &mut Context<StudioApp>,
+) -> Option<gpui::Stateful<Div>> {
+    let key = recorded_key(browser)?;
+    let request = browser.motion.project_request.as_ref()?.clone();
+    let root = browser.root.as_ref()?.clone();
+    app.recorded_animation_ready(&root).then_some(())?;
+    Some(tool("open-recorded-unity-key", "Inspect Unity key", false)
+        .flex_none()
+        .tab_index(0)
+        .tooltip(crate::app::perf::tip(
+            "Look for this exact clip and sample time in the attached Editor",
+        ))
+        .on_click(OutputScope::inspect(scope, browser, cx, move |app, w, cx| {
+            if !w.is_window_active() || !app.editor_unobstructed()
+                || recorded_key(&app.editor.outputs).as_ref() != Some(&key)
+            {
+                return;
+            }
+            let Some(source) = app.recorded_animation_source(&root, &request) else { return };
+            app.tab = app.editor.outputs.return_tab();
+            app.retire_output_browser(cx);
+            app.editor_command(Command::Panel(Panel::Project), cx);
+            w.focus(&app.pane_focus(w), cx);
+            app.read_recorded_animation_key(&root, &source, key.clone(), cx);
+        })))
 }
 
 pub(super) fn title(index: usize, layout: &MotionLayout) -> String {

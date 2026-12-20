@@ -491,7 +491,18 @@ impl Peek {
             body = col().flex_1().min_h_0().overflow_hidden().bg(rgb(0x16191e)).p_1().child(keys);
         }
         if let Some(clips) = self.imported_clip_body(editor, cx) {
-            body = col().size_full().gap_1().child(clips).child(body.min_h_0());
+            body = col()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    col()
+                        .id("project-imported-animation-preview")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .gap_1()
+                        .child(clips)
+                        .child(body.min_h(px(106.))),
+                );
         }
         let shader = self.shader.as_ref().filter(|report| report.current(editor.connected, &editor.state));
         let preview = if let Some(report) = shader.filter(|_| self.show_shader) {
