@@ -55,6 +55,7 @@ pub struct Item {
 #[derive(Clone, Debug)]
 pub struct Hit {
     pub item: Item,
+    #[cfg(test)]
     pub score: i32,
 }
 
@@ -167,7 +168,11 @@ fn rank_with_assets(items: &[Item], assets: &[IndexedAsset], query: &str, per_ki
     order.into_iter()
         .flat_map(|kind| hits.iter().filter(move |(item, _)| item.kind == kind).take(per_kind))
         .take(total)
-        .map(|(item, score)| Hit { item: (*item).clone(), score: *score })
+        .map(|(item, _score)| Hit {
+            item: (*item).clone(),
+            #[cfg(test)]
+            score: *_score,
+        })
         .collect()
 }
 

@@ -1468,7 +1468,7 @@ impl StudioApp {
                 if e.outputs.confirm {
                     e.outputs.confirm = false;
                 } else {
-                    self.tab = e.outputs.previous.unwrap_or(Tab::Home);
+                    self.tab = e.outputs.return_tab();
                 }
             }
             Command::Cancel

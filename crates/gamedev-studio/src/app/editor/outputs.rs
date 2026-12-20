@@ -799,6 +799,15 @@ impl Browser {
         }
         *self = Default::default();
     }
+
+    pub(super) fn return_tab(&self) -> Tab {
+        self.previous.filter(|&tab| tab != Tab::Review).unwrap_or(Tab::Home)
+    }
+
+    fn tool_set_origin(&self, current: Tab) -> Tab {
+        if current == Tab::Review { self.return_tab() } else { current }
+    }
+
     pub(super) fn playback(&mut self, cmd: Command) {
         if self.pending.is_some() || self.confirm || self.loading {
             return;
@@ -4078,8 +4087,9 @@ impl StudioApp {
     ) {
         self.editor.release();
         let b = &mut self.editor.outputs;
+        let origin = b.tool_set_origin(self.tab);
         b.close(cx);
-        b.previous = Some(self.tab);
+        b.previous = Some(origin);
         b.root = Some(root);
         b.tool_set = true;
         b.shader_pair = shader_pair;
@@ -4118,6 +4128,15 @@ impl StudioApp {
         browser.exact_on_scan = true;
         self.show_outputs(None, cx);
     }
+}
+
+#[test]
+fn replacing_review_content_keeps_the_originating_studio_tab() {
+    let b = Browser { previous: Some(Tab::Ship), ..Default::default() };
+    assert_eq!(b.tool_set_origin(Tab::Review), Tab::Ship);
+    assert_eq!(b.tool_set_origin(Tab::Forge), Tab::Forge);
+    let b = Browser { previous: Some(Tab::Review), ..Default::default() };
+    assert_eq!(b.tool_set_origin(Tab::Review), Tab::Home);
 }
 
 #[test]
