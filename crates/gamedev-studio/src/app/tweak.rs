@@ -11,15 +11,63 @@ use super::{StudioApp, Tab};
 use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, px, rgb, Context, Div, Entity, SharedString};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use studio_core::{engine::Studio, events::Level};
-use studio_core::tweak::{self, Change, Debouncer, PendingChange, TweakField, TweakKind, TweakList, TweakReview, TweakTargetEntry};
+use studio_core::tweak::{self, Change, Debouncer, PendingChange, TweakField, TweakKind, TweakList, TweakPreset, TweakReview, TweakTargetEntry};
 
 /// Slider resolution (clickable cells).
 const CELLS: usize = 24;
 const CHANNEL_CELLS: usize = 12;
+const COMPARISON_PAGE: usize = 8;
+
+struct PresetComparison {
+    a: TweakPreset,
+    b: TweakPreset,
+    changes: Vec<PresetDifference>,
+}
+
+struct PresetDifference {
+    label: String,
+    context: String,
+    a: Option<String>,
+    b: Option<String>,
+}
+
+fn compare_presets(a: &TweakPreset, b: &TweakPreset) -> anyhow::Result<Vec<PresetDifference>> {
+    use tweak::{PresetValue, TweakTarget};
+
+    fn collect(preset: &TweakPreset) -> anyhow::Result<BTreeMap<(&TweakTarget, &str), &PresetValue>> {
+        let mut fields = BTreeMap::new();
+        for value in &preset.values {
+            if fields.insert((&value.target, value.field.as_str()), value).is_some() {
+                anyhow::bail!("Preset {} lists {} more than once.", preset.name, value.field);
+            }
+        }
+        Ok(fields)
+    }
+
+    let a = collect(a)?;
+    let b = collect(b)?;
+    let fields = a.keys().chain(b.keys()).copied().collect::<BTreeSet<_>>();
+    Ok(fields.into_iter().filter_map(|(target, field)| {
+        let a = a.get(&(target, field));
+        let b = b.get(&(target, field));
+        if a.map(|v| &v.value) == b.map(|v| &v.value) {
+            return None;
+        }
+        let label = a.or(b).map(|v| v.label.as_str()).filter(|label| !label.is_empty()).unwrap_or(field);
+        let context = format!("{} · {} · {} · {} · {}", target.path, target.object, target.component,
+            u64::from(target.index) + 1, u64::from(target.occurrence) + 1);
+        Some(PresetDifference {
+            label: label.to_owned(),
+            context,
+            a: a.map(|v| v.value.to_string()),
+            b: b.map(|v| v.value.to_string()),
+        })
+    }).collect())
+}
 
 pub struct TweakUi {
     owner: Option<Weak<Studio>>,
@@ -42,7 +90,10 @@ pub struct TweakUi {
     presets: Option<Vec<String>>,
     preset_name: Entity<TextInput>,
     ab: (Option<String>, Option<String>),
-    showing_b: bool,
+    preset_comparison: Option<Result<PresetComparison, String>>,
+    comparison_page: usize,
+    applied_preset: Option<String>,
+    applying_preset: bool,
     polish: Entity<TextInput>,
     status: Option<(String, u32)>,
 }
@@ -70,7 +121,10 @@ impl TweakUi {
             presets: None,
             preset_name: cx.new(|cx| TextInput::new(cx, "Preset name (e.g. floaty-jump)", false)),
             ab: (None, None),
-            showing_b: false,
+            preset_comparison: None,
+            comparison_page: 0,
+            applied_preset: None,
+            applying_preset: false,
             polish: cx.new(|cx| TextInput::new(cx, "Polish pass: what should get juice? (e.g. player jump and landing, enemy hits)", false)),
             status: None,
         }
@@ -462,18 +516,40 @@ impl StudioApp {
 
     fn tweak_save_preset(&mut self, cx: &mut Context<Self>) {
         let name = self.tweak_ui.preset_name.read(cx).text.clone();
-        let (Some(s), Some(list)) = (self.backend.studio(), self.tweak_ui.list.as_ref()) else { return };
+        let (Some(s), Some(list)) = (self.backend.studio().filter(|studio| self.tweak_owns(studio)), self.tweak_ui.list.as_ref())
+            else { return };
         let r = tweak::preset_from_list(&name, list, None, studio_core::db::now_ms()).and_then(|p| tweak::save_preset(&s.paths.root, &p).map(|path| (p.name, p.values.len(), path)));
         match r {
             Ok((name, n, _)) => {
                 self.tweak_ui.status = Some((format!("saved preset {name} ({n} values) in {}/", tweak::PRESET_DIR), OK));
                 self.tweak_ui.presets = None;
+                self.tweak_refresh_comparison();
             }
             Err(e) => self.tweak_ui.status = Some((format!("{e:#}"), ERR)),
         }
     }
 
-    fn tweak_apply_preset(&mut self, name: String, cx: &mut Context<Self>) {
+    fn tweak_refresh_comparison(&mut self) {
+        self.tweak_ui.comparison_page = 0;
+        self.tweak_ui.preset_comparison = self.tweak_ui.ab.0.as_ref()
+            .zip(self.tweak_ui.ab.1.as_ref())
+            .zip(self.backend.studio().filter(|studio| self.tweak_owns(studio)))
+            .map(|((a, b), studio)| {
+                let root = &studio.paths.root;
+                let compare = || -> anyhow::Result<PresetComparison> {
+                    let a = tweak::load_preset(root, a)?;
+                    let b = tweak::load_preset(root, b)?;
+                    let changes = compare_presets(&a, &b)?;
+                    Ok(PresetComparison { a, b, changes })
+                };
+                compare().map_err(|error| format!("{error:#}"))
+            });
+    }
+
+    fn tweak_apply_preset(&mut self, name: String, reviewed: Option<TweakPreset>, cx: &mut Context<Self>) {
+        if self.tweak_ui.applying_preset {
+            return;
+        }
         let Some(s) = self.backend.studio().filter(|studio| self.tweak_owns(studio))
             else { return };
         let Some(scope) = self.tweak_ui.list.as_ref().and_then(TweakList::write_scope).map(str::to_owned)
@@ -482,16 +558,87 @@ impl StudioApp {
                 return;
             };
         let n2 = name.clone();
-        self.tweak_bg(Arc::downgrade(&s), async move { s.tweak_apply_preset(&n2, &scope).await }, cx, move |app, r, _cx| match r {
-            Ok((_, missing)) => {
-                app.tweak_ui.status = Some((
-                    format!("applied {name}{}", if missing.is_empty() { String::new() } else { format!(" — {} value(s) no longer exist", missing.len()) }),
-                    if missing.is_empty() { OK } else { WARN },
-                ));
-                app.tweak_ui.last_poll = None;
-            }
-            Err(e) => app.tweak_ui.status = Some((format!("{e:#}"), ERR)),
-        });
+        self.tweak_ui.applying_preset = true;
+        self.tweak_bg(
+            Arc::downgrade(&s),
+            async move { s.tweak_apply_preset_checked(&n2, &scope, reviewed.as_ref()).await },
+            cx,
+            move |app, r, _cx| {
+                app.tweak_ui.applying_preset = false;
+                match r {
+                    Ok((_, missing)) => {
+                        app.tweak_ui.applied_preset = missing.is_empty().then(|| name.clone());
+                        let message = if missing.is_empty() {
+                            format!("Applied {name}.")
+                        } else {
+                            format!("Applied available values from {name}. {} values no longer exist.", missing.len())
+                        };
+                        app.tweak_ui.status = Some((message, if missing.is_empty() { OK } else { WARN }));
+                        app.tweak_ui.last_poll = None;
+                    }
+                    Err(error) => {
+                        app.tweak_ui.applied_preset = None;
+                        app.tweak_ui.status = Some((format!("{error:#}"), ERR));
+                    }
+                }
+            },
+        );
+    }
+
+    fn tweak_comparison_view(&self, cx: &mut Context<Self>) -> Div {
+        let ui = &self.tweak_ui;
+        let mut panel = div().flex().flex_col().gap_2().p_2().rounded_md().bg(rgb(PANEL2))
+            .child(div().flex().flex_wrap().items_center().gap_2()
+                .child(div().text_sm().text_color(rgb(TEXT)).child("Saved preset comparison"))
+                .child(button("tw-compare-reload", "Reload comparison", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                    this.tweak_refresh_comparison();
+                    cx.notify();
+                }))));
+        let rows = match ui.preset_comparison.as_ref() {
+            Some(Ok(comparison)) => &comparison.changes,
+            Some(Err(error)) => return panel.child(div().text_xs().text_color(rgb(WARN)).child(error.clone())),
+            None => return panel.child(div().text_xs().text_color(rgb(MUTED)).child("Choose a preset for A and B.")),
+        };
+        let a = ui.ab.0.as_deref().unwrap_or_default();
+        let b = ui.ab.1.as_deref().unwrap_or_default();
+        panel = panel.child(div().text_xs().text_color(rgb(MUTED)).child(format!("A · {a}     B · {b}")));
+        if rows.is_empty() {
+            return panel.child(div().text_xs().text_color(rgb(TEXT)).child("The saved values match."));
+        }
+        let start = ui.comparison_page.min((rows.len() - 1) / COMPARISON_PAGE) * COMPARISON_PAGE;
+        let end = (start + COMPARISON_PAGE).min(rows.len());
+        panel = panel.child(div().text_xs().text_color(rgb(MUTED))
+            .child(format!("Changed fields {}–{} of {}", start + 1, end, rows.len())));
+        for row in &rows[start..end] {
+            panel = panel.child(div().flex().flex_col().gap_1().border_t_1().border_color(rgb(BORDER)).pt_1()
+                .child(div().text_xs().text_color(rgb(TEXT)).child(row.label.clone()))
+                .child(div().text_xs().text_color(rgb(MUTED)).child(row.context.clone()))
+                .child(div().flex().flex_wrap().gap_3()
+                    .child(div().text_xs().text_color(rgb(WARN))
+                        .child(format!("A  {}", row.a.as_deref().unwrap_or("Absent"))))
+                    .child(div().text_xs().text_color(rgb(ACCENT))
+                        .child(format!("B  {}", row.b.as_deref().unwrap_or("Absent"))))));
+        }
+        let previous = button("tw-compare-previous", "Previous changes", MUTED);
+        let next = button("tw-compare-next", "Next changes", MUTED);
+        let controls = div().flex().flex_wrap().gap_2()
+            .child(if start > 0 {
+                previous.on_click(cx.listener(|this, _, _, cx| {
+                    this.tweak_ui.comparison_page = this.tweak_ui.comparison_page.saturating_sub(1);
+                    cx.notify();
+                }))
+            } else {
+                previous.cursor_default().opacity(0.45)
+            })
+            .child(if end < rows.len() {
+                next.on_click(cx.listener(|this, _, _, cx| {
+                    this.tweak_ui.comparison_page += 1;
+                    cx.notify();
+                }))
+            } else {
+                next.cursor_default().opacity(0.45)
+            });
+        panel.child(controls)
     }
 
     fn tweak_polish(&mut self, cx: &mut Context<Self>) {
@@ -631,35 +778,54 @@ impl StudioApp {
         }
 
         // ---------------------------------------------------------------- presets
+        let can_apply_preset = !ui.applying_preset && ui.error.is_none()
+            && ui.list.as_ref().and_then(TweakList::write_scope).is_some();
         let mut preset_row = div().flex().flex_wrap().gap_1().items_center();
         for (i, name) in presets.iter().enumerate() {
             let (n1, n2, n3) = (name.clone(), name.clone(), name.clone());
             let is_a = ui.ab.0.as_deref() == Some(name.as_str());
             let is_b = ui.ab.1.as_deref() == Some(name.as_str());
+            let apply = button(("tw-pre", i as u64), format!("Apply {name}"), ACCENT);
+            let apply = if can_apply_preset {
+                apply.on_click(cx.listener(move |this, _, _, cx| {
+                    this.tweak_apply_preset(n1.clone(), None, cx);
+                    cx.notify();
+                }))
+            } else {
+                apply.cursor_default().opacity(0.45)
+            };
             preset_row = preset_row.child(
                 div()
                     .flex()
                     .gap_0p5()
                     .items_center()
-                    .child(button(("tw-pre", i as u64), name.clone(), ACCENT).on_click(cx.listener(move |this, _, _, cx| {
-                        this.tweak_apply_preset(n1.clone(), cx);
-                        cx.notify();
-                    })))
-                    .child(button(("tw-pre-a", i as u64), "A", if is_a { WARN } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
+                    .child(apply)
+                    .child(button(("tw-pre-a", i as u64), if is_a { "✓ A" } else { "Compare as A" }, if is_a { WARN } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
                         this.tweak_ui.ab.0 = Some(n2.clone());
+                        this.tweak_refresh_comparison();
                         cx.notify();
                     })))
-                    .child(button(("tw-pre-b", i as u64), "B", if is_b { WARN } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
+                    .child(button(("tw-pre-b", i as u64), if is_b { "✓ B" } else { "Compare as B" }, if is_b { WARN } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
                         this.tweak_ui.ab.1 = Some(n3.clone());
+                        this.tweak_refresh_comparison();
                         cx.notify();
                     }))),
             );
         }
-        let ab_ready = ui.ab.0.is_some() && ui.ab.1.is_some();
-        let ab_label = match (&ui.ab, ui.showing_b) {
-            ((Some(a), Some(b)), false) => format!("A/B: showing A ({a}) — switch to {b}"),
-            ((Some(a), Some(b)), true) => format!("A/B: showing B ({b}) — switch to {a}"),
-            _ => "A/B: mark two presets A and B".to_owned(),
+        let apply_b = ui.applied_preset.as_ref().is_some_and(|name| Some(name) == ui.ab.0.as_ref());
+        let switch_to = if apply_b { ui.ab.1.as_ref() } else { ui.ab.0.as_ref() };
+        let switch = button("tw-ab", switch_to.map_or_else(|| "Apply comparison preset".into(),
+            |name| format!("Apply {name} from A/B")), WARN);
+        let switch = if let Some(name) = switch_to.filter(|_| can_apply_preset && matches!(ui.preset_comparison.as_ref(), Some(Ok(_)))) {
+            let name = name.clone();
+            switch.on_click(cx.listener(move |this, _, _, cx| {
+                let Some(Ok(comparison)) = this.tweak_ui.preset_comparison.as_ref() else { return };
+                let selected = if apply_b { &comparison.b } else { &comparison.a };
+                this.tweak_apply_preset(name.clone(), Some(selected.clone()), cx);
+                cx.notify();
+            }))
+        } else {
+            switch.cursor_default().opacity(0.45)
         };
         root = root
             .child(desk.heading("Presets", "PRESETS (Design/tweaks/)"))
@@ -675,14 +841,7 @@ impl StudioApp {
                     }))),
             )
             .child(if presets.is_empty() { div().text_xs().text_color(rgb(MUTED)).child("No presets yet — save one, tweak, save another, then compare them with A/B.") } else { preset_row })
-            .child(button("tw-ab", ab_label, if ab_ready { WARN } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
-                if let (Some(a), Some(b)) = this.tweak_ui.ab.clone() {
-                    this.tweak_ui.showing_b = !this.tweak_ui.showing_b;
-                    let target = if this.tweak_ui.showing_b { b } else { a };
-                    this.tweak_apply_preset(target, cx);
-                }
-                cx.notify();
-            })));
+            .when(!presets.is_empty(), |panel| panel.child(self.tweak_comparison_view(cx)).child(switch));
 
         // ------------------------------------------------------------------- feel
         let list = ui.list.clone();
@@ -866,5 +1025,38 @@ impl StudioApp {
             }
             TweakKind::String => row.child(div().flex_1().text_xs().text_color(rgb(MUTED)).truncate().child(format!("\"{}\" (edit text in Unity)", f.value.as_str().unwrap_or_default()))),
         }
+    }
+}
+
+
+#[cfg(test)]
+mod preset_comparison_tests {
+    use super::*;
+
+    fn preset(values: &[(u32, &str, Value)]) -> TweakPreset {
+        let values: Vec<_> = values.iter().map(|(occurrence, field, value)| json!({
+            "target": {"path": "Assets/Test.unity", "object": "Player", "component": "Motion", "occurrence": occurrence},
+            "field": field, "label": format!("Player · {field}"), "value": value,
+        })).collect();
+        serde_json::from_value(json!({"name": "motion", "values": values})).unwrap()
+    }
+
+    #[test]
+    fn comparison_uses_full_target_and_shows_removed_added_and_changed_values() {
+        let a = preset(&[(0, "speed", json!(5)), (1, "speed", json!(9)), (0, "grounded", json!(true))]);
+        let b = preset(&[(0, "speed", json!(6)), (1, "speed", json!(9)), (0, "fall", json!(null))]);
+        let changes = compare_presets(&a, &b).unwrap();
+        assert_eq!(changes.len(), 3);
+        assert_eq!((changes[0].a.as_deref(), changes[0].b.as_deref()), (None, Some("null")));
+        assert_eq!((changes[1].a.as_deref(), changes[1].b.as_deref()), (Some("true"), None));
+        assert_eq!((changes[2].a.as_deref(), changes[2].b.as_deref()), (Some("5"), Some("6")));
+        assert!(compare_presets(&a, &a).unwrap().is_empty());
+    }
+
+    #[test]
+    fn comparison_rejects_duplicate_target_fields() {
+        let a = preset(&[(0, "speed", json!(5)), (0, "speed", json!(6))]);
+        let b = preset(&[(0, "speed", json!(5))]);
+        assert!(compare_presets(&a, &b).is_err());
     }
 }

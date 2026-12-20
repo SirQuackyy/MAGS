@@ -942,7 +942,20 @@ impl Studio {
 
     /// Apply a saved preset to the live values; returns the result and values that no longer exist.
     pub async fn tweak_apply_preset(&self, name: &str, scope: &str) -> Result<(Value, Vec<String>)> {
+        self.tweak_apply_preset_checked(name, scope, None).await
+    }
+
+    /// Apply only the snapshot reviewed in the UI when supplied.
+    pub async fn tweak_apply_preset_checked(
+        &self,
+        name: &str,
+        scope: &str,
+        reviewed: Option<&TweakPreset>,
+    ) -> Result<(Value, Vec<String>)> {
         let preset = load_preset(&self.paths.root, name)?;
+        if reviewed.is_some_and(|expected| expected != &preset) {
+            bail!("The saved preset changed. Reload the comparison before applying.");
+        }
         let list = self.tweak_list(false, None).await?;
         if list.write_scope() != Some(scope) {
             bail!("The Tweak session changed. Refresh the fields before editing.");
