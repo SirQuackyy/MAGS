@@ -244,6 +244,7 @@ pub(in crate::app) fn measure_tool(
     let capture_control = matches!(_name,
         "refresh-output" | "saved-vfx-sample" | "saved-upscale-comparison" | "saved-motion-sheet" | "play-vfx-samples" | "vfx-sample-rate"
         | "saved-golden-actual" | "saved-golden-difference"
+        | "saved-ui-matrix-4k" | "saved-ui-matrix-ultrawide" | "saved-ui-matrix-tall"
         | "vfx-sample-sheet" | "play-animation" | "next-animation"
         | "motion-loop" | "motion-angle-second" | "motion-sample-fourth" | "motion-full-sheet" | "motion-sheet-canvas" | "motion-time-ruler"
         | "motion-loop-seam" | "mark-motion-note" | "jump-motion-note" | "save-motion-note")
