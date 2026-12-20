@@ -86,6 +86,16 @@ where
     Ok(collection.notes)
 }
 
+struct NotesLock(File);
+
+impl Drop for NotesLock {
+    fn drop(&mut self) {
+        // A fork may retain the open file description until its child execs.
+        // Explicitly unlock on every exit, including rejected stale updates.
+        let _ = self.0.unlock();
+    }
+}
+
 pub(super) fn update<Key>(
     path: &Path,
     key: Key,
@@ -113,6 +123,7 @@ where
         .truncate(false)
         .open(lock_path)?;
     lock.try_lock()?;
+    let _lock = NotesLock(lock);
     let mut notes = load(path, &valid_key)?;
     let index = notes.iter().position(|note| note.key == key);
     ensure!(
@@ -143,4 +154,24 @@ where
     temporary.as_file().sync_all()?;
     temporary.persist(path)?;
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notes_lock_releases_while_another_descriptor_is_still_open() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("notes.lock");
+        let lock = File::create(&path).unwrap();
+        lock.try_lock().unwrap();
+        let retained = lock.try_clone().unwrap();
+        let competitor = OpenOptions::new().write(true).open(&path).unwrap();
+
+        assert!(competitor.try_lock().is_err());
+        drop(NotesLock(lock));
+        competitor.try_lock().unwrap();
+        drop(retained);
+    }
 }
