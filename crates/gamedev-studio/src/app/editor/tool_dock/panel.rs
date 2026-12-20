@@ -81,6 +81,7 @@ impl StudioApp {
             Tab::GameCi => Some(self.game_ci_dock_preview(&scope, cx)),
             Tab::Licenses => Some(self.licenses_dock_preview(&scope, cx)),
             Tab::Ship => Some(self.build_profile_dock_preview(&scope, cx)),
+            Tab::Coverage => Some(self.coverage_dock_preview(&scope, cx)),
             Tab::Playtests => Some(self.playtest_dock_preview(&scope, cx)),
             Tab::Devlog => Some(self.devlog_dock_preview(&scope, cx)),
             _ => None,
