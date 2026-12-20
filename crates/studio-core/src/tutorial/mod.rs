@@ -203,8 +203,8 @@ impl Studio {
         Ok((p, issues))
     }
 
-    /// Ask the Ideation & Generalist agent (read-only) for an onboarding plan and save it.
-    pub async fn tutorial_generate(self: Arc<Self>, instructions: String) -> Result<GenerateOutcome> {
+    /// Ask the Ideation & Generalist agent (read-only) for an unsaved onboarding draft.
+    pub async fn tutorial_generate_draft(self: Arc<Self>, instructions: String) -> Result<GenerateOutcome> {
         let _g = BusyGuard::take()?;
         let root = self.paths.root.clone();
         let m = mechanics::discover(&root)?;
@@ -218,11 +218,10 @@ impl Studio {
         let answer = out.into_iter().next().context("the agent returned no plan")?;
         let draft = plan::plan_from_answer(&answer, current.as_ref())?;
         let (p, issues) = plan::validate(&draft, &m.action_names(), &meta_actions(&m));
-        p.save(&root)?;
         self.log(
             if plan::has_errors(&issues) { Level::Warn } else { Level::Info },
             "tutorial",
-            format!("{} step(s) saved to {}{}", p.steps.len(), plan::PLAN_FILE, if issues.is_empty() { String::new() } else { format!(" — {} issue(s) to review", issues.len()) }),
+            format!("{} step(s) in the draft{}", p.steps.len(), if issues.is_empty() { String::new() } else { format!(" — {} issue(s) to review", issues.len()) }),
         );
         Ok(GenerateOutcome { plan: p, issues, mechanics: m.mechanics.len() })
     }

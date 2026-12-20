@@ -3,7 +3,12 @@
 //! (a "brand-new player" AI playtest) and a per-step funnel; slow or stuck steps land in the
 //! backlog. See `studio_core::tutorial`.
 
+mod preview;
+
+use self::preview::Rehearsal;
 use super::StudioApp;
+use std::sync::{Arc, Weak};
+use studio_core::engine::Studio;
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, SharedString};
 use studio_core::events::Level;
@@ -20,8 +25,17 @@ struct StepInputs {
     hint: Entity<TextInput>,
 }
 
+struct GeneratedDraft {
+    previous: Option<TutorialPlan>,
+}
+
 #[derive(Default)]
 pub struct TutorialUi {
+    owner: Option<Weak<Studio>>,
+    rehearsal: Option<Rehearsal>,
+    rehearsal_message: Option<String>,
+    job_error: Option<String>,
+    proposed: Option<GeneratedDraft>,
     mechanics: Option<MechanicsReport>,
     plan: Option<TutorialPlan>,
     inputs: Vec<StepInputs>,
@@ -52,6 +66,11 @@ fn issue_color(i: &Issue) -> u32 {
 }
 
 impl StudioApp {
+    fn tutorial_owns_current_project(&self) -> bool {
+        self.tutorial_ui.owner.as_ref().zip(self.backend.studio())
+            .is_some_and(|(owner, project)| owner.ptr_eq(&Arc::downgrade(&project)))
+    }
+
     fn refresh_tutorial(&mut self, cx: &mut Context<Self>) {
         let Some(s) = self.backend.studio() else { return };
         self.tutorial_ui.loaded = true;
@@ -80,6 +99,8 @@ impl StudioApp {
             })
             .unwrap_or_default();
         self.tutorial_ui.plan = plan;
+        self.tutorial_ui.rehearsal = None;
+        self.tutorial_ui.rehearsal_message = None;
     }
 
     /// The plan with the editor's current text (trigger typos are reported, the old trigger kept).
@@ -95,8 +116,13 @@ impl StudioApp {
                 Ok(t) => st.trigger = t,
                 Err(e) => problems.push(Issue { level: "error".into(), step: Some(st.id.clone()), message: format!("{e:#}") }),
             }
-            if let Ok(n) = read(&inp.expected, cx).trim_end_matches('s').trim().parse::<u32>() {
-                st.expected_seconds = n;
+            match read(&inp.expected, cx).trim_end_matches(['s', 'S']).trim().parse::<u32>() {
+                Ok(n) => st.expected_seconds = n,
+                Err(_) => problems.push(Issue {
+                    level: "error".into(),
+                    step: Some(st.id.clone()),
+                    message: "Expected duration needs a whole number of seconds.".into(),
+                }),
             }
         }
         if !problems.is_empty() {
@@ -113,16 +139,33 @@ impl StudioApp {
         cx: &mut Context<Self>,
         done: impl FnOnce(&mut StudioApp, T, &mut Context<StudioApp>) + 'static,
     ) {
+        if self.tutorial_ui.busy.is_some() || !self.tutorial_owns_current_project() {
+            return;
+        }
+        let Some(owner) = self.tutorial_ui.owner.clone() else { return };
         self.tutorial_ui.busy = Some(label);
+        self.tutorial_ui.job_error = None;
         let handle = self.backend.rt.spawn(fut);
         cx.spawn(async move |this, cx| {
             let r = handle.await;
             let _ = this.update(cx, |app, cx| {
+                if !app.tutorial_owns_current_project()
+                    || !app.tutorial_ui.owner.as_ref().is_some_and(|active| owner.ptr_eq(active))
+                {
+                    return;
+                }
                 app.tutorial_ui.busy = None;
-                match r {
-                    Ok(Ok(v)) => done(app, v, cx),
-                    Ok(Err(e)) => app.backend.log(Level::Error, "tutorial", format!("{e:#}")),
-                    Err(e) => app.backend.log(Level::Error, "tutorial", format!("background task failed: {e}")),
+                let error = match r {
+                    Ok(Ok(v)) => {
+                        done(app, v, cx);
+                        None
+                    }
+                    Ok(Err(error)) => Some(format!("{error:#}")),
+                    Err(error) => Some(format!("Background task failed: {error}")),
+                };
+                if let Some(error) = error {
+                    app.backend.log(Level::Error, "tutorial", error.clone());
+                    app.tutorial_ui.job_error = Some(error);
                 }
                 cx.notify();
             });
@@ -140,10 +183,19 @@ impl StudioApp {
 
     fn tutorial_generate(&mut self, cx: &mut Context<Self>) {
         let Some(s) = self.backend.studio() else { return };
+        let previous = if let Some(draft) = &self.tutorial_ui.proposed {
+            draft.previous.clone()
+        } else if self.tutorial_ui.plan.is_some() {
+            let Some(previous) = self.plan_from_inputs(cx) else { return };
+            Some(previous)
+        } else {
+            None
+        };
         let notes = self.tutorial_ui.instructions.as_ref().map(|e| e.read(cx).text.clone()).unwrap_or_default();
-        self.tutorial_job("the Ideation agent is drafting the tutorial…", s.tutorial_generate(notes), cx, |app, out: GenerateOutcome, cx| {
+        self.tutorial_job("the Ideation agent is drafting the tutorial…", s.tutorial_generate_draft(notes), cx, move |app, out: GenerateOutcome, cx| {
             app.tutorial_ui.issues = out.issues;
             app.set_tutorial_plan(Some(out.plan), cx);
+            app.tutorial_ui.proposed = Some(GeneratedDraft { previous });
         });
     }
 
@@ -163,6 +215,7 @@ impl StudioApp {
                 app.tutorial_ui.build = build;
             }
             app.set_tutorial_plan(Some(plan), cx);
+            app.tutorial_ui.proposed = None;
         });
     }
 
@@ -189,12 +242,14 @@ impl StudioApp {
     }
 
     fn edit_tutorial_steps(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Vec<StepPlan>)) {
+        if !self.tutorial_owns_current_project() || self.tutorial_ui.busy.is_some() { return }
         let Some(mut p) = self.plan_from_inputs(cx) else { return };
         f(&mut p.steps);
         self.set_tutorial_plan(Some(p), cx);
     }
 
     fn set_tutorial_flag(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut TutorialPlan)) {
+        if !self.tutorial_owns_current_project() || self.tutorial_ui.busy.is_some() { return }
         if let Some(mut p) = self.plan_from_inputs(cx) {
             f(&mut p);
             self.set_tutorial_plan(Some(p), cx);
@@ -254,10 +309,20 @@ impl StudioApp {
 
     pub(super) fn tutorial_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = self.nav.sections.clone();
+        let studio = self.backend.studio();
+        let owner = studio.as_ref().map(Arc::downgrade);
+        let same_owner = match (&self.tutorial_ui.owner, &owner) {
+            (Some(active), Some(next)) => active.ptr_eq(next),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same_owner {
+            self.tutorial_ui = TutorialUi { owner, ..Default::default() };
+        }
         if !self.tutorial_ui.loaded {
             self.refresh_tutorial(cx);
         }
-        let root = self.backend.studio().map(|s| s.paths.root.clone());
+        let root = studio.map(|s| s.paths.root.clone());
         let busy = self.tutorial_ui.busy.or(tutorial::busy().then_some("working…"));
         let armed = self.backend.studio().is_some_and(|s| s.tutorial_force_armed());
         let th = self.tutorial_ui.settings.thresholds();
@@ -303,6 +368,15 @@ impl StudioApp {
         if let Some(p) = &plan {
             for (ix, (st, inp)) in p.steps.iter().zip(&ui.inputs).enumerate() {
                 let n = p.steps.len();
+                let [title, prompt, trigger, expected, hint] =
+                    [&inp.title, &inp.prompt, &inp.trigger, &inp.expected, &inp.hint].map(|field| {
+                        if ui.busy.is_some() {
+                            div().min_h(px(26.)).px_1().text_sm().text_color(rgb(MUTED))
+                                .child(field.read(cx).text.clone())
+                        } else {
+                            div().child(field.clone())
+                        }
+                    });
                 let step_issues: Vec<&Issue> = ui.issues.iter().filter(|i| i.step.as_deref() == Some(st.id.as_str())).collect();
                 step_cards.push(
                     div()
@@ -339,16 +413,18 @@ impl StudioApp {
                                     cx.notify();
                                 }))),
                         )
-                        .child(inp.title.clone())
-                        .child(inp.prompt.clone())
-                        .child(div().flex().gap_1().child(div().flex_1().child(inp.trigger.clone())).child(div().w(px(70.)).child(inp.expected.clone())))
-                        .child(inp.hint.clone())
+                        .child(title)
+                        .child(prompt)
+                        .child(div().flex().gap_1().child(trigger.flex_1()).child(expected.w(px(70.))))
+                        .child(hint)
                         .when(!st.practice_area.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child(format!("practice: {}", st.practice_area))))
                         .children(step_issues.into_iter().map(|i| div().text_xs().text_color(rgb(issue_color(i))).child(i.message.clone()))),
                 );
             }
         }
         let general_issues: Vec<Issue> = ui.issues.iter().filter(|i| i.step.is_none()).cloned().collect();
+
+        let rehearsal = plan.as_ref().is_some_and(|p| !p.steps.is_empty()).then(|| self.tutorial_preview(cx));
 
         let toggle = |id: &'static str, label: &'static str, on: bool, f: fn(&mut TutorialPlan)| {
             button(id, format!("{}{label}", if on { "● " } else { "○ " }), if on { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
@@ -429,7 +505,20 @@ impl StudioApp {
             )
                 .when_some(ui.instructions.clone(), |d, i| d.child(i))
                 .when_some(busy, |d, b| d.child(div().text_xs().text_color(rgb(WARN)).child(b)))
+                .when_some(ui.job_error.clone(), |d, error| d.child(div().text_xs().text_color(rgb(ERR)).child(error)))
                 .when_some(build_line, |d, l| d.child(div().text_xs().text_color(rgb(OK)).child(l))))
+            .when(ui.proposed.is_some(), |d| d.child(sections.panel("Generated draft")
+                .child(div().text_xs().text_color(rgb(MUTED)).child("Review the proposed tutorial in Player rehearsal. Save plan keeps the draft. Build in project creates Unity assets."))
+                .child(button("tu-discard-draft", "Discard generated draft", MUTED).on_click(cx.listener(|app, _, _, cx| {
+                    if app.tutorial_ui.busy.is_none() && app.tutorial_owns_current_project() {
+                        if let Some(draft) = app.tutorial_ui.proposed.take() {
+                            app.set_tutorial_plan(draft.previous, cx);
+                            app.tutorial_ui.issues.clear();
+                        }
+                    }
+                    cx.notify();
+                })))))
+            .when_some(rehearsal, |d, rehearsal| d.child(rehearsal))
             .child(sections.panel("Mechanics")
                 .child(section(SharedString::from(format!(
                 "MECHANICS{}",
@@ -454,7 +543,7 @@ impl StudioApp {
                         .child(toggle("tu-skip", "Allow skipping", p.allow_skip, |p| p.allow_skip = !p.allow_skip))
                         .child(
                             button("tu-force", format!("{}Force start on next Play (Editor)", if armed { "● " } else { "○ " }), if armed { WARN } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(s) = this.backend.studio() {
+                                if let Some(s) = this.backend.studio().filter(|_| this.tutorial_owns_current_project()) {
                                     if let Err(e) = s.tutorial_force_start(!armed) {
                                         this.backend.log(Level::Warn, "tutorial", format!("{e:#}"));
                                     }
