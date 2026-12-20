@@ -19,7 +19,6 @@ use gpui::{canvas, div, point, prelude::*, px, rgb, Bounds, Context, Entity, Pat
 use studio_core::environment::{self as env, BuildOptions, EnvSpec, WeatherTransition};
 use studio_core::lighting::LightingPreset;
 
-const TL_W: f32 = 720.0;
 const STRIP_H: f32 = 16.0;
 const CURVE_H: f32 = 70.0;
 /// Blend-time choices a transition-matrix cell cycles through (seconds); `None` = default.
@@ -74,9 +73,8 @@ fn f2(v: f32) -> String {
 }
 
 fn hhmm(h: f32) -> String {
-    let h = env::wrap_hour(h);
-    let m = ((h - h.floor()) * 60.0).round() as u32;
-    format!("{:02}:{:02}", h.floor() as u32 + m / 60, m % 60)
+    let minutes = ((env::wrap_hour(h) * 60.0).round() as u32) % (24 * 60);
+    format!("{:02}:{:02}", minutes / 60, minutes % 60)
 }
 
 /// Next blend step after `current` (cycling).
@@ -185,7 +183,7 @@ impl StudioApp {
         let report = env::validate(&spec, &lighting);
         let keys = env::resolve_keys(&spec.day, &lighting).unwrap_or_default();
         let has_project = self.backend.studio().is_some();
-        let mut root = div().flex().flex_col().gap_1().child(div().text_xs().text_color(rgb(MUTED)).child(
+        let mut root = div().flex().flex_col().w_full().min_w_0().gap_1().child(div().text_xs().text_color(rgb(MUTED)).child(
             "Design the world's day, weather and water. The sun follows latitude and season; keys set colours (or borrow a Lighting tab preset). Build in Unity creates the EnvironmentProfile, rain/snow particles, the water shader and an Environment object in the open scene (environment starter kit). Docs: docs/environment-and-vehicles.md.",
         ));
 
@@ -214,9 +212,10 @@ impl StudioApp {
         root = root.child(
             div()
                 .flex()
+                .flex_wrap()
                 .gap_1()
                 .items_center()
-                .child(div().w(px(240.)).child(self.env_ui.name.clone()))
+                .child(div().w(px(220.)).max_w_full().child(self.env_ui.name.clone()))
                 .child(button("env-save", "Save", OK).on_click(cx.listener(|this, _, _, cx| {
                     let spec = this.env_current(cx);
                     if let Some(s) = this.backend.studio() {
@@ -266,9 +265,25 @@ impl StudioApp {
 
         // ------------------------------------------------------------ 24 h timeline
         let hour = self.env_ui.hour;
-        root = root.child(desk.heading("Timeline", format!("24-HOUR TIMELINE — preview {}", hhmm(hour))));
+        root = root.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .child(desk.heading("Day preview", "Day preview"))
+                .child(chip(hhmm(hour), ACCENT))
+                .child(button("env-preview-earlier", "−30 min", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                    this.env_ui.hour = env::wrap_hour(this.env_ui.hour - 0.5);
+                    cx.notify();
+                })))
+                .child(button("env-preview-later", "+30 min", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                    this.env_ui.hour = env::wrap_hour(this.env_ui.hour + 0.5);
+                    cx.notify();
+                }))),
+        );
         root = root.child(timeline_view(&spec, &keys, hour));
-        let mut scrub = div().flex().w(px(TL_W)).h(px(14.));
+        let mut scrub = div().flex().w_full().min_w_0().h(px(20.));
         for h in 0..48 {
             let at = h as f32 * 0.5;
             let on = (hour - at).abs() < 0.26;
@@ -277,12 +292,20 @@ impl StudioApp {
                 cx.notify();
             })));
         }
-        root = root.child(scrub);
+        root = root.child(scrub).child(
+            div()
+                .flex()
+                .justify_between()
+                .text_xs()
+                .text_color(rgb(MUTED))
+                .children(["00:00", "06:00", "12:00", "18:00", "24:00"]),
+        );
         if let Some(s) = env::evaluate_day(&keys, hour) {
             let (el, az) = env::sun_angles(hour, d.latitude, d.declination);
             root = root.child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap_2()
                     .items_center()
                     .child(chip(format!("phase {}", env::phase_at(d, hour).unwrap_or("—")), ACCENT))
@@ -605,8 +628,8 @@ impl StudioApp {
 fn timeline_view(spec: &EnvSpec, keys: &[env::DaySample], hour: f32) -> impl IntoElement {
     const SAMPLES: usize = 96;
     let mut strips = div().flex().flex_col().gap(px(1.));
-    for (label, pick) in [("sun", 0u8), ("sky", 1), ("fog", 2)] {
-        let mut row = div().flex().w(px(TL_W)).h(px(STRIP_H));
+    for (label, pick) in [("Sun", 0u8), ("Sky", 1), ("Fog", 2)] {
+        let mut row = div().relative().flex().w_full().min_w_0().h(px(STRIP_H));
         for i in 0..SAMPLES {
             let h = i as f32 * 24.0 / SAMPLES as f32;
             let c = env::evaluate_day(keys, h).map(|s| match pick {
@@ -616,13 +639,24 @@ fn timeline_view(spec: &EnvSpec, keys: &[env::DaySample], hour: f32) -> impl Int
             });
             row = row.child(div().flex_1().h_full().bg(rgb(c.unwrap_or(BG))));
         }
-        strips = strips.child(div().flex().gap_1().items_center().child(row).child(div().text_xs().text_color(rgb(MUTED)).child(label)));
+        strips = strips.child(row.child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .h_full()
+                .px_1()
+                .bg(rgb(PANEL2))
+                .text_xs()
+                .text_color(rgb(TEXT))
+                .child(label),
+        ));
     }
     let elev: Vec<(f32, f32)> = (0..=SAMPLES)
         .map(|i| {
             let h = i as f32 * 24.0 / SAMPLES as f32;
             let (el, _) = env::sun_angles(h, spec.day.latitude, spec.day.declination);
-            (TL_W * h / 24.0, CURVE_H / 2.0 - el / 90.0 * (CURVE_H / 2.0 - 4.0))
+            (h / 24.0, CURVE_H / 2.0 - el / 90.0 * (CURVE_H / 2.0 - 4.0))
         })
         .collect();
     let max_i = keys.iter().map(|k| k.sun_intensity).fold(0.5f32, f32::max);
@@ -630,14 +664,15 @@ fn timeline_view(spec: &EnvSpec, keys: &[env::DaySample], hour: f32) -> impl Int
         .map(|i| {
             let h = i as f32 * 24.0 / SAMPLES as f32;
             let v = env::evaluate_day(keys, h).map(|s| s.sun_intensity).unwrap_or(0.0);
-            (TL_W * h / 24.0, CURVE_H - 4.0 - v / max_i * (CURVE_H - 8.0))
+            (h / 24.0, CURVE_H - 4.0 - v / max_i * (CURVE_H - 8.0))
         })
         .collect();
-    let ticks: Vec<f32> = keys.iter().map(|k| TL_W * k.hour / 24.0).collect();
-    let marker = TL_W * env::wrap_hour(hour) / 24.0;
+    let ticks: Vec<f32> = keys.iter().map(|k| k.hour / 24.0).collect();
+    let marker = env::wrap_hour(hour) / 24.0;
     let curves = div()
         .relative()
-        .w(px(TL_W))
+        .w_full()
+        .min_w_0()
         .h(px(CURVE_H))
         .bg(rgb(BG))
         .rounded_md()
@@ -647,7 +682,7 @@ fn timeline_view(spec: &EnvSpec, keys: &[env::DaySample], hour: f32) -> impl Int
             canvas(
                 |_, _, _| {},
                 move |b: Bounds<Pixels>, _, window, _| {
-                    let at = |p: (f32, f32)| point(b.origin.x + px(p.0), b.origin.y + px(p.1));
+                    let at = |p: (f32, f32)| point(b.origin.x + b.size.width * p.0, b.origin.y + px(p.1));
                     let mut line = |pts: &[(f32, f32)], width: f32, color: u32| {
                         if pts.len() < 2 {
                             return;
@@ -661,9 +696,9 @@ fn timeline_view(spec: &EnvSpec, keys: &[env::DaySample], hour: f32) -> impl Int
                             window.paint_path(path, rgb(color));
                         }
                     };
-                    line(&[(0.0, CURVE_H / 2.0), (TL_W, CURVE_H / 2.0)], 1.0, BORDER);
+                    line(&[(0.0, CURVE_H / 2.0), (1.0, CURVE_H / 2.0)], 1.0, BORDER);
                     for h in [6.0f32, 12.0, 18.0] {
-                        line(&[(TL_W * h / 24.0, 0.0), (TL_W * h / 24.0, CURVE_H)], 1.0, PANEL2);
+                        line(&[(h / 24.0, 0.0), (h / 24.0, CURVE_H)], 1.0, PANEL2);
                     }
                     line(&elev, 1.5, WARN);
                     line(&inten, 2.0, ACCENT);
@@ -682,7 +717,7 @@ fn timeline_view(spec: &EnvSpec, keys: &[env::DaySample], hour: f32) -> impl Int
         .gap_0p5()
         .child(strips)
         .child(curves)
-        .child(div().flex().gap_2().child(div().text_xs().text_color(rgb(WARN)).child("━ sun elevation (horizon = middle line)")).child(div().text_xs().text_color(rgb(ACCENT)).child("━ sun intensity")).child(div().text_xs().text_color(rgb(TEXT)).child("| day keys")).child(div().text_xs().text_color(rgb(OK)).child("| preview hour")))
+        .child(div().flex().flex_wrap().gap_2().child(div().text_xs().text_color(rgb(WARN)).child("━ sun elevation (horizon = middle line)")).child(div().text_xs().text_color(rgb(ACCENT)).child("━ sun intensity")).child(div().text_xs().text_color(rgb(TEXT)).child("| day keys")).child(div().text_xs().text_color(rgb(OK)).child("| preview hour")))
 }
 
 #[cfg(test)]
@@ -702,6 +737,8 @@ mod tests {
         assert_eq!(exact_transition(&s, "rain", "fog"), None);
         assert_eq!(hhmm(13.5), "13:30");
         assert_eq!(hhmm(25.0), "01:00");
+        assert_eq!(hhmm(23.5), "23:30");
+        assert_eq!(hhmm(23.999), "00:00");
         assert_eq!(rgb3([1.0, 0.5, 0.0]), 0xFF8000);
     }
 }
