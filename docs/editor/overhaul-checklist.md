@@ -2,7 +2,7 @@
 
 **14–20 December 2026 · engine-redesign · local development**
 
-The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 130 locally verified and 45 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
+The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 131 locally verified and 44 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
 
 The reference is the graphite and cobalt design. Keep Studio as the default layout inside the flagged editor and preserve the current shell until parity. Place the user’s current work in the center. Put navigation and inputs on the left, properties and decisions on the right, and related files, diagnostics or timing underneath. Use the same project, selection and revision when moving between them.
 
@@ -16,9 +16,9 @@ The table counts each action group once. A group can need several platform or de
 | Home, workflows, Merge and Quick Edit | M10, M11, M13 | 14 of 17 | 3 | 82% |
 | Workspace, conflicts, cloud and Companion | M17, M18, M19, M20, M21 | 19 of 26 | 7 | 73% |
 | Baseline, Unity connection, Scene transport and Play | M00, M01, M02, M03, M04 | 9 of 15 | 6 | 60% |
-| Editor state, layouts, authoring, keyboard and QA | M05, M05K, M06, M07, M08, M08K, M09, M09K | 31 of 46 | 15 | 67% |
+| Editor state, layouts, authoring, keyboard and QA | M05, M05K, M06, M07, M08, M08K, M09, M09K | 32 of 46 | 14 | 70% |
 | Build Profiles, acceptance and rollout | M22, M23, M24 | 9 of 14 | 5 | 64% |
-| **Total** | **28 milestones** | **130 of 175** | **45** | **74.3%** |
+| **Total** | **28 milestones** | **131 of 175** | **44** | **74.9%** |
 
 ## Phone and desktop
 
@@ -247,14 +247,14 @@ Studio, Playtest and Review support resizing and restore. Three groups detach, r
 
 - [x] Reopen a damaged layout from a verified backup. Swap the side panels, undo a divider drag, reattach a floating panel and restore the named layout. Display Hierarchy and Tools together and navigate to Lighting without hiding Workspace.
 - [x] Remove a saved layout through an explicit confirmation. Check keyboard selection, cancellation, restart and layout-only Undo in the Mac fixture.
-- [ ] Support arbitrary tabs, splits, edge and center drop targets and separate Scene and Game windows.
+- [x] Support arbitrary tabs, splits, edge and center drop targets and separate Scene and Game windows.
 - [x] Save named copies of Studio, Playtest or Review geometry, tool placement and floating bounds. Reopen by keyboard, rename, reject duplicate names, reset and undo a picker change independently of Unity Undo.
 - [x] Migrate saved layouts, move tabs by keyboard across the supported pane groups and preserve state across changed external files and interrupted writes.
 - [ ] Check per-project recovery of all preferences at 1×, mixed DPI and physical display loss.
 
 A locally signed test copy restored a real floating pane after restart and redocked it by keyboard. The layout lock now releases explicitly on normal completion, recovery and early return. This preserves the stale-window check while another process starts.
 
-Edge docking and separate Scene and Game previews are available behind the editor flag. The signed Mac replay transferred Lighting across four edges and between two dock groups, center-tabbed Materials, rejected duplicate and stale drops, cold-restored both groups and reopened the named Art desk layout with Materials frontmost. The saved Scene stayed visible. Arbitrary pane groups and physical monitor recovery remain open. See [P200](ledger.md#recheck-dock-tab-transfer-and-inventory-on-the-signed-macos-build--p200).
+Edge docking and separate Scene and Game previews are available behind the editor flag. The signed Mac replay transferred Lighting across four edges and between two dock groups, center-tabbed Materials, rejected duplicate and stale drops, cold-restored both groups and reopened the named Art desk layout with Materials frontmost. The saved Scene stayed visible. Physical monitor recovery remains open. See [P200](ledger.md#recheck-dock-tab-transfer-and-inventory-on-the-signed-macos-build--p200).
 
 With all four custom groups in use, a single-tab dock can move to another edge and keep its saved identity. P296 moved Lighting from above Scene to its left and restored the exact split after restarting the signed Mac app. See [P296](ledger.md#move-a-single-tab-dock-at-capacity--p296).
 
@@ -262,11 +262,13 @@ Dragging an inactive tool into an occupied dock keeps the destination's visible 
 
 The compact tab storage reopened the existing four-dock workspace and preserved the split, tabs and Scene after a real drag and cold restart of the signed Mac app. See [P360](ledger.md#restore-an-existing-four-dock-workspace-after-storage-compaction--p360).
 
-Native Mac tests at 0246c102 moved Lighting to all four edges around a saved Scene, cancelled outside and reopened. Two center drops retained Lighting and Materials, rejected a duplicate and reopened the named Art desk layout. Scene and Game monitors passed 21 input probes over 13 states, including Escape and a cold restart. Physical monitor removal and arbitrary pane groups remain open.
+Any of the pinnable tools can use a custom dock. The signed Mac app moved Physics FX to a fifth dock beside Scene and restored all five positions on restart. A narrow window folded the dock tabs and widening it recovered the saved layout. Disk tests exercised all slots across all three presets and 24 named layouts. See [P361](ledger.md#split-a-fifth-dock-beside-scene-and-restore-narrow-layouts--p361).
+
+Native Mac tests at 0246c102 moved Lighting to all four edges around a saved Scene, cancelled outside and reopened. Two center drops retained Lighting and Materials, rejected a duplicate and reopened the named Art desk layout. Scene and Game monitors passed 21 input probes over 13 states, including Escape and a cold restart. Physical monitor removal remains open.
 
 Detached Scene and Game windows reopened at their recorded positions and independent sizes in a native Mac test with 13 states and 21 input probes. A changed project or a mismatched owner withholds detached frame paints. The lab used a saved Scene and an offline Game. Physical display loss remains open. P218 repeated the cold and named restore on a signed build. Escape closed Scene in the waiting state while the old still remained cached and hidden. See [P218](ledger.md#close-a-detached-preview-while-its-owners-project-is-unavailable--p218). P220 verified distinct default window origins, independent sizes and exact saved positions on the signed Mac lab. See [P220](ledger.md#give-detached-previews-separate-default-positions--p220).
 
-Named layout snapshots now restore the front tab independently in each dock. Locked desktop tests covered reload, mode isolation, stale placement, and loading records written before this field existed. P205 verified a cold launch with Materials frontmost, a cross-panel move and named restore. P207 verified keyboard movement, layout Undo and the front tab after restart. See `pass100/layout-pages-p205/cross/result.json` and `pass100/motion-return-p207/keys/result.json`. Arbitrary pane groups and physical monitor changes remain open.
+Named layout snapshots now restore the front tab independently in each dock. Locked desktop tests covered reload, mode isolation, stale placement, and loading records written before this field existed. P205 verified a cold launch with Materials frontmost, a cross-panel move and named restore. P207 verified keyboard movement, layout Undo and the front tab after restart. See `pass100/layout-pages-p205/cross/result.json` and `pass100/motion-return-p207/keys/result.json`. Physical monitor changes remain open.
 
 Tools can keep Scene visible above a separate Project and Console row. The signed Mac replay verified the full-width row, Console shortcut, resized height, layout Undo, named restore and cold restart across 40 observations. See [P222](ledger.md#restore-the-project-and-console-row-with-scene-visible--p222).
 
