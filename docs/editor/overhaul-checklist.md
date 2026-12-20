@@ -1131,7 +1131,7 @@ The observed state is distinguished from the proposed interaction and the remain
 
 **Reference**  Compact global bar, tree over Workspace, viewport over Project, Inspector over Agent.
 
-**Current evidence**  The attached local Editor verified a selection outline and a reversible rotation on the second of two identically named lanterns. Offline GPUI checks kept the saved Scene beside the active tool. Extended mixed-DPI measurements and sustained camera and gesture performance remain open.
+**Current evidence**  The attached local Editor verified a selection outline and a reversible rotation on the second of two identically named lanterns. The signed Mac app pinned the saved Beacon object in Inspector, selected Pier and refreshed Beacon’s Animator from the same Unity session. The pin showed the saved scene and object path while Scene stayed visible. Offline GPUI checks kept the saved Scene beside the active tool. Extended mixed-DPI measurements and sustained camera and gesture performance remain open.
 
 - [ ] Keep the reference layout. Add searchable collapsible scene groups, a selection outline and a vertical tool strip with shortcuts. Pin Inspector to an object, reveal its path, and offer a typed alternative to any drag.
 - [ ] Pick the second lantern, inspect its parent, rotate once and undo from either app. Prove keyboard focus, snap and clear target identity at 1× and 2×.
