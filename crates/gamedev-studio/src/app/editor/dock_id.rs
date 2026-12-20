@@ -43,6 +43,7 @@ impl DockId {
                     window: format!("MAGS · Dock {n}"),
                     transfer: format!("Move tab to Dock {n}"),
                     drop_id: format!("dock-tabs-group-{n}-drop"),
+                    #[cfg(debug_assertions)]
                     debug_id: format!("dock-extra-{n}"),
                 }
             })
@@ -57,6 +58,7 @@ pub(super) struct Names {
     pub window: String,
     pub transfer: String,
     pub drop_id: String,
+    #[cfg(debug_assertions)]
     pub debug_id: String,
 }
 

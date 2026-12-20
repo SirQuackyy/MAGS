@@ -1954,7 +1954,13 @@ impl StudioApp {
                 .when(reviewing && !changes, |d| d.child(e.review_size_control(true, cx)))
                 .when(!reviewing, |d| d.children(e.tool_row_toggle(self.tab, width, height, cx)))
                 .when(custom.is_none() && placement.topology.is_some(), |d| {
-                    d.child(label(if placement.extra_groups() == 0 { "Split paused" } else { "Docks folded" }))
+                    let folded = (placement.extra_groups() & !floating_panes).count_ones();
+                    d.child(label(if folded == 0 { "Split paused".into() }
+                        else { format!("{folded} folded") })
+                        .id("folded-docks-status")
+                        .tooltip(crate::app::perf::tip(
+                            "Scroll the dock tabs to reach folded panels. Widen or maximize the window to restore docks when they fit."
+                        )))
                 })
                 .when(!detached_route && custom.is_none() && width - rail >= 730., |d| {
                     d.child(dock_button(
@@ -2074,12 +2080,21 @@ impl StudioApp {
             } else {
                 (routed, details, lower)
             };
+            let folded_groups = placement.extra_groups() & !floating_panes;
+            let folded_tabs = (custom.is_none() && folded_groups != 0).then(|| {
+                // Keep the routed controls visible regardless of how many
+                // pane rows the user saved. The original tree is untouched.
+                col().id("folded-tool-docks")
+                    .flex_none()
+                    .max_h(px(62.))
+                    .overflow_y_scroll()
+                    .children(TabGroup::EXTRA.into_iter()
+                        .filter(|&group| folded_groups & Pane::from(group).bit() != 0)
+                        .filter_map(tabs))
+            });
             let tool = col().children(tabs(TabGroup::Tool))
                 .children(tool_row.is_none().then(|| tabs(TabGroup::Lower)).flatten())
-                .children(TabGroup::EXTRA.into_iter().filter(|&group| {
-                    custom.is_none() && floating_panes & Pane::from(group).bit() == 0
-                        && !placement.tab_list(group).is_empty()
-                }).filter_map(tabs))
+                .children(folded_tabs)
                 .child(secondary[Pane::Tool.index()].take().unwrap_or(tool_body).flex_1());
             let details = col().children(tabs(TabGroup::Context)).child(context_body.flex_1())
                 .relative().children(tool_dock::edges::mark(e, "dock-context-panel"));

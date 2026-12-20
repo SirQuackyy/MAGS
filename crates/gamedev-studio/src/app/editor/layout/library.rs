@@ -10,7 +10,8 @@ mod moves;
 mod replay;
 mod thumbnail;
 use super::storage::Source;
-use super::pages::FrontTabs;
+use crate::app::editor::dock_id::{self, DockId};
+use tool_dock::tabs::TabGroup;
 use crate::widgets::{
     button,
     theme::{ACCENT, MUTED, WARN},
@@ -19,6 +20,39 @@ use crate::widgets::{
 use std::path::Path;
 
 const MAX_SAVES: usize = 24;
+const GROUPS: usize = TabGroup::ALL.len();
+const LEGACY_GROUPS: usize = TabGroup::BASE.len() + DockId::LEGACY_COUNT;
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct SavedFrontTabs([Option<String>; GROUPS]);
+
+impl Default for SavedFrontTabs {
+    fn default() -> Self {
+        Self(std::array::from_fn(|_| None))
+    }
+}
+
+impl SavedFrontTabs {
+    fn is_empty(&self) -> bool {
+        self.0.iter().all(Option::is_none)
+    }
+}
+
+impl Serialize for SavedFrontTabs {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let len = self.0.iter().rposition(Option::is_some).map_or(LEGACY_GROUPS, |i| {
+            (i + 1).max(LEGACY_GROUPS)
+        });
+        self.0[..len].serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for SavedFrontTabs {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        dock_id::read_slots(deserializer, LEGACY_GROUPS).map(Self)
+    }
+}
+
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 struct Snapshot {
     name: String,
@@ -27,8 +61,8 @@ struct Snapshot {
     tool: tool_dock::Placement,
     #[serde(default, rename = "activeTool", skip_serializing_if = "Option::is_none")]
     active_tool: Option<String>,
-    #[serde(default, rename = "frontTabs", skip_serializing_if = "FrontTabs::is_empty")]
-    front_tabs: FrontTabs,
+    #[serde(default, rename = "frontTabs", skip_serializing_if = "SavedFrontTabs::is_empty")]
+    front_tabs: SavedFrontTabs,
     #[serde(default, rename = "consoleFront", skip_serializing_if = "is_centered")]
     console_front: bool,
     #[serde(default)]
@@ -80,11 +114,15 @@ impl Snapshot {
             .filter(|tab| self.tool.has_tab(*tab))
     }
     fn with_dock_pages(mut self, dock: &tool_dock::Dock) -> Self {
-        self.front_tabs = FrontTabs(dock.remembered_pages(self.mode, self.tool));
+        self.front_tabs = SavedFrontTabs(dock.remembered_pages(self.mode, self.tool)
+            .map(|tab| tab.map(|tab| crate::app::nav::meta(tab).id.to_owned())));
         self
     }
     fn restore_dock_pages(&self, dock: &mut tool_dock::Dock) {
-        dock.restore_pages(self.mode, self.tool, self.front_tabs.0);
+        let pages = std::array::from_fn(|index| {
+            self.front_tabs.0[index].as_deref().and_then(crate::app::nav::parse)
+        });
+        dock.restore_pages(self.mode, self.tool, pages);
     }
     fn apply(&self, prefs: &mut Layouts) {
         let i = self.mode as usize;

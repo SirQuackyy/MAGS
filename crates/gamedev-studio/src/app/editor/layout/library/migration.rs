@@ -299,3 +299,49 @@ fn named_layout_restores_selected_lower_tab_without_changing_other_modes() {
     editor.install_layout(Mode::Playtest);
     assert!(editor.lower == Panel::Console);
 }
+
+#[test]
+fn large_presets_and_named_copies_reopen_with_the_last_dock_front() {
+    use tool_dock::{splits::{Edge, Pane}, tabs::TabGroup};
+
+    let mut prefs = Layouts::default();
+    let mut placement = tool_dock::Placement::default();
+    let mut routes = crate::app::nav::ALL.iter().copied().filter(|&tab| tab != Tab::Home);
+    let alternate = routes.next().unwrap();
+    for tab in std::iter::once(alternate).chain(routes) {
+        placement = placement.split_tab(tab, Pane::Tool, Edge::Below, 0.25, false).unwrap();
+    }
+    let last = *TabGroup::EXTRA.last().unwrap();
+    placement = placement.place_tab(alternate, last, None).unwrap();
+    assert_eq!(placement.tab_list(last).iter().last(), Some(alternate));
+    prefs.tools.fill(placement);
+
+    let mut dock = tool_dock::Dock::default();
+    dock.remember_page(Mode::Studio, placement, alternate);
+    prefs.capture_dock_pages(&dock, None);
+    let directory = tempfile::tempdir().unwrap();
+    let active = directory.path().join("layouts.json");
+    prefs.write(&active, false).unwrap();
+    assert!(fs::metadata(&active).unwrap().len() > 16_384);
+    let reopened = Layouts::load(&active);
+    assert_eq!(reopened.tools, prefs.tools);
+    let mut cold_dock = tool_dock::Dock::default();
+    reopened.restore_dock_pages(&mut cold_dock);
+    assert_eq!(cold_dock.remembered_pages(Mode::Studio, placement)[last.index()], Some(alternate));
+
+    let saved = directory.path().join("named.json");
+    let empty = Shelf::load(&saved).unwrap();
+    let mut shelf = empty.clone();
+    for i in 0..MAX_SAVES {
+        shelf.rows.push(Snapshot::new(format!("Layout {}", i + 1), prefs).with_dock_pages(&dock));
+    }
+    empty.commit(&saved, &shelf).unwrap();
+    assert!(fs::metadata(&saved).unwrap().len() > 65_536);
+    let reopened = Shelf::load(&saved).unwrap();
+    assert_eq!(reopened.rows, shelf.rows);
+    let mut cold_dock = tool_dock::Dock::default();
+    for row in reopened.rows {
+        row.restore_dock_pages(&mut cold_dock);
+        assert_eq!(cold_dock.remembered_pages(Mode::Studio, placement)[last.index()], Some(alternate));
+    }
+}

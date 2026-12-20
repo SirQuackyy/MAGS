@@ -94,7 +94,7 @@ fn unsupported_or_unrecognized_settings_are_never_downgraded() {
     changed["tools"][0]["tabGroup"] = json!("unrecognized");
     fs::write(&p, changed.to_string()).unwrap();
     assert_eq!(Layouts::load(&p).source, Source::Blocked);
-    fs::write(&p, vec![b' '; 16385]).unwrap();
+    fs::write(&p, vec![b' '; <Layouts as storage::Preference>::LIMIT + 1]).unwrap();
     assert_eq!(Layouts::load(&p).source, Source::Blocked);
 }
 
