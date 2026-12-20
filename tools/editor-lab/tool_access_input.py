@@ -93,7 +93,11 @@ def binary_pin(binary, settings=False):
                     ".mags-access-lab", "access-template", "access-save", RESTRICTED):
             need(data.find(key.encode()) >= 0, "Missing opt-in Access harness or policy evidence")
         if settings:
-            for key in ("MAGS_ACCESS_SETTINGS", "access-settings", "access-back", "content-toolchain-"):
+            # An optimized equality comparison can inline the page key. Pin the
+            # replay diagnostic instead. The replay still checks the exact
+            # page key and the Installed tools section before clicking Back.
+            for key in ("MAGS_ACCESS_SETTINGS", "access-settings", "access-back",
+                        "missing settings return control", "Installed tools"):
                 need(data.find(key.encode()) >= 0, "Missing access settings visit")
         return hashlib.sha256(data).hexdigest()
 

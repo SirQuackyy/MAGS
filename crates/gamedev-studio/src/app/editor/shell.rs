@@ -462,7 +462,7 @@ impl StudioApp {
                     && (self.tab == Tab::Home || self.editor.dock.tree || stacked.is_some())
                     && !self.editor.detached(Group::Hierarchy)),
         );
-        let tool_inspector = self.tool_inspector(focused_tool_in_dock, cx);
+        let mut tool_inspector = self.tool_inspector(focused_tool_in_dock, cx);
         let components = if self.editor.state["selectionGroup"].is_object() {
             self.group_inspector(cx)
         } else {
@@ -949,13 +949,23 @@ impl StudioApp {
                     .child(cards),
             )
         };
+        // Home has no separate tool page. Show a requested tool in the same
+        // Inspector slot (including when detached). Closing its reference
+        // restores the existing object selection and component scroll.
+        let home_tool = if self.tab == Tab::Home && page.is_none() {
+            tool_inspector.take()
+        } else {
+            None
+        };
+        let home_inputs = home_tool.is_some();
+        let inspector = home_tool.unwrap_or(inspector);
         let inspection = col()
             .flex_1()
             .child(
-                pane("Inspector")
+                pane(if home_inputs { "Inputs" } else { "Inspector" })
                     .when(playing, |d| d.child(label("Read only")))
                     .child(div().flex_1())
-                    .when(e.components.scroll.max_offset().y > px(0.), |header| {
+                    .when(!home_inputs && e.components.scroll.max_offset().y > px(0.), |header| {
                         header
                             .child(inspector_page(&e.components.scroll, false, cx))
                             .child(inspector_page(&e.components.scroll, true, cx))
