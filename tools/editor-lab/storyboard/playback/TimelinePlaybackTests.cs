@@ -23,12 +23,13 @@ public sealed class TimelinePlaybackTests : IPrebuildSetup, IPostBuildCleanup
 {
     const string Evidence = "Library/MagsTimelinePlayback/";
     const string Ownership = "Pier.Timeline.Playback.Owner";
-    const string Triggered = "Triggered", Control = "Control";
+    const string Triggered = "Triggered", Control = "Control", Blended = "Blended";
     const double Marker = .5, Duration = 1.25;
     // Allow Timeline tick rounding, not a late frame. A stalled Editor cannot
     // demonstrate prompt delivery even when the next evaluation fires a signal.
     const double TickTolerance = .0000001, FrameTolerance = .0001, MaxStep = .100;
     const int MaxTransitionFrames = 3;
+    const float BlendDuration = .25f, IdleHeight = .25f, DimmedHeight = 1.5f;
     Scene loaded;
 
     static bool Local(string path) => (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0;
@@ -55,9 +56,9 @@ public sealed class TimelinePlaybackTests : IPrebuildSetup, IPostBuildCleanup
 
     static string Folder(string ticket) => "Assets/MagsPlayback_" + ticket;
 
-    static AnimatorController MakeController(string folder)
+    static AnimatorController MakeController(string folder, bool blend)
     {
-        var controller = AnimatorController.CreateAnimatorControllerAtPath(folder + "/Lamp.controller");
+        var controller = AnimatorController.CreateAnimatorControllerAtPath(folder + (blend ? "/BlendedLamp.controller" : "/Lamp.controller"));
         controller.AddParameter("Dim", AnimatorControllerParameterType.Trigger);
         var machine = controller.layers[0].stateMachine;
         AnimatorState Pose(string name, float height)
@@ -71,18 +72,19 @@ public sealed class TimelinePlaybackTests : IPrebuildSetup, IPostBuildCleanup
             state.motion = clip;
             return state;
         }
-        var idle = Pose("Idle", .25f);
+        var idle = Pose("Idle", IdleHeight);
         machine.defaultState = idle;
-        var transition = idle.AddTransition(Pose("Dimmed", 1.5f));
+        var transition = idle.AddTransition(Pose("Dimmed", DimmedHeight));
         transition.hasExitTime = false;
-        transition.duration = 0;
+        transition.hasFixedDuration = true;
+        transition.duration = blend ? BlendDuration : 0;
         transition.AddCondition(AnimatorConditionMode.If, 0, "Dim");
         EditorUtility.SetDirty(controller);
         AssetDatabase.SaveAssetIfDirty(controller);
         return controller;
     }
 
-    // Both cases use a genuine generated Timeline. The control has the same
+    // All cases use a genuine generated Timeline. The control has the same
     // marker and an ordinary signal, without the optional Animator request.
     const string Request = @"{'save':false,'plan':{'version':1,'name':'@CASE@',
       'rootName':'Cutscene_@CASE@','assetDir':'@DIR@','timelinePath':'@DIR@/@CASE@.playable',
@@ -139,7 +141,7 @@ public sealed class TimelinePlaybackTests : IPrebuildSetup, IPostBuildCleanup
                 .Select(a => a.GetType("Studio.AgentBridge.CutsceneCommands")).Single(t => t != null);
             var build = command.GetMethod("Build", BindingFlags.Public | BindingFlags.Static);
             var parse = build.GetParameters().Single().ParameterType.GetMethod("Parse", new[] { typeof(string) });
-            var kind = take == Triggered ? "'kind':'trigger','target':'Lamp','trigger':'Dim'" : "'kind':'signal'";
+            var kind = take != Control ? "'kind':'trigger','target':'Lamp','trigger':'Dim'" : "'kind':'signal'";
             var text = Request.Replace("@DIR@", folder).Replace("@CASE@", take).Replace("@KIND@", kind);
             var args = parse.Invoke(null, new object[] { text });
             Assert.That(EditorSceneManager.GetActiveScene() == scratch && scratch.rootCount == 3,
@@ -148,7 +150,7 @@ public sealed class TimelinePlaybackTests : IPrebuildSetup, IPostBuildCleanup
             var item = result.GetType().GetProperty("Item", new[] { typeof(string) });
             string Field(string key) => item.GetValue(result, new object[] { key }).ToString();
             Assert.That(Field("timeline"), Is.EqualTo(folder + "/" + take + ".playable"));
-            Assert.That(Field("triggersWired"), Is.EqualTo(take == Triggered ? "1" : "0"));
+            Assert.That(Field("triggersWired"), Is.EqualTo(take != Control ? "1" : "0"));
             Assert.That(Field("signals"), Is.EqualTo("1"));
             Assert.That(bool.Parse(Field("saved")), Is.False);
             string path = folder + "/" + take + ".unity";
@@ -196,9 +198,10 @@ public sealed class TimelinePlaybackTests : IPrebuildSetup, IPostBuildCleanup
         var selection = Selection.objects;
         try
         {
-            var controller = MakeController(folder);
+            var controller = MakeController(folder, false);
             BuildScene(folder, Triggered, controller);
             BuildScene(folder, Control, controller);
+            BuildScene(folder, Blended, MakeController(folder, true));
             WriteOnce("ready", ticket);
         }
         finally
@@ -214,8 +217,8 @@ public sealed class TimelinePlaybackTests : IPrebuildSetup, IPostBuildCleanup
         string ticket = Ticket(), folder = Folder(ticket);
         Assert.That(!Application.isPlaying && owner == ticket + AssetDatabase.AssetPathToGUID(folder) &&
             AssetDatabase.IsValidFolder(folder) && Local(folder));
-        string[] files = { "Lamp.controller", "Triggered.playable", "Control.playable",
-            "Triggered.unity", "Control.unity", "Signals.meta" };
+        string[] files = { "Lamp.controller", "BlendedLamp.controller", "Triggered.playable", "Control.playable",
+            "Blended.playable", "Triggered.unity", "Control.unity", "Blended.unity", "Signals.meta" };
         foreach (var path in Directory.GetFileSystemEntries(folder))
         {
             string name = Path.GetFileName(path);
@@ -240,6 +243,9 @@ public sealed class TimelinePlaybackTests : IPrebuildSetup, IPostBuildCleanup
     [UnityTest]
     public IEnumerator OrdinarySignalLeavesBothLampsIdle() => Play(Control);
 
+    [UnityTest]
+    public IEnumerator TimelineBlendsOnlyTheBoundLamp() => Play(Blended);
+
     [Serializable]
     sealed class Observation
     {
@@ -248,6 +254,9 @@ public sealed class TimelinePlaybackTests : IPrebuildSetup, IPostBuildCleanup
         public int previousFrame = -1, crossingFrame = -1;
         public double marker, deliveredTime, maximumTime, previousTime, crossingTime, deliveredDelta;
         public float lampHeight, otherHeight;
+        public int blendStartFrame = -1, intermediateFrames;
+        public double blendStartTime, settledTime;
+        public float firstIntermediateHeight, lastIntermediateHeight;
         public bool dimmed, otherIdle;
 
         // Coroutine polling may run before or after the director's update.
@@ -285,7 +294,8 @@ public sealed class TimelinePlaybackTests : IPrebuildSetup, IPostBuildCleanup
         GameObject Find(string name) => loaded.GetRootGameObjects().Single(o => o.name == name);
         var lamp = Find("Lamp").GetComponent<Animator>();
         var other = Find("OtherLamp").GetComponent<Animator>();
-        Assert.That(AssetDatabase.GetAssetPath(lamp.runtimeAnimatorController), Is.EqualTo(folder + "/Lamp.controller"));
+        bool blend = take == Blended;
+        Assert.That(AssetDatabase.GetAssetPath(lamp.runtimeAnimatorController), Is.EqualTo(folder + (blend ? "/BlendedLamp.controller" : "/Lamp.controller")));
         Assert.That(other.runtimeAnimatorController, Is.EqualTo(lamp.runtimeAnimatorController));
         var director = Find("Cutscene_" + take).GetComponent<PlayableDirector>();
         var receiver = director.GetComponent<SignalReceiver>();
@@ -299,7 +309,7 @@ public sealed class TimelinePlaybackTests : IPrebuildSetup, IPostBuildCleanup
         Assert.That(AssetDatabase.GetAssetPath(marker.asset), Is.EqualTo(folder + "/Signals/Lamp.Dim.signal"));
         Assert.That(marker.time, Is.EqualTo(Marker).Within(TickTolerance));
         var reaction = receiver.GetReaction(marker.asset);
-        bool trigger = take == Triggered;
+        bool trigger = take != Control;
         if (trigger)
         {
             Assert.That(reaction, Is.Not.Null);
@@ -338,11 +348,32 @@ public sealed class TimelinePlaybackTests : IPrebuildSetup, IPostBuildCleanup
             obs.Observe(director.time);
             obs.maximumTime = Math.Max(obs.maximumTime, director.time);
             Assert.That(Time.realtimeSinceStartupAsDouble, Is.LessThan(timeout), "Director stalled.");
-            Assert.That(State(other, "Idle"), "The unbound lamp moved.");
+            Assert.That(State(other, "Idle") && !other.IsInTransition(0) &&
+                Math.Abs(Height(other) - IdleHeight) < .0001f, "The unbound lamp moved.");
+            if (blend && lamp.IsInTransition(0))
+            {
+                Assert.That(obs.deliveries, Is.EqualTo(1), "The Animator blended before the signal.");
+                if (obs.blendStartFrame < 0)
+                {
+                    obs.blendStartFrame = Time.frameCount;
+                    obs.blendStartTime = director.time;
+                }
+                float height = Height(lamp);
+                if (height > IdleHeight + .001f && height < DimmedHeight - .001f)
+                {
+                    if (obs.intermediateFrames++ == 0)
+                        obs.firstIntermediateHeight = height;
+                    Assert.That(height + .0001f, Is.GreaterThanOrEqualTo(obs.lastIntermediateHeight));
+                    obs.lastIntermediateHeight = height;
+                }
+            }
             if (!trigger || obs.deliveries == 0)
                 Assert.That(State(lamp, "Idle"), "Lamp changed without a signal.");
-            if (State(lamp, "Dimmed") && obs.transitionFrame < 0)
+            if (State(lamp, "Dimmed") && !lamp.IsInTransition(0) && obs.transitionFrame < 0)
+            {
                 obs.transitionFrame = Time.frameCount;
+                obs.settledTime = director.time;
+            }
         } while (director.state == PlayState.Playing);
         yield return null;
         yield return null;
@@ -368,7 +399,14 @@ public sealed class TimelinePlaybackTests : IPrebuildSetup, IPostBuildCleanup
         obs.otherHeight = Height(other);
         Assert.That(obs.dimmed, Is.EqualTo(trigger));
         Assert.That(obs.otherIdle);
-        Assert.That(trigger ? obs.transitionFrame >= obs.deliveredFrame &&
+        if (blend)
+        {
+            Assert.That(obs.blendStartFrame - obs.deliveredFrame, Is.InRange(0, MaxTransitionFrames));
+            Assert.That(obs.transitionFrame > obs.blendStartFrame && obs.intermediateFrames >= 2);
+            Assert.That(obs.lastIntermediateHeight - obs.firstIntermediateHeight, Is.GreaterThan(.1f));
+            Assert.That(obs.settledTime - obs.blendStartTime, Is.InRange(BlendDuration - MaxStep, BlendDuration + MaxStep));
+        }
+        else Assert.That(trigger ? obs.transitionFrame >= obs.deliveredFrame &&
             obs.transitionFrame - obs.deliveredFrame <= MaxTransitionFrames : obs.transitionFrame == -1,
             $"Unexpected Animator transition on frame {obs.transitionFrame}. " + timing);
         Assert.That(obs.lampHeight, Is.EqualTo(trigger ? 1.5f : .25f).Within(.0001f));

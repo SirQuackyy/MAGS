@@ -20,6 +20,8 @@ TIMELINE = "Assets/_Project/Cutscenes/MagsPierCues/MagsPierCues.playable"
 ASSEMBLY = "Pier.Timeline.Playback.Tests"
 TICK_TOLERANCE, FRAME_TOLERANCE, MAX_STEP = 1e-7, .0001, .100
 MAX_TRANSITION_FRAMES = 3
+BLEND_DURATION = .25
+CASES = ("Triggered", "Control", "Blended")
 TESTS = (ASSEMBLY + ".asmdef", "TimelinePlaybackTests.cs")
 DEST = "Assets/MagsTimelinePlaybackTests"
 EVIDENCE = "Library/MagsTimelinePlayback"
@@ -105,12 +107,12 @@ def prepare(root):
             stream.write((HERE / file).read_bytes())
     with (evidence / "prepared.json").open("x") as stream:
         json.dump(dict(ticket=ticket, inputs=before), stream)
-    print("Installed two isolated Timeline playback tests. Open the saved North Pier lab scene.")
+    print("Installed three isolated Timeline playback tests. Open the saved North Pier lab scene.")
 
 
 def verify_case(row, ticket, take):
-    triggered = take == "Triggered"
-    need(take in ("Triggered", "Control") and row["ticket"] == ticket and row["take"] == take,
+    triggered = take != "Control"
+    need(take in CASES and row["ticket"] == ticket and row["take"] == take,
          "Wrong case or playback session")
     for key in ("links", "deliveries", "frames", "previousFrame", "crossingFrame",
                 "deliveredFrame", "transitionFrame"):
@@ -135,6 +137,20 @@ def verify_case(row, ticket, take):
          and abs(row["lampHeight"] - (1.5 if triggered else .25)) < .0001
          and abs(row["otherHeight"] - .25) < .0001, f"Wrong lamp moved in {take}")
     transition = row["transitionFrame"]
+    if take == "Blended":
+        for key in ("blendStartFrame", "intermediateFrames"):
+            need(type(row.get(key)) is int, f"Invalid {key} in {take}")
+        for key in ("blendStartTime", "settledTime", "firstIntermediateHeight", "lastIntermediateHeight"):
+            need(type(row.get(key)) in (int, float) and math.isfinite(row[key]), f"Invalid {key} in {take}")
+        need(0 <= row["blendStartFrame"] - row["deliveredFrame"] <= MAX_TRANSITION_FRAMES
+             and transition > row["blendStartFrame"] and row["intermediateFrames"] >= 2
+             and row["deliveredTime"] - TICK_TOLERANCE <= row["blendStartTime"]
+             and row["settledTime"] <= row["maximumTime"]
+             and BLEND_DURATION - MAX_STEP <= row["settledTime"] - row["blendStartTime"] <= BLEND_DURATION + MAX_STEP
+             and .251 < row["firstIntermediateHeight"] < row["lastIntermediateHeight"] < 1.499
+             and row["lastIntermediateHeight"] - row["firstIntermediateHeight"] > .1,
+             "Missing or invalid time-bounded intermediate blend poses")
+        return
     need(0 <= transition - row["deliveredFrame"] <= MAX_TRANSITION_FRAMES if triggered else transition == -1,
          f"Premature, late or unexpected state transition in {take}")
 
@@ -172,9 +188,9 @@ def run(root, pid, *, reconcile=False):
         result = send("run_tests", {"mode": "PlayMode", "assemblies": [ASSEMBLY]})
         with (evidence / "tests.json").open("x") as stream:
             json.dump(result, stream, indent=2)
-    need(result["mode"] == "PlayMode" and result["passed"] == 2
+    need(result["mode"] == "PlayMode" and result["passed"] == len(CASES)
          and result["failed"] == result["skipped"] == result["inconclusive"] == 0,
-         "Inspect the two PlayMode cases in Library/MagsTimelinePlayback/tests.json")
+         "Inspect the three PlayMode cases in Library/MagsTimelinePlayback/tests.json")
     # Test completion can precede post-build cleanup and the runner's scene restore.
     deadline = time.monotonic() + 40
     while not checked(evidence, "cleaned").is_file():
@@ -183,13 +199,13 @@ def run(root, pid, *, reconcile=False):
     for name in ("issued", "started", "ready", "cleaned"):
         need(checked(evidence, name).read_text() == ticket, f"Wrong {name} receipt")
     cases = []
-    for take in ("Triggered", "Control"):
+    for take in CASES:
         row = json.loads(checked(evidence, take + ".json").read_text())
         verify_case(row, ticket, take)
         cases.append(row)
     session(root, pid, returning=True)
     verify_clean()
-    report = dict(scope="attached Editor PlayMode", passed=2, assembly=ASSEMBLY, cases=cases,
+    report = dict(scope="attached Editor PlayMode", passed=len(CASES), assembly=ASSEMBLY, cases=cases,
                   originalSceneAndTimelineUnchanged=True, scratchAssetsRemoved=True,
                   bridgeSha256=prepared["inputs"][BRIDGE])
     with (evidence / "result.json").open("x") as stream:

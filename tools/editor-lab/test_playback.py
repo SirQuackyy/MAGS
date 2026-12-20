@@ -9,12 +9,17 @@ from storyboard.playback import check as playback
 
 
 def observed(ticket, take):
-    trigger = take == "Triggered"
-    return dict(ticket=ticket, take=take, links=int(trigger), deliveries=1, frames=76,
+    trigger = take != "Control"
+    row = dict(ticket=ticket, take=take, links=int(trigger), deliveries=1, frames=76,
                 deliveredFrame=32, transitionFrame=33 if trigger else -1, marker=.5,
                 previousFrame=31, previousTime=.487, crossingFrame=32, crossingTime=.503,
                 deliveredTime=.503, deliveredDelta=.016, maximumTime=1.24, lampHeight=1.5 if trigger else .25,
                 otherHeight=.25, dimmed=trigger, otherIdle=True)
+    if take == "Blended":
+        row.update(transitionFrame=49, blendStartFrame=33, intermediateFrames=14,
+                   blendStartTime=.52, settledTime=.77, firstIntermediateHeight=.29,
+                   lastIntermediateHeight=1.42)
+    return row
 
 
 class Playback(unittest.TestCase):
@@ -60,9 +65,9 @@ class Playback(unittest.TestCase):
         ticket = (self.evidence / "issued").read_text()
         for stamp in ["started", "ready", "cleaned"]:
             (self.evidence / stamp).write_text(ticket)
-        for case in ["Triggered", "Control"]:
+        for case in playback.CASES:
             (self.evidence / (case + ".json")).write_text(json.dumps(observed(ticket, case)))
-        return dict(mode="PlayMode", passed=2, failed=0, skipped=0, inconclusive=0)
+        return dict(mode="PlayMode", passed=len(playback.CASES), failed=0, skipped=0, inconclusive=0)
 
     def test_fixture_sources_and_original_assets_survive_one_submission(self):
         playback.prepare(self.root)
@@ -73,9 +78,18 @@ class Playback(unittest.TestCase):
         self.assertEqual(self.calls, ["ping", "editor_objects", "run_tests", "ping", "editor_objects"])
         report = json.loads((self.evidence / "result.json").read_text())
         self.assertTrue(report["scratchAssetsRemoved"])
-        self.assertEqual([case["dimmed"] for case in report["cases"]], [True, False])
+        self.assertEqual([case["dimmed"] for case in report["cases"]], [True, False, True])
         for name, data in self.files.items():
             self.assertEqual((self.root / name).read_bytes(), data)
+
+    def test_blended_case_does_not_accept_a_state_jump(self):
+        row = observed("id", "Blended")
+        playback.verify_case(row, "id", "Blended")
+        for overrides in ({"intermediateFrames": 0}, {"settledTime": .54},
+                          {"firstIntermediateHeight": 1.4}, {"blendStartTime": .48}):
+            with self.subTest(overrides=overrides):
+                with self.assertRaisesRegex(RuntimeError, "intermediate blend poses"):
+                    playback.verify_case(dict(row, **overrides), "id", "Blended")
 
     def test_wait_for_exit_only_after_acknowledged_cases(self):
         playback.prepare(self.root)
