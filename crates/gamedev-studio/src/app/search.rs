@@ -320,7 +320,7 @@ pub fn asset_items(root: &Path, generation: u64, assets: &[PathBuf]) -> Vec<Item
         .iter()
         .map(|rel| {
             let name = rel.file_name().unwrap_or(rel.as_os_str()).to_string_lossy().into_owned();
-            Item { kind: Kind::Asset, label: name, detail: rel.to_string_lossy().into_owned(), keywords: String::new(), keys: String::new(), cmd: Cmd::RevealPath { path: root.join(rel), generation } }
+            Item { kind: Kind::Asset, label: name, detail: rel.to_string_lossy().into_owned(), keywords: String::new(), keys: String::new(), cmd: Cmd::OpenAsset { path: root.join(rel), generation } }
         })
         .collect()
 }
@@ -423,7 +423,7 @@ mod tests {
         assert!(index_assets(t.path(), 100, || false).is_none());
         let items = asset_items(t.path(), 3, &a);
         assert_eq!(items[0].label, "hero.png");
-        assert!(matches!(&items[0].cmd, Cmd::RevealPath { path, generation: 3 } if path.ends_with("Assets/Art/hero.png")));
+        assert!(matches!(&items[0].cmd, Cmd::OpenAsset { path, generation: 3 } if path.ends_with("Assets/Art/hero.png")));
     }
 
     #[test]

@@ -74,8 +74,8 @@ pub enum Cmd {
     SelectIdea(String),
     /// Open a web page (studio docs) in the browser.
     OpenUrl(String),
-    /// Show a project file in the system file manager.
-    RevealPath { path: PathBuf, generation: u64 },
+    /// Open a project asset in Review or locate it from the legacy shell.
+    OpenAsset { path: PathBuf, generation: u64 },
     /// Open the first-run studio tour.
     Tour,
 }
@@ -507,11 +507,15 @@ impl StudioApp {
                 self.refresh_lists();
             }
             Cmd::OpenUrl(url) => cx.open_url(&url),
-            Cmd::RevealPath { path, generation } => {
+            Cmd::OpenAsset { path, generation } => {
                 if self.backend.project_generation() == generation
                     && studio.is_some_and(|studio| path.starts_with(studio.paths.root.join("Assets")))
                 {
-                    reveal(&path, &self.backend);
+                    if self.editor_visible() {
+                        self.inspect_tool_files_at(vec![path], None, "Project", cx);
+                    } else {
+                        reveal(&path, &self.backend);
+                    }
                 }
             }
             Cmd::Tour => self.open_wizard(),
@@ -597,7 +601,7 @@ impl StudioApp {
 }
 
 /// Show a file in the system file manager (Explorer / Finder / the desktop's file manager).
-fn reveal(p: &std::path::Path, backend: &crate::backend::Backend) {
+pub(in crate::app) fn reveal(p: &std::path::Path, backend: &crate::backend::Backend) {
     let r = if cfg!(windows) {
         studio_proc::std_command("explorer").arg(format!("/select,{}", p.display())).spawn()
     } else if cfg!(target_os = "macos") {

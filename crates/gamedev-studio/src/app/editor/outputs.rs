@@ -2357,6 +2357,19 @@ impl StudioApp {
             info = info
                 .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title.clone()))
                 .child(label(shown.map(|c|c.destination.clone()).unwrap_or_else(||item.rel.to_string_lossy().to_string())));
+            if item.source == "Project" && scope.is_some() {
+                let item = item.clone();
+                info = info.child(tool("show-output-location", "Show file location", false)
+                    .on_click(OutputScope::inspect(&scope, b, cx, move |s, _, cx| {
+                        match item.file() {
+                            Ok(path) => crate::app::palette::reveal(&path, &s.backend),
+                            Err(error) => {
+                                s.editor.outputs.error = Some(format!("{error:#}"));
+                                cx.notify();
+                            }
+                        }
+                    })));
+            }
             let waiting = item.decision_target().is_some_and(|r| self.revising_checkouts.contains(&r.worktree));
             if waiting {
                 info = info.child(div().text_color(rgb(WARN)).child(crate::app::decisions::REVISION_WAITING));
