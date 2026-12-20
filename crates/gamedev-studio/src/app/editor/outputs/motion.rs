@@ -176,13 +176,18 @@ fn layout_entry<'a>(browser: &'a Browser, photo: &Photo) -> Option<(usize, &'a M
 }
 
 impl Browser {
+    pub(in crate::app::editor) fn motion_transport_ready(&self) -> bool {
+        !self.loading && self.pending.is_none() && !self.confirm
+            && self.motion_layout_index().is_some()
+    }
+
     fn motion_layout_index(&self) -> Option<usize> {
         let photo = self.loaded.as_ref()?.photo.as_ref()?;
         let (index, sheet) = layout_entry(self, photo)?;
         sheet.clip.is_some().then_some(index)
     }
 
-    pub(super) fn motion_command(
+    pub(in crate::app::editor) fn motion_command(
         &mut self,
         command: Command,
         window: gpui::AnyWindowHandle,
@@ -568,9 +573,7 @@ pub(super) fn view(
             if w.is_window_active() && app.editor_unobstructed() {
                 app.editor.dock.scene_focus = false;
                 app.editor.dock.leave_asset_row();
-                if app.editor.outputs.motion.notes.focus_in_note(w, cx) {
-                    w.focus(&app.pane_focus(w), cx);
-                }
+                w.focus(&app.pane_focus(w), cx);
                 app.editor.outputs.motion_command(
                     Command::PreviewPlayback, w.window_handle(), Instant::now(),
                 );

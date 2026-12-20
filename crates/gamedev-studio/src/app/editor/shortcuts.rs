@@ -805,11 +805,16 @@ impl StudioApp {
     }
 
     // A control can retain focus across the asynchronous handoff into Review.
-    // Handle Cancel in the main window before dispatch to individual controls.
+    // Route the owned transport before individual controls handle navigation.
     pub(in crate::app) fn review_key(&mut self, ev: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if self.tab != Tab::Review || resolve(&ev.keystroke) != Some(Command::Cancel) {
+        if self.tab != Tab::Review {
             return;
         }
+        let Some(cmd @ (Command::Cancel | Command::PreviewPlayback | Command::Branch(_))) =
+            resolve(&ev.keystroke)
+        else {
+            return;
+        };
         let prompt = self.prompt.read(cx);
         let text_focused = self.editor.outputs.text_focused(w, cx)
             || prompt.focus_handle().is_focused(w);
@@ -819,8 +824,24 @@ impl StudioApp {
             && self.editor_input_owner(w, cx, "review key");
         let inspecting = self.editor_visible() && main_window && !modal && !text_focused;
         let scene_owns_cancel = self.editor.camera_drag.is_some() || self.editor.capture;
-        tracing::debug!(inspecting, main_window, text_focused, modal, scene_owns_cancel, held = ev.is_held, "Review Cancel");
+        if cmd == Command::Cancel {
+            tracing::debug!(inspecting, main_window, text_focused, modal, scene_owns_cancel, held = ev.is_held, "Review Cancel");
+        }
         if !inspecting || scene_owns_cancel {
+            return;
+        }
+        if cmd != Command::Cancel {
+            let e = &mut self.editor;
+            if ev.prefer_character_input || !w.is_window_active() || !self.focus.is_focused(w)
+                || e.dock.scene_focus || e.tool_row_focused(self.tab) || e.drag.is_some()
+                || !e.outputs.motion_transport_ready()
+            {
+                return;
+            }
+            cx.stop_propagation();
+            if !ev.is_held && e.outputs.motion_command(cmd, w.window_handle(), std::time::Instant::now()) {
+                cx.notify();
+            }
             return;
         }
         cx.stop_propagation();

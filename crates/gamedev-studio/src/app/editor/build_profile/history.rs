@@ -280,57 +280,7 @@ impl StudioApp {
                     if active != Some(target) {
                         return;
                     }
-                    let check = s
-                        .editor
-                        .profile_check
-                        .build_log
-                        .as_ref()
-                        .filter(|c| c.current(&studio, target));
-                    if !diagnostics::current_control(
-                        &expected,
-                        &studio,
-                        prior.as_ref(),
-                        check.map(|c| (&c.token, c.result.is_some())),
-                    ) {
-                        return;
-                    }
-                    let token = Arc::new(());
-                    s.editor.profile_check.build_log = Some(Read {
-                        owner: expected.clone(),
-                        token: token.clone(),
-                        target,
-                        signal: signal(s),
-                        result: None,
-                        at: Instant::now(),
-                    });
-                    cx.notify();
-                    cx.spawn(async move |this, cx| {
-                        let read = cx
-                            .background_executor()
-                            .spawn(
-                                async move { build_log::inspect(&studio, target).map_err(|_| ()) },
-                            )
-                            .await;
-                        let _ = this.update(cx, |s, cx| {
-                            let owner = s.build_log_owner();
-                            let profile = &mut s.editor.profile_check;
-                            let Some(check) = profile
-                                .build_log
-                                .as_mut()
-                                .filter(|c| Arc::ptr_eq(&token, &c.token))
-                            else {
-                                return;
-                            };
-                            if owner.as_ref().is_some_and(|o| check.current(o, target)) {
-                                check.result = Some(read);
-                                check.at = Instant::now();
-                            } else {
-                                profile.build_log = None;
-                            }
-                            cx.notify();
-                        });
-                    })
-                    .detach();
+                    s.check_build_receipt(studio, target, &expected, prior.as_ref(), cx);
                 },
             )),
         )));
@@ -345,7 +295,13 @@ impl StudioApp {
         self.display_build_receipt(panel, check)
     }
 
-    pub(super) fn cached_build_receipt(&self, owner: &Arc<Studio>, target: BuildTarget) -> Div {
+    pub(super) fn dock_build_receipt(
+        &self,
+        owner: &Arc<Studio>,
+        target: BuildTarget,
+        dock: &PreviewScope,
+        cx: &Context<Self>,
+    ) -> Div {
         let check = self
             .editor
             .profile_check
@@ -353,13 +309,93 @@ impl StudioApp {
             .as_ref()
             .filter(|check| check.current(owner, target));
         let panel = div().flex().flex_col().gap_1();
-        match check {
-            Some(check) if check.result.is_some() => self.display_build_receipt(panel, Some(check)),
-            Some(_) => panel.child(label("Reading the last build…")),
-            None => panel.child(label(
-                "Open Build Profiles controls to inspect the last build.",
-            )),
+        if check.is_some_and(|check| check.result.is_none()) {
+            return panel.child(label("Checking the last build and local output…"));
         }
+        let expected = Arc::downgrade(owner);
+        let prior = check.map(|check| check.token.clone());
+        let title = if prior.is_some() {
+            "Recheck build log"
+        } else {
+            "Inspect last build"
+        };
+        let dock = dock.clone();
+        let app = cx.weak_entity();
+        let button = choice("dock-check-build-receipt", title, false).on_click(move |_, window, cx| {
+            let _ = app.update(cx, |app, cx| {
+                let Some(studio) = app.backend.studio() else {
+                    return;
+                };
+                if !dock.current(app, window, cx)
+                    || app.ship.loaded_for.as_ref() != Some(&studio.paths.root)
+                    || app.ship.target != Some(target)
+                    || app.editor.profile_check.dock_view.0 != Detail::Summary
+                {
+                    return;
+                }
+                app.check_build_receipt(studio, target, &expected, prior.as_ref(), cx);
+            });
+        });
+        self.display_build_receipt(panel.child(row().child(button)), check)
+    }
+
+    fn check_build_receipt(
+        &mut self,
+        studio: Arc<Studio>,
+        target: BuildTarget,
+        expected: &Weak<Studio>,
+        prior: Option<&Arc<()>>,
+        cx: &mut Context<Self>,
+    ) {
+        let check = self
+            .editor
+            .profile_check
+            .build_log
+            .as_ref()
+            .filter(|check| check.current(&studio, target));
+        if !diagnostics::current_control(
+            expected,
+            &studio,
+            prior,
+            check.map(|check| (&check.token, check.result.is_some())),
+        ) {
+            return;
+        }
+        let token = Arc::new(());
+        self.editor.profile_check.build_log = Some(Read {
+            owner: expected.clone(),
+            token: token.clone(),
+            target,
+            signal: signal(self),
+            result: None,
+            at: Instant::now(),
+        });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let read = cx
+                .background_executor()
+                .spawn(async move { build_log::inspect(&studio, target).map_err(|_| ()) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                let owner = app.build_log_owner();
+                let profile = &mut app.editor.profile_check;
+                let Some(check) = profile
+                    .build_log
+                    .as_mut()
+                    .filter(|check| Arc::ptr_eq(&token, &check.token))
+                else {
+                    return;
+                };
+                if owner.as_ref().is_some_and(|owner| check.current(owner, target)) {
+                    check.result = Some(read);
+                    check.at = Instant::now();
+                } else {
+                    profile.build_log = None;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn display_build_receipt(&self, panel: Div, check: Option<&Read>) -> Div {

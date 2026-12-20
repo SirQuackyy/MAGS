@@ -322,7 +322,7 @@ impl StudioApp {
         let content = match section {
             Detail::Summary => div()
                 .child(field("Player format", architecture(target).into(), 0xd5dce8))
-                .child(self.cached_build_receipt(&owner, target)),
+                .child(self.dock_build_receipt(&owner, target, dock, cx)),
             Detail::Support => {
                 let status = match report {
                     Some(report) if report.module => "Supported by attached Editor",
