@@ -1,5 +1,6 @@
 //! Read-only views into the exact decoded motion sheet beside Scene.
 mod notes;
+mod path;
 use super::*;
 pub(in crate::app) use notes::MotionNotes;
 use std::{cell::Cell, rc::Rc, sync::Weak};
@@ -19,6 +20,7 @@ pub(super) struct State {
     pub(super) selection: Option<(usize, usize)>,
     pub(super) press: Option<gpui::Point<Pixels>>,
     pub(super) compare_start: bool,
+    show_root_path: bool,
     scrub: Option<gpui::Subscription>,
     pub(super) notes: MotionNotes,
 }
@@ -50,6 +52,7 @@ impl State {
     pub(super) fn reset(&mut self) {
         self.selection = None;
         self.compare_start = false;
+        self.show_root_path = false;
         self.press = None;
         self.scrub = None;
     }
@@ -464,24 +467,48 @@ pub(super) fn view(
             height += RULER_HEIGHT;
         }
     }
-    if let Some([x, y, z]) = selected.and_then(|(_, index)| {
-        layout.root_displacements_m.as_ref()?.get(index).copied()
+    if let Some((samples, index, [x, y, z])) = selected.and_then(|(_, index)| {
+        let samples = layout.root_displacements_m.as_ref()?;
+        Some((samples, index, *samples.get(index)?))
     }) {
         let displacement = label(format!("Root Δ · X {x:.3} · Y {y:.3} · Z {z:.3} m"))
             .id("motion-root-displacement")
             .px_2()
-            .h(px(22.))
+            .flex_1()
+            .min_w_0()
             .truncate()
             .tooltip(crate::app::perf::tip(
                 "Unpinned model-space root displacement from clip time zero at this recorded sample.",
             ));
-        controls = controls.child(routes::measure_tool(
+        let displacement = routes::measure_tool(
             "motion-root-displacement",
             true,
             displacement,
             cx,
-        ));
-        height += 22.;
+        );
+        let show_path = browser.motion.show_root_path;
+        let toggle = inspect_control(tool(
+            "motion-root-path-toggle",
+            if show_path { "Hide path" } else { "Show path" },
+            show_path,
+        ), true)
+        .flex_none()
+        .on_click(OutputScope::inspect(scope, browser, cx, move |app, _, cx| {
+            app.editor.outputs.motion.show_root_path = !show_path;
+            cx.notify();
+        }));
+        controls = controls.child(
+            row()
+                .h(px(27.))
+                .px_1()
+                .child(routes::measure_tool("motion-root-path-toggle", true, toggle, cx))
+                .child(displacement),
+        );
+        height += 27.;
+        if show_path {
+            controls = controls.child(path::view(samples, index));
+            height += path::HEIGHT;
+        }
     }
     if browser.motion.compare_start {
         if let Some(seam) = layout.loop_seam {
