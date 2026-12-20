@@ -123,7 +123,7 @@ def trace(log, retry=False, recorded_tool=False, recorded_capture=False, motion_
         if recorded_capture == "golden":
             steps += [("CLICK", "saved-golden-actual"), ("CLICK", "saved-golden-difference"),
                       ("CAPTURE", "golden-difference")]
-        if recorded_capture == "ui-matrix":
+        if recorded_capture in ("ui-matrix", "ui-screen"):
             steps += [("CLICK", "saved-ui-matrix-4k"), ("CLICK", "saved-ui-matrix-ultrawide"),
                       ("CLICK", "saved-ui-matrix-tall"), ("CAPTURE", "ui-matrix-last")]
         if recorded_capture == "motion":
@@ -160,7 +160,7 @@ def trace(log, retry=False, recorded_tool=False, recorded_capture=False, motion_
                     secondComparison=recorded_capture == "upscale",
                     secondMotionSheet=recorded_capture == "motion",
                     goldenComparison=recorded_capture == "golden",
-                    uiMatrixFourResolutions=recorded_capture == "ui-matrix",
+                    uiMatrixFourResolutions=recorded_capture in ("ui-matrix", "ui-screen"),
                     motionPose=motion_layouts,
                     motionLoopComparison=motion_layouts,
                     motionPointerPose=motion_layouts,
@@ -329,6 +329,7 @@ def database(root, seed, tree, blob, revisions=None, recorded_tool=False, record
         need([(i, t, r, s, parse(d), th, a) for i, t, r, s, d, th, a in rows] ==
              [(IDEA, t, r, s, deps, th, 0) for t, r, s, deps, th in tasks], "Tasks changed or restarted")
         history_role = ("qa-telemetry" if recorded_capture in ("golden", "accessibility", "ui-matrix") else
+                        "2d-ui-design" if recorded_capture == "ui-screen" else
                         "animation-rigging" if recorded_capture in ("cutscene", "motion") else
                         "3d-modeling" if recorded_capture or recorded_tool == "shader-check"
                         else "unity-systems")
@@ -363,6 +364,7 @@ def database(root, seed, tree, blob, revisions=None, recorded_tool=False, record
                      "shader": "shader-preview-fixture", "terrain": "terrain-preview-fixture",
                      "accessibility": "accessibility-preview-fixture", "sketch": "level-sketch-preview-fixture",
                      "motion": "motion-contact-fixture", "golden": "golden-compare-fixture",
+                     "ui-screen": "ui-screen-preview-fixture",
                      "ui-matrix": "ui-resolution-matrix-fixture"}.get(
                 recorded_capture, "vfx-capture-fixture")
             expected_record = [("light-thread", event, "tool-call", "completed", 0)]
@@ -493,6 +495,8 @@ if __name__ == "__main__":
                       help="Check a saved source and tiles comparison beside Scene and reject a replacement")
     mode.add_argument("--recorded-ui-matrix", type=Path, nargs=5, metavar=("STILL", "HD", "UHD", "WIDE", "TALL"),
                       help="Select every recorded UI wireframe beside Scene and reject a replacement")
+    mode.add_argument("--recorded-ui-screen", type=Path, nargs=5, metavar=("STILL", "HD", "UHD", "WIDE", "TALL"),
+                      help="Check a 2D/UI generation proposal at four sizes beside Scene")
     mode.add_argument("--recorded-motion", type=Path, nargs=3, metavar=("STILL", "CLIP_A", "CLIP_B"),
                       help="Select a second verified motion sheet beside Scene and refuse a replacement")
     mode.add_argument("--recorded-golden", type=Path, nargs=3, metavar=("STILL", "EXPECTED", "ACTUAL"),
@@ -502,7 +506,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     captures = (
         ("accessibility", args.recorded_accessibility), ("sketch", args.recorded_sketch),
-        ("ui-matrix", args.recorded_ui_matrix),
+        ("ui-matrix", args.recorded_ui_matrix), ("ui-screen", args.recorded_ui_screen),
         ("golden", args.recorded_golden), ("motion", args.recorded_motion), ("terrain", args.recorded_terrain), ("shader", args.recorded_shader), ("upscale", args.recorded_upscale),
         ("cutscene", args.recorded_cutscene), ("1", args.recorded_capture),
     )

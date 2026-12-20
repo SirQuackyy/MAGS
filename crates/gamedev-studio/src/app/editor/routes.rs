@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 pub(in crate::app) fn recorded_capture_enabled() -> bool {
     matches!(
         std::env::var("MAGS_WORKFLOW_RECORDED_CAPTURE").as_deref(),
-        Ok("1" | "cutscene" | "upscale" | "shader" | "terrain" | "motion" | "golden" | "accessibility" | "sketch" | "ui-matrix")
+        Ok("1" | "cutscene" | "upscale" | "shader" | "terrain" | "motion" | "golden" | "accessibility" | "sketch" | "ui-matrix" | "ui-screen")
     )
 }
 
