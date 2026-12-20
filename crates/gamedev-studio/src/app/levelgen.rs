@@ -322,28 +322,20 @@ pub(in crate::app) fn route_button(
     id: &'static str,
     show: bool,
     focus: &FocusHandle,
-    toggle: impl Fn(&mut StudioApp, &mut Window, &mut Context<StudioApp>) + Clone + 'static,
+    toggle: impl Fn(&mut StudioApp, &mut Window, &mut Context<StudioApp>) + 'static,
     cx: &Context<StudioApp>,
 ) -> Stateful<Div> {
-    let toggle_key = toggle.clone();
     let focus_on_click = focus.clone();
+    // GPUI dispatches a click on Enter or Space release for a focused button.
     button(id, if show { "Hide route" } else { "Show route" }, if show { ACCENT } else { MUTED })
         .track_focus(focus)
         .focus(|d| d.border_color(rgb(ACCENT)).bg(rgb(PANEL2)))
-        .on_click(cx.listener(move |app, _, w, cx| {
+        .on_click(cx.listener(move |app, event: &gpui::ClickEvent, w, cx| {
             cx.stop_propagation();
-            w.focus(&focus_on_click, cx);
-            toggle(app, w, cx);
-        }))
-        .on_key_down(cx.listener(move |app, event: &gpui::KeyDownEvent, w, cx| {
-            if !matches!(event.keystroke.key.as_str(), "enter" | "space")
-                || event.keystroke.modifiers != Default::default()
-                || event.prefer_character_input || w.pending_input().is_some()
-            { return; }
-            cx.stop_propagation();
-            if !event.is_held {
-                toggle_key(app, w, cx);
+            if !event.is_keyboard() {
+                w.focus(&focus_on_click, cx);
             }
+            toggle(app, w, cx);
         }))
 }
 
