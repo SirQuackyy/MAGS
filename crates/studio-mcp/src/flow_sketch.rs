@@ -58,7 +58,7 @@ actions: get (flow + checks), check (unreachable screens, dead ends, missing bac
     FlowTool {
         name: "level_sketch",
         description: "Hand-drawn level sketches in Design/levels/<Name>.sketch.json (the studio's Sketch level tab). Glyphs: ' ' empty # wall . floor D door ~ water O pit / ramp (paint at its LOW level; it rises toward the neighbour one level higher) S spawn G goal E enemy P pickup ^ hazard; optional per-cell floor levels 0-9. \
-actions: list, get (sketch + ASCII + validation + pacing), new {name,width,height} (walled room), set {name, rows, heights?, brief?}, paint {name, ops:[{op: paint|erase|rect|line|fill|height, x, y, x2?, y2?, tile?, size?, filled?, level?}]}, import_image {name, image, width, height?, colors?, mapping?} (k-means colours of a drawing/photo → tiles; without mapping you get the palette + a suggested mapping + the image to look at; marker blobs collapse to one marker), export {name, save?: Assets/_Project/Levels/<Name>.level.json, minPath?, maxPath?} → the levelgen layout for unity_level_build (layoutPath) with the reachability check. Writes need Design/levels/** access.",
+actions: list, get (sketch + ASCII + validation + pacing), new {name,width,height} (walled room), set {name, rows, heights?, brief?}, paint {name, ops:[{op: paint|erase|rect|line|fill|height, x, y, x2?, y2?, tile?, size?, filled?, level?}]}, import_image {name, image, width, height?, colors?, mapping?} (k-means colours of a drawing/photo → tiles; without mapping you get the palette + a suggested mapping + a source and tile comparison; marker blobs collapse to one marker), export {name, save?: Assets/_Project/Levels/<Name>.level.json, minPath?, maxPath?} → the levelgen layout for unity_level_build (layoutPath) with the reachability check. Writes need Design/levels/** access.",
         schema: || obj(json!({
             "action": {"type":"string","enum":["list","get","new","set","paint","import_image","export"]},
             "name": {"type":"string"},
@@ -465,7 +465,21 @@ async fn sketch_tool(ctx: &Ctx, a: &Value) -> Result<Value> {
             v["image"] = json!(rel);
             v["comparison"] = json!({"left": "Source on sketch grid", "right": "Mapped tiles"});
             use base64::Engine;
-            v["__image_inline"] = json!({"data": base64::engine::general_purpose::STANDARD.encode(png), "mimeType": "image/png"});
+            v["__image_inline"] = json!({"data": base64::engine::general_purpose::STANDARD.encode(&png), "mimeType": "image/png"});
+            if let Some(idea) = ctx.idea.clone() {
+                let project = ctx.project.clone();
+                let worktree = ctx.worktree.clone();
+                let role = ctx.role;
+                match crate::gen::blocking(move || {
+                    studio_core::tool_preview::write_level_sketch_preview(&project, &worktree, &idea, role, &png)
+                }).await {
+                    Ok(receipt) => v["previewReceipt"] = json!(receipt),
+                    Err(error) => {
+                        tracing::warn!(%error, "Could not save the level sketch comparison");
+                        v["previewStatus"] = json!("The comparison was generated but could not be saved for Review.");
+                    }
+                }
+            }
             if !save {
                 v["next"] = json!(r#"Compare the source (left) with the mapped tiles (right). To save, call import_image again with a mapping such as {"0":"floor","1":"wall"}, or pass save:true to use the suggested mapping."#);
             }

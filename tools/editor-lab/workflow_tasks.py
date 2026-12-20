@@ -357,7 +357,7 @@ def database(root, seed, tree, blob, revisions=None, recorded_tool=False, record
         if recorded_capture:
             event = {"cutscene": "cutscene-capture-fixture", "upscale": "texture-upscale-fixture",
                      "shader": "shader-preview-fixture", "terrain": "terrain-preview-fixture",
-                     "accessibility": "accessibility-preview-fixture",
+                     "accessibility": "accessibility-preview-fixture", "sketch": "level-sketch-preview-fixture",
                      "motion": "motion-contact-fixture", "golden": "golden-compare-fixture"}.get(
                 recorded_capture, "vfx-capture-fixture")
             expected_record = [("light-thread", event, "tool-call", "completed", 0)]
@@ -483,6 +483,8 @@ if __name__ == "__main__":
                       help="Check the exact recorded terrain map beside Scene and reject a replaced PNG")
     mode.add_argument("--recorded-accessibility", type=Path, nargs=3, metavar=("STILL", "COMPARISON", "REPLACEMENT"),
                       help="Check the exact recorded color vision comparison beside Scene and reject a replacement")
+    mode.add_argument("--recorded-sketch", type=Path, nargs=3, metavar=("STILL", "COMPARISON", "REPLACEMENT"),
+                      help="Check a saved source and tiles comparison beside Scene and reject a replacement")
     mode.add_argument("--recorded-motion", type=Path, nargs=3, metavar=("STILL", "CLIP_A", "CLIP_B"),
                       help="Select a second verified motion sheet beside Scene and refuse a replacement")
     mode.add_argument("--recorded-golden", type=Path, nargs=3, metavar=("STILL", "EXPECTED", "ACTUAL"),
@@ -491,7 +493,7 @@ if __name__ == "__main__":
     parser.add_argument("--motion-source-sha", help="Verify the pose note reference against the supplied GLB digest")
     args = parser.parse_args()
     captures = (
-        ("accessibility", args.recorded_accessibility),
+        ("accessibility", args.recorded_accessibility), ("sketch", args.recorded_sketch),
         ("golden", args.recorded_golden), ("motion", args.recorded_motion), ("terrain", args.recorded_terrain), ("shader", args.recorded_shader), ("upscale", args.recorded_upscale),
         ("cutscene", args.recorded_cutscene), ("1", args.recorded_capture),
     )

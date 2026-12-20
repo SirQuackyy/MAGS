@@ -8,7 +8,7 @@ const PREFAB: &str = "Assets/SavedEmbers.prefab";
 pub(super) fn enabled() -> bool {
     matches!(
         std::env::var("MAGS_WORKFLOW_RECORDED_CAPTURE").as_deref(),
-        Ok("1" | "cutscene" | "upscale" | "shader" | "terrain" | "motion" | "golden" | "accessibility")
+        Ok("1" | "cutscene" | "upscale" | "shader" | "terrain" | "motion" | "golden" | "accessibility" | "sketch")
     )
 }
 
@@ -20,6 +20,7 @@ fn kind() -> tool_preview::Kind {
         Ok("motion") => tool_preview::Kind::MotionContactSheets,
         Ok("golden") => tool_preview::Kind::GoldenCompare,
         Ok("accessibility") => tool_preview::Kind::AccessibilityAudit,
+        Ok("sketch") => tool_preview::Kind::LevelSketch,
         Ok("shader") => tool_preview::Kind::ShaderPreview,
         _ => tool_preview::Kind::Vfx,
     }
@@ -112,6 +113,12 @@ pub(super) fn seed(studio: &Studio, idea: &str, home: &Path) -> Result<()> {
         ensure!(source.canonicalize()? == source && source.metadata()?.len() < 8 * 1024 * 1024);
         let receipt = tool_preview::write_accessibility_preview(root, root, idea, role(), &std::fs::read(source)?)?;
         return record(studio, "accessibility-preview-fixture", "Fixture accessibility", kind(), json!({"previewReceipt":receipt}));
+    }
+    if kind() == tool_preview::Kind::LevelSketch {
+        let source = home.join("sample-0.png");
+        ensure!(source.canonicalize()? == source && source.metadata()?.len() < 4 * 1024 * 1024);
+        let receipt = tool_preview::write_level_sketch_preview(root, root, idea, role(), &std::fs::read(source)?)?;
+        return record(studio, "level-sketch-preview-fixture", "Fixture level sketch", kind(), json!({"previewReceipt":receipt}));
     }
     let times = if kind() == tool_preview::Kind::Vfx { [0.5, 1.000125] } else { [0.5, 1.0] };
     let frames = times
@@ -467,7 +474,7 @@ pub(super) async fn run(lab: &Lab<'_>, cx: &mut AsyncApp, hold: u64) -> Result<(
     }
     wait(cx, hold).await;
     // Simulate an externally replaced selected image in the disposable cache.
-    let replacement = if matches!(kind(), tool_preview::Kind::ShaderPreview | tool_preview::Kind::TerrainGenerate | tool_preview::Kind::AccessibilityAudit) {
+    let replacement = if matches!(kind(), tool_preview::Kind::ShaderPreview | tool_preview::Kind::TerrainGenerate | tool_preview::Kind::AccessibilityAudit | tool_preview::Kind::LevelSketch) {
         lab.hub.parent().context("Missing fixture parent")?.join("sample-1.png")
     } else {
         paths[usize::from(selected == 0)].clone()

@@ -236,6 +236,8 @@ impl StudioApp {
                 (false, PreviewKind::TerrainGenerate) => "Inspect terrain map",
                 (true, PreviewKind::AccessibilityAudit) => "Verifying color vision comparison…",
                 (false, PreviewKind::AccessibilityAudit) => "Inspect color vision comparison",
+                (true, PreviewKind::LevelSketch) => "Verifying level sketch comparison…",
+                (false, PreviewKind::LevelSketch) => "Inspect source and mapped tiles",
                 (true, PreviewKind::GoldenCompare) => "Opening Golden comparison…",
                 (false, PreviewKind::GoldenCompare) => "Inspect Golden comparison",
                 (true, _) => "Opening capture…",

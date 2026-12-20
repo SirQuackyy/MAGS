@@ -26,6 +26,7 @@ const ANIMATION_SHEET_PREFIX: &str = "studio-animation-sheet-preview: ";
 const UPSCALE_PREFIX: &str = "studio-upscale-preview: ";
 const CONTACT_SHEET_PREFIX: &str = "studio-motion-contact-sheets: ";
 const TERRAIN_PREFIX: &str = "studio-terrain-preview: ";
+const SKETCH_PREFIX: &str = "studio-level-sketch-preview: ";
 const ACCESSIBILITY_PREFIX: &str = "studio-accessibility-preview: ";
 const SHADER_PREFIX: &str = "studio-shader-preview: ";
 const GOLDEN_COMPARE_PREFIX: &str = "studio-golden-comparison: ";
@@ -50,13 +51,14 @@ pub enum Kind {
     MotionContactSheets,
     GoldenCompare,
     AccessibilityAudit,
+    LevelSketch,
 }
 
 impl Kind {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Vfx, Self::Cutscene, Self::Sprite, Self::AnimationSheet, Self::AnimationFrames,
         Self::TextureUpscale, Self::ShaderPreview, Self::TerrainGenerate, Self::MotionContactSheets,
-        Self::GoldenCompare, Self::AccessibilityAudit,
+        Self::GoldenCompare, Self::AccessibilityAudit, Self::LevelSketch,
     ];
 
     pub fn for_tool(tool: &str) -> Option<Self> {
@@ -76,6 +78,7 @@ impl Kind {
             Self::MotionContactSheets => "motion-contact-sheets",
             Self::GoldenCompare => "golden-comparisons",
             Self::AccessibilityAudit => "accessibility",
+            Self::LevelSketch => "level-sketch",
         }
     }
 
@@ -92,6 +95,7 @@ impl Kind {
             Self::MotionContactSheets => "animation_contact_sheet_renderer",
             Self::GoldenCompare => "golden_compare",
             Self::AccessibilityAudit => "accessibility_audit",
+            Self::LevelSketch => "level_sketch",
         }
     }
 
@@ -108,6 +112,7 @@ impl Kind {
             Self::MotionContactSheets => "Recorded motion contact sheets",
             Self::GoldenCompare => "Recorded Golden comparison",
             Self::AccessibilityAudit => "Recorded color vision comparison",
+            Self::LevelSketch => "Recorded level sketch · Source left, tiles right",
         }
     }
 
@@ -132,6 +137,7 @@ impl Kind {
             Self::MotionContactSheets => CONTACT_SHEET_PREFIX,
             Self::GoldenCompare => GOLDEN_COMPARE_PREFIX,
             Self::AccessibilityAudit => ACCESSIBILITY_PREFIX,
+            Self::LevelSketch => SKETCH_PREFIX,
         }
     }
 
@@ -464,7 +470,7 @@ impl Reference {
             Kind::Cutscene => (2..=crate::cutscene::MAX_SHOTS + 1).contains(&manifest.files.len()),
             Kind::Sprite | Kind::AnimationFrames | Kind::TextureUpscale | Kind::MotionContactSheets => (1..=MAX_SPRITES).contains(&manifest.files.len()),
             Kind::AnimationSheet => manifest.files.len() == 1 && manifest.atlas.is_some(),
-            Kind::ShaderPreview | Kind::TerrainGenerate | Kind::AccessibilityAudit => manifest.files.len() == 1,
+            Kind::ShaderPreview | Kind::TerrainGenerate | Kind::AccessibilityAudit | Kind::LevelSketch => manifest.files.len() == 1,
             Kind::GoldenCompare => manifest.files.len() == GOLDEN_IMAGES.len(),
         };
         ensure!(valid_count, "Unexpected saved capture size");
@@ -478,7 +484,7 @@ impl Reference {
             );
             let expected_name = match self.kind {
                 Kind::GoldenCompare => file.name == format!("{:02}-{}", index + 1, GOLDEN_IMAGES[index]),
-                Kind::Sprite | Kind::AnimationSheet | Kind::AnimationFrames | Kind::TextureUpscale | Kind::ShaderPreview | Kind::TerrainGenerate | Kind::MotionContactSheets | Kind::AccessibilityAudit => png_name(name)
+                Kind::Sprite | Kind::AnimationSheet | Kind::AnimationFrames | Kind::TextureUpscale | Kind::ShaderPreview | Kind::TerrainGenerate | Kind::MotionContactSheets | Kind::AccessibilityAudit | Kind::LevelSketch => png_name(name)
                     && file.name.starts_with(&format!("{:02}-", index + 1)),
                 Kind::Vfx | Kind::Cutscene => {
                     (index == 0 && file.name == "contact-sheet.png")
@@ -669,6 +675,17 @@ pub fn write_accessibility_preview(
     write_single_png(project, worktree, idea, role, Kind::AccessibilityAudit, png)
 }
 
+/// Archive the exact source and interpreted tile comparison from an image import.
+pub fn write_level_sketch_preview(
+    project: &Path,
+    worktree: &Path,
+    idea: &str,
+    role: Role,
+    png: &[u8],
+) -> Result<Reference> {
+    write_single_png(project, worktree, idea, role, Kind::LevelSketch, png)
+}
+
 fn write_single_png(
     project: &Path,
     worktree: &Path,
@@ -681,6 +698,7 @@ fn write_single_png(
     let (operation, filename, max_bytes) = match kind {
         Kind::TerrainGenerate => ("map", "terrain.png", 4 * 1024 * 1024),
         Kind::AccessibilityAudit => ("color-vision", "color-vision.png", 8 * 1024 * 1024),
+        Kind::LevelSketch => ("import-image", "source-and-tiles.png", 4 * 1024 * 1024),
         _ => anyhow::bail!("Unsupported single PNG preview kind"),
     };
     ensure!(
@@ -1188,7 +1206,7 @@ mod tests {
 
     #[test]
     fn timeline_capture_uses_the_typed_history_marker() {
-        for kind in [Kind::Cutscene, Kind::AnimationFrames, Kind::TextureUpscale, Kind::ShaderPreview, Kind::TerrainGenerate, Kind::MotionContactSheets, Kind::AccessibilityAudit] {
+        for kind in [Kind::Cutscene, Kind::AnimationFrames, Kind::TextureUpscale, Kind::ShaderPreview, Kind::TerrainGenerate, Kind::MotionContactSheets, Kind::AccessibilityAudit, Kind::LevelSketch] {
             let reference = json!({
                 "kind":kind, "effect":"Pier", "capture":"capture-test", "sha256":sha(b"manifest")
             });
