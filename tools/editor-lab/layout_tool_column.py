@@ -73,7 +73,8 @@ def verify(rows, phase, previous=None):
         leading = not first and 23 <= i <= 28
         width = 1080 if first and i == 10 else 1310
         column = preferred and width == 1310
-        console = 4 <= i <= 8 if first else i >= 2
+        console = 4 <= i <= 8 if first else 2 <= i < 29
+        saved_console = not first and 23 <= i < 29
         focus = ("main" if i in MAIN[phase] else "filter" if first and i in (5, 6, 7)
                  else "menu" if i in MENU[phase] else "palette" if steps[i-1] in ("ctrl-k", "layouts") else "name")
         need(row["step"] == item["step"] == step and row["phase"] == phase and row["index"] == i
@@ -105,6 +106,7 @@ def verify(rows, phase, previous=None):
                  and saved.get("projectUnderTool", False) is preferred and "wideAssets" not in saved
                  and saved["tools"][0].get("leading", False) is leading and saved["tools"][0]["below"] is False
                  and abs(saved["tools"][0]["side_fraction"]-.5) < .0001
+                 and saved.get("consoleFront", [False]*3) == [saved_console, False, False]
                  and type(stamp) is str and stamp.isdigit(), f"Saved placement lost at {label}")
         else:
             need(saved is None and stamp is None, f"Hidden shortcut wrote preferences at {label}")
@@ -118,6 +120,9 @@ def verify(rows, phase, previous=None):
                 expected["tools"][0].pop("leading", None)
                 if leading:
                     expected["tools"][0]["leading"] = True
+                expected.pop("consoleFront", None)
+                if saved_console:
+                    expected["consoleFront"] = [True, False, False]
                 need(saved == expected, f"Unrelated setting changed at {label}")
         prior = item
     if first:

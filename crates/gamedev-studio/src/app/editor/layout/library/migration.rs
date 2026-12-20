@@ -265,3 +265,37 @@ fn named_layout_restores_each_dock_front_without_inheriting_later_choices() {
     old.restore_dock_pages(&mut dock);
     assert_eq!(dock.remembered_pages(Mode::Studio, placement), [None; DOCK_GROUPS]);
 }
+
+#[test]
+fn named_layout_restores_selected_lower_tab_without_changing_other_modes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("named.json");
+    let mut legacy_doc = legacy(json!([]));
+    legacy_doc["rows"][0]["consoleFront"] = json!(false);
+    fs::write(&path, serde_json::to_vec(&legacy_doc).unwrap()).unwrap();
+    let original = Shelf::load(&path).unwrap();
+    assert!(original.rows.iter().all(|row| !row.console_front));
+
+    let mut next = original.clone();
+    next.rows.push(
+        Snapshot::new("Diagnostics".into(), Layouts::default())
+            .with_lower_panel(Panel::Console),
+    );
+    original.commit(&path, &next).unwrap();
+    let disk: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(disk["rows"][0].get("consoleFront").is_none());
+    assert_eq!(disk["rows"][2]["consoleFront"], true);
+
+    let loaded = Shelf::load(&path).unwrap();
+    let mut editor = Editor::default();
+    editor.layouts.remember_lower_panel(Mode::Playtest, Panel::Console);
+    loaded.rows[2].apply(&mut editor.layouts);
+    editor.install_layout(Mode::Studio);
+    assert!(editor.lower == Panel::Console);
+    editor.panel = Panel::Console;
+    loaded.rows[0].apply(&mut editor.layouts);
+    editor.install_layout(Mode::Studio);
+    assert!(editor.lower == Panel::Project && editor.panel == Panel::Project);
+    editor.install_layout(Mode::Playtest);
+    assert!(editor.lower == Panel::Console);
+}

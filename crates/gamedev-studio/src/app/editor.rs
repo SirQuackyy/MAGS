@@ -867,7 +867,7 @@ impl Editor {
             layouts,
             tool_list: if enabled() { tool_list::Tools::read() } else { Default::default() },
             tool: 2,
-            lower: Panel::Project,
+            lower: layouts.lower_panel(),
             branch: "Checking Git…".into(),
             ..Default::default()
         }
@@ -1795,11 +1795,11 @@ impl StudioApp {
                 }
                 next.maximized = e.maximized;
                 next.bottom = e.bottom;
+                next.lower = e.lower;
             } else {
                 next.windows.change_layout_owner(cx);
                 next.restore_project_layout();
             }
-            next.lower = e.lower;
             if visible && root == e.outputs.root {
                 next.outputs = std::mem::take(&mut e.outputs)
             } else {

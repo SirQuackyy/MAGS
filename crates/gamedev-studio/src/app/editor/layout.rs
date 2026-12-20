@@ -40,6 +40,8 @@ pub(super) struct Layouts {
     pub(super) tools: [tool_dock::Placement; 3],
     #[serde(default, rename = "frontTabs", skip_serializing_if = "pages::empty")]
     front_tabs: [pages::FrontTabs; 3],
+    #[serde(default, rename = "consoleFront", skip_serializing_if = "no_console_front")]
+    console_front: [bool; 3],
     #[serde(default)]
     swapped: [bool; 3],
     #[serde(default)]
@@ -62,6 +64,9 @@ pub(super) struct Layouts {
 pub(super) type PreviewPlaces = [Option<floating::Placement>; 2];
 fn is_centered(wide: &bool) -> bool {
     !*wide
+}
+fn no_console_front(front: &[bool; 3]) -> bool {
+    front.iter().all(|console| !console)
 }
 fn no_previews(places: &[PreviewPlaces; 3]) -> bool {
     places.iter().all(empty_previews)
@@ -105,6 +110,7 @@ impl Default for Layouts {
             previews: Default::default(),
             tools: Default::default(),
             front_tabs: Default::default(),
+            console_front: Default::default(),
             swapped: [false; 3],
             stacked: [false; 3],
             wide_assets: false,
@@ -187,6 +193,16 @@ impl Layouts {
         } else {
             x
         }
+    }
+    pub(super) fn lower_panel(&self) -> Panel {
+        if self.console_front[self.active as usize] {
+            Panel::Console
+        } else {
+            Panel::Project
+        }
+    }
+    fn remember_lower_panel(&mut self, mode: Mode, panel: Panel) {
+        self.console_front[mode as usize] = panel == Panel::Console;
     }
     pub fn current(&self) -> Ratios {
         self.ratios[self.active as usize]
@@ -274,6 +290,7 @@ impl Editor {
         }
         self.layouts.ratios[self.mode as usize] = ratios;
         self.layouts.active = self.mode;
+        self.layouts.remember_lower_panel(self.mode, self.lower);
         self.layouts.capture_dock_pages(&self.dock, front);
         match self.layout_path().and_then(|p| self.layouts.write(&p, false).ok()) {
             Some(previous) => {
@@ -293,7 +310,9 @@ impl Editor {
         }
     }
     pub(super) fn switch_layout(&mut self, mode: Mode, reset: bool) {
+        self.layouts.remember_lower_panel(self.mode, self.lower);
         if reset {
+            self.layouts.console_front[mode as usize] = false;
             self.layouts.windows[mode as usize] = Default::default();
             self.layouts.previews[mode as usize] = Default::default();
             self.layouts.tools[mode as usize] = Default::default();
@@ -316,6 +335,15 @@ impl Editor {
         self.mode = mode;
         self.journal.browsing = false;
         self.layouts.active = mode;
+        let lower = self.layouts.lower_panel();
+        if self.lower != lower {
+            if self.panel == self.lower {
+                self.panel = lower;
+            }
+            self.lower = lower;
+            self.dock.asset_visit = std::sync::Arc::new(());
+            self.search.clear();
+        }
         let r = self.layouts.current();
         self.split = r.left;
         self.bottom = r.bottom;
@@ -350,10 +378,14 @@ fn project_layouts_inherit_once_and_keep_other_projects_and_legacy_bytes_unchang
     assert_eq!(first.source, storage::Source::New);
     assert!(!a.exists() && !b.exists());
     first.tools[0].context_tabs.set(Tab::Lighting, true);
+    first.remember_lower_panel(Mode::Studio, Panel::Console);
     first.write(&a, false).unwrap();
     let second = inherited_layout(&b, &template);
     assert!(!second.tools[0].context_tabs.has(Tab::Lighting));
-    assert_eq!(inherited_layout(&a, &template), first);
+    assert!(second.lower_panel() == Panel::Project);
+    let saved = inherited_layout(&a, &template);
+    assert!(saved.lower_panel() == Panel::Console);
+    assert_eq!(saved, first);
     assert_eq!(fs::read(&template).unwrap(), template_bytes);
     assert!(!b.exists());
 }

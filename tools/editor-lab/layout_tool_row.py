@@ -46,7 +46,8 @@ def verify(rows,phase,previous=None):
     for i,(r,step) in enumerate(zip(rows,steps)):
         item = r["assets"]
         active = i >= 11 if first else i in (0,1,2,23) or 13 <= i <= 18
-        console = 12 <= i <= 15 if first else i >= 2
+        console = 12 <= i <= 15 if first else 2 <= i < 23
+        saved_console = not first and 3 <= i < 23
         focus = ("main" if i in MAIN[phase] else "filter" if first and i in (13,14)
                  else "menu" if i in MENU[phase] else "palette" if steps[i-1] in ("ctrl-k","layouts") else "name")
         need(r["step"] == item["step"] == step and r["phase"] == phase and r["index"] == i
@@ -69,7 +70,9 @@ def verify(rows,phase,previous=None):
             need(first and i < 11 and stamp is None,"Missing Studio layout")
         else:
             need(saved["active"] == "Studio" and saved.get("toolAssets",False) is active
-                 and "wideAssets" not in saved and type(stamp) is str and stamp.isdigit(),
+                 and "wideAssets" not in saved
+                 and saved.get("consoleFront", [False]*3) == [saved_console, False, False]
+                 and type(stamp) is str and stamp.isdigit(),
                  "Wrong saved placement")
         if prior is not None:
             need((stamp!=prior["modified"]) == (i in WRITE[phase]), "Unrequested or missing save")
@@ -78,6 +81,9 @@ def verify(rows,phase,previous=None):
                 expected.pop("toolAssets",None)
                 if active:
                     expected["toolAssets"] = True
+                expected.pop("consoleFront", None)
+                if saved_console:
+                    expected["consoleFront"] = [True, False, False]
                 need(saved==expected, "Unrelated preferences changed")
         prior=item
     if first:

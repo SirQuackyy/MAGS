@@ -17,9 +17,12 @@ def fixture(phase):
         state = dict(active="Studio", ratios=[dict(bottom=bottom), dict(bottom=.25), dict(bottom=.18)])
         if wide:
             state["wideAssets"] = True
+        console = i >= 11 if first else i == 21
+        if (i >= 12 if first else i in (0, 1, 21)):
+            state["consoleFront"] = [True, False, False]
         y = 835-860*bottom
         y2 = y-5 if wide else 835
-        item = dict(step=step, wide=wide, bottom=bottom, console=first and i >= 11,
+        item = dict(step=step, wide=wide, bottom=bottom, console=console,
                     saved=state if stamp else None, modified=str(stamp) if stamp else None,
                     still="Saved capture · Offline · Read-only", lower=[0 if wide else 255, y, 1310 if wide else 965, 835],
                     tree=[0, 40, 250, y2], inspector=[970, 40, 1310, y2],
@@ -53,7 +56,14 @@ class LayoutAssetRowTests(unittest.TestCase):
         return verify(trace("assets-reopen", self.reopen), "assets-reopen", first)
 
     def test_two_lifetimes(self):
-        self.assertTrue(self.check()["saved"]["wideAssets"])
+        saved = self.check()["saved"]
+        self.assertTrue(saved["wideAssets"])
+        self.assertEqual(saved["consoleFront"], [True, False, False])
+
+    def test_named_restore_must_show_the_saved_lower_tab(self):
+        self.reopen[-1]["assets"]["console"] = False
+        with self.assertRaises(ValueError):
+            self.check()
 
     def test_stale_reordered_or_cancelled_menu(self):
         self.save[7]["move"] = "Undo"

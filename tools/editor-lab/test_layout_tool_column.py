@@ -19,7 +19,8 @@ def fixture(phase):
         preferred = (3 <= i < 12 or i >= 13) if first else (i < 30 or i >= 34)
         column = preferred and not (first and i == 10)
         leading = not first and 23 <= i <= 28
-        console = 4 <= i <= 8 if first else i >= 2
+        console = 4 <= i <= 8 if first else 2 <= i < 29
+        saved_console = not first and 23 <= i < 29
         move = MENU[phase].get(i)
         focus = ("main" if i in MAIN[phase] else "filter" if first and i in (5, 6, 7) else
                  "menu" if move else "palette" if steps[i-1] in ("ctrl-k", "layouts") else "name")
@@ -30,6 +31,8 @@ def fixture(phase):
             state["projectUnderTool"] = True
         if leading:
             state["tools"][0]["leading"] = True
+        if saved_console:
+            state["consoleFront"] = [True, False, False]
         width = 1080 if first and i == 10 else 1310
         rail = 210 if width == 1080 else 254
         x = rail if leading else width/2

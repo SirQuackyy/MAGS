@@ -209,6 +209,9 @@ impl Snapshot {
         if self.tool_assets && self.docked(Group::Assets) {
             text.push_str(if self.project_under_tool { " · Project under tool" } else { " · Project with tools" });
         }
+        if self.console_front {
+            text.push_str(" · Console selected");
+        }
         if floating > 0 {
             text.push_str(&format!(" · {floating} floating"));
         }

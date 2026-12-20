@@ -12,13 +12,15 @@ def fixture(phase):
     for i, step in enumerate(steps):
         stamp += int(i in WRITE[phase])
         active = i >= 11 if first else i in (0,1,2,23) or 13 <= i <= 18
-        console = 12 <= i <= 15 if first else i >= 2
+        console = 12 <= i <= 15 if first else 2 <= i < 23
         move = MENU[phase].get(i)
         focus = ("main" if i in MAIN[phase] else "filter" if first and i in (13,14) else
                  "menu" if move else "palette" if steps[i-1] in ("ctrl-k","layouts") else "name")
         state = dict(active="Studio", ratios=[dict(bottom=.30)])
         if active:
             state["toolAssets"] = True
+        if not first and 3 <= i < 23:
+            state["consoleFront"] = [True, False, False]
         assets = dict(tool="lighting" if first else "materials", open=active, step=step,
                       console=console, filter={13:"",14:"Pier"}.get(i) if first else None,
                       ownsRow=(first and 12 <= i <= 16) or (not first and i in (1,2)),

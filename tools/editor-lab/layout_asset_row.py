@@ -50,6 +50,7 @@ def painted(row):
 def unaffected(saved):
     rest = deepcopy(saved)
     rest.pop("wideAssets", None)
+    rest.pop("consoleFront", None)
     rest["ratios"][0].pop("bottom")
     return rest
 
@@ -66,7 +67,9 @@ def verify(rows, phase, previous=None):
              and r["active"] is True and r["mode"] == "Studio" and r["floating"] == 0
              and r["error"] is None and r["unsaved"] is False and r["move"] == MENU[phase].get(i),
              f"Unexpected move state at {phase} {i}")
-        need(item["wide"] is wide and item["console"] is (first and i >= 11)
+        console = i >= 11 if first else i == 21
+        saved_console = i >= 12 if first else i in (0, 1, 21)
+        need(item["wide"] is wide and item["console"] is console
              and all(t in item["still"] for t in ("Saved capture", "Offline", "Read-only")),
              f"Wrong group or Scene state at {phase} {i}")
         expected = ("main" if i in MAIN[phase] else "menu" if i in MENU[phase] else
@@ -78,6 +81,7 @@ def verify(rows, phase, previous=None):
         saved, stamp = item["saved"], item["modified"]
         if saved is not None:
             need(saved["active"] == "Studio" and saved.get("wideAssets", False) is wide
+                 and saved.get("consoleFront", [False]*3) == [saved_console, False, False]
                  and abs(saved["ratios"][0]["bottom"] - item["bottom"]) < 1e-6 and type(stamp) is str and stamp.isdigit(),
                  "Stale active preferences")
         else:
@@ -156,6 +160,8 @@ def run(args):
         names = json.loads(shelf.read_bytes())["rows"]
         need(len(names) == 1 and names[0]["name"] == "Panorama" and names[0][feature] is True
              and names[0]["ratios"] == prior["saved"]["ratios"][0], "Named layout mismatch")
+        need(names[0].get("consoleFront", False) is (not args.tools and not args.column),
+             "Named layout lost the selected lower tab")
         if args.column:
             need(names[0].get("toolAssets") is True and names[0].get("tool") == prior["saved"]["tools"][0],
                  "The named layout did not save the matching side tool and Project row")

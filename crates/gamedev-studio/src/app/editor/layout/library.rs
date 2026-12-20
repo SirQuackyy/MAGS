@@ -34,6 +34,8 @@ struct Snapshot {
     active_tool: Option<String>,
     #[serde(default, rename = "frontTabs", skip_serializing_if = "no_front_tabs")]
     front_tabs: [Option<String>; DOCK_GROUPS],
+    #[serde(default, rename = "consoleFront", skip_serializing_if = "is_centered")]
+    console_front: bool,
     #[serde(default)]
     swapped: bool,
     #[serde(default)]
@@ -58,6 +60,7 @@ impl Snapshot {
             tool: prefs.tools[i],
             active_tool: None,
             front_tabs: Default::default(),
+            console_front: prefs.console_front[i],
             swapped: prefs.swapped[i],
             stacked: prefs.stacked[i],
             wide_assets: prefs.active == Mode::Studio && prefs.wide_assets,
@@ -66,6 +69,10 @@ impl Snapshot {
             windows: prefs.windows[i],
             previews: prefs.previews[i],
         }
+    }
+    fn with_lower_panel(mut self, panel: Panel) -> Self {
+        self.console_front = panel == Panel::Console;
+        self
     }
     fn with_active_tool(mut self, tab: Tab) -> Self {
         if self.tool.has_tab(tab) {
@@ -94,6 +101,7 @@ impl Snapshot {
         prefs.tools[i] = self.tool;
         prefs.swapped[i] = self.swapped;
         prefs.stacked[i] = self.stacked;
+        prefs.console_front[i] = self.console_front;
         if self.mode == Mode::Studio {
             prefs.wide_assets = self.wide_assets;
             prefs.tool_assets = self.tool_assets;
@@ -432,6 +440,7 @@ impl StudioApp {
                     row.name = name;
                 } else {
                     next.rows.push(Snapshot::new(name, e.layouts)
+                        .with_lower_panel(e.lower)
                         .with_active_tool(self.tab)
                         .with_dock_pages(&e.dock));
                 }
@@ -466,18 +475,18 @@ impl StudioApp {
             }
             Action::Apply(_) | Action::Revert | Action::Preset(_) | Action::Reset => {
                 let old = Snapshot::new(String::new(), e.layouts)
+                    .with_lower_panel(e.lower)
                     .with_active_tool(self.tab)
                     .with_dock_pages(&e.dock);
                 let target = match action {
                     Action::Apply(i) => form.shelf.as_ref().and_then(|s| s.rows.get(i)).cloned(),
                     Action::Revert => e.library.previous.clone(),
-                    Action::Preset(mode) => Some(Snapshot::new(
-                        String::new(),
-                        Layouts {
-                            active: mode,
-                            ..e.layouts
-                        },
-                    )),
+                    Action::Preset(mode) => {
+                        let mut presets = e.layouts;
+                        presets.remember_lower_panel(e.mode, e.lower);
+                        presets.active = mode;
+                        Some(Snapshot::new(String::new(), presets))
+                    }
                     Action::Reset => Some(Snapshot::new(
                         String::new(),
                         Layouts {
@@ -495,11 +504,13 @@ impl StudioApp {
                 // Recreate any already-open floating panes at the restored bounds,
                 // even when restoring a different snapshot of the same mode.
                 e.reconcile(false, cx);
+                e.layouts.remember_lower_panel(old.mode, e.lower);
                 target.apply(&mut e.layouts);
                 if !matches!(action, Action::Preset(_)) {
                     target.restore_dock_pages(&mut e.dock);
                 }
-                e.switch_layout(target.mode, false);
+                e.install_layout(target.mode);
+                e.save_layout();
                 e.library.previous = if matches!(action, Action::Revert) {
                     None
                 } else {
