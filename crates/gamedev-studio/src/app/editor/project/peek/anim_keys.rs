@@ -2,6 +2,7 @@ use super::*;
 use anyhow::Context as _;
 use serde::Deserialize;
 
+pub(super) mod imported;
 mod pose;
 
 const COMMAND: &str = "animation_clip_read";

@@ -769,6 +769,23 @@ displaying a report and invalidates it when the Editor session or asset revision
 changes. Choosing a time only selects a row. Pose sampling and rig binding
 require separate actions.
 
+### Imported model clips
+
+When `ping.commands` includes `animation_source_clips` and Editor status
+reports `animationSourceClips: 1`, Project can list the Unity AnimationClip
+sub-assets for a selected FBX or GLB file. The attached desktop sends the exact
+`path`, `guid` and `editorEpoch`. Play Mode, animation preview, pending import
+or unsaved import settings prevent the read. This command does not import files,
+change clips or use a batch Editor.
+
+The reply gives the path and GUID, the two file digests, the current Unity
+dependency hash, epoch and asset revision. It contains up to 64 clips with
+`name`, signed decimal `localId`, `duration` in seconds and `frameRate`. The
+desktop checks both file fingerprints before and after the read and discards
+the result on selection, session or asset revision changes. The dependency hash
+identifies what Unity currently reports for the import. Listing a clip does
+not pair it with a recorded motion sheet or inspect its rig.
+
 ### Isolated transform pose
 
 When the attached Editor advertises `animation_pose_read` and status

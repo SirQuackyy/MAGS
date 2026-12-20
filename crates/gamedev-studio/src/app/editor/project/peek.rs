@@ -196,6 +196,7 @@ pub(super) struct Peek {
     viewer: Option<Entity<AssetPreview>>,
     motion: motion::State,
     animation_keys: anim_keys::State,
+    imported_clips: anim_keys::imported::State,
     // Only the selected Project asset owns these drafts. Never keep a
     // renderer, decoded sheet or scratch directory alive for a note.
     motion_notes: outputs::MotionNotes,
@@ -489,6 +490,9 @@ impl Peek {
         if let Some(keys) = self.animation_key_body(editor, cx) {
             body = col().flex_1().min_h_0().overflow_hidden().bg(rgb(0x16191e)).p_1().child(keys);
         }
+        if let Some(clips) = self.imported_clip_body(editor, cx) {
+            body = col().size_full().gap_1().child(clips).child(body.min_h_0());
+        }
         let shader = self.shader.as_ref().filter(|report| report.current(editor.connected, &editor.state));
         let preview = if let Some(report) = shader.filter(|_| self.show_shader) {
             let preview = body.size_full().min_w_0().min_h_0().overflow_hidden();
@@ -599,6 +603,7 @@ impl Peek {
             .children(self.store_key_art_tool(editor, cx))
             .children(self.motion_tool(editor, cx))
             .children(self.animation_key_tool(editor, cx))
+            .children(self.imported_clip_tool(editor, cx))
             .children(self.motion.status().map(|status| label(status).px_1().text_xs()))
             .child(preview)
             .child(
@@ -706,6 +711,7 @@ impl Editor {
             viewer: None,
             motion: Default::default(),
             animation_keys: Default::default(),
+            imported_clips: Default::default(),
             motion_notes: Default::default(),
             stamp: None,
             guid: None,
@@ -840,6 +846,7 @@ mod tests {
             viewer: None,
             motion: Default::default(),
             animation_keys: Default::default(),
+            imported_clips: Default::default(),
             motion_notes: Default::default(),
             stamp: None,
             guid: None,

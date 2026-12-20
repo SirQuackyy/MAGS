@@ -12,16 +12,77 @@ namespace Studio.AgentBridge
 {
     internal static partial class EditorAssets
     {
-        // Read saved asset identity and the keys Unity currently sees. No
-        // AnimationMode sampling, rig binding, import or asset writes.
-        [CliCommand("animation_clip_read", Description = "Inspect key times from a saved standalone AnimationClip.")]
-        public static object ReadAnimationClip(JObject args)
+        static void RequireAnimationInspection(JObject args)
         {
             if (Application.isBatchMode || EditorApplication.isPlayingOrWillChangePlaymode ||
                 EditorApplication.isCompiling || EditorApplication.isUpdating || AnimationMode.InAnimationMode() ||
                 !StageUtility.GetCurrentStageHandle().Equals(StageUtility.GetMainStageHandle()) ||
                 args?["editorEpoch"]?.Type != JTokenType.String || (string)args["editorEpoch"] != Bridge.Epoch)
                 throw new CliException("Stop playback and animation preview in the attached Unity Editor, then try again.");
+        }
+
+        [CliCommand("animation_source_clips", Description = "List the AnimationClips currently imported for a model.")]
+        public static object ReadImportedClips(JObject args)
+        {
+            RequireAnimationInspection(args);
+            if (args.Count != 3 || args["path"]?.Type != JTokenType.String || args["guid"]?.Type != JTokenType.String)
+                throw new CliException("Select a saved FBX or GLB model in Project.");
+            string path = (string)args["path"];
+            CheckParts(path);
+            if (!path.EndsWith(".fbx", StringComparison.OrdinalIgnoreCase) &&
+                !path.EndsWith(".glb", StringComparison.OrdinalIgnoreCase))
+                throw new CliException("Select a saved FBX or GLB model in Project.");
+            CheckLocal(path);
+            string guid = GuidAt(path);
+            if (guid != (string)args["guid"])
+                throw new CliException("The model moved or was replaced. Refresh Project.");
+            string sha = Hash(path), metadata = CleanImporterHash(path);
+            var dependency = AssetDatabase.GetAssetDependencyHash(path);
+            if (!dependency.isValid)
+                throw new CliException("Unity has not finished importing this model.");
+
+            var clips = new JArray();
+            var identities = new HashSet<long>();
+            foreach (var clip in AssetDatabase.LoadAllAssetsAtPath(path).OfType<AnimationClip>())
+            {
+                if (!AssetDatabase.IsSubAsset(clip) || (clip.hideFlags & HideFlags.HideInHierarchy) != 0)
+                    continue;
+                if (clips.Count == 64)
+                    throw new CliException("Inspect models with over 64 imported clips in Unity.");
+                if (EditorUtility.IsDirty(clip) ||
+                    !AssetDatabase.TryGetGUIDAndLocalFileIdentifier(clip, out string clipGuid, out long localId) ||
+                    clipGuid != guid || localId == 0 || !identities.Add(localId))
+                    throw new CliException("Unity could not identify a saved imported clip. Check its import settings.");
+                if (string.IsNullOrWhiteSpace(clip.name) || clip.name.Length > 160 || clip.name.Any(char.IsControl) ||
+                    !ValidClipTiming(clip.length, clip.frameRate))
+                    throw new CliException("Inspect this model's full clip list in Unity.");
+                clips.Add(new JObject {
+                    ["name"] = clip.name, ["localId"] = localId.ToString(CultureInfo.InvariantCulture),
+                    ["duration"] = clip.length, ["frameRate"] = clip.frameRate
+                });
+            }
+            if (guid != GuidAt(path) || dependency != AssetDatabase.GetAssetDependencyHash(path) ||
+                sha != Hash(path) || metadata != CleanImporterHash(path))
+                throw new CliException("The model or its import settings changed. Refresh Project and read again.");
+
+            return new JObject {
+                ["epoch"] = Bridge.Epoch, ["assetRevision"] = Revision, ["path"] = path, ["guid"] = guid,
+                ["sha256"] = sha, ["metadataSha256"] = metadata, ["dependency"] = dependency.ToString(),
+                ["clips"] = new JArray(clips.OrderBy(c => (string)c["name"], StringComparer.Ordinal)
+                                          .ThenBy(c => (string)c["localId"], StringComparer.Ordinal))
+            };
+        }
+
+        static bool ValidClipTiming(float duration, float frameRate) =>
+            !float.IsNaN(duration) && !float.IsInfinity(duration) && duration >= 0 && duration <= 86400 &&
+            !float.IsNaN(frameRate) && !float.IsInfinity(frameRate) && frameRate > 0 && frameRate <= 1000;
+
+        // Read saved asset identity and the keys Unity currently sees. No
+        // AnimationMode sampling, rig binding, import or asset writes.
+        [CliCommand("animation_clip_read", Description = "Inspect key times from a saved standalone AnimationClip.")]
+        public static object ReadAnimationClip(JObject args)
+        {
+            RequireAnimationInspection(args);
             if (args.Count != 3 || args["path"]?.Type != JTokenType.String || args["guid"]?.Type != JTokenType.String)
                 throw new CliException("Select a saved standalone Unity animation clip in Project.");
 
@@ -44,8 +105,7 @@ namespace Studio.AgentBridge
                 clipGuid != guid || localId == 0)
                 throw new CliException("Open a saved AnimationClip and resolve unsaved changes in Unity.");
             float duration = clip.length, frameRate = clip.frameRate;
-            if (float.IsNaN(duration) || float.IsInfinity(duration) || duration < 0 || duration > 86400 ||
-                float.IsNaN(frameRate) || float.IsInfinity(frameRate) || frameRate <= 0 || frameRate > 1000)
+            if (!ValidClipTiming(duration, frameRate))
                 throw new CliException("This clip's timing is outside the supported range.");
 
             var valueBindings = AnimationUtility.GetCurveBindings(clip);
