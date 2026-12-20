@@ -202,6 +202,39 @@ fn motion_contact_sheets_keep_colliding_clip_names_separate() {
 }
 
 #[test]
+fn cancelled_contact_sheet_stops_before_export_and_can_restart() {
+    use studio_mesh::contact_sheet::render_contact_sheets_with_check;
+
+    let dir = tempfile::tempdir().unwrap();
+    let input = common::skinned_bar_gltf(dir.path(), "bar.gltf");
+    let scene = load_scene(&input).unwrap();
+    let out = dir.path().join("sheets");
+    let opts = ContactSheetOptions {
+        cell_width: 64,
+        cell_height: 64,
+        prefer_gpu: false,
+        ..Default::default()
+    };
+    let mut renderer = Previewer::cpu();
+
+    let mut checks = 0;
+    let error = render_contact_sheets_with_check(&scene, &mut renderer, &out, &opts, || {
+        checks += 1;
+        anyhow::ensure!(checks < 11, "request ended");
+        Ok(())
+    })
+    .unwrap_err();
+    assert_eq!(error.to_string(), "request ended");
+    assert_eq!(checks, 11);
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+
+    let report = render_contact_sheets_with_check(&scene, &mut renderer, &out, &opts, || Ok(()))
+        .unwrap();
+    assert_eq!(report.sheets.len(), scene.clips.len());
+    assert!(report.sheets.iter().all(|sheet| sheet.png_path.is_file()));
+}
+
+#[test]
 fn contact_sheets_have_expected_dimensions() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("sheets");

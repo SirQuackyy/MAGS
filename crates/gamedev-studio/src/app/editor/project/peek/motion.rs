@@ -1,27 +1,31 @@
 use super::*;
 use anyhow::Context as _;
-use std::sync::Mutex;
+use tokio::sync::Mutex;
 use studio_core::{
     review::forge,
     tool_preview::{Asset, MotionLayout},
 };
 use studio_mesh::{contact_sheet, render::Previewer, scene};
 
-static RENDER: Mutex<()> = Mutex::new(());
+static RENDER: Mutex<()> = Mutex::const_new(());
 
 #[derive(Default)]
 pub(super) enum State {
     #[default]
     Idle,
-    Rendering,
+    Rendering(Arc<()>),
     Unavailable(String),
 }
 
 impl State {
+    fn rendering(&self, token: &std::sync::Weak<()>) -> bool {
+        matches!(self, Self::Rendering(active) if token.ptr_eq(&Arc::downgrade(active)))
+    }
+
     pub(super) fn status(&self) -> Option<String> {
         match self {
             Self::Idle => None,
-            Self::Rendering => Some("Rendering local motion samples…".into()),
+            Self::Rendering(_) => Some("Rendering local motion samples…".into()),
             Self::Unavailable(message) => Some(message.clone()),
         }
     }
@@ -33,9 +37,29 @@ impl Peek {
         editor: &Editor,
         cx: &mut Context<StudioApp>,
     ) -> Option<gpui::Stateful<Div>> {
-        if !matches!(self.preview, Some(Preview::Media(_, AssetKind::Model, _)))
-            || matches!(self.motion, State::Rendering)
-        {
+        if let State::Rendering(render) = &self.motion {
+            let render = Arc::downgrade(render);
+            return self.tool_link(
+                editor,
+                "project-cancel-motion",
+                "Cancel motion preview",
+                "Stop sampling this model and discard the unfinished preview",
+                cx,
+                move |app, _, _, _, cx| {
+                    if let Some(peek) = app
+                        .editor
+                        .project
+                        .peek
+                        .as_mut()
+                        .filter(|peek| peek.motion.rendering(&render))
+                    {
+                        peek.motion = State::Idle;
+                        cx.notify();
+                    }
+                },
+            );
+        }
+        if !matches!(self.preview, Some(Preview::Media(_, AssetKind::Model, _))) {
             return None;
         }
         self.tool_link(
@@ -60,7 +84,7 @@ impl StudioApp {
         let Some(Preview::Media(snapshot, AssetKind::Model, expected)) = &peek.preview else {
             return;
         };
-        if matches!(peek.motion, State::Rendering) {
+        if matches!(peek.motion, State::Rendering(_)) {
             return;
         }
         let snapshot = snapshot.clone();
@@ -70,13 +94,16 @@ impl StudioApp {
         let source = source.to_owned();
         let root = root.to_owned();
         let origin = self.tab;
-        peek.motion = State::Rendering;
+        let render_request = Arc::new(());
+        let render_id = Arc::downgrade(&render_request);
+        peek.motion = State::Rendering(render_request);
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let worker = token.clone();
+            let worker = render_id.clone();
             let source_root = root.clone();
             let relative = source.clone();
             let result = cx.background_executor().spawn(async move {
+                let _render = RENDER.lock().await;
                 let active = || worker.strong_count() > 0;
                 let result = render(snapshot.path(), &relative, active)?;
                 ensure!(active(), "Selection changed");
@@ -91,7 +118,7 @@ impl StudioApp {
                     && app.editor.link.as_ref().is_some_and(|link| link.root == root);
                 let same_file = current
                     && app.editor.project.current_tool_selection(&root, &token) == Some(&source);
-                let Some(peek) = app.editor.project.peek.as_mut().filter(|peek| peek.current(&token)) else {
+                let Some(peek) = app.editor.project.peek.as_mut().filter(|peek| peek.current(&token) && peek.motion.rendering(&render_id)) else {
                     return;
                 };
                 peek.motion = State::Idle;
@@ -134,11 +161,11 @@ fn render(
     source: &Path,
     active: impl Fn() -> bool,
 ) -> Result<(tempfile::TempDir, Sheets)> {
-    let _render = RENDER
-        .try_lock()
-        .ok()
-        .context("Another motion preview is rendering. Try again when it finishes.")?;
-    ensure!(active(), "Selection changed");
+    let check = || {
+        ensure!(active(), "Motion preview was cancelled.");
+        Ok(())
+    };
+    check()?;
     let mut model = scene::load_scene(snapshot)
         .context("This model could not be opened for motion preview.")?;
     ensure!(
@@ -159,11 +186,12 @@ fn render(
         prefer_gpu: false,
         ..Default::default()
     };
-    let report = contact_sheet::render_contact_sheets_for_scene(
+    let report = contact_sheet::render_contact_sheets_with_check(
         &model,
         &mut Previewer::new(false),
         scratch.path(),
         &options,
+        check,
     )
     .context("Could not render motion samples for this GLB.")?;
     let mut sheets = Vec::new();
@@ -197,4 +225,25 @@ fn render(
         ));
     }
     Ok((scratch, sheets))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelled_render_cannot_complete_a_replacement() {
+        let request = Arc::new(());
+        let cancelled = Arc::downgrade(&request);
+        let state = State::Rendering(request);
+        assert!(state.rendering(&cancelled));
+        drop(state);
+        assert_eq!(cancelled.strong_count(), 0);
+
+        let request = Arc::new(());
+        let current = Arc::downgrade(&request);
+        let state = State::Rendering(request);
+        assert!(state.rendering(&current));
+        assert!(!state.rendering(&cancelled));
+    }
 }

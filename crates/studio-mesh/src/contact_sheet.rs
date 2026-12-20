@@ -119,6 +119,19 @@ pub fn render_contact_sheets_for_scene(
     out_dir: &Path,
     opts: &ContactSheetOptions,
 ) -> Result<ContactSheetReport> {
+    render_contact_sheets_with_check(scene, previewer, out_dir, opts, || Ok(()))
+}
+
+/// Render with a caller-supplied check before expensive steps. If the check
+/// fails, previously written sheets remain in the caller's output directory.
+pub fn render_contact_sheets_with_check(
+    scene: &Scene,
+    previewer: &mut Previewer,
+    out_dir: &Path,
+    opts: &ContactSheetOptions,
+    mut check: impl FnMut() -> Result<()>,
+) -> Result<ContactSheetReport> {
+    check()?;
     let t0 = Instant::now();
     std::fs::create_dir_all(out_dir).with_context(|| format!("creating {}", out_dir.display()))?;
     let stem = sanitize(scene.path.file_stem().and_then(|s| s.to_str()).unwrap_or("asset"));
@@ -135,6 +148,7 @@ pub fn render_contact_sheets_for_scene(
             ViewAngle::new("back", 180.0, 15.0),
             ViewAngle::new("left", 270.0, 15.0),
         ];
+        check()?;
         let bounds = previewer.rest_bounds(scene);
         let (cw, ch) = (opts.cell_width.max(32), opts.cell_height.max(32));
         let (w, h) = (cw * angles.len() as u32, HEADER_HEIGHT + ch);
@@ -142,6 +156,7 @@ pub fn render_contact_sheets_for_scene(
         let title = format!("{stem}  TURNTABLE  {} TRIS", scene.triangle_count());
         font::draw_text(&mut sheet, 6, 6, &title, 2, [230, 230, 235, 255]);
         for (col, a) in angles.iter().enumerate() {
+            check()?;
             let p = cell_params(opts, a, None, 0.0, bounds);
             let img = previewer.render(scene, &p)?;
             let (x, y) = (col as u32 * cw, HEADER_HEIGHT);
@@ -150,6 +165,7 @@ pub fn render_contact_sheets_for_scene(
             frame_cell(&mut sheet, x, y, cw, ch);
         }
         let out = out_dir.join(format!("{stem}_turntable.png"));
+        check()?;
         sheet.save(&out).with_context(|| format!("writing {}", out.display()))?;
         sheets.push(SheetInfo {
             clip: None,
@@ -166,12 +182,14 @@ pub fn render_contact_sheets_for_scene(
     }
 
     for ci in selected {
+        check()?;
         let clip = &scene.clips[ci];
         let times: Vec<f32> = opts.fractions.iter().map(|f| f.clamp(0.0, 1.0) * clip.duration_s).collect();
         // Fixed camera: union of bounds over every sampled pose.
         let mut bmin = Vec3::splat(f32::INFINITY);
         let mut bmax = Vec3::splat(f32::NEG_INFINITY);
         for &t in &times {
+            check()?;
             let pose = anim::sample_pose(scene, Some(ci), t, opts.root_motion);
             if let Some((a, b)) = anim::pose_bounds(scene, &pose) {
                 bmin = bmin.min(a);
@@ -179,6 +197,7 @@ pub fn render_contact_sheets_for_scene(
             }
         }
         let bounds = if bmin.x.is_finite() { (bmin, bmax) } else { previewer.rest_bounds(scene) };
+        check()?;
         let seam = anim::loop_seam_error(scene, ci);
         let (cw, ch) = (opts.cell_width.max(32), opts.cell_height.max(32));
         let cols = times.len().max(1) as u32;
@@ -196,6 +215,7 @@ pub fn render_contact_sheets_for_scene(
         font::draw_text(&mut sheet, 6, 6, &title, 2, [230, 230, 235, 255]);
         for (row, a) in opts.angles.iter().enumerate() {
             for (col, (&t, &f)) in times.iter().zip(opts.fractions.iter()).enumerate() {
+                check()?;
                 let p = cell_params(opts, a, Some(ci), t, bounds);
                 let img = previewer.render(scene, &p)?;
                 let (x, y) = (col as u32 * cw, HEADER_HEIGHT + row as u32 * ch);
@@ -209,6 +229,7 @@ pub fn render_contact_sheets_for_scene(
             }
         }
         let out = out_dir.join(format!("{stem}_{ci:03}_{}_contact.png", sanitize(&clip.name)));
+        check()?;
         sheet.save(&out).with_context(|| format!("writing {}", out.display()))?;
         sheets.push(SheetInfo {
             clip: Some(clip.name.clone()),
