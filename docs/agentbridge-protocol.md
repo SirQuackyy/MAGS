@@ -750,6 +750,25 @@ eight transition labels each, and 128 labels total. A partial response
 sets `truncated`. Manual entry remains available without the command.
 Only explicit draft review, save and build can publish the authored cue.
 
+### Standalone animation clip keys
+
+When `ping.commands` includes `animation_clip_read` and Editor status reports
+`animationClipKeys: true`, Project can read the key times of a standalone
+`.anim` file under `Assets`. The desktop role sends the exact project-relative
+`path`, `guid` and `editorEpoch`. Pending import or an unsaved clip, Play Mode,
+animation preview and prefab stages block the read. There is no batch fallback.
+
+The reply includes `path`, `guid`, `localId`, `epoch`, `assetRevision`,
+`sha256` for the saved file and `metadataSha256` for its metadata. `duration`
+is in seconds, `frameRate` is the clip frame rate and `curves` counts numeric and
+object-reference curves. Each `keys` entry contains a distinct `time` in
+seconds and a `count` of keys at that time. The inspector covers up to 512
+curves, 512 distinct times and 32,768 keys. For larger clips, use Unity.
+The desktop checks the saved file and metadata digests independently before
+displaying a report and invalidates it when the Editor session or asset revision
+changes. Choosing a time only selects a row. Pose sampling and rig binding
+require separate actions.
+
 `cutscene_build` (Edit Mode) creates under `Cutscene_<name>` (replacing an
 earlier build):
 

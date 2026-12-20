@@ -12,6 +12,7 @@ use studio_core::gitops::inspection::{self, Pointer};
 mod pointer;
 mod pivot;
 mod motion;
+mod anim_keys;
 #[cfg(debug_assertions)]
 mod shader_replay;
 
@@ -158,6 +159,7 @@ fn read(root: &Path, rel: &Path, active: impl Fn() -> bool) -> Result<Preview> {
             match kind {
                 "Video" if size > 32 * 1024 * 1024 => "Over 32 MiB. Open Review for details.",
                 "Video" => "Dock playback unavailable for this format on this platform.",
+                "Unity" if ext == "anim" => "Unity animation clip · Select Read Unity keys to inspect timing.",
                 "Unity" => "Open Review for Unity asset details.",
                 "3D" if ext != "glb" => "Open Review to inspect the model with its linked files.",
                 _ => "Above the dock preview limit. Open Review for details.",
@@ -178,6 +180,7 @@ pub(super) struct Peek {
     handoff: pointer::Handoff,
     viewer: Option<Entity<AssetPreview>>,
     motion: motion::State,
+    animation_keys: anim_keys::State,
     // Only the selected Project asset owns these drafts. Never keep a
     // renderer, decoded sheet or scratch directory alive for a note.
     motion_notes: outputs::MotionNotes,
@@ -429,6 +432,9 @@ impl Peek {
             Some(Preview::Note(t)) => body = body.child(label(t.clone()).px_1().text_xs()),
             None => body = body.items_center().child(label("Loading preview…")),
         }
+        if let Some(keys) = self.animation_key_body(editor, cx) {
+            body = col().flex_1().min_h_0().overflow_hidden().bg(rgb(0x16191e)).p_1().child(keys);
+        }
         let shader = self.shader.as_ref().filter(|report| report.current(editor.connected, &editor.state));
         let preview = if let Some(report) = shader.filter(|_| self.show_shader) {
             let preview = body.size_full().min_w_0().min_h_0().overflow_hidden();
@@ -537,6 +543,7 @@ impl Peek {
             .children(self.shader_tool(editor, true, cx))
             .children(self.upscale_tool(editor, cx))
             .children(self.motion_tool(editor, cx))
+            .children(self.animation_key_tool(editor, cx))
             .children(self.motion.status().map(|status| label(status).px_1().text_xs()))
             .child(preview)
             .child(
@@ -638,6 +645,7 @@ impl Editor {
             handoff: Default::default(),
             viewer: None,
             motion: Default::default(),
+            animation_keys: Default::default(),
             motion_notes: Default::default(),
             stamp: None,
             guid: None,
@@ -744,6 +752,7 @@ mod tests {
             handoff: Default::default(),
             viewer: None,
             motion: Default::default(),
+            animation_keys: Default::default(),
             motion_notes: Default::default(),
             stamp: None,
             guid: None,

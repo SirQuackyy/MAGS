@@ -186,7 +186,7 @@ namespace Studio.AgentBridge
                 ["groupSelection"]=1, ["selectionGroup"]=group, ["editGroupLights"]=1, ["editGroupBoolean"]=1,
                 ["sceneDocuments"]=1, ["sceneSet"]=EditorSceneDocuments.Scope(),
                 ["saveAsScope"]=1, ["documentScene"]=saveAs.IsValid() ? saveAs.path : null,
-                ["componentInspector"]=1, ["assetUsage"]=1, ["assetVerify"]=true, ["assetMoves"]=true, ["assetReceipt"]=2, ["assetRevision"]=EditorAssets.Revision,
+                ["componentInspector"]=1, ["animationClipKeys"]=true, ["assetUsage"]=1, ["assetVerify"]=true, ["assetMoves"]=true, ["assetReceipt"]=2, ["assetRevision"]=EditorAssets.Revision,
                 ["assetSpritePivot"]=EditorAssets.SpritePivotAvailable,
                 ["assetThumbnails"]=true, ["propertyEditing"]=true, ["objectRename"]=true, ["objectDeleteReview"]=1, ["treeRevision"]=treeRevision, ["moveSnap"]=Vector(EditorSnapSettings.move),
                 ["rotationSnap"]=EditorSnapSettings.rotate, ["scaleSnap"]=EditorSnapSettings.scale,

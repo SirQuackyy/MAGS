@@ -550,6 +550,8 @@ namespace Studio.AgentBridge
                     throw new CliException("Cue timing readback requires the attached desktop.");
                 if (req.Command=="cutscene_camera_read" && (req.Role!="studio" || exitOnComplete))
                     throw new CliException("Camera key readback requires the attached desktop.");
+                if (req.Command=="animation_clip_read" && (req.Role!="studio" || exitOnComplete))
+                    throw new CliException("Animation clip inspection requires the attached desktop.");
                 if (req.Command=="cutscene_animator" && (req.Role!="studio" || exitOnComplete))
                     throw new CliException("Animator cue lookup requires the attached desktop.");
                 if (req.Command=="forge_preflight" && (req.Role!="studio" || !exitOnComplete))
