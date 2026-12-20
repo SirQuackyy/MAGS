@@ -93,11 +93,11 @@ Start from a named collider or a selected room with a saved Unity ID. The dock k
 
 #### Levels · `levels`
 
-Start from layout specification or seed. Keep playable grid, spawn points and route overlays in view. Inspector covers connectivity and build parameters.
+Start from a layout specification or seed. Levels shows the generated grid and the shortest traversable route. Leave Levels in a secondary dock to keep the map beside Scene while another tool has the full controls. The map uses the generated layout and does not need Unity.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
-| `level_generate` | Walkable plan with spawn routes and regenerate-by-seed → blockout |
+| `level_generate` | Signed P297 input verified the direct seeded map and route toggle beside Scene, plus switch to Lighting with the same draft. Keyboard activation, recorded Workflow output and Unity blockout comparison remain open. |
 | `unity_blockout` | Selectable primitive ghosts and footprint → Scene |
 | `unity_level_build` | Before/after generated geometry with route connectivity → scene review |
 | `unity_scene_graph` | Searchable hierarchy with stable object selection → Scene and Inspector |
