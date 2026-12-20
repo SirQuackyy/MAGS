@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use studio_core::editor_session::{EditorSession, Frame, PreviewGate, PreviewSize, HEIGHT, WIDTH};
 mod activity;
 mod connection_history;
-mod draft_context;
+pub(in crate::app) mod draft_context;
 use studio_core::editor_session::diagnostics::History;
 mod align;
 mod mesh_snap;

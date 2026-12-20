@@ -72,8 +72,8 @@ impl StudioApp {
             .and_then(|s| self.workspace_ui.last_scenes.get(&s.paths.root));
         let scene = match (&current, old) {
             (Some(name), _) => format!("Current scene   ·   {name}"),
-            (None, Some(name)) => format!("Last seen in this session   ·   {name}"),
-            _ => "No saved scene reported in this session".into(),
+            (None, Some(name)) => format!("Last saved scene seen in Unity   ·   {name}"),
+            _ => "No saved scene recorded".into(),
         };
         let jump = |id: &'static str, title: &'static str, cmd: Command, cx: &mut Context<Self>| {
             let view = button(id, title, ACCENT)

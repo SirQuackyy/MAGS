@@ -25,9 +25,20 @@ fn relative_asset(path: &Path) -> Option<String> {
     Some(clean)
 }
 
+pub(in crate::app) fn scene_path(path: &str) -> Option<String> {
+    relative_asset(Path::new(path)).filter(|path| path.ends_with(".unity"))
+}
+
+fn clean_scene_snapshot(state: &Value) -> Option<String> {
+    if state["dirty"].as_bool() != Some(false) || state["playing"].as_bool() != Some(false) {
+        return None;
+    }
+    scene_path(state["activeScene"].as_str()?)
+}
+
 fn scene_pin(state: &Value, tree: &Value) -> Option<Value> {
-    let scene = relative_asset(Path::new(state["activeScene"].as_str()?))?;
-    if !scene.ends_with(".unity") || state["treeRevision"] != *tree || state["playing"] != false {
+    let scene = scene_path(state["activeScene"].as_str()?)?;
+    if state["treeRevision"] != *tree || state["playing"] != false {
         return None;
     }
     let mut pin =
@@ -164,8 +175,23 @@ impl Editor {
         self.connected
             .then(|| self.state["activeScene"].as_str())
             .flatten()
-            .and_then(|path| relative_asset(Path::new(path)))
-            .filter(|path| path.ends_with(".unity"))
+            .and_then(scene_path)
+    }
+
+    pub(in crate::app) fn saved_scene_observation(&self, root: &Path) -> Option<String> {
+        let epoch = self.state["epoch"].as_str()?;
+        let link = self.link.as_ref()?;
+        if !self.connected
+            || !self.modern
+            || epoch.is_empty()
+            || link.root != root
+            || !self.peer.as_ref().is_some_and(|peer| {
+                peer.project == root && peer.epoch.as_deref() == Some(epoch)
+            })
+        {
+            return None;
+        }
+        clean_scene_snapshot(&self.state)
     }
 }
 
@@ -302,6 +328,56 @@ mod tests {
         state["activeScene"] = json!("");
         assert!(scene_pin(&state, &json!(11)).is_none());
     }
+    #[test]
+    fn only_clean_saved_scenes_from_edit_mode_can_be_remembered() {
+        let mut state = json!({"activeScene":"Assets/Pier.unity","dirty":false,"playing":false});
+        assert_eq!(clean_scene_snapshot(&state).as_deref(), Some("Assets/Pier.unity"));
+        state["dirty"] = json!(true);
+        assert!(clean_scene_snapshot(&state).is_none());
+        state["dirty"] = Value::Null;
+        assert!(clean_scene_snapshot(&state).is_none());
+        state["dirty"] = json!(false);
+        state["playing"] = json!(true);
+        assert!(clean_scene_snapshot(&state).is_none());
+        state["playing"] = json!(false);
+        state["activeScene"] = json!("Assets/Pier.prefab");
+        assert!(clean_scene_snapshot(&state).is_none());
+    }
+
+    #[test]
+    fn saved_scene_requires_the_currently_attached_project_and_epoch() {
+        let root = PathBuf::from("Pier");
+        let (send, _operations) = async_channel::bounded(1);
+        let mut editor = Editor {
+            connected: true,
+            modern: true,
+            link: Some(Connection {
+                root: root.clone(),
+                send,
+                updates: async_channel::bounded(1).1,
+                frames: async_channel::bounded(1).1,
+                game: async_channel::bounded(1).1,
+            }),
+            peer: Some(Peer {
+                project: root.clone(),
+                version: "fixture".into(),
+                pid: 1,
+                epoch: Some("current".into()),
+                screenshot: false,
+                shader_preview: false,
+            }),
+            state: json!({"epoch":"current","activeScene":"Assets/Pier.unity","dirty":false,"playing":false}),
+            ..Default::default()
+        };
+        assert_eq!(editor.saved_scene_observation(&root).as_deref(), Some("Assets/Pier.unity"));
+        assert!(editor.saved_scene_observation(Path::new("Foundry")).is_none());
+        editor.state["epoch"] = json!("old");
+        assert!(editor.saved_scene_observation(&root).is_none());
+        editor.state["epoch"] = json!("current");
+        editor.connected = false;
+        assert!(editor.saved_scene_observation(&root).is_none());
+    }
+
     #[test]
     fn console_pin_only_exposes_counts_and_revision() {
         let lines = [

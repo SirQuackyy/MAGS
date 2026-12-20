@@ -9,6 +9,7 @@ pub(in crate::app) mod draft_owner;
 mod drafts;
 pub(super) mod local_request;
 mod project_home;
+mod saved_scene;
 pub(super) mod request;
 use sections::Section;
 use crate::widgets::{button, chip, primary, theme::*, TextInput};
@@ -175,6 +176,15 @@ impl StudioApp {
             self.workspace_ui.loaded_ms = 0;
             self.workspace_ui.seen_root = cur;
             self.workspace_ui.draft_owner.bind(active.as_ref());
+            if let Some(studio) = active.as_ref() {
+                let scenes = &mut self.workspace_ui.last_scenes;
+                scenes.remove(&studio.paths.root);
+                match saved_scene::restore(&studio.db, &studio.paths.root) {
+                    Ok(Some(path)) => { scenes.insert(studio.paths.root.clone(), path); }
+                    Ok(None) => {}
+                    Err(error) => tracing::warn!(%error, "Could not restore the last saved scene"),
+                }
+            }
             self.refresh_lists();
             let restore_local = saved.is_none();
             if let Some(saved)=saved { self.resume_draft(saved,cx); }
@@ -183,8 +193,18 @@ impl StudioApp {
     }
 
     pub(super) fn remember_editor_scene(&mut self) {
-        if let (Some(path), Some(root)) = (self.project_scene_label(), self.workspace_ui.seen_root.as_ref()) {
-            self.workspace_ui.last_scenes.insert(root.clone(), path);
+        let Some(studio) = self.backend.studio().filter(|s| self.workspace_ui.owns_draft(s)) else {
+            return;
+        };
+        let Some(path) = self.editor.saved_scene_observation(&studio.paths.root) else {
+            return;
+        };
+        let root = &studio.paths.root;
+        let scenes = &mut self.workspace_ui.last_scenes;
+        match saved_scene::remember(&studio.db, root, scenes.get(root).map(String::as_str), &path) {
+            Ok(true) => { scenes.insert(root.clone(), path); }
+            Ok(false) => {}
+            Err(error) => tracing::warn!(%error, "Could not remember the last saved scene"),
         }
     }
 
