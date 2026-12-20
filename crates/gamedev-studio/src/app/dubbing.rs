@@ -6,6 +6,8 @@
 //! library" (bridge → the lipsync kit's VoiceLibrary + the VoiceLines Asset Table).
 //! Agents do the same through `voice_dub` / `voice_dub_status`.
 
+mod waveforms;
+
 use super::StudioApp;
 use crate::widgets::{button, chip, primary, theme::*};
 use gpui::{div, prelude::*, rgb, Context, SharedString};
@@ -41,6 +43,7 @@ pub struct DubUi {
     playing: Option<String>,
     playback_error: Option<String>,
     selected_line: Option<(String, String)>,
+    waveforms: Option<waveforms::Comparison>,
     show_all: bool,
 }
 
@@ -93,6 +96,7 @@ impl StudioApp {
             self.dub_ui.translations.clone().zip(self.dub_ui.translations_note.clone())
         } else {
             self.dub_ui.plan = None;
+            self.dub_ui.waveforms = None;
             self.dub_ui.plan_inputs = Arc::new(());
             None
         };
@@ -224,6 +228,7 @@ impl StudioApp {
                 .child(comparison("Source dialogue".into(), Some(&row.text), "No source text"))
                 .child(comparison(format!("{} translation", cell.locale), text.map(String::as_str), "No saved translation")))
             .when_some(cell.note.clone(), |card, note| card.child(div().text_xs().text_color(rgb(WARN)).child(note)))
+            .child(self.dub_waveforms(waveforms::Take::new(row, cell), cx))
             .child(div().flex().flex_wrap().gap_2().items_center()
                 .when_some(source, |bar, path| bar.child(button("dub-line-source", "Play source", MUTED)
                     .on_click(cx.listener(move |app, _, _, cx| {
@@ -545,6 +550,7 @@ impl StudioApp {
                         if selected { ACCENT } else { status_color(c.status) },
                     ).w(gpui::px(64.)).on_click(cx.listener(move |app, _, _, cx| {
                         app.dub_stop();
+                        app.dub_ui.waveforms = None;
                         app.dub_ui.selected_line = (app.dub_ui.selected_line.as_ref() != Some(&key)).then(|| key.clone());
                         cx.notify();
                     })));
