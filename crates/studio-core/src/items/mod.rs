@@ -649,12 +649,7 @@ pub fn save_loot_weights(
 
     let before = std::fs::read_to_string(&path)?;
     verify_table()?;
-    let mut updated = expected.clone();
-    for (&index, &weight) in weights {
-        ensure!(weight.is_finite() && weight >= 0., "Loot weights must be finite and nonnegative");
-        updated.entries.get_mut(index).context("Loot entry no longer exists")?.weight = weight;
-    }
-    let after = upsert(Some(&before), EntryKind::Loot, &serde_json::to_value(updated)?)?;
+    let after = edit_loot_weight_fields(&before, expected, weights)?;
     let mut temp = tempfile::NamedTempFile::new_in(path.parent().context("Missing design folder")?)?;
     temp.as_file().set_permissions(path.metadata()?.permissions())?;
     temp.write_all(after.as_bytes())?;
@@ -668,6 +663,56 @@ pub fn save_loot_weights(
     );
     temp.persist(path).map_err(|error| error.error)?;
     Ok(())
+}
+
+/// Patch the numeric tokens in place, preserving comments and unrelated presentation.
+fn edit_loot_weight_fields(
+    source: &str,
+    expected: &LootTable,
+    weights: &BTreeMap<usize, f64>,
+) -> Result<String> {
+    use anyhow::ensure;
+    use toml::Spanned;
+
+    #[derive(Deserialize)]
+    struct WeightEntry {
+        weight: Spanned<f64>,
+    }
+    #[derive(Deserialize)]
+    struct WeightTable {
+        id: String,
+        #[serde(default)]
+        entries: Vec<WeightEntry>,
+    }
+    #[derive(Deserialize)]
+    struct WeightFile {
+        loot: Vec<WeightTable>,
+    }
+
+    let source_tables = ItemsFile::parse(source)?.loot;
+    let mut exact_tables = source_tables.iter().filter(|table| table.id == expected.id);
+    ensure!(
+        exact_tables.next() == Some(expected) && exact_tables.next().is_none(),
+        "The reviewed loot table changed."
+    );
+    let parsed: WeightFile = toml::from_str(source)?;
+    let table = parsed.loot.iter().find(|t| t.id == expected.id).context("Loot table no longer exists")?;
+    let mut edits = Vec::with_capacity(weights.len());
+    for (&index, &weight) in weights {
+        ensure!(weight.is_finite() && weight >= 0., "Loot weights must be finite and nonnegative");
+        let span = table.entries.get(index).context("Loot entry no longer exists")?.weight.span();
+        ensure!(
+            !span.is_empty() && source.get(span.clone()).is_some(),
+            "The loot weight could not be located in the design file."
+        );
+        edits.push((span, weight.to_string()));
+    }
+    edits.sort_unstable_by_key(|(span, _)| std::cmp::Reverse(span.start));
+    let mut after = source.to_owned();
+    for (span, value) in edits {
+        after.replace_range(span, &value);
+    }
+    Ok(after)
 }
 
 // ----------------------------------------------------------------------------- icons
@@ -953,6 +998,8 @@ mod tests {
 
         assert!(save_loot_weights(root, file, expected, &BTreeMap::from([(0, f64::NAN)])).is_err());
         save_loot_weights(root, file, expected, &weights).unwrap();
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(after, before.replacen("weight = 40, min = 1", "weight = 13, min = 1", 1));
         let saved = ItemsDb::load(root).unwrap().unwrap();
         let mut edited = expected.clone();
         edited.entries[0].weight = 13.;
@@ -961,6 +1008,26 @@ mod tests {
         assert_eq!(saved.recipes, db.recipes);
         assert_eq!(saved.vendors, db.vendors);
         assert!(save_loot_weights(root, file, expected, &weights).is_err());
+    }
+
+    #[test]
+    fn weight_patch_preserves_dotted_and_array_of_tables_entries() {
+        let source = r#"[[loot]]
+id = "seed"
+[[loot.entries]]
+item = "wood"
+weight = 1e0 # first weight
+[[loot.entries]]
+item = "ore"
+weight = 2
+[[loot]]
+id = "other"
+entries = [{ item = "wood", weight = 1 }]
+"#;
+        let db = ItemsFile::parse(source).unwrap();
+        let weights = BTreeMap::from([(0, 0.25), (1, 123.)]);
+        let expected = source.replace("weight = 1e0", "weight = 0.25").replace("weight = 2", "weight = 123");
+        assert_eq!(edit_loot_weight_fields(source, &db.loot[0], &weights).unwrap(), expected);
     }
 
     #[test]
