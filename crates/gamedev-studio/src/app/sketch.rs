@@ -308,7 +308,7 @@ impl StudioApp {
         self.sketch.changed();
     }
 
-    fn sketch_import(&mut self, cx: &mut Context<Self>) {
+    fn sketch_import(&mut self, scroll: gpui::ScrollHandle, cx: &mut Context<Self>) {
         let Some(root) = self.sketch.root.clone() else { return };
         self.sketch.import_request += 1;
         let request = self.sketch.import_request;
@@ -329,6 +329,7 @@ impl StudioApp {
                     Ok(import) => {
                         app.sketch_clear_import(cx);
                         app.sketch.import = Some(import);
+                        scroll.set_offset(Default::default());
                     }
                     Err(e) => app.backend.log(Level::Error, "sketch", format!("{e:#}")),
                 }
@@ -474,6 +475,7 @@ impl StudioApp {
                 cx.notify();
             })));
         }
+        let import_scroll = sections.scroll.clone();
         let new_row = div()
             .flex()
             .flex_wrap()
@@ -485,16 +487,18 @@ impl StudioApp {
                 this.sketch_new(cx);
                 cx.notify();
             })))
-            .child(button("sk-import", "🖼 Import drawing / photo", ACCENT).on_click(cx.listener(|this, _, _, cx| this.sketch_import(cx))));
+            .child(button("sk-import", "🖼 Import drawing / photo", ACCENT).on_click(cx.listener(move |this, _, _, cx| this.sketch_import(import_scroll.clone(), cx))));
 
-        let mut out = div().flex().flex_col().gap_1().child(intro).child(section("SKETCHES")).child(files).child(new_row);
+        let mut out = div().flex().flex_col().gap_1();
 
         if let Some(imp) = &ui.import {
-            out = out.child(self.sketch_import_panel(imp, cx));
+            out = out.child(self.sketch_import_panel(imp, &sections, cx));
         }
         if let Some(proposal) = &ui.cleanup {
-            out = out.child(self.sketch_cleanup_panel(proposal, cx));
+            out = out.child(self.sketch_cleanup_panel(proposal, &sections, cx));
         }
+
+        let out = out.child(intro).child(section("SKETCHES")).child(files).child(new_row);
 
         let Some(ed) = self.sketch.editor.as_ref() else {
             return out.child(div().text_xs().text_color(rgb(MUTED)).child("Create a sketch or open one above.")).into_any_element();
@@ -722,7 +726,7 @@ impl StudioApp {
             .into_any_element()
     }
 
-    fn sketch_cleanup_panel(&self, proposal: &CleanupProposal, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sketch_cleanup_panel(&self, proposal: &CleanupProposal, sections: &super::desk::Sections, cx: &mut Context<Self>) -> impl IntoElement {
         let width = proposal.before.width;
         let cell = (235.0 / width.max(proposal.before.height) as f32).min(10.0);
         let comparison = div().flex().flex_wrap().items_start().gap_2()
@@ -740,14 +744,14 @@ impl StudioApp {
                 cx.notify();
             })));
         div().flex().flex_col().gap_2().p_2().rounded_md().border_1().border_color(rgb(ACCENT))
-            .child(section("Review cleanup"))
+            .child(sections.heading("Review cleanup", "Review cleanup"))
             .child(chip(format!("{} changed tiles", proposal.count), ACCENT))
             .child(comparison)
             .child(div().text_xs().text_color(rgb(MUTED)).child(proposal.validation.clone()))
             .child(actions)
     }
 
-    fn sketch_import_panel(&self, imp: &ImportState, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sketch_import_panel(&self, imp: &ImportState, sections: &super::desk::Sections, cx: &mut Context<Self>) -> impl IntoElement {
         let mut rows = div().flex().flex_col().gap_0p5();
         for (i, c) in imp.clustered.palette.iter().enumerate() {
             let current = imp.mapping.get(i).copied().unwrap_or(Tile::Floor);
@@ -774,7 +778,7 @@ impl StudioApp {
         }
         let (w, h) = (imp.clustered.width, imp.clustered.height);
         let proposal = imp.proposal("Preview").and_then(|s| s.cells());
-        let cell = (272.0 / w.max(h).max(1) as f32).min(10.0);
+        let cell = (216.0 / w.max(h).max(1) as f32).min(10.0);
         let mut grid = div().flex().flex_col().gap_1().p_2().bg(rgb(BG)).rounded_md()
             .child(section("Mapped tiles"));
         match &proposal {
@@ -786,7 +790,7 @@ impl StudioApp {
         let source = div().flex().flex_col().gap_1().p_2().bg(rgb(BG)).rounded_md()
             .w(px((w as f32 * cell).max(160.0)))
             .child(section("Source drawing"))
-            .child(img(imp.preview.clone()).w_full().h(px(192.0)).object_fit(ObjectFit::Contain));
+            .child(img(imp.preview.clone()).w_full().h(px((h as f32 * cell).clamp(105.0, 192.0))).object_fit(ObjectFit::Contain));
         let apply = if proposal.is_ok() {
             primary("sk-imp-ok", "Use mapped tiles", OK).on_click(cx.listener(|this, _, _, cx| {
                 this.sketch_apply_import(cx);
@@ -803,9 +807,7 @@ impl StudioApp {
             .rounded_md()
             .border_1()
             .border_color(rgb(ACCENT))
-            .child(section(format!("IMPORT · {} → {}×{} cells, {} colours", imp.image.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), w, h, imp.clustered.palette.len())))
-            .child(div().text_xs().text_color(rgb(MUTED)).child("Map each colour of your drawing to a tile. Coloured blobs for spawn / goal / enemy / pickup become one marker each."))
-            .child(rows)
+            .child(sections.heading("Review import", format!("{} · {}×{} tiles", imp.image.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), w, h)))
             .child(div().flex().flex_wrap().items_start().gap_2().child(source).child(grid))
             .child(
                 div()
@@ -813,6 +815,18 @@ impl StudioApp {
                     .gap_1()
                     .flex_wrap()
                     .child(apply)
+                    .child(button("sk-imp-no", "Cancel", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                        this.sketch_clear_import(cx);
+                        cx.notify();
+                    }))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .flex_wrap()
+                    .child(section(format!("Map {} colours", imp.clustered.palette.len())))
                     .child(button("sk-imp-k-", "Fewer colours", MUTED).on_click(cx.listener(|this, _, _, cx| {
                         this.sketch_recluster(-1);
                         cx.notify();
@@ -820,12 +834,10 @@ impl StudioApp {
                     .child(button("sk-imp-k+", "More colours", MUTED).on_click(cx.listener(|this, _, _, cx| {
                         this.sketch_recluster(1);
                         cx.notify();
-                    })))
-                    .child(button("sk-imp-no", "Cancel", MUTED).on_click(cx.listener(|this, _, _, cx| {
-                        this.sketch_clear_import(cx);
-                        cx.notify();
                     }))),
             )
+            .child(div().text_xs().text_color(rgb(MUTED)).child("Map each colour to a tile. Connected spawn, goal, enemy and pickup blobs each become one marker."))
+            .child(rows)
     }
 }
 
