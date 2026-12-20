@@ -7,6 +7,7 @@ use super::{StudioApp, Tab};
 pub(super) mod sections;
 pub(in crate::app) mod draft_owner;
 mod drafts;
+pub(super) mod local_request;
 mod project_home;
 pub(super) mod request;
 use sections::Section;
@@ -28,6 +29,7 @@ impl LibraryItem {
 pub struct WorkspaceUi {
     pub(super) section: Section,
     request_focus: Option<request::Request>,
+    saved_local_request: Option<String>,
     share_key: Option<String>,
     share_epoch: u64,
     share_offer: Option<Offer>,
@@ -121,6 +123,7 @@ impl StudioApp {
             let cur = active.as_ref().map(|s| s.paths.root.clone());
             self.asset_index = Default::default();
             self.workspace_ui.request_focus = None;
+            self.workspace_ui.saved_local_request = None;
             self.workspace_ui.open_repository();
             self.reset_service_draft(cx);
             self.retire_workflow_controls();
@@ -171,7 +174,9 @@ impl StudioApp {
             self.workspace_ui.seen_root = cur;
             self.workspace_ui.draft_owner.bind(active.as_ref());
             self.refresh_lists();
+            let restore_local = saved.is_none();
             if let Some(saved)=saved { self.resume_draft(saved,cx); }
+            self.load_local_request(restore_local, cx);
         }
     }
 

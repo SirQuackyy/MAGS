@@ -474,6 +474,7 @@ impl StudioApp {
         let pinned_inspector = self.pinned_inspector(cx);
         let pin_control = self.pin_inspector_control(cx);
         let checkpoint = self.editor_checkpoint_label();
+        let draft_ticket = self.local_request_ticket(cx);
         let e = &mut self.editor;
         if main {
             if e.dock.snap.is_some() { e.refresh_snap(self.backend.studio().as_ref()); }
@@ -1100,7 +1101,18 @@ impl StudioApp {
                     } else { field };
                     field
                 })
-                .child(row().child(div().flex_1()).child(send));
+                .child(row().child(div().flex_1())
+                    .when_some(draft_ticket, |d, ticket| {
+                        d.child(crate::widgets::button("save-local-draft", "Save draft", crate::widgets::theme::MUTED)
+                            .tooltip(super::super::perf::tip("Save text and module notes on this computer"))
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                if w.is_window_active() && cx.active_window() == Some(w.window_handle())
+                                    && w.pending_input().is_none() {
+                                    s.run_cmd(palette::Cmd::SaveLocalDraft(ticket.clone()), cx);
+                                }
+                            })))
+                    })
+                    .child(send));
         } else {
             composer = composer.child(div().flex_1()).child(
                 row()

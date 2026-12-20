@@ -721,11 +721,15 @@ impl StudioApp {
             self.tab = Tab::Setup;
             return;
         };
-        self.quick_edit_owned(studio, text, cx);
+        self.quick_edit_owned(studio, text, None, cx);
     }
 
-    fn quick_edit_owned(&mut self, studio: Arc<studio_core::engine::Studio>, text: String, cx: &mut Context<Self>) {
-        self.backend.spawn("quick-edit", async move { studio.quick_edit(text).await.map(|_| ()) });
+    fn quick_edit_owned(&mut self, studio: Arc<studio_core::engine::Studio>, text: String, saved_draft: Option<String>, cx: &mut Context<Self>) {
+        self.backend.spawn("quick-edit", async move {
+            studio.clone().quick_edit(text).await?;
+            workspace::local_request::retire(&studio.db, saved_draft.as_deref());
+            Ok(())
+        });
         self.nav.filter = workflow::Filter::All;
         self.tab = Tab::Workflows;
         cx.notify();
@@ -781,12 +785,16 @@ impl StudioApp {
             self.tab = Tab::Setup;
             return;
         };
-        self.submit_owned(studio, text, labels, cx);
+        self.submit_owned(studio, text, labels, None, cx);
     }
 
-    fn submit_owned(&mut self, studio: Arc<studio_core::engine::Studio>, text: String, labels: Vec<String>, cx: &mut Context<Self>) {
+    fn submit_owned(&mut self, studio: Arc<studio_core::engine::Studio>, text: String, labels: Vec<String>, saved_draft: Option<String>, cx: &mut Context<Self>) {
         let refs = std::mem::take(&mut self.attachments);
-        self.backend.spawn("submit", async move { studio.submit_with_refs(text, labels, refs).await.map(|_| ()) });
+        self.backend.spawn("submit", async move {
+            studio.clone().submit_with_refs(text, labels, refs).await?;
+            workspace::local_request::retire(&studio.db, saved_draft.as_deref());
+            Ok(())
+        });
         cx.notify();
     }
 

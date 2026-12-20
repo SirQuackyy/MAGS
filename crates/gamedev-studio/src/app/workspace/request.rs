@@ -33,7 +33,7 @@ impl<T> PartialEq for Request<T> {
 }
 
 impl<T> Request<T> {
-    fn capture(owner: &Arc<T>, text: &str, composing: bool) -> Option<Self> {
+    pub(super) fn capture(owner: &Arc<T>, text: &str, composing: bool) -> Option<Self> {
         (!composing && !text.trim().is_empty()).then(|| Self {
             owner: Arc::downgrade(owner),
             stamp: Sha256::digest(text.as_bytes()).into(),

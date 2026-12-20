@@ -41,6 +41,7 @@ pub fn bind_keys(cx: &mut App) {
 pub enum Cmd {
     Editor(super::editor::shortcuts::Command),
     ResumeDraft(super::workspace::request::Request),
+    SaveLocalDraft(super::workspace::request::Request),
     Send,
     QuickEdit,
     Enqueue,
@@ -232,6 +233,16 @@ impl StudioApp {
             })
             .collect();
         if !query.trim().is_empty() {
+            if let Some(ticket) = self.local_request_ticket(cx) {
+                items.push(search::Item {
+                    kind: search::Kind::Action,
+                    label: "Save draft locally".into(),
+                    detail: "Keep request text and module notes on this computer".into(),
+                    keywords: "park unsent request composer prompt".into(),
+                    keys: String::new(),
+                    cmd: Cmd::SaveLocalDraft(ticket),
+                });
+            }
             if let Some(ticket) = self.request_visit(cx) {
                 items.push(search::Item {
                     kind: search::Kind::Action,
@@ -354,6 +365,7 @@ impl StudioApp {
         match cmd {
             Cmd::Editor(cmd) => self.editor_command(cmd, cx),
             Cmd::ResumeDraft(ticket) => self.queue_request_visit(ticket, cx),
+            Cmd::SaveLocalDraft(ticket) => self.save_local_request(ticket, cx),
             Cmd::Send | Cmd::QuickEdit | Cmd::Enqueue if studio.is_none() && self.editor_visible() => {
                 // A disconnected editor lab has no scheduler. Setup would start
                 // app-server discovery and discard the user's editing context.
@@ -384,7 +396,7 @@ impl StudioApp {
                 let Some(owner) = studio else { return };
                 self.nav.filter = super::workflow::Filter::All;
                 self.tab = Tab::Workflows;
-                self.submit_owned(owner, goal, vec![], cx);
+                self.submit_owned(owner, goal, vec![], self.saved_request_version(), cx);
                 self.prompt.update(cx, |p, _| p.text.clear());
                 self.nav.modules = Default::default();
                 self.nav.notes.clear();
@@ -392,11 +404,12 @@ impl StudioApp {
             Cmd::QuickEdit => {
                 self.prompt.update(cx, |p, _| p.text.clear());
                 let Some(owner) = studio else { return };
-                self.quick_edit_owned(owner, prompt_text, cx);
+                self.quick_edit_owned(owner, prompt_text, self.saved_request_version(), cx);
             }
             Cmd::Enqueue => {
                 let Some(owner) = studio else { return };
                 if self.enqueue_owned(&owner, self.draft_request(&prompt_text, cx), false, true) {
+                    super::workspace::local_request::retire(&owner.db, self.saved_request_version().as_deref());
                     self.nav.modules = Default::default();
                     self.nav.notes.clear();
                     self.prompt.update(cx, |p, _| p.text.clear());

@@ -108,6 +108,10 @@ impl StudioApp {
             .child(primary("send", if manual { "Plan workflow" } else { "Start request" }, ACCENT).on_click(cx.listener(|this, _, _, cx| this.run_cmd(Cmd::Send, cx))))
             .when(!manual && self.attachments.is_empty(), |d| d.child(command("quick", "Quick edit", Cmd::QuickEdit, cx)))
             .child(command("queue", "Save to backlog", Cmd::Enqueue, cx))
+            .when_some(self.local_request_ticket(cx), |d, ticket| {
+                d.child(command("save-local-draft", "Save draft", Cmd::SaveLocalDraft(ticket), cx)
+                    .tooltip(super::perf::tip("Save text and module notes on this computer")))
+            })
             .child(div().flex_1()).child(mic))
             .child(hint(if manual { "Select a step to edit its instructions. Move it earlier with ← or remove it with ×." } else if self.attachments.is_empty() {
                 "AI chooses relevant modules. Quick edit skips planning. Drop images here for reference."

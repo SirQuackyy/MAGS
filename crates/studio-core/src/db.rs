@@ -1331,6 +1331,14 @@ impl Db {
         self.with(|c| c.execute("DELETE FROM meta WHERE key=?1", [key]).map(|_| ()))
     }
 
+    /// Remove a meta value only when it still holds the supplied snapshot.
+    pub fn meta_delete_matching(&self, key: &str, expected: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute("DELETE FROM meta WHERE key=?1 AND value=?2", params![key, expected])
+                .map(|_| ())
+        })
+    }
+
     /// Progress rows newer than `after_id`: (id, ts, role, idea, message, percent).
     #[allow(clippy::type_complexity)]
     pub fn progress_since(&self, after_id: i64) -> Result<Vec<(i64, i64, String, Option<String>, String, Option<i64>)>> {
