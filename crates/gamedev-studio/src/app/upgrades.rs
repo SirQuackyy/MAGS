@@ -3,14 +3,16 @@
 //! changelog links, queue on the backlog or run now) and the studio's own pins (report only,
 //! with a PR-ready patch for gltfpack). Every run works in a worktree; you Review and Apply.
 
-use super::StudioApp;
+use super::{editor::PreviewScope, StudioApp};
 use crate::backend::deps::{self as bd, DepsUi};
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
 use gpui::{div, prelude::*, rgb, Context, Div, Entity, SharedString};
 use std::collections::BTreeSet;
+use std::sync::{Arc, Weak};
 use std::time::Instant;
 use studio_core::deps_update::{BumpKind, DependencyUpdate, DepsCheck, MaintenanceSettings, PinStatus};
 use studio_core::engine::upgrade::DepsRun;
+use studio_core::engine::Studio;
 use studio_core::upgrade::{self as up, UpgradeReport};
 
 struct Snapshot {
@@ -27,12 +29,23 @@ pub struct UpgradesUi {
     version: Entity<TextInput>,
     selected: BTreeSet<String>,
     show_skipped: bool,
+    owner: Weak<Studio>,
     cache: Option<(Instant, Snapshot)>,
+    dock_report: Option<String>,
+    dock_update: Option<String>,
 }
 
 impl UpgradesUi {
     pub fn new(cx: &mut Context<StudioApp>) -> Self {
-        Self { version: cx.new(|cx| TextInput::new(cx, "Editor version to install, e.g. 6000.7.0f1", false)), selected: BTreeSet::new(), show_skipped: false, cache: None }
+        Self {
+            version: cx.new(|cx| TextInput::new(cx, "Editor version to install, e.g. 6000.7.0f1", false)),
+            selected: BTreeSet::new(),
+            show_skipped: false,
+            owner: Weak::new(),
+            cache: None,
+            dock_report: None,
+            dock_update: None,
+        }
     }
 }
 
@@ -58,9 +71,18 @@ pub fn newer_editors(installed: &[toolchain_manager::UnityEditor], project: Opti
 
 impl StudioApp {
     fn upgrades_snapshot(&mut self, force: bool) -> Option<&Snapshot> {
+        let s = self.backend.studio()?;
+        let owner = Arc::downgrade(&s);
+        if !self.upgrades_ui.owner.ptr_eq(&owner) {
+            self.upgrades_ui.owner = owner;
+            self.upgrades_ui.cache = None;
+            self.upgrades_ui.selected.clear();
+            self.upgrades_ui.show_skipped = false;
+            self.upgrades_ui.dock_report = None;
+            self.upgrades_ui.dock_update = None;
+        }
         let stale = self.upgrades_ui.cache.as_ref().is_none_or(|(t, _)| t.elapsed().as_millis() > 1500);
         if force || stale {
-            let s = self.backend.studio()?;
             let reports = s.upgrade_reports();
             let runs = s.dependency_runs();
             let running = reports.iter().filter(|r| s.upgrade_running(&r.idea)).map(|r| r.idea.clone()).collect();
@@ -77,6 +99,120 @@ impl StudioApp {
             self.upgrades_ui.cache = Some((Instant::now(), snap));
         }
         self.upgrades_ui.cache.as_ref().map(|(_, s)| s)
+    }
+
+    fn upgrades_dock_snapshot(&self) -> Option<&Snapshot> {
+        let studio = self.backend.studio()?;
+        if !self.upgrades_ui.owner.ptr_eq(&Arc::downgrade(&studio)) {
+            return None;
+        }
+        self.upgrades_ui.cache.as_ref().map(|(_, snapshot)| snapshot)
+    }
+
+    pub(in crate::app) fn upgrades_dock_preview(
+        &self,
+        scope: &PreviewScope,
+        cx: &Context<Self>,
+    ) -> Div {
+        let mut panel = div().flex().flex_col().gap_2();
+        let Some(snapshot) = self.upgrades_dock_snapshot() else {
+            return panel.child(muted("Open Upgrades controls to load this project’s reports."));
+        };
+        panel = panel.child(muted(match &snapshot.project_version {
+            Some(version) => format!("Unity {version} · Last loaded project version"),
+            None => "Project has no recorded Unity version".into(),
+        }));
+        panel = panel.child(section("Editor migration reports"));
+        let reports = &snapshot.reports[..snapshot.reports.len().min(5)];
+        if reports.is_empty() {
+            panel = panel.child(muted("No recorded migrations."));
+        }
+        let active_report = reports
+            .iter()
+            .find(|r| self.upgrades_ui.dock_report.as_ref() == Some(&r.idea))
+            .or_else(|| reports.first());
+        for (index, report) in reports.iter().enumerate() {
+            let expected = report.clone();
+            let scope = scope.clone();
+            let active = active_report.is_some_and(|r| r.idea == report.idea);
+            panel = panel.child(button(
+                SharedString::from(format!("upgrades-dock-report-{index}")),
+                format!("{} → {}", report.from, report.to),
+                if active { ACCENT } else { MUTED },
+            ).truncate().on_click(cx.listener(move |app, _, w, cx| {
+                if scope.current(app, w, cx)
+                    && app.upgrades_dock_snapshot().is_some_and(|s| s.reports.contains(&expected))
+                {
+                    app.upgrades_ui.dock_report = Some(expected.idea.clone());
+                    cx.notify();
+                }
+            })));
+        }
+        if let Some(report) = active_report {
+            panel = panel.child(muted(report.headline()));
+            if snapshot.merged.contains(&report.idea) {
+                panel = panel.child(muted("Applied at last observation"));
+            } else if !snapshot.running.contains(&report.idea)
+                && !matches!(report.stage.as_str(), "ready" | "failed")
+            {
+                panel = panel.child(muted("Run was interrupted at last observation"));
+            }
+            panel = panel.child(muted(format!(
+                "{} package changes · {} tracked files changed by the Editor",
+                report.packages.len(), report.editor_changes.total()
+            )));
+            for package in report.packages.iter().take(5) {
+                panel = panel.child(muted(format!("{} {} → {}", package.name, package.from, package.to)));
+            }
+            if report.packages.len() > 5 {
+                panel = panel.child(muted("Open controls for the full migration report."));
+            }
+        }
+
+        panel = panel.child(section("Dependency candidates"));
+        let Some(check) = &snapshot.check else {
+            return panel.child(muted("No saved dependency check."));
+        };
+        panel = panel.child(muted(format!("Saved check for Unity {} · {}", check.editor_version, check.headline())));
+        if snapshot.project_version.as_ref().is_some_and(|v| v != &check.editor_version) {
+            panel = panel.child(muted("Check used a different Editor version."));
+        }
+        if !check.skipped.is_empty() || !check.errors.is_empty() {
+            panel = panel.child(muted(format!("{} skipped · {} check errors", check.skipped.len(), check.errors.len())));
+        }
+        let updates = &check.updates[..check.updates.len().min(8)];
+        let active_update = updates
+            .iter()
+            .find(|u| self.upgrades_ui.dock_update.as_ref() == Some(&u.id))
+            .or_else(|| updates.first());
+        for (index, update) in updates.iter().enumerate() {
+            let expected = update.clone();
+            let checked_ms = check.checked_ms;
+            let scope = scope.clone();
+            let active = active_update.is_some_and(|u| u.id == update.id);
+            panel = panel.child(button(
+                SharedString::from(format!("upgrades-dock-dependency-{index}")),
+                update.name.clone(),
+                if active { ACCENT } else { MUTED },
+            ).truncate().on_click(cx.listener(move |app, _, w, cx| {
+                if scope.current(app, w, cx)
+                    && app.upgrades_dock_snapshot().and_then(|s| s.check.as_ref()).is_some_and(|check| {
+                        check.checked_ms == checked_ms && check.updates.contains(&expected)
+                    })
+                {
+                    app.upgrades_ui.dock_update = Some(expected.id.clone());
+                    cx.notify();
+                }
+            })));
+        }
+        if let Some(update) = active_update {
+            panel = panel.child(muted(update.summary()))
+                .child(muted(format!("{} · {}", update.file, if update.auto { "Safe candidate" } else { "Manual review" })));
+        }
+        if check.updates.len() > 8 {
+            panel = panel.child(muted("Open controls for all dependency candidates."));
+        }
+        panel
     }
 
     /// Review / Apply / Discard for an upgrade or update idea.
