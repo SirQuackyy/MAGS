@@ -4,6 +4,8 @@
 //! intact + fractured prefab pair). Agents use `ragdoll_build`, `cloth_setup`, `fracture_mesh`
 //! and `destructible_build`.
 
+mod geometry;
+
 use super::{workspace::draft_owner::{Owner, ProjectAction}, StudioApp};
 use crate::widgets::{button, primary, theme::*, TextInput};
 use anyhow::{bail, Context as _, Result};
@@ -34,9 +36,11 @@ pub struct PhysicsFxUi {
     status: Option<(bool, String)>,
     destruction_preview: Option<DestructionPreview>,
     selected_chunk: usize,
+    geometry: Option<geometry::Comparison>,
+    geometry_angle: usize,
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct DestructionPreview {
     intact: String,
     fractured: String,
@@ -98,6 +102,8 @@ impl PhysicsFxUi {
             status: None,
             destruction_preview: None,
             selected_chunk: 0,
+            geometry: None,
+            geometry_angle: 0,
         }
     }
 }
@@ -300,6 +306,8 @@ impl StudioApp {
         self.physfx.status = None;
         self.physfx.destruction_preview = None;
         self.physfx.selected_chunk = 0;
+        self.physfx.geometry = None;
+        self.physfx.geometry_angle = 0;
         self.physfx.pending.insert(root.clone(), "Reading prefab plan…");
         let work_root = root.clone();
         self.env_bg(async move {
@@ -318,10 +326,44 @@ impl StudioApp {
         });
     }
 
+    fn physfx_compare_geometry(&mut self, project: ProjectAction, cx: &mut Context<Self>) {
+        let Some(studio) = project.resolve(self) else { return };
+        let root = studio.paths.root.clone();
+        if self.physfx.pending.contains_key(&root) {
+            return;
+        }
+        let Some(plan) = self.physfx.destruction_preview.as_ref()
+            .filter(|plan| plan.matches_draft(&self.physfx, cx)).cloned() else { return };
+        let work_root = root.clone();
+        let expected = plan.clone();
+        self.physfx.status = None;
+        self.physfx.geometry = None;
+        self.physfx.geometry_angle = 0;
+        self.physfx.pending.insert(root.clone(), "Rendering model comparison…");
+        self.env_bg(async move {
+            tokio::task::spawn_blocking(move || geometry::Comparison::load(&work_root, &plan)).await?
+        }, cx, move |app, result, cx| {
+            app.physfx.pending.remove(&root);
+            if project.resolve(app).is_none() || !app.physfx.owner.owns(Some(&studio)) {
+                return;
+            }
+            if !app.physfx.destruction_preview.as_ref()
+                .is_some_and(|current| current == &expected && current.matches_draft(&app.physfx, cx))
+            {
+                return;
+            }
+            match result {
+                Ok(comparison) => app.physfx.geometry = Some(comparison),
+                Err(error) => app.physfx.status = Some((false, format!("{error:#}"))),
+            }
+        });
+    }
+
     fn physfx_destructible(&mut self, project: ProjectAction, cx: &mut Context<Self>) {
         let Some(studio) = project.resolve(self) else { return };
         if self.physfx.pending.contains_key(&studio.paths.root) { return; }
         let Some(preview) = self.physfx.destruction_preview.take() else { return };
+        self.physfx.geometry = None;
         if !preview.matches_draft(&self.physfx, cx) {
             self.physfx.status = Some((false, "Inputs changed. Preview the prefab plan before building.".into()));
             return;
@@ -374,6 +416,7 @@ impl StudioApp {
         let setup_cloth = run_button("pf-cloth", "Set up cloth", OK, Self::physfx_cloth);
         let fracture = run_button("pf-frac", "Start Blender fracture", ACCENT, Self::physfx_fracture);
         let plan = run_button("pf-dest-plan", "Preview prefab plan", ACCENT, Self::physfx_preview_destruction);
+        let compare = run_button("pf-geometry", "Compare models", ACCENT, Self::physfx_compare_geometry);
         let destructible = run_button("pf-dest", "Build destructible prefabs", OK, Self::physfx_destructible);
         let toggle = |id: SharedString, label: String, on: bool| button(id, label, if on { ACCENT } else { MUTED });
 
@@ -472,6 +515,31 @@ impl StudioApp {
                 )))
                 .child(div().text_xs().text_color(rgb(MUTED)).child(format!("Center {x:.3}, {y:.3}, {z:.3}"))))
         });
+        let model_comparison = preview.and_then(|_| ui.geometry.as_ref()).map(|comparison| {
+            let angle = ui.geometry_angle;
+            let orbit = |cx: &mut Context<Self>, id, label, next| {
+                button(id, label, ACCENT).on_click(cx.listener(move |app, _, _, cx| {
+                    if app.physfx.geometry.is_some() {
+                        app.physfx.geometry_angle = next;
+                        cx.notify();
+                    }
+                }))
+            };
+            let tile = |title, image: std::sync::Arc<gpui::RenderImage>| {
+                div().flex_1().min_w_0().flex().flex_col().gap_1()
+                    .child(div().text_xs().text_color(rgb(TEXT)).child(title))
+                    .child(gpui::img(image).w_full().h(px(128.)).object_fit(gpui::ObjectFit::Contain))
+            };
+            div().p_2().rounded_md().bg(rgb(BG)).flex().flex_col().gap_1()
+                .child(div().flex().flex_wrap().items_center().gap_1()
+                    .child(orbit(cx, "pf-orbit-prev", "Orbit left", (angle + geometry::ANGLES.len() - 1) % geometry::ANGLES.len()))
+                    .child(div().text_xs().text_color(rgb(TEXT)).child(format!("{}°", geometry::ANGLES[angle])))
+                    .child(orbit(cx, "pf-orbit-next", "Orbit right", (angle + 1) % geometry::ANGLES.len())))
+                .child(div().text_xs().text_color(rgb(MUTED)).child("Model geometry · Matched camera · Fractured wireframe"))
+                .child(div().flex().gap_2()
+                    .child(tile("Intact", comparison.intact[angle].clone()))
+                    .child(tile("Fractured", comparison.fractured[angle].clone())))
+        });
         let destruction = div()
             .flex()
             .flex_col()
@@ -501,6 +569,8 @@ impl StudioApp {
                 };
                 panel.child(div().text_xs().text_color(rgb(ACCENT)).child(mass))
                     .children(chunk_detail)
+                    .child(compare)
+                    .children(model_comparison)
                     .child(destructible)
             })
             .child(div().text_xs().text_color(rgb(MUTED)).child("Use the Physics FX starter kit. Keep the reviewed chunk metadata next to the accepted FBX for volume-based masses."));
