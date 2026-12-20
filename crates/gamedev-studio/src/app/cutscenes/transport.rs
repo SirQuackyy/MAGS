@@ -686,7 +686,7 @@ impl StudioApp {
         let mut details = if let Some(mark) = camera_key {
             t.key_card(plan, mark, cx)
         } else if let Some(cue) = &trigger {
-            t.trigger_card(cue, plan, epoch, cx)
+            t.trigger_card(cue, plan, epoch.clone(), cx)
         } else {
             div()
                 .flex()
