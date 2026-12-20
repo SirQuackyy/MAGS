@@ -65,7 +65,7 @@ pub(super) fn panel(
         panel = panel.child(link(
             scope,
             format!("{prefix}{name}"),
-            format!("Inspect {id} in {}", routes::title(scope.tab)),
+            routes::tool_hint(scope.tab, id),
             Command::Locate(scope.tab, id),
             id,
             cx,

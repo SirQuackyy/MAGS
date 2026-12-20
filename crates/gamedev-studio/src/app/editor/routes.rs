@@ -64,6 +64,31 @@ pub(in crate::app) fn lookup(id: &str) -> Option<(Tab, &'static str)> {
     })
 }
 
+// Static review prompts are guidance only. They cannot grant access, load
+// project data or create a result. Normalize once for search as the user types.
+struct ReviewGuide {
+    text: &'static str,
+    terms: String,
+}
+
+static GUIDES: LazyLock<std::collections::HashMap<&str, ReviewGuide>> = LazyLock::new(|| {
+    include_str!("tool-review.tsv")
+        .lines()
+        .map(|row| {
+            let (id, text) = row.split_once('\t').expect("tool review row");
+            (id, ReviewGuide { text, terms: text.to_lowercase() })
+        })
+        .collect()
+});
+
+pub(super) fn review_tip(id: &str) -> &'static str {
+    GUIDES.get(id).map_or("", |guide| guide.text)
+}
+
+pub(super) fn tool_hint(tab: Tab, id: &str) -> String {
+    format!("{} · Inspect {id}\n{}", title(tab), review_tip(id))
+}
+
 fn aliases(id: &str) -> &'static str {
     match id {
         "lighting_bake" => "lightmap lightmaps global illumination bake gi",
@@ -108,18 +133,29 @@ pub(in crate::app) fn locations(query: &str) -> Vec<search::Item> {
                     aliases(id),
                     if r.tab == Tab::Workspace { "projects" } else { "" }
                 );
-                if !q
-                    .split_whitespace()
-                    .all(|word| id.contains(word) || readable.contains(word))
-                {
-                    return None;
-                }
+                let direct = q.split_whitespace().all(|w| id.contains(w) || readable.contains(w));
                 let title = title(r.tab);
+                let (keywords, detail) = if direct {
+                    (readable, format!("Open {}  /  {title}", r.group))
+                } else {
+                    // A partial result term must start a word. Short abbreviations
+                    // still work via names and aliases without flooding the picker.
+                    let guide = GUIDES.get(id)?;
+                    let matches = q.split_whitespace().all(|w| {
+                        id.contains(w) || readable.contains(w)
+                            || (w.len() >= 3 && guide.terms.split(|c: char| !c.is_alphanumeric())
+                                .any(|term| term.starts_with(w)))
+                    });
+                    if !matches {
+                        return None;
+                    }
+                    (format!("{readable} {}", guide.terms), format!("{title} · {}", guide.text))
+                };
                 Some(search::Item {
                     kind: search::Kind::Tab,
                     label: id.into(),
-                    detail: format!("Open {}  /  {title}", r.group),
-                    keywords: readable,
+                    detail,
+                    keywords,
                     keys: String::new(),
                     cmd: palette::Cmd::Editor(Command::Locate(r.tab, id)),
                 })
@@ -293,10 +329,7 @@ pub(super) fn rail(
                     .hover(|d| d.bg(rgb(0x374767)))
                     .child(label(if group == "Favorites" { "★" } else { "↗" }))
                     .child(div().min_w_0().truncate().child(name.replace('_', " ")))
-                    .tooltip(crate::app::perf::tip(format!(
-                        "{} · Inspect {name}",
-                        title(target)
-                    )))
+                    .tooltip(crate::app::perf::tip(tool_hint(target, name)))
                     .on_click(cx.listener(move |app, _, w, cx| {
                         w.focus(&app.pane_focus(w), cx);
                         app.editor_command(Command::Locate(target, name), cx);
@@ -394,6 +427,42 @@ pub(super) fn rail(
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+    #[test]
+    fn every_registered_tool_has_a_unique_review_prompt() {
+        let ids: BTreeSet<_> = ROUTES.iter().flat_map(|r| r.tools.split_ascii_whitespace()).collect();
+        assert_eq!(ids, GUIDES.keys().copied().collect());
+        assert_eq!(ids.len(), include_str!("tool-review.tsv").lines().count());
+        let mut text = BTreeSet::new();
+        for id in ids {
+            let tip = review_tip(id);
+            assert!(tip.ends_with('.') && tip.len() <= 96 && !tip.contains('\t'), "{id}");
+            assert!(text.insert(tip), "{id}");
+            assert!(tool_hint(lookup(id).unwrap().0, id).ends_with(tip));
+        }
+        assert_eq!(review_tip("removed-tool"), "");
+    }
+
+    #[test]
+    fn result_words_find_tools_without_dispatching_or_hiding_aliases() {
+        for (phrase, id) in [
+            ("clipped subtitle", "l10n_visual_qa"),
+            ("loop seam camera angles", "animation_contact_sheet_renderer"),
+            ("foley abrupt tails", "sfx_generate"),
+            ("lightmap estimated cost", "lighting_bake"),
+            ("joint weights", "mesh_budget_and_rig_auditor"),
+            ("missing assertions", "coverage_gaps"),
+        ] {
+            let (tab, name) = lookup(id).unwrap();
+            let items = locations(phrase);
+            let hits = search::rank(&items, phrase, 6, 24);
+            let first = &hits.first().expect(phrase).item;
+            assert_eq!(first.cmd, palette::Cmd::Editor(Command::Locate(tab, name)), "{phrase}");
+            assert!(first.detail.contains(review_tip(id)));
+        }
+        assert!(!locations("ipped subtitle").iter().any(|h| h.label == "l10n_visual_qa"));
+        assert!(locations("clipped nonexistentword").is_empty());
+    }
+
     #[test]
     fn workspace_editor_title_keeps_legacy_name_and_route() {
         assert_eq!(title(Tab::Workspace), "Workspace");

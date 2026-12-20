@@ -123,6 +123,16 @@ fn reference(
                 })),
             cx,
         ))
+        .child(
+            div()
+                .flex_none()
+                .min_w_0()
+                .border_l_2()
+                .border_color(rgb(0x477bea))
+                .pl_2()
+                .child(label("What to check"))
+                .child(routes::review_tip(name)),
+        )
         .child(form::panel(app, spec, cx))
         .child(field("Required", spec.required))
         .when(spec.optional != "-", |d| {
@@ -424,7 +434,7 @@ impl StudioApp {
                             .child(id.replace('_', " ")),
                     )
                     .child(if active { "⌃" } else { "›" })
-                    .tooltip(crate::app::perf::tip(format!("Inspect {id}")))
+                    .tooltip(crate::app::perf::tip(routes::tool_hint(tab, id)))
                     .on_click(cx.listener(move |s, _, w, cx| {
                         if s.tab != tab {
                             return;
