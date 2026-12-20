@@ -192,17 +192,17 @@ pub fn filter(all: &[Entry], query: &str) -> Vec<Entry> {
 
 impl StudioApp {
     pub(super) fn reset_palette_selection(&mut self) {
-        self.palette_sel = Some(0);
+        self.palette_sel = (!self.palette_query.trim().is_empty()).then_some(0);
         self.palette_scroll.scroll_to_item(0);
     }
 
     pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette_open = !self.palette_open;
         self.bind_palette_batch();
-        self.reset_palette_selection();
         if self.palette_open {
             self.refresh_asset_index(cx);
             self.palette_query.clear();
+            self.reset_palette_selection();
             self.palette_input.update(cx, |i, _| i.text.clear());
             let fh = self.palette_input.read(cx).focus_handle();
             window.focus(&fh, cx);
