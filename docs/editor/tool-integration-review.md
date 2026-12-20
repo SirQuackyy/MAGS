@@ -642,7 +642,7 @@ Start from build profile or platform. Keep scene list, artifacts and build histo
 
 Start from capture, clip or store target. Keep crop guides and storefront previews in view. Inspector covers dimensions, regions and export formats.
 
-The desktop stages post-processed cuts, GIFs, screenshots and store images with one review entry per file, then explicitly exports the verified batch into Marketing. The paired dock opens an individual staged result in Review beside Scene. Continue to `licenses` or `release`. P273 passed the desktop suite. Native crop selection and live Unity recording acceptance remain open.
+The desktop stages post-processed cuts, GIFs, screenshots and store images with one review entry per file, then explicitly exports the verified batch into Marketing. The paired dock opens an individual staged result in Review beside Scene. Continue to `licenses` or `release`. P277 used signed macOS input to send a selected Project image to the Store images controls, stage both target sizes, inspect the second crop with the saved Scene and Build Profiles visible, and return with Escape. Live Unity recording acceptance remains open.
 
 #### Game CI · `game-ci`
 
