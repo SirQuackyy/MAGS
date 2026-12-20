@@ -4,7 +4,7 @@
 //! decimated by the 3D agent's `blender_batch decimate_lods` recipe instead (`<name>_LOD0..n`
 //! meshes inside one FBX, which Unity turns into a LODGroup on import).
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
@@ -54,6 +54,25 @@ pub fn gltfpack_lod_args(input: &Path, output: &Path, ratio: f64, compression_mo
     a
 }
 
+#[path = "lod_review.rs"]
+mod review;
+pub use review::LodReview;
+
+async fn pack(exe: &Path, output: &Path, args: &[String]) -> Result<()> {
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        studio_proc::tokio_command(exe).args(args).kill_on_drop(true).output(),
+    )
+    .await
+    .context("gltfpack timed out")??;
+    ensure!(
+        result.status.success() && output.is_file(),
+        "gltfpack failed: {}",
+        String::from_utf8_lossy(&result.stderr).lines().last().unwrap_or_default()
+    );
+    Ok(())
+}
+
 /// Run gltfpack for every LOD of `rel` (a project-relative `.glb`/`.gltf`). Existing LOD files
 /// are never overwritten. Returns the written project-relative paths.
 pub async fn generate_gltf_lods(project: &Path, rel: &str, compression_mode: &str) -> Result<Vec<String>> {
@@ -72,10 +91,9 @@ pub async fn generate_gltf_lods(project: &Path, rel: &str, compression_mode: &st
             bail!("`{out_rel}` already exists — delete it first to regenerate");
         }
         let args = gltfpack_lod_args(&input, &out, ratio, compression_mode);
-        let res = tokio::time::timeout(std::time::Duration::from_secs(300), studio_proc::tokio_command(&exe).args(&args).output()).await.context("gltfpack timed out")??;
-        if !res.status.success() || !out.is_file() {
+        if let Err(error) = pack(&exe, &out, &args).await {
             let _ = std::fs::remove_file(&out);
-            bail!("gltfpack failed for LOD ratio {ratio}: {}", String::from_utf8_lossy(&res.stderr).lines().last().unwrap_or_default());
+            return Err(error);
         }
         written.push(out_rel);
     }

@@ -4090,6 +4090,25 @@ impl StudioApp {
         }
     }
 
+    pub(in crate::app) fn dismiss_saved_capture(
+        &mut self,
+        assets: &[studio_core::tool_preview::Asset],
+        cx: &mut Context<Self>,
+    ) {
+        let browser = &mut self.editor.outputs;
+        if !browser.tool_set || !browser.chosen.as_ref().is_some_and(|item| {
+            assets.iter().any(|asset| {
+                item.rel == asset.relative && item.expected_sha.as_ref() == Some(&asset.sha256)
+            })
+        }) {
+            return;
+        }
+        if self.tab == Tab::Review {
+            self.tab = browser.return_tab();
+        }
+        browser.close(cx);
+    }
+
     pub(in crate::app) fn inspect_golden_view(
         &mut self,
         run_id: &str,

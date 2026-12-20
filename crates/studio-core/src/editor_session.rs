@@ -296,6 +296,7 @@ impl EditorSession {
                 "lighting_probes" => 300,
                 "lighting_snapshot" | "lighting_apply_reviewed" | "lighting_restore_reviewed" => 180,
                 "import_fix" => 900,
+                "lod_group_create_reviewed" => 300,
                 "data_table_reviewed" => 300,
                 "sprite_sheet_install_role_reviewed" => 90,
                 "play_mode" => 45,

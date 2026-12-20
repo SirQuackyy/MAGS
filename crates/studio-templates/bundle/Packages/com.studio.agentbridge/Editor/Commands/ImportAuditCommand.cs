@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
+using UnityEditor.AssetImporters;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -68,11 +69,14 @@ namespace Studio.AgentBridge
                     count++;
                 }
             }
-            foreach (string path in Collect(roots, paths, "t:Model"))
+            foreach (string path in CollectModels(roots, paths))
             {
                 if (count >= limit) { truncated = true; break; }
-                if (!(AssetImporter.GetAtPath(path) is ModelImporter mi)) continue;
-                models.Add(Model(mi, path));
+                var importer = AssetImporter.GetAtPath(path);
+                var root = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                if (root == null || !(importer is ModelImporter || (importer is ScriptedImporter && IsGltf(path))))
+                    continue;
+                models.Add(Model(importer as ModelImporter, path, root));
                 count++;
             }
 
@@ -105,6 +109,24 @@ namespace Studio.AgentBridge
                 if (p.Contains("/Editor/") || p.Contains("/_Unused/")) continue;
                 if (seen.Add(p)) yield return p;
             }
+        }
+
+        static bool IsGltf(string path)
+        {
+            string extension = Path.GetExtension(path);
+            return string.Equals(extension, ".glb", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(extension, ".gltf", StringComparison.OrdinalIgnoreCase);
+        }
+
+        static IEnumerable<string> CollectModels(List<string> roots, string[] paths)
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string path in Collect(roots, paths, "t:Model"))
+                if (seen.Add(path)) yield return path;
+            if (paths != null && paths.Length > 0) yield break;
+            // Imported glTF scenes are scripted-importer GameObjects, not ModelImporter assets.
+            foreach (string path in Collect(roots, null, "t:GameObject"))
+                if (IsGltf(path) && seen.Add(path)) yield return path;
         }
 
         static long FileBytes(string path)
@@ -167,7 +189,7 @@ namespace Studio.AgentBridge
             };
         }
 
-        static JObject Model(ModelImporter mi, string path)
+        static JObject Model(ModelImporter mi, string path, GameObject root)
         {
             long triangles = 0, vertices = 0;
             int meshes = 0, uvChannels = 0, blendShapes = 0;
@@ -176,7 +198,8 @@ namespace Studio.AgentBridge
                 if (!(o is Mesh m)) continue;
                 meshes++;
                 vertices += m.vertexCount;
-                for (int i = 0; i < m.subMeshCount; i++) triangles += m.GetIndexCount(i) / 3;
+                for (int i = 0; i < m.subMeshCount; i++)
+                    if (m.GetTopology(i) == MeshTopology.Triangles) triangles += m.GetIndexCount(i) / 3;
                 blendShapes += m.blendShapeCount;
                 int uv = 0;
                 for (int c = 0; c < 8; c++)
@@ -185,9 +208,8 @@ namespace Studio.AgentBridge
                 }
                 uvChannels = Math.Max(uvChannels, uv);
             }
-            var root = AssetDatabase.LoadAssetAtPath<GameObject>(path);
-            bool skinned = root != null && root.GetComponentInChildren<SkinnedMeshRenderer>(true) != null;
-            bool lod = root != null && root.GetComponentInChildren<LODGroup>(true) != null;
+            bool skinned = root.GetComponentInChildren<SkinnedMeshRenderer>(true) != null;
+            bool lod = root.GetComponentInChildren<LODGroup>(true) != null;
             if (!lod)
             {
                 // a LODGroup prefab made by lod_group_create next to the model
@@ -201,8 +223,8 @@ namespace Studio.AgentBridge
                 ["triangles"] = triangles,
                 ["vertices"] = vertices,
                 ["meshes"] = meshes,
-                ["readable"] = mi.isReadable,
-                ["meshCompression"] = mi.meshCompression.ToString(),
+                ["readable"] = mi != null && mi.isReadable,
+                ["meshCompression"] = mi == null ? "" : mi.meshCompression.ToString(),
                 ["uvChannels"] = uvChannels,
                 ["blendShapes"] = blendShapes,
                 ["skinned"] = skinned,

@@ -21,7 +21,7 @@ use studio_core::events::Level;
 use studio_core::perf::fmt_bytes;
 use studio_core::size_audit::addressables::{self, AddrReport};
 use studio_core::size_audit::build_report::{self, BuildSizeReport, SizeDelta};
-use studio_core::size_audit::lod::{self, LodPlan};
+use studio_core::size_audit::lod::{self, LodPlan, LodReview};
 use studio_core::size_audit::{self, ImportData, ImportFix, JournalEntry, Platform, SizeFinding};
 use studio_core::unity::{CallOptions, UnityBridge};
 
@@ -47,6 +47,8 @@ pub(super) struct SizeUi {
     audited: Option<String>,
     error: Option<String>,
     confirm: Option<Arc<ImportReview>>,
+    lod_review: Option<Arc<LodReview>>,
+    lod_result: Option<(String, Vec<PathBuf>)>,
     build: Option<(Instant, Arc<BuildView>)>,
     owner: Owner<Studio>,
     activation: Arc<()>,
@@ -61,6 +63,8 @@ impl Default for SizeUi {
             audited: None,
             error: None,
             confirm: None,
+            lod_review: None,
+            lod_result: None,
             build: None,
             owner: Owner::default(),
             activation: Arc::default(),
@@ -93,6 +97,8 @@ impl SizeUi {
         self.findings = None;
         self.audited = None;
         self.confirm = None;
+        self.lod_review = None;
+        self.lod_result = None;
         self.error = None;
     }
 }
@@ -159,7 +165,7 @@ async fn make_lods(project: PathBuf, editor: Option<PathBuf>, rel: String, mode:
     let written = lod::generate_gltf_lods(&project, &rel, &mode).await?;
     let bridge = UnityBridge::new(&project, editor);
     if !bridge.is_online() {
-        return Ok(format!("wrote {} — open Unity and run Generate LODs again to build the LODGroup prefab", written.join(", ")));
+        return Ok(format!("Wrote {}. Open Unity and assemble these levels into an LODGroup prefab.", written.join(", ")));
     }
     // import the new files, then build the prefab
     let _ = bridge.call_live("compile", json!({}), &opts(600)).await;
@@ -169,6 +175,37 @@ async fn make_lods(project: PathBuf, editor: Option<PathBuf>, rel: String, mode:
     lods.extend(written);
     bridge.call_live("lod_group_create", json!({"lods": lods, "output": prefab, "heights": lod::HEIGHTS}), &opts(300)).await?.into_result()?;
     Ok(format!("created {prefab} (LOD0 + {} simplified levels)", lods.len() - 1))
+}
+
+async fn publish_lods(project: PathBuf, review: Arc<LodReview>) -> Result<(String, Vec<PathBuf>)> {
+    let session = EditorSession::attach(&project).await?;
+    if !session.supports("lod_group_create_reviewed") {
+        bail!("Update AgentBridge to apply reviewed LODs from MAGS.");
+    }
+    session.reconcile_pending_writes()?;
+    if session.validate()?.is_playing {
+        bail!("Stop Play Mode before applying reviewed LODs.");
+    }
+    review.publish_variants()?;
+    let names: Vec<_> = review.targets().map(|(path, _)| path).collect();
+    let hashes: Vec<_> = review.targets().map(|(_, hash)| hash).collect();
+    let result = session.request("lod_group_create_reviewed", json!({
+        "lods": names, "output": review.prefab, "heights": lod::HEIGHTS, "sha256": hashes,
+    })).await.with_context(|| format!(
+        "Variant files were published. Check {} and the Unity command receipt before trying again",
+        review.prefab
+    ))?;
+    let levels = result["lods"].as_array().filter(|levels|
+        levels.len() == names.len() && levels.iter().zip(lod::HEIGHTS).all(|(level, height)|
+            level["renderers"].as_u64().is_some_and(|count| count > 0)
+                && level["height"].as_f64().is_some_and(|actual| (actual - height).abs() < 0.0001)
+        )
+    );
+    if result["prefab"] != review.prefab || levels.is_none() {
+        bail!("Prefab receipt could not be verified. Check {} in Unity before trying again.", review.prefab);
+    }
+    let paths = names.into_iter().chain([review.prefab.as_str()]).map(PathBuf::from).collect();
+    Ok((format!("Created {} · LOD0, LOD1 and LOD2", review.prefab), paths))
 }
 
 fn bar(frac: f64, color: u32) -> gpui::Div {
@@ -284,6 +321,7 @@ impl StudioApp {
         }
         self.size_ui.findings = None;
         self.size_ui.audited = None;
+        self.size_clear_lod_review(cx);
         let platform = self.size_ui.platform;
         let work = audit(studio.paths.root.clone(), studio.config().unity.editor_path.clone(), platform);
         self.size_spawn(&studio, "Auditing import settings…", work, move |app, (data, findings), _| {
@@ -297,6 +335,12 @@ impl StudioApp {
         }, cx);
     }
 
+    fn size_clear_lod_review(&mut self, cx: &mut Context<Self>) {
+        if let Some(review) = self.size_ui.lod_review.take() {
+            self.dismiss_saved_capture(&review.previews(), cx);
+        }
+    }
+
     fn size_review_fixes(&mut self, findings: &Arc<Vec<SizeFinding>>, label: String, fixes: Vec<ImportFix>, cx: &mut Context<Self>) -> bool {
         let Some(studio) = self.size_owner() else { return false };
         if self.size_busy(&studio).is_some()
@@ -307,6 +351,7 @@ impl StudioApp {
         self.size_ui.confirm = Some(Arc::new(ImportReview {
             label, platform: self.size_ui.platform.unity_name().to_owned(), fixes, undo: None,
         }));
+        self.size_clear_lod_review(cx);
         cx.notify();
         true
     }
@@ -321,6 +366,7 @@ impl StudioApp {
         if fixes.is_empty() || fixes.len() != entry.items.len() {
             self.size_ui.error = Some("The newest recovery entry is incomplete and was kept.".into());
         } else {
+            self.size_ui.lod_review = None;
             self.size_ui.confirm = Some(Arc::new(ImportReview {
                 label: "Restore previous import settings".into(),
                 platform: entry.platform.clone(),
@@ -355,24 +401,52 @@ impl StudioApp {
         }, cx);
     }
 
-    fn size_lods(&mut self, findings: &Arc<Vec<SizeFinding>>, rel: String, cx: &mut Context<Self>) {
-        let Some(studio) = self.size_owner() else { return };
+    fn size_lods(&mut self, findings: &Arc<Vec<SizeFinding>>, rel: String, cx: &mut Context<Self>) -> bool {
+        let Some(studio) = self.size_owner() else { return false };
         if self.size_busy(&studio).is_some()
             || !self.size_ui.findings.as_ref().is_some_and(|current| Arc::ptr_eq(current, findings))
         {
-            return;
+            return false;
         }
         let caps = studio_core::capabilities::ProjectCapabilities::load(&studio.paths.root).unwrap_or_default();
         let plan = lod::plan(&rel, caps.is_enabled("meshoptimizer"), studio_core::capabilities::gltfpack_exe().is_some());
         match plan {
             LodPlan::Gltfpack { .. } => {}
-            LodPlan::Blender { hint } => return self.backend.log(Level::Info, "size", hint),
-            LodPlan::Unsupported { reason } => return self.backend.log(Level::Warn, "size", reason),
+            LodPlan::Blender { hint } | LodPlan::Unsupported { reason: hint } => {
+                self.size_ui.error = Some(hint);
+                cx.notify();
+                return true;
+            }
         }
         let mode = caps.settings("meshoptimizer").str_opt("compression_mode").unwrap_or("cc").to_owned();
-        let work = make_lods(studio.paths.root.clone(), studio.config().unity.editor_path.clone(), rel, mode);
-        self.size_spawn(&studio, "Generating LODs…", work, |app, message, _| {
-            app.backend.log(Level::Info, "size", message);
+        self.size_ui.lod_review = None;
+        self.size_ui.lod_result = None;
+        let project = studio.paths.root.clone();
+        if self.editor_visible() {
+            self.size_spawn(&studio, "Preparing LOD review…", async move {
+                LodReview::prepare(&project, rel, &mode).await
+            }, |app, review, _| app.size_ui.lod_review = Some(Arc::new(review)), cx);
+        } else {
+            let work = make_lods(project, studio.config().unity.editor_path.clone(), rel, mode);
+            self.size_spawn(&studio, "Generating LODs…", work, |app, message, _| {
+                app.backend.log(Level::Info, "size", message);
+            }, cx);
+        }
+        true
+    }
+
+    fn size_publish_lods(&mut self, review: Arc<LodReview>, cx: &mut Context<Self>) {
+        let Some(studio) = self.size_owner() else { return };
+        if self.size_busy(&studio).is_some()
+            || !self.size_ui.lod_review.as_ref().is_some_and(|r| Arc::ptr_eq(r, &review))
+        {
+            return;
+        }
+        let work = publish_lods(studio.paths.root.clone(), review);
+        self.size_spawn(&studio, "Applying reviewed LODs…", work, |app, done, cx| {
+            app.size_clear_lod_review(cx);
+            app.size_ui.lod_result = Some(done);
+            app.size_ui.build = None;
         }, cx);
     }
 
@@ -467,6 +541,9 @@ impl StudioApp {
             let on = ui.platform == p;
             row = row.child(button(SharedString::from(format!("sz-p{i}")), p.label(), if on { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
                 if this.size_owner().is_some_and(|studio| this.size_busy(&studio).is_none()) {
+                    if this.size_ui.platform != p {
+                        this.size_clear_lod_review(cx);
+                    }
                     this.size_ui.select_platform(p);
                     cx.notify();
                 }
@@ -488,6 +565,48 @@ impl StudioApp {
         }
         if let Some(a) = &ui.audited {
             col = col.child(div().text_xs().text_color(rgb(MUTED)).child(a.clone()));
+        }
+        if let Some(review) = ui.lod_review.as_ref().filter(|_| busy.is_none()).cloned() {
+            let mut card = div().flex().flex_col().gap_1().p_2().rounded_md().border_1().border_color(rgb(ACCENT))
+                .child(div().text_sm().text_color(rgb(TEXT)).child("Review simplified meshes"))
+                .child(div().text_xs().text_color(rgb(MUTED)).child(
+                    "Geometry Preview opens beside Scene. Unity creates the prefab only after Apply.",
+                ));
+            for (level, ((path, _), height)) in review.targets().zip(lod::HEIGHTS).enumerate() {
+                card = card.child(div().text_xs().font_family(MONO).text_color(rgb(TEXT))
+                    .child(format!("LOD{level} · {:.0}% screen height · {path}", height * 100.0)));
+            }
+            let preview = review.clone();
+            let cancel = review.clone();
+            let actions = div().flex().flex_wrap().gap_1()
+                .child(button("sz-lod-preview", "Geometry Preview", ACCENT).on_click(cx.listener(move |app, _, _, cx| {
+                    let Some(studio) = app.size_owner() else { return };
+                    if app.output_root().as_ref() == Some(&studio.paths.root)
+                        && app.size_ui.lod_review.as_ref().is_some_and(|r| Arc::ptr_eq(r, &preview))
+                        && app.size_busy(&studio).is_none()
+                    {
+                        app.inspect_saved_capture(preview.previews(), "LOD geometry · Unity lighting and materials may differ", cx);
+                    }
+                })))
+                .child(primary("sz-lod-apply", "Apply in Unity", WARN).on_click(cx.listener(move |app, _, _, cx| {
+                    app.size_publish_lods(review.clone(), cx);
+                })))
+                .child(button("sz-lod-cancel", "Cancel", MUTED).on_click(cx.listener(move |app, _, _, cx| {
+                    if app.size_owner().is_some()
+                        && app.size_ui.lod_review.as_ref().is_some_and(|r| Arc::ptr_eq(r, &cancel)) {
+                        app.size_clear_lod_review(cx);
+                        cx.notify();
+                    }
+                })));
+            col = col.child(card.child(actions));
+        }
+        if let Some((message, files)) = &ui.lod_result {
+            col = col.child(div().flex().flex_wrap().gap_2().items_center()
+                .child(div().text_xs().text_color(rgb(OK)).child(message.clone()))
+                .when(self.editor_visible(), |row| row.child(
+                    button("sz-lod-result", "Inspect created files", ACCENT)
+                        .on_click(cx.listener(self.tool_result_click(files.clone(), "Created LOD files"))),
+                )));
         }
         if let Some(review) = ui.confirm.clone() {
             let restoring = review.undo.is_some();
@@ -561,6 +680,8 @@ impl StudioApp {
                     let fix_anchor = audit_anchor.clone();
                     let lod_source = f.clone();
                     let lod_path = x.lod.then(|| x.path.clone());
+                    let lod_anchor = audit_anchor.clone();
+                    let lod_title = if self.editor_visible() { "Review LODs" } else { "Generate LODs" };
                     let one = format!("Fix {}", x.path.rsplit('/').next().unwrap_or(&x.path));
                     col = col.child(
                         div()
@@ -578,7 +699,12 @@ impl StudioApp {
                                 })))
                             })
                             .when_some(lod_path, |d, p| {
-                                d.child(button(SharedString::from(format!("sz-l{gi}-{ii}")), "Generate LODs", ACCENT).on_click(cx.listener(move |this, _, _, cx| this.size_lods(&lod_source, p.clone(), cx))))
+                                d.child(button(SharedString::from(format!("sz-l{gi}-{ii}")), lod_title, ACCENT)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if this.size_lods(&lod_source, p.clone(), cx) {
+                                            lod_anchor.scroll_to(window, cx);
+                                        }
+                                    })))
                             }),
                     );
                 }

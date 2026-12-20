@@ -43,7 +43,18 @@ fn dependency(uri: &str) -> Result<Option<PathBuf>> {
 }
 
 pub fn gltf_review_resources(path: &Path) -> Result<Vec<PathBuf>> {
-    read_document(path, false)
+    read_document(path, false, gltf_review_resources_from_slice)
+}
+
+/// gltfpack can read compressed models even when the Rust preview loader cannot
+/// validate their extensions. Inspect URI fields before handing the file to it.
+pub(crate) fn lod_glb_resources(path: &Path) -> Result<Vec<PathBuf>> {
+    read_document(path, false, |json| {
+        let gltf = gltf::Gltf::from_slice_without_validation(json)?;
+        let document = gltf.document.as_json();
+        dependencies(document.buffers.iter().filter_map(|b| b.uri.as_deref())
+            .chain(document.images.iter().filter_map(|i| i.uri.as_deref())))
+    })
 }
 
 /// Discover and confine each resource before a review producer opens it.
@@ -54,7 +65,7 @@ pub fn submission_siblings(path: &Path) -> Result<Vec<String>> {
     }
     let primary = path.file_name().and_then(|name| name.to_str()).context("invalid model name")?;
     let mut seen = BTreeSet::from([primary.to_lowercase()]);
-    read_document(path, ext.eq_ignore_ascii_case("glb"))?
+    read_document(path, ext.eq_ignore_ascii_case("glb"), gltf_review_resources_from_slice)?
         .into_iter()
         .map(|relative| {
             let name = relative.file_name().and_then(|name| name.to_str()).context("invalid glTF resource name")?;
@@ -71,7 +82,11 @@ pub fn submission_siblings(path: &Path) -> Result<Vec<String>> {
         .collect()
 }
 
-fn read_document(path: &Path, allow_opaque_glb: bool) -> Result<Vec<PathBuf>> {
+fn read_document(
+    path: &Path,
+    allow_opaque_glb: bool,
+    inspect: impl FnOnce(&[u8]) -> Result<Vec<PathBuf>>,
+) -> Result<Vec<PathBuf>> {
     const MAX_DOCUMENT: u64 = 128 * 1024 * 1024;
     let file = File::open(path)?;
     let length = file.metadata()?.len();
@@ -91,7 +106,7 @@ fn read_document(path: &Path, allow_opaque_glb: bool) -> Result<Vec<PathBuf>> {
         let mut json = Vec::new();
         reader.take(json_len).read_to_end(&mut json)?;
         ensure!(json.len() as u64 == json_len, "Incomplete glTF JSON chunk");
-        return gltf_review_resources_from_slice(&json);
+        return inspect(&json);
     }
     // Some older review producers store opaque material under a .glb name.
     // A JSON model under that name still declares real resource paths.
@@ -115,7 +130,7 @@ fn read_document(path: &Path, allow_opaque_glb: bool) -> Result<Vec<PathBuf>> {
     let mut json = Vec::new();
     reader.take(MAX_DOCUMENT + 1).read_to_end(&mut json)?;
     ensure!(json.len() as u64 <= MAX_DOCUMENT, "glTF document exceeds 128 MiB");
-    gltf_review_resources_from_slice(&json)
+    inspect(&json)
 }
 
 pub fn gltf_review_resources_from_slice(bytes: &[u8]) -> Result<Vec<PathBuf>> {
@@ -131,8 +146,12 @@ fn resources(gltf: gltf::Gltf) -> Result<Vec<PathBuf>> {
         gltf::image::Source::Uri { uri, .. } => Some(uri),
         gltf::image::Source::View { .. } => None,
     });
+    dependencies(buffers.chain(images))
+}
+
+fn dependencies<'a>(uris: impl IntoIterator<Item = &'a str>) -> Result<Vec<PathBuf>> {
     let mut dependencies = BTreeSet::new();
-    for uri in buffers.chain(images) {
+    for uri in uris {
         if let Some(p) = dependency(uri)? {
             dependencies.insert(p);
             ensure!(
