@@ -247,21 +247,37 @@ namespace Studio.AgentBridge
                 p+=rotation*Vector3.Scale(scale,anchor)-r*Vector3.Scale(s,anchor);
             }
             if (!PreviewHandles.Finite(p) || !PreviewHandles.Finite(s)) return false;
-            if (commit)
-            {
-                Undo.IncrementCurrentGroup();
-                Undo.RecordObject(t,field==1 ? "MAGS Move" : field==2 ? "MAGS Rotate" : "MAGS Scale");
-            }
+            if (commit) Record(t);
             if (field==2) t.localRotation=r;
             if (field==3) t.localScale=s;
             t.localPosition=p;
-            if (commit)
-            {
-                if (PrefabUtility.IsPartOfPrefabInstance(t)) PrefabUtility.RecordPrefabInstancePropertyModifications(t);
-                Undo.FlushUndoRecordObjects();
-                Undo.IncrementCurrentGroup();
-            }
+            if (commit) Complete(t);
             return true;
+        }
+
+        public bool ApplySnapPosition(Transform t,Vector3 destination)
+        {
+            if (!source || t!=source || field!=1 || !t.localPosition.Equals(position) ||
+                position.Equals(destination) || !PreviewHandles.Finite(destination) ||
+                Mathf.Abs(destination.x)>100000 || Mathf.Abs(destination.y)>100000 ||
+                Mathf.Abs(destination.z)>100000) return false;
+            Record(t);
+            t.localPosition=destination;
+            Complete(t);
+            return true;
+        }
+
+        void Record(Transform t)
+        {
+            Undo.IncrementCurrentGroup();
+            Undo.RecordObject(t,field==1 ? "MAGS Move" : field==2 ? "MAGS Rotate" : "MAGS Scale");
+        }
+
+        static void Complete(Transform t)
+        {
+            if (PrefabUtility.IsPartOfPrefabInstance(t)) PrefabUtility.RecordPrefabInstancePropertyModifications(t);
+            Undo.FlushUndoRecordObjects();
+            Undo.IncrementCurrentGroup();
         }
     }
 

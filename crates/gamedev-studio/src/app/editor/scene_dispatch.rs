@@ -21,7 +21,7 @@ pub(super) fn same_project<T>(
 
 pub(super) fn snap_request(args: &Value) -> bool {
     matches!(args["action"].as_str(), Some("snapQuery" | "snapCommit"))
-        || (args["action"] == "begin" && (args.get("snapProbe").is_some() || args.get("snapEdit").is_some()))
+        || ["snapProbe", "snapEdit", "snapFree"].iter().any(|key| args.get(key).is_some())
 }
 
 pub(super) fn scoped_save_as(args: &Value) -> bool {

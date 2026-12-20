@@ -48,7 +48,7 @@ namespace Studio.AgentBridge
             public readonly Vector2? Contact;
 
             internal MoveCandidate(string issue) { Issue = issue; }
-            internal MoveCandidate(float value, Vector3 position, Vector2? contact)
+            internal MoveCandidate(float? value, Vector3 position, Vector2? contact)
             {
                 Issue = "";
                 Value = value;
@@ -63,15 +63,16 @@ namespace Studio.AgentBridge
         {
             readonly PreviewMeshSnap mesh;
             readonly int axis;
-            readonly bool global;
+            readonly bool global, freeVertex;
             Hit source;
             long sourceSequence;
 
-            public MovePlanner(PreviewMeshSnap mesh, int axis, bool global)
+            public MovePlanner(PreviewMeshSnap mesh, int axis, bool global, bool freeVertex)
             {
                 this.mesh = mesh;
                 this.axis = axis;
                 this.global = global;
+                this.freeVertex = freeVertex;
             }
 
             public void Clear()
@@ -107,7 +108,8 @@ namespace Studio.AgentBridge
                     return null;
                 }
                 if (!requested) return null;
-                var receipt = new JObject { ["axis"] = axis, ["global"] = global };
+                var receipt = freeVertex ? new JObject { ["freeVertex"] = true } :
+                    new JObject { ["axis"] = axis, ["global"] = global };
                 if (from != null) receipt["sourceSequence"] = prior;
                 if (hit.Issue != "") receipt["issue"] = hit.Issue;
                 else if (from == null) receipt["issue"] = "sourceRequired";
@@ -115,13 +117,14 @@ namespace Studio.AgentBridge
                     (kind == "targetVertex") != (hit.Vertex >= 0)) receipt["issue"] = "stale";
                 else
                 {
-                    var move = mesh.PlanMoveCore(from, hit, axis, global, writable && kind=="surface");
+                    var move = freeVertex ? mesh.PlanFreeVertex(from, hit) :
+                        mesh.PlanMoveCore(from, hit, axis, global, writable && kind=="surface");
                     receipt["issue"] = move.Issue;
                     if (move.Issue == "")
                     {
                         var p = move.LocalPosition.Value;
                         receipt["position"] = new JArray(p.x, p.y, p.z);
-                        receipt["value"] = move.Value.Value;
+                        if (move.Value is float value) receipt["value"] = value;
                         if (move.Contact is Vector2 uv) receipt["contact"]=new JArray(uv.x,uv.y);
                     }
                 }
@@ -136,8 +139,7 @@ namespace Studio.AgentBridge
 
         MoveCandidate PlanMoveCore(Hit from, Hit to, int axis, bool global, bool surface)
         {
-            if (Issue != "" || move == null || from == null || to == null ||
-                !ReferenceEquals(latestSource, from) || !ReferenceEquals(latestDestination, to))
+            if (!CurrentPair(from,to))
                 return new MoveCandidate("stale");
             if (axis < 0 || axis > 2) return new MoveCandidate("axis");
             var local = move.directions[axis + (global ? 3 : 0)];
@@ -183,6 +185,38 @@ namespace Studio.AgentBridge
             if (!Finite(position) || !Reaches(vector) || !Reaches(translated))
                 return new MoveCandidate("precision");
             return new MoveCandidate(value, position, contact);
+        }
+
+        bool CurrentPair(Hit from,Hit to) =>
+            Issue=="" && move!=null && from!=null && to!=null &&
+            ReferenceEquals(latestSource,from) && ReferenceEquals(latestDestination,to);
+
+        MoveCandidate PlanFreeVertex(Hit from,Hit to)
+        {
+            if (!CurrentPair(from,to) || from.Vertex<0 || to.Vertex<0)
+                return new MoveCandidate("stale");
+            var start=move.position;
+            var parent=move.parent;
+            float determinant=parent.determinant;
+            if (!float.IsFinite(determinant) || determinant<=1e-9f)
+                return new MoveCandidate("singular");
+            var delta=to.Point-from.Point;
+            if (!Finite(delta)) return new MoveCandidate("range");
+            if (delta.Equals(Vector3.zero)) return new MoveCandidate("unchanged");
+            var position=start+parent.inverse.MultiplyVector(delta);
+            if (!Finite(position) || Mathf.Abs(position.x)>100000 ||
+                Mathf.Abs(position.y)>100000 || Mathf.Abs(position.z)>100000)
+                return new MoveCandidate("range");
+            // Verify the displacement Unity can actually represent after rounding
+            // the local position, including precision loss in the parent matrix.
+            float tolerance=Mathf.Min(1e-10f,delta.sqrMagnitude*1e-10f);
+            bool Reaches(Vector3 actual) => Finite(actual) &&
+                (actual-delta).sqrMagnitude<=tolerance &&
+                (from.Point+actual-to.Point).sqrMagnitude<=tolerance;
+            if (position.Equals(start) || !Reaches(parent.MultiplyVector(position-start)) ||
+                !Reaches(parent.MultiplyPoint3x4(position)-parent.MultiplyPoint3x4(start)))
+                return new MoveCandidate("precision");
+            return new MoveCandidate(null,position,null);
         }
 
         // The click selects a visible face. Resolve the axis against its plane

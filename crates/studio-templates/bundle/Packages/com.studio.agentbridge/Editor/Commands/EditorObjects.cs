@@ -218,6 +218,7 @@ namespace Studio.AgentBridge
             {
                 state["handleModes"]=handles;
                 state["snapEdit"]=1;
+                state["snapFreeVertex"]=1;
             }
 #endif
             return state;
@@ -296,7 +297,7 @@ namespace Studio.AgentBridge
             if (Bridge.IsSnapRequest(args))
             {
                 if (!Bridge.DesktopSnapRequest(args) ||
-                    ((args["snapProbe"]!=null || args["snapEdit"]!=null) && (string)args["action"]!="begin"))
+                    ((args["snapProbe"]!=null || args["snapEdit"]!=null || args["snapFree"]!=null) && (string)args["action"]!="begin"))
                     throw new CliException("Invalid desktop snap request.");
 #if !(UNITY_6000_0_OR_NEWER && STUDIO_HAS_URP && (UNITY_EDITOR_OSX || UNITY_EDITOR_LINUX))
                 throw new CliException("Scene snapping requires a supported Scene camera.");
@@ -773,11 +774,12 @@ namespace Studio.AgentBridge
                     pending=handles.Begin(selected,handles.Projection,CliArgs.Int(args,"tool",-1),CliArgs.Int(args,"axis",-1));
                     if (pending==null) throw new CliException("The Scene handle is unavailable. Refresh selection.");
                 }
-                if (args["snapProbe"]!=null || args["snapEdit"]!=null)
+                if (args["snapProbe"]!=null || args["snapEdit"]!=null || args["snapFree"]!=null)
                 {
                     snapProbe=ViewportCommand.SnapProbe.Begin(args,selected,revision,treeRevision,pending,token);
                     state[snapProbe.Writable ? "snapEdit" : "snapProbe"]=1;
                     state["snapAfterSequence"]=snapProbe.AfterSequence;
+                    if (snapProbe.FreeVertex) state["snapFree"]=1;
                 }
                 PendingHandle=pending;
 #else

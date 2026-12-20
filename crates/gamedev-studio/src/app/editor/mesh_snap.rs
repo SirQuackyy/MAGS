@@ -19,6 +19,12 @@ impl Destination {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
+enum Constraint {
+    Axis(usize),
+    FreeVertex,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
 enum Step {
     Beginning,
     Source,
@@ -33,6 +39,8 @@ struct Gesture {
     scope: Value,
     stream: u64,
     projection: u64,
+    destination: Destination,
+    free_vertex: bool,
     began: Instant,
     token: Option<String>,
     sequence: u64,
@@ -47,7 +55,7 @@ struct Gesture {
 pub(super) struct MeshSnap {
     shown: bool,
     destination: Destination,
-    axis: usize,
+    constraint: Constraint,
     gesture: Option<Gesture>,
 }
 
@@ -56,7 +64,7 @@ impl Default for MeshSnap {
         Self {
             shown: false,
             destination: Destination::Surface,
-            axis: 1,
+            constraint: Constraint::Axis(1),
             gesture: None,
         }
     }
@@ -120,6 +128,19 @@ impl Editor {
             self.message = "Select one saved object and wait for a fresh Scene frame.".into();
             return;
         };
+        let (axis, free_vertex) = match self.mesh_snap.constraint {
+            Constraint::Axis(axis) => (axis, false),
+            Constraint::FreeVertex
+                if self.state["snapFreeVertex"] == 1
+                    && self.mesh_snap.destination == Destination::Vertex =>
+            {
+                (0, true)
+            }
+            Constraint::FreeVertex => {
+                self.message = "Choose an axis or attach a bridge with free vertex snap.".into();
+                return;
+            }
+        };
         let scope = json!({
             "id": self.state["selection"]["id"],
             "scene": self.state["selection"]["scene"],
@@ -128,17 +149,22 @@ impl Editor {
             "revision": self.state["revision"],
             "projection": view.projection,
             "stream": view.stream,
-            "axis": self.mesh_snap.axis,
+            "axis": axis,
         });
         let mut args = scope.clone();
         args["snapEdit"] = json!(1);
         args["tool"] = json!(1);
+        if free_vertex {
+            args["snapFree"] = json!(1);
+        }
         self.object("begin", args);
         if self.busy {
             self.mesh_snap.gesture = Some(Gesture {
                 scope,
                 stream: view.stream,
                 projection: view.projection,
+                destination: self.mesh_snap.destination,
+                free_vertex,
                 began: Instant::now(),
                 token: None,
                 sequence: view.sequence,
@@ -177,6 +203,7 @@ impl Editor {
         if self.panel != Panel::Scene
             || self.state["playing"] != false
             || !self.mesh_snap_capable()
+            || (g.free_vertex && self.state["snapFreeVertex"] != 1)
         {
             return Some("Snap cancelled. Return to an editable Scene to start again.");
         }
@@ -217,12 +244,12 @@ impl Editor {
             (Step::Source, false) => ("snapQuery", "sourceVertex", Step::ReadingSource),
             (Step::Target | Step::Review, false) => (
                 "snapQuery",
-                self.mesh_snap.destination.kind(),
+                g.destination.kind(),
                 Step::ReadingTarget,
             ),
             (Step::Review, true) => (
                 "snapCommit",
-                self.mesh_snap.destination.kind(),
+                g.destination.kind(),
                 Step::Applying,
             ),
             _ => return,
@@ -295,7 +322,7 @@ impl Editor {
         if g.step == Step::Beginning {
             g.token = v["gesture"].as_str().map(str::to_owned);
             g.step = Step::Source;
-            if v["snapEdit"] != 1 || g.token.is_none() {
+            if v["snapEdit"] != 1 || g.token.is_none() || (g.free_vertex && v["snapFree"] != 1) {
                 self.cancel_mesh_snap();
                 self.message =
                     "Compatible snap lease unavailable. Open in Unity to snap this object.".into();
@@ -407,7 +434,7 @@ pub(super) fn strip(e: &Editor, cx: &mut Context<StudioApp>) -> Option<Div> {
                 "Checking in Unity".to_owned()
             }
             Step::Source => "Click a vertex on the selected mesh".to_owned(),
-            Step::Target => match snap.destination {
+            Step::Target => match g.destination {
                 Destination::Surface => "Click a target surface to preview the move".to_owned(),
                 Destination::Vertex => "Click a target vertex to preview the move".to_owned(),
             },
@@ -458,7 +485,11 @@ pub(super) fn strip(e: &Editor, cx: &mut Context<StudioApp>) -> Option<Div> {
                 button(id, name, snap.destination == mode).on_click(cx.listener(
                     move |app, _, w, cx| {
                         if available(app, w) && !app.editor.mesh_snap.owns_input() {
-                            app.editor.mesh_snap.destination = mode;
+                            let snap = &mut app.editor.mesh_snap;
+                            snap.destination = mode;
+                            if mode == Destination::Surface && snap.constraint == Constraint::FreeVertex {
+                                snap.constraint = Constraint::Axis(1);
+                            }
                             cx.notify();
                         }
                     },
@@ -470,16 +501,32 @@ pub(super) fn strip(e: &Editor, cx: &mut Context<StudioApp>) -> Option<Div> {
                 .into_iter()
                 .enumerate()
                 .map(|(axis, (id, name))| {
-                    button(id, name, snap.axis == axis).on_click(cx.listener(
+                    button(id, name, snap.constraint == Constraint::Axis(axis)).on_click(cx.listener(
                         move |app, _, w, cx| {
                             if available(app, w) && !app.editor.mesh_snap.owns_input() {
-                                app.editor.mesh_snap.axis = axis;
+                                app.editor.mesh_snap.constraint = Constraint::Axis(axis);
                                 cx.notify();
                             }
                         },
                     ))
                 }),
         )
+        .when(snap.destination == Destination::Vertex && e.state["snapFreeVertex"] == 1, |row| {
+            row.child(
+                button("mesh-snap-free", "XYZ", snap.constraint == Constraint::FreeVertex)
+                    .tooltip(crate::app::perf::tip("Move on all axes to the target vertex"))
+                    .on_click(cx.listener(|app, _, w, cx| {
+                        if available(app, w)
+                            && app.editor.state["snapFreeVertex"] == 1
+                            && !app.editor.mesh_snap.owns_input()
+                            && app.editor.mesh_snap.destination == Destination::Vertex
+                        {
+                            app.editor.mesh_snap.constraint = Constraint::FreeVertex;
+                            cx.notify();
+                        }
+                    })),
+            )
+        })
         .child(div().flex_1())
         .child(
             button("mesh-snap-start", "Start", true).on_click(cx.listener(|app, _, w, cx| {
@@ -567,6 +614,8 @@ mod tests {
             }),
             stream: 1,
             projection: 2,
+            destination: Destination::Surface,
+            free_vertex: false,
             began: Instant::now(),
             token: Some("gesture".into()),
             sequence: 3,
@@ -620,6 +669,25 @@ mod tests {
         };
         assert_eq!(args["action"], "cancel");
         assert_eq!(args["gesture"], "gesture");
+        assert!(commands.is_empty() && !editor.mesh_snap.owns_input());
+    }
+
+    #[test]
+    fn a_free_vertex_begin_requires_its_own_acknowledgement() {
+        let (mut editor, commands) = active_review();
+        let g = editor.mesh_snap.gesture.as_mut().unwrap();
+        g.step = Step::Beginning;
+        g.destination = Destination::Vertex;
+        g.free_vertex = true;
+        editor.mesh_snap_receipt(
+            &json!({"action": "begin", "snapEdit": 1, "snapFree": 1}),
+            Some(&json!({"snapEdit": 1, "gesture": "new-gesture"})),
+        );
+        let (Operation::Objects(args), _) = commands.try_recv().unwrap() else {
+            panic!("Expected lease cancellation");
+        };
+        assert_eq!(args["action"], "cancel");
+        assert_eq!(args["gesture"], "new-gesture");
         assert!(commands.is_empty() && !editor.mesh_snap.owns_input());
     }
 

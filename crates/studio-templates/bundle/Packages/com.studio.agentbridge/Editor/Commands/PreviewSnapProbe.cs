@@ -31,6 +31,7 @@ namespace Studio.AgentBridge
         readonly string gesture;
         public int Axis => (int)issued["axis"];
         public bool Writable { get; }
+        public bool FreeVertex { get; }
         int remaining=16;
         long last;
 
@@ -39,6 +40,7 @@ namespace Studio.AgentBridge
             issued=(JObject)args.DeepClone();
             gesture=token;
             Writable=Number(issued["snapEdit"])==1;
+            FreeVertex=Number(issued["snapFree"])==1;
             last=floor;
         }
 
@@ -58,7 +60,11 @@ namespace Studio.AgentBridge
 
         public static PreviewSnapTicket Create(JObject args,string token,long floor)
         {
-            if (args==null || args.Count!=Keys.Length+3 || floor<0 || !Guid.TryParseExact(token,"N",out _) ||
+            bool free=args?["snapFree"]!=null;
+            if (args==null || args.Count!=Keys.Length+(free ? 4 : 3) || floor<0 ||
+                !Guid.TryParseExact(token,"N",out _) ||
+                (free && (Number(args["snapFree"])!=1 || Number(args["snapEdit"])!=1 ||
+                    Number(args["axis"])!=0)) ||
                 !Text(args["action"],5) || (string)args["action"]!="begin" ||
                 Number(args["tool"])!=1 ||
                 !(Number(args["snapProbe"])==1 && args["snapEdit"]==null ||
@@ -92,7 +98,8 @@ namespace Studio.AgentBridge
             switch ((string)args["kind"])
             {
                 case "sourceVertex": if (plan) return false; break;
-                case "targetVertex": case "surface": break;
+                case "targetVertex": break;
+                case "surface": if (FreeVertex) return false; break;
                 default: return false;
             }
             remaining=release ? 0 : remaining-1;
@@ -116,6 +123,7 @@ namespace Studio.AgentBridge
             readonly PreviewMeshSnap.MovePlanner planner;
             public long AfterSequence { get; }
             public bool Writable => ticket.Writable;
+            public bool FreeVertex => ticket.FreeVertex;
             public bool ObserveCamera(Camera camera) => mesh.ObserveCamera(camera);
 
             SnapProbe(ViewportCommand view,PreviewHandleEdit handle,PreviewSnapTicket ticket,PreviewMeshSnap mesh)
@@ -124,7 +132,7 @@ namespace Studio.AgentBridge
                 this.handle=handle;
                 this.ticket=ticket;
                 this.mesh=mesh;
-                planner=new PreviewMeshSnap.MovePlanner(mesh,ticket.Axis,view.handles.Global);
+                planner=new PreviewMeshSnap.MovePlanner(mesh,ticket.Axis,view.handles.Global,ticket.FreeVertex);
                 AfterSequence=view.sequence;
             }
 
@@ -182,9 +190,16 @@ namespace Studio.AgentBridge
             {
                 var reply=VerifiedQuery(args,go,revision,tree,current,expires,true);
                 var candidate=reply["moveCandidate"];
-                if ((string)candidate?["issue"]!="" || !(candidate["value"] is JValue value))
+                if ((string)candidate?["issue"]!="")
                     throw new CliException("Snap move refused: "+((string)candidate?["issue"] ?? (string)reply["issue"]));
-                if (!handle.Apply(go.transform,1,ticket.Axis,(float)value,true))
+                bool applied;
+                if (ticket.FreeVertex && candidate["position"] is JArray position && position.Count==3)
+                    applied=handle.ApplySnapPosition(go.transform,new Vector3(
+                        (float)position[0],(float)position[1],(float)position[2]));
+                else
+                    applied=!ticket.FreeVertex && candidate["value"] is JValue value &&
+                        handle.Apply(go.transform,1,ticket.Axis,(float)value,true);
+                if (!applied)
                     throw new CliException("The Scene Move handle changed before release.");
             }
 

@@ -70,7 +70,7 @@ namespace Studio.AgentBridge
         internal static bool DesktopSnapRequest(JObject args) =>
             args!=null && ReferenceEquals(s_snapRequest,args);
         internal static bool IsSnapRequest(JObject args) => args!=null &&
-            (args["snapProbe"]!=null || args["snapEdit"]!=null ||
+            (args["snapProbe"]!=null || args["snapEdit"]!=null || args["snapFree"]!=null ||
              (args["action"]?.Type==JTokenType.String &&
                 ((string)args["action"]=="snapQuery" || (string)args["action"]=="snapCommit")));
         static double s_lastConsoleFlush = double.MinValue;

@@ -640,6 +640,9 @@ fn handle_modes_and_handle_begins_require_the_current_camera() {
         assert_eq!(args, json!({"action":action,"projection":91}));
     }
     assert!(validate_camera_target(&mut json!({"action":"begin", "snapProbe":1}), 0).is_err());
+    let mut free_vertex = json!({"action":"begin","snapEdit":1,"snapFree":1,"projection":91,"stream":7});
+    assert!(validate_camera_target(&mut free_vertex, 8).is_err());
+    assert!(validate_camera_target(&mut free_vertex, 7).is_ok());
     // An Inspector edit does not need a camera.
     assert!(validate_camera_target(&mut json!({"action":"begin"}), 0).is_ok());
 }
