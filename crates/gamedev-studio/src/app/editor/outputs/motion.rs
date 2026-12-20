@@ -636,7 +636,7 @@ pub(super) fn view(
             ));
         routes::measure_tool(id, true, action, cx)
     };
-    let mut angles = row().gap_1().p_1().child(button(
+    let mut angles = row().gap_1().child(button(
         "motion-full-sheet",
         "Full sheet".into(),
         None,
@@ -660,7 +660,7 @@ pub(super) fn view(
             cx,
         )));
     }
-    if can_compare(layout) {
+    let loop_toggle = can_compare(layout).then(|| {
         let compare = layout.clone();
         let toggle = tool(
             "motion-loop",
@@ -672,6 +672,8 @@ pub(super) fn view(
             browser.motion.comparison == Comparison::LoopEnds,
         )
         .flex_none()
+        .w(px(84.))
+        .justify_center()
         .tab_index(0)
         .focus(|d| d.bg(rgb(PANEL2)).border_color(rgb(ACCENT)))
         .tooltip(crate::app::perf::tip(
@@ -692,16 +694,17 @@ pub(super) fn view(
                 cx.notify();
             },
         ));
-        angles = angles.child(routes::measure_tool("motion-loop", true, toggle, cx));
-    }
-    if can_compare(layout) && scope.is_some() {
+        routes::measure_tool("motion-loop", true, toggle, cx)
+    });
+    let playback = (can_compare(layout) && scope.is_some()).then(|| {
         let playing = browser.motion.playback.is_some();
         let playback = inspect_control(
             tool("motion-sample-playback", if playing { "Pause" } else { "Play samples" }, playing),
             true,
         )
         .flex_none()
-        .mr_1()
+        .w(px(87.))
+        .justify_center()
         .tooltip(crate::app::perf::tip(format!(
             "Play the recorded samples through to the final pose at their captured times · {}",
             shortcuts::key(Command::PreviewPlayback),
@@ -717,12 +720,26 @@ pub(super) fn view(
                 cx.notify();
             }
         }));
-        angles = row().gap_1().p_1().child(routes::measure_tool("motion-sample-playback", true, playback, cx)).child(angles.p_0());
-    }
+        routes::measure_tool("motion-sample-playback", true, playback, cx)
+    });
+    let angles_strip = row()
+        .min_w_0()
+        .gap_1()
+        .p_1()
+        .children(playback)
+        .child(
+            div()
+                .id("motion-angles")
+                .min_w_0()
+                .flex_1()
+                .overflow_x_scroll()
+                .child(angles),
+        )
+        .children(loop_toggle);
     let mut controls = col()
         .flex_none()
         .bg(rgb(PANEL2))
-        .child(div().id("motion-angles").overflow_x_scroll().child(angles));
+        .child(angles_strip);
     let mut height = 33.;
     if layout.clip.is_some() {
         let mut samples = row().gap_1().px_1().pb_1();
