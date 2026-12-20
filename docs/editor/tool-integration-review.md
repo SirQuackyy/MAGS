@@ -104,7 +104,7 @@ Start from a hand drawing or reference map. Direct import keeps a snapshot of th
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
-| `level_sketch` | Source and actual mapped tiles → Sketch Editor or original Workflow event. Native import and handoff pending. Scale overlay and Unity blockout comparison remain open. |
+| `level_sketch` | Source and actual mapped tiles → Sketch Editor or original Workflow event. Signed macOS input verified direct import, preview beside Scene, explicit Apply and one Undo through Save and reopen. Managed Workflow return, scale overlay and Unity blockout comparison remain open. |
 
 #### Terrain · `terrain`
 
