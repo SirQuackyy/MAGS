@@ -226,8 +226,17 @@ impl Placement {
         mut self, tab: Tab, anchor: Pane, edge: Edge, lower_fraction: f32, under_tool: bool,
     ) -> Option<Self> {
         let source = self.tab_group(tab);
-        if source.extra() && anchor == Pane::from(source) && source.list(&self).iter().count() == 1 {
-            return None;
+        if source.extra() && source.list(&self).iter().count() == 1 {
+            let pane = Pane::from(source);
+            if pane == anchor {
+                return None;
+            }
+            // A lone tab already owns its pane. Keep its identity and move the
+            // pane, including when every custom group is occupied.
+            if !self.floating_tab(tab) {
+                self.topology = Some(self.topology?.move_pane(pane, anchor, edge)?);
+                return self.valid().then_some(self);
+            }
         }
         let group = TabGroup::EXTRA.into_iter().find(|group| group.list(&self).is_empty())?;
         let tree = self.topology.unwrap_or_else(|| Topology::automatic(self, lower_fraction, under_tool));
@@ -810,6 +819,7 @@ pub(in crate::app::editor) fn split_targets(
     e: &Editor,
     anchor: Pane,
     lower: bool,
+    floating_panes: u8,
     width: f32,
     height: f32,
     cx: &Context<StudioApp>,
@@ -818,7 +828,7 @@ pub(in crate::app::editor) fn split_targets(
     let placement = e.layouts.tools[e.mode as usize];
     let targets = Edge::ALL.into_iter().filter_map(|edge| {
         let updated = placement.split_tab(moving.tab, anchor, edge, e.bottom, e.dock.asset_column)?;
-        updated.topology?.view(lower)?.fit(width, height)?;
+        updated.topology?.view_without(lower, floating_panes)?.fit(width, height)?;
         let token = moving.token.clone();
         let (label, marker) = match edge {
             Edge::Left => ("←", "tab-split-scene-left"),
@@ -1184,6 +1194,37 @@ mod tests {
         assert_eq!(nodes.len(), 15);
         nodes.push(nodes[0].clone());
         assert!(serde_json::from_value::<Placement>(overflow).is_err());
+    }
+
+    #[test]
+    fn edge_drop_moves_a_lone_dock_at_capacity_and_cold_restores_its_identity() {
+        let mut placement = Placement::default();
+        for tab in [Tab::Lighting, Tab::Materials, Tab::Vfx, Tab::Music] {
+            placement = placement.split_tab(tab, Pane::Tool, Edge::Below, 0.25, false).unwrap();
+        }
+        assert!(placement.split_tab(Tab::Lighting, Pane::Group1, Edge::Left, 0.25, false).is_none());
+        let moved = placement.split_tab(Tab::Lighting, Pane::Scene, Edge::Left, 0.25, false).unwrap();
+        assert_eq!(moved.extra_tabs, placement.extra_tabs);
+        assert_eq!(moved.extra_groups(), placement.extra_groups());
+        assert_ne!(moved.topology, placement.topology);
+
+        let path = tempfile::tempdir().unwrap();
+        let file = path.path().join("layout.json");
+        std::fs::write(&file, serde_json::to_vec(&moved).unwrap()).unwrap();
+        let restored: Placement = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert!(restored.valid());
+        assert_eq!(restored, moved);
+        let tree = restored.topology.unwrap().view(false).unwrap();
+        let rects = tree.rectangles(1600., 1000.);
+        let [dock_x, _, dock_width, _] = rects[Pane::Group1 as usize].unwrap();
+        let [scene_x, _, _, _] = rects[Pane::Scene as usize].unwrap();
+        assert_eq!(dock_x + dock_width + 5., scene_x);
+
+        let mut restored = restored;
+        assert!(restored.tabs.set(Tab::Review, true));
+        let paired = restored.place_tab(Tab::Review, TabGroup::Group1, None).unwrap();
+        assert!(paired.split_tab(Tab::Lighting, Pane::Scene, Edge::Above, 0.25, false).is_none());
+        assert_eq!(paired.tab_list(TabGroup::Group1).iter().collect::<Vec<_>>(), [Tab::Lighting, Tab::Review]);
     }
 
     #[test]

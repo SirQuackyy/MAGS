@@ -2056,7 +2056,7 @@ impl StudioApp {
             };
             let tab_edges = |anchor| {
                 can_offer_edges.then(|| tool_dock::tabs::split_targets(
-                    e, anchor, tool_row.is_some(), width - rail, height - 64., cx,
+                    e, anchor, tool_row.is_some(), floating_panes, width - rail, height - 64., cx,
                 )).flatten()
             };
             let tool = tool.relative().children(tool_dock::edges::mark(e, "tool-drag-panel"))
