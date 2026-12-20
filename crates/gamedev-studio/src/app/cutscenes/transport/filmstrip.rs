@@ -295,7 +295,7 @@ impl StudioApp {
         revision: &Arc<Revision>,
         action: DockCueAction,
         cx: &Context<Self>,
-    ) -> impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static + use<'_> {
+    ) -> impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static + use<> {
         let scope = scope.clone();
         let revision = Arc::downgrade(revision);
         let transport = &self.cutscene_ui.transport;
@@ -305,51 +305,54 @@ impl StudioApp {
             .map(|(_, _, plan)| Arc::downgrade(plan));
         let shot = transport.shot();
         let selection = transport.selected;
-        cx.listener(move |app, _, w, cx| {
-            let Some(revision) = revision.upgrade() else {
-                return;
-            };
-            let ui = &app.cutscene_ui;
-            let t = &ui.transport;
-            if !scope.current(app, w, cx)
-                || !ui.current(&revision)
-                || !ui.same_engine(app.backend.studio().as_ref())
-                || ui.loaded_root != app.output_root()
-                || ui.busy.is_some()
-                || t.trim_active()
-                || t.mix.open
-                || t.dragging
-                || t.shot() != shot
-                || t.selected != selection
-                || !t.source.as_ref().is_some_and(|(_, _, current)| {
-                    plan.as_ref()
-                        .is_some_and(|old| old.ptr_eq(&Arc::downgrade(current)))
-                })
-            {
-                return;
-            }
-            if !revision.matches_disk() {
-                app.refresh_cutscenes(true, cx);
-                cx.notify();
-                return;
-            }
-            let t = &mut app.cutscene_ui.transport;
-            if let DockCueAction::Inspect(asset) = &action {
-                if t.selected_voice_source().as_ref() == Some(asset) {
-                    t.started = None;
-                    app.inspect_saved_capture(vec![asset.clone()], "Cutscene audio cue", cx);
+        let view = cx.entity().downgrade();
+        move |_, w, app| {
+            let _ = view.update(app, |app, cx| {
+                let Some(revision) = revision.upgrade() else {
+                    return;
+                };
+                let ui = &app.cutscene_ui;
+                let t = &ui.transport;
+                if !scope.current(app, w, cx)
+                    || !ui.current(&revision)
+                    || !ui.same_engine(app.backend.studio().as_ref())
+                    || ui.loaded_root != app.output_root()
+                    || ui.busy.is_some()
+                    || t.trim_active()
+                    || t.mix.open
+                    || t.dragging
+                    || t.shot() != shot
+                    || t.selected != selection
+                    || !t.source.as_ref().is_some_and(|(_, _, current)| {
+                        plan.as_ref()
+                            .is_some_and(|old| old.ptr_eq(&Arc::downgrade(current)))
+                    })
+                {
+                    return;
                 }
-                return;
-            }
-            if let DockCueAction::Select(event) = action {
-                t.select(event);
-            }
-            if let Some((root, _, plan)) = &t.source {
-                t.waves.refresh = true;
-                t.waves.update(root, plan, cx);
-            }
-            cx.notify();
-        })
+                if !revision.matches_disk() {
+                    app.refresh_cutscenes(true, cx);
+                    cx.notify();
+                    return;
+                }
+                let t = &mut app.cutscene_ui.transport;
+                if let DockCueAction::Inspect(asset) = &action {
+                    if t.selected_voice_source().as_ref() == Some(asset) {
+                        t.started = None;
+                        app.inspect_saved_capture(vec![asset.clone()], "Cutscene audio cue", cx);
+                    }
+                    return;
+                }
+                if let DockCueAction::Select(event) = action {
+                    t.select(event);
+                }
+                if let Some((root, _, plan)) = &t.source {
+                    t.waves.refresh = true;
+                    t.waves.update(root, plan, cx);
+                }
+                cx.notify();
+            });
+        }
     }
 }
 
