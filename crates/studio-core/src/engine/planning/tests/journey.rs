@@ -503,7 +503,7 @@ async fn north_pier_request_revision_qa_merge_and_recovery() {
 }
 
 async fn exercise() {
-    let (dir, studio) = fixture().await;
+    let (dir, studio, events) = fixture_with_events().await;
     let root = dir.path().canonicalize().unwrap();
     // A saved Unity checkout already has metadata for existing assets. Seed the
     // fixture's metadata before approval to keep it out of role deliveries.
@@ -612,6 +612,15 @@ async fn exercise() {
     )
     .await;
     wait_for_candidate(&studio, &id).await;
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if matches!(events.recv().await.unwrap(), StudioEvent::Toast { title, .. } if title == "Feature ready") {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("initial completion announces the candidate");
     let tasks = studio.db.tasks(&id).unwrap();
     assert_eq!(tasks.len(), 2);
     for (node, thread, summary) in tasks {
@@ -641,6 +650,16 @@ async fn exercise() {
     assert!(studio.merge_reviewed_target(&id, &reviewed).is_err());
     assert_eq!(git(&["rev-parse", "HEAD"]), saved);
     studio.clone().check_finished_merge(&id).await.unwrap();
+    let recheck_events: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+    assert!(recheck_events.iter().any(|event| matches!(
+        event, StudioEvent::MergeQueue { idea, ok: true, .. } if idea == &id
+    )));
+    assert!(recheck_events.iter().any(|event| matches!(
+        event, StudioEvent::DiffReady { idea, .. } if idea == &id
+    )));
+    assert!(!recheck_events.iter().any(|event| matches!(
+        event, StudioEvent::Toast { title, .. } if title == "Feature ready"
+    )));
     let checked = studio.checked_merge_target(&id).unwrap();
     assert_eq!(checked.base, saved);
     assert_ne!(checked.head, reviewed.head);

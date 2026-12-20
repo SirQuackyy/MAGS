@@ -2826,17 +2826,18 @@ impl Studio {
                     let quick = self.is_quick_edit(idea);
                     match self.feature_diff(idea) {
                         Ok(diff) => {
-                            if quick {
+                            if quick && run_automations {
                                 self.toast("Quick edit ready", &format!("{} — Apply to my project or Discard", diff.headline()));
                             }
                             self.emit(StudioEvent::DiffReady { idea: idea.into(), quick, diff });
                         }
                         Err(e) => self.log(Level::Warn, "git", format!("diff summary for {idea}: {e:#}")),
                     }
+                    // Manual rechecks report success through MergeQueue and DiffReady.
+                    if !run_automations { return; }
                     if !quick {
                         self.toast("Feature ready", &format!("{idea}: {msg}. Merge into your project, build, or open a PR."));
                     }
-                    if !run_automations { return; }
                     let ap = self.cfg.read().autopilot.clone();
                     let tasks: Vec<_> = self.db.tasks(idea).unwrap_or_default().into_iter().map(|(n, _, _)| n).collect();
                     let clean = gitops::tracked_changes(&self.paths.root).map(|d| d.is_empty()).unwrap_or(false);

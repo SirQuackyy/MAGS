@@ -3,6 +3,11 @@ use crate::blueprint::tests::sample;
 use crate::worktree::tests::init_repo;
 
 async fn fixture() -> (tempfile::TempDir, Arc<Studio>) {
+    let (dir, studio, _) = fixture_with_events().await;
+    (dir, studio)
+}
+
+async fn fixture_with_events() -> (tempfile::TempDir, Arc<Studio>, crate::events::EventRx) {
     let dir = init_repo();
     for (p, v) in [
         (".gitignore", "/worktrees/\n/.gamedev-studio/\n/Library/\n"),
@@ -14,7 +19,7 @@ async fn fixture() -> (tempfile::TempDir, Arc<Studio>) {
         std::fs::write(path, v).unwrap();
     }
     worktree::commit_all(dir.path(), "bundle").unwrap();
-    let (tx, _) = crate::events::channel();
+    let (tx, events) = crate::events::channel();
     let mut cfg = StudioConfig::default();
     cfg.harness.notifications = false;
     let s = Studio::open(dir.path(), cfg, tx).await.unwrap();
@@ -27,7 +32,7 @@ async fn fixture() -> (tempfile::TempDir, Arc<Studio>) {
     }
     s.cfg.write().autopilot.enabled = true;
     s.cfg.write().autopilot.auto_approve_blueprints = true;
-    (dir, s)
+    (dir, s, events)
 }
 fn card(s: &Studio, prompt: &str, mut bp: FeatureBlueprint) -> (i64, String) {
     let id = s.db.backlog_add(prompt, &[], &[], 1).unwrap();
