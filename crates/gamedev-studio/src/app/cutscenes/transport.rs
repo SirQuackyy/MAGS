@@ -150,6 +150,12 @@ impl Transport {
         Some(mark.index)
     }
 
+    fn selected_voice_source(&self) -> Option<studio_core::tool_preview::Asset> {
+        let index = self.solo_target()?;
+        let (_, _, plan) = self.source.as_ref()?;
+        self.waves.review_asset(&plan.audio.get(index)?.path)
+    }
+
     fn position(&self) -> f64 {
         if let Some(p) = self.mix.cursor {
             return p;
@@ -750,12 +756,44 @@ impl StudioApp {
         }
         if let Some(index) = t.solo_target().filter(|_| can_preview) {
             let plan = plan.clone();
-            details = details.child(button("story-solo-cue", "Solo cue", ACCENT).on_click(
-                cx.listener(move |s, _, w, cx| {
-                    w.focus(&s.focus, cx);
-                    s.open_story_mix(Some((index, &plan)), w, cx);
-                }),
-            ));
+            let mut cue_actions = div().flex().flex_wrap().gap_1().child(
+                button("story-solo-cue", "Solo cue", ACCENT).on_click(
+                    cx.listener({
+                        let plan = plan.clone();
+                        move |s, _, w, cx| {
+                            w.focus(&s.focus, cx);
+                            s.open_story_mix(Some((index, &plan)), w, cx);
+                        }
+                    }),
+                ),
+            );
+            if let Some(asset) = t.selected_voice_source() {
+                let epoch = epoch.clone();
+                let selected = t.selected;
+                cue_actions = cue_actions.child(
+                    button("story-review-voice", "Inspect source clip", ACCENT)
+                        .tooltip(crate::app::perf::tip(
+                            "Review the waveform and audition the saved source beside Scene",
+                        ))
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            let transport = &s.cutscene_ui.transport;
+                            if !w.is_window_active() || !s.editor_unobstructed()
+                                || !s.cutscene_panel(&epoch)
+                                || transport.selected != selected
+                                || !transport.source.as_ref().is_some_and(|(_, _, now)| {
+                                    Arc::ptr_eq(now, &plan)
+                                })
+                                || transport.selected_voice_source().as_ref() != Some(&asset)
+                            {
+                                return;
+                            }
+                            s.cutscene_ui.transport.started = None;
+                            w.focus(&s.focus, cx);
+                            s.inspect_saved_capture(vec![asset.clone()], "Cutscene audio cue", cx);
+                        })),
+                );
+            }
+            details = details.child(cue_actions);
         }
         let board = div()
             .w(relative(0.52))

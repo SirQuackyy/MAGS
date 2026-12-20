@@ -6,6 +6,7 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::sync::{Arc, Weak};
 use std::time::SystemTime;
+use studio_core::tool_preview::Asset;
 use studio_media::audio::peaks::{pcm16, Peaks};
 
 const MAX_CLIP: u64 = 8 * 1024 * 1024;
@@ -33,7 +34,12 @@ impl Stamp {
         })
     }
 }
-type Status = Result<Arc<Peaks>, &'static str>;
+struct Wave {
+    peaks: Peaks,
+    sha256: String,
+}
+
+type Status = Result<Arc<Wave>, &'static str>;
 type Cache = BTreeMap<String, (Option<Stamp>, Status)>;
 
 #[derive(Default)]
@@ -85,9 +91,12 @@ pub(super) fn bytes(root: &Path, path: &str, expected: Stamp) -> Result<Vec<u8>,
 }
 
 fn read(root: &Path, path: &str, expected: Stamp) -> Status {
-    pcm16(&bytes(root, path, expected)?, 384)
-        .map(Arc::new)
-        .map_err(|_| "PCM16 WAV required")
+    let bytes = bytes(root, path, expected)?;
+    let peaks = pcm16(&bytes, 384).map_err(|_| "PCM16 WAV required")?;
+    Ok(Arc::new(Wave {
+        peaks,
+        sha256: studio_core::golden::sha256_hex(&bytes),
+    }))
 }
 
 fn scan(root: PathBuf, paths: Vec<String>, old: Arc<Cache>, token: Weak<()>) -> Cache {
@@ -125,6 +134,18 @@ impl Waves {
         }
     }
     pub(super) fn status(&self, path: &str) -> Result<&Peaks, &'static str> {
+        self.wave(path).map(|wave| &wave.peaks)
+    }
+
+    pub(super) fn review_asset(&self, path: &str) -> Option<Asset> {
+        let wave = self.wave(path).ok()?;
+        Some(Asset {
+            relative: path.into(),
+            sha256: wave.sha256.clone(),
+        })
+    }
+
+    fn wave(&self, path: &str) -> Result<&Wave, &'static str> {
         self.data
             .get(path)
             .ok_or("Reading clip")?
@@ -201,7 +222,12 @@ mod tests {
         let first = Arc::new(load(Arc::default()));
         assert_eq!(first.len(), 1);
         let wave = first[file].1.as_ref().unwrap();
-        assert_eq!(wave.duration, 0.1);
+        assert_eq!(wave.peaks.duration, 0.1);
+        let loaded = Waves { data: first.clone(), ..Default::default() };
+        let reviewed = loaded.review_asset(file).unwrap();
+        assert_eq!(reviewed.relative, Path::new(file));
+        assert_eq!(reviewed.sha256, studio_core::review::sha256_file(&path).unwrap());
+        assert!(loaded.review_asset("Assets/Other.wav").is_none());
         assert!(Arc::ptr_eq(
             wave,
             load(first.clone())[file].1.as_ref().unwrap()
@@ -221,10 +247,13 @@ mod tests {
                 .set_modified(old_modified)
                 .unwrap();
             fs::rename(next, &path).unwrap();
-            assert_eq!(
-                load(first.clone())[file].1.as_ref().unwrap().envelope[0],
-                0.
-            );
+            let replaced = Waves {
+                data: Arc::new(load(first.clone())),
+                ..Default::default()
+            };
+            assert_eq!(replaced.status(file).unwrap().envelope[0], 0.);
+            assert_ne!(replaced.review_asset(file).unwrap().sha256, reviewed.sha256);
+            assert_eq!(loaded.review_asset(file).unwrap().sha256, reviewed.sha256);
         }
         fs::write(&path, "version https://git-lfs.github.com/spec/v1\n").unwrap();
         assert_eq!(
