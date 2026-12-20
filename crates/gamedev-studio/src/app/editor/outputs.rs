@@ -2126,6 +2126,7 @@ impl StudioApp {
             .and_then(|_| crate::app::decisions::Owner::capture(self));
         let unobstructed = self.editor_unobstructed();
         let show_motion_ruler = self.editor.enabled;
+        let unity_key_action = motion::unity_key_action(self, &self.editor.outputs, &scope, cx);
         let b = &mut self.editor.outputs;
         let inspect_enabled = unobstructed && b.pending.is_none() && !b.confirm;
         let left = if width < 970. { 166. } else { 216. };
@@ -3126,7 +3127,7 @@ impl StudioApp {
                 );
             }
         }
-        heading = heading.children(motion::unity_key_action(self, b, &scope, cx));
+        heading = heading.children(unity_key_action);
         if let Some(owner) = parent {
             heading = heading.child(repeat::measure(
                 "source-output",
