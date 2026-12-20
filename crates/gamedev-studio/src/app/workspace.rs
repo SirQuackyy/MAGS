@@ -119,6 +119,7 @@ impl StudioApp {
         let active = self.backend.studio();
         if !self.workspace_ui.draft_owner.owns(active.as_ref()) {
             let cur = active.as_ref().map(|s| s.paths.root.clone());
+            self.asset_index = Default::default();
             self.workspace_ui.request_focus = None;
             self.workspace_ui.open_repository();
             self.reset_service_draft(cx);
@@ -159,7 +160,6 @@ impl StudioApp {
                 self.nav.event_detail = None;
                 self.nav.page_key = None;
                 self.filtered_len_at = usize::MAX;
-                self.asset_index = (0, vec![]);
                 self.nav.filter = Default::default();
                 self.nav.show_graph = false;
                 self.tab = Tab::Home;

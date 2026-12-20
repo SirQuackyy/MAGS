@@ -74,7 +74,7 @@ impl Session<'_> {
                     if step == "invoke-tab" {
                         let items = s.palette_matches(cx);
                         ensure!(
-                            items.get(s.palette_sel).is_some_and(|h| matches!(
+                            s.palette_sel.and_then(|index| items.get(index)).is_some_and(|h| matches!(
                                 h.item.cmd,Cmd::Editor(command) if command==expected
                             )) && (cycle
                                 || !items.iter().any(|h| matches!(

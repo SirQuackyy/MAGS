@@ -268,7 +268,7 @@ pub struct StudioApp {
     palette_input: Entity<TextInput>,
     palette_query: String,
     palette_scroll: ScrollHandle,
-    palette_sel: usize,
+    palette_sel: Option<usize>,
     /// Return focus to the root after the palette closes from a keyboard event.
     palette_pending_blur: bool,
     backlog: Vec<BacklogItem>,
@@ -286,7 +286,7 @@ pub struct StudioApp {
     /// First-run wizard, tab guides, What's new.
     onboarding: onboarding::OnboardingUi,
     /// Asset file names for global search (refreshed when the palette opens).
-    asset_index: (i64, Vec<String>),
+    asset_index: search::AssetIndex,
     render_check: Option<render_check::Probe>,
     _tasks: Vec<Task<()>>,
 }
@@ -399,7 +399,7 @@ impl StudioApp {
                 InputEvent::Submit(_) => {
                     if !this.palette_open {return}
                     let m = this.palette_matches(cx);
-                    if let Some(e) = m.get(this.palette_sel.min(m.len().saturating_sub(1))).cloned() {
+                    if let Some(e) = this.palette_sel.and_then(|index| m.get(index)).cloned() {
                         this.palette_open = false;
                         this.palette_pending_blur = true;
                         this.run_cmd(e.item.cmd, cx);
@@ -409,8 +409,12 @@ impl StudioApp {
                     if !this.palette_open { return }
                     let n = this.palette_matches(cx).len();
                     if n > 0 {
-                        this.palette_sel = (this.palette_sel as i64 + *d as i64).rem_euclid(n as i64) as usize;
-                        this.palette_scroll.scroll_to_item(this.palette_sel);
+                        let index = this.palette_sel.map_or_else(
+                            || if *d < 0 { n - 1 } else { 0 },
+                            |index| (index as i64 + i64::from(*d)).rem_euclid(n as i64) as usize,
+                        );
+                        this.palette_sel = Some(index);
+                        this.palette_scroll.scroll_to_item(index);
                     }
                 }
                 InputEvent::Cancel => {
@@ -606,7 +610,7 @@ impl StudioApp {
             palette_input,
             palette_query: String::new(),
             palette_scroll: ScrollHandle::new(),
-            palette_sel: 0,
+            palette_sel: Some(0),
             backlog: vec![],
             backlog_input,
             backlog_priority: 3,
@@ -619,7 +623,7 @@ impl StudioApp {
                 whats_new: onboarding::show_whats_new(&ui_prefs.last_seen_version, env!("CARGO_PKG_VERSION")),
                 ..Default::default()
             },
-            asset_index: (0, vec![]),
+            asset_index: Default::default(),
             render_check: None,
             _tasks: vec![pump, tick],
         };

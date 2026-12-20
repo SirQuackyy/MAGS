@@ -108,7 +108,7 @@ pub(in crate::app::cutscenes::transport::trim) async fn run(
             }
             let hit = if step == "choose" {
                 let matches = app.palette_matches(cx);
-                let item = &matches.get(app.palette_sel)?.item;
+                let item = &matches.get(app.palette_sel?)?.item;
                 if item.cmd != crate::app::palette::Cmd::Editor(Command::CameraCue(true))
                     || item.label != QUERY
                 {

@@ -48,7 +48,7 @@ pub(super) async fn run(this: &WeakEntity<StudioApp>, cx: &mut AsyncApp) -> Resu
                         "enter" => {
                             ensure!(
                                 s.palette_input.read(cx).text == name
-                                    && s.palette_sel == 0
+                                    && s.palette_sel == Some(0)
                                     && s.palette_matches(cx)
                                         .first()
                                         .is_some_and(|hit| hit.item.cmd

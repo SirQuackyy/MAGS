@@ -345,15 +345,14 @@ pub(super) fn state(
     }
     if s.palette_open
         && step == "enter"
-        && !s
-            .palette_matches(cx)
-            .get(s.palette_sel)
-            .is_some_and(|item| {
+        && !s.palette_sel.is_some_and(|index| {
+            s.palette_matches(cx).get(index).is_some_and(|item| {
                 matches!(
                     item.item.cmd,
                     crate::app::palette::Cmd::Editor(Command::ManageLayouts)
                 )
             })
+        })
     {
         return Err("wrong-palette-command");
     }

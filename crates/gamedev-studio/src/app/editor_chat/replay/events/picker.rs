@@ -328,7 +328,7 @@ pub(super) async fn run(
                 lab.this.update(cx, |s, cx| {
                     owns(s, to)
                         && s.palette_open
-                        && s.palette_sel == 0
+                        && s.palette_sel == Some(0)
                         && s.palette_matches(cx).first().is_some_and(|hit| {
                             matches!(
                         &hit.item.cmd,crate::app::palette::Cmd::ResumeDraft(ticket)

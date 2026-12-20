@@ -38,7 +38,7 @@ mod layout;
 mod lower;
 #[cfg(target_os = "macos")]
 mod motion_lease;
-mod outputs;
+pub(in crate::app) mod outputs;
 mod scratch_import;
 pub(in crate::app) use outputs::{project_path, MotionNotes, OutputScope};
 mod open_unity;

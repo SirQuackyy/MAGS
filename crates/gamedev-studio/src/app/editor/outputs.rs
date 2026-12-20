@@ -246,7 +246,7 @@ pub(in crate::app) fn project_path(root: &Path, rel: &Path) -> Result<PathBuf> {
     .file()
 }
 
-pub(super) fn project_files(
+pub(in crate::app) fn project_files(
     root: &Path,
     active: impl Fn() -> bool,
 ) -> Option<(Vec<PathBuf>, bool)> {

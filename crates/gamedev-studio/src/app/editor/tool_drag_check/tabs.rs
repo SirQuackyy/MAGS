@@ -272,12 +272,12 @@ impl Session<'_> {
                             }
                             ensure!(
                                 field.text == "Manage layouts"
-                                    && s.palette_matches(cx).get(s.palette_sel).is_some_and(
+                                    && s.palette_sel.is_some_and(|index| s.palette_matches(cx).get(index).is_some_and(
                                         |h| matches!(
                                             h.item.cmd,
                                             Cmd::Editor(Command::ManageLayouts)
                                         )
-                                    ),
+                                    )),
                                 "wrong palette command"
                             );
                         }

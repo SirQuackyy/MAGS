@@ -4,7 +4,10 @@
 
 use super::nav;
 use super::palette::Cmd;
-use std::path::Path;
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord, Hash)]
 pub enum Kind {
@@ -232,31 +235,51 @@ pub fn doc_url(repo: &str, file: &str) -> String {
     format!("https://github.com/{repo}/blob/main/docs/{file}")
 }
 
-/// Project-relative paths of files under `Assets/` (no `.meta`, no hidden folders), capped.
-pub fn index_assets(root: &Path, cap: usize) -> Vec<String> {
-    let mut out = vec![];
-    let mut stack = vec![root.join("Assets")];
-    while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        let mut entries: Vec<_> = rd.flatten().collect();
-        entries.sort_by_key(|e| e.file_name());
-        for e in entries {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || name.ends_with(".meta") || name.ends_with('~') {
-                continue;
-            }
-            let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if let Ok(rel) = p.strip_prefix(root) {
-                out.push(rel.to_string_lossy().replace('\\', "/"));
-                if out.len() >= cap {
-                    return out;
-                }
-            }
+#[derive(Default)]
+pub(super) struct AssetIndex {
+    project: Option<(u64, PathBuf)>,
+    started: Option<Instant>,
+    paths: Vec<PathBuf>,
+}
+
+impl AssetIndex {
+    pub(super) fn begin(&mut self, generation: u64, root: &Path, now: Instant) -> bool {
+        if !self.belongs_to(generation, root) {
+            *self = Self {
+                project: Some((generation, root.to_owned())),
+                ..Default::default()
+            };
+        }
+        if self.started.is_some_and(|started| now.duration_since(started) < Duration::from_secs(60)) {
+            return false;
+        }
+        self.started = Some(now);
+        true
+    }
+
+    fn belongs_to(&self, generation: u64, root: &Path) -> bool {
+        self.project.as_ref().is_some_and(|(known, path)| *known == generation && path == root)
+    }
+
+    pub(super) fn finish(&mut self, generation: u64, root: &Path, started: Instant, paths: Vec<PathBuf>) {
+        if self.belongs_to(generation, root) && self.started == Some(started) {
+            self.paths = paths;
         }
     }
-    out
+
+    pub(super) fn paths(&self, generation: u64, root: &Path) -> &[PathBuf] {
+        if self.belongs_to(generation, root) { &self.paths } else { &[] }
+    }
+}
+
+/// Project-relative paths of files under `Assets/` (no `.meta`, no hidden folders), capped.
+pub fn index_assets(root: &Path, cap: usize, active: impl Fn() -> bool) -> Option<Vec<PathBuf>> {
+    let root = root.canonicalize().ok()?;
+    let (files, _) = super::editor::outputs::project_files(&root, active)?;
+    Some(files.into_iter()
+        .filter(|path| !path.iter().any(|name| name.to_string_lossy().ends_with('~')))
+        .take(cap)
+        .collect())
 }
 
 /// Search items for every fixed tab (label + group, keywords from the nav table).
@@ -292,12 +315,12 @@ pub fn doc_items(repo: &str) -> Vec<Item> {
     v
 }
 
-pub fn asset_items(root: &Path, assets: &[String]) -> Vec<Item> {
+pub fn asset_items(root: &Path, generation: u64, assets: &[PathBuf]) -> Vec<Item> {
     assets
         .iter()
         .map(|rel| {
-            let name = rel.rsplit('/').next().unwrap_or(rel).to_owned();
-            Item { kind: Kind::Asset, label: name, detail: rel.clone(), keywords: String::new(), keys: String::new(), cmd: Cmd::RevealPath(root.join(rel)) }
+            let name = rel.file_name().unwrap_or(rel.as_os_str()).to_string_lossy().into_owned();
+            Item { kind: Kind::Asset, label: name, detail: rel.to_string_lossy().into_owned(), keywords: String::new(), keys: String::new(), cmd: Cmd::RevealPath { path: root.join(rel), generation } }
         })
         .collect()
 }
@@ -392,13 +415,37 @@ mod tests {
         w("Assets/.hidden/x.txt");
         w("Assets/Scripts/Player.cs");
         w("Library/skip.txt");
-        let mut a = index_assets(t.path(), 100);
-        a.sort();
-        assert_eq!(a, vec!["Assets/Art/hero.png", "Assets/Scripts/Player.cs"]);
-        assert_eq!(index_assets(t.path(), 1).len(), 1);
-        let items = asset_items(t.path(), &a);
+        w("Assets/Art/hero.png~");
+        w("Assets/Archive~/Old.png");
+        let a = index_assets(t.path(), 100, || true).unwrap();
+        assert_eq!(a, [PathBuf::from("Assets/Art/hero.png"), PathBuf::from("Assets/Scripts/Player.cs")]);
+        assert_eq!(index_assets(t.path(), 1, || true).unwrap().len(), 1);
+        assert!(index_assets(t.path(), 100, || false).is_none());
+        let items = asset_items(t.path(), 3, &a);
         assert_eq!(items[0].label, "hero.png");
-        assert!(matches!(&items[0].cmd, Cmd::RevealPath(p) if p.ends_with("Assets/Art/hero.png")));
+        assert!(matches!(&items[0].cmd, Cmd::RevealPath { path, generation: 3 } if path.ends_with("Assets/Art/hero.png")));
+    }
+
+    #[test]
+    fn asset_index_rejects_old_project_and_late_refresh_results() {
+        let first = Path::new("pier");
+        let second = Path::new("island");
+        let now = Instant::now();
+        let later = now + Duration::from_secs(61);
+        let mut index = AssetIndex::default();
+        assert!(index.begin(1, first, now));
+        assert!(!index.begin(1, first, now + Duration::from_secs(30)));
+        assert!(index.begin(2, second, now));
+        index.finish(1, first, now, vec!["Assets/Pier.png".into()]);
+        assert!(index.paths(2, second).is_empty());
+        index.finish(2, second, now, vec!["Assets/Island.png".into()]);
+        assert!(index.paths(3, second).is_empty(), "reopening invalidates the old session");
+        assert!(index.begin(2, second, later));
+        assert_eq!(index.paths(2, second), [PathBuf::from("Assets/Island.png")]);
+        index.finish(2, second, now, vec!["Assets/Stale.png".into()]);
+        assert_eq!(index.paths(2, second), [PathBuf::from("Assets/Island.png")]);
+        index.finish(2, second, later, vec!["Assets/Updated.png".into()]);
+        assert_eq!(index.paths(2, second), [PathBuf::from("Assets/Updated.png")]);
     }
 
     #[test]

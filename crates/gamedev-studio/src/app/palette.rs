@@ -3,6 +3,7 @@
 use super::{forge, search, StudioApp, Tab};
 use crate::widgets::{chip, theme::*};
 use gpui::{actions, div, prelude::*, px, rgb, App, Context, KeyBinding, SharedString, Window};
+use std::{path::PathBuf, sync::Arc, time::Instant};
 use studio_core::events::Level;
 
 actions!(studio, [TogglePalette, RunGame, BuildDev, OpenInUnity, SavePoint, ToggleAutopilot]);
@@ -74,7 +75,7 @@ pub enum Cmd {
     /// Open a web page (studio docs) in the browser.
     OpenUrl(String),
     /// Show a project file in the system file manager.
-    RevealPath(std::path::PathBuf),
+    RevealPath { path: PathBuf, generation: u64 },
     /// Open the first-run studio tour.
     Tour,
 }
@@ -190,7 +191,7 @@ pub fn filter(all: &[Entry], query: &str) -> Vec<Entry> {
 
 impl StudioApp {
     pub(super) fn reset_palette_selection(&mut self) {
-        self.palette_sel = 0;
+        self.palette_sel = Some(0);
         self.palette_scroll.scroll_to_item(0);
     }
 
@@ -199,7 +200,7 @@ impl StudioApp {
         self.bind_palette_batch();
         self.reset_palette_selection();
         if self.palette_open {
-            self.refresh_asset_index();
+            self.refresh_asset_index(cx);
             self.palette_query.clear();
             self.palette_input.update(cx, |i, _| i.text.clear());
             let fh = self.palette_input.read(cx).focus_handle();
@@ -284,21 +285,65 @@ impl StudioApp {
             }));
             items.extend(search::doc_items(&self.backend.config().updates.repo));
             if let Some(root) = self.backend.studio().map(|s| s.paths.root.clone()) {
-                items.extend(search::asset_items(&root, &self.asset_index.1));
+                let generation = self.backend.project_generation();
+                items.extend(search::asset_items(&root, generation, self.asset_index.paths(generation, &root)));
             }
         }
         search::rank(&items, &query, if query.trim().is_empty() { 14 } else { 6 }, 24)
     }
 
     /// Refresh the asset-name index for search (at most once a minute).
-    pub(super) fn refresh_asset_index(&mut self) {
-        let now = studio_core::db::now_ms();
-        if now - self.asset_index.0 < 60_000 {
+    fn refresh_asset_index(&mut self, cx: &mut Context<Self>) {
+        let generation = self.backend.project_generation();
+        let Some(root) = self.backend.studio().map(|studio| studio.paths.root.clone()) else {
+            return;
+        };
+        let started = Instant::now();
+        if !self.asset_index.begin(generation, &root, started) {
             return;
         }
-        if let Some(root) = self.backend.studio().map(|s| s.paths.root.clone()) {
-            self.asset_index = (now, search::index_assets(&root, 20_000));
-        }
+        let scan_root = root.clone();
+        let backend = Arc::downgrade(&self.backend);
+        cx.spawn(async move |app, cx| {
+            let Some(paths) = cx.background_executor()
+                .spawn(async move {
+                    search::index_assets(&scan_root, 20_000, || {
+                        backend.upgrade().is_some_and(|backend| backend.project_generation() == generation)
+                    })
+                })
+                .await
+            else { return };
+            let _ = app.update(cx, |app, cx| {
+                if app.backend.project_generation() == generation
+                    && app.backend.studio().is_some_and(|studio| studio.paths.root == root)
+                {
+                    let selected = if app.palette_open && !app.palette_query.trim().is_empty() {
+                        app.palette_sel.map(|index| {
+                            app.palette_matches(cx).into_iter().nth(index).map(|hit| hit.item)
+                        })
+                    } else {
+                        None
+                    };
+                    app.asset_index.finish(generation, &root, started, paths);
+                    if app.palette_open {
+                        if let Some(selected) = selected {
+                            let updated = app.palette_matches(cx);
+                            // A background result must not make Return execute a different command.
+                            app.palette_sel = match selected {
+                                Some(selected) => updated.iter().position(|hit| {
+                                    hit.item.cmd == selected.cmd && hit.item.label == selected.label
+                                }),
+                                None => (!updated.is_empty()).then_some(0),
+                            };
+                            if let Some(index) = app.palette_sel {
+                                app.palette_scroll.scroll_to_item(index);
+                            }
+                        }
+                        cx.notify();
+                    }
+                }
+            });
+        }).detach();
     }
 
     pub(super) fn run_cmd(&mut self, cmd: Cmd, cx: &mut Context<Self>) {
@@ -462,7 +507,13 @@ impl StudioApp {
                 self.refresh_lists();
             }
             Cmd::OpenUrl(url) => cx.open_url(&url),
-            Cmd::RevealPath(p) => reveal(&p, &self.backend),
+            Cmd::RevealPath { path, generation } => {
+                if self.backend.project_generation() == generation
+                    && studio.is_some_and(|studio| path.starts_with(studio.paths.root.join("Assets")))
+                {
+                    reveal(&path, &self.backend);
+                }
+            }
             Cmd::Tour => self.open_wizard(),
         }
         cx.notify();
@@ -470,7 +521,7 @@ impl StudioApp {
 
     pub(super) fn palette_overlay(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let matches = self.palette_matches(cx);
-        let sel = self.palette_sel.min(matches.len().saturating_sub(1));
+        let sel = self.palette_sel;
         let mut rows: Vec<gpui::AnyElement> = vec![];
         let mut last_kind = None;
         for (i, h) in matches.into_iter().enumerate() {
@@ -492,7 +543,7 @@ impl StudioApp {
                     .py_1()
                     .rounded_sm()
                     .cursor_pointer()
-                    .when(i == sel, |d| d.bg(rgb(BORDER)))
+                    .when(Some(i) == sel, |d| d.bg(rgb(BORDER)))
                     .hover(|d| d.bg(rgb(BORDER)))
                     .child(div().flex_1().min_w_0().truncate().text_sm().text_color(rgb(TEXT)).child(h.item.label.clone()))
                     .when(!h.item.detail.is_empty(), |d| d.child(div().max_w(px(200.)).truncate().text_xs().text_color(rgb(MUTED)).child(h.item.detail.clone())))
