@@ -304,6 +304,8 @@ P344 verified direct cloth range controls, sidecar-derived mass planning and the
 
 Start from vehicle controller. Keep torque and speed charts with test track in view. Inspector covers gearing, handling and drive type.
 
+P347 verified direct native acceleration and gear scrubbing beside Scene and exact attached Unity Kart profile Apply. Controller assignment, track construction and actual driving remain open.
+
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
 | `vehicle_apply` | Input-aligned handling traces and property diff → Apply |

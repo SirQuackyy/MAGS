@@ -722,6 +722,8 @@ P339 tested the Environment panel across two native project switches. Each proje
 
 P340 verified the direct Feel and Vehicle previews beside Scene. Native input compared jump arcs, edited and saved a torque point and opened the matching Hill Climb map. Build and Apply in attached Unity remain open. See [P340](ledger.md#fit-gameplay-previews-beside-scene--p340).
 
+P347 added a scrubbable acceleration and gear estimate beside Scene. The signed native replay verified three shared playhead positions. A separate attached Unity run matched three serialized values after applying the Kart profile from the panel. Track Build and Play Mode controller response remain open. See [P347](ledger.md#scrub-estimated-acceleration-and-gears-beside-scene--p347).
+
 P341 verified that both gameplay panels reset unsaved changes between projects and can reopen each project’s explicit saves beside Scene. See [P341](ledger.md#keep-feel-and-vehicle-drafts-with-their-project--p341).
 
 P342 verified independent camera drafts, stale-source refusal, reload and attached Unity Build and Edit Mode preview beside Scene. The built-in rig path passed. Verify Cinemachine and Play Mode state blends before closing camera acceptance. See [P342](ledger.md#keep-cameras-previews-and-edits-with-the-selected-file--p342).
