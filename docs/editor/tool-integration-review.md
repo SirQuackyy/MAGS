@@ -2,7 +2,7 @@
 
 MAGS engine-redesign audit against desktop source `d5086b4a3b1656c106fd21e8f4a12fe2d66bb5c5`.
 
-**191 registered tools · 66 stable destinations · eight roles.** The approved panel map, compiled MCP role grants and schemas, and desktop forms matched exactly. The catalog check sent only `tools/list` from a temporary project with disposable preferences. The MCP registration source matches the audited desktop revision. Details on groups, inputs and role grants are in [Studio tools and handoffs](tool-workflows.md) and [the compiled role inventory](role-inventory.json).
+**191 registered tools · 66 stable destinations · eight roles.** The approved panel map, compiled MCP role grants and schemas, and desktop forms matched exactly. The catalog check sent only `tools/list` from a temporary project with disposable preferences. P278 rebuilt the MCP executable and verified all 444 role grants and all three generated inventory files against the current source. Details on groups, inputs and role grants are in [Studio tools and handoffs](tool-workflows.md) and [the compiled role inventory](role-inventory.json).
 
 The P200 inventory recheck reconciled the same 191 contracts, 66 destinations and eight roles using the existing role inventory and source. Per-tool execution and preview acceptance remain open. See [P200](ledger.md#recheck-dock-tab-transfer-and-inventory-on-the-signed-macos-build--p200).
 
