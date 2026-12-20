@@ -86,7 +86,11 @@ impl MediaReview {
     }
 
     fn assets(&self, project: &Path) -> Result<Vec<studio_core::tool_preview::Asset>> {
-        let directory = self.stage.path().strip_prefix(project)?;
+        let directory = self.stage.path().strip_prefix(project).or_else(|_| {
+            // The staging guard resolves aliases such as macOS /var to /private/var.
+            let canonical = project.canonicalize()?;
+            self.stage.path().strip_prefix(canonical).context("Preview is outside the current project")
+        })?;
         Ok(self
             .files
             .iter()
