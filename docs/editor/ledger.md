@@ -3307,3 +3307,19 @@ The original product baseline remains `7df7a9cfdf33e9c59448faa363b60816c11bc535`
 - `workflow/verified.json` records the separate saved Workflow route. It revisited and recovered a note on the exact pose, refused replaced bytes and navigated back to the recorded event. No generator ran. `paint.log` covers all 396 GPUI draws.
 - The first dock retest started before paint checks ended and the app resigned focus. The serial rerun in `cross-serial/result.json` passed all four edges, two center drops, cross-panel transfer, rejection of late release, cold reopen and named restore. The project stayed unchanged.
 - The group count remains 129 of 175. The tested Scene was a saved still. This pass did not exercise a live Unity clip or transport, physical monitor loss, another OS, a physical phone or a live service.
+
+### Mark and reference an exact recorded pose · P216
+
+Product `67e8f8e456e77befe3272935112ca1671677c453`. Signed macOS development binary SHA-256 `5e1f61b9d93a879ddd51458dfe0b8bf310c956ab8c0614d124aac0f47a68f2ab`. The original baseline is `7df7a9cfdf33e9c59448faa363b60816c11bc535`. Evidence is in `pass100/motion-notes-p216/`.
+
+- The ruler marks notes on the selected camera. Next note follows sample order within that camera before offering a note from another camera. Copy note carries the sheet ordinal, camera, round-trip recorded time, sheet and layout revisions, the source GLB hash when available and the note text.
+- `tests.log` records 16 focused tests. `full-suite.log` records 1,096 locked desktop passes and 45 locked mesh passes, with four mesh tests ignored. `paint.log` covers all 396 GPUI draws.
+- `workflow/verified.json` verifies pointer scrubbing, note recovery after a tab change, refusal to reopen changed bytes and return to the saved event on synthetic revision `201082fb1debef373b7f76ecf146d45cf5f19910`. `workflow/pose-note.png` shows the 0.750 s marker and copy control alongside Scene. The replay used the saved capture and did not launch a generator or exercise the system clipboard. The exact text is covered by the focused Rust test.
+
+### Sample and reopen a saved Unity foot contact key · P217
+
+Fixture source `08af97e6ae6d55fa3e244df570c4e50d2369693a`. The opt-in contact rig used a disposable project with Unity 6000.5.10f1 arm64, URP 17.5.0 and Input System 1.20.0. The guarded fixture wrote and saved an Animator clip through Unity Editor APIs. Seven actor receipt unit tests passed. Evidence is in `pass100/contact-rig-p217/`.
+
+- `live.json` records the saved clip SHA-256 `2186ea1c27f74c2fdf57f81ceb65b1480630c3f7552854aa262182349f1cfb52` and GUID `0b7555484456b4807bba4c1a1b0c179f`. The left foot was at Y=0.0648 just before and after the key, at Y=0 at 0.375 s and at its saved Y=0.25 after leaving Animation Mode. Saved inputs remained unchanged after sampling.
+- `console.json` confirms the fixture ready message and zero Console errors. The first outside verifier used the wrong epoch field in the heartbeat for its additional Animator query, after saving the live contact receipt. `reopened.json` used a fresh Editor process and ping epoch. It confirmed the active scene, identical clip bytes, the Beacon controller with `LightUp` on `Idle → Lit`, an unused trigger and zero Console errors.
+- The recorded sheet from P216 and the saved Unity clip are separate inputs. A verified export or bridge link between them, transition playback, physical monitors, physical phone, live service and other OS runs remain open. The checklist remains 129 of 175.
