@@ -1,6 +1,7 @@
-//! Confirm one built-in Boolean property on the exact selected scene instances.
+//! Compare components and confirm supported edits on the exact selected scene instances.
 use super::*;
 
+pub(in crate::app::editor::hierarchy) mod fields;
 #[cfg(debug_assertions)]
 mod replay;
 
@@ -35,7 +36,8 @@ fn request(
     value: bool,
 ) -> Option<Value> {
     let enabled = field == "enabled";
-    if enabled {
+    let compare = field == "compare";
+    if enabled || compare {
         assembly.filter(|name| !name.is_empty())?;
     } else if assembly.is_some() || field_for(type_name)?.0 != field {
         return None;
@@ -48,6 +50,7 @@ fn request(
         || e.tree.limited
         || s["editGroupBoolean"] != 1
         || (enabled && s["editGroupEnabled"] != 1)
+        || (compare && s["compareGroupFields"] != 1)
         || s["playing"] != false
         || !s["selection"].is_null()
         || !group["reason"].is_null()
@@ -157,6 +160,10 @@ impl Review {
 impl Editor {
     pub(in crate::app::editor) fn group_boolean_receipt(&mut self, args: &Value) {
         let initiating_window = self.group_boolean_window.take();
+        if args["stage"] == "compare" {
+            fields::receipt(self, args, initiating_window);
+            return;
+        }
         self.tree.boolean_review = None;
         let reply = &self.state["groupBooleanResult"];
         let review = || -> Option<Review> {

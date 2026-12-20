@@ -74,6 +74,7 @@ pub(super) struct Hierarchy {
     snapshot: u64,
     light_review: Option<Arc<group::Review>>,
     boolean_review: Option<Arc<group::boolean::Review>>,
+    field_comparison: Option<group::boolean::fields::Comparison>,
     move_review: Option<moves::Review>,
 }
 
@@ -86,6 +87,7 @@ impl Hierarchy {
         self.snapshot = self.snapshot.wrapping_add(1);
         self.light_review = None;
         self.boolean_review = None;
+        self.field_comparison = None;
         self.move_review = None;
         // Capture the highlighted ID from the previous snapshot. A reordered
         // result list must never turn Enter into selecting a different object.

@@ -946,6 +946,12 @@ For `editor_objects` action `rename`, capture `id`, `scene`, `original`, `expect
 
 The Unity main thread records one Undo group and any prefab instance modifications, marks the scene dirty and returns updated state. Saving is separate. The command does not rename project files. Those require a GUID-bound asset move review.
 
+### Group component field snapshots
+
+When `compareGroupFields=1`, the attached desktop can compare one exact component type and assembly across two to sixteen selected objects. Send `editor_objects` with `action=editGroupBoolean`, `stage=compare`, the current epoch and object and tree revisions, the selected IDs in snapshot order, `type`, `assembly`, and a zero-based `page`. A reply echoes the scope and contains up to eight visible top-level fields, with values and prefab override flags in the requested object order. The walk is limited to 128 fields. Scalars and supported vectors carry comparison eligibility. Summaries for collections and unsupported values carry no equality claim.
+
+This explicit snapshot reads serialized Unity state on the main thread in Edit Mode. It creates no offer, writes no values, and acquires no Undo group. Refresh requests a fresh snapshot. Custom Inspector controls and collection details can be opened in Unity.
+
 ### Reviewed group properties
 
 When `editGroupBoolean=1`, the attached desktop can review `isTrigger` on one matching Box, Sphere or Capsule Collider per selected object or `useGravity` on matching Rigidbodies. Send `action=editGroupBoolean`, `stage=review`, the Editor epoch and object and tree revisions, the selected IDs in snapshot order, the exact component `type`, `field` and proposed Boolean `value`.

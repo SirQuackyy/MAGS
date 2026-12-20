@@ -206,5 +206,52 @@ public sealed class PreviewGroupBooleanTests
         Assert.That(a.enabled && !b.enabled && untouched.enabled);
         Assert.That(neighbor.transform.localPosition, Is.EqualTo(Vector3.right));
     }
+    [UnityTest]
+    public IEnumerator FieldSnapshotKeepsMixedValuesAndRejectsStaleOrAmbiguousTargets()
+    {
+        var a = first.AddComponent<BoxCollider>();
+        var b = second.AddComponent<BoxCollider>();
+        b.isTrigger = true;
+        foreach (var item in Updates(4)) yield return item;
+
+        var request = Request(typeof(BoxCollider), "isTrigger", false);
+        request["stage"] = "compare";
+        request["assembly"] = typeof(BoxCollider).Assembly.GetName().Name;
+        request["page"] = 0;
+        request.Remove("value");
+        request.Remove("field");
+        var initialUndo = Undo.GetCurrentGroup();
+        var state = State();
+        var result = Run(request);
+        Assert.That((bool)result["comparison"]);
+        Assert.That(JToken.DeepEquals(result["expected"], request["expected"]));
+        Assert.That(result["token"], Is.Null);
+        var trigger = result["fields"].Single(row => (string)row["path"] == "m_IsTrigger");
+        var values = trigger["values"];
+        for (int i = 0; i < 2; ++i)
+        {
+            Assert.That((bool)values[i]["comparable"]);
+            Assert.That((string)values[i]["value"],
+                Is.EqualTo((string)request["expected"][i] == Id(first) ? "false" : "true"));
+        }
+        Assert.That(Undo.GetCurrentGroup(), Is.EqualTo(initialUndo));
+        Assert.That(JToken.DeepEquals(State(), state));
+        Assert.That(!a.isTrigger && b.isTrigger);
+
+        var outOfScope = (JObject)request.DeepClone();
+        outOfScope["page"] = 16;
+        Reject(outOfScope);
+        outOfScope["page"] = 0;
+        outOfScope["assembly"] = "Other.Assembly";
+        Reject(outOfScope);
+
+        second.AddComponent<BoxCollider>();
+        foreach (var item in Updates(3)) yield return item;
+        Reject(request);
+        state = State();
+        request["revision"] = state["revision"];
+        request["treeRevision"] = state["treeRevision"];
+        Reject(request);
+    }
 
 }

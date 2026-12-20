@@ -10,8 +10,7 @@ using Object = UnityEngine.Object;
 
 namespace Studio.AgentBridge
 {
-    // Only the native component header switch and named built-in properties
-    // are editable here. Unity owns the values and Undo group.
+    // Compare serialized component data and confirm supported edits through Unity.
     internal static class EditorGroupBoolean
     {
         const string Stale = "The reviewed components changed or expired. Review the group again.";
@@ -94,25 +93,22 @@ namespace Studio.AgentBridge
             return path.ToString(Newtonsoft.Json.Formatting.None);
         }
 
-        static Offer Capture(JObject args, JObject state, Dictionary<string, GameObject> map, long snapshotRevision)
+        static (JArray Members, List<(Component Component, int Slot)> Matches) MatchComponents(
+            JObject args, JObject state, Dictionary<string, GameObject> map, long snapshotRevision, bool exactAssembly)
         {
-            if (args["expectedEpoch"]?.Type != JTokenType.String || (string)args["expectedEpoch"] != Bridge.Epoch ||
+            if (EditorApplication.isPlayingOrWillChangePlaymode || PrefabStageUtility.GetCurrentPrefabStage() != null ||
+                args["expectedEpoch"]?.Type != JTokenType.String || (string)args["expectedEpoch"] != Bridge.Epoch ||
                 args["revision"]?.Type != JTokenType.Integer || (long)args["revision"] != (long)state["revision"] ||
                 args["treeRevision"]?.Type != JTokenType.Integer || (long)args["treeRevision"] != snapshotRevision ||
-                snapshotRevision != (long)state["treeRevision"] || args["value"]?.Type != JTokenType.Boolean ||
+                snapshotRevision != (long)state["treeRevision"] ||
                 !(state["selectionGroup"] is JObject group) || !(group["members"] is JArray members) ||
                 !(args["expected"] is JArray expected) || expected.Count != members.Count ||
                 members.Count < 2 || members.Count > 16 || members.Count != Selection.count)
                 throw new CliException(Stale);
 
-            string field = CliArgs.RequireStr(args, "field");
             string type = CliArgs.RequireStr(args, "type");
-            bool enabled = field == "enabled";
-            string assembly = enabled ? CliArgs.RequireStr(args, "assembly") : null;
-            bool value = (bool)args["value"];
-            var components = new List<Component>();
-            var signatures = new List<string>();
-            var targets = new JArray();
+            string assembly = exactAssembly ? CliArgs.RequireStr(args, "assembly") : null;
+            var matched = new List<(Component Component, int Slot)>();
             var active = SceneManager.GetActiveScene();
             for (int i = 0; i < members.Count; i++)
             {
@@ -132,10 +128,112 @@ namespace Studio.AgentBridge
                     .ToArray();
                 if (matches.Length != 1)
                     throw new CliException("Review objects with one matching component each.");
-                var (component, slot) = matches[0];
+                matched.Add(matches[0]);
+            }
+            var components = matched.Select(entry => entry.Component).ToArray();
+            if (!SelectionMatches(components) || components.Distinct().Count() != components.Length)
+                throw new CliException(Stale);
+            return (expected, matched);
+        }
+
+        const int FieldsPerPage = 8, FieldLimit = 128;
+
+        static JObject Compare(JObject args, JObject state, Dictionary<string, GameObject> map,
+            long snapshotRevision)
+        {
+            if (args["page"]?.Type != JTokenType.Integer || (long)args["page"] < 0 ||
+                (long)args["page"] >= FieldLimit / FieldsPerPage)
+                throw new CliException("Component comparison page is out of range.");
+            int page = (int)args["page"], count = 0;
+            var (expected, matches) = MatchComponents(args, state, map, snapshotRevision, true);
+            var fields = new JArray();
+            var records = new List<SerializedObject>();
+            try
+            {
+                foreach (var (component, _) in matches)
+                {
+                    if (EditorUtility.IsPersistent(component) ||
+                        (component.hideFlags & HideFlags.HideInInspector) != 0)
+                        throw new CliException("Inspect this protected component in Unity.");
+                    records.Add(new SerializedObject(component));
+                }
+                using var first = records[0].GetIterator();
+                bool enter = true;
+                while (first.NextVisible(enter))
+                {
+                    enter = false;
+                    if (first.depth != 0 || first.propertyPath == "m_Script" ||
+                        first.propertyPath == "m_Enabled") continue;
+                    int index = count++;
+                    if (index >= FieldLimit) break;
+                    if (index < page * FieldsPerPage || index >= (page + 1) * FieldsPerPage) continue;
+                    string path = first.propertyPath;
+                    if (path.Length > 512)
+                        throw new CliException("Inspect this long field path in Unity.");
+                    var values = new JArray();
+                    foreach (var record in records)
+                    {
+                        using var field = record.FindProperty(path);
+                        if (field == null || field.depth != 0 || field.propertyType != first.propertyType)
+                            throw new CliException("The selected components have different serialized layouts.");
+                        JObject row = EditorInspector.Property(field);
+                        // A collection summary can describe its size but cannot establish value equality.
+                        string kind = (string)row["kind"];
+                        bool comparable = kind is "bool" or "int" or "float" or "enum" or
+                            "vector2" or "vector3" or "vector4" or "color";
+                        var value = row["value"];
+                        if (kind == "enum" && value?.Type == JTokenType.Integer)
+                        {
+                            // Include the serialized choice index so duplicate display names
+                            // cannot make two different choices look equal.
+                            int choice = (int)value;
+                            value = new JValue((string)row["options"][choice] + " (#" + choice + ")");
+                        }
+                        string display = value == null || value.Type == JTokenType.Null ? "" :
+                            value.Type == JTokenType.String ? (string)value :
+                            value.ToString(Newtonsoft.Json.Formatting.None);
+                        bool shortened = display.Length > 160;
+                        values.Add(new JObject {
+                            ["value"] = shortened ? display.Substring(0, 160) + "…" : display,
+                            ["comparable"] = comparable && !shortened && value != null && value.Type != JTokenType.Null,
+                            ["override"] = field.prefabOverride
+                        });
+                    }
+                    string label = first.displayName;
+                    fields.Add(new JObject {
+                        ["path"] = path,
+                        ["label"] = label.Length > 128 ? label.Substring(0, 128) : label,
+                        ["values"] = values
+                    });
+                }
+            }
+            finally { foreach (var record in records) record.Dispose(); }
+            if (page > 0 && count <= page * FieldsPerPage)
+                throw new CliException("Component fields changed. Compare the first page again.");
+            return new JObject {
+                ["comparison"] = true, ["expected"] = expected.DeepClone(),
+                ["type"] = args["type"].DeepClone(), ["assembly"] = args["assembly"].DeepClone(),
+                ["page"] = page, ["pages"] = Math.Max(1, (Math.Min(count, FieldLimit) + FieldsPerPage - 1) / FieldsPerPage),
+                ["limited"] = count > FieldLimit, ["fields"] = fields
+            };
+        }
+
+        static Offer Capture(JObject args, JObject state, Dictionary<string, GameObject> map, long snapshotRevision)
+        {
+            if (args["value"]?.Type != JTokenType.Boolean) throw new CliException(Stale);
+            string field = CliArgs.RequireStr(args, "field");
+            bool enabled = field == "enabled";
+            bool value = (bool)args["value"];
+            var (expected, matches) = MatchComponents(args, state, map, snapshotRevision, enabled);
+            var components = new List<Component>();
+            var signatures = new List<string>();
+            var targets = new JArray();
+            for (int i = 0; i < matches.Count; i++)
+            {
+                var (component, slot) = matches[i];
                 string path = enabled ? null : PathFor(field, component.GetType());
                 if (EditorInspectorEdit.ComponentIssue(component) != "" ||
-                    PrefabUtility.GetPrefabInstanceStatus(go) == PrefabInstanceStatus.MissingAsset ||
+                    PrefabUtility.GetPrefabInstanceStatus(component.gameObject) == PrefabInstanceStatus.MissingAsset ||
                     PrefabUtility.IsPartOfImmutablePrefab(component))
                     throw new CliException("Open protected or unresolved components in Unity.");
                 string key = EditorInspector.Key(component);
@@ -147,8 +245,6 @@ namespace Studio.AgentBridge
                 components.Add(component);
                 signatures.Add(Signature(component, key));
             }
-            if (!SelectionMatches(components) || components.Distinct().Count() != components.Count)
-                throw new CliException(Stale);
             if (targets.All(x => (bool)x["before"] == value))
                 throw new CliException("All selected components already have this value.");
             return new Offer
@@ -168,6 +264,7 @@ namespace Studio.AgentBridge
             long snapshotRevision)
         {
             string stage = CliArgs.RequireStr(args, "stage");
+            if (stage == "compare") return Compare(args, state(), map, snapshotRevision);
             if (stage == "review")
             {
                 Invalidate();

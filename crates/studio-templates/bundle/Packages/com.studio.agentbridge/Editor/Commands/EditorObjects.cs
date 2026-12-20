@@ -194,7 +194,7 @@ namespace Studio.AgentBridge
             if (key!=previous || lastSelection!=Selection.activeGameObject) { lastSelection=Selection.activeGameObject; previous=key; revision++; }
             var state=new JObject {
                 ["epoch"]=Bridge.Epoch, ["revision"]=revision, ["selection"]=selected,
-                ["groupSelection"]=1, ["selectionGroup"]=group, ["editGroupLights"]=1, ["editGroupBoolean"]=1, ["editGroupEnabled"]=1,
+                ["groupSelection"]=1, ["selectionGroup"]=group, ["editGroupLights"]=1, ["editGroupBoolean"]=1, ["editGroupEnabled"]=1, ["compareGroupFields"]=1,
                 ["sceneDocuments"]=1, ["sceneSet"]=EditorSceneDocuments.Scope(),
                 ["saveAsScope"]=1, ["documentScene"]=saveAs.IsValid() ? saveAs.path : null,
                 ["componentInspector"]=1, ["pinnedInspector"]=1, ["animationClipKeys"]=true, ["animationSourceClips"]=1, ["animationSourceClipKeys"]=true, ["animationSourceClipPose"]=true, ["animationPose"]=1, ["assetUsage"]=1, ["assetVerify"]=true, ["assetMoves"]=true, ["assetReceipt"]=2, ["assetRevision"]=EditorAssets.Revision,
