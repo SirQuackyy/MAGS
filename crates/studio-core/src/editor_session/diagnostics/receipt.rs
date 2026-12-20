@@ -32,7 +32,7 @@ impl Unconfirmed {
 fn guarded(command: &str, args: &Value) -> bool {
     match command {
         "ping" | "console" | "scene_graph" | "screenshot" | "build_preflight" | "viewport_open"
-        | "viewport_close" => false,
+        | "viewport_close" | "animation_clip_read" | "animation_pose_read" => false,
         "lighting_snapshot" | "lighting_bake_status" => false,
         "lighting_bake_reviewed" | "sprite_sheet_install_reviewed"
         | "sprite_sheet_install_role_reviewed" => args["op"] != "review",
@@ -371,6 +371,14 @@ mod tests {
             assert!(
                 Ticket::begin(&mb, "editor_objects", &json!({"action":"status"}), &id)?.is_none()
             );
+            for command in ["animation_clip_read", "animation_pose_read"] {
+                assert!(Ticket::begin(
+                    &mb,
+                    command,
+                    &json!({}),
+                    &uuid::Uuid::now_v7().to_string(),
+                )?.is_none());
+            }
             assert!(reconcile(&mb).is_err());
             drop(t);
             assert!(reconcile(&mb).is_err());

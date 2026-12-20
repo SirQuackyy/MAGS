@@ -1,6 +1,8 @@
 use super::*;
 use gpui::{Bounds, PathBuilder, Pixels, canvas, point};
 
+mod notes;
+
 const COMMAND: &str = "animation_pose_read";
 
 #[derive(Default)]
@@ -9,6 +11,7 @@ pub(super) struct State {
     result: Option<Arc<Pose>>,
     error: Option<String>,
     side: bool,
+    note: Option<notes::Draft>,
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -216,6 +219,13 @@ impl Peek {
                                     }
                                 })),
                         )
+                        .children(
+                            state
+                                .note
+                                .as_ref()
+                                .filter(|_| state.pending.is_none())
+                                .map(|draft| draft.render(self, editor, pose, cx)),
+                        )
                 })),
         )
     }
@@ -307,16 +317,20 @@ impl StudioApp {
                     .report
                     .as_ref()
                     .is_some_and(|current| Arc::ptr_eq(current, &report))
+                && !peek
+                    .animation_keys
+                    .pose
+                    .note
+                    .as_ref()
+                    .is_some_and(notes::Draft::saving)
         }) else {
             return;
         };
         let selection = Arc::downgrade(&peek.request);
         let pending = Arc::new(());
         let pending_token = Arc::downgrade(&pending);
-        peek.animation_keys.pose = State {
-            pending: Some(pending),
-            ..Default::default()
-        };
+        peek.animation_keys.pose.pending = Some(pending);
+        peek.animation_keys.pose.error = None;
         let root = root.to_owned();
         let source = source.to_owned();
         let request = Request {
@@ -354,7 +368,10 @@ impl StudioApp {
                     && saved_scene == fingerprints(&read_root, scene)?,
                 "The saved rig or clip changed during sampling."
             );
-            request.check(value, &saved_scene)
+            let pose = request.check(value, &saved_scene)?;
+            let identity = notes::Identity::new(clip, &pose);
+            let recovered = identity.load(&read_root);
+            Ok::<_, anyhow::Error>((pose, identity, recovered))
         });
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -380,8 +397,17 @@ impl StudioApp {
                     let state = &mut peek.animation_keys.pose;
                     state.pending = None;
                     match result {
-                        Ok(pose) if current && Some(&pose.target) == rig.as_ref() => {
-                            state.result = Some(Arc::new(pose))
+                        Ok((pose, identity, recovered))
+                            if current && Some(&pose.target) == rig.as_ref() =>
+                        {
+                            state.result = Some(Arc::new(pose));
+                            if state
+                                .note
+                                .as_ref()
+                                .is_none_or(|draft| draft.identity != identity)
+                            {
+                                state.note = Some(notes::Draft::new(identity, recovered, cx));
+                            }
                         }
                         _ if !current => {
                             state.error = Some("Refresh the clip and current rig.".into())

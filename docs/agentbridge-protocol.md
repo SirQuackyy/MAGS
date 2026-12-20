@@ -786,7 +786,13 @@ whether a curve binds to it, and its `position` in the rig parent's
 coordinate space and `localPosition` relative to its own parent.
 The desktop checks both pairs of hashes and the selected rig again before
 displaying the pose. Selection, active scene, dirty state and the Undo
-group must survive the read. There is no batch fallback.
+group must survive the read. Both animation reads remain available while an
+earlier write receipt is unresolved. There is no batch fallback.
+
+Desktop pose feedback is saved locally against the exact clip and scene file
+pairs, saved rig identity and key time. Sampling the same pose in a new session
+loads that feedback. Saving feedback verifies the source files again and does
+not modify the Unity project.
 
 The preview handles only transform curves with unambiguous paths on a
 saved non-prefab hierarchy. For humanoid retargeting, object-reference

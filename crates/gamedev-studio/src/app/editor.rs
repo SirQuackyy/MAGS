@@ -47,6 +47,7 @@ mod profile;
 mod project;
 mod repository;
 pub(in crate::app) mod result_report;
+mod review_notes;
 pub(in crate::app) mod routes;
 mod scene_dispatch;
 mod shell;
