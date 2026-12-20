@@ -29,7 +29,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub const SETS_DIR: &str = "Design/abilities";
@@ -1320,6 +1320,61 @@ pub fn save(root: &Path, set: &AbilitySet) -> Result<String> {
     Ok(rel)
 }
 
+fn source_path(root: &Path, file: &str) -> Result<PathBuf> {
+    let (path, relative) = crate::guard::resolve_in_root(root, file)?;
+    let design = crate::guard::dunce_canonical(root).join(SETS_DIR);
+    anyhow::ensure!(
+        relative == file
+            && path.parent() == Some(design.as_path())
+            && path.extension().is_some_and(|ext| ext == "toml")
+            && path.symlink_metadata()?.is_file()
+            && crate::guard::normalize_canonical_path(path.canonicalize()?) == path,
+        "Select a regular file in Design/abilities."
+    );
+    Ok(path)
+}
+
+pub fn read_source(root: &Path, file: &str) -> Result<String> {
+    Ok(std::fs::read_to_string(source_path(root, file)?)?)
+}
+
+fn reviewed_source(root: &Path, file: &str, expected: &str) -> Result<PathBuf> {
+    let path = source_path(root, file)?;
+    anyhow::ensure!(
+        std::fs::read_to_string(&path)? == expected,
+        "This ability file changed on disk. Reload it before saving or building."
+    );
+    Ok(path)
+}
+
+fn reviewed_build_set(root: &Path, file: &str, expected: &str) -> Result<AbilitySet> {
+    reviewed_source(root, file, expected)?;
+    let set = parse(expected)?;
+    anyhow::ensure!(
+        !list(root).iter().any(|entry| entry.path != file && entry.name.eq_ignore_ascii_case(&set.name)),
+        "Another ability file uses this set name. Give the sets distinct names before building."
+    );
+    Ok(set)
+}
+
+pub fn save_reviewed_source(root: &Path, file: &str, expected: &str, draft: &str) -> Result<()> {
+    use std::io::Write;
+
+    let path = reviewed_source(root, file, expected)?;
+    let issues = validate(&parse(draft)?);
+    anyhow::ensure!(
+        !has_errors(&issues),
+        "Fix the reported ability errors before saving."
+    );
+    let mut temp = tempfile::NamedTempFile::new_in(path.parent().context("Missing ability folder")?)?;
+    temp.as_file().set_permissions(path.metadata()?.permissions())?;
+    temp.write_all(draft.as_bytes())?;
+    temp.as_file().sync_all()?;
+    reviewed_source(root, file, expected)?;
+    temp.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
 /// Starter set for new projects / the template action.
 pub const TEMPLATE: &str = r#"name = "player"
 title = "Player abilities"
@@ -1494,6 +1549,15 @@ impl Studio {
     pub async fn ability_build(&self, name: &str) -> Result<Value> {
         let e = find(&self.paths.root, name)?;
         let set = e.set.with_context(|| e.issues.iter().map(|i| i.to_string()).collect::<Vec<_>>().join("; "))?;
+        self.build_ability_set(set).await
+    }
+
+    /// Build the exact approved desktop source. The set name determines the asset destination.
+    pub async fn ability_build_reviewed(&self, file: &str, expected: &str) -> Result<Value> {
+        self.build_ability_set(reviewed_build_set(&self.paths.root, file, expected)?).await
+    }
+
+    async fn build_ability_set(&self, set: AbilitySet) -> Result<Value> {
         let root = self.paths.root.clone();
         let s2 = set.clone();
         let report = tokio::task::spawn_blocking(move || build(&root, &s2)).await??;
@@ -1536,6 +1600,29 @@ mod tests {
         let again = parse(&to_toml(&s).unwrap()).unwrap();
         assert_eq!(again, s);
         assert!(parse("name = \"a\"\n[[ability]]\nid = \"x\"\ncooldwn = 1\n").is_err(), "typos are rejected");
+    }
+
+    #[test]
+    fn reviewed_source_rejects_stale_and_invalid_edits_and_preserves_exact_draft() {
+        let root = tempfile::tempdir().unwrap();
+        let file = set_rel("player");
+        let path = root.path().join(&file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, TEMPLATE).unwrap();
+        let draft = TEMPLATE.replace("Player abilities", "Tuned abilities");
+        let external = format!("# someone else's edit\n{TEMPLATE}");
+        std::fs::write(&path, &external).unwrap();
+        assert!(save_reviewed_source(root.path(), &file, TEMPLATE, &draft).is_err());
+        assert!(save_reviewed_source(root.path(), &file, &external, "not TOML").is_err());
+        assert_eq!(read_source(root.path(), &file).unwrap(), external);
+        save_reviewed_source(root.path(), &file, &external, &draft).unwrap();
+        assert_eq!(read_source(root.path(), &file).unwrap(), draft);
+        assert!(reviewed_build_set(root.path(), &file, TEMPLATE).is_err());
+        assert_eq!(reviewed_build_set(root.path(), &file, &draft).unwrap().title, "Tuned abilities");
+        let duplicate = path.with_file_name("alternate.toml");
+        std::fs::write(duplicate, TEMPLATE.replacen("player", "Player", 1)).unwrap();
+        assert!(reviewed_build_set(root.path(), &file, &draft).unwrap_err().to_string().contains("Another ability file"));
+        assert!(read_source(root.path(), "Design/abilities/../abilities/player.toml").is_err());
     }
 
     #[test]

@@ -7,16 +7,22 @@ use super::StudioApp;
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
 use gpui::{div, prelude::*, px, rgb, Context, Div, Entity, SharedString};
 use serde_json::Value;
+use std::sync::{Arc, Weak};
 use studio_core::abilities::{self, AbilitySet, SetEntry};
+use studio_core::engine::Studio;
 use studio_core::events::Level;
 
 #[derive(Default)]
 pub struct AbilitiesUi {
+    owner: Option<Weak<Studio>>,
     list: Vec<SetEntry>,
     selected: Option<String>,
     editor: Option<Entity<TextInput>>,
     editor_for: Option<String>,
-    loaded_ms: i64,
+    saved_source: Option<String>,
+    status: Option<(bool, String)>,
+    target: Option<String>,
+    loaded: bool,
     busy: Option<&'static str>,
     last_build: Option<Value>,
     /// Level the numbers are shown at (0 = the set's own level).
@@ -56,28 +62,35 @@ fn bar(width_frac: f64, color: u32) -> Div {
 }
 
 impl StudioApp {
-    fn refresh_abilities(&mut self, force: bool) {
-        let now = studio_core::db::now_ms();
-        if !force && now - self.abilities_ui.loaded_ms < 3000 {
-            return;
-        }
-        self.abilities_ui.loaded_ms = now;
+    fn refresh_abilities(&mut self) {
+        self.abilities_ui.loaded = true;
         if let Some(s) = self.backend.studio() {
             self.abilities_ui.list = s.ability_sets();
-            if self.abilities_ui.selected.is_none() {
-                self.abilities_ui.selected = self.abilities_ui.list.first().map(|e| e.name.clone());
+            if !self.abilities_ui.list.iter().any(|entry| Some(&entry.path) == self.abilities_ui.selected.as_ref()) {
+                self.abilities_ui.selected = self.abilities_ui.list.first().map(|e| e.path.clone());
             }
         }
     }
 
     fn ability_editor(&mut self, entry: &SetEntry, cx: &mut Context<Self>) -> Entity<TextInput> {
         if self.abilities_ui.editor_for.as_deref() != Some(entry.path.as_str()) || self.abilities_ui.editor.is_none() {
-            let text = self.backend.studio().and_then(|s| std::fs::read_to_string(s.paths.root.join(&entry.path)).ok()).unwrap_or_default();
-            self.abilities_ui.editor = Some(cx.new(|cx| {
+            self.abilities_ui.saved_source = self.backend.studio().and_then(|s| {
+                match abilities::read_source(&s.paths.root, &entry.path) {
+                    Ok(text) => Some(text),
+                    Err(error) => {
+                        self.abilities_ui.status = Some((false, format!("{error:#}")));
+                        None
+                    }
+                }
+            });
+            let text = self.abilities_ui.saved_source.clone().unwrap_or_default();
+            let editor = cx.new(|cx| {
                 let mut t = TextInput::new(cx, "TOML ability set (Shift+Enter for a new line)", true);
                 t.text = text;
                 t
-            }));
+            });
+            cx.observe(&editor, |_, _, cx| cx.notify()).detach();
+            self.abilities_ui.editor = Some(editor);
             self.abilities_ui.editor_for = Some(entry.path.clone());
         }
         self.abilities_ui.editor.clone().expect("editor")
@@ -86,7 +99,10 @@ impl StudioApp {
     fn new_ability_set(&mut self) {
         let Some(s) = self.backend.studio() else { return };
         let root = s.paths.root.clone();
-        let name = std::iter::once("player".to_owned()).chain((2..100).map(|i| format!("abilities-{i}"))).find(|n| !root.join(abilities::set_rel(n)).exists()).unwrap_or_else(|| "abilities".into());
+        let Some(name) = std::iter::once("player".to_owned()).chain((2..100).map(|i| format!("abilities-{i}"))).find(|n| !root.join(abilities::set_rel(n)).exists()) else {
+            self.abilities_ui.status = Some((false, "All default set names are in use.".into()));
+            return;
+        };
         let r = abilities::parse(abilities::TEMPLATE).and_then(|mut set| {
             set.name = name.clone();
             abilities::save(&root, &set)
@@ -94,32 +110,79 @@ impl StudioApp {
         match r {
             Ok(rel) => {
                 self.backend.log(Level::Info, "abilities", format!("created {rel} from the template — rename, retune and Build"));
-                self.abilities_ui.selected = Some(name);
-                self.abilities_ui.editor_for = None;
+                self.select_ability_source(rel);
             }
             Err(e) => self.backend.log(Level::Error, "abilities", format!("{e:#}")),
         }
-        self.refresh_abilities(true);
+        self.refresh_abilities();
     }
 
-    fn save_ability_set(&mut self, entry: &SetEntry, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
-        let Some(text) = self.abilities_ui.editor.as_ref().map(|e| e.read(cx).text.clone()) else { return };
-        match abilities::parse(&text) {
-            Ok(set) => {
-                let issues = abilities::validate(&set);
-                if abilities::has_errors(&issues) {
-                    self.backend.log(Level::Error, "abilities", format!("{} not saved — {}", entry.path, issues.iter().filter(|i| i.is_error()).map(|i| i.to_string()).collect::<Vec<_>>().join("; ")));
-                    return;
-                }
-                match std::fs::write(s.paths.root.join(&entry.path), &text) {
-                    Ok(()) => self.backend.log(Level::Info, "abilities", format!("saved {} ({} abilities)", entry.path, set.abilities.len())),
-                    Err(e) => self.backend.log(Level::Error, "abilities", format!("{e:#}")),
-                }
-            }
-            Err(e) => self.backend.log(Level::Error, "abilities", format!("{} not saved — {e:#}", entry.path)),
+    fn select_ability_source(&mut self, file: String) {
+        let ui = &mut self.abilities_ui;
+        ui.selected = Some(file);
+        ui.editor_for = None;
+        ui.saved_source = None;
+        ui.status = None;
+        ui.target = None;
+        ui.level = 0;
+        ui.last_build = None;
+    }
+
+    fn ability_draft_dirty(&self, cx: &Context<Self>) -> bool {
+        let ui = &self.abilities_ui;
+        match (&ui.saved_source, &ui.editor) {
+            (Some(saved), Some(editor)) => &editor.read(cx).text != saved,
+            _ => false,
         }
-        self.refresh_abilities(true);
+    }
+
+    fn save_ability_set(&mut self, file: &str, cx: &mut Context<Self>) {
+        let Some(s) = self.backend.studio() else { return };
+        let ui = &mut self.abilities_ui;
+        if ui.busy.is_some()
+            || ui.selected.as_deref() != Some(file)
+            || !ui.owner.as_ref().is_some_and(|owner| owner.ptr_eq(&Arc::downgrade(&s)))
+        {
+            return;
+        }
+        let (Some(saved), Some(editor)) = (&ui.saved_source, &ui.editor) else { return };
+        let draft = &editor.read(cx).text;
+        match abilities::save_reviewed_source(&s.paths.root, file, saved, draft) {
+            Ok(()) => {
+                ui.saved_source = Some(draft.clone());
+                ui.status = Some((true, "Ability draft saved.".into()));
+                ui.last_build = None;
+            }
+            Err(error) => ui.status = Some((false, format!("{error:#}"))),
+        }
+        self.refresh_abilities();
+    }
+
+    fn build_reviewed_abilities(&mut self, cx: &mut Context<Self>) {
+        let Some(studio) = self.backend.studio() else { return };
+        let owner = Arc::downgrade(&studio);
+        let ui = &self.abilities_ui;
+        if ui.busy.is_some()
+            || self.ability_draft_dirty(cx)
+            || !ui.owner.as_ref().is_some_and(|old| old.ptr_eq(&owner))
+        {
+            return;
+        }
+        let (Some(file), Some(saved)) = (ui.selected.clone(), ui.saved_source.clone()) else { return };
+        self.abilities_ui.busy = Some("Building…");
+        self.abilities_ui.last_build = None;
+        self.abilities_ui.status = None;
+        self.run_bg("abilities", async move { Ok(studio.ability_build_reviewed(&file, &saved).await) }, cx, move |app, result| {
+            if !app.backend.studio().is_some_and(|current| owner.ptr_eq(&Arc::downgrade(&current))) {
+                return;
+            }
+            let ui = &mut app.abilities_ui;
+            ui.busy = None;
+            match result {
+                Ok(report) => ui.last_build = Some(report),
+                Err(error) => ui.status = Some((false, format!("{error:#}"))),
+            }
+        });
     }
 
     fn ttk_table(&self, set: &AbilitySet, level: u32) -> Div {
@@ -147,18 +210,90 @@ impl StudioApp {
         table
     }
 
+    fn ability_matchup(
+        &self,
+        saved: Option<&AbilitySet>,
+        draft: &AbilitySet,
+        level: u32,
+        dirty: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let selected = self.abilities_ui.target.as_deref()
+            .and_then(|id| draft.archetype(id))
+            .or_else(|| draft.archetypes.first());
+        let Some(target) = selected else {
+            return self.nav.sections.panel("Matchup preview")
+                .child(div().text_xs().text_color(rgb(MUTED)).child("Add an enemy archetype to compare time to kill."));
+        };
+        let mut picker = div().flex().flex_wrap().gap_1();
+        for (index, archetype) in draft.archetypes.iter().enumerate() {
+            let id = archetype.id.clone();
+            picker = picker.child(
+                button(SharedString::from(format!("ab-matchup-{index}")), id.clone(), if id == target.id { ACCENT } else { MUTED })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.abilities_ui.target = Some(id.clone());
+                        cx.notify();
+                    })),
+            );
+        }
+
+        let mut preview = self.nav.sections.panel("Matchup preview")
+            .child(picker)
+            .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} · {:.0} HP · level {level} · sustained damage estimate", target.id, target.hp)));
+        let saved_target = saved.and_then(|set| set.archetype(&target.id));
+        for ability in draft.abilities.iter().filter(|ability| abilities::deals_damage(ability)) {
+            let after = abilities::dps(draft, ability, Some(target), level);
+            let readout = |result: &abilities::DpsBreakdown| format!("{:.1} DPS · {} to kill", result.dps, ttk_label(result.ttk_s));
+            let comparison = if dirty {
+                let before = saved.zip(saved_target).and_then(|(set, target)| {
+                    let old = set.abilities.iter().find(|old| old.id == ability.id)?;
+                    (level <= set.max_level).then(|| abilities::dps(set, old, Some(target), level))
+                });
+                format!("Saved {} → Draft {}", before.as_ref().map(readout).unwrap_or_else(|| "unavailable".into()), readout(&after))
+            } else {
+                readout(&after)
+            };
+            preview = preview.child(div().flex().flex_wrap().gap_2().text_xs()
+                .child(div().text_color(rgb(TEXT)).child(abilities::display_name(ability)))
+                .child(div().text_color(rgb(MUTED)).child(comparison)));
+        }
+        if dirty {
+            for removed in saved.into_iter().flat_map(|set| &set.abilities).filter(|old| !draft.abilities.iter().any(|ability| ability.id == old.id)) {
+                preview = preview.child(div().text_xs().text_color(rgb(WARN)).child(format!("{} · removed in draft", abilities::display_name(removed))));
+            }
+        }
+        preview
+    }
+
     pub(super) fn abilities_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = self.nav.sections.clone();
         let wide = self.nav.window_width >= 1200.;
-        self.refresh_abilities(false);
-        let entry = self.abilities_ui.selected.as_ref().and_then(|n| self.abilities_ui.list.iter().find(|e| &e.name == n)).cloned();
+        let studio = self.backend.studio();
+        let owner = studio.as_ref().map(Arc::downgrade);
+        let same_owner = match (&self.abilities_ui.owner, &owner) {
+            (Some(previous), Some(current)) => previous.ptr_eq(current),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same_owner {
+            self.abilities_ui = AbilitiesUi { owner, ..AbilitiesUi::default() };
+        }
+        if !self.abilities_ui.loaded {
+            self.refresh_abilities();
+        }
+        let entry = self.abilities_ui.selected.as_ref().and_then(|file| self.abilities_ui.list.iter().find(|e| &e.path == file)).cloned();
         let editor = entry.as_ref().map(|e| self.ability_editor(e, cx));
         let busy = self.abilities_ui.busy;
+        let dirty = self.ability_draft_dirty(cx);
+        let saved = self.abilities_ui.saved_source.as_deref().and_then(|source| abilities::parse(source).ok());
+        let draft = editor.as_ref().map(|input| abilities::parse(&input.read(cx).text));
+        let draft_issues = draft.as_ref().and_then(|result| result.as_ref().ok()).map(|set| abilities::validate(set)).unwrap_or_default();
+        let can_save = dirty && busy.is_none() && draft.as_ref().is_some_and(Result::is_ok) && !abilities::has_errors(&draft_issues);
 
         let mut list = vec![];
         for (ix, e) in self.abilities_ui.list.iter().enumerate() {
-            let sel = self.abilities_ui.selected.as_deref() == Some(e.name.as_str());
-            let n = e.name.clone();
+            let sel = self.abilities_ui.selected.as_deref() == Some(e.path.as_str());
+            let path = e.path.clone();
             let errors = e.issues.iter().filter(|i| i.is_error()).count();
             list.push(
                 div()
@@ -171,11 +306,13 @@ impl StudioApp {
                     .bg(rgb(if sel { PANEL2 } else { PANEL }))
                     .cursor_pointer()
                     .child(div().text_sm().text_color(rgb(TEXT)).child(e.name.clone()))
+                    .child(div().min_w_0().truncate().text_xs().text_color(rgb(MUTED)).child(e.path.rsplit('/').next().unwrap_or(&e.path).to_owned()))
                     .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} abilities", e.set.as_ref().map(|s| s.abilities.len()).unwrap_or(0))))
                     .child(chip(if errors > 0 { format!("{errors} error(s)") } else { "ok".to_owned() }, if errors > 0 { ERR } else { OK }))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.abilities_ui.selected = Some(n.clone());
-                        this.abilities_ui.level = 0;
+                        if this.abilities_ui.busy.is_none() && !this.ability_draft_dirty(cx) {
+                            this.select_ability_source(path.clone());
+                        }
                         cx.notify();
                     })),
             );
@@ -183,31 +320,25 @@ impl StudioApp {
 
         let mut detail = div().flex().flex_col().gap_1();
         if let Some(e) = entry.clone() {
-            for i in &e.issues {
+            for i in &draft_issues {
                 detail = detail.child(div().text_xs().text_color(rgb(if i.is_error() { ERR } else { WARN })).child(format!("• {i}")));
             }
-            if let Some(set) = e.set.clone() {
+            if let Some(Err(error)) = &draft {
+                detail = detail.child(div().text_xs().text_color(rgb(ERR)).child(format!("{error:#}")));
+            }
+            if let Some(set) = draft.as_ref().and_then(|draft| draft.as_ref().ok()).filter(|_| !abilities::has_errors(&draft_issues)) {
                 let level = if self.abilities_ui.level == 0 { set.level } else { self.abilities_ui.level }.clamp(1, set.max_level.max(1));
-                let can_build = !abilities::has_errors(&e.issues);
-                let nb = set.name.clone();
+                let destination_taken = self.abilities_ui.list.iter().any(|entry| entry.path != e.path && entry.name.eq_ignore_ascii_case(&set.name));
+                let can_build = !dirty && !destination_taken && busy.is_none() && self.abilities_ui.saved_source.is_some();
                 detail = detail.child(
                     div()
                         .flex()
                         .flex_wrap()
                         .gap_2()
                         .items_center()
-                        .child(primary("ab-build", if busy == Some("building…") { "Building…" } else { "▶ Build in Unity" }, if can_build { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
-                            if this.abilities_ui.busy.is_none() && can_build {
-                                let Some(s) = this.backend.studio() else { return };
-                                let n = nb.clone();
-                                this.abilities_ui.busy = Some("building…");
-                                this.run_bg("abilities", async move { Ok(s.ability_build(&n).await) }, cx, |app, r: anyhow::Result<Value>| {
-                                    app.abilities_ui.busy = None;
-                                    match r {
-                                        Ok(v) => app.abilities_ui.last_build = Some(v),
-                                        Err(e) => app.backend.log(Level::Error, "abilities", format!("{e:#}")),
-                                    }
-                                });
+                        .child(primary("ab-build", busy.unwrap_or("Build in Unity"), if can_build { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
+                            if can_build {
+                                this.build_reviewed_abilities(cx);
                             }
                             cx.notify();
                         })))
@@ -220,9 +351,17 @@ impl StudioApp {
                             this.abilities_ui.level = level + 1;
                             cx.notify();
                         })))
-                        .when_some(busy, |d, b| d.child(div().text_xs().text_color(rgb(WARN)).child(b))),
+                        .when(dirty, |d| d.child(div().text_xs().text_color(rgb(WARN)).child("Save the reviewed draft to build it."))),
                 );
-                let findings = abilities::outliers(&set);
+                detail = detail.child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+                    "{}/{} · {} abilities, {} statuses, {} enemy profiles and a database",
+                    abilities::ASSETS_DIR, set.name, set.abilities.len(), set.statuses.len(), set.archetypes.len()
+                )));
+                if destination_taken {
+                    detail = detail.child(div().text_xs().text_color(rgb(WARN)).child("Another source uses this set name. Give the sets distinct names before building."));
+                }
+                detail = detail.child(self.ability_matchup(saved.as_ref(), set, level, dirty, cx));
+                let findings = abilities::outliers(set);
                 if !findings.is_empty() {
                     detail = detail.child(section("BALANCE FINDINGS"));
                     for f in &findings {
@@ -233,7 +372,7 @@ impl StudioApp {
                 let rows: Vec<(String, abilities::DpsBreakdown, String, abilities::AbilityKind)> = set
                     .abilities
                     .iter()
-                    .map(|a| (abilities::display_name(a), abilities::dps(&set, a, None, level), abilities::ability_summary(&set, a), a.kind))
+                    .map(|a| (abilities::display_name(a), abilities::dps(set, a, None, level), abilities::ability_summary(set, a), a.kind))
                     .collect();
                 let max_dps = rows.iter().map(|r| r.1.dps).fold(0.0, f64::max).max(0.01);
                 for (name, d, summary, kind) in rows {
@@ -260,9 +399,9 @@ impl StudioApp {
                             .when_some(d.note.clone(), |x, n| x.child(div().text_xs().text_color(rgb(WARN)).child(n))),
                     );
                 }
-                detail = detail.child(section(SharedString::from(format!("TIME TO KILL (level {level}, resistances and armor applied)")))).child(self.ttk_table(&set, level));
+                detail = detail.child(section(SharedString::from(format!("TIME TO KILL (level {level}, resistances and armor applied)")))).child(self.ttk_table(set, level));
             }
-            if let Some(b) = &self.abilities_ui.last_build {
+            if let Some(b) = self.abilities_ui.last_build.as_ref().filter(|_| !dirty) {
                 let rep = &b["report"];
                 detail = detail.child(div().text_xs().text_color(rgb(OK)).child(format!(
                     "wrote {} asset(s), {} unchanged, {} removed → {}",
@@ -285,12 +424,14 @@ impl StudioApp {
                 detail = detail.child(div().text_xs().text_color(rgb(MUTED)).child("Runtime: AbilityRunner (+ ResourcePool, StatBlock) on the player, DamageReceiver + StatusEffectController + Health on enemies; runner.TryActivate(\"fireball\")."));
             }
             if let Some(ed) = editor {
-                let ent = e.clone();
+                let path = e.path.clone();
                 detail = detail
-                    .child(section(SharedString::from(format!("SET ({})", e.path))))
-                    .child(div().min_h(px(160.)).child(ed))
-                    .child(button("ab-save", "Validate & save", OK).on_click(cx.listener(move |this, _, _, cx| {
-                        this.save_ability_set(&ent, cx);
+                    .child(sections.heading("Source", format!("Source · {}", e.path)))
+                    .when(self.abilities_ui.saved_source.is_some() && busy.is_none(), |panel| panel.child(div().min_h(px(160.)).child(ed)))
+                    .child(button("ab-save", "Validate & save", if can_save { OK } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
+                        if can_save {
+                            this.save_ability_set(&path, cx);
+                        }
                         cx.notify();
                     })));
             }
@@ -308,22 +449,30 @@ impl StudioApp {
                 div()
                     .flex()
                     .gap_2()
-                    .child(button("ab-new", "+ New from template", ACCENT).on_click(cx.listener(|this, _, _, cx| {
-                        this.new_ability_set();
+                    .child(button("ab-new", "+ New from template", if dirty || busy.is_some() { MUTED } else { ACCENT }).on_click(cx.listener(|this, _, _, cx| {
+                        if this.abilities_ui.busy.is_none() && !this.ability_draft_dirty(cx) {
+                            this.new_ability_set();
+                        }
                         cx.notify();
                     })))
-                    .child(button("ab-refresh", "Refresh", MUTED).on_click(cx.listener(|this, _, _, cx| {
-                        this.refresh_abilities(true);
-                        this.abilities_ui.editor_for = None;
+                    .child(button("ab-refresh", if dirty { "Discard draft and reload" } else { "Refresh from disk" }, MUTED).on_click(cx.listener(|this, _, _, cx| {
+                        if this.abilities_ui.busy.is_none() {
+                            this.refresh_abilities();
+                            if let Some(file) = this.abilities_ui.selected.clone() {
+                                this.select_ability_source(file);
+                            }
+                        }
                         cx.notify();
                     }))),
             ))
+            .when(dirty, |panel| panel.child(div().text_xs().text_color(rgb(WARN)).child("Unsaved draft. Save or discard it before opening another set.")))
             .child(crate::app::desk::pair(wide,
                 sections.panel("Ability sets")
                 .child(section(SharedString::from(format!("ABILITY SETS ({})", self.abilities_ui.list.len()))))
                 .when(self.abilities_ui.list.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Choose New from template to create the first set.")))
                 .children(list),
                 sections.panel("Balance and details")
+                .when_some(self.abilities_ui.status.clone(), |panel, (ok, text)| panel.child(div().text_xs().text_color(rgb(if ok { OK } else { WARN })).child(text)))
                 .child(detail)))
     }
 }
