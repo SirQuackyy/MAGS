@@ -3,6 +3,7 @@
 use super::super::shell::col;
 use super::clip::Clip;
 use super::*;
+use crate::app::levelgen::{route_button, LevelMap};
 use crate::preview::AssetPreview;
 use sha2::{Digest, Sha256};
 use std::io::Write;
@@ -44,6 +45,7 @@ enum Preview {
     Unity(Arc<RenderImage>, String),
     Clip(Clip),
     Excerpt(String),
+    Level { map: Arc<LevelMap>, seed: u64, show_route: bool },
     Media(Arc<tempfile::NamedTempFile>, AssetKind, String),
     Pointer(Pointer),
     Note(String),
@@ -84,6 +86,19 @@ fn read(root: &Path, rel: &Path, active: impl Fn() -> bool) -> Result<Preview> {
         && size <= 32 * 1024 * 1024
     {
         return Ok(Preview::Clip(Clip::load(root, rel, active)?));
+    }
+    if rel.file_name().is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().ends_with(".level.json")) {
+        const LIMIT: u64 = 1024 * 1024;
+        if size > LIMIT {
+            return Ok(Preview::Note("Saved level exceeds the 1 MiB preview limit.".into()));
+        }
+        let mut data = Vec::new();
+        f.take(size + 1).read_to_end(&mut data)?;
+        ensure!(data.len() as u64 == size && active(), "Asset changed");
+        return Ok(match LevelMap::saved(&data) {
+            Ok((map, seed)) => Preview::Level { map: Arc::new(map), seed, show_route: false },
+            Err(_) => Preview::Note("Saved level could not be read. Check the layout format, grid size and heights.".into()),
+        });
     }
     match kind {
         "Image" if size <= 32 * 1024 * 1024 => {
@@ -172,6 +187,7 @@ fn read(root: &Path, rel: &Path, active: impl Fn() -> bool) -> Result<Preview> {
 pub(super) struct Peek {
     pub(super) path: PathBuf,
     pub(super) request: Arc<()>,
+    level_route_focus: Option<gpui::FocusHandle>,
     preview: Option<Preview>,
     shader: Option<outputs::shader::Status>,
     show_shader: bool,
@@ -377,6 +393,18 @@ impl Peek {
         Some(routes::measure_tool(id, true, button, cx))
     }
 
+    fn toggle_level_route(app: &mut StudioApp, request: &Weak<()>, w: &Window, cx: &mut Context<StudioApp>) {
+        if !app.editor_unobstructed() || !w.is_window_active() || cx.active_window() != Some(w.window_handle()) {
+            return;
+        }
+        if let Some(Preview::Level { show_route, .. }) = app.editor.project.peek.as_mut()
+            .filter(|peek| peek.current(request)).and_then(|peek| peek.preview.as_mut())
+        {
+            *show_route = !*show_route;
+            cx.notify();
+        }
+    }
+
     pub(super) fn render(&self, pinned: bool, can_move: bool, editor: &Editor, cx: &mut Context<StudioApp>) -> Div {
         let filename = self
             .path
@@ -413,6 +441,21 @@ impl Peek {
             Some(Preview::Clip(clip)) => {
                 note = clip.caption();
                 body = clip.render(body, &self.request, cx);
+            }
+            Some(Preview::Level { map, seed, show_route }) => {
+                let (width, height) = map.dimensions();
+                note = format!("Saved level · {width} × {height} · seed {seed}");
+                let details = if let Some((steps, focus)) = map.route_steps().zip(self.level_route_focus.as_ref()) {
+                    let request = Arc::downgrade(&self.request);
+                    row().flex_wrap().gap_1()
+                        .child(route_button("project-level-route", *show_route, focus,
+                            move |app, w, cx| Self::toggle_level_route(app, &request, w, cx), cx))
+                        .child(label(format!("Spawn → goal · {steps} steps")))
+                } else {
+                    row().child(label("No reachable spawn-to-goal route."))
+                };
+                body = body.justify_start().child(div().id("project-level-map").flex_1().min_h_0()
+                    .overflow_y_scroll().text_xs().child(details).child(map.clone().view(*show_route, 110.)));
             }
             Some(Preview::Excerpt(text)) => {
                 note = format!("Excerpt   ·   {note}");
@@ -613,6 +656,10 @@ impl Peek {
             Some(Preview::Unity(_, _)) => ("unity", 0., 0.),
             Some(Preview::Photo(_, w, h, _)) => ("image", *w as f32, *h as f32),
             Some(Preview::Clip(clip)) => clip.sample(),
+            Some(Preview::Level { map, .. }) => {
+                let (w, h) = map.dimensions();
+                ("level", w as f32, h as f32)
+            }
             Some(Preview::Excerpt(_)) => ("text", 0., 0.),
             Some(Preview::Pointer(_)) => ("lfs", 0., 0.),
             Some(Preview::Note(_)) => ("note", 0., 0.),
@@ -650,6 +697,7 @@ impl Editor {
         self.project.peek = Some(Peek {
             path: path.clone(),
             request,
+            level_route_focus: None,
             preview: None,
             shader: None,
             show_shader: false,
@@ -709,6 +757,9 @@ impl Editor {
                     });
                     p.viewer = Some(viewer);
                 }
+                if matches!(preview, Preview::Level { .. }) {
+                    p.level_route_focus = Some(cx.focus_handle().tab_index(0).tab_stop(true));
+                }
                 p.preview = Some(preview);
                 p.stamp = stamp_value;
                 p.guid = guid;
@@ -753,10 +804,34 @@ impl Editor {
 mod tests {
     use super::*;
 
+    #[test]
+    fn project_saved_level_recomputes_route_from_the_grid() {
+        use studio_core::levelgen::{generate, GenParams, LevelKind};
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("Assets")).unwrap();
+        let relative = Path::new("Assets/Harbor.level.json");
+        let file = root.path().join(relative);
+        let mut layout = generate(&GenParams::new(LevelKind::Bsp, 48, 32, 1)).unwrap();
+        let steps = layout.validation.path_length;
+        layout.validation.path_length = Some(1);
+        std::fs::write(&file, serde_json::to_vec(&layout).unwrap()).unwrap();
+        let Preview::Level { map, seed, show_route } = read(root.path(), relative, || true).unwrap() else {
+            panic!("expected a saved level map");
+        };
+        assert_eq!(map.route_steps(), steps);
+        assert_eq!(map.dimensions(), (48, 32));
+        assert_eq!(seed, layout.used_seed);
+        assert!(!show_route);
+        layout.width = usize::MAX;
+        std::fs::write(&file, serde_json::to_vec(&layout).unwrap()).unwrap();
+        assert!(matches!(read(root.path(), relative, || true).unwrap(), Preview::Note(_)));
+    }
+
     fn model_peek() -> Peek {
         Peek {
             path: PathBuf::from("Assets/Lantern.glb"),
             request: Arc::new(()),
+            level_route_focus: None,
             preview: None,
             shader: None,
             show_shader: false,

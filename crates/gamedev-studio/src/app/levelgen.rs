@@ -8,7 +8,7 @@ use crate::backend::Backend;
 use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use anyhow::{bail, Result};
 use gpui::{canvas, div, point, prelude::*, px, rgb, size, Bounds, Context, Div, Entity,
-    Pixels, SharedString, Window};
+    FocusHandle, Pixels, SharedString, Stateful, Window};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,6 +33,7 @@ pub struct LevelGenUi {
     revision: u64,
     map: Option<Arc<LevelMap>>,
     show_route: bool,
+    route_focus: FocusHandle,
 }
 
 impl LevelGenUi {
@@ -51,6 +52,7 @@ impl LevelGenUi {
             revision: 0,
             map: None,
             show_route: false,
+            route_focus: cx.focus_handle().tab_index(0).tab_stop(true),
         }
     }
 
@@ -78,6 +80,8 @@ pub fn cell_color(c: u8, level: u8) -> Option<u32> {
             base + lift
         }
         b'/' => 0xB48A4F,
+        b'D' => 0xC1A27C,
+        b'~' => 0x356F92,
         b'S' => 0x3CB371,
         b'G' => 0x4A90E2,
         b'E' => 0xD9534F,
@@ -293,8 +297,8 @@ impl StudioApp {
         let body = map_column();
         let Some(map) = self.levelgen.map.clone() else { return body };
         let show = self.levelgen.show_route;
-        let Some(steps) = map.route.len().checked_sub(1) else {
-            return body.child(map.view(false)).child("No reachable spawn-to-goal route.");
+        let Some(steps) = map.route_steps() else {
+            return body.child(map.view(false, 172.)).child("No reachable spawn-to-goal route.");
         };
         let scope = scope.cloned();
         let revision = self.levelgen.revision;
@@ -307,32 +311,47 @@ impl StudioApp {
                 cx.notify();
             }
         };
-        let toggle_key = toggle.clone();
         body.child(div().flex().flex_wrap().items_center().gap_2()
-            .child(button("lg-route", if show { "Hide route" } else { "Show route" }, if show { ACCENT } else { MUTED })
-                .tab_index(0)
-                .focus(|d| d.border_color(rgb(ACCENT)).bg(rgb(PANEL2)))
-                .on_click(cx.listener(move |app, _, w, cx| toggle(app, w, cx)))
-                .on_key_down(cx.listener(move |app, event: &gpui::KeyDownEvent, w, cx| {
-                    if event.keystroke.key != "enter"
-                        || event.keystroke.modifiers != Default::default()
-                        || event.prefer_character_input || w.pending_input().is_some()
-                    { return; }
-                    cx.stop_propagation();
-                    if !event.is_held {
-                        toggle_key(app, w, cx);
-                    }
-                })))
+            .child(route_button("lg-route", show, &self.levelgen.route_focus, toggle, cx))
             .child(format!("Spawn → goal · {steps} steps")))
-            .child(map.view(show))
+            .child(map.view(show, 172.))
     }
+}
+
+pub(in crate::app) fn route_button(
+    id: &'static str,
+    show: bool,
+    focus: &FocusHandle,
+    toggle: impl Fn(&mut StudioApp, &mut Window, &mut Context<StudioApp>) + Clone + 'static,
+    cx: &Context<StudioApp>,
+) -> Stateful<Div> {
+    let toggle_key = toggle.clone();
+    let focus_on_click = focus.clone();
+    button(id, if show { "Hide route" } else { "Show route" }, if show { ACCENT } else { MUTED })
+        .track_focus(focus)
+        .focus(|d| d.border_color(rgb(ACCENT)).bg(rgb(PANEL2)))
+        .on_click(cx.listener(move |app, _, w, cx| {
+            cx.stop_propagation();
+            w.focus(&focus_on_click, cx);
+            toggle(app, w, cx);
+        }))
+        .on_key_down(cx.listener(move |app, event: &gpui::KeyDownEvent, w, cx| {
+            if !matches!(event.keystroke.key.as_str(), "enter" | "space")
+                || event.keystroke.modifiers != Default::default()
+                || event.prefer_character_input || w.pending_input().is_some()
+            { return; }
+            cx.stop_propagation();
+            if !event.is_held {
+                toggle_key(app, w, cx);
+            }
+        }))
 }
 
 fn map_column() -> Div {
     div().flex().flex_col().min_w_0().gap_2().text_xs().text_color(rgb(MUTED))
 }
 
-struct LevelMap {
+pub(in crate::app) struct LevelMap {
     width: usize,
     height: usize,
     colors: Vec<Option<u32>>,
@@ -343,21 +362,47 @@ impl LevelMap {
     fn new(layout: &Layout) -> Result<Self> {
         let grid = layout.to_grid()?;
         let heights = layout.height_cells()?;
-        let colors = layout.grid.iter().flat_map(|row| row.bytes()).enumerate()
+        let colors = grid.cells.iter().copied().enumerate()
             .map(|(i, glyph)| cell_color(glyph, heights.as_ref().map_or(0, |h| h[i])))
             .collect();
-        let marker = |kind| layout.markers.iter()
-            .find(|m| m.kind == kind && m.x < grid.w && m.y < grid.h)
-            .map(|m| (m.x, m.y));
+        let marker = |kind: MarkerKind| {
+            let mut matches = layout.markers.iter().filter(|m| m.kind == kind);
+            let m = matches.next()?;
+            (matches.next().is_none() && m.x < grid.w && m.y < grid.h
+                && grid.get(m.x, m.y) == kind.glyph()).then_some((m.x, m.y))
+        };
         let route = marker(MarkerKind::Spawn).zip(marker(MarkerKind::Goal))
             .and_then(|(start, goal)| Terrain::new(&grid, heights.as_deref(), &layout.ramps).path(start, goal))
             .unwrap_or_default();
         Ok(Self { width: grid.w, height: grid.h, colors, route })
     }
 
-    fn view(self: Arc<Self>, show_route: bool) -> impl IntoElement {
+    pub(in crate::app) fn saved(bytes: &[u8]) -> Result<(Self, u64)> {
+        let layout: Layout = serde_json::from_slice(bytes)?;
+        anyhow::ensure!(layout.version == 1, "Unsupported level format");
+        let limit = levelgen::MAX_SIZE;
+        anyhow::ensure!(
+            (1..=limit).contains(&layout.width)
+                && (1..=limit).contains(&layout.height)
+                && layout.grid.len() == layout.height
+                && layout.grid.iter().all(|row| row.len() <= layout.width),
+            "Level grid is outside preview limits",
+        );
+        anyhow::ensure!(layout.ramps.iter().all(|r| r.from < 9), "Invalid ramp height");
+        Ok((Self::new(&layout)?, layout.used_seed))
+    }
+
+    pub(in crate::app) fn route_steps(&self) -> Option<usize> {
+        self.route.len().checked_sub(1)
+    }
+
+    pub(in crate::app) fn dimensions(&self) -> (usize, usize) {
+        (self.width, self.height)
+    }
+
+    pub(in crate::app) fn view(self: Arc<Self>, show_route: bool, height: f32) -> impl IntoElement {
         let inset = 6.;
-        div().w_full().h(px(172.)).flex_none().bg(rgb(BG)).child(canvas(
+        div().w_full().h(px(height)).flex_none().bg(rgb(BG)).child(canvas(
             |_, _, _| (),
             move |bounds: Bounds<Pixels>, (), w, _| {
                 let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
@@ -422,8 +467,8 @@ fn layout_view(l: &Layout, map: Div) -> impl IntoElement {
         .flex()
         .flex_col()
         .gap_1()
-        .child(div().text_xs().text_color(rgb(TEXT)).child(l.summary()))
         .child(map)
+        .child(div().text_xs().text_color(rgb(TEXT)).child(l.summary()))
         .child(legend)
         .child(div().text_xs().text_color(rgb(MUTED)).child("Pacing along the critical path (spawn → goal):"))
         .child(bars)
@@ -475,7 +520,7 @@ mod tests {
         for kind in LevelKind::ALL {
             let layout = levelgen::generate(&GenParams::new(kind, 40, 30, 7)).unwrap();
             let map = LevelMap::new(&layout).unwrap();
-            assert_eq!(map.route.len().checked_sub(1), layout.validation.path_length, "{kind:?}");
+            assert_eq!(map.route_steps(), layout.validation.path_length, "{kind:?}");
             for (kind, cell) in [(MarkerKind::Spawn, map.route.first()), (MarkerKind::Goal, map.route.last())] {
                 let marker = layout.markers.iter().find(|marker| marker.kind == kind).unwrap();
                 assert_eq!(cell, Some(&(marker.x, marker.y)));
