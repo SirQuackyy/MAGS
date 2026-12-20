@@ -415,6 +415,29 @@ impl AssetPreview {
         Some((snapshot, [targets[0]?.center(), targets[1]?.center()]))
     }
 
+    pub(crate) fn open_verified_audio(
+        &mut self,
+        path: PathBuf,
+        clip: Arc<Clip>,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear(cx);
+        self.path = Some(path.clone());
+        self.kind = Some(AssetKind::Audio);
+        let session = Session {
+            primary: path.clone(),
+            peer: None,
+            owner: Arc::new(()),
+            clips: Some((Ok(clip), None)),
+            matched: false,
+            looped: false,
+            initial_cue_s: 0.,
+        };
+        self.content = session.content(&path);
+        self.audio_session = Some(session);
+        cx.notify();
+    }
+
     pub(super) fn prepare_audio(
         &mut self,
         path: PathBuf,

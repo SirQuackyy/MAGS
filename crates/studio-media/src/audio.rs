@@ -23,7 +23,7 @@ use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, TrackType};
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 
 /// Decoded, interleaved f32 PCM.
@@ -214,7 +214,17 @@ pub(crate) fn decode_preview(path: &Path, active: impl Fn() -> bool) -> Result<P
 
 fn decode_with_limit(path: &Path, limit: Option<usize>, active: impl Fn() -> bool) -> Result<PcmBuffer> {
     let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    decode_source(path, Box::new(file), limit, active)
+}
+
+pub(crate) fn decode_preview_bytes(path: &Path, bytes: Vec<u8>, active: impl Fn() -> bool) -> Result<PcmBuffer> {
+    decode_source(path, Box::new(std::io::Cursor::new(bytes)), Some(24 * 1024 * 1024), active)
+}
+
+fn decode_source(
+    path: &Path, source: Box<dyn MediaSource>, limit: Option<usize>, active: impl Fn() -> bool,
+) -> Result<PcmBuffer> {
+    let mss = MediaSourceStream::new(source, Default::default());
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);

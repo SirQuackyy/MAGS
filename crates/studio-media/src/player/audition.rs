@@ -45,6 +45,12 @@ impl Clip {
         Self::from_pcm(pcm)
     }
 
+    pub fn read_bytes(path: &Path, bytes: Vec<u8>, active: impl Fn() -> bool) -> Result<Self> {
+        let pcm = audio::decode_preview_bytes(path, bytes, &active)?;
+        ensure!(active(), "Audio selection changed");
+        Self::from_pcm(pcm)
+    }
+
     pub fn from_pcm(pcm: PcmBuffer) -> Result<Self> {
         ensure!(
             (1..=8).contains(&pcm.channels)

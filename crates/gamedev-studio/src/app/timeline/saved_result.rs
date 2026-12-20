@@ -242,6 +242,8 @@ impl StudioApp {
                 (false, PreviewKind::LevelGenerate) => "Inspect generated level",
                 (true, PreviewKind::ImageGenerate) => "Verifying generated variants…",
                 (false, PreviewKind::ImageGenerate) => "Inspect generated variants",
+                (true, PreviewKind::SfxGenerate) => "Verifying sound takes…",
+                (false, PreviewKind::SfxGenerate) => "Audition sound takes",
                 (true, PreviewKind::LevelSketch) => "Verifying level sketch comparison…",
                 (false, PreviewKind::LevelSketch) => "Inspect source and mapped tiles",
                 (true, PreviewKind::UiResolutionMatrix | PreviewKind::UiScreenPreview) => "Verifying UI wireframes…",

@@ -398,6 +398,7 @@ mod tests {
             caption: None,
             shader: None,
             shader_reference: None,
+            exact_audio: None,
         });
         b
     }

@@ -81,7 +81,9 @@ pub(super) fn read(
         Ok(())
     };
     check(&file)?;
-    let keep = if bytes <= 4096 || (decode && item.category() == "Image" && bytes <= 64 * MIB) {
+    let exact_audio = decode && item.expected_sha.is_some() && item.category() == "Audio";
+    ensure!(!exact_audio || bytes <= 16 * MIB, "Saved audio exceeds the 16 MiB preview limit");
+    let keep = if exact_audio || bytes <= 4096 || (decode && item.category() == "Image" && bytes <= 64 * MIB) {
         bytes as usize
     } else if decode && crate::app::levelgen::is_saved_level(&item.rel) {
         if bytes <= crate::app::levelgen::SAVED_LEVEL_PREVIEW_LIMIT {

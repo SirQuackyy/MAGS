@@ -312,6 +312,7 @@ struct Loaded {
     recorded_media: Option<versions::Media>,
     comparison: Option<comparison::Comparison>,
     shader_reference: Option<Photo>,
+    exact_audio: Option<Arc<studio_media::player::audition::Clip>>,
     path: PathBuf,
     sha: String,
     bytes: u64,
@@ -464,6 +465,7 @@ fn decode_bounded(item: &Item, active: impl Fn() -> bool, limit_mib: u64) -> Res
         recorded_media: None,
         comparison: None,
         shader_reference: None,
+        exact_audio: None,
         path,
         sha,
         bytes,
@@ -482,7 +484,11 @@ fn decode_bounded(item: &Item, active: impl Fn() -> bool, limit_mib: u64) -> Res
         movie::extract(item, &mut result, &mut file, active)?;
         return Ok(result);
     }
-    if picture && item.extension() == "gif" {
+    if item.expected_sha.is_some() && item.category() == "Audio" {
+        result.exact_audio = Some(Arc::new(studio_media::player::audition::Clip::read_bytes(
+            &result.path, input, active,
+        )?));
+    } else if picture && item.extension() == "gif" {
         use image::{AnimationDecoder, ImageDecoder};
         let mut decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(input))?;
         let (width, height) = decoder.dimensions();
@@ -1468,6 +1474,8 @@ impl StudioApp {
                             viewer.update(cx, |p, cx| {
                                 if let Some(view) = model {
                                     p.open_model(path, view, cx);
+                                } else if let Some(clip) = &data.exact_audio {
+                                    p.open_verified_audio(path, clip.clone(), cx);
                                 } else {
                                     let audio_reference = data.comparison.as_ref()
                                         .and_then(|c| c.media.pair.as_ref())

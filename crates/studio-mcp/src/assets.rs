@@ -298,47 +298,78 @@ pub async fn sfx_generate(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
     let master = a.get("master").and_then(Value::as_bool).unwrap_or(true);
     let (raw_dir, _) = ctx.staging_dir("raw")?;
     let (out_dir, _) = ctx.staging_dir("")?;
-    let generated = blocking(move || {
-        let files = sfx::generate_batch(&opts, &raw_dir)?;
+    let idea = ctx.idea.clone().context("This tool needs an idea context")?;
+    blocking(move || {
+        std::fs::create_dir_all(&raw_dir)?;
+        // Master and archive this invocation's WAVs before publishing to the
+        // existing staged filenames, which another invocation can overwrite.
+        let scratch = tempfile::Builder::new().prefix(".sfx-").tempdir_in(&out_dir)?;
+        let files = sfx::generate_batch(&opts, &scratch.path().join("raw"))?;
         let mastered = if master {
-            let mo = studio_media::audio::MasterOptions::generated_wav(kind, &out_dir);
+            let mo = studio_media::audio::MasterOptions::generated_wav(kind, scratch.path().join("mastered"));
             let inputs: Vec<PathBuf> = files.iter().map(|f| f.path.clone()).collect();
             studio_media::audio::master_batch(&inputs, &mo)
         } else {
-            vec![]
+            Vec::new()
         };
-        Ok((files, mastered))
-    })
-    .await?;
-    let (files, mastered) = generated;
-    let mut takes = vec![];
-    for (i, f) in files.iter().enumerate() {
-        let mut t = json!({ "raw": ctx.rel(&f.path), "durationS": f.duration_s, "variation": f.variation, "params": f.params });
-        if let Some(m) = mastered.get(i) {
-            match m {
-                Ok(rep) => {
-                    let rel = ctx.rel(&rep.output);
-                    let _ = ctx.db.meta_set(&format!("master-kind:{rel}"), &kind_name);
-                    let (pass, problems) = crate::gate::audio_gate(&rep.after, kind);
-                    t["mastered"] = json!(rel);
-                    t["lufs"] = json!(rep.after.integrated_lufs);
-                    t["truePeakDbtp"] = json!(rep.after.true_peak_dbtp);
-                    t["gateWillPass"] = json!(pass);
-                    t["gateProblems"] = json!(problems);
-                    t["warnings"] = json!(rep.warnings);
+        let mut takes = Vec::with_capacity(files.len());
+        let mut preview_paths = Vec::with_capacity(files.len());
+        let mut publish = Vec::with_capacity(files.len() + mastered.len());
+        for (i, f) in files.iter().enumerate() {
+            let raw = raw_dir.join(f.path.file_name().context("Missing raw sound name")?);
+            let (raw, raw_rel) = ctx.write_path(&ctx.rel(&raw))?;
+            publish.push((&f.path, raw));
+            let mut preview_path = (ctx.rel(&f.path), false);
+            let mut take = json!({ "raw": raw_rel, "durationS": f.duration_s, "variation": f.variation, "params": f.params });
+            if let Some(report) = mastered.get(i) {
+                match report {
+                    Ok(rep) => {
+                        let destination = out_dir.join(rep.output.file_name().context("Missing mastered sound name")?);
+                        let (destination, rel) = ctx.write_path(&ctx.rel(&destination))?;
+                        publish.push((&rep.output, destination));
+                        let (pass, problems) = crate::gate::audio_gate(&rep.after, kind);
+                        take["mastered"] = json!(rel);
+                        preview_path = (ctx.rel(&rep.output), true);
+                        take["lufs"] = json!(rep.after.integrated_lufs);
+                        take["truePeakDbtp"] = json!(rep.after.true_peak_dbtp);
+                        take["gateWillPass"] = json!(pass);
+                        take["gateProblems"] = json!(problems);
+                        take["warnings"] = json!(rep.warnings);
+                    }
+                    Err(error) => take["masterError"] = json!(error.replace(&scratch.path().display().to_string(), &out_dir.display().to_string())),
                 }
-                Err(e) => t["masterError"] = json!(e),
+            }
+            preview_paths.push(preview_path);
+            takes.push(take);
+        }
+        let previews: Vec<_> = preview_paths.iter().map(|(path, mastered)| (path.as_str(), *mastered)).collect();
+        let preview = studio_core::tool_preview::write_sfx_takes(&ctx.project, &ctx.worktree, &idea, ctx.role, &previews);
+        for (source, destination) in publish {
+            std::fs::rename(source, &destination)
+                .with_context(|| format!("Stage generated sound {}", ctx.rel(&destination)))?;
+        }
+        for take in &takes {
+            if let Some(rel) = take.get("mastered").and_then(Value::as_str) {
+                let _ = ctx.db.meta_set(&format!("master-kind:{rel}"), &kind_name);
             }
         }
-        takes.push(t);
-    }
-    Ok(json!({
-        "preset": preset,
-        "seed": seed,
-        "kind": kind_name,
-        "takes": takes,
-        "note": "Listen-free picking: prefer takes with gateWillPass=true; regenerate with another seed or tweak `params` (sfxr knobs, e.g. {\"baseFreq\":0.4,\"envDecay\":0.3}). Submit the mastered file with its assetId.",
-    }))
+        let mut result = json!({
+            "preset": preset,
+            "seed": seed,
+            "kind": kind_name,
+            "takes": takes,
+            "note": "Audition the takes. Use gateWillPass to check eligibility before submitting a mastered file with its assetId.",
+        });
+        match preview {
+            Ok(receipt) => result["previewReceipt"] = json!(receipt),
+            Err(error) => {
+                tracing::warn!(%error, "Could not archive generated sound previews");
+                result["previewStatus"] = json!("Exact saved preview unavailable. The sound takes were generated.");
+            }
+        }
+        Ok(result)
+    })
+    .await
 }
 
 // ---------------------------------------------------------------------------

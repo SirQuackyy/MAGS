@@ -30,6 +30,9 @@ const TERRAIN_PREFIX: &str = "studio-terrain-preview: ";
 const UI_SCREEN_PREVIEW_PREFIX: &str = "studio-ui-screen-preview: ";
 const UI_MATRIX_PREFIX: &str = "studio-ui-resolution-matrix: ";
 const GENERATED_LEVEL_PREFIX: &str = "studio-generated-level-preview: ";
+const SFX_TAKES_PREFIX: &str = "studio-sfx-takes-preview: ";
+const MAX_SFX_TAKES: usize = 32;
+const MAX_TAKE_BYTES: u64 = 16 * 1024 * 1024;
 const GENERATED_IMAGE_PREFIX: &str = "studio-generated-image-preview: ";
 const GENERATED_LEVEL_FILE: &str = "01-generated.level.json";
 const SKETCH_PREFIX: &str = "studio-level-sketch-preview: ";
@@ -61,16 +64,17 @@ pub enum Kind {
     LevelSketch,
     LevelGenerate,
     ImageGenerate,
+    SfxGenerate,
     UiResolutionMatrix,
     UiScreenPreview,
 }
 
 impl Kind {
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 18] = [
         Self::Vfx, Self::Cutscene, Self::Sprite, Self::AnimationSheet, Self::AnimationFrames,
         Self::TextureUpscale, Self::TextureTileable, Self::ShaderPreview, Self::TerrainGenerate, Self::MotionContactSheets,
         Self::GoldenCompare, Self::AccessibilityAudit, Self::LevelSketch, Self::LevelGenerate,
-        Self::ImageGenerate, Self::UiResolutionMatrix,
+        Self::ImageGenerate, Self::SfxGenerate, Self::UiResolutionMatrix,
         Self::UiScreenPreview,
     ];
 
@@ -95,6 +99,7 @@ impl Kind {
             Self::LevelSketch => "level-sketch",
             Self::LevelGenerate => "generated-levels",
             Self::ImageGenerate => "generated-images",
+            Self::SfxGenerate => "generated-sfx",
             Self::UiResolutionMatrix => "ui-resolution-matrix",
             Self::UiScreenPreview => "ui-screen-preview",
         }
@@ -117,6 +122,7 @@ impl Kind {
             Self::LevelSketch => "level_sketch",
             Self::LevelGenerate => "level_generate",
             Self::ImageGenerate => "image_generate",
+            Self::SfxGenerate => "sfx_generate",
             Self::UiResolutionMatrix => "ui_resolution_matrix_renderer",
             Self::UiScreenPreview => "ui_screen_generate",
         }
@@ -139,6 +145,7 @@ impl Kind {
             Self::LevelSketch => "Recorded level sketch · Source left, tiles right",
             Self::LevelGenerate => "Recorded generated level",
             Self::ImageGenerate => "Recorded generated image variants",
+            Self::SfxGenerate => "Recorded procedural sound takes",
             Self::UiResolutionMatrix => "Recorded UI layout wireframes",
             Self::UiScreenPreview => "Proposed UI screen wireframes",
         }
@@ -169,6 +176,7 @@ impl Kind {
             Self::LevelSketch => SKETCH_PREFIX,
             Self::LevelGenerate => GENERATED_LEVEL_PREFIX,
             Self::ImageGenerate => GENERATED_IMAGE_PREFIX,
+            Self::SfxGenerate => SFX_TAKES_PREFIX,
             Self::UiResolutionMatrix => UI_MATRIX_PREFIX,
             Self::UiScreenPreview => UI_SCREEN_PREVIEW_PREFIX,
         }
@@ -506,6 +514,7 @@ impl Reference {
             Kind::ShaderPreview | Kind::TerrainGenerate | Kind::AccessibilityAudit | Kind::LevelSketch
             | Kind::LevelGenerate | Kind::TextureTileable => manifest.files.len() == 1,
             Kind::ImageGenerate => (1..=studio_media::imagegen::MAX_COUNT as usize).contains(&manifest.files.len()),
+            Kind::SfxGenerate => (1..=MAX_SFX_TAKES).contains(&manifest.files.len()),
             Kind::GoldenCompare => manifest.files.len() == GOLDEN_IMAGES.len(),
             Kind::UiResolutionMatrix | Kind::UiScreenPreview => manifest.files.len() == studio_media::uxml::default_matrix().len(),
         };
@@ -522,6 +531,8 @@ impl Reference {
                 Kind::GoldenCompare => file.name == format!("{:02}-{}", index + 1, GOLDEN_IMAGES[index]),
                 Kind::LevelGenerate => file.name == GENERATED_LEVEL_FILE && file.original.is_none(),
                 Kind::ImageGenerate => file.name == generated_image_name(index) && file.original.is_none(),
+                Kind::SfxGenerate => file.original.is_none()
+                    && (file.name == sfx_take_name(index, false) || file.name == sfx_take_name(index, true)),
                 Kind::TextureTileable => file.name == "01-source-and-repair.png" && file.original.is_none(),
                 Kind::Sprite | Kind::AnimationSheet | Kind::AnimationFrames | Kind::TextureUpscale | Kind::ShaderPreview | Kind::TerrainGenerate | Kind::MotionContactSheets | Kind::AccessibilityAudit | Kind::LevelSketch | Kind::UiResolutionMatrix | Kind::UiScreenPreview => png_name(name)
                     && file.name.starts_with(&format!("{:02}-", index + 1)),
@@ -754,6 +765,58 @@ pub fn write_generated_level(
         atlas: None,
         motion: Vec::new(),
         motion_glb_sha256: None,
+    };
+    publish_preview(&folder, staged, operation, &manifest)
+}
+
+fn sfx_take_name(index: usize, mastered: bool) -> String {
+    let version = if mastered { "mastered" } else { "raw" };
+    format!("{:02}-{version}.wav", index + 1)
+}
+
+/// Preserve the selected version of each take in variation order.
+pub fn write_sfx_takes(
+    project: &Path,
+    worktree: &Path,
+    idea: &str,
+    role: Role,
+    takes: &[(&str, bool)],
+) -> Result<Reference> {
+    let kind = Kind::SfxGenerate;
+    ensure!(role.may_call(kind.tool()), "This role cannot record sound takes");
+    ensure!(component(idea), "Invalid preview workflow");
+    ensure!((1..=MAX_SFX_TAKES).contains(&takes.len()), "Unexpected sound take count");
+    let root = crate::guard::normalize_canonical_path(worktree.canonicalize()?);
+    let audio_staging = Path::new("_Staging").join(idea).join("audio");
+    let operation = "takes";
+    let (folder, staged) = stage_preview(project, idea, kind, operation)?;
+    let mut remaining = MAX_SPRITE_BYTES;
+    let mut files = Vec::with_capacity(takes.len());
+    for (index, (path, mastered)) in takes.iter().enumerate() {
+        let (file, relative) = crate::guard::resolve_in_root(&root, path)?;
+        ensure!(
+            &relative == path && Path::new(&relative).starts_with(&audio_staging)
+                && file.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
+                && file.symlink_metadata()?.is_file()
+                && crate::guard::dunce_canonical(&file) == file,
+            "Invalid sound preview source"
+        );
+        let limit = remaining.min(MAX_TAKE_BYTES);
+        let mut wav = Vec::new();
+        fs::File::open(file)?.take(limit + 1).read_to_end(&mut wav)?;
+        ensure!(
+            wav.len() as u64 <= limit && wav.starts_with(b"RIFF")
+                && wav.get(8..12) == Some(b"WAVE"),
+            "Invalid or oversized sound take"
+        );
+        remaining -= wav.len() as u64;
+        let name = sfx_take_name(index, *mastered);
+        fs::write(staged.path().join(&name), &wav)?;
+        files.push(File { name, sha256: sha(&wav), original: None });
+    }
+    let manifest = Manifest {
+        kind, idea: idea.to_owned(), role, worktree: root, files,
+        atlas: None, motion: Vec::new(), motion_glb_sha256: None,
     };
     publish_preview(&folder, staged, operation, &manifest)
 }
@@ -1050,6 +1113,51 @@ fn publish_preview(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn sound_take_receipt_keeps_order_and_selected_versions() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let worktree = tempfile::tempdir()?;
+        let role = Role::AudioSound;
+        let folder = "_Staging/idea/audio";
+        let mastered = format!("{folder}/take.wav");
+        let raw = format!("{folder}/raw/take.wav");
+        fs::create_dir_all(worktree.path().join(folder).join("raw"))?;
+        for (path, amplitude) in [(&mastered, 0.4), (&raw, 0.2)] {
+            studio_media::audio::write_wav(
+                &studio_media::audio::PcmBuffer {
+                    sample_rate: 48_000,
+                    channels: 1,
+                    samples: vec![amplitude; 4_800],
+                },
+                &worktree.path().join(path),
+                16,
+            )?;
+        }
+        let record = |who, takes: &[(&str, bool)]| {
+            write_sfx_takes(project.path(), worktree.path(), "idea", who, takes)
+        };
+        let takes = [(mastered.as_str(), true), (raw.as_str(), false)];
+        assert!(record(Role::Modeling3d, &takes).is_err());
+        assert!(record(role, &[]).is_err());
+        assert!(record(role, &[("README.wav", false)]).is_err());
+        let receipt = record(role, &takes)?;
+        assert_eq!(Reference::in_event(&receipt.event_line().unwrap()), Some(receipt.clone()));
+        assert_eq!(receipt.kind().submission_kind(role), None);
+        assert!(receipt.resolve(project.path(), worktree.path(), "other", role).is_err());
+        let assets = receipt.resolve(project.path(), worktree.path(), "idea", role)?;
+        for ((asset, (source, _)), expected) in assets.iter().zip(takes).zip(["01-mastered.wav", "02-raw.wav"]) {
+            assert_eq!(asset.relative.file_name().unwrap(), expected);
+            let archive = fs::read(project.path().join(&asset.relative))?;
+            assert_eq!(archive, fs::read(worktree.path().join(source))?);
+            assert_eq!(sha(&archive), asset.sha256);
+            let clip = studio_media::player::audition::Clip::read_bytes(
+                project.path().join(&asset.relative).as_path(), archive, || true,
+            )?;
+            assert_eq!(clip.stats.duration_s, 0.1);
+        }
+        Ok(())
+    }
 
     #[test]
     fn generated_image_receipt_keeps_each_variant_order_and_owner() -> Result<()> {

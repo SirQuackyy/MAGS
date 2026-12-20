@@ -198,6 +198,7 @@ mod tests {
             caption: None,
             shader: None,
             shader_reference: None,
+            exact_audio: None,
             comparison: None,
         });
         b.reference = Some(image(16));
