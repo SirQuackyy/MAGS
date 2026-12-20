@@ -123,6 +123,8 @@ fn reference(
                 })),
             cx,
         ))
+        // Keep the form controls reachable as the review text wraps in a narrow dock.
+        .child(form::panel(app, spec, cx))
         .child(
             div()
                 .flex_none()
@@ -133,7 +135,6 @@ fn reference(
                 .child(label("What to check"))
                 .child(routes::review_tip(name)),
         )
-        .child(form::panel(app, spec, cx))
         .child(field("Required", spec.required))
         .when(spec.optional != "-", |d| {
             d.child(field("Optional", spec.optional))
