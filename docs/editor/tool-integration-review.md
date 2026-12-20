@@ -349,7 +349,7 @@ Open Narrative beside Scene and choose the story by its project-relative path. B
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
-| `dialogue_check` | Exact finding path, line and branch verified by the offline role tool. Show branch opens a unique source in the Narrative dock. Quick Edit handoff remains open. |
+| `dialogue_check` | The offline role tool and signed macOS input verified the exact finding path and line. Show branch opened the alternate story beside Scene even though the two stories share a branch name. Quick Edit handoff remains open. |
 | `dialogue_lines` | Speaker filtering, stable IDs and dynamic-line markers verified by the offline role tool. Narrative groups the transcript by story and branch. Voice and localization handoffs remain open. |
 | `voice_dub` | Source/dub audition with rights and locale → Stage |
 | `voice_dub_status` | Durable job status and existing artifacts → review returned dub |
@@ -362,7 +362,7 @@ Start from quest or milestone. Keep reachability and critical path in view. Insp
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
-| `progression_check` | Milestone curve, unlock gates and selected rule diagnostics → tune progression |
+| `progression_check` | Critical path steps link to exact graph nodes in the Progression dock. The shared analyzer blocks unresolved gate requirements and costs and reports invalid explicit goals. Signed Mac input preserved the selected quest when Re-check blocked its route. The offline role replay checked clean and blocked routes, ability location and three permitted roles. |
 
 #### UI flow · `ui-flow`
 
@@ -381,7 +381,7 @@ Start from mechanic or onboarding step. Keep interactive walkthrough and trigger
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
-| `tutorial_mechanics` | Playable flow or step cards keyed to mechanics and completion triggers → Playtest |
+| `tutorial_mechanics` | Offline role execution verified keyboard and gamepad bindings, exact gameplay handler and read-only plan inspection. Player rehearsal uses the active Tutorial draft for step-by-step prompts, hints and triggers. Signed rehearsal and Unity playtest remain open. |
 
 #### Balance · `balance`
 
@@ -399,9 +399,9 @@ Start from item or loot group. Keep icon, inventory card and simulated drops in 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
 | `items_build` | Prefab and definition diff with binding health → stage items |
-| `items_design` | Searchable item cards and acquisition table → Item Build |
+| `items_design` | Offline role execution verified item, recipe, loot and vendor counts, graph and read-only validation. Items dock supports searchable cards and acquisition graph → Item Build. |
 | `items_icons` | Icon sheet at target sizes with transparent background → Stage icons |
-| `loot_simulate` | Drop-rate distribution and sampled rank → tune loot draft |
+| `loot_simulate` | Offline role execution verified deterministic comparison across three roles, changed-seed results and input bounds. Same-seed saved and draft summaries are implemented in the Items dock. Signed preview verification is pending. |
 
 #### Abilities · `abilities`
 
