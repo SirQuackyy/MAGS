@@ -381,7 +381,7 @@ Start from mechanic or onboarding step. Keep interactive walkthrough and trigger
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
-| `tutorial_mechanics` | Offline role execution verified keyboard and gamepad bindings, exact gameplay handler and read-only plan inspection. Player rehearsal uses the active Tutorial draft for step-by-step prompts, hints and triggers. Signed rehearsal and Unity playtest remain open. |
+| `tutorial_mechanics` | Offline role execution verified keyboard and gamepad bindings, exact gameplay handler and read-only plan inspection. Player rehearsal uses the active Tutorial draft for step-by-step prompts, hints and triggers. Signed macOS input completed the rehearsal beside Scene, tested keyboard and gamepad prompts, and verified that only explicit Save wrote the reviewed draft. Live Unity playtest remains open. |
 
 #### Balance · `balance`
 
@@ -401,7 +401,7 @@ Start from item or loot group. Keep icon, inventory card and simulated drops in 
 | `items_build` | Prefab and definition diff with binding health → stage items |
 | `items_design` | Offline role execution verified item, recipe, loot and vendor counts, graph and read-only validation. Items dock supports searchable cards and acquisition graph → Item Build. |
 | `items_icons` | Icon sheet at target sizes with transparent background → Stage icons |
-| `loot_simulate` | Offline role execution verified deterministic comparison across three roles, changed-seed results and input bounds. Same-seed saved and draft summaries are implemented in the Items dock. Signed preview verification is pending. |
+| `loot_simulate` | Offline role execution verified deterministic comparison across three roles, changed-seed results and input bounds. Native macOS input compared saved and draft from one seed beside Scene, protected a pending draft and rejected an external source reorder. Focused tests verify that Save changes only the reviewed weights. |
 
 #### Abilities · `abilities`
 
@@ -409,7 +409,7 @@ Start from ability or existing set. Keep timing curve and effect preview in view
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
-| `ability_balance` | Scenario comparison and exact damage/TTK inputs → balance draft |
+| `ability_balance` | The offline role fixture compared saved and draft damage against the same level and enemy. The dock exposes its own matched saved/draft comparison → explicit save of the selected source |
 | `ability_build` | Affected definitions and behavior preview, grounded in current files → stage build |
 | `ability_design` | Ability timing, costs and balance examples → Ability Build |
 
@@ -632,14 +632,14 @@ Start from build profile or platform. Keep scene list, artifacts and build histo
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
-| `publish_plan` | Target-specific checklist, artifact and credentials status → explicit release review |
+| `publish_plan` | Target-specific checklist and reviewed build fingerprint → explicit release approval. Locked offline checks refused same-size replacements before upload and rejected package links outside the reviewed build. |
 | `steam_achievements` | Achievement IDs, trigger conditions and change diff → stage metadata |
 
 #### Store kit · `store-kit`
 
 Start from capture, clip or store target. Keep crop guides and storefront previews in view. Inspector covers dimensions, regions and export formats.
 
-Manual or routing surface. Continue to `licenses`, `release`.
+The desktop stages post-processed cuts, GIFs, screenshots and store images with one review entry per file, then explicitly exports the verified batch into Marketing. Continue to `licenses` or `release`. Live Unity recording acceptance remains separate.
 
 #### Game CI · `game-ci`
 
@@ -647,7 +647,7 @@ Start from pipeline or commit. Keep job graph and log excerpts in view. Inspecto
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
-| `game_ci_preview` | Workflow matrix, dependencies and exact generated file diff → stage CI configuration |
+| `game_ci_preview` | The offline role fixture verified the proposed workflow files, branch, PlayMode and Windows/WebGL targets. Signed Mac input rejected a stale review and committed only the reviewed file against the expected local parent, with an unrelated staged file preserved. Hosted execution remains open. |
 
 #### Licenses · `licenses`
 
@@ -655,13 +655,13 @@ Start from dependency or asset set. Keep attribution and unresolved rights in vi
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
-| `license_audit` | Asset/license/attribution table with source confidence → review unresolved entries |
+| `license_audit` | Asset/license/attribution table with unresolved entries → project-scoped current and proposed credits files → explicit Write after a fresh audit. Offline role checks passed, and signed desktop input rejected stale credits and preserved both handwritten lines on Write. |
 
 #### Devlog · `devlog`
 
 Start from feature, release or date range. Keep draft with selected clips and changes in view. Inspector covers audience, redactions and export.
 
-Manual or routing surface. Continue to `store-kit`, `release`.
+Draft generation prepares an unsaved candidate. The dock shows the exact Markdown, Steam BBCode or HTML and its media references before Copy, with independent Save and stale-file checks. Signed desktop input verified the Steam and HTML previews, stale-write rejection and saving a new Developers draft. Continue to `store-kit` or `release`.
 
 #### Localization · `localization`
 
@@ -670,8 +670,8 @@ Start from string table, locale or screen. Keep language comparison and overflow
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
 | `l10n_visual_qa` | Resolution-matched screenshot pair and clipping overlay beside Scene, with explicit missing-capture feedback verified on macOS fixtures → string/source inspector and live Unity capture acceptance |
-| `localization_string_extractor` | String preview with source links, duplicates and omissions → review export |
-| `unity_localization_tables` | Locale/key diff and missing translations → stage Unity tables |
+| `localization_string_extractor` | Direct UXML and C# preview with source locations, skipped literals and existing-cell conflicts → explicit conditional write of an English source CSV. Signed Mac input showed the preview beside Scene and refused a stale write. Live Unity import remains open. |
+| `unity_localization_tables` | Locale review pages with full source and proposal text, flags and a stale-snapshot check → apply a reviewed batch and await Unity confirmation. Signed Mac input verified pagination, stale rejection and a fresh decision affecting only the reviewed locale. Live table round trip remains open. |
 
 ### Settings
 
