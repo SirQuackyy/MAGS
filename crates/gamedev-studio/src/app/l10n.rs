@@ -34,6 +34,7 @@ pub struct L10nUi {
     review_status: Option<String>,
     report: Option<L10nRunReport>,
     extract: extract::ExtractUi,
+    dock_qa_generation: Option<u64>,
 }
 
 impl L10nUi {
@@ -63,6 +64,21 @@ impl StudioApp {
         let mut panel = div().flex().flex_col().gap_2();
         let ui = &self.l10n_ui;
         let generation = self.backend.project_generation();
+        let qa = ui.dock_qa_generation == Some(generation);
+        let controls = [("Translations", false), ("Visual QA", true)].into_iter().map(|(title, show_qa)| {
+            let scope = scope.clone();
+            button(("dock-l10n-view", usize::from(show_qa)), title, if qa == show_qa { ACCENT } else { MUTED })
+                .on_click(cx.listener(move |app, _, w, cx| {
+                    if scope.current(app, w, cx) && app.backend.project_generation() == generation {
+                        app.l10n_ui.dock_qa_generation = show_qa.then_some(generation);
+                        cx.notify();
+                    }
+                }))
+        });
+        panel = panel.child(div().flex().flex_wrap().gap_1().children(controls));
+        if qa {
+            return panel.child(self.l10n_qa_dock_preview(scope, cx));
+        }
         if ui.project_generation != Some(generation) || self.backend.studio().is_none() {
             return panel.child(message(
                 "Open Localization controls to load this project’s proposals.".into(),

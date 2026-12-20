@@ -3,7 +3,7 @@
 //! drawn over the capture, and actions per issue (shorter translation → review queue, widen
 //! element / add fallback font → quick task).
 
-use super::StudioApp;
+use super::{editor::PreviewScope, StudioApp};
 use crate::widgets::{button, chip, primary, theme::*};
 use gpui::{div, img, prelude::*, px, relative, rgb, Context, Div, SharedString};
 use std::collections::BTreeSet;
@@ -24,6 +24,58 @@ pub struct L10nQaUi {
     resolution: Option<String>,
     picked: BTreeSet<String>,
     last: Option<String>,
+    dock_selection: Option<CaptureSelection>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CaptureSelection {
+    screen: usize,
+    locale: usize,
+    resolution: usize,
+}
+
+#[derive(Clone, Copy)]
+enum CaptureAxis {
+    Screen,
+    Locale,
+    Resolution,
+}
+
+impl CaptureAxis {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Screen => "Screen",
+            Self::Locale => "Locale",
+            Self::Resolution => "Resolution",
+        }
+    }
+
+    fn select(self, mut pick: CaptureSelection, index: usize) -> CaptureSelection {
+        match self {
+            Self::Screen => pick.screen = index,
+            Self::Locale => pick.locale = index,
+            Self::Resolution => pick.resolution = index,
+        }
+        pick
+    }
+}
+
+impl CaptureSelection {
+    fn initial(run: &QaRun) -> Self {
+        Self {
+            screen: 0,
+            locale: run.locales.iter().position(|locale| locale != &run.source_locale).unwrap_or(0),
+            resolution: 0,
+        }
+    }
+
+    fn items<'a>(self, run: &'a QaRun) -> Option<(&'a str, &'a str, &'a str)> {
+        Some((
+            &run.screens.get(self.screen)?.path,
+            run.locales.get(self.locale)?,
+            run.resolutions.get(self.resolution)?,
+        ))
+    }
 }
 
 /// Display width of a capture in the side-by-side view.
@@ -67,7 +119,119 @@ fn capture_path(root: &Path, run: &QaRun, screen: &str, locale: &str, resolution
     (path.starts_with(shots) && path.is_file()).then_some(path)
 }
 
+fn capture_pane(title: String, path: Option<PathBuf>, res: &str, issues: &[&Issue]) -> Div {
+    let (w, h) = res_dims(res);
+    let display_height = SHOT_W * h / w;
+    let mut frame = div().relative().w_full().aspect_ratio(w / h)
+        .overflow_hidden().bg(rgb(BG)).rounded_sm();
+    if let Some(path) = path {
+        frame = frame.child(img(path).absolute().top_0().left_0().size_full());
+        for issue in issues {
+            if let Some([x, y, width, height]) = overlay_box(issue.rect, res) {
+                frame = frame.child(div().absolute()
+                    .left(relative(x / SHOT_W)).top(relative(y / display_height))
+                    .w(relative(width / SHOT_W)).h(relative(height / display_height))
+                    .border_2().border_color(rgb(kind_color(issue.kind))));
+            }
+        }
+    } else {
+        frame = frame.child(div().p_2().text_xs().text_color(rgb(MUTED))
+            .child("Capture unavailable at this resolution"));
+    }
+    div().min_w_0().max_w(px(SHOT_W)).flex().flex_col().gap_1()
+        .child(div().text_xs().text_color(rgb(MUTED)).child(title)).child(frame)
+}
+
 impl StudioApp {
+    pub(super) fn l10n_qa_dock_preview(&self, scope: &PreviewScope, cx: &Context<Self>) -> Div {
+        let Some(owner) = self.backend.studio() else {
+            return div().child("Open a project to compare its captures.");
+        };
+        let ui = &self.l10n_qa_ui;
+        let owner_ref = Arc::downgrade(&owner);
+        let run = ui.run.as_ref()
+            .filter(|_| ui.owner.as_ref().is_some_and(|saved| saved.ptr_eq(&owner_ref)));
+        let refresh_scope = scope.clone();
+        let mut panel = div().flex().flex_col().gap_2().child(
+            div().flex().flex_wrap().items_center().gap_2()
+                .child(chip(match run.map(|run| run.mode) {
+                    Some(Mode::Unity) => "Captured in Unity",
+                    Some(Mode::Offline) => "Offline estimate",
+                    None => "No review loaded",
+                }, MUTED))
+                .child(button("dock-l10n-qa-load", "Load latest", ACCENT).on_click(
+                    cx.listener(move |app, _, w, cx| {
+                        if refresh_scope.current(app, w, cx) {
+                            app.refresh_l10n_qa(true);
+                            cx.notify();
+                        }
+                    }),
+                )),
+        );
+        let Some(run) = run else {
+            return panel.child(div().text_xs().text_color(rgb(MUTED))
+                .child("Load the most recent report or run Visual QA from Localization controls."));
+        };
+        let previous = ui.dock_selection;
+        let selection = previous.unwrap_or_else(|| CaptureSelection::initial(run));
+        let Some((screen, locale, resolution)) = selection.items(run) else {
+            return panel.child(div().text_xs().text_color(rgb(MUTED))
+                .child("This report has no complete screen, locale and resolution selection."));
+        };
+        for (axis, value, index, len) in [
+            (CaptureAxis::Screen, screen, selection.screen, run.screens.len()),
+            (CaptureAxis::Locale, locale, selection.locale, run.locales.len()),
+            (CaptureAxis::Resolution, resolution, selection.resolution, run.resolutions.len()),
+        ] {
+            let name = axis.label();
+            let mut row = div().flex().items_center().flex_wrap().gap_1()
+                .child(div().text_xs().text_color(rgb(MUTED))
+                    .child(format!("{name} {} of {len}", index + 1)));
+            for (label, step) in [("Previous", -1), ("Next", 1)] {
+                let Some(index) = index.checked_add_signed(step).filter(|index| *index < len) else {
+                    continue;
+                };
+                let next = axis.select(selection, index);
+                let Some((expected_screen, expected_locale, expected_resolution)) = next.items(run) else {
+                    continue;
+                };
+                let expected = (expected_screen.to_owned(), expected_locale.to_owned(), expected_resolution.to_owned());
+                let title = format!("{label} {}", name.to_lowercase());
+                let id = SharedString::from(format!("dock-l10n-qa-{name}-{step}"));
+                let scope = scope.clone();
+                let owner = owner_ref.clone();
+                let run_id = run.id.clone();
+                row = row.child(button(id, title, ACCENT).on_click(cx.listener(
+                    move |app, _, w, cx| {
+                        if !scope.current(app, w, cx) {
+                            return;
+                        }
+                        let ui = &mut app.l10n_qa_ui;
+                        if ui.dock_selection == previous
+                            && ui.owner.as_ref().is_some_and(|current| current.ptr_eq(&owner))
+                            && ui.run.as_ref().filter(|run| run.id == run_id)
+                                .and_then(|run| next.items(run))
+                                == Some((expected.0.as_str(), expected.1.as_str(), expected.2.as_str()))
+                        {
+                            ui.dock_selection = Some(next);
+                            cx.notify();
+                        }
+                    },
+                )));
+            }
+            panel = panel.child(row).child(div().text_xs().min_w_0().child(value.to_owned()));
+        }
+        let issues: Vec<_> = run.issues.iter().filter(|issue|
+            issue.screen == screen && issue.locale == locale && issue.resolution == resolution
+        ).collect();
+        let root = &owner.paths.root;
+        let source = capture_path(root, run, screen, &run.source_locale, resolution);
+        let localized = capture_path(root, run, screen, locale, resolution);
+        panel
+            .child(capture_pane(format!("Source · {}", run.source_locale), source, resolution, &[]).w_full())
+            .child(capture_pane(format!("{locale} · {} findings", issues.len()), localized, resolution, &issues).w_full())
+    }
+
     fn refresh_l10n_qa(&mut self, force: bool) {
         let studio = self.backend.studio();
         let ui = &mut self.l10n_qa_ui;
@@ -89,6 +253,7 @@ impl StudioApp {
             ui.sel = None;
             ui.resolution = None;
             ui.picked.clear();
+            ui.dock_selection = None;
         }
         ui.run = run;
     }
@@ -107,19 +272,44 @@ impl StudioApp {
             app.l10n_qa_ui.sel = None;
             app.l10n_qa_ui.resolution = None;
             app.l10n_qa_ui.picked.clear();
+            app.l10n_qa_ui.dock_selection = None;
             app.l10n_qa_ui.run = Some(run);
         });
     }
 
-    fn l10n_qa_act_picked(&mut self, action: QaAction, cx: &mut Context<Self>) {
-        let (Some(s), Some(run)) = (self.backend.studio(), self.l10n_qa_ui.run.clone()) else { return };
-        let ids: Vec<String> = self.l10n_qa_ui.picked.iter().cloned().collect();
+    fn l10n_qa_act_picked(
+        &mut self,
+        run_id: &str,
+        picked: &BTreeSet<String>,
+        action: QaAction,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(studio) = self.backend.studio() else { return };
+        let owner = Arc::downgrade(&studio);
+        let ui = &self.l10n_qa_ui;
+        if picked.is_empty() || &ui.picked != picked
+            || !ui.owner.as_ref().is_some_and(|current| current.ptr_eq(&owner))
+            || !ui.run.as_ref().is_some_and(|run| run.id == run_id)
+        {
+            return;
+        }
+        let ids: Vec<String> = picked.iter().cloned().collect();
+        let run_id = run_id.to_owned();
+        let acted_on = run_id.clone();
         self.l10n_qa_ui.last = Some(format!("{} …", action.label()));
-        self.run_bg("l10n-qa", async move { s.l10n_qa_act(&run.id, &ids, action).await }, cx, |app, msg: String| {
-            app.l10n_qa_ui.last = Some(msg);
-            app.l10n_qa_ui.picked.clear();
-            app.l10n_ui_reload();
-        });
+        self.l10n_qa_ui.picked.clear();
+        self.run_bg("l10n-qa", async move { studio.l10n_qa_act(&run_id, &ids, action).await }, cx,
+            move |app, msg: String| {
+                let ui = &mut app.l10n_qa_ui;
+                if ui.owner.as_ref().is_some_and(|current| current.ptr_eq(&owner))
+                    && ui.run.as_ref().is_some_and(|run| run.id == acted_on)
+                {
+                    ui.last = Some(msg);
+                }
+                if app.backend.studio().is_some_and(|studio| owner.ptr_eq(&Arc::downgrade(&studio))) {
+                    app.l10n_ui_reload();
+                }
+            });
     }
 
     fn l10n_ui_reload(&mut self) {
@@ -272,36 +462,12 @@ impl StudioApp {
         let source = shot(&run.source_locale);
         let localized = shot(&locale);
         let has_localized = localized.is_some();
-        let (w, h) = res_dims(res);
-        let pane = |title: String, p: Option<std::path::PathBuf>, boxes: Vec<([f32; 4], u32)>| -> Div {
-            let display_height = SHOT_W * h / w;
-            let mut frame = div().relative().w_full().aspect_ratio(w / h)
-                .overflow_hidden().bg(rgb(BG)).rounded_sm();
-            frame = match p {
-                Some(p) => frame.child(img(p).absolute().top_0().left_0().size_full()),
-                None => frame.child(div().p_2().text_xs().text_color(rgb(MUTED)).child("Capture unavailable at this resolution")),
-            };
-            for (b, color) in boxes {
-                frame = frame.child(div().absolute()
-                    .left(relative(b[0] / SHOT_W)).top(relative(b[1] / display_height))
-                    .w(relative(b[2] / SHOT_W)).h(relative(b[3] / display_height))
-                    .border_2().border_color(rgb(color)));
-            }
-            div().flex_1().min_w_0().max_w(px(SHOT_W)).flex().flex_col().gap_1()
-                .child(div().text_xs().text_color(rgb(MUTED)).child(title)).child(frame)
-        };
-        let boxes: Vec<([f32; 4], u32)> = if has_localized {
-            issues.iter().filter_map(|i| overlay_box(i.rect, res).map(|b| (b, kind_color(i.kind)))).collect()
-        } else {
-            Vec::new()
-        };
-        out = out.child(
-            div()
-                .flex()
-                .gap_2()
-                .child(pane(format!("{} · source ({})", Path::new(&screen).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(), run.source_locale), source, vec![]))
-                .child(pane(format!("{locale} · {res} · {} issue(s)", issues.len()), localized, boxes)),
-        );
+        let title = Path::new(&screen).file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        out = out.child(div().flex().gap_2()
+            .child(capture_pane(format!("{title} · source ({})", run.source_locale), source, res, &[]).flex_1())
+            .child(capture_pane(format!("{locale} · {res} · {} issue(s)", issues.len()), localized, res, &issues).flex_1()));
         if issues.is_empty() {
             let (message, color) = if has_localized {
                 ("No findings at this resolution.", OK)
@@ -329,9 +495,11 @@ impl StudioApp {
                 })))
                 .children([QaAction::Shorten, QaAction::Widen, QaAction::FontFallback].into_iter().enumerate().map(|(ix, a)| {
                     let on = actions.contains(&a);
+                    let run_id = run.id.clone();
+                    let chosen = ui.picked.clone();
                     button(("l10nqa-act", ix as u64), a.label(), if on { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
                         if on {
-                            this.l10n_qa_act_picked(a, cx);
+                            this.l10n_qa_act_picked(&run_id, &chosen, a, cx);
                         }
                         cx.notify();
                     }))
@@ -385,6 +553,28 @@ fn l10n_qa_pseudo() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dock_defaults_to_an_exact_non_source_capture() {
+        let mut run: QaRun = serde_json::from_value(serde_json::json!({
+            "id": "fixture", "startedMs": 1, "finishedMs": 2, "mode": "unity",
+            "sourceLocale": "en", "locales": ["en", "fr"], "resolutions": ["640x360", "360x240"],
+            "screens": [], "shots": [], "issues": [], "warnings": []
+        })).unwrap();
+        let pick = CaptureSelection::initial(&run);
+        assert!(pick.items(&run).is_none());
+        for path in ["Assets/UI/Pier/Hud.uxml", "Assets/UI/Market/Hud.uxml"] {
+            run.screens.push(serde_json::from_value(serde_json::json!({
+                "path": path, "title": "Hud", "kind": "uxml",
+            })).unwrap());
+        }
+        assert_eq!(pick.items(&run), Some(("Assets/UI/Pier/Hud.uxml", "fr", "640x360")));
+        assert_eq!(
+            CaptureSelection { screen: 1, resolution: 1, ..pick }.items(&run),
+            Some(("Assets/UI/Market/Hud.uxml", "fr", "360x240")),
+        );
+        assert!(CaptureSelection { resolution: 2, ..pick }.items(&run).is_none());
+    }
 
     fn issue(kind: IssueKind) -> Issue {
         Issue {
