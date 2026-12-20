@@ -86,7 +86,8 @@ namespace Studio.AgentBridge
         bool TakeSample(JObject args,bool release)
         {
             bool plan=args?["planMove"]!=null;
-            if (remaining<=0 || args==null || args.Count!=Keys.Length+(plan ? 10 : 9) ||
+            if (remaining<=0 || args==null || args.Count!=Keys.Length+(plan ? 10 : 9)+(FreeVertex ? 1 : 0) ||
+                !JToken.DeepEquals(issued["snapFree"],args["snapFree"]) ||
                 (plan && Number(args["planMove"])!=1) ||
                 !Text(args["action"],10) || (string)args["action"]!=(release ? "snapCommit" : "snapQuery") ||
                 (release && !plan) ||

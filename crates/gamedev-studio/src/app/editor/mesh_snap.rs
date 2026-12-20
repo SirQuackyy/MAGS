@@ -272,6 +272,9 @@ impl Editor {
             return;
         };
         let mut args = g.scope.clone();
+        if g.free_vertex {
+            args["snapFree"] = json!(1);
+        }
         args["gesture"] = json!(token);
         args["kind"] = json!(kind);
         args["sequence"] = json!(view.sequence);

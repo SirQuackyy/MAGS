@@ -44,6 +44,14 @@ impl Query {
             "A fresh painted Scene frame and a current Move gesture are required."
         );
         let release = q["action"] == "snapCommit";
+        if let Some(free) = q.get("snapFree") {
+            ensure!(
+                free.as_u64() == Some(1)
+                    && q["axis"] == 0
+                    && matches!(q["kind"].as_str(), Some("sourceVertex" | "targetVertex")),
+                "A free Move requires a vertex and a compatible gesture."
+            );
+        }
         if release || q.get("planMove").is_some() {
             ensure!(
                 q["planMove"].as_u64() == Some(1)
@@ -124,12 +132,24 @@ impl Query {
                 let issue = plan["issue"]
                     .as_str()
                     .context("Missing snap candidate status.")?;
-                ensure!(
-                    plan["axis"] == q["axis"]
-                        && plan["global"].is_boolean()
-                        && plan["global"] == v["handleModes"]["global"],
-                    "Move basis changed."
-                );
+                let free = q["snapFree"] == 1;
+                if free {
+                    ensure!(
+                        plan["freeVertex"] == true
+                            && ["axis", "global", "value", "contact"]
+                                .iter()
+                                .all(|key| plan.get(*key).is_none()),
+                        "Expected a free vertex candidate."
+                    );
+                } else {
+                    ensure!(
+                        plan.get("freeVertex").is_none()
+                            && plan["axis"] == q["axis"]
+                            && plan["global"].is_boolean()
+                            && plan["global"] == v["handleModes"]["global"],
+                        "Move basis changed."
+                    );
+                }
                 if let Some(seq) = plan.get("sourceSequence") {
                     ensure!(
                         seq.as_u64()
@@ -141,7 +161,7 @@ impl Query {
                     ensure!(
                         result["hit"] == true
                             && plan["sourceSequence"].is_u64()
-                            && plan["value"].as_f64().is_some_and(|v| v.abs() <= 100_000.)
+                            && (free || plan["value"].as_f64().is_some_and(|v| v.abs() <= 100_000.))
                             && plan["position"].as_array().is_some_and(|xyz| xyz.len() == 3
                                 && xyz
                                     .iter()
@@ -234,6 +254,46 @@ mod tests {
         ticket.verify(&v).unwrap();
         q.as_object_mut().unwrap().remove("planMove");
         assert!(Query::checked(&q).unwrap().verify(&v).is_err());
+    }
+
+    #[test]
+    fn free_vertex_review_checks_a_distinct_receipt_without_an_axis_scalar() {
+        let (mut q, mut v) = pair();
+        q["snapFree"] = json!(1);
+        q["planMove"] = json!(1);
+        q["kind"] = json!("surface");
+        assert!(Query::checked(&q).is_err());
+        q["kind"] = json!("targetVertex");
+        v["snap"]["kind"] = q["kind"].clone();
+        let ticket = Query::checked(&q).unwrap();
+        v["snap"]["moveCandidate"] =
+            json!({"freeVertex":true,"sourceSequence":31,"issue":"","position":[1.,2.,3.]});
+        ticket.verify(&v).unwrap();
+        for (key, value) in [
+            ("freeVertex", json!(false)),
+            ("value", json!(1.)),
+            ("axis", json!(0)),
+            ("global", json!(false)),
+            ("contact", json!([0.5,0.5])),
+            ("position", json!([1.,2.])),
+        ] {
+            let mut incorrect = v.clone();
+            incorrect["snap"]["moveCandidate"][key] = value;
+            assert!(ticket.verify(&incorrect).is_err(), "{key}");
+        }
+        q["snapFree"] = json!(0);
+        assert!(Query::checked(&q).is_err());
+        q.as_object_mut().unwrap().remove("snapFree");
+        assert!(Query::checked(&q).unwrap().verify(&v).is_err());
+        q["snapFree"] = json!(1);
+        v["snap"].as_object_mut().unwrap().remove("point");
+        v["snap"].as_object_mut().unwrap().remove("triangle");
+        v["snap"].as_object_mut().unwrap().remove("vertex");
+        v["snap"]["hit"] = json!(false);
+        v["snap"]["issue"] = json!("miss");
+        v["snap"]["moveCandidate"] =
+            json!({"freeVertex":true,"sourceSequence":31,"issue":"miss"});
+        Query::checked(&q).unwrap().verify(&v).unwrap();
     }
 
     #[test]
