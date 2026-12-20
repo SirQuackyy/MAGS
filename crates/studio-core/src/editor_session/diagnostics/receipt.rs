@@ -60,7 +60,19 @@ fn guarded(command: &str, args: &Value) -> bool {
 pub(crate) struct Ticket {
     file: fs::File,
     marker: PathBuf,
+    locked: bool,
 }
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        if self.locked {
+            // A concurrent Unix child can inherit the open file description
+            // until exec. Release the lock now, even if a duplicate stays open.
+            let _ = self.file.unlock();
+        }
+    }
+}
+
 fn folder(mb: &Path) -> Result<PathBuf> {
     let dir = mb.join(DIRECTORY);
     if dir.try_exists()? {
@@ -102,8 +114,9 @@ impl Ticket {
             .write(true)
             .read(true)
             .open(&marker)?;
-        let ticket = Self { file, marker };
-        if ticket.file.try_lock().is_err() || outstanding(&dir)?.len() != 1 {
+        let locked = file.try_lock().is_ok();
+        let ticket = Self { file, marker, locked };
+        if !locked || outstanding(&dir)?.len() != 1 {
             ticket.finish()?;
             return Err(Unconfirmed::waiting().into());
         }
@@ -185,7 +198,12 @@ pub(crate) fn reconcile(mb: &Path) -> Result<()> {
             .write(true)
             .open(&marker)?;
         file.try_lock().map_err(|_| anyhow::anyhow!(WAIT))?;
-        let backup = marker.with_extension("json");
+        let ticket = Ticket {
+            file,
+            marker,
+            locked: true,
+        };
+        let backup = ticket.marker.with_extension("json");
         let original = mb.join("outbox").join(format!("{id}.json"));
         let value = match (optional(&backup, &id)?, optional(&original, &id)?) {
             (Some(status), Some(full)) => {
@@ -200,7 +218,7 @@ pub(crate) fn reconcile(mb: &Path) -> Result<()> {
         } else {
             "Original request returned an error"
         });
-        Ticket { file, marker }.finish()?;
+        ticket.finish()?;
         // The usual mailbox janitor owns any leftover outbox file.
     }
     Ok(())
@@ -209,6 +227,25 @@ pub(crate) fn reconcile(mb: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn a_duplicate_descriptor_does_not_hold_the_lock_after_the_writer_drops() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mb = tmp.path().canonicalize()?;
+        let id = uuid::Uuid::now_v7().to_string();
+        let ticket = Ticket::begin(&mb, "editor_objects", &json!({"action":"commit"}), &id)?
+            .context("expected a guarded write ticket")?;
+        let duplicate = ticket.file.try_clone()?;
+        let receipt = ticket.marker.with_extension("json");
+        fs::write(&receipt, json!({"protocol":1,"id":id,"ok":true}).to_string())?;
+        assert!(reconcile(&mb).is_err(), "an active writer must keep its lock");
+        drop(ticket);
+        reconcile(&mb)?;
+        assert!(outstanding(&folder(&mb)?)?.is_empty());
+        drop(duplicate);
+        Ok(())
+    }
+
     #[test]
     fn contradictory_outcomes_keep_the_write_barrier_until_consistent() -> Result<()> {
         for success in [true, false] {
