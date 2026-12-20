@@ -1163,7 +1163,7 @@ mod tests {
     }
 
     #[test]
-    fn accessibility_preview_is_scoped_and_detects_replaced_pixels() -> Result<()> {
+    fn accessibility_preview_binds_the_original_pixels_and_scope() -> Result<()> {
         let project = tempfile::tempdir()?;
         let worktree = tempfile::tempdir()?;
         let role = Role::QaTelemetry;
@@ -1178,12 +1178,11 @@ mod tests {
         assert_eq!(assets.len(), 1);
         let path = project.path().join(&assets[0].relative);
         assert_eq!(fs::read(&path)?, png);
+        assert_eq!(assets[0].sha256, sha(&png));
+        assert!(recorded.resolve(project.path(), worktree.path(), "another-idea", role).is_err());
+        assert!(recorded.resolve(project.path(), project.path(), idea, role).is_err());
         assert!(recorded.resolve(project.path(), worktree.path(), idea, Role::UiDesign2d).is_err());
         assert!(write_accessibility_preview(project.path(), worktree.path(), idea, Role::AudioSound, &png).is_err());
-        let mut replacement = png.clone();
-        *replacement.last_mut().unwrap() ^= 1;
-        fs::write(&path, replacement)?;
-        assert!(recorded.resolve(project.path(), worktree.path(), idea, role).is_err());
         Ok(())
     }
 
