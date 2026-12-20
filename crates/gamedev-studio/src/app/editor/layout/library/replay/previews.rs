@@ -609,6 +609,25 @@ impl Lab {
                         );
                         None
                     }
+                    "waiting-escape" => {
+                        // Mimic a project change between owner publication and
+                        // the editor tick. Retain the cached image to check that
+                        // the unbound monitor withholds it while accepting Escape.
+                        let journal = self.app.update(cx, |s, _| {
+                            std::mem::take(&mut s.editor.journal)
+                        })?;
+                        PAINT.with(|slot| slot.take());
+                        w.refresh();
+                        w.draw(cx).clear(cx);
+                        let paint = PAINT.with(|slot| slot.take());
+                        let consumed = w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
+                        self.app.update(cx, |s, _| s.editor.journal = journal)?;
+                        ensure!(paint.is_some_and(|(owner, pane, row)| {
+                            owner == handle && pane == group && row["image"] == false
+                                && row["detail"] == "Waiting for the active project…"
+                        }), "pending project change painted a frame or lost preview controls");
+                        Some(consumed)
+                    }
                     _ => Some(w.dispatch_keystroke(Keystroke::parse(action).unwrap(), cx)),
                 };
                 Ok(([f32::from(position.x), f32::from(position.y)], consumed))
@@ -706,7 +725,7 @@ async fn run(app: WeakEntity<StudioApp>, cx: &mut AsyncApp) -> Result<()> {
         let prior = lab.inspect(cx, "restarted", pair).await?;
         lab.input(cx, GamePreview, &["escape"]).await?;
         lab.inspect(cx, "game-closed", scene).await?;
-        lab.input(cx, ScenePreview, &["escape"]).await?;
+        lab.input(cx, ScenePreview, &["waiting-escape"]).await?;
         lab.inspect(cx, "both-closed", none).await?;
         lab.layout(cx, "restore").await?;
         let restored = lab.inspect(cx, "restored", pair).await?;

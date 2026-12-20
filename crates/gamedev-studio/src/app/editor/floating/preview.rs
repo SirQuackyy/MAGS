@@ -6,6 +6,75 @@ use gpui::{AnyElement, Div, ObjectFit};
 pub(super) const HEADER: f32 = 32.;
 const FOOTER: f32 = 25.;
 
+fn window(focus: &FocusHandle) -> gpui::Stateful<Div> {
+    div()
+        .id("preview-window")
+        .track_focus(focus)
+        .flex()
+        .flex_col()
+        .size_full()
+        .overflow_hidden()
+        .text_xs()
+        .bg(rgb(0x12151a))
+        .text_color(rgb(0xe4e9f3))
+        .on_key_down(|ev: &KeyDownEvent, w, cx| {
+            cx.stop_propagation();
+            if !ev.prefer_character_input
+                && !ev.is_held
+                && ev.keystroke.key == "escape"
+                && ev.keystroke.modifiers == gpui::Modifiers::default()
+                && w.is_window_active()
+            {
+                w.remove_window();
+            }
+        })
+}
+
+fn close() -> gpui::Stateful<Div> {
+    div()
+        .id("close-preview")
+        .cursor_pointer()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .hover(|s| s.bg(rgb(0x3156a0)))
+        .child("Close  Esc")
+        .on_click(|_, w, _| {
+            if w.is_window_active() {
+                w.remove_window();
+            }
+        })
+}
+
+pub(super) fn waiting(group: Group, _editor: &Editor, focus: &FocusHandle) -> Div {
+    let title = if group == GamePreview { "Game preview" } else { "Scene preview" };
+    let detail = "Waiting for the active project…";
+    let pane = div().size_full().child(
+        window(focus)
+            .child(
+                shell::row()
+                    .flex_none()
+                    .px_2()
+                    .h(px(HEADER))
+                    .bg(rgb(0x242930))
+                    .child(div().flex_1().child(title))
+                    .child(close()),
+            )
+            .child(
+                div()
+                    .p_3()
+                    .text_color(rgb(0xaeb9c8))
+                    .child(detail),
+            ),
+    );
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    let pane = pane.when_some(
+        _editor.preview_probe(group, title, detail, false, 1., [0.; 2]),
+        |d, marker| d.relative().child(marker),
+    );
+    pane
+}
+
 fn describe_scene(connected: bool, captured: u64, stamp: u64, seq: u64) -> (&'static str, String) {
     match stamp.checked_sub(captured) {
         _ if !connected => ("Scene · offline", format!("Last frame · #{seq}")),
@@ -113,16 +182,7 @@ pub(super) fn monitor(
             .into_any_element(),
     };
     let pane = div().size_full().child(
-        div()
-            .id("preview-window")
-            .track_focus(&focus)
-            .flex()
-            .flex_col()
-            .size_full()
-            .overflow_hidden()
-            .text_xs()
-            .bg(rgb(0x12151a))
-            .text_color(rgb(0xe4e9f3))
+        window(&focus)
             .child(
                 lens.controls(
                     shell::row()
@@ -132,17 +192,7 @@ pub(super) fn monitor(
                         .bg(rgb(0x242930))
                         .child(div().flex_1().min_w_0().truncate().child(title)),
                 )
-                .child(
-                    div()
-                        .id("close-preview")
-                        .cursor_pointer()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .hover(|s| s.bg(rgb(0x3156a0)))
-                        .child("Close  Esc")
-                        .on_click(|_, w, _| w.remove_window()),
-                ),
+                .child(close()),
             )
             .child(
                 lens.viewport(
@@ -174,18 +224,7 @@ pub(super) fn monitor(
                             }),
                     )
                     .child(div().min_w_0().flex_1().truncate().child(detail)),
-            )
-            .on_key_down(|ev: &KeyDownEvent, w, cx| {
-                cx.stop_propagation();
-                if !ev.prefer_character_input
-                    && !ev.is_held
-                    && ev.keystroke.key == "escape"
-                    && ev.keystroke.modifiers == gpui::Modifiers::default()
-                    && w.is_window_active()
-                {
-                    w.remove_window();
-                }
-            }),
+            ),
     );
     #[cfg(all(debug_assertions, target_os = "macos"))]
     let pane = pane.when_some(stamp, |d, marker| d.relative().child(marker));

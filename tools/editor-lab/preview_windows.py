@@ -40,7 +40,7 @@ def expected(phase):
                 + state("scene-keys") + layout_keys("game") + [("RESIZE", 1)] + state("pair") + probes(1, STEPS)
                 + state("game-keys") + layout_keys("save") + state("saved"))
     need(phase == "restart", "Wrong phase")
-    return (ready + state("restarted") + probes(1, ["escape"]) + state("game-closed") + probes(0, ["escape"])
+    return (ready + state("restarted") + probes(1, ["escape"]) + state("game-closed") + probes(0, ["waiting-escape"])
             + state("both-closed") + layout_keys("restore") + state("restored") + probes(0, ["escape"])
             + state("scene-closed") + probes(1, ["escape"]) + state("finished"))
 
@@ -198,7 +198,8 @@ def run(args):
         json.dump(dict(scope="Mac GPUI, disconnected Studio with saved Scene and offline Game",
                        windows=2, states=13, inputProbes=21, escapeCloses=4, namedLayout=NAME, coldRestart=True,
                        resizedWindows=2, verifiedBounds=saved["layout"]["previews"][0],
-                       noGameInput=True, unchangedProject=True, binary=exe, namedSHA256=shelf), stream, indent=2)
+                       noGameInput=True, closedWhileAwaitingProject=True,
+                       unchangedProject=True, binary=exe, namedSHA256=shelf), stream, indent=2)
     print("Verified two resized preview windows and physical placements, input isolation, four Escape closes, cold restart and named restore")
 
 

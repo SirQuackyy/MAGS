@@ -231,15 +231,7 @@ impl Render for Floating {
                         s.backend.engines.active().as_ref(),
                     ) {
                         self.lens.cancel();
-                        return div().size_full().bg(rgb(0x12151a)).child(
-                            div()
-                                .id("preview-window")
-                                .track_focus(&focus)
-                                .p_3()
-                                .text_xs()
-                                .text_color(rgb(0xaeb9c8))
-                                .child("Waiting for the active project…"),
-                        );
+                        return preview::waiting(group, e, &focus);
                     }
                     return preview::monitor(group, e, focus, &mut self.lens, w);
                 }
