@@ -8,11 +8,12 @@
 
 mod focus_preview;
 mod preview;
+mod proposal;
 
 use super::graph_view::graph_view;
 use super::StudioApp;
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
-use gpui::{div, prelude::*, px, rgb, Context, Entity, MouseButton, MouseMoveEvent, PathPromptOptions, SharedString};
+use gpui::{div, prelude::*, px, rgb, Context, Entity, MouseButton, MouseMoveEvent, SharedString};
 use std::path::PathBuf;
 use std::time::Duration;
 use studio_core::events::Level;
@@ -36,8 +37,7 @@ pub struct UiFlowUi {
     pub matrix: Vec<(String, bool, Vec<String>)>,
     preview: preview::Preview,
     focus_preview: focus_preview::FocusPreview,
-    /// Elements before the last image proposal (one-step revert).
-    pub before_proposal: Option<(String, Vec<Element>)>,
+    proposal: proposal::ProposalReview,
     pub new_screen: Entity<TextInput>,
     pub title: Entity<TextInput>,
     pub el_text: Entity<TextInput>,
@@ -65,7 +65,7 @@ impl UiFlowUi {
             matrix: vec![],
             preview: preview::Preview::default(),
             focus_preview: focus_preview::FocusPreview::new(cx),
-            before_proposal: None,
+            proposal: proposal::ProposalReview::default(),
             new_screen: cx.new(|cx| TextInput::new(cx, "New screen name (e.g. Level Select)", false)),
             title: cx.new(|cx| TextInput::new(cx, "Screen title", false)),
             el_text: cx.new(|cx| TextInput::new(cx, "Text / label", false)),
@@ -135,19 +135,27 @@ fn sev_color(s: Severity) -> u32 {
 }
 
 impl StudioApp {
-    fn ui_flow_load(&mut self) {
+    fn ui_flow_load(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.backend.studio().map(|s| s.paths.root.clone()) else { return };
         if self.ui_flow.root.as_ref() == Some(&root) && (self.ui_flow.flow.is_some() || self.ui_flow.dirty) {
             return;
         }
         self.ui_flow.root = Some(root.clone());
+        self.ui_flow.flow = None;
+        self.ui_flow.screen = None;
+        self.ui_flow.dirty = false;
+        self.ui_flow.pending_select = None;
+        self.ui_flow.drag = None;
         self.ui_flow.preview.clear();
         self.ui_flow.focus_preview.reset();
+        self.ui_flow.proposal = proposal::ProposalReview::default();
         match uf::load(&root) {
             Ok(f) => {
-                self.ui_flow.screen = f.as_ref().map(|f| f.start.clone());
+                let start = f.as_ref().map(|f| f.start.clone());
                 self.ui_flow.flow = f;
-                self.ui_flow.dirty = false;
+                if let Some(start) = start {
+                    self.ui_flow_select_screen(start, cx);
+                }
             }
             Err(e) => self.backend.log(Level::Error, "ui-flow", format!("{e:#}")),
         }
@@ -282,44 +290,9 @@ impl StudioApp {
         .detach();
     }
 
-    fn ui_flow_from_image(&mut self, cx: &mut Context<Self>) {
-        let (Some(flow), Some(screen)) = (self.ui_flow.flow.clone(), self.ui_flow.screen.clone()) else { return };
-        let Some(studio) = self.backend.studio() else { return };
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Pick a sketch / mock-up of this screen".into()) });
-        let rt = self.backend.rt.handle().clone();
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else { return };
-            let Some(img) = paths.into_iter().next() else { return };
-            let _ = this.update(cx, |app, cx| {
-                app.ui_flow.busy = Some("the 2D/UI agent is reading the sketch…");
-                cx.notify();
-            });
-            let s2 = studio.clone();
-            let (f2, sc2) = (flow.clone(), screen.clone());
-            let r = rt.spawn(async move { s2.ui_wireframe_from_image(&f2, &sc2, &img).await }).await;
-            let _ = this.update(cx, |app, cx| {
-                app.ui_flow.busy = None;
-                match r {
-                    Ok(Ok(els)) => {
-                        if let Some(s) = app.ui_flow.screen_mut() {
-                            let before = std::mem::replace(&mut s.elements, els);
-                            app.ui_flow.before_proposal = Some((screen.clone(), before));
-                        }
-                        app.ui_flow.touch();
-                        app.ui_flow_select_element(None, cx);
-                    }
-                    Ok(Err(e)) => app.backend.log(Level::Error, "ui-flow", format!("{e:#}")),
-                    Err(e) => app.backend.log(Level::Error, "ui-flow", format!("{e}")),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     pub(super) fn ui_flow_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = self.nav.sections.clone();
-        self.ui_flow_load();
+        self.ui_flow_load(cx);
         if let Some(id) = self.ui_flow.pending_select.take() {
             self.ui_flow_select_screen(id, cx);
         }
@@ -361,6 +334,7 @@ impl StudioApp {
                 .into_any_element();
         };
         let screen = self.ui_flow.screen.as_ref().and_then(|id| flow.screen(id)).cloned();
+        let proposal = self.ui_flow_proposal(screen.as_ref(), cx);
         let preview = screen.as_ref().map(|s| self.ui_flow_preview(s, cx));
         let focus_preview = screen.as_ref().map(|s| self.ui_flow_focus_preview(s, cx));
         let inspector = match screen {
@@ -385,6 +359,10 @@ impl StudioApp {
             .when(ui.busy.is_none(), |d| {
                 d.child(primary("uf-build", "⚙ Build screens", ACCENT).on_click(cx.listener(|this, _, _, cx| this.ui_flow_build(false, cx))))
                     .child(button("uf-wire", "⤴ Build + wire into Unity", ACCENT).on_click(cx.listener(|this, _, _, cx| this.ui_flow_build(true, cx))))
+            })
+            .when(ui.selected_screen().is_some() && ui.proposal.can_request(), |d| {
+                d.child(button("uf-img", "Sketch → wireframe", ACCENT)
+                    .on_click(cx.listener(|this, _, _, cx| this.ui_flow_from_image(cx))))
             })
             .when_some(ui.busy, |d, b| d.child(chip(b, WARN)))
             .child(button("uf-reload", "↻ Reload from disk", MUTED).on_click(cx.listener(|this, _, _, cx| {
@@ -442,6 +420,7 @@ impl StudioApp {
             .flex_col()
             .gap_3()
             .child(intro)
+            .children(proposal)
             .child(sections.panel("Screen flow")
                 .child(actions)
                 .when_some(ui.report.clone(), |d, r| d.child(div().text_xs().text_color(rgb(OK)).child(r)))
@@ -546,19 +525,6 @@ impl StudioApp {
                 cx.notify();
             })));
         }
-        tools = tools
-            .child(button("uf-img", "🖼 Sketch → wireframe (2D/UI agent)", ACCENT).on_click(cx.listener(|this, _, _, cx| this.ui_flow_from_image(cx))))
-            .when(ui.before_proposal.as_ref().is_some_and(|(id, _)| *id == s.id), |d| {
-                d.child(button("uf-revert", "↶ Revert proposal", WARN).on_click(cx.listener(|this, _, _, cx| {
-                    if let Some((id, els)) = this.ui_flow.before_proposal.take() {
-                        if let Some(sc) = this.ui_flow.flow.as_mut().and_then(|f| f.screen_mut(&id)) {
-                            sc.elements = els;
-                        }
-                    }
-                    this.ui_flow.touch();
-                    cx.notify();
-                })))
-            });
         let preview = ui.drag.map(|(a, b)| place_rect(ui.tool, a, b));
         let mut grid = div().relative().w(px(GRID_W as f32 * CELL)).h(px(GRID_H as f32 * CELL)).bg(rgb(if s.kind == ScreenKind::Full { BG } else { PANEL2 })).border_1().border_color(rgb(BORDER));
         let mut cells = div().absolute().left_0().top_0().flex().flex_col();
