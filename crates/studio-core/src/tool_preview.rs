@@ -13,7 +13,7 @@ use crate::{blueprint::AssetKind, review::IncludedFile, Role};
 
 mod motion;
 mod sprite_atlas;
-pub use motion::MotionLayout;
+pub use motion::{MotionLayout, MotionSeam};
 pub use sprite_atlas::AtlasLayout;
 
 const RECEIPT: &str = ".preview.json";
@@ -1026,6 +1026,7 @@ mod tests {
             cell_width: 32,
             cell_height: 32,
             header_height: 2,
+            loop_seam: None,
         };
         let role = Role::AnimationRigging;
         let write = |layouts, glb_sha256| write_motion_contact_sheets(
@@ -1041,10 +1042,21 @@ mod tests {
         let glb_sha = sha(b"Private model bytes");
         assert!(write(Vec::new(), Some(glb_sha.clone())).is_err());
         assert!(write(vec![layout.clone()], Some("not-a-sha".into())).is_err());
-        let receipt = write(vec![layout.clone()], Some(glb_sha.clone()))?;
+        let seam = MotionSeam::measured(0.0125, 3.25).unwrap();
+        let measured = MotionLayout { loop_seam: Some(seam), ..layout.clone() };
+        assert!(MotionSeam::measured(-1., 0.).is_none());
+        assert!(MotionSeam::measured(0., f32::NAN).is_none());
+        assert!(MotionSeam::measured(0., 240.).is_none());
+        let bad_measurement = MotionLayout {
+            loop_seam: Some(MotionSeam { position_m: -1., rotation_deg: 0.0 }),
+            ..layout.clone()
+        };
+        assert!(write(vec![bad_measurement], None).is_err());
+        let receipt = write(vec![measured], Some(glb_sha.clone()))?;
         let captured = read(&receipt, role)?;
         assert_eq!(captured.glb_sha256.as_deref(), Some(glb_sha.as_str()));
         let layouts = captured.layouts;
+        assert_eq!(layouts[0].loop_seam, Some(seam));
         assert_eq!(layouts[0].cell(1, 2), Some([64, 34, 32, 32]));
         assert_eq!(layouts[0].cell(2, 0), None);
         assert!(read(&receipt, Role::Modeling3d).is_err());

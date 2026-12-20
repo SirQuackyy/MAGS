@@ -11,6 +11,24 @@ pub struct MotionLayout {
     pub cell_width: u32,
     pub cell_height: u32,
     pub header_height: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_seam: Option<MotionSeam>,
+}
+
+/// Difference between the source clip's exact endpoints with horizontal root
+/// motion pinned. The metric is independent of how the sheets show movement.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MotionSeam {
+    pub position_m: f32,
+    pub rotation_deg: f32,
+}
+
+impl MotionSeam {
+    pub fn measured(position_m: f32, rotation_deg: f32) -> Option<Self> {
+        (position_m.is_finite() && position_m >= 0.0 && (0.0..=180.01).contains(&rotation_deg))
+            .then_some(Self { position_m, rotation_deg })
+    }
 }
 
 impl MotionLayout {
@@ -27,6 +45,10 @@ impl MotionLayout {
             || !self.times_s.iter().all(|t| t.is_finite() && *t >= 0.0)
             || !self.times_s.windows(2).all(|pair| pair[0] <= pair[1])
             || (self.clip.is_none() && self.times_s.as_slice() != [0.0])
+            || self.loop_seam.is_some_and(|seam| {
+                self.clip.is_none()
+                    || MotionSeam::measured(seam.position_m, seam.rotation_deg).is_none()
+            })
             || !(1..=1024).contains(&self.cell_width)
             || !(1..=1024).contains(&self.cell_height)
             || self.header_height > 128

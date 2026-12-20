@@ -211,6 +211,9 @@ fn render(
             cell_width: sheet.cell_width,
             cell_height: sheet.cell_height,
             header_height: contact_sheet::HEADER_HEIGHT,
+            loop_seam: sheet.loop_seam_error.as_ref().and_then(|seam| {
+                studio_core::tool_preview::MotionSeam::measured(seam.position_m, seam.rotation_deg)
+            }),
         };
         ensure!(
             layout.extent() == Some((sheet.width, sheet.height)),

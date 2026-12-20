@@ -321,6 +321,10 @@ impl Form {
                     ("blender_queue_lock", "listTools", "false") => "Use a tool",
                     ("dressing_plan", "probe", "true") => "Reuse saved probe",
                     ("dressing_plan", "probe", "false") => "Specify an area",
+                    ("animation_contact_sheet_renderer", "rootMotion", "true") => "Show root movement",
+                    ("animation_contact_sheet_renderer", "rootMotion", "false") => "Stay in place",
+                    ("animation_contact_sheet_renderer", "showSkeleton", "true") => "Show bones",
+                    ("animation_contact_sheet_renderer", "showSkeleton", "false") => "Hide bones",
                     _ => value.as_str(),
                 };
                 let title = if selected {

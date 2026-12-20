@@ -290,6 +290,16 @@ pub(super) async fn run(lab: &Lab<'_>, cx: &mut AsyncApp, hold: u64) -> Result<(
             s.lab_motion_start() == Some([0, 280, 256, 256])
                 && s.lab_motion_cell() == Some([1024, 280, 256, 256])
         })?, "Loop comparison must use opposite ends of the side row");
+        let recorded = receipt.recorded_motion(&root, &root, &lab.f.id, role())?;
+        if recorded.layouts.get(selected).and_then(|layout| layout.loop_seam).is_some() {
+            wait(cx, 175).await;
+            ensure!(
+                lab.app.update(cx, |s, _| s.editor.lab_targets.borrow()
+                    .get("motion-loop-seam")
+                    .is_some_and(|bounds| bounds.size.width > px(0.) && bounds.size.height > px(0.)))?,
+                "No loop seam measurement was painted for the selected clip"
+            );
+        }
         println!("MAGS_FLOW_CAPTURE motion-loop");
         wait(cx, hold).await;
         lab.click(cx, "motion-sample-fourth").await?;

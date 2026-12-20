@@ -46,6 +46,10 @@ pub(in crate::app) struct MotionNotes {
 }
 
 impl MotionNotes {
+    pub(super) fn model_revision(&self) -> Option<&str> {
+        self.model_sha.as_deref()
+    }
+
     pub(in crate::app) fn for_model(&self, sha: String) -> Self {
         Self {
             drafts: self.drafts.clone(),
@@ -233,6 +237,7 @@ mod tests {
             cell_width: 256,
             cell_height: 256,
             header_height: 24,
+            loop_seam: None,
         };
         let marker = Revision::new(0, "abc", &layout).unwrap();
         assert!(Revision::new(1, "abc", &layout).unwrap() != marker);

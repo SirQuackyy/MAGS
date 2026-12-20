@@ -2934,6 +2934,17 @@ impl StudioApp {
                     entry.map(Item::preview_title).unwrap_or(title)
                 }),
         );
+        if let Some(sha) = motion::model_revision(b).filter(|_| !b.loading && b.error.is_none()) {
+            if let Some(short) = sha.get(..10) {
+                heading = heading.child(
+                    label(format!("GLB {short}"))
+                        .id("motion-model-revision")
+                        .flex_none()
+                        .mx_2()
+                        .tooltip(crate::app::perf::tip(format!("Rendered GLB SHA-256 {sha}"))),
+                );
+            }
+        }
         if let Some(owner) = parent {
             heading = heading.child(repeat::measure(
                 "source-output",

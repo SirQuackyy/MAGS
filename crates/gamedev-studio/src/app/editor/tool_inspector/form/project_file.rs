@@ -5,7 +5,7 @@ use std::path::{Component, Path};
 pub(super) fn argument(tool: &str, field: &str, path: &Path) -> Option<String> {
     let ext: &[&str] = match (tool, field) {
         ("mesh_budget_and_rig_auditor", "path") => &["glb", "gltf", "fbx"],
-        ("animation_contact_sheet_renderer", "path") => &["glb", "fbx"],
+        ("animation_contact_sheet_renderer", "path") => &["glb", "gltf", "fbx"],
         ("model_postprocess", "input") => &["glb", "gltf", "fbx", "obj"],
         ("texture_tileable" | "unity_sprite_slice", "path")
         | ("spritesheet_import", "sheet") => &["png"],
@@ -101,6 +101,9 @@ mod tests {
         let cases = [
             ("shader_check", "path", "Assets/Ärt/Hero.SHADER", Some("Assets/Ärt/Hero.SHADER")),
             ("texture_tileable", "path", "Assets/Art/Lake.png", Some("Assets/Art/Lake.png")),
+            ("animation_contact_sheet_renderer", "path", "Assets/Rigs/Walk.GLTF", Some("Assets/Rigs/Walk.GLTF")),
+            ("animation_contact_sheet_renderer", "path", "Assets/Rigs/Walk.bin", None),
+            ("animation_contact_sheet_renderer", "clips", "Assets/Rigs/Walk.GLTF", None),
             ("texture_tileable", "output", "Assets/Art/Lake.png", None),
             ("shader_check", "path", "Assets/Art/Lake.png", None),
             ("shader_check", "path", "Assets/../Other/Lake.shader", None),

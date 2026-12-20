@@ -76,6 +76,12 @@ pub(super) fn sheets(browser: &Browser) -> Option<&[MotionLayout]> {
     Some(layouts)
 }
 
+pub(super) fn model_revision(browser: &Browser) -> Option<&str> {
+    let photo = browser.loaded.as_ref()?.photo.as_ref()?;
+    layout(browser, photo)?;
+    browser.motion.notes.model_revision()
+}
+
 pub(super) fn title(index: usize, layout: &MotionLayout) -> String {
     let name = layout.clip.as_deref().unwrap_or("Turntable");
     format!("{:02}  {}", index + 1, name.trim())
@@ -443,6 +449,23 @@ pub(super) fn view(
             height += RULER_HEIGHT;
         }
     }
+    if browser.motion.compare_start {
+        if let Some(seam) = layout.loop_seam {
+            let metric = label(format!(
+                "In-place seam · {:.1} mm · {:.2}°",
+                f64::from(seam.position_m) * 1000.,
+                seam.rotation_deg,
+            ))
+            .id("motion-loop-seam")
+            .px_2()
+            .h(px(22.))
+            .tooltip(crate::app::perf::tip(
+                "Largest joint or node endpoint differences measured with horizontal root motion pinned.",
+            ));
+            controls = controls.child(routes::measure_tool("motion-loop-seam", true, metric, cx));
+            height += 22.;
+        }
+    }
     if show_ruler && scope.is_some() {
         if let Some(notes) = notes::controls(browser, scope, cx) {
             controls = controls.child(notes);
@@ -503,6 +526,7 @@ fn loop_uses_last_index_and_matches_camera_without_losing_scrubbed_pose() {
         cell_width: 32,
         cell_height: 16,
         header_height: 8,
+        loop_seam: None,
     };
     state.selection = Some((1, 1));
     state.toggle_start(&layout);
@@ -546,6 +570,7 @@ fn sheet_clicks_exclude_headers_and_use_half_open_cells() {
         cell_width: 32,
         cell_height: 16,
         header_height: 8,
+        loop_seam: None,
     };
     assert_eq!(sample_at(&layout, (31, 7)), None);
     assert_eq!(sample_at(&layout, (31, 23)), Some((0, 0)));
@@ -597,6 +622,7 @@ fn clip_labels_require_complete_motion_sets_and_preserve_distinct_rows() {
         cell_width: 16,
         cell_height: 16,
         header_height: 0,
+        loop_seam: None,
     };
     let mut browser = Browser::default();
     browser.tool_set = true;
