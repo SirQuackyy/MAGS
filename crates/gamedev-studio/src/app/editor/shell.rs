@@ -516,9 +516,9 @@ impl StudioApp {
                 e.resizing = None;
                 e.dock.split_resize = None;
             } else if vertex_context {
-                e.vertex_pointer_progress();
+                e.snap_pointer_progress();
             } else {
-                e.vertex_pointer_end(None);
+                e.snap_pointer_end(None);
             }
         }
         let name = e
@@ -1460,7 +1460,7 @@ impl StudioApp {
                             e.dock.select_scene();
                             e.panel = Panel::Scene;
                             if e.start_camera(stream,event,(x,y)) {cx.notify();return;}
-                            if e.vertex_pointer_down((x, y)) {
+                            if e.snap_pointer_down((x, y), event.modifiers) {
                                 cx.stop_propagation();
                                 cx.notify();
                                 return;
@@ -2451,7 +2451,7 @@ impl StudioApp {
                     .then(|| s.editor.camera_bounds.get())
                     .flatten()
                     .and_then(|bounds| pick_point(bounds, ev.position));
-                if s.editor.vertex_pointer_end(target) {
+                if s.editor.surface_modifiers_changed(ev.modifiers) || s.editor.snap_pointer_end(target) {
                     cx.stop_propagation();
                     cx.notify();
                     return;
@@ -2486,7 +2486,7 @@ impl StudioApp {
         .on_mouse_up_out(
             MouseButton::Left,
             cx.listener(|s, _, _, cx| {
-                s.editor.vertex_pointer_end(None);
+                s.editor.snap_pointer_end(None);
                 s.editor.resizing = None;
                 s.editor.dock.split_resize = None;
                 s.editor.finish(false);

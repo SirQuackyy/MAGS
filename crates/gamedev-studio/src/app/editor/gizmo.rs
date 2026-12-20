@@ -80,7 +80,8 @@ impl StudioApp {
         }
         let boost_changed = self.movement_focused(window)
             && self.editor.fly_boost(event.modifiers.shift);
-        if self.editor.cancel_unsupported_move(event.modifiers) || boost_changed {
+        let snap_cancelled = self.editor.surface_modifiers_changed(event.modifiers);
+        if self.editor.cancel_unsupported_move(event.modifiers) || boost_changed || snap_cancelled {
             cx.notify();
         }
     }

@@ -508,7 +508,7 @@ public sealed class PreviewMeshSnapTests
     }
 
     object Planner(object captured,int axis=0,bool global=false,bool free=false) =>
-        Activator.CreateInstance(type.GetNestedType("MovePlanner"),new object[]{captured,axis,global,free});
+        Activator.CreateInstance(type.GetNestedType("MovePlanner"),new object[]{captured,axis,global,free ? 1 : 0});
 
     [TestCase(false)]
     [TestCase(true)]
@@ -538,6 +538,29 @@ public sealed class PreviewMeshSnapTests
         for (int i=0;i<3;i++) Assert.AreEqual(expected[i],(float)review["position"][i],.00001f);
         var released = Probe(captured,"TargetVertex",UV(Apex(target)));
         var commit = (JObject)planner.GetType().GetMethod("Release").Invoke(planner,new[]{released,"targetVertex",(object)12L});
+        Assert.IsTrue(JToken.DeepEquals(review,commit));
+        Assert.AreEqual(before,root.transform.localPosition);
+    }
+
+    [Test]
+    public void FreeSurfacePlacesTheSourceVertexOnTheCapturedTriangle()
+    {
+        target.transform.position=new Vector3(.8f,.5f,3);
+        var before=root.transform.localPosition;
+        var captured=Capture();
+        var planner=Activator.CreateInstance(type.GetNestedType("MovePlanner"),new object[]{captured,0,false,2});
+        Assert.IsNull(SamplePlan(planner,captured,"sourceVertex",10,UV(Apex(source))));
+        var end=UV(target.transform.position);
+        var hit=Probe(captured,"Surface",end);
+        Assert.AreEqual("",Field<string>(hit,"Issue"));
+        var expected=before+Field<Vector3>(hit,"Point")-Apex(source);
+        var review=SamplePlan(planner,captured,"surface",11,end,true);
+        Assert.AreEqual("",(string)review["issue"]);
+        Assert.IsTrue((bool)review["freeSurface"]);
+        Assert.IsNull(review["freeVertex"]);
+        Assert.IsNull(review["value"]);
+        for (int i=0;i<3;i++) Assert.AreEqual(expected[i],(float)review["position"][i],.00001f);
+        var commit=(JObject)planner.GetType().GetMethod("Release").Invoke(planner,new[]{hit,"surface",(object)12L});
         Assert.IsTrue(JToken.DeepEquals(review,commit));
         Assert.AreEqual(before,root.transform.localPosition);
     }

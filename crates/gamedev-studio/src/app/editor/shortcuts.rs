@@ -1150,7 +1150,7 @@ impl StudioApp {
                 let e = &mut self.editor;
                 e.mesh_snap.vertex_latched = !e.mesh_snap.vertex_latched;
                 if !e.mesh_snap.vertex_latched {
-                    e.vertex_pointer_end(None);
+                    e.snap_pointer_end(None);
                 }
                 if e.moving_handle() {
                     e.finish(false);

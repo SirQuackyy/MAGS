@@ -46,10 +46,11 @@ impl Query {
         let release = q["action"] == "snapCommit";
         if let Some(free) = q.get("snapFree") {
             ensure!(
-                free.as_u64() == Some(1)
-                    && q["axis"] == 0
-                    && matches!(q["kind"].as_str(), Some("sourceVertex" | "targetVertex")),
-                "A free Move requires a vertex and a compatible gesture."
+                q["axis"] == 0
+                    && matches!((free.as_u64(), q["kind"].as_str()),
+                        (Some(1), Some("sourceVertex" | "targetVertex"))
+                        | (Some(2), Some("sourceVertex" | "surface"))),
+                "A free Move requires matching geometry and a compatible gesture."
             );
         }
         if release || q.get("planMove").is_some() {
@@ -132,18 +133,24 @@ impl Query {
                 let issue = plan["issue"]
                     .as_str()
                     .context("Missing snap candidate status.")?;
-                let free = q["snapFree"] == 1;
-                if free {
+                let free = match q["snapFree"].as_u64() {
+                    Some(1) => Some(("freeVertex", "freeSurface")),
+                    Some(2) => Some(("freeSurface", "freeVertex")),
+                    _ => None,
+                };
+                if let Some((marker, other)) = free {
                     ensure!(
-                        plan["freeVertex"] == true
+                        plan[marker] == true
+                            && plan.get(other).is_none()
                             && ["axis", "global", "value", "contact"]
                                 .iter()
                                 .all(|key| plan.get(*key).is_none()),
-                        "Expected a free vertex candidate."
+                        "Expected a matching free Move candidate."
                     );
                 } else {
                     ensure!(
                         plan.get("freeVertex").is_none()
+                            && plan.get("freeSurface").is_none()
                             && plan["axis"] == q["axis"]
                             && plan["global"].is_boolean()
                             && plan["global"] == v["handleModes"]["global"],
@@ -161,7 +168,7 @@ impl Query {
                     ensure!(
                         result["hit"] == true
                             && plan["sourceSequence"].is_u64()
-                            && (free || plan["value"].as_f64().is_some_and(|v| v.abs() <= 100_000.))
+                            && (free.is_some() || plan["value"].as_f64().is_some_and(|v| v.abs() <= 100_000.))
                             && plan["position"].as_array().is_some_and(|xyz| xyz.len() == 3
                                 && xyz
                                     .iter()
@@ -254,6 +261,23 @@ mod tests {
         ticket.verify(&v).unwrap();
         q.as_object_mut().unwrap().remove("planMove");
         assert!(Query::checked(&q).unwrap().verify(&v).is_err());
+    }
+
+    #[test]
+    fn free_surface_requires_a_surface_receipt_with_an_absolute_position() {
+        let (mut q, mut v) = pair();
+        q["snapFree"] = json!(2);
+        q["planMove"] = json!(1);
+        q["kind"] = json!("surface");
+        v["snap"]["kind"] = q["kind"].clone();
+        v["snap"].as_object_mut().unwrap().remove("vertex");
+        v["snap"]["moveCandidate"] =
+            json!({"freeSurface":true,"sourceSequence":31,"issue":"","position":[1.,2.,3.]});
+        Query::checked(&q).unwrap().verify(&v).unwrap();
+        v["snap"]["moveCandidate"]["freeVertex"] = json!(true);
+        assert!(Query::checked(&q).unwrap().verify(&v).is_err());
+        q["kind"] = json!("targetVertex");
+        assert!(Query::checked(&q).is_err());
     }
 
     #[test]

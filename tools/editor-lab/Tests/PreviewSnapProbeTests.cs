@@ -85,6 +85,29 @@ public sealed class PreviewSnapProbeTests
         Assert.IsFalse(Release(edit));
     }
 
+    [Test]
+    public void FreeSurfaceLeaseAcceptsOnlyItsNegotiatedTarget()
+    {
+        begin.Remove("snapProbe");
+        begin["snapEdit"]=1;
+        begin["snapFree"]=2;
+        var edit=Create();
+        Assert.NotNull(edit);
+        sample["snapFree"]=2;
+        Assert.IsTrue(Take(edit));
+        sample["action"]="snapCommit";
+        sample["sequence"]=9;
+        sample["planMove"]=1;
+        sample["kind"]="targetVertex";
+        Assert.IsFalse(Release(edit));
+        sample["kind"]="surface";
+        sample["snapFree"]=1;
+        Assert.IsFalse(Release(edit));
+        sample["snapFree"]=2;
+        Assert.IsTrue(Release(edit));
+        Assert.IsFalse(Release(edit));
+    }
+
     [TestCase("surface")]
     [TestCase("targetVertex")]
     public void ReleaseRequiresWritableBeginAndASeparateFrame(string kind)

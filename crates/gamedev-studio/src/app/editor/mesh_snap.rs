@@ -22,6 +22,17 @@ impl Destination {
 enum Constraint {
     Axis(usize),
     FreeVertex,
+    FreeSurface,
+}
+
+impl Constraint {
+    fn free_mode(self) -> Option<(u8, &'static str, Destination)> {
+        match self {
+            Self::FreeVertex => Some((1, "snapFreeVertex", Destination::Vertex)),
+            Self::FreeSurface => Some((2, "snapFreeSurface", Destination::Surface)),
+            Self::Axis(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -40,8 +51,8 @@ struct Gesture {
     stream: u64,
     projection: u64,
     destination: Destination,
-    free_vertex: bool,
-    pointer: Option<PointerVertex>,
+    constraint: Constraint,
+    pointer: Option<SnapPointer>,
     began: Instant,
     token: Option<String>,
     sequence: u64,
@@ -53,9 +64,16 @@ struct Gesture {
     cancelled: bool,
 }
 
-struct PointerVertex {
+struct SnapPointer {
     down: (f32, f32),
-    while_held: bool,
+    trigger: PointerTrigger,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum PointerTrigger {
+    HeldVertex,
+    LatchedVertex,
+    SurfaceChord,
 }
 
 pub(super) struct MeshSnap {
@@ -138,7 +156,7 @@ impl Editor {
         &mut self,
         destination: Destination,
         constraint: Constraint,
-        pointer: Option<PointerVertex>,
+        pointer: Option<SnapPointer>,
     ) {
         if !self.mesh_snap_capable() || self.mesh_snap.owns_input() {
             return;
@@ -147,19 +165,16 @@ impl Editor {
             self.message = "Select one saved object and wait for a fresh Scene frame.".into();
             return;
         };
-        let (axis, free_vertex) = match constraint {
-            Constraint::Axis(axis) => (axis, false),
-            Constraint::FreeVertex
-                if self.state["snapFreeVertex"] == 1
-                    && destination == Destination::Vertex =>
-            {
-                (0, true)
-            }
-            Constraint::FreeVertex => {
-                self.message = "Choose an axis or attach a bridge with free vertex snap.".into();
-                return;
-            }
+        let axis = match constraint {
+            Constraint::Axis(axis) => axis,
+            _ => 0,
         };
+        let free = constraint.free_mode();
+        if free.is_some_and(|(_, capability, kind)| self.state[capability] != 1 || kind != destination)
+        {
+            self.message = "Choose an axis or attach a compatible Unity bridge.".into();
+            return;
+        }
         let scope = json!({
             "id": self.state["selection"]["id"],
             "scene": self.state["selection"]["scene"],
@@ -173,8 +188,8 @@ impl Editor {
         let mut args = scope.clone();
         args["snapEdit"] = json!(1);
         args["tool"] = json!(1);
-        if free_vertex {
-            args["snapFree"] = json!(1);
+        if let Some((mode, _, _)) = free {
+            args["snapFree"] = json!(mode);
         }
         self.object("begin", args);
         if self.busy {
@@ -183,7 +198,7 @@ impl Editor {
                 stream: view.stream,
                 projection: view.projection,
                 destination,
-                free_vertex,
+                constraint,
                 pointer,
                 began: Instant::now(),
                 token: None,
@@ -198,7 +213,22 @@ impl Editor {
         }
     }
 
-    pub(super) fn vertex_pointer_down(&mut self, point: (f32, f32)) -> bool {
+    pub(super) fn snap_pointer_down(&mut self, point: (f32, f32), modifiers: gpui::Modifiers) -> bool {
+        if self.tool == 1 && Self::surface_chord(modifiers) {
+            if self.state["snapFreeSurface"] == 1 && self.mesh_snap_capable() {
+                self.start_mesh_snap(
+                    Destination::Surface,
+                    Constraint::FreeSurface,
+                    Some(SnapPointer {
+                        down: point,
+                        trigger: PointerTrigger::SurfaceChord,
+                    }),
+                );
+            } else {
+                self.reject_unsupported_snap(modifiers);
+            }
+            return true;
+        }
         if self.tool != 1 || !(self.vertex_held || self.mesh_snap.vertex_latched) {
             return false;
         }
@@ -208,16 +238,20 @@ impl Editor {
             self.start_mesh_snap(
                 Destination::Vertex,
                 Constraint::FreeVertex,
-                Some(PointerVertex {
+                Some(SnapPointer {
                     down: point,
-                    while_held: !self.mesh_snap.vertex_latched,
+                    trigger: if self.mesh_snap.vertex_latched {
+                        PointerTrigger::LatchedVertex
+                    } else {
+                        PointerTrigger::HeldVertex
+                    },
                 }),
             );
         }
         true
     }
 
-    pub(super) fn vertex_pointer_progress(&mut self) {
+    pub(super) fn snap_pointer_progress(&mut self) {
         if let Some(point) = self.mesh_snap.gesture.as_ref().and_then(|g| {
             if g.step != Step::Source || g.cancelled || g.source.is_some() {
                 return None;
@@ -228,7 +262,7 @@ impl Editor {
         }
     }
 
-    pub(super) fn vertex_pointer_end(&mut self, point: Option<(f32, f32)>) -> bool {
+    pub(super) fn snap_pointer_end(&mut self, point: Option<(f32, f32)>) -> bool {
         if !self.mesh_snap.gesture.as_ref().is_some_and(|g| g.pointer.is_some()) {
             return false;
         }
@@ -240,11 +274,32 @@ impl Editor {
         true
     }
 
+    pub(super) fn surface_chord(m: gpui::Modifiers) -> bool {
+        let platform_modifier = if cfg!(target_os = "macos") {
+            m.platform && !m.control
+        } else {
+            m.control && !m.platform
+        };
+        platform_modifier && m.shift && !m.alt && !m.function
+    }
+
+    pub(super) fn surface_modifiers_changed(&mut self, m: gpui::Modifiers) -> bool {
+        if !Self::surface_chord(m)
+            && self.mesh_snap.gesture.as_ref().is_some_and(|g| {
+                g.step != Step::Applying
+                    && g.pointer.as_ref().is_some_and(|p| p.trigger == PointerTrigger::SurfaceChord)
+            }) {
+            self.cancel_mesh_snap();
+            return true;
+        }
+        false
+    }
+
     pub(super) fn release_vertex_key(&mut self) {
         self.mesh_snap.vertex_key = None;
         self.vertex_held = false;
         if self.mesh_snap.gesture.as_ref().and_then(|g| g.pointer.as_ref())
-            .is_some_and(|p| p.while_held)
+            .is_some_and(|p| p.trigger == PointerTrigger::HeldVertex)
         {
             self.cancel_mesh_snap();
         }
@@ -275,7 +330,7 @@ impl Editor {
         if self.panel != Panel::Scene
             || self.state["playing"] != false
             || !self.mesh_snap_capable()
-            || (g.free_vertex && self.state["snapFreeVertex"] != 1)
+            || g.constraint.free_mode().is_some_and(|(_, capability, _)| self.state[capability] != 1)
         {
             return Some("Snap cancelled. Return to an editable Scene to start again.");
         }
@@ -349,8 +404,8 @@ impl Editor {
             return;
         };
         let mut args = g.scope.clone();
-        if g.free_vertex {
-            args["snapFree"] = json!(1);
+        if let Some((mode, _, _)) = g.constraint.free_mode() {
+            args["snapFree"] = json!(mode);
         }
         args["gesture"] = json!(token);
         args["kind"] = json!(kind);
@@ -402,7 +457,10 @@ impl Editor {
         if g.step == Step::Beginning {
             g.token = v["gesture"].as_str().map(str::to_owned);
             g.step = Step::Source;
-            if v["snapEdit"] != 1 || g.token.is_none() || (g.free_vertex && v["snapFree"] != 1) {
+            if v["snapEdit"] != 1
+                || g.token.is_none()
+                || g.constraint.free_mode().is_some_and(|(mode, _, _)| v["snapFree"] != mode)
+            {
                 self.cancel_mesh_snap();
                 self.message =
                     "Compatible snap lease unavailable. Open in Unity to snap this object.".into();
@@ -424,6 +482,11 @@ impl Editor {
                 if g.step == Step::Source && g.pointer.is_some() {
                     self.cancel_mesh_snap();
                     self.message = "Start the drag on a vertex of the selected mesh.".into();
+                } else if g.step == Step::Target && g.pointer.is_some() {
+                    self.message = match g.destination {
+                        Destination::Surface => "Surface snap · release on a visible mesh surface",
+                        Destination::Vertex => "Vertex snap · release on a target vertex",
+                    }.into();
                 }
             }
             Step::ReadingTarget => {
@@ -491,8 +554,17 @@ pub(super) fn toolbar(e: &Editor, cx: &mut Context<StudioApp>) -> Option<gpui::S
     if !e.mesh_snap_capable() {
         return None;
     }
+    let hint = if e.state["snapFreeSurface"] != 1 {
+        "Preview a snap before applying it in Unity"
+    } else if cfg!(target_os = "macos") {
+        "Hold Cmd+Shift and drag a selected mesh vertex onto a surface"
+    } else {
+        "Hold Ctrl+Shift and drag a selected mesh vertex onto a surface"
+    };
     Some(
-        button("mesh-snap", "Mesh Snap", e.mesh_snap.shown).on_click(cx.listener(
+        button("mesh-snap", "Mesh Snap", e.mesh_snap.shown)
+            .tooltip(crate::app::perf::tip(hint))
+            .on_click(cx.listener(
             |app, _, w, cx| {
                 if available(app, w) {
                     if app.editor.mesh_snap.shown {
@@ -518,7 +590,10 @@ pub(super) fn strip(e: &Editor, cx: &mut Context<StudioApp>) -> Option<Div> {
                 "Checking in Unity".to_owned()
             }
             Step::Source => "Click a vertex on the selected mesh".to_owned(),
-            Step::Target if g.pointer.is_some() => "Release on a target vertex · Esc cancels".to_owned(),
+            Step::Target if g.pointer.is_some() => match g.destination {
+                Destination::Surface => "Release on a target surface · Esc cancels".to_owned(),
+                Destination::Vertex => "Release on a target vertex · Esc cancels".to_owned(),
+            },
             Step::Target => match g.destination {
                 Destination::Surface => "Click a target surface to preview the move".to_owned(),
                 Destination::Vertex => "Click a target vertex to preview the move".to_owned(),
@@ -615,7 +690,9 @@ pub(super) fn strip(e: &Editor, cx: &mut Context<StudioApp>) -> Option<Div> {
                     })),
             )
         })
-        .child(div().flex_1())
+        .child(div().flex_1().when(snap.vertex_latched, |space| {
+            space.child(shell::label("Vertex snap on").truncate())
+        }))
         .child(
             button("mesh-snap-start", "Start", true).on_click(cx.listener(|app, _, w, cx| {
                 if available(app, w) {
@@ -705,7 +782,7 @@ mod tests {
             stream: 1,
             projection: 2,
             destination: Destination::Surface,
-            free_vertex: false,
+            constraint: Constraint::Axis(1),
             pointer: None,
             began: Instant::now(),
             token: Some("gesture".into()),
@@ -769,7 +846,7 @@ mod tests {
         let g = editor.mesh_snap.gesture.as_mut().unwrap();
         g.step = Step::Beginning;
         g.destination = Destination::Vertex;
-        g.free_vertex = true;
+        g.constraint = Constraint::FreeVertex;
         editor.mesh_snap_receipt(
             &json!({"action": "begin", "snapEdit": 1, "snapFree": 1}),
             Some(&json!({"snapEdit": 1, "gesture": "new-gesture"})),
@@ -786,13 +863,13 @@ mod tests {
     fn releasing_v_before_unity_confirms_the_source_cannot_write() {
         let (mut editor, commands) = active_review();
         let g = editor.mesh_snap.gesture.as_mut().unwrap();
-        g.pointer = Some(PointerVertex { down: (0.4, 0.3), while_held: true });
+        g.pointer = Some(SnapPointer { down: (0.4, 0.3), trigger: PointerTrigger::HeldVertex });
         g.step = Step::ReadingSource;
         editor.busy = true;
         editor.vertex_held = true;
         editor.release_vertex_key();
         assert!(!editor.vertex_held);
-        assert!(editor.vertex_pointer_end(Some((0.7, 0.4))));
+        assert!(editor.snap_pointer_end(Some((0.7, 0.4))));
         assert!(commands.is_empty());
         editor.busy = false;
         editor.mesh_snap_receipt(
@@ -810,15 +887,39 @@ mod tests {
     fn releasing_v_does_not_end_a_latched_drag_but_an_outside_release_does() {
         let (mut editor, commands) = active_review();
         let g = editor.mesh_snap.gesture.as_mut().unwrap();
-        g.pointer = Some(PointerVertex { down: (0.4, 0.3), while_held: false });
+        g.pointer = Some(SnapPointer { down: (0.4, 0.3), trigger: PointerTrigger::LatchedVertex });
         editor.release_vertex_key();
         assert!(editor.mesh_snap.owns_input() && commands.is_empty());
-        assert!(editor.vertex_pointer_end(None));
+        assert!(editor.snap_pointer_end(None));
         let (Operation::Objects(args), _) = commands.try_recv().unwrap() else {
             panic!("Expected a Unity object request");
         };
         assert_eq!(args["action"], "cancel");
         assert!(commands.is_empty() && !editor.mesh_snap.owns_input());
+    }
+
+    #[test]
+    fn releasing_the_surface_chord_cancels_an_unsent_release() {
+        let (mut editor, commands) = active_review();
+        let gesture = editor.mesh_snap.gesture.as_mut().unwrap();
+        gesture.destination = Destination::Surface;
+        gesture.constraint = Constraint::FreeSurface;
+        gesture.pointer = Some(SnapPointer { down: (0.4, 0.3), trigger: PointerTrigger::SurfaceChord });
+        let chord = gpui::Modifiers {
+            shift: true,
+            platform: cfg!(target_os = "macos"),
+            control: !cfg!(target_os = "macos"),
+            ..Default::default()
+        };
+        assert!(!editor.surface_modifiers_changed(chord));
+        assert!(commands.is_empty());
+        assert!(editor.surface_modifiers_changed(Default::default()));
+        let (Operation::Objects(args), _) = commands.try_recv().unwrap() else {
+            panic!("Expected a Unity cancellation");
+        };
+        assert_eq!(args["action"], "cancel");
+        assert!(!editor.snap_pointer_end(Some((0.7, 0.4))));
+        assert!(commands.is_empty());
     }
 
     #[test]

@@ -219,6 +219,7 @@ namespace Studio.AgentBridge
                 state["handleModes"]=handles;
                 state["snapEdit"]=1;
                 state["snapFreeVertex"]=1;
+                state["snapFreeSurface"]=1;
             }
 #endif
             return state;
@@ -781,7 +782,7 @@ namespace Studio.AgentBridge
                     snapProbe=ViewportCommand.SnapProbe.Begin(args,selected,revision,treeRevision,pending,token);
                     state[snapProbe.Writable ? "snapEdit" : "snapProbe"]=1;
                     state["snapAfterSequence"]=snapProbe.AfterSequence;
-                    if (snapProbe.FreeVertex) state["snapFree"]=1;
+                    if (snapProbe.FreeMode!=0) state["snapFree"]=snapProbe.FreeMode;
                 }
                 PendingHandle=pending;
 #else

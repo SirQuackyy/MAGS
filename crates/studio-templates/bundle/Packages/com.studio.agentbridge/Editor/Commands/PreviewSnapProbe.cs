@@ -31,7 +31,7 @@ namespace Studio.AgentBridge
         readonly string gesture;
         public int Axis => (int)issued["axis"];
         public bool Writable { get; }
-        public bool FreeVertex { get; }
+        public int FreeMode { get; }
         int remaining=16;
         long last;
 
@@ -40,7 +40,7 @@ namespace Studio.AgentBridge
             issued=(JObject)args.DeepClone();
             gesture=token;
             Writable=Number(issued["snapEdit"])==1;
-            FreeVertex=Number(issued["snapFree"])==1;
+            FreeMode=issued["snapFree"]==null ? 0 : (int)Number(issued["snapFree"]);
             last=floor;
         }
 
@@ -61,9 +61,10 @@ namespace Studio.AgentBridge
         public static PreviewSnapTicket Create(JObject args,string token,long floor)
         {
             bool free=args?["snapFree"]!=null;
+            long mode=Number(args?["snapFree"]);
             if (args==null || args.Count!=Keys.Length+(free ? 4 : 3) || floor<0 ||
                 !Guid.TryParseExact(token,"N",out _) ||
-                (free && (Number(args["snapFree"])!=1 || Number(args["snapEdit"])!=1 ||
+                (free && ((mode!=1 && mode!=2) || Number(args["snapEdit"])!=1 ||
                     Number(args["axis"])!=0)) ||
                 !Text(args["action"],5) || (string)args["action"]!="begin" ||
                 Number(args["tool"])!=1 ||
@@ -86,7 +87,7 @@ namespace Studio.AgentBridge
         bool TakeSample(JObject args,bool release)
         {
             bool plan=args?["planMove"]!=null;
-            if (remaining<=0 || args==null || args.Count!=Keys.Length+(plan ? 10 : 9)+(FreeVertex ? 1 : 0) ||
+            if (remaining<=0 || args==null || args.Count!=Keys.Length+(plan ? 10 : 9)+(FreeMode!=0 ? 1 : 0) ||
                 !JToken.DeepEquals(issued["snapFree"],args["snapFree"]) ||
                 (plan && Number(args["planMove"])!=1) ||
                 !Text(args["action"],10) || (string)args["action"]!=(release ? "snapCommit" : "snapQuery") ||
@@ -99,8 +100,8 @@ namespace Studio.AgentBridge
             switch ((string)args["kind"])
             {
                 case "sourceVertex": if (plan) return false; break;
-                case "targetVertex": break;
-                case "surface": if (FreeVertex) return false; break;
+                case "targetVertex": if (FreeMode==2) return false; break;
+                case "surface": if (FreeMode==1) return false; break;
                 default: return false;
             }
             remaining=release ? 0 : remaining-1;
@@ -124,7 +125,7 @@ namespace Studio.AgentBridge
             readonly PreviewMeshSnap.MovePlanner planner;
             public long AfterSequence { get; }
             public bool Writable => ticket.Writable;
-            public bool FreeVertex => ticket.FreeVertex;
+            public int FreeMode => ticket.FreeMode;
             public bool ObserveCamera(Camera camera) => mesh.ObserveCamera(camera);
 
             SnapProbe(ViewportCommand view,PreviewHandleEdit handle,PreviewSnapTicket ticket,PreviewMeshSnap mesh)
@@ -133,7 +134,7 @@ namespace Studio.AgentBridge
                 this.handle=handle;
                 this.ticket=ticket;
                 this.mesh=mesh;
-                planner=new PreviewMeshSnap.MovePlanner(mesh,ticket.Axis,view.handles.Global,ticket.FreeVertex);
+                planner=new PreviewMeshSnap.MovePlanner(mesh,ticket.Axis,view.handles.Global,ticket.FreeMode);
                 AfterSequence=view.sequence;
             }
 
@@ -194,11 +195,11 @@ namespace Studio.AgentBridge
                 if ((string)candidate?["issue"]!="")
                     throw new CliException("Snap move refused: "+((string)candidate?["issue"] ?? (string)reply["issue"]));
                 bool applied;
-                if (ticket.FreeVertex && candidate["position"] is JArray position && position.Count==3)
+                if (ticket.FreeMode!=0 && candidate["position"] is JArray position && position.Count==3)
                     applied=handle.ApplySnapPosition(go.transform,new Vector3(
                         (float)position[0],(float)position[1],(float)position[2]));
                 else
-                    applied=!ticket.FreeVertex && candidate["value"] is JValue value &&
+                    applied=ticket.FreeMode==0 && candidate["value"] is JValue value &&
                         handle.Apply(go.transform,1,ticket.Axis,(float)value,true);
                 if (!applied)
                     throw new CliException("The Scene Move handle changed before release.");

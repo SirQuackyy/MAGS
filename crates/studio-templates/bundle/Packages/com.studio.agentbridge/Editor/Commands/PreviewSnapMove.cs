@@ -63,16 +63,17 @@ namespace Studio.AgentBridge
         {
             readonly PreviewMeshSnap mesh;
             readonly int axis;
-            readonly bool global, freeVertex;
+            readonly bool global;
+            readonly int freeMode;
             Hit source;
             long sourceSequence;
 
-            public MovePlanner(PreviewMeshSnap mesh, int axis, bool global, bool freeVertex)
+            public MovePlanner(PreviewMeshSnap mesh, int axis, bool global, int freeMode)
             {
                 this.mesh = mesh;
                 this.axis = axis;
                 this.global = global;
-                this.freeVertex = freeVertex;
+                this.freeMode = freeMode;
             }
 
             public void Clear()
@@ -108,7 +109,7 @@ namespace Studio.AgentBridge
                     return null;
                 }
                 if (!requested) return null;
-                var receipt = freeVertex ? new JObject { ["freeVertex"] = true } :
+                var receipt = freeMode!=0 ? new JObject { [freeMode==1 ? "freeVertex" : "freeSurface"] = true } :
                     new JObject { ["axis"] = axis, ["global"] = global };
                 if (from != null) receipt["sourceSequence"] = prior;
                 if (hit.Issue != "") receipt["issue"] = hit.Issue;
@@ -117,7 +118,7 @@ namespace Studio.AgentBridge
                     (kind == "targetVertex") != (hit.Vertex >= 0)) receipt["issue"] = "stale";
                 else
                 {
-                    var move = freeVertex ? mesh.PlanFreeVertex(from, hit) :
+                    var move = freeMode!=0 ? mesh.PlanFreeMove(from, hit, freeMode==2) :
                         mesh.PlanMoveCore(from, hit, axis, global, writable && kind=="surface");
                     receipt["issue"] = move.Issue;
                     if (move.Issue == "")
@@ -191,9 +192,9 @@ namespace Studio.AgentBridge
             Issue=="" && move!=null && from!=null && to!=null &&
             ReferenceEquals(latestSource,from) && ReferenceEquals(latestDestination,to);
 
-        MoveCandidate PlanFreeVertex(Hit from,Hit to)
+        MoveCandidate PlanFreeMove(Hit from,Hit to,bool surface)
         {
-            if (!CurrentPair(from,to) || from.Vertex<0 || to.Vertex<0)
+            if (!CurrentPair(from,to) || from.Vertex<0 || (to.Vertex<0)!=surface)
                 return new MoveCandidate("stale");
             var start=move.position;
             var parent=move.parent;
