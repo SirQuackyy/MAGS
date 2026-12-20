@@ -5,14 +5,14 @@
 
 mod review;
 
-use super::{editor::PreviewScope, StudioApp};
+use super::{editor::{shortcuts::Command, PreviewScope}, StudioApp, Tab};
 use review::MediaReview;
 use std::sync::{Arc, Weak};
 use studio_core::engine::Studio;
 use studio_core::guard::resolve_in_root;
 use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use anyhow::{bail, Context as _, Result};
-use gpui::{div, img, prelude::*, px, rgb, Context, Entity, PathPromptOptions, SharedString};
+use gpui::{div, img, prelude::*, px, rgb, Context, Entity, PathPromptOptions, SharedString, Window};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -228,6 +228,41 @@ impl StudioApp {
             && self.store_kit.generation == generation
             && self.backend.studio().is_some_and(|current| Arc::ptr_eq(&current, studio))
             && self.store_kit.owner.as_ref().is_some_and(|owner| owner.ptr_eq(&Arc::downgrade(studio)))
+    }
+
+    fn sync_store_kit(&mut self, studio: &Arc<Studio>, generation: u64, cx: &mut Context<Self>) {
+        if !self.owns_store_kit(studio, generation) {
+            self.store_kit = StoreKitUi::new(cx);
+            self.store_kit.owner = Some(Arc::downgrade(studio));
+            self.store_kit.generation = generation;
+            self.store_kit.replays = list_replays(&studio.paths.root);
+        }
+    }
+
+    pub(in crate::app) fn open_store_kit_key_art(&mut self, root: &Path, source: &Path, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(studio) = self.backend.studio().filter(|studio| studio.paths.root == root) else { return };
+        let Some(relative) = source.to_str() else { return };
+        let Ok((path, _)) = resolve_in_root(root, relative) else { return };
+        if !path.is_file() {
+            return;
+        }
+        let generation = self.backend.project_generation();
+        self.sync_store_kit(&studio, generation, cx);
+        if self.store_kit.busy.is_none() && self.store_kit.review.is_none() {
+            self.store_kit.key_art = Some(path);
+        } else {
+            self.store_kit.log.insert(0, "Finish the current Store kit preview before changing its source.".into());
+        }
+        self.editor_command(Command::Page(Tab::StoreKit), cx);
+        cx.on_next_frame(w, move |app, w, cx| {
+            if app.tab == Tab::StoreKit && w.is_window_active()
+                && app.owns_store_kit(&studio, generation) && app.editor_unobstructed()
+            {
+                if let Some(anchor) = app.nav.sections.anchor("Store images") {
+                    anchor.scroll_to(w, cx);
+                }
+            }
+        });
     }
 
     fn store_kit_spawn(&mut self, label: &str, job: Job, cx: &mut Context<Self>) {
@@ -448,12 +483,7 @@ impl StudioApp {
         };
         let root = studio.paths.root.clone();
         let generation = self.backend.project_generation();
-        if !self.owns_store_kit(&studio, generation) {
-            self.store_kit = StoreKitUi::new(cx);
-            self.store_kit.owner = Some(Arc::downgrade(&studio));
-            self.store_kit.generation = generation;
-            self.store_kit.replays = list_replays(&root);
-        }
+        self.sync_store_kit(&studio, generation, cx);
         let online = UnityBridge::new(&root, None).is_online();
         let ffmpeg = studio_proc::Tool::Ffmpeg.resolve(None).is_some();
         let k = &self.store_kit;

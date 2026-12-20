@@ -323,6 +323,18 @@ impl Peek {
         )
     }
 
+    fn store_key_art_tool(&self, editor: &Editor, cx: &mut Context<StudioApp>) -> Option<gpui::Stateful<Div>> {
+        let extension = self.path.extension()?.to_str()?;
+        if !matches!(self.preview, Some(Preview::Photo(..)))
+            || !["png", "jpg", "jpeg"].iter().any(|kind| extension.eq_ignore_ascii_case(kind))
+        {
+            return None;
+        }
+        self.tool_link(editor, "project-open-store-key-art", "Use as Store key art ↗",
+            "Open Store kit with this image. Preview the crops before exporting.", cx,
+            |app, root, source, window, cx| app.open_store_kit_key_art(root, source, window, cx))
+    }
+
     fn tool_link(
         &self,
         editor: &Editor,
@@ -542,6 +554,7 @@ impl Peek {
             .children(self.shader_tool(editor, false, cx))
             .children(self.shader_tool(editor, true, cx))
             .children(self.upscale_tool(editor, cx))
+            .children(self.store_key_art_tool(editor, cx))
             .children(self.motion_tool(editor, cx))
             .children(self.animation_key_tool(editor, cx))
             .children(self.motion.status().map(|status| label(status).px_1().text_xs()))
