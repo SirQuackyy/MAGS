@@ -137,9 +137,9 @@ Start from weather state or world preset. Keep time strip, weather, water and sk
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
-| `environment_build` | Selectable generated zones and placement changes → Scene |
-| `environment_live` | Current environment rendered with time and weather scrub → environment draft |
-| `environment_spec` | Zone and dependency map with missing resources → Environment Build |
+| `environment_build` | Generated Environment Profile, particles and water shader → inspect the Environment object in Scene |
+| `environment_live` | Attached Unity hour, weather blend and frozen state → compare the live scene with the draft |
+| `environment_spec` | Sun, sky and fog preview, weather schedule and lighting dependencies → Environment Build |
 
 ### Project
 

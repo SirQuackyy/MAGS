@@ -17,9 +17,9 @@ lighting_bake	Check lightmap coverage, texture size and estimated bake cost.
 lighting_presets	Compare shadow detail and highlights under the same camera.
 lighting_probes	Check probe positions, gaps and invalid cells near moving objects.
 lighting_snapshot	Check the scene, light sources and render settings behind this reference.
-environment_build	Check generated zones and changes to existing placements.
-environment_live	Check weather and time of day at the same camera position.
-environment_spec	Verify zone boundaries, dependencies and missing resources.
+environment_build	Check the generated Environment Profile, weather particles, water shader and scene object.
+environment_live	Check the attached Unity scene’s reported time, weather blend and frozen state.
+environment_spec	Check sun, sky and fog across a full day, weather timing and missing lighting presets.
 asset_library_fetch	Match downloaded files to the selected source and check license terms.
 asset_library_search	Check source, license and permitted uses before choosing an asset.
 blender_batch	Match every Blender input to its output and check failed or missing exports.

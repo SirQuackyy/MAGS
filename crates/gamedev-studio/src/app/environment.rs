@@ -13,9 +13,14 @@
 //! Everything here is also an agent tool (`environment_spec`, `environment_build`,
 //! `environment_live`).
 
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::{Arc, Weak};
+
 use super::StudioApp;
 use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use gpui::{canvas, div, point, prelude::*, px, rgb, Bounds, Context, Entity, PathBuilder, Pixels, SharedString};
+use studio_core::engine::Studio;
 use studio_core::environment::{self as env, BuildOptions, EnvSpec, WeatherTransition};
 use studio_core::lighting::LightingPreset;
 
@@ -28,29 +33,50 @@ pub struct EnvironmentUi {
     spec: EnvSpec,
     saved: Vec<String>,
     lighting: Vec<LightingPreset>,
-    loaded: bool,
+    owner: super::workspace::draft_owner::Owner<Studio>,
     name: Entity<TextInput>,
     hour: f32,
     selected_key: usize,
     status: Option<(String, u32)>,
-    busy: bool,
+    pending: HashSet<PathBuf>,
     live: Option<serde_json::Value>,
 }
 
 impl EnvironmentUi {
     pub fn new(cx: &mut Context<StudioApp>) -> Self {
+        let spec = EnvSpec::default();
+        let name = spec.name.clone();
         Self {
-            spec: EnvSpec::default(),
+            spec,
             saved: vec![],
             lighting: studio_core::lighting::builtin_presets(),
-            loaded: false,
-            name: cx.new(|cx| TextInput::new(cx, "Environment name (e.g. Island)", false)),
+            owner: Default::default(),
+            name: cx.new(|cx| {
+                let mut field = TextInput::new(cx, "Environment name (e.g. Island)", false);
+                field.text = name;
+                field
+            }),
             hour: 12.0,
             selected_key: 0,
             status: None,
-            busy: false,
+            pending: HashSet::new(),
             live: None,
         }
+    }
+}
+
+#[derive(Clone)]
+struct EnvironmentTarget {
+    studio: Weak<Studio>,
+    generation: u64,
+}
+
+impl EnvironmentTarget {
+    fn resolve(&self, app: &StudioApp) -> Option<Arc<Studio>> {
+        let active = app.backend.studio()?;
+        (self.studio.ptr_eq(&Arc::downgrade(&active))
+            && self.generation == app.backend.project_generation())
+            .then_some(active)
     }
 }
 
@@ -101,10 +127,24 @@ pub fn exact_transition(spec: &EnvSpec, from: &str, to: &str) -> Option<f32> {
 }
 
 impl StudioApp {
-    fn env_reload(&mut self) {
-        if let Some(s) = self.backend.studio() {
-            self.env_ui.saved = env::list(&s.paths.root);
-            self.env_ui.lighting = env::lighting_presets(&s.paths.root);
+    fn env_reload(&mut self, studio: &Studio) {
+        self.env_ui.saved = env::list(&studio.paths.root);
+        self.env_ui.lighting = env::lighting_presets(&studio.paths.root);
+    }
+
+    pub(super) fn env_track_project(&mut self, active: Option<&Arc<Studio>>, cx: &mut Context<Self>) {
+        if self.env_ui.owner.owns(active) {
+            return;
+        }
+        self.env_ui.owner.bind(active);
+        self.env_ui.name.update(cx, |field, _| { field.take(); });
+        self.env_set_spec(EnvSpec::default(), cx);
+        self.env_ui.hour = 12.0;
+        self.env_ui.live = None;
+        self.env_ui.saved.clear();
+        self.env_ui.lighting = studio_core::lighting::builtin_presets();
+        if let Some(studio) = active {
+            self.env_reload(studio);
         }
     }
 
@@ -126,63 +166,87 @@ impl StudioApp {
         s
     }
 
-    fn env_build(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
+    fn env_run(
+        &mut self,
+        target: &EnvironmentTarget,
+        live_args: Option<serde_json::Value>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(studio) = target.resolve(self) else { return };
+        let root = studio.paths.root.clone();
+        if !self.env_ui.pending.insert(root.clone()) {
+            return;
+        }
+        let is_live = live_args.is_some();
         let spec = self.env_current(cx);
-        self.env_ui.busy = true;
-        self.env_ui.status = Some(("building in Unity (particles, water, profile, scene)…".into(), MUTED));
-        let handle = self.backend.rt.spawn(async move { s.environment_build(&spec, &BuildOptions::default()).await });
+        self.env_ui.status = Some((if is_live {
+            "Waiting for Unity…"
+        } else {
+            "Building particles, water, profile and scene in Unity…"
+        }.into(), MUTED));
+        let handle = self.backend.rt.spawn(async move {
+            match live_args {
+                Some(args) => studio.environment_live(args).await,
+                None => studio.environment_build(&spec, &BuildOptions::default()).await,
+            }
+        });
+        let target = target.clone();
         cx.spawn(async move |this, cx| {
-            let r = handle.await.unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
+            let result = handle.await.unwrap_or_else(|error| Err(anyhow::anyhow!(error)));
             let _ = this.update(cx, |app, cx| {
-                app.env_ui.busy = false;
-                app.env_ui.status = Some(match r {
-                    Ok(v) => {
-                        let warn = v["warnings"].as_array().map(|w| w.len()).unwrap_or(0);
-                        (format!("built {} — scene: {}{}", v["path"].as_str().unwrap_or_default(), v["scene"]["root"].as_str().unwrap_or("not set up"), if warn > 0 { format!(" ({warn} warnings: {})", v["warnings"]) } else { String::new() }), if warn > 0 { WARN } else { OK })
-                    }
-                    Err(e) => (format!("build failed: {e:#}"), ERR),
-                });
+                app.env_ui.pending.remove(&root);
                 cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn env_live(&mut self, args: serde_json::Value, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
-        self.env_ui.busy = true;
-        let handle = self.backend.rt.spawn(async move { s.environment_live(args).await });
-        cx.spawn(async move |this, cx| {
-            let r = handle.await.unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
-            let _ = this.update(cx, |app, cx| {
-                app.env_ui.busy = false;
-                match r {
-                    Ok(v) => {
-                        app.env_ui.status = Some((format!("{} · {} · {}{}", if v["playing"] == true { "Play Mode" } else { "Edit Mode" }, v["hour"].as_f64().map(|h| hhmm(h as f32)).unwrap_or_default(), v["weather"].as_str().unwrap_or("—"), if v["frozen"] == true { " · frozen" } else { "" }), OK));
-                        app.env_ui.live = Some(v);
+                if target.resolve(app).is_none() {
+                    // A return to the same project can have a newer selection epoch.
+                    if app.backend.studio().is_some_and(|studio| target.studio.ptr_eq(&Arc::downgrade(&studio))) {
+                        app.env_ui.status = Some(("Project selection changed. Check Unity for the earlier Environment result.".into(), WARN));
+                        app.env_ui.live = None;
                     }
-                    Err(e) => app.env_ui.status = Some((format!("{e:#}"), ERR)),
+                    return;
                 }
-                cx.notify();
+                app.env_ui.status = Some(match result {
+                    Ok(value) if is_live => {
+                        let mode = if value["playing"] == true { "Play Mode" } else { "Edit Mode" };
+                        let hour = value["hour"].as_f64().map(|hour| hhmm(hour as f32)).unwrap_or_default();
+                        let weather = value["weather"].as_str().unwrap_or("—");
+                        let frozen = if value["frozen"] == true { " · frozen" } else { "" };
+                        let status = format!("{mode} · {hour} · {weather}{frozen}");
+                        app.env_ui.live = Some(value);
+                        (status, OK)
+                    }
+                    Ok(value) => {
+                        let path = value["path"].as_str().unwrap_or_default();
+                        let scene = value["scene"]["root"].as_str().unwrap_or("not set up");
+                        let warnings = value["warnings"].as_array().filter(|warnings| !warnings.is_empty());
+                        match warnings {
+                            Some(warnings) => (format!("Built {path} · Scene {scene} · Warnings {warnings:?}"), WARN),
+                            None => (format!("Built {path} · Scene {scene}"), OK),
+                        }
+                    }
+                    Err(error) => {
+                        if is_live {
+                            app.env_ui.live = None;
+                        }
+                        (format!("{error:#}"), ERR)
+                    }
+                });
             });
-        })
-        .detach();
+        }).detach();
     }
 
     pub(super) fn environment_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let desk = self.nav.sections.clone();
-        if !self.env_ui.loaded {
-            self.env_ui.loaded = true;
-            self.env_reload();
-            let n = self.env_ui.spec.name.clone();
-            self.env_ui.name.update(cx, |t, _| t.text = n);
-        }
+        let active = self.backend.studio();
+        self.env_track_project(active.as_ref(), cx);
+        let target = active.as_ref().map(|studio| EnvironmentTarget {
+            studio: Arc::downgrade(studio),
+            generation: self.backend.project_generation(),
+        });
         let spec = self.env_ui.spec.clone();
         let lighting = self.env_ui.lighting.clone();
         let report = env::validate(&spec, &lighting);
         let keys = env::resolve_keys(&spec.day, &lighting).unwrap_or_default();
-        let has_project = self.backend.studio().is_some();
+        let has_project = active.is_some();
         let mut root = div().flex().flex_col().w_full().min_w_0().gap_1().child(div().text_xs().text_color(rgb(MUTED)).child(
             "Design the world's day, weather and water. The sun follows latitude and season; keys set colours (or borrow a Lighting tab preset). Build in Unity creates the EnvironmentProfile, rain/snow particles, the water shader and an Environment object in the open scene (environment starter kit). Docs: docs/environment-and-vehicles.md.",
         ));
@@ -197,8 +261,9 @@ impl StudioApp {
             })));
         }
         for (i, n) in self.env_ui.saved.clone().into_iter().enumerate() {
+            let target = target.clone();
             presets = presets.child(button(sid(&[&"env-saved", &i]), format!("📄 {n}"), MUTED).on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(s) = this.backend.studio() {
+                if let Some(s) = target.as_ref().and_then(|target| target.resolve(this)) {
                     match env::load(&s.paths.root, &n) {
                         Ok(spec) => this.env_set_spec(spec, cx),
                         Err(e) => this.env_ui.status = Some((format!("{e:#}"), ERR)),
@@ -208,7 +273,9 @@ impl StudioApp {
             })));
         }
         root = root.child(presets);
-        let busy = self.env_ui.busy;
+        let busy = active.as_ref().is_some_and(|studio| self.env_ui.pending.contains(&studio.paths.root));
+        let save_target = target.clone();
+        let build_target = target.clone();
         root = root.child(
             div()
                 .flex()
@@ -216,9 +283,9 @@ impl StudioApp {
                 .gap_1()
                 .items_center()
                 .child(div().w(px(220.)).max_w_full().child(self.env_ui.name.clone()))
-                .child(button("env-save", "Save", OK).on_click(cx.listener(|this, _, _, cx| {
+                .child(button("env-save", "Save", if has_project { OK } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
                     let spec = this.env_current(cx);
-                    if let Some(s) = this.backend.studio() {
+                    if let Some(s) = save_target.as_ref().and_then(|target| target.resolve(this)) {
                         let lp = env::lighting_presets(&s.paths.root);
                         let r = env::validate(&spec, &lp);
                         this.env_ui.status = Some(if !r.ok() {
@@ -230,13 +297,13 @@ impl StudioApp {
                             }
                         });
                         this.env_ui.spec.name = spec.name;
-                        this.env_reload();
+                        this.env_reload(&s);
                     }
                     cx.notify();
                 })))
-                .child(primary("env-build", if busy { "Working…" } else { "Build in Unity" }, ACCENT).on_click(cx.listener(|this, _, _, cx| {
-                    if !this.env_ui.busy {
-                        this.env_build(cx);
+                .child(primary("env-build", if busy { "Waiting for Unity…" } else { "Build in Unity" }, if has_project && !busy { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(target) = build_target.as_ref() {
+                        this.env_run(target, None, cx);
                     }
                     cx.notify();
                 })))
@@ -523,19 +590,28 @@ impl StudioApp {
 
         // ------------------------------------------------------------ live (Play Mode)
         let mut live = div().flex().flex_wrap().gap_1().items_center().child(desk.heading("Live", "LIVE (open Unity; Play Mode for weather)"));
-        live = live
-            .child(button("env-l-status", "Status", MUTED).on_click(cx.listener(|this, _, _, cx| this.env_live(serde_json::json!({"action": "status"}), cx))))
-            .child(button("env-l-time", format!("Set time {}", hhmm(hour)), ACCENT).on_click(cx.listener(move |this, _, _, cx| this.env_live(serde_json::json!({"action": "set_time", "hour": this.env_ui.hour}), cx))));
+        let mut actions = vec![
+            ("env-l-status".into(), "Status".into(), MUTED, serde_json::json!({"action": "status"})),
+            ("env-l-time".into(), format!("Set time {}", hhmm(hour)), ACCENT, serde_json::json!({"action": "set_time", "hour": hour})),
+        ];
         for (i, id) in ids.iter().enumerate() {
-            let id2 = id.clone();
-            live = live.child(button(sid(&[&"env-l-w", &i]), id.clone(), MUTED).on_click(cx.listener(move |this, _, _, cx| this.env_live(serde_json::json!({"action": "set_weather", "weather": id2}), cx))));
+            actions.push((sid(&[&"env-l-w", &i]), id.clone(), MUTED, serde_json::json!({"action": "set_weather", "weather": id})));
         }
-        live = live
-            .child(button("env-l-freeze", "Freeze (golden images)", WARN).on_click(cx.listener(|this, _, _, cx| {
-                let det = this.env_ui.spec.deterministic.clone();
-                this.env_live(serde_json::json!({"action": "freeze", "hour": det.hour, "weather": det.weather}), cx)
-            })))
-            .child(button("env-l-unfreeze", "Unfreeze", MUTED).on_click(cx.listener(|this, _, _, cx| this.env_live(serde_json::json!({"action": "unfreeze"}), cx))));
+        let deterministic = &spec.deterministic;
+        actions.extend([
+            ("env-l-freeze".into(), "Freeze (golden images)".into(), WARN, serde_json::json!({
+                "action": "freeze", "hour": deterministic.hour, "weather": deterministic.weather
+            })),
+            ("env-l-unfreeze".into(), "Unfreeze".into(), MUTED, serde_json::json!({"action": "unfreeze"})),
+        ]);
+        for (id, label, color, args) in actions {
+            let target = target.clone();
+            live = live.child(button(id, label, if has_project && !busy { color } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(target) = target.as_ref() {
+                    this.env_run(target, Some(args.clone()), cx);
+                }
+            })));
+        }
         root = root.child(live);
         if let Some(v) = &self.env_ui.live {
             root = root.child(div().text_xs().text_color(rgb(MUTED)).child(format!(

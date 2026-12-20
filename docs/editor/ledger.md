@@ -3987,3 +3987,17 @@ An independent audit matched the painted values to SQLite receipts and actual Gi
 ### Reconcile archived local submission journal navigation · BF
 
 The saved BF baseline is `cbe783d2d14c5330e3d90343108d702caadf239a`. The Mac fixture completed eight receipt observations, four window input clicks and five distinct reads across two disposable projects with the same name. It paged to the last receipt and back, refreshed one synthetic acknowledgement, refused a stale action from the first project, kept the second project's pending counts separate and returned to the acknowledged record. Reverification matched the archived input log hash and both SQLite journals. Neither project had dispatched work or a service session. See `pass100/journal-bf/{verified.json,input.log,preview.png-small.png}`. The broader Workspace acceptance still requires live service receipts.
+
+### Keep Finder references in Forge and save without collisions · P335
+
+Product revision `170421d85b71d8db0bb48832cbb4c7d6c8db12e5`. The Forge reference list handles an external image drop without navigating away from the current tool. Reference previews open in the Inspector beside Scene. Style Bible copying runs off the UI thread, limits input size, rejects destinations outside the owning project and publishes files without overwriting an existing reference. The regression tests cover concurrent different bytes under the same filename and exact-byte retries.
+
+The signed Mac replay dropped Harbor and Foundry versions of beacon.png into the open tool. Both previews retained the visible Scene. The dimensions were 1,200 × 600 and 760 × 440. Save wrote both exact files as beacon.png and beacon-2.png. A second save reported two existing copies with zero new files or failures. Git HEAD and workflow counts matched throughout. The six-way matrix passed 396 GPUI paints and 1,136 locked release desktop tests passed. Unity was offline and network access was disabled for this disposable project.
+
+See `pass100/forge-drop-p335/{source.sha,executable.sha256,desktop-tests.log,paint.log,native.log,forge-foundry.png,forge-saved.png,forge-copy-retry.png}`. Coverage remains 130 of 175 action groups.
+
+### Scrub a full Environment day beside Scene · P338
+
+Signed product revision `fc2c6a4179f07c1f021f85431d42bb2cd14e0104`. The sun, sky and fog strips, curves and pointer targets now share the dock width and the full 24-hour axis. Native macOS input opened Environment beside the offline Scene, jumped to Day preview, selected 18:00 and 23:30 on a 561-point track, and stepped forward and back across midnight. A pixel check independently placed the marker within four points of the expected position at all five stops. The preview readout changed from dusk to night. Git and workflow counts matched before and after.
+
+All 1,136 locked desktop tests passed. The separate network-denied role probe exercised spec validation, 48 day samples, the deterministic weather schedule and a denied Live request from the Audio role. Attached Unity Build and Live remain open for this change. See `pass100/environment-day-p338/{source.sha,native.log,verified.json,marker-verified.json,late.png,desktop-tests.log,role-verified.json}`.
