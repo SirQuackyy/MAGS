@@ -1228,6 +1228,19 @@ impl StudioApp {
             .gap_3()
             .child(sections.panel("Plan")
                 .child(div().text_sm().text_color(rgb(TEXT)).child(bp.summary.clone()))
+                .when(matches!(gate, Some(GateState::Revising | GateState::Critiquing)), |d| {
+                    d.child(div().text_xs().text_color(rgb(WARN)).child("Review in progress. This is the last published plan."))
+                })
+                .when(!bp.constraints.is_empty(), |d| {
+                    let heading = if gate == Some(GateState::Approved) {
+                        "APPROVED CONSTRAINTS"
+                    } else {
+                        "CONSTRAINTS IN THIS PLAN"
+                    };
+                    d.child(section(heading)).children(bp.constraints.iter().map(|constraint| {
+                        div().text_sm().text_color(rgb(TEXT)).child(format!("• {constraint}"))
+                    }))
+                })
                 .when(!bp.risks.is_empty(), |d| d.child(section("RISKS")).children(bp.risks.iter().map(|r| div().text_sm().text_color(rgb(WARN)).child(format!("• {r}")))))
                 .when(awaiting && uncommitted > 0, |d| {
                 d.child(div().text_xs().text_color(rgb(WARN)).child(format!("{uncommitted} uncommitted change(s) in your project are invisible to agents (they start from your last commit). Use “Save point & approve” to include them.")))
@@ -1324,7 +1337,6 @@ impl StudioApp {
                         .child(div().text_xs().text_color(rgb(TEXT)).child(format!("{} → {}", c.detail, c.suggestion)))
                 }))
             })
-                .when(!bp.constraints.is_empty(), |d| d.child(section("HUMAN CONSTRAINTS")).children(bp.constraints.iter().map(|r| div().text_xs().text_color(rgb(WARN)).child(format!("• {r}")))))
                 .child(self.team_panel(&idea, cx))
                 .when(gate == Some(GateState::Approved), |d| {
                 d.child(button("open-feature", "Open this feature in Unity (integration worktree)", ACCENT).on_click(cx.listener(|this, _, _, _| {

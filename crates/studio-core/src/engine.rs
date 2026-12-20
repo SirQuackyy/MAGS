@@ -2235,7 +2235,16 @@ impl Studio {
         if let Some(raw)=self.db.meta_get(&format!("inputs-v1:{idea}:{task_id}"))?{
             upstream.push(format!("Approved input snapshot, output and effect constraints. Do not widen scope or import other branches: {raw}"));
         }
-        let mut prompt = instructions::task_prompt(&bp.title, &bp.to_markdown(), &node.title, &node.detail, &upstream);
+        let mut approved_card = bp.to_markdown();
+        if !bp.constraints.is_empty() {
+            approved_card.push_str("\n## Approved human constraints\n");
+            for constraint in &bp.constraints {
+                approved_card.push_str("- ");
+                approved_card.push_str(constraint);
+                approved_card.push('\n');
+            }
+        }
+        let mut prompt = instructions::task_prompt(&bp.title, &approved_card, &node.title, &node.detail, &upstream);
         if bound.is_some(){
             let spec=bp.tasks.iter().find(|t|t.id==node.id).context("Task missing from approved plan")?;
             prompt.push_str(&format!("\nApproved task contract for this checkout\n{}\nStay inside the declared effects. Report missing inputs without merging a branch or changing the plan.",serde_json::to_string(spec)?));

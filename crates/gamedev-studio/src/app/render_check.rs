@@ -16,7 +16,8 @@ pub(super) struct Probe {
 
 impl StudioApp {
     pub(super) fn start_render_check(&mut self, cx: &mut Context<Self>) {
-        let plan = studio_core::blueprint::quick_edit_blueprint("Adjust the movement speed");
+        let mut plan = studio_core::blueprint::quick_edit_blueprint("Adjust the movement speed");
+        plan.constraints.push("Keep existing movement bindings.".into());
         let mut nodes: Vec<_> = plan.to_dag().expect("test plan").nodes().cloned().collect();
         nodes[0].status = TaskStatus::Failed;
         let id = "sample-workflow".to_owned();

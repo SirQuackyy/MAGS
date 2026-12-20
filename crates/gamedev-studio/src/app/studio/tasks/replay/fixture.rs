@@ -126,7 +126,7 @@ pub(super) async fn open(home: PathBuf) -> Result<Fixture> {
     let studio = Studio::open(&root, cfg, tx).await?;
     let mut bp = quick_edit_blueprint("Offline workflow inspection");
     bp.title = "Pier lighting · offline review".into();
-    bp.constraints = vec![];
+    bp.constraints = vec!["Keep the existing lantern signal for callers.".into()];
     bp.activated_agents = vec![Role::UnitySystems, Role::QaTelemetry];
     bp.tasks = vec![
         task("base", "Lantern switch", Role::UnitySystems, &[]),
