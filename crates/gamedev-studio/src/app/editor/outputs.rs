@@ -3032,12 +3032,13 @@ impl StudioApp {
             b.file_report(item, w, self.editor.lab.is_none() && !cfg!(test), cx)
                 .into_any_element()
         } else {
+            let error = b.error.as_deref().filter(|_| !thumbnail && !b.loading && !b.scan);
             let msg = if thumbnail {
                 "Use the attached Editor to preview this imported asset."
             } else if b.loading || b.scan {
                 "Loading output…"
-            } else if b.error.is_some() {
-                "Preview blocked · see Inspector"
+            } else if let Some(error) = error {
+                error
             } else if entry.is_some() {
                 "No native preview for this format. Open it in its authoring tool."
             } else {
@@ -3048,7 +3049,15 @@ impl StudioApp {
                 .items_center()
                 .justify_center()
                 .p_4()
-                .child(repeat::measure("output-message", label(msg).id("output-message"), cx))
+                .child(repeat::measure(
+                    "output-message",
+                    label(msg.to_owned())
+                        .id("output-message")
+                        .when(error.is_some(), |message| {
+                            message.max_w_full().text_center().text_color(rgb(WARN))
+                        }),
+                    cx,
+                ))
                 .gap_3()
                 .when(thumbnail, |d| {
                     d.child(
