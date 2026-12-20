@@ -1,7 +1,7 @@
 //! Read-only views into the exact decoded motion sheet beside Scene.
 mod notes;
-pub(in crate::app) use notes::MotionNotes;
 use super::*;
+pub(in crate::app) use notes::MotionNotes;
 use std::{cell::Cell, rc::Rc, sync::Weak};
 use studio_core::tool_preview::MotionLayout;
 
@@ -13,25 +13,61 @@ pub(super) struct State {
     pub layouts: Vec<MotionLayout>,
     pub(super) selection: Option<(usize, usize)>,
     pub(super) press: Option<gpui::Point<Pixels>>,
+    pub(super) compare_start: bool,
     scrub: Option<gpui::Subscription>,
     pub(super) notes: MotionNotes,
 }
 
 impl State {
+    // The left pose always comes from the selected camera's first recorded cell.
+    // The right pose is the ordinary selection, including scrubbing and feedback.
+    pub(super) fn start_cell(&self, layout: &MotionLayout) -> Option<[u32; 4]> {
+        let (angle, sample) = self.selection?;
+        if !self.compare_start || !can_compare(layout) {
+            return None;
+        }
+        layout.cell(angle, sample)?;
+        layout.cell(angle, 0)
+    }
+
+    fn toggle_start(&mut self, layout: &MotionLayout) {
+        if !can_compare(layout) {
+            return;
+        }
+        if !self.compare_start {
+            let angle = self.selection.map_or(0, |(angle, _)| angle);
+            self.selection = Some((angle, layout.times_s.len() - 1));
+        }
+        self.compare_start = !self.compare_start;
+        self.scrub = None;
+    }
+
     pub(super) fn reset(&mut self) {
         self.selection = None;
+        self.compare_start = false;
         self.press = None;
         self.scrub = None;
     }
+}
+
+fn can_compare(layout: &MotionLayout) -> bool {
+    layout.clip.is_some()
+        && layout.extent().is_some()
+        && layout.times_s.first() < layout.times_s.last()
 }
 
 // Only a one-to-one motion set can replace the generic output list. Keep
 // file identity and selection independent of the (possibly repeated) clip name.
 pub(super) fn sheets(browser: &Browser) -> Option<&[MotionLayout]> {
     let layouts = &browser.motion.layouts;
-    if !browser.tool_set || browser.filter != 0 || layouts.is_empty()
+    if !browser.tool_set
+        || browser.filter != 0
+        || layouts.is_empty()
         || layouts.len() != browser.files.len()
-        || browser.files.iter().any(|item| item.review.is_some() || item.expected_sha.is_none())
+        || browser
+            .files
+            .iter()
+            .any(|item| item.review.is_some() || item.expected_sha.is_none())
         || layouts.iter().any(|layout| layout.extent().is_none())
     {
         return None;
@@ -289,8 +325,12 @@ pub(super) fn view(
                 browser,
                 cx,
                 move |app, _, cx| {
-                    app.editor.outputs.motion.scrub = None;
-                    app.editor.outputs.motion.selection = next;
+                    let motion = &mut app.editor.outputs.motion;
+                    motion.scrub = None;
+                    motion.selection = next;
+                    if next.is_none() {
+                        motion.compare_start = false;
+                    }
                     cx.notify();
                 },
             ));
@@ -319,6 +359,34 @@ pub(super) fn view(
             selected.is_some() && index == angle,
             cx,
         )));
+    }
+    if can_compare(layout) {
+        let compare = layout.clone();
+        let toggle = tool(
+            "motion-loop",
+            if browser.motion.compare_start {
+                "Single pose"
+            } else {
+                "Loop ends"
+            },
+            browser.motion.compare_start,
+        )
+        .flex_none()
+        .tab_index(0)
+        .focus(|d| d.bg(rgb(PANEL2)).border_color(rgb(ACCENT)))
+        .tooltip(crate::app::perf::tip(
+            "Compare the first and last recorded poses. Scrub to change the right pose.",
+        ))
+        .on_click(OutputScope::inspect(
+            scope,
+            browser,
+            cx,
+            move |app, _, cx| {
+                app.editor.outputs.motion.toggle_start(&compare);
+                cx.notify();
+            },
+        ));
+        angles = angles.child(routes::measure_tool("motion-loop", true, toggle, cx));
     }
     let mut controls = col()
         .flex_none()
@@ -373,6 +441,29 @@ pub(super) fn view(
     }
     let crop = selected.and_then(|(angle, sample)| {
         let source = layout.cell(angle, sample)?;
+        if let Some(first) = browser.motion.start_cell(layout) {
+            let pane = |caption: String, cell| {
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .bg(rgb(BG))
+                    .child(label(caption).px_2().py_1().truncate())
+                    .child(crop_view(photo, cell))
+            };
+            return Some(
+                row()
+                    .flex_1()
+                    .min_h_0()
+                    .gap_px()
+                    .bg(rgb(PANEL2))
+                    .child(pane(format!("Start · {:.3} s", layout.times_s[0]), first))
+                    .child(pane(
+                        format!("{} · {:.3} s", layout.angles[angle], layout.times_s[sample]),
+                        source,
+                    )),
+            );
+        }
         let title = match &layout.clip {
             Some(clip) => format!(
                 "{clip} · {} · {:.3} s",
@@ -390,6 +481,39 @@ pub(super) fn view(
         )
     });
     Some((controls, crop, height))
+}
+
+#[test]
+fn loop_uses_last_index_and_matches_camera_without_losing_scrubbed_pose() {
+    let mut state = State::default();
+    let mut layout = MotionLayout {
+        clip: Some("Step".into()),
+        angles: vec!["front".into(), "side".into()],
+        times_s: vec![0.25, 0.5, 1., 1.],
+        cell_width: 32,
+        cell_height: 16,
+        header_height: 8,
+    };
+    state.selection = Some((1, 1));
+    state.toggle_start(&layout);
+    assert_eq!(state.selection, Some((1, 3)));
+    assert_eq!(state.start_cell(&layout), Some([0, 24, 32, 16]));
+    state.selection = Some((0, 2));
+    assert_eq!(state.start_cell(&layout), Some([0, 8, 32, 16]));
+    state.toggle_start(&layout);
+    assert_eq!(state.selection, Some((0, 2)));
+    assert_eq!(state.start_cell(&layout), None);
+    state.toggle_start(&layout);
+    state.reset();
+    assert!(state.selection.is_none() && !state.compare_start);
+    for times in [vec![], vec![0.], vec![1., 1.], vec![1., 0.]] {
+        layout.times_s = times;
+        state.toggle_start(&layout);
+        assert!(state.selection.is_none() && !state.compare_start);
+    }
+    layout.clip = None;
+    layout.times_s = vec![0.];
+    assert!(!can_compare(&layout));
 }
 
 #[test]

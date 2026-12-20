@@ -127,7 +127,9 @@ def trace(log, retry=False, recorded_tool=False, recorded_capture=False, motion_
             steps += [("CLICK", "saved-motion-sheet"), ("CAPTURE", "second-comparison")]
             if motion_layouts:
                 steps += [("CLICK", "motion-angle-second"), ("CLICK", "motion-sample-fourth"),
-                          ("CAPTURE", "motion-pose"), ("CLICK", "motion-full-sheet"),
+                          ("CAPTURE", "motion-pose"), ("CLICK", "motion-loop"),
+                          ("CAPTURE", "motion-loop"), ("CLICK", "motion-sample-fourth"),
+                          ("CLICK", "motion-loop"), ("CLICK", "motion-full-sheet"),
                           ("CAPTURE", "motion-sheet-restored"),
                           ("CLICK", "motion-sheet-canvas"), ("CLICK", "motion-sheet-canvas"),
                           ("CAPTURE", "motion-clicked-pose"), ("CLICK", "motion-time-ruler"),
@@ -149,6 +151,7 @@ def trace(log, retry=False, recorded_tool=False, recorded_capture=False, motion_
                     secondMotionSheet=recorded_capture == "motion",
                     goldenComparison=recorded_capture == "golden",
                     motionPose=motion_layouts,
+                    motionLoopComparison=motion_layouts,
                     motionPointerPose=motion_layouts,
                     motionTimeScrub=motion_layouts,
                     motionNoteRestored=motion_layouts,

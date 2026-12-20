@@ -279,6 +279,22 @@ pub(super) async fn run(lab: &Lab<'_>, cx: &mut AsyncApp, hold: u64) -> Result<(
         ensure!(lab.app.update(cx, |s, _| s.lab_motion_cell())? == Some([768, 280, 256, 256]));
         println!("MAGS_FLOW_CAPTURE motion-pose");
         wait(cx, hold).await;
+        lab.click(cx, "motion-loop").await?;
+        ensure!(lab.app.update(cx, |s, _| {
+            s.lab_motion_start() == Some([0, 280, 256, 256])
+                && s.lab_motion_cell() == Some([1024, 280, 256, 256])
+        })?, "Loop comparison must use opposite ends of the side row");
+        println!("MAGS_FLOW_CAPTURE motion-loop");
+        wait(cx, hold).await;
+        lab.click(cx, "motion-sample-fourth").await?;
+        ensure!(lab.app.update(cx, |s, _| {
+            s.lab_motion_start() == Some([0, 280, 256, 256])
+                && s.lab_motion_cell() == Some([768, 280, 256, 256])
+        })?, "Only the right pose should have changed");
+        lab.click(cx, "motion-loop").await?;
+        ensure!(lab.app.update(cx, |s, _| {
+            s.lab_motion_start().is_none() && s.lab_motion_cell() == Some([768, 280, 256, 256])
+        })?, "Returning to a single pose lost the selected sample");
         lab.click(cx, "motion-full-sheet").await?;
         ensure!(lab.app.update(cx, |s, _| {
             s.lab_motion_cell().is_none() && s.lab_tool_set(&paths, 1, kind().source()).is_some()

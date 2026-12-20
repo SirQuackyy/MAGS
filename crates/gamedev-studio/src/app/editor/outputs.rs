@@ -3042,7 +3042,12 @@ impl StudioApp {
         };
         let mut footer = row().h(px(33.)).flex_none();
         if showing_motion_crop {
-            footer = footer.px_2().child(label("Recorded sample · Cropped from the verified sheet").truncate());
+            let hint = if b.motion.compare_start {
+                "Recorded poses · Scrub and annotate the right pose"
+            } else {
+                "Recorded sample · Cropped from the verified sheet"
+            };
+            footer = footer.px_2().child(label(hint).truncate());
         } else if motion_controls.is_some() && photo.is_some_and(|p| motion::Region::new(b, p, (w, h)).is_some()) {
             footer = footer.px_2().child(label("Click a pose to inspect · Scroll to zoom").truncate());
         } else if let Some(pick) = &b.picked {
@@ -3938,6 +3943,15 @@ impl StudioApp {
             return None;
         }
         browser.saved_vfx_sample(browser.chosen.as_ref()?)
+    }
+
+    #[cfg(debug_assertions)]
+    pub(in crate::app) fn lab_motion_start(&self) -> Option<[u32; 4]> {
+        let browser = &self.editor.outputs;
+        let chosen = browser.chosen.as_ref()?;
+        browser.loaded.as_ref()?.photo.as_ref()?;
+        let index = browser.files.iter().position(|item| item.same(chosen))?;
+        browser.motion.start_cell(browser.motion.layouts.get(index)?)
     }
 
     #[cfg(debug_assertions)]

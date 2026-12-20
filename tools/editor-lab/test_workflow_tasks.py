@@ -31,7 +31,8 @@ class TraceTests(unittest.TestCase):
         steps = [
             "CLICK row-light", "CLICK timeline", "CLICK recorded-open-capture", "CAPTURE opened",
             "CLICK saved-motion-sheet", "CAPTURE second-comparison", "CLICK motion-angle-second",
-            "CLICK motion-sample-fourth", "CAPTURE motion-pose", "CLICK motion-full-sheet",
+            "CLICK motion-sample-fourth", "CAPTURE motion-pose", "CLICK motion-loop",
+            "CAPTURE motion-loop", "CLICK motion-sample-fourth", "CLICK motion-loop", "CLICK motion-full-sheet",
             "CAPTURE motion-sheet-restored", "CLICK motion-sheet-canvas", "CLICK motion-sheet-canvas",
             "CAPTURE motion-clicked-pose", "CLICK motion-time-ruler", "CAPTURE motion-scrubbed-pose",
             "CLICK mark-motion-note", "CLICK motion-full-sheet", "CLICK jump-motion-note",
@@ -47,7 +48,8 @@ class TraceTests(unittest.TestCase):
                              recorded_capture="motion", motion_layouts=True)
 
         self.assertTrue(verify(steps)["motionNoteAcrossTabs"])
-        for i in range(16, len(steps)):
+        self.assertTrue(verify(steps)["motionLoopComparison"])
+        for i in range(9, len(steps)):
             with self.subTest(missing=steps[i], index=i), self.assertRaises(ValueError):
                 verify(steps[:i] + steps[i + 1:])
         with self.assertRaises(ValueError):

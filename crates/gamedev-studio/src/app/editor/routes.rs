@@ -237,7 +237,7 @@ pub(in crate::app) fn measure_tool(
         "refresh-output" | "saved-vfx-sample" | "saved-upscale-comparison" | "saved-motion-sheet" | "play-vfx-samples" | "vfx-sample-rate"
         | "saved-golden-actual" | "saved-golden-difference"
         | "vfx-sample-sheet" | "play-animation" | "next-animation"
-        | "motion-angle-second" | "motion-sample-fourth" | "motion-full-sheet" | "motion-sheet-canvas" | "motion-time-ruler"
+        | "motion-loop" | "motion-angle-second" | "motion-sample-fourth" | "motion-full-sheet" | "motion-sheet-canvas" | "motion-time-ruler"
         | "mark-motion-note" | "jump-motion-note")
         && std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("workflow-tasks")
         && matches!(std::env::var("MAGS_WORKFLOW_RECORDED_CAPTURE").as_deref(), Ok("1" | "cutscene" | "upscale" | "shader" | "terrain" | "motion" | "golden"));
