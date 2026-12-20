@@ -121,10 +121,20 @@ pub(in crate::app) fn locations(query: &str) -> Vec<search::Item> {
     if q.is_empty() {
         return vec![];
     }
+    // Short review prompts often share vocabulary with established aliases.
+    // Preserve the exact candidate set (and ranking) for existing queries.
+    let direct = matching_locations(&q, false);
+    if direct.is_empty() {
+        matching_locations(&q, true)
+    } else {
+        direct
+    }
+}
+
+fn matching_locations(q: &str, use_guides: bool) -> Vec<search::Item> {
     ROUTES
         .iter()
         .flat_map(|r| {
-            let q = q.clone();
             r.tools.split_ascii_whitespace().filter_map(move |id| {
                 let readable = format!(
                     "{} {} {} {}",
@@ -133,9 +143,11 @@ pub(in crate::app) fn locations(query: &str) -> Vec<search::Item> {
                     aliases(id),
                     if r.tab == Tab::Workspace { "projects" } else { "" }
                 );
-                let direct = q.split_whitespace().all(|w| id.contains(w) || readable.contains(w));
                 let title = title(r.tab);
-                let (keywords, detail) = if direct {
+                let (keywords, detail) = if !use_guides {
+                    if !q.split_whitespace().all(|w| id.contains(w) || readable.contains(w)) {
+                        return None;
+                    }
                     (readable, format!("Open {}  /  {title}", r.group))
                 } else {
                     // A partial result term must start a word. Short abbreviations
@@ -459,6 +471,7 @@ mod tests {
             assert_eq!(first.cmd, palette::Cmd::Editor(Command::Locate(tab, name)), "{phrase}");
             assert!(first.detail.contains(review_tip(id)));
         }
+        assert!(!locations("stack trace").iter().any(|h| h.label == "crash_list"));
         assert!(!locations("ipped subtitle").iter().any(|h| h.label == "l10n_visual_qa"));
         assert!(locations("clipped nonexistentword").is_empty());
     }

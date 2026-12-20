@@ -2045,6 +2045,7 @@ impl StudioApp {
             .or(entry)
             .and_then(|it| filtered.iter().position(|r| r.same(it)));
         let count = filtered.len();
+        let sheets = motion::sheets(b);
         let notice = b.decision_notice.clone().map(|message| {
             col()
                 .flex_none()
@@ -2070,7 +2071,7 @@ impl StudioApp {
             .child(
                 strip()
                     .px_2()
-                    .child("Outputs")
+                    .child(if sheets.is_some() { "Motion sheets" } else { "Outputs" })
                     .child(div().flex_1())
                     .child(label(if b.scan {
                         "Scanning…".into()
@@ -2078,7 +2079,7 @@ impl StudioApp {
                         format!("{count}{}", if b.limited { "+" } else { "" })
                     })),
             )
-            .child(
+            .when(sheets.is_none(), |list| list.child(
                 row().p_2().flex_wrap().children(
                     ["All", "Pending", "Images", "3D", "Audio", "Video"]
                         .iter()
@@ -2108,7 +2109,7 @@ impl StudioApp {
                                 }))
                         }),
                 ),
-            )
+            ))
             .child(
                 div()
                     .id("output-list")
@@ -2119,6 +2120,8 @@ impl StudioApp {
                         let item = (*it).clone();
                         let kind = it.display_kind();
                         let sample = b.saved_vfx_sample(it);
+                        let sheet = sheets.and_then(|layouts| layouts.get(i));
+                        let name = sheet.map_or_else(|| it.name(), |layout| motion::title(i, layout));
                         let icon = match kind {
                             "Audio" => "♫",
                             "Image" => "▧",
@@ -2129,6 +2132,13 @@ impl StudioApp {
                         };
                         let row = row()
                             .id(("output", i))
+                            .when_some(sheet, |row, layout| {
+                                row.tab_index(0)
+                                    .focus(|d| d.bg(rgb(0x304c75)))
+                                    .tooltip(crate::app::perf::tip(format!(
+                                        "{name} · {}\n{} · {}", motion::summary(layout), it.source, it.name()
+                                    )))
+                            })
                             .h(px(54.))
                             .px_2()
                             .gap_2()
@@ -2145,7 +2155,7 @@ impl StudioApp {
                                     .child(
                                         row()
                                             .gap_1()
-                                            .child(div().min_w_0().flex_1().truncate().child(it.name()))
+                                            .child(div().min_w_0().flex_1().truncate().child(name))
                                             .when_some(it.id(), |d, id| {
                                                 d.child(div().flex_none().text_xs().text_color(rgb(0xb4d1ff)).child(format!("#{id}")))
                                             }),
@@ -2165,6 +2175,8 @@ impl StudioApp {
                                             } else {
                                                 format!("r{}  ·  {:?}", r.revision, r.status)
                                             }
+                                        } else if let Some(layout) = sheet {
+                                            motion::summary(layout)
                                         } else if let Some((index, seconds)) = sample {
                                             format!("Sample {index} · {seconds:.3} s")
                                         } else {
@@ -2914,6 +2926,10 @@ impl StudioApp {
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(if b.vfx_playback.is_some() {
                     "VFX playback".to_owned()
+                } else if let Some((index, sheet)) = selected.zip(sheets).and_then(|(i, layouts)| {
+                    layouts.get(i).map(|layout| (i, layout))
+                }) {
+                    motion::title(index, sheet)
                 } else {
                     entry.map(Item::preview_title).unwrap_or(title)
                 }),

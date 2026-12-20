@@ -25,6 +25,36 @@ impl State {
     }
 }
 
+// Only a one-to-one motion set can replace the generic output list. Keep
+// file identity and selection independent of the (possibly repeated) clip name.
+pub(super) fn sheets(browser: &Browser) -> Option<&[MotionLayout]> {
+    let layouts = &browser.motion.layouts;
+    if !browser.tool_set || browser.filter != 0 || layouts.is_empty()
+        || layouts.len() != browser.files.len()
+        || browser.files.iter().any(|item| item.review.is_some() || item.expected_sha.is_none())
+        || layouts.iter().any(|layout| layout.extent().is_none())
+    {
+        return None;
+    }
+    Some(layouts)
+}
+
+pub(super) fn title(index: usize, layout: &MotionLayout) -> String {
+    let name = layout.clip.as_deref().unwrap_or("Turntable");
+    format!("{:02}  {}", index + 1, name.trim())
+}
+
+pub(super) fn summary(layout: &MotionLayout) -> String {
+    let angles = layout.angles.len();
+    let suffix = if angles == 1 { "" } else { "s" };
+    if layout.clip.is_none() {
+        return format!("{angles} angle{suffix}");
+    }
+    let samples = layout.times_s.len();
+    let plural = if samples == 1 { "" } else { "s" };
+    format!("{angles} angle{suffix} · {samples} sample{plural}")
+}
+
 fn layout<'a>(browser: &'a Browser, photo: &Photo) -> Option<&'a MotionLayout> {
     let chosen = browser.chosen.as_ref()?;
     let index = browser.files.iter().position(|item| item.same(chosen))?;
@@ -422,4 +452,44 @@ fn crop_view(photo: &Photo, [x, y, width, height]: [u32; 4]) -> impl IntoElement
     .flex_1()
     .w_full()
     .min_h_0()
+}
+
+#[test]
+fn clip_labels_require_complete_motion_sets_and_preserve_distinct_rows() {
+    let layout = MotionLayout {
+        clip: Some("Walk slow".into()),
+        angles: vec!["front".into(), "side".into()],
+        times_s: vec![0.0, 0.5, 1.0],
+        cell_width: 16,
+        cell_height: 16,
+        header_height: 0,
+    };
+    let mut browser = Browser::default();
+    browser.tool_set = true;
+    browser.motion.layouts = vec![layout.clone(), layout];
+    for i in 0..2 {
+        assert!(sheets(&browser).is_none());
+        browser.files.push(Item {
+            root: "lab".into(),
+            rel: format!("sheet-{i}.png").into(),
+            source: "Project motion snapshot",
+            review: None,
+            expected_sha: Some(format!("{i:064x}")),
+        });
+    }
+    let list = sheets(&browser).unwrap();
+    assert_eq!(title(0, &list[0]), "01  Walk slow");
+    assert_eq!(title(1, &list[1]), "02  Walk slow");
+    assert_eq!(summary(&list[1]), "2 angles · 3 samples");
+    browser.motion.layouts[1].clip = None;
+    assert!(sheets(&browser).is_none());
+    browser.motion.layouts[1].times_s = vec![0.0];
+    let turntable = &sheets(&browser).unwrap()[1];
+    assert_eq!(title(1, turntable), "02  Turntable");
+    assert_eq!(summary(turntable), "2 angles");
+    browser.filter = 1;
+    assert!(sheets(&browser).is_none());
+    browser.filter = 0;
+    browser.files[0].expected_sha = None;
+    assert!(sheets(&browser).is_none());
 }
