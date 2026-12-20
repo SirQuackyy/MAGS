@@ -1854,8 +1854,14 @@ impl StudioApp {
             e.outputs.close(cx);
         }
         if visible && self.tab == Tab::Review {
-            e.outputs.animate(cx);
+            let motion_window = (!e.dock.scene_focus
+                && !e.tool_row_focused(self.tab)
+                && self.editor_unobstructed())
+                .then(|| cx.active_window())
+                .flatten();
+            self.editor.outputs.animate(motion_window, cx);
         }
+        let e = &mut self.editor;
         #[cfg(target_os = "macos")]
         e.motion_lease.update(
             visible

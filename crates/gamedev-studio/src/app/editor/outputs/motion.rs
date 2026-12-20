@@ -20,9 +20,20 @@ pub(super) struct State {
     pub(super) selection: Option<(usize, usize)>,
     pub(super) press: Option<gpui::Point<Pixels>>,
     comparison: Comparison,
+    playback: Option<Playback>,
     show_root_path: bool,
     scrub: Option<gpui::Subscription>,
     pub(super) notes: MotionNotes,
+}
+
+struct Playback {
+    window: gpui::AnyWindowHandle,
+    start: Instant,
+    source_time: f64,
+}
+
+fn timed_sample(times: &[f32], position: f64) -> usize {
+    times.partition_point(|time| f64::from(*time) <= position).saturating_sub(1)
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -62,6 +73,7 @@ impl State {
         if !can_compare(layout) {
             return;
         }
+        self.playback = None;
         self.comparison = if self.comparison == Comparison::LoopEnds {
             Comparison::Off
         } else {
@@ -82,6 +94,7 @@ impl State {
         if layout.cell(angle, sample).is_none() {
             return;
         }
+        self.playback = None;
         self.comparison = if matches!(self.comparison, Comparison::Pinned(_)) {
             Comparison::Off
         } else {
@@ -90,8 +103,13 @@ impl State {
         self.scrub = None;
     }
 
+    pub(super) fn seek(&mut self, selection: Option<(usize, usize)>) {
+        self.playback = None;
+        self.selection = selection;
+    }
+
     pub(super) fn reset(&mut self) {
-        self.selection = None;
+        self.seek(None);
         self.comparison = Comparison::Off;
         self.show_root_path = false;
         self.press = None;
@@ -147,10 +165,84 @@ pub(super) fn summary(layout: &MotionLayout) -> String {
 }
 
 fn layout<'a>(browser: &'a Browser, photo: &Photo) -> Option<&'a MotionLayout> {
+    layout_entry(browser, photo).map(|(_, sheet)| sheet)
+}
+
+fn layout_entry<'a>(browser: &'a Browser, photo: &Photo) -> Option<(usize, &'a MotionLayout)> {
     let chosen = browser.chosen.as_ref()?;
     let index = browser.files.iter().position(|item| item.same(chosen))?;
     let layout = browser.motion.layouts.get(index)?;
-    (layout.extent()? == (photo.width, photo.height)).then_some(layout)
+    (layout.extent()? == (photo.width, photo.height)).then_some((index, layout))
+}
+
+impl Browser {
+    fn motion_layout_index(&self) -> Option<usize> {
+        let photo = self.loaded.as_ref()?.photo.as_ref()?;
+        let (index, sheet) = layout_entry(self, photo)?;
+        sheet.clip.is_some().then_some(index)
+    }
+
+    pub(super) fn motion_command(
+        &mut self,
+        command: Command,
+        window: gpui::AnyWindowHandle,
+        now: Instant,
+    ) -> bool {
+        let Some(index) = self.motion_layout_index() else { return false };
+        let times = &self.motion.layouts[index].times_s;
+        let last = times.len() - 1;
+        let (angle, sample) = self.motion.selection.unwrap_or_default();
+        match command {
+            Command::PreviewPlayback => {
+                if self.motion.playback.take().is_none() && times[0] < times[last] {
+                    let start = if sample >= last { 0 } else { sample };
+                    self.motion.scrub = None;
+                    self.motion.selection = Some((angle, start));
+                    self.motion.playback = Some(Playback {
+                        window, start: now, source_time: f64::from(times[start]),
+                    });
+                }
+            }
+            Command::Branch(next) => {
+                let sample = match self.motion.selection {
+                    None => 0,
+                    Some(_) if next => (sample + 1).min(last),
+                    Some(_) => sample.saturating_sub(1),
+                };
+                self.motion.scrub = None;
+                self.motion.seek(Some((angle, sample)));
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub(super) fn animate_motion(
+        &mut self,
+        active: Option<gpui::AnyWindowHandle>,
+        now: Instant,
+    ) -> bool {
+        let Some(playback) = self.motion.playback.as_ref() else { return false };
+        if active != Some(playback.window) || self.pending.is_some() || self.confirm || self.loading {
+            self.motion.playback = None;
+            return true;
+        }
+        let Some(index) = self.motion_layout_index() else {
+            self.motion.playback = None;
+            return true;
+        };
+        let times = &self.motion.layouts[index].times_s;
+        let position = playback.source_time + now.saturating_duration_since(playback.start).as_secs_f64();
+        let sample = timed_sample(times, position);
+        let next = Some((self.motion.selection.map_or(0, |(angle, _)| angle), sample));
+        let changed = self.motion.selection != next;
+        self.motion.selection = next;
+        if sample + 1 == times.len() {
+            self.motion.playback = None;
+            return true;
+        }
+        changed
+    }
 }
 
 pub(super) struct Region {
@@ -233,8 +325,8 @@ impl Ruler {
         let state = &mut app.editor.outputs.motion;
         let angle = state.selection.map_or(0, |(angle, _)| angle);
         let next = Some((angle, nearest_sample(&self.times, fraction)));
-        if state.selection != next {
-            state.selection = next;
+        if state.selection != next || state.playback.is_some() {
+            state.seek(next);
             cx.notify();
         }
     }
@@ -390,7 +482,7 @@ pub(super) fn view(
                     let leaving_note = motion.selection != next
                         && motion.notes.focus_in_note(window, cx);
                     motion.scrub = None;
-                    motion.selection = next;
+                    motion.seek(next);
                     if next.is_none() {
                         motion.comparison = Comparison::Off;
                     }
@@ -459,6 +551,33 @@ pub(super) fn view(
             },
         ));
         angles = angles.child(routes::measure_tool("motion-loop", true, toggle, cx));
+    }
+    if can_compare(layout) && scope.is_some() {
+        let playing = browser.motion.playback.is_some();
+        let playback = inspect_control(
+            tool("motion-sample-playback", if playing { "Pause" } else { "Play samples" }, playing),
+            true,
+        )
+        .flex_none()
+        .mr_1()
+        .tooltip(crate::app::perf::tip(format!(
+            "Play the recorded samples through to the final pose at their captured times · {}",
+            shortcuts::key(Command::PreviewPlayback),
+        )))
+        .on_click(OutputScope::inspect(scope, browser, cx, |app, w, cx| {
+            if w.is_window_active() && app.editor_unobstructed() {
+                app.editor.dock.scene_focus = false;
+                app.editor.dock.leave_asset_row();
+                if app.editor.outputs.motion.notes.focus_in_note(w, cx) {
+                    w.focus(&app.pane_focus(w), cx);
+                }
+                app.editor.outputs.motion_command(
+                    Command::PreviewPlayback, w.window_handle(), Instant::now(),
+                );
+                cx.notify();
+            }
+        }));
+        angles = row().gap_1().p_1().child(routes::measure_tool("motion-sample-playback", true, playback, cx)).child(angles.p_0());
     }
     let mut controls = col()
         .flex_none()
@@ -592,7 +711,10 @@ pub(super) fn view(
         }
     }
     if show_ruler && scope.is_some() {
-        if let Some(notes) = notes::controls(browser, scope, cx) {
+        if browser.motion.playback.is_some() {
+            controls = controls.child(label("Pause to leave feedback on a pose.").px_2().h(px(32.)));
+            height += 32.;
+        } else if let Some(notes) = notes::controls(browser, scope, cx) {
             controls = controls.child(notes);
             height += if notes::status_visible(browser) { 50. } else { 32. };
         }
@@ -713,6 +835,16 @@ fn pinned_pose_keeps_its_time_and_follows_the_current_camera() {
     state.reset();
     assert!(!state.comparing());
     assert!(state.reference(&layout).is_none());
+}
+
+#[test]
+fn playback_selects_only_elapsed_samples_and_holds_the_final_pose() {
+    let times = [0.125, 0.25, 0.25, 0.625, 1.5];
+    for (elapsed, index) in [
+        (0.125, 0), (0.249, 0), (0.25, 2), (0.6, 2), (0.625, 3), (2.0, 4),
+    ] {
+        assert_eq!(timed_sample(&times, elapsed), index);
+    }
 }
 
 #[test]

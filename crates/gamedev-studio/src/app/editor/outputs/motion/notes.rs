@@ -353,7 +353,7 @@ pub(super) fn controls(
                     && Revision::current(b).as_ref() == Some(&revision)
                 {
                     b.motion.scrub = None;
-                    b.motion.selection = Some(cell);
+                    b.motion.seek(Some(cell));
                     w.focus(&app.pane_focus(w), cx);
                     cx.notify();
                 }

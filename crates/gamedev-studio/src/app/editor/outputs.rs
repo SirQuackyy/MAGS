@@ -913,8 +913,13 @@ impl Browser {
             self.advance_at = Some(Instant::now() + *delay);
         }
     }
-    pub(super) fn animate(&mut self, cx: &mut Context<StudioApp>) {
+    pub(super) fn animate(
+        &mut self,
+        motion_window: Option<gpui::AnyWindowHandle>,
+        cx: &mut Context<StudioApp>,
+    ) {
         let now = Instant::now();
+        let motion_changed = self.animate_motion(motion_window, now);
         let pose_changed = !self.media_current && self.atlas.advance(now);
         let mut sequence_changed = false;
         if let Some(playback) = self.vfx_playback.as_ref() {
@@ -929,7 +934,7 @@ impl Browser {
             self.advance(1);
             sequence_changed = true;
         }
-        if pose_changed || sequence_changed {
+        if pose_changed || sequence_changed || motion_changed {
             cx.notify();
         }
     }
@@ -1910,7 +1915,7 @@ fn photographic(
                         && motion_visit.ptr_eq(&Arc::downgrade(&b.decision_visit))
                     {
                         if let Some(cell) = motion_region.as_ref().and_then(|region| region.sample(point)) {
-                            b.motion.selection = Some(cell);
+                            b.motion.seek(Some(cell));
                             cx.notify();
                         }
                     }

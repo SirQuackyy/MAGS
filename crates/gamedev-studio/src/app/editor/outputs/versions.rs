@@ -295,6 +295,12 @@ impl StudioApp {
         if b.pending.is_some() || b.loading || b.confirm {
             return;
         }
+        if let Some(window) = cx.active_window() {
+            if b.motion_command(cmd, window, Instant::now()) {
+                cx.notify();
+                return;
+            }
+        }
         let change = b.loaded.as_ref().and_then(|l| l.comparison.as_ref());
         match cmd {
             Command::Branch(next) if change.is_some_and(|c| c.media.pair.is_some()) => {
