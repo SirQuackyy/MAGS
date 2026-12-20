@@ -1138,9 +1138,9 @@ The observed state is distinguished from the proposed interaction and the remain
 
 **Reference**  Project list, one recent scene, backlog and a scoped composer.
 
-**Current evidence**  The fixture deliberately opens an active scene. The full redesigned Home has no current visual sign-off.
+**Current evidence**  The signed Mac Projects dock shows branch, changed paths, work counts and setup blockers. The composer shows selected references beside the labeled offline Scene. A single native replay that restores the full context with an attached scene remains open.
 
-- [ ] Resume the last safe context with scene, branch, local changes and work in progress. Put setup blockers beside Open. Show which files a request will use before sending.
+- [ ] Resume the last safe context with scene, branch, local changes and work in progress. P317 verified scoped Git counts and notices beside Open. P318 verified native file selection and cancellation. Verify the saved scene and active work counts together on a reopened project.
 - [x] Reopen a local-only project and resume a draft by keyboard. Switch projects during loading and verify the first project cannot populate the second. Signed Mac fixture P315 [ledger](ledger.md#save-and-resume-an-unsent-local-request--p315).
 - [x] Show pending image attachments beside Scene before sending, distinguish duplicate filenames by folder and allow removal. Signed Mac AppKit drag replay P316 [ledger](ledger.md#show-attachments-in-the-request-before-sending--p316).
 
