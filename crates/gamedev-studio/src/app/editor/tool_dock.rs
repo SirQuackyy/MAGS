@@ -227,6 +227,11 @@ impl Dock {
         }
     }
 
+    pub(super) fn remember_visible_pages(&mut self, mode: Mode, placement: Placement) {
+        let pages = tabs::TabGroup::ALL.map(|group| self.page(mode, placement, group));
+        self.pages[mode as usize] = pages;
+    }
+
     pub(super) fn remembered_pages(
         &self,
         mode: Mode,

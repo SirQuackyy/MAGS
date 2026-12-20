@@ -60,6 +60,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dropping_an_inactive_tab_ahead_of_the_default_front_keeps_the_visible_page() {
+        let mut prefs = Layouts::default();
+        let mode = prefs.active;
+        let index = mode as usize;
+        let mut placement = prefs.tools[index];
+        assert!(placement.tabs.set(Tab::Vfx, true));
+        assert!(placement.context_tabs.set(Tab::Lighting, true));
+        assert!(placement.context_tabs.set(Tab::Materials, true));
+        let mut dock = tool_dock::Dock::default();
+
+        // The first tab of this dock was showing with no persisted hint.
+        dock.remember_visible_pages(mode, placement);
+        let moved = placement.place_tab(Tab::Vfx, TabGroup::Context, Some(0)).unwrap();
+        prefs.tools[index] = moved;
+        prefs.capture_dock_pages(&dock, None);
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("layouts.json");
+        prefs.write(&path, false).unwrap();
+        let saved = Layouts::load(&path);
+        let mut reopened = tool_dock::Dock::default();
+        saved.restore_dock_pages(&mut reopened);
+        assert_eq!(
+            saved.tools[index].tab_list(TabGroup::Context).iter().collect::<Vec<_>>(),
+            vec![Tab::Vfx, Tab::Lighting, Tab::Materials],
+        );
+        assert_eq!(
+            reopened.remembered_pages(mode, moved)[TabGroup::Context as usize],
+            Some(Tab::Lighting),
+        );
+    }
+
+    #[test]
     fn cold_restore_keeps_non_default_pages_by_mode_and_dock() {
         let mut prefs = Layouts::default();
         let mut dock = tool_dock::Dock::default();

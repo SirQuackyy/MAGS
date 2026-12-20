@@ -794,23 +794,37 @@ fn apply_drop(
     target: DropTarget,
     cx: &mut Context<StudioApp>,
 ) -> bool {
-    let Some((mut updated, index)) = target.apply(source.placement, source.tab, source.group) else {
+    let Some((updated, index)) = target.apply(source.placement, source.tab, source.group) else {
         return false;
     };
-    if app.tab == source.tab {
+    commit_drop(app, source, updated, index, cx);
+    true
+}
+
+fn commit_drop(
+    app: &mut StudioApp,
+    source: &TabDrag,
+    mut updated: Placement,
+    index: usize,
+    cx: &mut Context<StudioApp>,
+) {
+    let active = app.tab == source.tab;
+    if active {
         updated.remember_floating_tab(source.tab);
     }
     let e = &mut app.editor;
+    // Retain each dock's visible page if it survives the move. A restored
+    // layout can represent that page implicitly as the first tab.
+    e.dock.remember_visible_pages(e.mode, source.placement);
     e.dock.moving_tab = None;
     e.layouts.tools[e.mode as usize] = updated;
-    target.group.scroll(&e.dock).scroll_to_item(index);
-    if app.tab == source.tab {
+    updated.tab_group(source.tab).scroll(&e.dock).scroll_to_item(index);
+    if active {
         e.save_tab_drop(source.tab);
     } else {
         e.save_layout();
     }
     cx.notify();
-    true
 }
 
 /// Reserve edge targets away from the tab strip. Every target previews a fit
@@ -854,13 +868,7 @@ pub(in crate::app::editor) fn split_targets(
                 if !Arc::ptr_eq(&token, &source.token) || !source.owns_drop(app, w, cx) {
                     return;
                 }
-                let e = &mut app.editor;
-                e.dock.moving_tab = None;
-                e.layouts.tools[e.mode as usize] = updated;
-                let group = updated.tab_group(source.tab);
-                group.scroll(&e.dock).scroll_to_item(0);
-                e.save_layout();
-                cx.notify();
+                commit_drop(app, source, updated, 0, cx);
             })))
     }).collect::<Vec<_>>();
     (!targets.is_empty()).then(|| div().absolute().inset_0().children(targets))
