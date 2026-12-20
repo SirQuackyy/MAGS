@@ -280,6 +280,8 @@ P345 verified paged local A/B comparison, exact attached Unity Apply, refusal af
 
 Start from character movement profile. Keep jump arc and response curves in view. Inspector covers acceleration, timing and test values.
 
+P346 verified shared-time comparison of a saved jump profile beside Scene and exact attached Unity profile Apply. The authored feedback effects and instrumented controller playback still need interactive review.
+
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
 | `feel_apply` | Feedback target and event, effect and duration preview, then a report for shake, hit-stop, flash or squash → review the generated feedback |

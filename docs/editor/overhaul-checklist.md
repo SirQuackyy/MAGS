@@ -656,6 +656,8 @@ P344 verified cloth range input and project reset in disposable offline fixtures
 
 P345 verified paged A/B Tweak comparison beside Scene. Native attached Edit Mode input applied each reviewed preset, refused externally replaced data, and reloaded the revision explicitly. The saved scene stayed unchanged and the error Console was clear. See [P345](ledger.md#compare-exact-presets-and-refuse-stale-tweak-apply--p345).
 
+P346 verified saved Feel Tuner comparison at a shared playhead and cleared the reference on project switch. Native input with Unity attached then applied the profile beside live Scene and independently matched the three saved movement parameters. Play Mode response verification remains open. See [P346](ledger.md#compare-movement-drafts-on-the-same-jump-clock--p346).
+
 Saved image generations expose their response-ordered original variants from Workflow. Signed Mac input switched variants beside Scene, rejected changed bytes on Refresh and returned to the exact event without staging or approval. See [P310](ledger.md#switch-between-the-exact-generated-images-beside-scene--p310).
 
 Saved Blend and Mirror repairs retain the actual source and repaired texture as two repeating grids. The local MCP verified both outputs and the role restrictions. Signed Mac input zoomed the Mirror comparison beside Scene, rejected a replacement and recovered the exact saved pixels. See [P311](ledger.md#review-the-exact-texture-repeat-before-and-after-repair--p311).
