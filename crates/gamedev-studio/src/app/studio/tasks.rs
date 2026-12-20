@@ -45,19 +45,17 @@ struct ChangesLookup {
 }
 
 impl TaskTurn {
-    fn from_row((node, thread, turn): &(TaskNode, Option<String>, Option<String>)) -> Option<Self> {
+    fn load(studio: &Studio, idea: &str, task: &str) -> Option<Self> {
+        let (thread, turn) = studio.db.task_turn(idea, task).ok().flatten()?;
         Some(Self {
-            task: node.id.clone(),
-            thread: thread.clone().filter(|id| !id.is_empty())?,
-            turn: turn.clone().filter(|id| !id.is_empty())?,
+            task: task.to_owned(),
+            thread,
+            turn,
         })
     }
 
     fn current(&self, studio: &Studio, idea: &str) -> bool {
-        studio.db.tasks(idea).is_ok_and(|rows| {
-            rows.iter().find(|(node, _, _)| node.id == self.task)
-                .and_then(Self::from_row).as_ref() == Some(self)
-        })
+        Self::load(studio, idea, &self.task).as_ref() == Some(self)
     }
 }
 
@@ -538,7 +536,7 @@ impl View {
                 cx,
             ));
         }
-        if let Some(turn) = row.and_then(TaskTurn::from_row) {
+        if let Some(turn) = self.owner(s).and_then(|studio| TaskTurn::load(&studio, &self.idea, &task.id)) {
             let lookup = item.changes.as_ref().filter(|lookup| lookup.turn == turn);
             if lookup.is_some_and(|lookup| lookup.note.is_none()) {
                 heading = heading.child(hint("Finding recorded changes…"));

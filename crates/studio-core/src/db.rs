@@ -660,6 +660,20 @@ impl Db {
         })
     }
 
+    /// Current task thread and last recorded turn. The task list also exposes a
+    /// worker summary, which is free-form text and cannot identify a turn.
+    pub fn task_turn(&self, idea: &str, task: &str) -> Result<Option<(String, String)>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT thread_id,last_turn_id FROM tasks
+                 WHERE idea_id=?1 AND task_id=?2 AND thread_id<>'' AND last_turn_id<>''",
+                params![idea, task],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+        })
+    }
+
     /// A restart must never observe a saved successful result as a running attempt.
     pub(crate) fn finish_task(&self, idea:&str, task:&str, status:TaskStatus, summary:&str) -> Result<()> {
         let n = self.with(|c| c.execute(
@@ -1608,6 +1622,16 @@ mod tests {
         let tasks = db.tasks(&id).unwrap();
         assert_eq!(tasks.len(), 4);
         assert_eq!(tasks[0].0.status, TaskStatus::Done);
+
+        assert_eq!(db.task_turn(&id, "core").unwrap(), None);
+        db.set_task_thread(&id, "core", "thread-1", None).unwrap();
+        assert_eq!(db.task_turn(&id, "core").unwrap(), None);
+        db.set_task_thread(&id, "core", "thread-1", Some("turn-2")).unwrap();
+        db.set_task_summary(&id, "core", "STATUS: DONE").unwrap();
+        let core = db.tasks(&id).unwrap().into_iter().find(|(node, _, _)| node.id == "core").unwrap();
+        assert_eq!(core.2.as_deref(), Some("STATUS: DONE"));
+        assert_eq!(db.task_turn(&id, "core").unwrap(), Some(("thread-1".into(), "turn-2".into())));
+        assert_eq!(db.task_turn("other-workflow", "core").unwrap(), None);
 
         let r1 = db
             .insert_review_item(&id, Some("hook-model"), AssetKind::Model, Role::Modeling3d, dir.path(), "_Staging/x/models/hook.glb", &serde_json::json!({}), true, "", &[], "abc")
