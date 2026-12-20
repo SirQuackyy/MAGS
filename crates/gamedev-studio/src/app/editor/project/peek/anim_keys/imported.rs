@@ -1,5 +1,7 @@
 use super::*;
 
+mod keys;
+
 const COMMAND: &str = "animation_source_clips";
 
 #[derive(Default)]
@@ -7,6 +9,7 @@ pub(in super::super) struct State {
     active: Option<Arc<()>>,
     result: Option<Result<Report, String>>,
     selection: Option<usize>,
+    keys: keys::State,
 }
 
 #[derive(Deserialize)]
@@ -133,7 +136,7 @@ impl Peek {
         let active = Arc::downgrade(self.imported_clips.active.as_ref()?);
         let body = col()
             .flex_none()
-            .max_h(px(164.))
+            .max_h(px(140.))
             .p_1()
             .bg(rgb(0x16191e))
             .text_xs()
@@ -193,12 +196,21 @@ impl Peek {
                                 && matches!(&peek.imported_clips.result, Some(Ok(report)) if report.current(&app.editor))
                         });
                         if let Some(peek) = app.editor.project.peek.as_mut().filter(|_| valid) {
-                            peek.imported_clips.selection = Some(index);
+                            if peek.imported_clips.selection != Some(index) {
+                                peek.imported_clips.selection = Some(index);
+                                peek.imported_clips.keys = keys::State::default();
+                            }
+                            app.read_imported_key_timing(cx);
                             cx.notify();
                         }
                     }))
             }));
-        Some(body.child(rows))
+        Some(
+            col()
+                .flex_none()
+                .child(body.child(rows))
+                .children(self.imported_clip_key_body(editor, cx)),
+        )
     }
 }
 

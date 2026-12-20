@@ -786,6 +786,15 @@ the result on selection, session or asset revision changes. The dependency hash
 identifies what Unity currently reports for the import. Listing a clip does
 not pair it with a recorded motion sheet or inspect its rig.
 
+When Editor status also reports `animationSourceClipKeys: true`, the attached
+desktop can send `animation_source_clip_keys` for a selected clip. Carry the
+list receipt's `path`, `guid`, `sha256`, `metadataSha256`, `dependency` and
+`assetRevision`, the current `editorEpoch`, and the selected signed decimal
+`localId`. Unity validates the saved model import both before and after reading
+key times, and applies the same curve and key bounds as the standalone reader.
+The response carries the identities and dependency hash alongside the timing.
+Selecting key times in Project leaves the model, scene and Undo stack alone.
+
 ### Isolated transform pose
 
 When the attached Editor advertises `animation_pose_read` and status
