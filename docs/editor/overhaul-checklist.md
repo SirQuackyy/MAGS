@@ -260,6 +260,8 @@ With all four custom groups in use, a single-tab dock can move to another edge a
 
 Dragging an inactive tool into an occupied dock keeps the destination's visible tool, including after a cold restart. Native Mac input verified this with Lighting, VFX and a visible Scene still. See [P351](ledger.md#preserve-the-visible-tool-when-moving-another-tab--p351).
 
+The compact tab storage reopened the existing four-dock workspace and preserved the split, tabs and Scene after a real drag and cold restart of the signed Mac app. See [P360](ledger.md#restore-an-existing-four-dock-workspace-after-storage-compaction--p360).
+
 Native Mac tests at 0246c102 moved Lighting to all four edges around a saved Scene, cancelled outside and reopened. Two center drops retained Lighting and Materials, rejected a duplicate and reopened the named Art desk layout. Scene and Game monitors passed 21 input probes over 13 states, including Escape and a cold restart. Physical monitor removal and arbitrary pane groups remain open.
 
 Detached Scene and Game windows reopened at their recorded positions and independent sizes in a native Mac test with 13 states and 21 input probes. A changed project or a mismatched owner withholds detached frame paints. The lab used a saved Scene and an offline Game. Physical display loss remains open. P218 repeated the cold and named restore on a signed build. Escape closed Scene in the waiting state while the old still remained cached and hidden. See [P218](ledger.md#close-a-detached-preview-while-its-owners-project-is-unavailable--p218). P220 verified distinct default window origins, independent sizes and exact saved positions on the signed Mac lab. See [P220](ledger.md#give-detached-previews-separate-default-positions--p220).
