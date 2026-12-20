@@ -3,7 +3,13 @@
 //! screenshot sets, and render Steam / itch.io store images (smart crop + optional title).
 //! Everything lands in `Marketing/<date>/` of the open project. Nothing is uploaded.
 
+mod review;
+
 use super::StudioApp;
+use review::MediaReview;
+use std::sync::{Arc, Weak};
+use studio_core::engine::Studio;
+use studio_core::guard::resolve_in_root;
 use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use anyhow::{bail, Context as _, Result};
 use gpui::{div, img, prelude::*, px, rgb, Context, Entity, PathPromptOptions, SharedString};
@@ -27,7 +33,9 @@ pub struct StoreKitUi {
     pub log: Vec<String>,
     /// Newest first.
     pub outputs: Vec<PathBuf>,
-    scanned_for: Option<PathBuf>,
+    owner: Option<Weak<Studio>>,
+    generation: u64,
+    review: Option<Arc<MediaReview>>,
 }
 
 impl StoreKitUi {
@@ -45,26 +53,27 @@ impl StoreKitUi {
             busy: None,
             log: vec![],
             outputs: vec![],
-            scanned_for: None,
+            owner: None,
+            generation: 0,
+            review: None,
         }
     }
 }
 
 /// `Marketing/<YYYY-MM-DD>/` (local date); adds a `Marketing/.gitignore` for bulky media once.
 pub fn marketing_dir(project: &Path) -> Result<PathBuf> {
-    let base = project.join("Marketing");
-    std::fs::create_dir_all(&base)?;
-    let gi = base.join(".gitignore");
-    if !gi.exists() {
-        std::fs::write(
-            &gi,
-            "# Written by MAGS: videos, GIFs and raw captures are large — keep them out of git\n\
-             # (or track them with Git LFS and delete these lines). Store PNGs are committed.\n\
-             *.mp4\n*.mov\n*.webm\n*.gif\n*/trailer/frames/\n",
-        )?;
-    }
-    let d = base.join(local_date());
+    let (base, _) = resolve_in_root(project, "Marketing")?;
+    let (d, _) = resolve_in_root(project, &format!("Marketing/{}", local_date()))?;
     std::fs::create_dir_all(&d)?;
+    let gi = base.join(".gitignore");
+    use std::io::Write;
+    match std::fs::OpenOptions::new().create_new(true).write(true).open(gi) {
+        Ok(mut file) => file.write_all(
+            b"# Written by MAGS. Track large videos with Git LFS when needed.\n*.mp4\n*.mov\n*.webm\n*.gif\n*/trailer/frames/\n",
+        )?,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error.into()),
+    }
     Ok(d)
 }
 
@@ -213,19 +222,32 @@ fn run_job(job: Job, video: Option<PathBuf>, key_art: Option<PathBuf>, out: Path
 }
 
 impl StudioApp {
+    fn owns_store_kit(&self, studio: &Arc<Studio>, generation: u64) -> bool {
+        self.backend.project_generation() == generation
+            && self.store_kit.generation == generation
+            && self.backend.studio().is_some_and(|current| Arc::ptr_eq(&current, studio))
+            && self.store_kit.owner.as_ref().is_some_and(|owner| owner.ptr_eq(&Arc::downgrade(studio)))
+    }
+
     fn store_kit_spawn(&mut self, label: &str, job: Job, cx: &mut Context<Self>) {
         let Some(s) = self.backend.studio() else { return };
         if self.store_kit.busy.is_some() {
             return;
         }
-        let out = match marketing_dir(&s.paths.root) {
-            Ok(d) => d,
-            Err(e) => {
-                self.store_kit.log.insert(0, format!("✗ {e:#}"));
-                cx.notify();
-                return;
-            }
+        let generation = self.backend.project_generation();
+        if !self.owns_store_kit(&s, generation) || self.store_kit.review.is_some() {
+            return;
+        }
+        let k = &self.store_kit;
+        let have_source = match job {
+            Job::StoreImages => k.key_art.is_some() || k.video.is_some(),
+            _ => k.video.is_some(),
         };
+        if !have_source {
+            self.store_kit.log.insert(0, "Choose source media before generating a preview.".into());
+            cx.notify();
+            return;
+        }
         let k = &self.store_kit;
         let title = if k.overlay_title {
             let t = k.title.read(cx).text.trim().to_string();
@@ -236,21 +258,23 @@ impl StudioApp {
         let (video, key_art, store) = (k.video.clone(), k.key_art.clone(), k.store);
         self.store_kit.busy = Some(label.to_string());
         let label = label.to_string();
-        let h = self.backend.rt.spawn_blocking(move || run_job(job, video, key_art, out, store, title));
+        let root = s.paths.root.clone();
+        let h = self.backend.rt.spawn_blocking(move || -> Result<MediaReview> {
+            let stage = MediaReview::stage(&root)?;
+            let (paths, detail) = run_job(job, video, key_art, stage.path().to_owned(), store, title)?;
+            MediaReview::new(stage, paths, label, detail)
+        });
         cx.spawn(async move |this, cx| {
             let r = h.await.map_err(|e| anyhow::anyhow!("worker failed: {e}")).and_then(|r| r);
             let _ = this.update(cx, |app, cx| {
+                if !app.owns_store_kit(&s, generation) {
+                    return;
+                }
                 let k = &mut app.store_kit;
                 k.busy = None;
                 match r {
-                    Ok((paths, msg)) => {
-                        k.log.insert(0, format!("✓ {label}: {msg}"));
-                        for p in paths.into_iter().rev() {
-                            k.outputs.insert(0, p);
-                        }
-                        k.outputs.truncate(60);
-                    }
-                    Err(e) => k.log.insert(0, format!("✗ {label}: {e:#}")),
+                    Ok(review) => k.review = Some(Arc::new(review)),
+                    Err(error) => k.log.insert(0, format!("Preview failed · {error:#}")),
                 }
                 k.log.truncate(30);
                 cx.notify();
@@ -260,9 +284,46 @@ impl StudioApp {
         cx.notify();
     }
 
+    fn store_kit_export(&mut self, cx: &mut Context<Self>) {
+        let (Some(s), Some(review)) = (self.backend.studio(), self.store_kit.review.clone()) else { return };
+        let generation = self.backend.project_generation();
+        if self.store_kit.busy.is_some() || !self.owns_store_kit(&s, generation) {
+            return;
+        }
+        self.store_kit.busy = Some("Exporting the reviewed files…".into());
+        let root = s.paths.root.clone();
+        let h = self.backend.rt.spawn_blocking(move || review.export(&root));
+        cx.spawn(async move |this, cx| {
+            let result = h.await.map_err(|e| anyhow::anyhow!("worker failed: {e}")).and_then(|r| r);
+            let _ = this.update(cx, |app, cx| {
+                if !app.owns_store_kit(&s, generation) {
+                    return;
+                }
+                let kit = &mut app.store_kit;
+                kit.busy = None;
+                match result {
+                    Ok(paths) => {
+                        kit.review = None;
+                        kit.log.insert(0, format!("Exported {} reviewed files to Marketing.", paths.len()));
+                        kit.outputs.splice(0..0, paths);
+                        kit.outputs.truncate(60);
+                    }
+                    Err(error) => kit.log.insert(0, format!("Export failed · {error:#}")),
+                }
+                kit.log.truncate(30);
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
     fn store_kit_capture(&mut self, cx: &mut Context<Self>) {
         let Some(s) = self.backend.studio() else { return };
         if self.store_kit.busy.is_some() {
+            return;
+        }
+        let generation = self.backend.project_generation();
+        if !self.owns_store_kit(&s, generation) || self.store_kit.review.is_some() {
             return;
         }
         let scene = Some(self.store_kit.scene.read(cx).text.clone());
@@ -273,6 +334,9 @@ impl StudioApp {
         cx.spawn(async move |this, cx| {
             let r = h.await.map_err(|e| anyhow::anyhow!("worker failed: {e}")).and_then(|r| r);
             let _ = this.update(cx, |app, cx| {
+                if !app.owns_store_kit(&s, generation) {
+                    return;
+                }
                 let k = &mut app.store_kit;
                 k.busy = None;
                 match r {
@@ -291,12 +355,20 @@ impl StudioApp {
     }
 
     fn store_kit_pick(&mut self, key_art: bool, cx: &mut Context<Self>) {
+        let Some(studio) = self.backend.studio() else { return };
+        let generation = self.backend.project_generation();
+        if !self.owns_store_kit(&studio, generation) {
+            return;
+        }
         let prompt = if key_art { "Select key art (PNG/JPG, ideally ≥ 3840 px wide)" } else { "Select a gameplay video (MP4/MOV/WebM)" };
         let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(prompt.into()) });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await {
                 if let Some(p) = paths.into_iter().next() {
                     let _ = this.update(cx, |app, cx| {
+                        if !app.owns_store_kit(&studio, generation) {
+                            return;
+                        }
                         if key_art {
                             app.store_kit.key_art = Some(p);
                         } else {
@@ -316,14 +388,20 @@ impl StudioApp {
             return div().text_xs().text_color(rgb(MUTED)).child("Open a Unity project first.").into_any_element();
         };
         let root = studio.paths.root.clone();
-        if self.store_kit.scanned_for.as_deref() != Some(root.as_path()) {
+        let generation = self.backend.project_generation();
+        if !self.owns_store_kit(&studio, generation) {
+            self.store_kit = StoreKitUi::new(cx);
+            self.store_kit.owner = Some(Arc::downgrade(&studio));
+            self.store_kit.generation = generation;
             self.store_kit.replays = list_replays(&root);
-            self.store_kit.scanned_for = Some(root.clone());
         }
         let online = UnityBridge::new(&root, None).is_online();
         let ffmpeg = studio_proc::Tool::Ffmpeg.resolve(None).is_some();
         let k = &self.store_kit;
         let busy = k.busy.is_some();
+        let can_preview = !busy && k.review.is_none();
+        let video_action = if can_preview && ffmpeg && k.video.is_some() { ACCENT } else { MUTED };
+        let image_action = if can_preview && (k.key_art.is_some() || ffmpeg && k.video.is_some()) { ACCENT } else { MUTED };
         let name_of = |p: &Option<PathBuf>| p.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
 
         let mut body = div().flex().flex_col().gap_2();
@@ -342,6 +420,46 @@ impl StudioApp {
             );
         if let Some(b) = &k.busy {
             body = body.child(div().text_xs().text_color(rgb(ACCENT)).child(format!("⏳ {b}")));
+        }
+
+        if let Some(review) = &k.review {
+            let paths = review.paths();
+            let title = format!("{} · {} files ready to review", review.label, paths.len());
+            body = body
+                .child(desk.heading("Review", title))
+                .child(div().text_xs().text_color(rgb(MUTED)).child(review.detail.clone()));
+            if !busy {
+                body = body.child(div().flex().flex_wrap().gap_1()
+                    .child(primary("sk-review-export", "Export reviewed files", OK).on_click(cx.listener(|app, _, _, cx| app.store_kit_export(cx))))
+                    .child(button("sk-review-discard", "Discard preview", MUTED).on_click(cx.listener(|app, _, _, cx| {
+                        app.store_kit.review = None;
+                        cx.notify();
+                    }))));
+            }
+            let assets = review.assets(&root).ok();
+            let mut variants = div().flex().flex_wrap().gap_1();
+            for (index, path) in paths.iter().enumerate() {
+                let label = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                let item = if let Some(assets) = assets.as_ref().filter(|_| self.editor_visible()) {
+                    let mut assets = assets.clone();
+                    let selected = assets.remove(index);
+                    assets.insert(0, selected);
+                    button(("sk-review-item", index as u64), label, MUTED).on_click(cx.listener(move |app, _, _, cx| {
+                        if app.backend.studio().is_some_and(|studio| app.owns_store_kit(&studio, generation)) {
+                            app.inspect_saved_capture(assets.clone(), "Store kit preview", cx);
+                        }
+                    }))
+                } else {
+                    let path = path.clone();
+                    button(("sk-review-item", index as u64), label, MUTED).on_click(cx.listener(move |_, _, _, cx| cx.open_with_system(&path)))
+                };
+                let mut card = div().w(px(148.)).flex().flex_col().gap_1();
+                if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png")) {
+                    card = card.child(img(path.clone()).w(px(146.)).max_h(px(90.)));
+                }
+                variants = variants.child(card.child(item));
+            }
+            body = body.child(variants);
         }
 
         // 1. trailer source
@@ -371,7 +489,7 @@ impl StudioApp {
                 .flex()
                 .flex_wrap()
                 .gap_1()
-                .child(primary("sk-rec", "● Record in Unity", if online && !busy { ERR } else { MUTED }).on_click(cx.listener(|this, _, _, cx| this.store_kit_capture(cx))))
+                .child(primary("sk-rec", "● Record in Unity", if online && can_preview { ERR } else { MUTED }).on_click(cx.listener(|this, _, _, cx| this.store_kit_capture(cx))))
                 .child(button("sk-video", match name_of(&k.video) { Some(n) => format!("Video: {n}"), None => "Use a video…".into() }, ACCENT).on_click(cx.listener(|this, _, _, cx| this.store_kit_pick(false, cx)))),
         );
 
@@ -381,10 +499,10 @@ impl StudioApp {
                 .flex()
                 .flex_wrap()
                 .gap_1()
-                .child(button("sk-h30", "Highlights 30 s", ACCENT).on_click(cx.listener(|this, _, _, cx| this.store_kit_spawn("Highlights 30 s", Job::Highlights(30), cx))))
-                .child(button("sk-h60", "Highlights 60 s", ACCENT).on_click(cx.listener(|this, _, _, cx| this.store_kit_spawn("Highlights 60 s", Job::Highlights(60), cx))))
-                .child(button("sk-gif", "GIF (≤ 8 MB)", ACCENT).on_click(cx.listener(|this, _, _, cx| this.store_kit_spawn("GIF", Job::Gif, cx))))
-                .child(button("sk-shots", "Screenshot set", ACCENT).on_click(cx.listener(|this, _, _, cx| this.store_kit_spawn("Screenshots", Job::Screenshots, cx)))),
+                .child(button("sk-h30", "Preview 30 s cut", video_action).on_click(cx.listener(|this, _, _, cx| this.store_kit_spawn("Highlights 30 s", Job::Highlights(30), cx))))
+                .child(button("sk-h60", "Preview 60 s cut", video_action).on_click(cx.listener(|this, _, _, cx| this.store_kit_spawn("Highlights 60 s", Job::Highlights(60), cx))))
+                .child(button("sk-gif", "Preview GIF (≤ 8 MB)", video_action).on_click(cx.listener(|this, _, _, cx| this.store_kit_spawn("GIF", Job::Gif, cx))))
+                .child(button("sk-shots", "Preview screenshot set", video_action).on_click(cx.listener(|this, _, _, cx| this.store_kit_spawn("Screenshots", Job::Screenshots, cx)))),
         );
 
         // 3. store images
@@ -409,7 +527,7 @@ impl StudioApp {
                     .flex_wrap()
                     .gap_1()
                     .child(button("sk-art", match name_of(&k.key_art) { Some(n) => format!("Key art: {n}"), None => "Key art… (else best frame)".into() }, ACCENT).on_click(cx.listener(|this, _, _, cx| this.store_kit_pick(true, cx))))
-                    .child(primary("sk-export", "Export store images", ACCENT).on_click(cx.listener(|this, _, _, cx| this.store_kit_spawn("Store images", Job::StoreImages, cx)))),
+                    .child(primary("sk-export", "Preview store images", image_action).on_click(cx.listener(|this, _, _, cx| this.store_kit_spawn("Store images", Job::StoreImages, cx)))),
             )
             .child(div().text_xs().text_color(rgb(MUTED)).child(
                 "Steam: header 920×430, small 462×174, main 1232×706, vertical 748×896, page background 1438×810, library capsule 600×900, \
