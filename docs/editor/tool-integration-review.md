@@ -291,7 +291,7 @@ P346 verified shared-time comparison of a saved jump profile beside Scene and ex
 
 Start from mesh or character. Keep cloth, joints or fracture simulation in view. Inspector covers mass, collision layers and cost.
 
-P344 verified direct cloth range controls, sidecar-derived mass planning and the exact eight-shard Blender-to-Unity prefab build beside Scene. P362 verified interactive shard selection and stale input refusal in the signed Mac fixture, plus exact reviewed input validation and in-Editor prefab break behavior. Geometry orbit, on-character cloth playback, and poseable ragdoll previews remain open.
+P344 verified direct cloth range controls, sidecar-derived mass planning and the exact eight-shard Blender-to-Unity prefab build beside Scene. P362 verified interactive shard selection and stale input refusal in the signed Mac fixture, plus exact reviewed input validation and in-Editor prefab break behavior. P363 verified matched geometry orbit and same-size stale-model refusal beside Scene. On-character cloth playback and poseable ragdoll previews remain open.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
