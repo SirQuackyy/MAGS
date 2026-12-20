@@ -538,7 +538,7 @@ Start from profiler capture or build. Keep frame-time, memory and size compariso
 
 #### Accessibility · `accessibility`
 
-Start from screen or gameplay task. Keep contrast, focus, input and readability checks in view. Inspector covers severity, affected control and alternatives.
+Start from screen or gameplay task. Keep contrast, focus, input and readability checks in view. Inspector covers severity, affected control and alternatives. The paired Accessibility dock compares the original capture with selectable color-vision simulations and names the capture source. P276 verified the attached Unity camera and Tritanopia selection with Golden tests and Scene visible. The full Accessibility panel owns audit and report actions.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
