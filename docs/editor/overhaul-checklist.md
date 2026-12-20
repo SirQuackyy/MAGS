@@ -505,6 +505,8 @@ A per-project scheduler lease now protects queued and running tasks across deskt
 
 The native table and graph followed the same task through 19 states, a missing input, a two-parent local Git merge, stale selection refusal, QA ordering and thread navigation. The workflow itself was simulated. Dispatch, budget, device and restart acceptance remain separate.
 
+The signed macOS task panel also refused a missing output pin. With the original pins restored in a fresh disposable project, it matched QA's saved input to its two ordered Git parents and showed QA's exact output revision. Git and SQLite matched before and after. See [P337](ledger.md#inspect-the-exact-git-inputs-consumed-by-qa--p337).
+
 A native review in two isolated Studios with the same checkpoint number refused the stale owner. A separate disposable engine test used a real Git checkout and a child process exit to verify retained recovery history and no automatic second restore. The native review issued zero restores or agent requests.
 
 **Acceptance**  Change constraints, reject and approve. Show dependency and final QA order. Retry only eligible tasks after restart.
@@ -910,7 +912,7 @@ The offline sync impact panel displayed its proposed checkpoint and refused a ch
 
 The save-point review kept confirmation in view at 1180 × 740. It refused an external same-length change, required a new review and verified the resulting Git LFS pointer and local object. Separate read-only checks displayed distinct push and pull impacts and refused conflicted or locked worktrees.
 
-Local conflict restart, both conflict choices and isolated origin pull and push passed on AZ. The journal navigation failure remains open. No service was changed.
+Local conflict restart, both conflict choices and isolated origin pull and push passed on AZ. The AZ journal navigation failed. A later BF replay passed local pagination and ownership with synthetic acknowledgements. See `pass100/journal-bf/verified.json`. No service was changed.
 
 Local Git now separates committed fork comparisons from Fetch effects on tracking history. Sync checks current changed files and exact index stages. Two disposable Studios with matching checkpoint numbers verified review, cancellation and stale-owner refusal. Live remote checkpoint details and service acknowledgements remain open.
 
