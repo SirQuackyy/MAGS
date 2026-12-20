@@ -1011,6 +1011,13 @@ mod tests {
         assert_eq!(merge.parent_id(1).unwrap().to_string(), target.head);
         assert!(s.merge_reviewed_target(&id, &target).is_err());
         s.undo_merge(&id).unwrap();
+        let revert = repo.head().unwrap().peel_to_commit().unwrap().id();
+        assert_eq!(s.main_merge_revert(&id).unwrap(), Some(revert.to_string()));
+        assert!(s.checked_merge_target(&id).unwrap_err().to_string().contains("reverted"));
+        assert!(s.clone().check_finished_merge(&id).await.is_err());
+        assert!(s.merge_reviewed_target(&id, &target).is_err());
+        assert!(s.merge_offer(&id).is_err());
+        assert_eq!(repo.head().unwrap().peel_to_commit().unwrap().id(), revert);
         assert!(!dir.path().join(EXTRA).exists());
         s.shutdown().await;
     }

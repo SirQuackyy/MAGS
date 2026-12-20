@@ -1204,14 +1204,14 @@ impl Studio {
 
     /// Revert a merge made by [`Self::merge_to_main`] (new commit; history is kept).
     pub fn undo_merge(&self, idea: &str) -> Result<String> {
+        let _write = self.write_guard("project")?;
         let raw = self.db.meta_get(&main_merge_key(idea))?.context("this feature was not merged into your project by the studio")?;
         let v: Value = serde_json::from_str(&raw).unwrap_or(json!({"commit": raw}));
         let commit = v["commit"].as_str().context("bad merge record")?.to_owned();
         let title = v["title"].as_str().unwrap_or(idea).to_owned();
         match gitops::revert_merge(&self.paths.root, &commit, &format!("Undo {title} ({idea}) — revert of {}", &commit[..8.min(commit.len())])) {
             Ok(rev) => {
-                self.db.meta_delete(&main_merge_key(idea))?;
-                self.db.meta_set(&format!("main-merge-undone:{idea}"), &rev)?;
+                self.db.record_merge_revert(&main_merge_key(idea), &format!("main-merge-undone:{idea}"), &rev)?;
                 let message = format!("merge reverted by {}", &rev[..8.min(rev.len())]);
                 self.log(Level::Info, "git", format!("{idea}: {message}"));
                 self.emit(StudioEvent::MainMerge { idea: idea.into(), ok: true, message: message.clone(), commit: Some(rev), undone: true });
@@ -1228,6 +1228,11 @@ impl Studio {
     pub fn main_merge_commit(&self, idea: &str) -> Option<String> {
         let raw = self.db.meta_get(&main_merge_key(idea)).ok().flatten()?;
         serde_json::from_str::<Value>(&raw).ok().and_then(|v| v["commit"].as_str().map(str::to_owned))
+    }
+
+    /// The local commit that reverted a workflow merge, if it was undone.
+    pub fn main_merge_revert(&self, idea: &str) -> Result<Option<String>> {
+        self.db.meta_get(&format!("main-merge-undone:{idea}"))
     }
 
     // -------------------------------------------------------------- backlog
@@ -2617,6 +2622,10 @@ impl Studio {
 
     /// UI availability is only a hint. Check again before invalidating any receipt.
     pub fn can_recheck_finished_merge(&self, idea: &str) -> Result<()> {
+        anyhow::ensure!(
+            self.main_merge_revert(idea)?.is_none(),
+            "This workflow's merge was reverted. Its review is closed."
+        );
         let row = self.db.idea(idea)?.context("unknown workflow")?;
         let (done, total) = self.load_dag(idea)?.progress();
         if row.gate != GateState::Approved || total == 0 || done != total

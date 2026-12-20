@@ -682,6 +682,10 @@ impl StudioApp {
             v.quick = idea.kind == studio_core::router::TaskKind::QuickEdit.label();
             v.merged_commit = s.main_merge_commit(&idea.id);
             v.discarded |= s.db.meta_get(&format!("discarded:{}", idea.id)).ok().flatten().is_some();
+            if let Ok(Some(revert)) = s.main_merge_revert(&idea.id) {
+                v.record_merge_revert(Some(revert));
+                continue;
+            }
             // MergeQueue is a live event. Its durable marker keeps completed work
             // actionable even if the app was closed before the user reviewed it.
             let ready = !v.discarded && s.db.meta_get(&format!("merge-done:{}", idea.id)).ok().flatten().is_some();
@@ -735,7 +739,7 @@ impl StudioApp {
         if self.backend.studio().is_some() {
             let idea = self.model.selected_idea.clone().filter(|_| self.tab == Tab::Blueprint).filter(|i| {
                 let v = self.model.ideas.get(i);
-                v.and_then(|v| v.merge.as_ref()).map(|m| m.1).unwrap_or(false) && v.is_some_and(|v| v.merged_commit.is_none())
+                v.and_then(|v| v.merge.as_ref()).map(|m| m.1).unwrap_or(false) && v.is_some_and(|v| v.merged_commit.is_none() && v.merge_revert.is_none())
             });
             self.ship_build(idea, true, cx);
         }
@@ -743,9 +747,10 @@ impl StudioApp {
 
     fn undo_merge(&mut self, idea: String) {
         if let Some(s) = self.backend.studio() {
-            if s.undo_merge(&idea).is_ok() {
-                self.model.ideas.entry(idea).or_default().merged_commit = None;
-            }
+            self.backend.spawn("undo-merge", async move {
+                tokio::task::spawn_blocking(move || s.undo_merge(&idea)).await??;
+                Ok(())
+            });
         }
     }
 
@@ -1194,7 +1199,7 @@ impl StudioApp {
         let timeline = (!self.model.ideas.get(&idea).is_some_and(|v| v.quick)).then(|| self.timeline_section(&idea, cx));
         let v = self.model.ideas.get(&idea);
         let gate = v.and_then(|v| v.gate);
-        let merge = v.filter(|v| !v.discarded).and_then(|v| v.merge.clone());
+        let merge = v.filter(|v| !v.discarded && v.merge_revert.is_none()).and_then(|v| v.merge.clone());
         let pr = v.and_then(|v| v.pr.clone());
         if v.is_some_and(|v| v.quick) {
             return self.quick_card(idea, cx);
@@ -1202,6 +1207,7 @@ impl StudioApp {
         let diff = v.and_then(|v| v.diff.clone());
         let main_merge = v.and_then(|v| v.main_merge.clone());
         let merged_commit = v.and_then(|v| v.merged_commit.clone());
+        let merge_revert = v.and_then(|v| v.merge_revert.clone());
         let plugin_gates = self.backend.studio().map(|s| s.plugin_gate_results(&idea)).unwrap_or_default();
         let uncommitted = self.uncommitted;
         let Some(bp) = v.and_then(|v| v.blueprint.clone()) else {
@@ -1298,6 +1304,7 @@ impl StudioApp {
                         .when_some(main_merge.clone(), |d, (ok, m)| d.child(div().text_xs().text_color(rgb(if ok { OK } else { ERR })).child(m)))
                 })
             })
+                .when_some(merge_revert, |d, rev| d.child(chip(format!("Merge reverted · {rev:.8}"), MUTED)))
                 .when_some(pr, |d, url| d.child(div().text_xs().text_color(rgb(ACCENT)).child(url))))
             .child(sections.panel("Agents")
                 .child(div().flex().flex_wrap().gap_1().children(bp.activated_agents.iter().map(|r| chip(r.display_name(), r.color())))))
@@ -1358,6 +1365,7 @@ impl StudioApp {
         let merged = v.and_then(|v| v.merged_commit.clone());
         let main_merge = v.and_then(|v| v.main_merge.clone());
         let discarded = v.is_some_and(|v| v.discarded);
+        let merge_revert = v.and_then(|v| v.merge_revert.clone());
         let failed = node.as_ref().is_some_and(|n| matches!(n.status, TaskStatus::Failed | TaskStatus::Cancelled));
         let lane = self.model.lanes.get(&Role::UnitySystems).filter(|l| l.idea.as_deref() == Some(idea.as_str())).map(|l| l.detail.clone());
         let summary = if diff.is_some() || failed {
@@ -1365,7 +1373,9 @@ impl StudioApp {
         } else {
             None
         };
-        let status = if discarded {
+        let status = if let Some(rev) = &merge_revert {
+            (format!("Apply reverted · {rev:.8}"), MUTED)
+        } else if discarded {
             ("discarded".to_owned(), MUTED)
         } else if merged.is_some() {
             ("applied to your project".to_owned(), OK)
@@ -1387,7 +1397,7 @@ impl StudioApp {
             .child(div().text_xs().text_color(rgb(status.1)).child(status.0))
             .when_some(summary, |d, s| d.child(section("AGENT SUMMARY")).child(div().p_1().rounded_md().bg(rgb(BG)).text_xs().text_color(rgb(TEXT)).child(s)))
             .when_some(diff, |d, diff| d.child(section("DIFF")).child(diff_view(&diff)))
-            .when(!discarded, |d| {
+            .when(!discarded && merge_revert.is_none(), |d| {
                 d.child(
                     div()
                         .flex()

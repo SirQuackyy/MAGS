@@ -164,7 +164,9 @@ impl StudioApp {
             return div();
         }
         let err = s.team_error(idea);
-        let merge_ready = s.db.meta_get(&format!("merge-done:{idea}")).ok().flatten().is_some() && s.main_merge_commit(idea).is_none();
+        let merge_ready = s.db.meta_get(&format!("merge-done:{idea}")).ok().flatten().is_some()
+            && s.main_merge_commit(idea).is_none()
+            && matches!(s.main_merge_revert(idea), Ok(None));
         let refresh = {
             let idea = idea.to_owned();
             button("tm-refresh", "↻ Refresh from GitHub", ACCENT).on_click(cx.listener(move |this, _, _, _| {

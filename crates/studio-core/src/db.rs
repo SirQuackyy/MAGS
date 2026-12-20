@@ -362,6 +362,18 @@ impl Db {
         })
     }
 
+    pub(crate) fn record_merge_revert(&self, merge_key: &str, revert_key: &str, revision: &str) -> Result<()> {
+        self.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            tx.execute(
+                "INSERT INTO meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![revert_key, revision],
+            )?;
+            tx.execute("DELETE FROM meta WHERE key=?1", [merge_key])?;
+            tx.commit()
+        })
+    }
+
     /// Publish both halves of the checked merge receipt in one SQLite statement.
     pub(crate) fn record_merge_checks(&self, idea: &str, checked: &str, pin: &str, proof: &str) -> Result<()> {
         self.with(|c| {

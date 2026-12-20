@@ -186,7 +186,7 @@ impl StudioApp {
             review_pending: self.review.iter().filter(|r| r.status == studio_core::db::ReviewStatus::Pending).count(),
             review_passing: self.review.iter().filter(|r| r.status == studio_core::db::ReviewStatus::Pending && r.auto_pass).count(),
             scene_conflicts: self.scene_merge.sessions.len(),
-            merge_ready: ideas.iter().filter(|(_, v)| v.merge.as_ref().is_some_and(|m| m.1) && v.merged_commit.is_none() && !v.discarded).map(|(k, v)| (k.clone(), v.title.clone())).collect(),
+            merge_ready: ideas.iter().filter(|(_, v)| v.merge.as_ref().is_some_and(|m| m.1) && v.merged_commit.is_none() && v.merge_revert.is_none() && !v.discarded).map(|(k, v)| (k.clone(), v.title.clone())).collect(),
             release_failing: self.home.release.map(|r| r.1),
             uncommitted: self.uncommitted,
             backlog_queued: self.backlog.iter().filter(|i| i.status == studio_core::db::BacklogStatus::Queued).count(),

@@ -27,6 +27,10 @@ pub struct CheckedMerge {
 
 impl Studio {
     pub fn checked_merge_target(&self, idea: &str) -> Result<CheckedMerge> {
+        anyhow::ensure!(
+            self.main_merge_revert(idea)?.is_none(),
+            "This workflow's merge was reverted. Its review is closed."
+        );
         self.require_upstream_merges(idea)?;
         let checked = self
             .db

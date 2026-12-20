@@ -39,7 +39,7 @@ impl StudioApp {
                 .model
                 .ideas
                 .get(&r.idea)
-                .is_some_and(|v| v.discarded || v.merged_commit.is_some())
+                .is_some_and(|v| v.discarded || v.merged_commit.is_some() || v.merge_revert.is_some())
             || !matches!(&r.diff,Load::Ready(d) if !d.files.is_empty() && d.head==shown.head && d.base==shown.base)
         {
             return;

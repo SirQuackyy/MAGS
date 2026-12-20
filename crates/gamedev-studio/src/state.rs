@@ -56,7 +56,17 @@ pub struct IdeaView {
     pub main_merge: Option<(bool, String)>,
     /// Merge commit in your branch (Undo merge reverts it).
     pub merged_commit: Option<String>,
+    pub merge_revert: Option<String>,
     pub discarded: bool,
+}
+
+impl IdeaView {
+    pub fn record_merge_revert(&mut self, commit: Option<String>) {
+        self.merged_commit = None;
+        self.merge_revert = commit;
+        self.merge = None;
+        self.diff = None;
+    }
 }
 
 #[derive(Default)]
@@ -223,7 +233,10 @@ impl Model {
                 text: format!("{idea}/{task} #{step} — {label}"),
             }),
             StudioEvent::MergeQueue { idea, message, ok } => {
-                self.ideas.entry(idea).or_default().merge = Some((message, ok));
+                let v = self.ideas.entry(idea).or_default();
+                if v.merge_revert.is_none() {
+                    v.merge = Some((message, ok));
+                }
             }
             StudioEvent::PullRequest { idea, url } => self.ideas.entry(idea).or_default().pr = Some(url),
             StudioEvent::Build { ok, message, output } => {
@@ -239,12 +252,16 @@ impl Model {
             StudioEvent::DiffReady { idea, quick, diff } => {
                 let v = self.ideas.entry(idea).or_default();
                 v.quick |= quick;
-                v.diff = Some(diff);
+                if v.merge_revert.is_none() {
+                    v.diff = Some(diff);
+                }
             }
             StudioEvent::MainMerge { idea, ok, message, commit, undone } => {
                 let v = self.ideas.entry(idea).or_default();
-                if ok {
-                    v.merged_commit = if undone { None } else { commit.or(v.merged_commit.take()) };
+                if ok && undone {
+                    v.record_merge_revert(commit);
+                } else if ok {
+                    v.merged_commit = commit.or(v.merged_commit.take());
                 }
                 v.main_merge = Some((ok, message.clone()));
                 self.push(StreamRow { ts: studio_core::db::now_ms(), kind: RowKind::Log(if ok { Level::Info } else { Level::Warn }), source: "merge".into(), text: message });

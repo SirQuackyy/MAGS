@@ -499,7 +499,7 @@ impl StudioApp {
         let v = self.model.ideas.get(&idea);
         let title = v.and_then(|v| v.blueprint.as_ref().map(|b| b.title.clone())).filter(|t| !t.is_empty()).unwrap_or_else(|| idea.clone());
         let quick = self.backend.studio().is_some_and(|s| s.is_quick_edit(&idea));
-        let can_revert = v.is_some_and(|v| v.merged_commit.is_none() && !v.discarded);
+        let can_revert = v.is_some_and(|v| v.merged_commit.is_none() && v.merge_revert.is_none() && !v.discarded);
         self.diff_review = Some(ReviewUi {
             idea,
             title,
@@ -1029,9 +1029,9 @@ impl StudioApp {
         out
     }
 
-    fn review_file_detail(&self, fi: usize, f: &FileReview, rv: &ReviewUi, cx: &mut Context<Self>) -> impl IntoElement {
+    fn review_file_detail(&self, fi: usize, f: &FileReview, rv: &ReviewUi, decision_open: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let path = f.path.clone();
-        let confirm = rv.confirm_revert.as_deref() == Some(f.path.as_str());
+        let confirm = decision_open && rv.confirm_revert.as_deref() == Some(f.path.as_str());
         let size = |b: Option<u64>| b.map(|b| if b >= 1 << 20 { format!("{:.1} MB", b as f64 / 1048576.0) } else { format!("{:.1} KB", b as f64 / 1024.0) }).unwrap_or_else(|| "—".into());
         let p2 = path.clone();
         let header = div()
@@ -1054,7 +1054,7 @@ impl StudioApp {
             .when(f.status != "deleted" && !rv.is_receipt_archive(), |d| {
                 d.child(button("rv-open", "Open in editor", ACCENT).on_click(cx.listener(move |this, _, _, cx| this.open_review_file(&p2, cx))))
             })
-            .when(rv.can_revert && !rv.confirm_discard && !confirm && !rv.busy && !rv.rechecking && matches!(&rv.target, Some(Ok(_))), |d| {
+            .when(decision_open && rv.can_revert && !rv.confirm_discard && !confirm && !rv.busy && !rv.rechecking && matches!(&rv.target, Some(Ok(_))), |d| {
                 let p = path.clone();
                 d.child(measure_review(self, "rv-revert", button("rv-revert", "↶ Revert file", WARN)).on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(r) = this.diff_review.as_mut() {
@@ -1209,7 +1209,9 @@ impl StudioApp {
         self.select_review_file(None, cx);
         let Some(rv) = self.diff_review.as_ref() else { return div() };
         let merged = self.model.ideas.get(&rv.idea).is_some_and(|v| v.merged_commit.is_some());
+        let reverted = self.model.ideas.get(&rv.idea).is_some_and(|v| v.merge_revert.is_some());
         let discarded = self.model.ideas.get(&rv.idea).is_some_and(|v| v.discarded);
+        let decision_open = !merged && !reverted && !discarded;
         let headline = match &rv.diff {
             Load::Ready(d) => d.headline(),
             Load::Loading => "loading…".into(),
@@ -1255,7 +1257,7 @@ impl StudioApp {
             }))))
             .when(rv.range.is_some(), |d| d.child(chip(
                 if rv.is_receipt_archive() { "Quick Edit · read-only" } else { "one agent turn · read-only" }, MUTED)))
-            .when(rv.quick && !merged && !discarded && !rv.busy && !rv.rechecking && !rv.confirm_discard
+            .when(rv.quick && decision_open && !rv.busy && !rv.rechecking && !rv.confirm_discard
                 && rv.confirm_revert.is_none() && rv.discard_error.is_none() && matches!(&rv.diff, Load::Ready(_)), |d|
                 d.child(measure_review(self, "rv-discard", button("rv-discard", "Discard edit…", ERR))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1264,7 +1266,7 @@ impl StudioApp {
                             cx.notify();
                         }
                     }))))
-            .when(actions && !merged && !discarded && !rv.busy && !rv.rechecking && !rv.confirm_discard && rv.confirm_revert.is_none()
+            .when(actions && decision_open && !rv.busy && !rv.rechecking && !rv.confirm_discard && rv.confirm_revert.is_none()
                 && matches!(&rv.target, Some(Ok(_))) &&
                 matches!(&rv.diff, Load::Ready(d) if !d.files.is_empty()), |d| {
                 let Some(Ok(shown)) = rv.target.clone() else {return d};
@@ -1279,6 +1281,7 @@ impl StudioApp {
                 .child(div().text_xs().text_color(rgb(MUTED)).child(rv.loading_stage)))
             .when(rv.applying, |d| d.child(chip(if rv.quick { "Checking and applying edit…" } else { "Checking and merging…" }, ACCENT)))
             .when(merged, |d| d.child(chip("merged into your project", OK)))
+            .when(reverted, |d| d.child(chip("Merge reverted · read-only", MUTED)))
             .when(!rv.applying, |d| d.child(measure_review(self, "rv-close", button("rv-close", "✕ Close", MUTED)).on_click(cx.listener(move |this, _, _, cx| {
                 if this.diff_review.as_ref().is_some_and(|r| r.generation == generation && !r.applying) {
                     this.diff_review = None;
@@ -1302,7 +1305,7 @@ impl StudioApp {
                     .min_w_0()
                     .when(compact, |d| d.flex_col())
                     .child(self.review_file_list(&d, rv, compact, cx))
-                    .child(self.review_file_detail(sel, &d.files[sel], rv, cx))
+                    .child(self.review_file_detail(sel, &d.files[sel], rv, decision_open, cx))
                     .into_any_element()
             }
         };
@@ -1332,14 +1335,14 @@ impl StudioApp {
                     .occlude()
                     .child(top)
                     .when_some(rv.discard_error.as_ref(), |d, err| d.child(div().text_xs().text_color(rgb(ERR)).child(err.clone())))
-                    .when(!merged && !discarded && rv.confirm_discard && rv.quick && !rv.busy && matches!(&rv.diff, Load::Ready(_)), |d|
+                    .when(decision_open && rv.confirm_discard && rv.quick && !rv.busy && matches!(&rv.diff, Load::Ready(_)), |d|
                         d.child(div().flex().flex_wrap().items_center().gap_2().p_2().bg(rgb(BG)).rounded_md()
                             .child(div().text_xs().text_color(rgb(TEXT)).child("Remove this edit’s worktrees and branches? Your project stays unchanged."))
                             .child(measure_review(self, "rv-discard-no", button("rv-discard-no", "Keep edit", MUTED))
                                 .on_click(cx.listener(|this, _, _, cx| this.cancel_diff_review(cx))))
                             .child(measure_review(self, "rv-discard-yes", primary("rv-discard-yes", "Discard Quick Edit", ERR))
                                 .on_click(cx.listener(move |this, _, _, cx| this.confirm_quick_discard(generation, cx))))))
-                    .when(!merged && !discarded && !rv.confirm_discard, |d| d.when_some(rv.target.as_ref(), |d, target| {
+                    .when(decision_open && !rv.confirm_discard, |d| d.when_some(rv.target.as_ref(), |d, target| {
                         let row = div().flex().min_w_0().flex_wrap().items_center().gap_2().px_3().py_2().rounded_md().bg(rgb(BG)).text_xs();
                         d.child(match target {
                             Ok(t) => row
