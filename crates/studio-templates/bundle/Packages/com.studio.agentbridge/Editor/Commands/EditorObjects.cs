@@ -197,7 +197,7 @@ namespace Studio.AgentBridge
                 ["groupSelection"]=1, ["selectionGroup"]=group, ["editGroupLights"]=1, ["editGroupBoolean"]=1,
                 ["sceneDocuments"]=1, ["sceneSet"]=EditorSceneDocuments.Scope(),
                 ["saveAsScope"]=1, ["documentScene"]=saveAs.IsValid() ? saveAs.path : null,
-                ["componentInspector"]=1, ["animationClipKeys"]=true, ["animationPose"]=1, ["assetUsage"]=1, ["assetVerify"]=true, ["assetMoves"]=true, ["assetReceipt"]=2, ["assetRevision"]=EditorAssets.Revision,
+                ["componentInspector"]=1, ["pinnedInspector"]=1, ["animationClipKeys"]=true, ["animationPose"]=1, ["assetUsage"]=1, ["assetVerify"]=true, ["assetMoves"]=true, ["assetReceipt"]=2, ["assetRevision"]=EditorAssets.Revision,
                 ["assetSpritePivot"]=EditorAssets.SpritePivotAvailable,
                 ["assetThumbnails"]=true, ["propertyEditing"]=true, ["objectRename"]=true, ["objectDeleteReview"]=1, ["treeRevision"]=treeRevision, ["moveSnap"]=Vector(EditorSnapSettings.move),
                 ["rotationSnap"]=EditorSnapSettings.rotate, ["scaleSnap"]=EditorSnapSettings.scale,
@@ -432,6 +432,23 @@ namespace Studio.AgentBridge
             {
                 EditorSelectionGroup.Select(args,state,objects,snapshotRevision);
                 return State();
+            }
+            if (op=="inspectPinned")
+            {
+                var id=CliArgs.RequireStr(args,"id");
+                var scene=CliArgs.RequireStr(args,"scene");
+                if (EditorApplication.isPlaying || PrefabStageUtility.GetCurrentPrefabStage()!=null ||
+                    snapshotRevision!=treeRevision || (long?)args["treeRevision"]!=treeRevision ||
+                    args["page"]?.Type!=JTokenType.Integer ||
+                    !objects.TryGetValue(id,out var pinned) || !pinned || !pinned.scene.isLoaded ||
+                    EditorSceneManager.IsPreviewScene(pinned.scene) || EditorUtility.IsPersistent(pinned) ||
+                    string.IsNullOrEmpty(pinned.scene.path) || scene!=pinned.scene.path || Id(pinned)!=id)
+                    throw new CliException("Pinned object changed. Refresh the hierarchy.");
+                state["pinnedInspectorResult"]=new JObject {
+                    ["id"]=id, ["scene"]=scene, ["name"]=pinned.name,
+                    ["data"]=EditorInspector.Read(pinned,new JObject {["page"]=args["page"]})
+                };
+                return state;
             }
             if (op=="inspect")
             {

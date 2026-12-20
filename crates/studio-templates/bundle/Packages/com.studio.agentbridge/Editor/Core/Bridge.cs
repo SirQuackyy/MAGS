@@ -530,6 +530,9 @@ namespace Studio.AgentBridge
                     ((string)req.Args["action"]=="selectGroup" || (string)req.Args["action"]=="editGroupLights" || (string)req.Args["action"]=="editGroupBoolean") &&
                     (req.Role!="studio" || exitOnComplete))
                     throw new CliException("Group selection and editing require the attached desktop.");
+                if (req.Command=="editor_objects" && (string)req.Args["action"]=="inspectPinned" &&
+                    (req.Role!="studio" || exitOnComplete))
+                    throw new CliException("Pinned inspection requires the attached desktop.");
                 if (req.Command=="editor_objects" && (string)req.Args["action"]=="inspect" &&
                     ((string)req.Args["op"]=="revert" || (string)req.Args["op"]=="createUiChild" ||
                      (string)req.Args["op"]=="addUrp" || (string)req.Args["op"]=="addAudioFilter" ||

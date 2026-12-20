@@ -471,6 +471,8 @@ impl StudioApp {
         if main && (self.palette_open || self.tab != Tab::Cutscenes) {
             self.cancel_storyboard_drag();
         }
+        let pinned_inspector = self.pinned_inspector(cx);
+        let pin_control = self.pin_inspector_control(cx);
         let checkpoint = self.editor_checkpoint_label();
         let e = &mut self.editor;
         if main {
@@ -958,18 +960,20 @@ impl StudioApp {
             None
         };
         let home_inputs = home_tool.is_some();
-        let inspector = home_tool.unwrap_or(inspector);
+        let object_pinned = pinned_inspector.is_some();
+        let inspector = home_tool.or(pinned_inspector).unwrap_or(inspector);
         let inspection = col()
             .flex_1()
             .child(
                 pane(if home_inputs { "Inputs" } else { "Inspector" })
                     .when(playing, |d| d.child(label("Read only")))
                     .child(div().flex_1())
-                    .when(!home_inputs && e.components.scroll.max_offset().y > px(0.), |header| {
+                    .when(!home_inputs && !object_pinned && e.components.scroll.max_offset().y > px(0.), |header| {
                         header
                             .child(inspector_page(&e.components.scroll, false, cx))
                             .child(inspector_page(&e.components.scroll, true, cx))
                     })
+                    .when_some(pin_control.filter(|_| !home_inputs), |header, pin| header.child(pin))
                     .child(control(
                         cx,
                         "float-inspector",

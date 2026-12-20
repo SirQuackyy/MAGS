@@ -22,6 +22,7 @@ mod floating;
 mod game_status;
 mod gizmo;
 mod hierarchy;
+mod inspector_pin;
 mod rename;
 #[cfg(debug_assertions)]
 mod input_check;
@@ -695,6 +696,7 @@ pub(super) struct Editor {
     opening_unity: bool,
     diagnostics: connection_history::Panel,
     components: components::Components,
+    inspector_pin: Option<inspector_pin::Pin>,
     #[cfg(debug_assertions)]
     unity_focus_requests: usize,
     #[cfg(debug_assertions)]
@@ -1231,6 +1233,12 @@ impl Editor {
                     return;
                 };
                 self.busy = false;
+                if let Operation::Objects(args) = &op {
+                    if args["action"] == "inspectPinned" {
+                        self.pinned_inspector_receipt(args, result);
+                        return;
+                    }
+                }
                 let ms = start.elapsed().as_millis();
                 if let Operation::Play(action) = &op {
                     self.record_play(playtest::Event::Reply(action, result.is_ok(), ms));
