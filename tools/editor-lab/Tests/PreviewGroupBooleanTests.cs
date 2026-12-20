@@ -88,6 +88,28 @@ public sealed class PreviewGroupBooleanTests
         finally { EditorApplication.update -= Increment; }
     }
 
+    IEnumerable AfterHierarchy(Action change)
+    {
+        bool hierarchyChanged = false;
+        void OnHierarchy() => hierarchyChanged = true;
+        EditorApplication.hierarchyChanged += OnHierarchy;
+        try
+        {
+            change();
+            // Use the unselected fixture object to guarantee observable work.
+            // Later hierarchy notifications correctly expire Unity review offers.
+            neighbor.name += ".";
+            var deadline = EditorApplication.timeSinceStartup + 5;
+            while (!hierarchyChanged)
+            {
+                Assert.Less(EditorApplication.timeSinceStartup, deadline, "Missing hierarchy notification");
+                yield return null;
+            }
+            foreach (var item in Updates(3)) yield return item;
+        }
+        finally { EditorApplication.hierarchyChanged -= OnHierarchy; }
+    }
+
     JObject Run(JObject args)
     {
         var map = new[] { first, second, neighbor }.ToDictionary(Id);
@@ -124,11 +146,14 @@ public sealed class PreviewGroupBooleanTests
     [UnityTest]
     public IEnumerator MixedTriggerCancelsRejectsReplayAndUndoesOneGroup()
     {
-        var a = first.AddComponent<BoxCollider>();
-        var b = second.AddComponent<BoxCollider>();
-        var untouched = neighbor.AddComponent<BoxCollider>();
-        b.isTrigger = true;
-        foreach (var item in Updates(4)) yield return item;
+        BoxCollider a = null, b = null, untouched = null;
+        foreach (var item in AfterHierarchy(() =>
+        {
+            a = first.AddComponent<BoxCollider>();
+            b = second.AddComponent<BoxCollider>();
+            untouched = neighbor.AddComponent<BoxCollider>();
+            b.isTrigger = true;
+        })) yield return item;
 
         JObject RequestOn() => Request(typeof(BoxCollider), "isTrigger", true);
         var tooEarly = Review(RequestOn(), "apply");
@@ -153,15 +178,18 @@ public sealed class PreviewGroupBooleanTests
     [UnityTest]
     public IEnumerator GravityRejectsStaleValuesAndAppliesTwoSlots()
     {
-        var a = first.AddComponent<Rigidbody>();
-        var b = second.AddComponent<Rigidbody>();
-        foreach (var item in Updates(4)) yield return item;
+        Rigidbody a = null, b = null;
+        foreach (var item in AfterHierarchy(() =>
+        {
+            a = first.AddComponent<Rigidbody>();
+            b = second.AddComponent<Rigidbody>();
+        })) yield return item;
         var stale = Review(Request(typeof(Rigidbody), "useGravity", false), "apply");
         foreach (var item in Updates(3)) yield return item;
         b.useGravity = false;
         Reject(stale);
         Assert.That(a.useGravity && !b.useGravity);
-        b.useGravity = true;
+        foreach (var item in AfterHierarchy(() => b.useGravity = true)) yield return item;
         var apply = Review(Request(typeof(Rigidbody), "useGravity", false), "apply");
         foreach (var item in Updates(3)) yield return item;
         Assert.That((int)Run(apply)["changed"], Is.EqualTo(2));
@@ -172,28 +200,14 @@ public sealed class PreviewGroupBooleanTests
     [UnityTest]
     public IEnumerator ComponentHeaderReviewsMixedRendererStateAndUndoesOnlyTheExactTargets()
     {
-        MeshRenderer a, b, untouched;
-        bool hierarchyChanged = false;
-        void OnHierarchy() => hierarchyChanged = true;
-        EditorApplication.hierarchyChanged += OnHierarchy;
-        try
+        MeshRenderer a = null, b = null, untouched = null;
+        foreach (var item in AfterHierarchy(() =>
         {
             a = first.AddComponent<MeshRenderer>();
             b = second.AddComponent<MeshRenderer>();
             untouched = neighbor.AddComponent<MeshRenderer>();
             b.enabled = false;
-            // A component addition can publish a deferred hierarchy notification
-            // after several editor updates. Unity correctly expires offers on it.
-            neighbor.name = "Unselected renderer";
-            var deadline = EditorApplication.timeSinceStartup + 5;
-            while (!hierarchyChanged)
-            {
-                Assert.Less(EditorApplication.timeSinceStartup, deadline, "Missing hierarchy notification");
-                yield return null;
-            }
-            foreach (var item in Updates(3)) yield return item;
-        }
-        finally { EditorApplication.hierarchyChanged -= OnHierarchy; }
+        })) yield return item;
 
         JObject EnabledRequest(Type type)
         {
