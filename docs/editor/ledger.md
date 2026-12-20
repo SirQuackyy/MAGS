@@ -3889,3 +3889,11 @@ Product revision `cd2ccd15` restores editor focus when Recent Projects accepts a
 The locked desktop suite passed 1,129 tests. The matching signed Mac app passed 396 paint observations across two shells and three window sizes. Native pointer and keyboard input opened Foundry, used Cmd+K to reach Projects and switched back to the already loaded Pier engine. Cmd+K opened the palette in Pier and Escape restored the saved Pier draft. Foundry and Pier each showed their own branch status. The Git and SQLite receipts matched before and after. This replay used offline disposable projects.
 
 See `pass100/integration-p319/{source.sha,executable.sha256,desktop-tests.log,paint-summary.log,native.log,native-after.log,native-warm.log,warm-verified.json,foundry-command-palette.png,pier-draft-returned.png}`. Coverage remains 130 of 175 action groups.
+
+### Revise and reopen a real desktop Blueprint · P320
+
+The signed Mac build at `cd2ccd15` accepted the North Pier request from the native composer. The production router selected Code Only and the workflow showed Blueprint beside Scene. A native pointer click entered the constraint field, and Return submitted the new constraint. The revised plan showed “Keep the existing signal name for callers.” A cold relaunch reopened the workflow and displayed the same constraint. SQLite recorded exactly one idea, awaiting approval, with zero task rows after reopen. The first attempt used an invalid scripted blueprint and was retained as a fixture failure.
+
+The focused locked Studio core planning suite passed all 14 tests, including scoped route isolation, stale approval refusal and the North Pier merge/recovery test. The screen replay exercised native input, an offline scripted Codex app-server, local Git and actual SQLite. Unity and the cloud were unavailable to this fixture by design. The full 16-state acceptance remains open.
+
+See `pass100/north-pier-p320/{native-journey-second.log,blueprint.png,native-revision.log,revision-after.png,native-reopen.log,revision-before.png,revised-reopen.json,planning.log}`. Coverage remains 130 of 175 action groups.
