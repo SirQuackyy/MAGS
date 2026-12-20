@@ -673,6 +673,30 @@ pub fn turn_diff_range(db: &Db, events: &[TimelineEvent], turn_id: &str) -> Resu
     Ok(Some((parent, head)))
 }
 
+/// Review a finished turn only when its thread and snapshot belong to the selected task.
+pub fn task_turn_diff_range(
+    db: &Db, idea: &str, task: &str, thread: &str, turn: &str,
+) -> Result<Option<(String, String)>> {
+    let bound = db.with(|conn| {
+        conn.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM threads th JOIN turn_commits tc ON tc.thread_id=th.thread_id
+                WHERE th.idea_id=?1 AND th.task_id=?2 AND th.thread_id=?3 AND tc.turn_id=?4
+            )",
+            params![idea, task, thread, turn],
+            |row| row.get::<_, bool>(0),
+        )
+    })?;
+    if !bound {
+        return Ok(None);
+    }
+    let history = events(db, thread)?;
+    if !history.iter().any(|event| event.turn_id.as_deref() == Some(turn) && event.is_turn_end()) {
+        return Ok(None);
+    }
+    turn_diff_range(db, &history, turn)
+}
+
 /// Short transcript of a thread through `through_turn`, newest kept when it must be cut — seeds
 /// a fresh thread when `thread/fork` is unavailable.
 pub fn seed_summary(events: &[TimelineEvent], through_turn: &str, max_chars: usize) -> String {
@@ -1086,6 +1110,16 @@ mod tests {
         assert_eq!(turn_diff_range(&db, &ev, "u2").unwrap(), Some((c1.clone(), c2)));
         assert_eq!(turn_diff_range(&db, &ev, "u1").unwrap(), Some((head0, c1)));
         assert_eq!(turn_diff_range(&db, &ev, "nope").unwrap(), None);
+        db.record_thread("t1", Some("idea"), Some("task"), Role::UnitySystems, root, None).unwrap();
+        assert_eq!(task_turn_diff_range(&db, "idea", "task", "t1", "u2").unwrap(),
+            Some((turn_commit(&db, "u1").unwrap().unwrap().0, turn_commit(&db, "u2").unwrap().unwrap().0)));
+        assert!(task_turn_diff_range(&db, "idea", "sibling", "t1", "u2").unwrap().is_none());
+        assert!(task_turn_diff_range(&db, "other-idea", "task", "t1", "u2").unwrap().is_none());
+        assert!(task_turn_diff_range(&db, "idea", "task", "other-thread", "u2").unwrap().is_none());
+        snapshot_turn(&db, root, Some("t1"), "unfinished").unwrap();
+        assert!(task_turn_diff_range(&db, "idea", "task", "t1", "unfinished").unwrap().is_none());
+        record_turn_commit(&db, "u2", Some("other-thread"), root, &turn_commit(&db, "u2").unwrap().unwrap().0).unwrap();
+        assert!(task_turn_diff_range(&db, "idea", "task", "t1", "u2").unwrap().is_none());
         assert_eq!(turn_ref("a/b:c"), "refs/studio-turns/a_b_c");
     }
 

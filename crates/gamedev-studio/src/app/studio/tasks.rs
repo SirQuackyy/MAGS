@@ -28,6 +28,37 @@ struct Inspection {
     view: View,
     task: String,
     checked: Option<Check>,
+    changes: Option<ChangesLookup>,
+}
+
+#[derive(Clone, PartialEq)]
+struct TaskTurn {
+    task: String,
+    thread: String,
+    turn: String,
+}
+
+struct ChangesLookup {
+    turn: TaskTurn,
+    ticket: Arc<()>,
+    note: Option<&'static str>,
+}
+
+impl TaskTurn {
+    fn from_row((node, thread, turn): &(TaskNode, Option<String>, Option<String>)) -> Option<Self> {
+        Some(Self {
+            task: node.id.clone(),
+            thread: thread.clone().filter(|id| !id.is_empty())?,
+            turn: turn.clone().filter(|id| !id.is_empty())?,
+        })
+    }
+
+    fn current(&self, studio: &Studio, idea: &str) -> bool {
+        studio.db.tasks(idea).is_ok_and(|rows| {
+            rows.iter().find(|(node, _, _)| node.id == self.task)
+                .and_then(Self::from_row).as_ref() == Some(self)
+        })
+    }
 }
 
 struct Check {
@@ -49,6 +80,7 @@ enum Action {
     Toggle(String),
     Check(String),
     History(String, String),
+    Changes(TaskTurn),
     AssetReview(String, AssetLane, Arc<ReviewItem>),
     Graph,
 }
@@ -140,6 +172,7 @@ impl View {
                 view: self.clone(),
                 task: id.to_owned(),
                 checked: None,
+                changes: None,
             })
         });
     }
@@ -207,6 +240,58 @@ impl View {
         .detach();
     }
 
+    fn open_changes(
+        &self, s: &mut StudioApp, studio: Arc<Studio>, turn: &TaskTurn,
+        cx: &mut Context<StudioApp>,
+    ) {
+        if !self.active(s, &turn.task) || !turn.current(&studio, &self.idea) {
+            return;
+        }
+        let Some(item) = s.nav.workflow_inspector.0.as_mut() else { return };
+        if item.changes.as_ref().is_some_and(|old| old.turn == *turn && old.note.is_none()) {
+            return;
+        }
+        let ticket = Arc::new(());
+        item.changes = Some(ChangesLookup { turn: turn.clone(), ticket: ticket.clone(), note: None });
+        let source = self.clone();
+        let lookup = turn.clone();
+        let job = s.backend.rt.spawn_blocking(move || {
+            studio_core::timeline::task_turn_diff_range(&studio.db, &source.idea, &lookup.task, &lookup.thread, &lookup.turn)
+        });
+        let source = self.clone();
+        let turn = turn.clone();
+        cx.spawn(async move |app, cx| {
+            let result = job.await;
+            let _ = app.update(cx, |s, cx| {
+                let valid = source.owner(s).is_some_and(|studio| {
+                    source.current(&studio) && turn.current(&studio, &source.idea)
+                }) && (!s.editor_visible() || s.editor_unobstructed());
+                let Some(item) = s.nav.workflow_inspector.0.as_mut() else { return };
+                let Some(current) = &mut item.changes else { return };
+                if !Arc::ptr_eq(&current.ticket, &ticket) {
+                    return;
+                }
+                if !valid || s.diff_review.is_some() {
+                    item.changes = None;
+                    cx.notify();
+                    return;
+                }
+                match result {
+                    Ok(Ok(Some((base, head)))) => {
+                        item.changes = None;
+                        let key = format!("task-turn:{}:{}", turn.thread, turn.turn);
+                        let title = format!("{} · last turn  {} → {}", turn.task,
+                            base.get(..8).unwrap_or(&base), head.get(..8).unwrap_or(&head));
+                        s.open_range_review(key, title, base, head, cx);
+                    }
+                    Ok(Ok(None)) => current.note = Some("No finished change snapshot for this turn"),
+                    _ => current.note = Some("Could not read this turn’s change snapshot. Try again."),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
     fn dispatch(
         &self,
         s: &mut StudioApp,
@@ -247,6 +332,7 @@ impl View {
                 s.open_workflow_thread(&studio, &self.idea, task, thread, w, cx);
             }
             Action::History(_, _) => return,
+            Action::Changes(turn) => self.open_changes(s, studio, turn, cx),
             Action::AssetReview(task, lane, shown) => {
                 let asset = shown.asset_id.as_deref().filter(|asset| {
                     self.active(s, task) && self.rows.dag.get(task).is_some_and(|node| {
@@ -442,10 +528,8 @@ impl View {
         } else {
             heading = heading.child(hint("Checking Git inputs…"));
         }
-        if let Some(thread) = rows
-            .iter()
-            .find(|(n, _, _)| n == task)
-            .and_then(|(_, thread, _)| thread.clone())
+        let row = rows.iter().find(|(node, _, _)| node == task);
+        if let Some(thread) = row.and_then(|(_, thread, _)| thread.clone())
             .filter(|id| !id.is_empty())
         {
             heading = heading.child(self.bind(
@@ -453,6 +537,21 @@ impl View {
                 Action::History(task.id.clone(), thread),
                 cx,
             ));
+        }
+        if let Some(turn) = row.and_then(TaskTurn::from_row) {
+            let lookup = item.changes.as_ref().filter(|lookup| lookup.turn == turn);
+            if lookup.is_some_and(|lookup| lookup.note.is_none()) {
+                heading = heading.child(hint("Finding recorded changes…"));
+            } else {
+                heading = heading.child(self.bind(
+                    button("task-changes", "Review last turn changes", ACCENT),
+                    Action::Changes(turn),
+                    cx,
+                ));
+                if let Some(note) = lookup.and_then(|lookup| lookup.note) {
+                    heading = heading.child(hint(note));
+                }
+            }
         }
         panel = panel.child(heading).child(hint(format!(
             "{}  ·  {}  ·  {} recorded failures",
