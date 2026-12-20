@@ -20,7 +20,7 @@ impl StudioApp {
         let scope_for_read = scope.clone();
         let refresh = button("soak-dock-refresh", "Read soak history", ACCENT).on_click(
             cx.listener(move |app, _, window, cx| {
-                if scope_for_read.current(app, window) {
+                if scope_for_read.current(app, window, cx) {
                     app.bind_soak();
                     app.soak_ui.loaded_ms = None;
                     app.refresh_soak(cx);
@@ -98,7 +98,8 @@ impl StudioApp {
         let scope_for_reset = scope.clone();
         let reset = button("soak-dock-all", "Full recording", MUTED).on_click(cx.listener(
             move |app, _, window, cx| {
-                if scope_for_reset.current(app, window) && selection.matches(&app.soak_ui.selection)
+                if scope_for_reset.current(app, window, cx)
+                    && selection.matches(&app.soak_ui.selection)
                 {
                     app.soak_ui.focused_finding = None;
                     cx.notify();
@@ -131,7 +132,7 @@ impl StudioApp {
                     )
                     .max_w_full()
                     .on_click(cx.listener(move |app, _, window, cx| {
-                        if scope.current(app, window)
+                        if scope.current(app, window, cx)
                             && selection.matches(&app.soak_ui.selection)
                             && app
                                 .soak_ui
