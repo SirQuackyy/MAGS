@@ -85,6 +85,7 @@ impl TimelineUi {
                     | "accessibility-preview-fixture"
                     | "level-sketch-preview-fixture"
                     | "ui-resolution-matrix-fixture"
+                    | "ui-screen-preview-fixture"
             )
         )
     }
