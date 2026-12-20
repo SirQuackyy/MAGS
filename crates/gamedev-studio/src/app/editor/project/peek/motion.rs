@@ -65,6 +65,7 @@ impl StudioApp {
         }
         let snapshot = snapshot.clone();
         let expected = expected.clone();
+        let notes = peek.motion_notes.for_model(expected.clone());
         let token = Arc::downgrade(&peek.request);
         let source = source.to_owned();
         let root = root.to_owned();
@@ -97,7 +98,7 @@ impl StudioApp {
                 if current {
                     match result {
                         Ok((files, sheets)) if same_file => {
-                            app.inspect_project_motion(files, sheets, cx);
+                            app.inspect_project_motion(files, sheets, notes, cx);
                         }
                         Err(error) if same_file => peek.motion = State::Unavailable(error.to_string()),
                         _ => peek.motion = State::Unavailable(

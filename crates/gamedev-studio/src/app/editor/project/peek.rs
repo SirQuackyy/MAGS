@@ -178,6 +178,9 @@ pub(super) struct Peek {
     handoff: pointer::Handoff,
     viewer: Option<Entity<AssetPreview>>,
     motion: motion::State,
+    // Only the selected Project asset owns these drafts. Never keep a
+    // renderer, decoded sheet or scratch directory alive for a note.
+    motion_notes: outputs::MotionNotes,
     pub(super) stamp: Option<Stamp>,
     pub(super) guid: Option<String>,
 }
@@ -635,6 +638,7 @@ impl Editor {
             handoff: Default::default(),
             viewer: None,
             motion: Default::default(),
+            motion_notes: Default::default(),
             stamp: None,
             guid: None,
         });
@@ -740,6 +744,7 @@ mod tests {
             handoff: Default::default(),
             viewer: None,
             motion: Default::default(),
+            motion_notes: Default::default(),
             stamp: None,
             guid: None,
         }

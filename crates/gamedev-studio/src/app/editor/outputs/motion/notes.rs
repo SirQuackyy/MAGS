@@ -9,6 +9,7 @@ struct Revision {
     file: usize,
     sha: String,
     geometry: [u8; 32],
+    model_sha: Option<String>,
 }
 
 impl Revision {
@@ -19,6 +20,7 @@ impl Revision {
             file,
             sha: sha.to_owned(),
             geometry,
+            model_sha: None,
         })
     }
 
@@ -27,14 +29,45 @@ impl Revision {
         let file = browser.files.iter().position(|item| item.same(chosen))?;
         let loaded = browser.loaded.as_ref()?;
         let layout = layout(browser, loaded.photo.as_ref()?)?;
-        Self::new(file, &loaded.sha, layout)
+        let mut revision = Self::new(file, &loaded.sha, layout)?;
+        revision
+            .model_sha
+            .clone_from(&browser.motion.notes.model_sha);
+        Some(revision)
     }
 }
 
 // Only the draft text and its identity can follow a Workflow event back
 // into Review. Every visit must still verify the receipt and decode the sheet.
 #[derive(Clone, Default)]
-pub(in crate::app) struct MotionNotes(Rc<std::cell::RefCell<Vec<Draft>>>);
+pub(in crate::app) struct MotionNotes {
+    drafts: Rc<std::cell::RefCell<Vec<Draft>>>,
+    model_sha: Option<String>,
+}
+
+impl MotionNotes {
+    pub(in crate::app::editor) fn for_model(&self, sha: String) -> Self {
+        Self {
+            drafts: self.drafts.clone(),
+            model_sha: Some(sha),
+        }
+    }
+}
+
+pub(super) fn markers(browser: &Browser) -> Vec<CellId> {
+    let drafts = browser.motion.notes.drafts.borrow();
+    if drafts.is_empty() {
+        return Vec::new();
+    }
+    let Some(revision) = Revision::current(browser) else {
+        return Vec::new();
+    };
+    drafts
+        .iter()
+        .filter(|n| n.revision == revision)
+        .map(|n| n.cell)
+        .collect()
+}
 
 struct Draft {
     revision: Revision,
@@ -44,7 +77,7 @@ struct Draft {
 
 fn reference(
     layout: &MotionLayout,
-    sha: &str,
+    revision: &Revision,
     (angle, sample): CellId,
     text: &str,
 ) -> Option<String> {
@@ -56,7 +89,16 @@ fn reference(
         sample + 1,
         layout.times_s[sample]
     );
-    Some(format!("{heading}\nSheet SHA-256 {sha}\n{}", text.trim()))
+    let model = revision
+        .model_sha
+        .as_ref()
+        .map(|sha| format!("GLB SHA-256 {sha}\n"))
+        .unwrap_or_default();
+    Some(format!(
+        "{heading}\n{model}Sheet SHA-256 {}\n{}",
+        revision.sha,
+        text.trim()
+    ))
 }
 
 pub(super) fn controls(
@@ -67,7 +109,7 @@ pub(super) fn controls(
     let revision = Revision::current(browser)?;
     let motion = &browser.motion;
     let selected = motion.selection;
-    let notes = motion.notes.0.borrow();
+    let notes = motion.notes.drafts.borrow();
     let mut matching = notes.iter().filter(|n| n.revision == revision);
     let active = matching.clone().find(|n| Some(n.cell) == selected);
     let mut bar = row().h(px(32.)).px_1().gap_1().flex_none();
@@ -95,7 +137,7 @@ pub(super) fn controls(
                             }
                             let layout = &browser.motion.layouts[identity.file];
                             if let Some(text) =
-                                reference(layout, &identity.sha, cell, &input.read(cx).text)
+                                reference(layout, &identity, cell, &input.read(cx).text)
                             {
                                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                             }
@@ -118,7 +160,7 @@ pub(super) fn controls(
                         || Revision::current(b).as_ref() != Some(&identity)
                         || b.motion
                             .notes
-                            .0
+                            .drafts
                             .borrow()
                             .iter()
                             .any(|n| n.revision == identity && n.cell == cell)
@@ -128,7 +170,7 @@ pub(super) fn controls(
                     let input =
                         cx.new(|cx| TextInput::new(cx, "Session note for this pose…", false));
                     window.focus(&input.read(cx).focus_handle(), cx);
-                    b.motion.notes.0.borrow_mut().push(Draft {
+                    b.motion.notes.drafts.borrow_mut().push(Draft {
                         revision: identity.clone(),
                         cell,
                         input,
@@ -190,13 +232,22 @@ mod tests {
         let marker = Revision::new(0, "abc", &layout).unwrap();
         assert!(Revision::new(1, "abc", &layout).unwrap() != marker);
         assert!(Revision::new(0, "def", &layout).unwrap() != marker);
-        let note = reference(&layout, "abc", (0, 1), "  Foot slides  ").unwrap();
+        let note = reference(&layout, &marker, (0, 1), "  Foot slides  ").unwrap();
+        let mut model = marker.clone();
+        model.model_sha = Some("model-a".into());
+        let exported = reference(&layout, &model, (0, 1), "Foot slides").unwrap();
+        assert!(exported.contains("GLB SHA-256 model-a\nSheet SHA-256 abc"));
+        let other = Revision {
+            model_sha: Some("model-b".into()),
+            ..model.clone()
+        };
+        assert!(other != model && marker != model);
         assert_eq!(
             note,
             "Walk · side · sample 2 · 0.500 s\nSheet SHA-256 abc\nFoot slides"
         );
-        assert!(reference(&layout, "abc", (0, 0), "Foot slides").unwrap() != note);
-        assert!(reference(&layout, "abc", (0, 2), "Foot slides").is_none());
+        assert!(reference(&layout, &marker, (0, 0), "Foot slides").unwrap() != note);
+        assert!(reference(&layout, &marker, (0, 2), "Foot slides").is_none());
         layout.angles[0] = "front".into();
         assert!(Revision::new(0, "abc", &layout).unwrap() != marker);
     }
@@ -211,7 +262,7 @@ impl StudioApp {
         browser
             .motion
             .notes
-            .0
+            .drafts
             .borrow()
             .iter()
             .find(|n| n.revision == revision && n.cell == cell)

@@ -3951,6 +3951,7 @@ impl StudioApp {
         &mut self,
         files: tempfile::TempDir,
         sheets: Vec<(studio_core::tool_preview::Asset, studio_core::tool_preview::MotionLayout)>,
+        notes: MotionNotes,
         cx: &mut Context<Self>,
     ) {
         let Some(root) = self.output_root() else { return };
@@ -3966,7 +3967,7 @@ impl StudioApp {
         let Some(first) = list.first().cloned() else { return };
         self.open_tool_set(root, list, first, cx);
         self.editor.outputs.local_motion_files = Some(files);
-        self.set_saved_motion_layouts(layouts, MotionNotes::default(), cx);
+        self.set_saved_motion_layouts(layouts, notes, cx);
     }
 
     pub(in crate::app) fn set_output_atlas(

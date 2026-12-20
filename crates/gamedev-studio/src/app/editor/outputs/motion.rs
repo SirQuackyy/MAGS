@@ -248,6 +248,7 @@ pub(super) fn view(
     let layout = layout(browser, photo)?;
     let selected = browser.motion.selection;
     let (angle, sample) = selected.unwrap_or_default();
+    let marks = notes::markers(browser);
     let button = |id: &'static str, name: String, next, active, cx: &mut Context<StudioApp>| {
         let action = tool(id, name, active)
             .flex_none()
@@ -279,7 +280,11 @@ pub(super) fn view(
             } else {
                 "angle"
             },
-            name.clone(),
+            if marks.iter().any(|&(a, _)| a == index) {
+                format!("• {name}")
+            } else {
+                name.clone()
+            },
             Some((index, sample)),
             selected.is_some() && index == angle,
             cx,
@@ -299,7 +304,11 @@ pub(super) fn view(
                 } else {
                     "sample"
                 },
-                format!("{time:.3} s"),
+                if marks.contains(&(angle, index)) {
+                    format!("• {time:.3} s")
+                } else {
+                    format!("{time:.3} s")
+                },
                 Some((angle, index)),
                 selected.is_some() && index == sample,
                 cx,
