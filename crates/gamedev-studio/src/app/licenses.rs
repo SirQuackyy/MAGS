@@ -242,7 +242,7 @@ impl StudioApp {
         review: &Arc<CreditReview>,
         cx: &Context<Self>,
         change: F,
-    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static + use<F>
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static + use<'_, F>
     where
         F: Fn(&mut Self, &mut Context<Self>) + 'static,
     {
