@@ -234,11 +234,14 @@ impl StudioApp {
                     {
                         return;
                     }
+                    // Return focus to the editor before the project card leaves the focus tree.
                     if loaded {
-                        if !ticket
+                        if ticket
                             .as_ref()
                             .is_some_and(|t| app.backend.switch_loaded(t))
                         {
+                            w.focus(&app.focus, cx);
+                        } else {
                             app.backend.log(
                                 Level::Warn,
                                 "workspace",
@@ -253,6 +256,7 @@ impl StudioApp {
                             eprintln!("MAGS_THREAD_FAILED unexpected project open");
                             return;
                         }
+                        w.focus(&app.focus, cx);
                         app.workspace_switch(dest.clone(), cx);
                     }
                 };
