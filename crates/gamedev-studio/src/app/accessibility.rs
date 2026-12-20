@@ -3,10 +3,10 @@
 //! Editor has the project open), preview the screenshot under four colour-vision
 //! deficiencies, and write `Docs/ACCESSIBILITY.md` on request.
 
-use super::StudioApp;
+use super::{editor::PreviewScope, StudioApp, Tab};
 use crate::widgets::{button, chip, primary, theme::*};
 use anyhow::{Context as _, Result};
-use gpui::{div, img, prelude::*, px, rgb, Context, ObjectFit, PathPromptOptions, RenderImage, SharedString};
+use gpui::{div, img, prelude::*, px, rgb, Context, Div, ObjectFit, PathPromptOptions, RenderImage, SharedString};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
@@ -18,7 +18,7 @@ use studio_media::a11y_audit::{AuditReport, Severity};
 
 #[derive(Default)]
 pub struct A11yUi {
-    project: Option<Weak<Studio>>,
+    project: Option<(Weak<Studio>, u64)>,
     simulation: usize,
     pub running: bool,
     pub flash_test: bool,
@@ -28,6 +28,14 @@ pub struct A11yUi {
     pub outcome: Option<Arc<AuditOutcome>>,
     pub error: Option<String>,
     pub written: Option<String>,
+}
+
+impl A11yUi {
+    fn owns_project(&self, studio: &Arc<Studio>, generation: u64) -> bool {
+        self.project.as_ref().is_some_and(|(project, opened)| {
+            *opened == generation && project.ptr_eq(&Arc::downgrade(studio))
+        })
+    }
 }
 
 pub struct AuditOutcome {
@@ -148,10 +156,75 @@ fn sev_color(s: Severity) -> u32 {
 
 impl StudioApp {
     fn a11y_sync_project(&mut self, studio: &Arc<Studio>) {
-        let project = Arc::downgrade(studio);
-        if !self.a11y.project.as_ref().is_some_and(|p| p.ptr_eq(&project)) {
-            self.a11y = A11yUi { project: Some(project), ..Default::default() };
+        let generation = self.backend.project_generation();
+        if !self.a11y.owns_project(studio, generation) {
+            self.a11y = A11yUi { project: Some((Arc::downgrade(studio), generation)), ..Default::default() };
         }
+    }
+
+    fn a11y_project_current(&self) -> bool {
+        self.backend.studio().is_some_and(|studio| self.a11y.owns_project(&studio, self.backend.project_generation()))
+    }
+
+    pub(in crate::app) fn accessibility_dock_preview(&self, scope: &PreviewScope, cx: &mut Context<Self>) -> Div {
+        let panel = div().flex().flex_col().gap_2().text_xs();
+        if !self.a11y_project_current() {
+            return panel.text_color(rgb(MUTED)).child("Open Accessibility to audit this project.");
+        }
+        let Some(outcome) = &self.a11y.outcome else {
+            return panel.text_color(rgb(MUTED)).child(if self.a11y.running {
+                "Audit in progress…"
+            } else if self.a11y.error.is_some() {
+                "Audit failed. Open Accessibility for details."
+            } else {
+                "Run an audit in Accessibility to see its results here."
+            });
+        };
+        let counts = &outcome.report.counts;
+        let panel = panel
+            .child(div().text_color(rgb(TEXT)).child(if outcome.live { "Audit with Unity attached" } else { "Static audit results" }))
+            .child(div().flex().flex_wrap().gap_1()
+                .child(chip(format!("{} errors", counts.errors), if counts.errors > 0 { ERR } else { OK }))
+                .child(chip(format!("{} warnings", counts.warnings), if counts.warnings > 0 { WARN } else { OK }))
+                .child(chip(format!("{} notes", counts.info), MUTED)));
+        if outcome.cvd.is_some() {
+            panel.child(self.a11y_vision_preview(outcome, Some(scope), cx))
+        } else {
+            panel.child(div().text_color(rgb(MUTED)).child("This audit has no screenshot. Choose one in Accessibility to compare color vision."))
+        }
+    }
+
+    fn a11y_vision_preview(&self, outcome: &Arc<AuditOutcome>, scope: Option<&PreviewScope>, cx: &mut Context<Self>) -> Div {
+        let panel = div().flex().flex_col().gap_1();
+        let Some(vision) = &outcome.cvd else { return panel };
+        let selection = self.a11y.simulation;
+        let height = if scope.is_some() { 126. } else { 180. };
+        let comparison = |label: &str, image: &Arc<RenderImage>| {
+            div().flex_1().min_w_0().flex().flex_col().gap_1().bg(rgb(PANEL2)).p_2().rounded_md()
+                .child(div().text_xs().text_color(rgb(TEXT)).truncate().child(label.to_owned()))
+                .child(img(image.clone()).w_full().h(px(height)).object_fit(ObjectFit::Contain))
+        };
+        let option_id = if scope.is_some() { "a11y-dock-cvd" } else { "a11y-cvd" };
+        let choices = div().flex().flex_wrap().gap_1().children(Cvd::ALL.into_iter().enumerate().map(|(i, cvd)| {
+            let scope = scope.cloned();
+            let shown = Arc::downgrade(outcome);
+            button((option_id, i as u64), cvd.label(), if i == selection { ACCENT } else { MUTED })
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    let visible = scope.as_ref().map_or(this.tab == Tab::Accessibility, |scope| scope.current(this, w, cx));
+                    if visible && this.a11y_project_current()
+                        && this.a11y.outcome.as_ref().is_some_and(|current| shown.ptr_eq(&Arc::downgrade(current)))
+                    {
+                        this.a11y.simulation = i;
+                        cx.notify();
+                    }
+                }))
+        }));
+        panel
+            .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} · Machado simulation at full severity", vision.image_source)))
+            .child(choices)
+            .child(div().flex().gap_2()
+                .child(comparison("Original", &vision.original))
+                .child(comparison(Cvd::ALL[selection].label(), &vision.simulations[selection])))
     }
 
     fn start_a11y_audit(&mut self, cx: &mut Context<Self>) {
@@ -160,7 +233,7 @@ impl StudioApp {
         if self.a11y.running {
             return;
         }
-        let studio = Arc::downgrade(&s);
+        let generation = self.backend.project_generation();
         self.a11y.running = true;
         self.a11y.outcome = None;
         self.a11y.error = None;
@@ -171,7 +244,7 @@ impl StudioApp {
         cx.spawn(async move |this, cx| {
             let r = h.await.map_err(|e| anyhow::anyhow!("worker failed: {e}")).and_then(|r| r);
             let _ = this.update(cx, |app, cx| {
-                if !app.backend.studio().is_some_and(|active| studio.ptr_eq(&Arc::downgrade(&active))) {
+                if app.backend.project_generation() != generation || !app.a11y_project_current() {
                     return;
                 }
                 app.a11y.running = false;
@@ -192,16 +265,15 @@ impl StudioApp {
         if self.a11y.running {
             return;
         }
-        let studio = Arc::downgrade(&s);
+        let generation = self.backend.project_generation();
         let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Select a screenshot (PNG/JPG)".into()) });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await {
                 if let Some(p) = paths.into_iter().next() {
                     let _ = this.update(cx, |app, cx| {
-                        if !app.backend.studio().is_some_and(|active| studio.ptr_eq(&Arc::downgrade(&active))) {
+                        if app.backend.project_generation() != generation || !app.a11y_project_current() {
                             return;
                         }
-                        app.a11y_sync_project(&s);
                         if app.a11y.running {
                             return;
                         }
@@ -224,7 +296,6 @@ impl StudioApp {
         self.a11y_sync_project(&studio);
         let root = studio.paths.root.clone();
         let online = UnityBridge::new(&root, None).is_online();
-        let project = Arc::downgrade(&studio);
         let ui = &self.a11y;
         let mut body = div().flex().flex_col().gap_2();
         body = body
@@ -270,6 +341,7 @@ impl StudioApp {
         let Some(o) = ui.outcome.clone() else {
             return body.into_any_element();
         };
+        let shown = Arc::downgrade(&o);
         let r = &o.report;
         body = body.child(
             div()
@@ -280,10 +352,10 @@ impl StudioApp {
                 .child(chip(format!("{} warning(s)", r.counts.warnings), if r.counts.warnings > 0 { WARN } else { OK }))
                 .child(chip(format!("{} note(s)", r.counts.info), MUTED))
                 .child(button("a11y-write", "Write Docs/ACCESSIBILITY.md", ACCENT).on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.backend.studio().is_some_and(|active| project.ptr_eq(&Arc::downgrade(&active))) {
+                    if !this.a11y_project_current() {
                         return;
                     }
-                    let Some(o) = this.a11y.outcome.clone() else { return };
+                    let Some(o) = shown.upgrade().filter(|o| this.a11y.outcome.as_ref().is_some_and(|current| Arc::ptr_eq(o, current))) else { return };
                     this.a11y.written = Some(match write_report(&root, &o.report) {
                         Ok(p) => format!("wrote {}", p.display()),
                         Err(e) => format!("could not write the report: {e:#}"),
@@ -311,26 +383,10 @@ impl StudioApp {
         }
         body = body.child(desk.heading("Checks", "Checks")).child(checks);
 
-        if let Some(vision) = &o.cvd {
-            let comparison = |label: &str, image: &Arc<RenderImage>| {
-                div().flex_1().min_w_0().flex().flex_col().gap_1().bg(rgb(PANEL2)).p_2().rounded_md()
-                    .child(div().text_xs().text_color(rgb(TEXT)).child(label.to_owned()))
-                    .child(img(image.clone()).w_full().h(px(180.)).object_fit(ObjectFit::Contain))
-            };
-            let choices = div().flex().flex_wrap().gap_1().children(Cvd::ALL.into_iter().enumerate().map(|(i, cvd)| {
-                button(("a11y-cvd", i as u64), cvd.label(), if i == ui.simulation { ACCENT } else { MUTED })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.a11y.simulation = i;
-                        cx.notify();
-                    }))
-            }));
+        if o.cvd.is_some() {
             body = body
                 .child(desk.heading("Color vision", "Color vision comparison"))
-                .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} · Machado simulation at full severity", vision.image_source)))
-                .child(choices)
-                .child(div().flex().gap_2()
-                    .child(comparison("Original", &vision.original))
-                    .child(comparison(Cvd::ALL[ui.simulation].label(), &vision.simulations[ui.simulation])));
+                .child(self.a11y_vision_preview(&o, None, cx));
         }
         if let Some(fl) = &r.flash {
             body = body.child(desk.heading("Flashing", "FLASHING")).child(div().text_xs().text_color(rgb(if fl.fail { ERR } else { OK })).child(format!(
