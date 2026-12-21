@@ -14,7 +14,9 @@
 
 use crate::Ctx;
 use anyhow::{bail, Context, Result};
+use base64::Engine as _;
 use serde_json::{json, Value};
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 use studio_core::Role;
@@ -137,6 +139,9 @@ async fn audit(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
 
     let root = ctx.worktree.clone();
     let previews = ctx.previews_dir("a11y");
+    let project = ctx.project.clone();
+    let idea = ctx.idea.clone();
+    let role = ctx.role;
     let min_font = a.get("minFontPx").and_then(Value::as_f64).map(|v| v as f32);
     let shot2 = shot.clone();
     let (report, sheet) = tokio::task::spawn_blocking(move || -> Result<_> {
@@ -157,9 +162,15 @@ async fn audit(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
         let sheet = match &img {
             Some(i) => {
                 std::fs::create_dir_all(&previews)?;
-                let p = previews.join(format!("cvd-{}.png", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)));
-                studio_media::a11y::cvd_sheet(i, 640).save(&p)?;
-                Some(p)
+                let sheet = studio_media::a11y::cvd_sheet(i, 640);
+                let png = studio_media::exposure::encode_png(sheet.width(), sheet.height(), sheet.into_raw())?;
+                let mut file = tempfile::Builder::new().prefix("cvd-").suffix(".png").tempfile_in(&previews)?;
+                file.write_all(&png)?;
+                let (_, path) = file.keep()?;
+                let receipt = idea.as_deref().map(|idea| {
+                    studio_core::tool_preview::write_accessibility_preview(&project, &root, idea, role, &png)
+                });
+                Some((path, png, receipt))
             }
             None => None,
         };
@@ -195,10 +206,21 @@ async fn audit(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
         "written": written,
         "notes": notes,
     });
-    if let Some(p) = sheet {
+    if let Some((p, png, receipt)) = sheet {
         v["cvdSheet"] = json!(p.to_string_lossy().replace('\\', "/"));
         v["cvdSheetLayout"] = json!("2 columns: original | protanopia / deuteranopia | tritanopia / achromatopsia");
-        v["__image"] = json!(p.to_string_lossy());
+        v["__image_inline"] = json!({
+            "data": base64::engine::general_purpose::STANDARD.encode(png),
+            "mimeType": "image/png",
+        });
+        match receipt {
+            Some(Ok(receipt)) => v["previewReceipt"] = json!(receipt),
+            Some(Err(error)) => {
+                tracing::warn!(%error, "Could not save the color vision comparison");
+                v["previewStatus"] = json!("The comparison was generated but could not be saved for Review.");
+            }
+            None => {}
+        }
     }
     v["next"] = json!("Fix errors first (contrast < 3:1, text < 12 px, flashing), then warnings. Missing rebinding screen: ask the Unity Systems agent to run input_rebind_ui_create.");
     Ok(v)

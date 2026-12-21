@@ -3,15 +3,25 @@
 //! the audit can't identify, and "Write files" → Docs/LICENSES.md, Docs/CREDITS.md and the
 //! credits JSON the `credits` starter kit shows in game.
 
-use super::StudioApp;
+use super::{StudioApp, Tab, editor::{OutputScope, PreviewScope}};
 use crate::widgets::{button, chip, primary, theme::*, TextInput};
-use gpui::{div, prelude::*, px, rgb, Context, Entity, SharedString};
-use std::sync::Arc;
+use gpui::{App, ClickEvent, Context, Div, Entity, SharedString, Window, div, prelude::*, px, rgb};
+use std::sync::{Arc, Weak};
+use studio_core::engine::Studio;
 use studio_core::events::Level;
-use studio_core::licenses::{self, Audit, Declared, ItemKind, License, LicenseSettings, Severity};
+use studio_core::licenses::{self, Audit, CreditReview, Declared, ItemKind, License, LicenseSettings, Severity};
 
 pub(super) struct LicensesUi {
+    owner: Option<Weak<Studio>>,
+    project_generation: u64,
     audit: Option<Arc<Audit>>,
+    review: Option<Arc<CreditReview>>,
+    credit_file: usize,
+    credit_page: usize,
+    show_current: bool,
+    writing: bool,
+    receipt: Option<String>,
+    credit_error: Option<String>,
     running: bool,
     error: Option<String>,
     kind: Option<ItemKind>,
@@ -29,7 +39,16 @@ impl LicensesUi {
     pub fn new(cx: &mut Context<StudioApp>) -> Self {
         let input = |cx: &mut Context<StudioApp>, p: &str| cx.new(|cx| TextInput::new(cx, p, false));
         Self {
+            owner: None,
+            project_generation: 0,
             audit: None,
+            review: None,
+            credit_file: 0,
+            credit_page: 0,
+            show_current: false,
+            writing: false,
+            receipt: None,
+            credit_error: None,
             running: false,
             error: None,
             kind: None,
@@ -64,17 +83,36 @@ fn license_color(l: License) -> u32 {
 impl StudioApp {
     fn licenses_run(&mut self, cx: &mut Context<Self>) {
         let Some(s) = self.backend.studio() else { return };
-        if self.licenses.running {
+        if self.licenses.running || self.licenses.writing {
             return;
         }
         self.licenses.running = true;
         self.licenses.error = None;
+        self.licenses.review = None;
+        self.licenses.receipt = None;
+        self.licenses.credit_error = None;
+        let owner = Arc::downgrade(&s);
+        let generation = self.licenses.project_generation;
         cx.spawn(async move |this, cx| {
-            let a = cx.background_executor().spawn(async move { s.license_audit() }).await;
+            let (audit, review) = cx.background_executor().spawn(async move {
+                let settings = s.license_settings();
+                let audit = licenses::audit(&s.paths.root, &settings);
+                let review = s.license_review(&audit, &settings).map_err(|e| format!("{e:#}"));
+                (audit, review)
+            }).await;
             let _ = this.update(cx, |app, cx| {
+                if app.backend.project_generation() != generation
+                    || !app.backend.studio().is_some_and(|s| owner.ptr_eq(&Arc::downgrade(&s)))
+                {
+                    return;
+                }
                 app.licenses.running = false;
-                app.backend.log(Level::Info, "licenses", a.summary());
-                app.licenses.audit = Some(Arc::new(a));
+                app.backend.log(Level::Info, "licenses", audit.summary());
+                app.licenses.audit = Some(Arc::new(audit));
+                match review {
+                    Ok(review) => app.licenses.review = Some(Arc::new(review)),
+                    Err(error) => app.licenses.credit_error = Some(error),
+                }
                 cx.notify();
             });
         })
@@ -84,6 +122,12 @@ impl StudioApp {
 
     fn licenses_settings_change(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut LicenseSettings)) {
         let Some(s) = self.backend.studio() else { return };
+        if self.licenses.running || self.licenses.writing
+            || self.licenses.project_generation != self.backend.project_generation()
+            || !self.licenses.owner.as_ref().is_some_and(|owner| owner.ptr_eq(&Arc::downgrade(&s)))
+        {
+            return;
+        }
         let mut st = s.license_settings();
         f(&mut st);
         match s.license_save(&st) {
@@ -94,6 +138,9 @@ impl StudioApp {
     }
 
     fn licenses_declare(&mut self, cx: &mut Context<Self>) {
+        if self.licenses.running || self.licenses.writing {
+            return;
+        }
         let read = |e: &Entity<TextInput>, cx: &Context<Self>| e.read(cx).text.trim().to_owned();
         let d = Declared { name: read(&self.licenses.d_name, cx), path: read(&self.licenses.d_path, cx), license: read(&self.licenses.d_license, cx), url: read(&self.licenses.d_url, cx), author: read(&self.licenses.d_author, cx), notes: String::new() };
         if d.name.is_empty() || License::parse_id(&d.license).is_none() {
@@ -111,11 +158,57 @@ impl StudioApp {
     }
 
     fn licenses_write(&mut self, cx: &mut Context<Self>) {
-        let (Some(s), Some(a)) = (self.backend.studio(), self.licenses.audit.clone()) else { return };
-        match s.license_write_outputs(&a) {
-            Ok(files) => self.backend.log(Level::Info, "licenses", format!("wrote {} — commit them with your next save point", files.join(", "))),
-            Err(e) => self.licenses.error = Some(format!("{e:#}")),
+        let (Some(s), Some(review)) = (self.backend.studio(), self.licenses.review.clone()) else { return };
+        let owner = Arc::downgrade(&s);
+        if self.licenses.running || self.licenses.writing
+            || self.licenses.project_generation != self.backend.project_generation()
+            || !self.licenses.owner.as_ref().is_some_and(|selected| selected.ptr_eq(&owner))
+        {
+            return;
         }
+        let generation = self.licenses.project_generation;
+        self.licenses.writing = true;
+        self.licenses.credit_error = None;
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move {
+                let paths = s.license_apply_review(&review).map_err(|e| format!("{e:#}"))?;
+                let settings = s.license_settings();
+                let audit = licenses::audit(&s.paths.root, &settings);
+                let current = s.license_review(&audit, &settings).map_err(|e| format!("{e:#}"));
+                Ok::<_, String>((paths, audit, current))
+            }).await;
+            let _ = this.update(cx, |app, cx| {
+                if app.backend.project_generation() != generation
+                    || !app.backend.studio().is_some_and(|s| owner.ptr_eq(&Arc::downgrade(&s)))
+                {
+                    return;
+                }
+                app.licenses.writing = false;
+                match result {
+                    Ok((files, audit, current)) => {
+                        app.licenses.audit = Some(Arc::new(audit));
+                        app.licenses.review = match current {
+                            Ok(review) => Some(Arc::new(review)),
+                            Err(error) => {
+                                app.licenses.credit_error = Some(error);
+                                None
+                            }
+                        };
+                        app.licenses.receipt = Some(if files.is_empty() {
+                            "Credits already match the reviewed files.".into()
+                        } else {
+                            format!("Wrote {}. Include them in your next save point.", files.join(", "))
+                        });
+                    }
+                    Err(error) => {
+                        app.licenses.review = None;
+                        app.licenses.credit_error = Some(error);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -131,11 +224,79 @@ impl StudioApp {
         }
     }
 
+    fn bind_licenses(&mut self, studio: &Arc<Studio>, cx: &mut Context<Self>) {
+        let owner = Arc::downgrade(studio);
+        let generation = self.backend.project_generation();
+        if self.licenses.project_generation != generation
+            || !self.licenses.owner.as_ref().is_some_and(|previous| previous.ptr_eq(&owner))
+        {
+            self.licenses = LicensesUi::new(cx);
+            self.licenses.owner = Some(owner);
+            self.licenses.project_generation = generation;
+        }
+    }
+
+    fn credit_review_click<F>(
+        &self,
+        dock: Option<&PreviewScope>,
+        review: &Arc<CreditReview>,
+        cx: &Context<Self>,
+        change: F,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static + use<F>
+    where
+        F: Fn(&mut Self, &mut Context<Self>) + 'static,
+    {
+        let scope = OutputScope::capture(self);
+        let dock = dock.cloned();
+        let review = Arc::downgrade(review);
+        let app = cx.weak_entity();
+        move |_, window, cx| {
+            let _ = app.update(cx, |app, cx| {
+                let visible = match &dock {
+                    Some(scope) => scope.current(app, window, cx),
+                    None => app.tab == Tab::Licenses && window.is_window_active(),
+                };
+                if visible
+                    && scope.as_ref().is_some_and(|scope| scope.current(app))
+                    && app.licenses.review.as_ref().is_some_and(|active| review.ptr_eq(&Arc::downgrade(active)))
+                {
+                    change(app, cx);
+                    cx.notify();
+                }
+            });
+        }
+    }
+
+    pub(in crate::app) fn licenses_dock_preview(&self, scope: &PreviewScope, cx: &Context<Self>) -> Div {
+        let panel = div().flex().flex_col().gap_2().text_xs();
+        let owns = self.licenses.project_generation == self.backend.project_generation()
+            && self.backend.studio().is_some_and(|studio| {
+                self.licenses.owner.as_ref().is_some_and(|owner| owner.ptr_eq(&Arc::downgrade(&studio)))
+            });
+        if owns && (self.licenses.review.is_some() || self.licenses.running || self.licenses.writing) {
+            return panel.child(self.licenses_credit_preview(Some(scope), cx));
+        }
+        let scope = scope.clone();
+        panel.child(div().child(button("lic-dock-scan", "Scan for credits", ACCENT)
+            .on_click(cx.listener(move |app, _, window, cx| {
+                if scope.current(app, window, cx) {
+                    if let Some(studio) = app.backend.studio() {
+                        app.bind_licenses(&studio, cx);
+                        app.licenses_run(cx);
+                    }
+                }
+            }))))
+            .when(owns && self.licenses.credit_error.is_some(), |panel| {
+                panel.child(div().text_color(rgb(ERR)).child(self.licenses.credit_error.clone().unwrap_or_default()))
+            })
+    }
+
     pub(super) fn licenses_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let desk = self.nav.sections.clone();
         let Some(studio) = self.backend.studio() else {
             return div().text_xs().text_color(rgb(MUTED)).child("Open a Unity project first (Setup tab).").into_any_element();
         };
+        self.bind_licenses(&studio, cx);
         if self.licenses.audit.is_none() && !self.licenses.running && self.licenses.error.is_none() {
             self.licenses_run(cx);
         }
@@ -143,7 +304,7 @@ impl StudioApp {
         let ui = &self.licenses;
         let mut col = div().flex().flex_col().gap_2();
         col = col.child(div().text_xs().text_color(rgb(MUTED)).child(
-            "Everything third-party in your game and the license it ships under — Unity / git / NuGet packages, asset-library downloads, AI-generated assets, fonts and imported asset packs. Fix the red and yellow items before you ship; \"Write files\" produces Docs/LICENSES.md, Docs/CREDITS.md and the in-game credits list. Not legal advice — check anything important with the license text.",
+            "Everything third-party in your game and the license it ships under — Unity / git / NuGet packages, asset-library downloads, AI-generated assets, fonts and imported asset packs. Fix the red and yellow items before you ship; \"Write previewed files\" produces Docs/LICENSES.md, Docs/CREDITS.md and the in-game credits list. Not legal advice — check anything important with the license text.",
         ));
         col = col.child(
             div()
@@ -183,7 +344,7 @@ impl StudioApp {
         let problems: Vec<&licenses::Issue> = a.issues.iter().filter(|i| i.severity != Severity::Info).collect();
         col = col.child(desk.heading("Issues", format!("NEEDS ATTENTION ({})", problems.len())));
         if problems.is_empty() {
-            col = col.child(div().text_xs().text_color(rgb(OK)).child("Nothing blocks shipping. Attribution notes below are covered by the generated credits."));
+            col = col.child(div().text_xs().text_color(rgb(OK)).child("The scan found no errors or warnings. Review the attribution in Credits."));
         }
         for i in problems.iter().take(80) {
             col = col.child(
@@ -284,24 +445,94 @@ impl StudioApp {
         }
 
         // ---------------------------------------------------------------- outputs
-        col = col
-            .child(desk.heading("Credits", "Credits"))
-            .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
-                "Write files: {}, {} (hand-written text outside the generated block is kept) and {} for the in-game credits screen.",
-                licenses::LICENSES_MD,
-                licenses::CREDITS_MD,
-                licenses::CREDITS_JSON
-            )))
-            .child(
-                div()
-                    .flex()
-                    .gap_1()
-                    .child(primary("lic-write", "Write files", OK).on_click(cx.listener(|this, _, _, cx| this.licenses_write(cx))))
-                    .child(button("lic-kit", "Install credits screen (starter kit)", ACCENT).on_click(cx.listener(|this, _, _, cx| {
-                        this.licenses_install_kit();
-                        cx.notify();
-                    }))),
-            );
+        col = col.child(desk.heading("Credits", "Credits"));
+        col = col.child(self.licenses_credit_preview(None, cx));
+        col = col.child(button("lic-kit", "Install credits screen (starter kit)", ACCENT).on_click(cx.listener(|app, _, _, cx| {
+            app.licenses_install_kit();
+            cx.notify();
+        })));
         col.into_any_element()
+    }
+
+    fn licenses_credit_preview(&self, dock: Option<&PreviewScope>, cx: &Context<Self>) -> Div {
+        let ui = &self.licenses;
+        let mut col = div().flex().flex_col().gap_2();
+        if ui.running {
+            return col.child(div().text_xs().text_color(rgb(MUTED)).child("Scanning licenses and credits…"));
+        }
+        if let Some(error) = &ui.credit_error {
+            col = col.child(div().text_xs().text_color(rgb(ERR)).child(error.clone()));
+        }
+        if let Some(receipt) = &ui.receipt {
+            col = col.child(div().text_xs().text_color(rgb(OK)).child(receipt.clone()));
+        }
+        if let Some(review) = &ui.review {
+            let mut tabs = div().flex().flex_wrap().gap_1();
+            for (index, file) in review.files().iter().enumerate() {
+                let name = file.path.rsplit('/').next().unwrap_or(file.path);
+                let status = if file.current.is_none() { "New" } else if file.changed() { "Changed" } else { "Current" };
+                tabs = tabs.child(button(
+                    SharedString::from(format!("lic-out-{index}")),
+                    format!("{name} · {status}"),
+                    if ui.credit_file == index { ACCENT } else { MUTED },
+                ).on_click(self.credit_review_click(dock, review, cx, move |app, _| {
+                    app.licenses.credit_file = index;
+                    app.licenses.credit_page = 0;
+                })));
+            }
+            let file = &review.files()[ui.credit_file];
+            let text = if ui.show_current {
+                file.current.as_deref().unwrap_or("This file does not exist yet.")
+            } else {
+                &file.proposed
+            };
+            const PAGE_LINES: usize = 160;
+            let page_count = text.lines().count().div_ceil(PAGE_LINES).max(1);
+            let page = ui.credit_page.min(page_count - 1);
+            let lines = text.lines().skip(page * PAGE_LINES).take(PAGE_LINES).map(|line| {
+                div().child(if line.is_empty() { " ".into() } else { line.to_owned() })
+            });
+            col = col
+                .child(tabs)
+                .child(div().flex().flex_wrap().gap_1().items_center()
+                    .child(button("lic-current", "Current file", if ui.show_current { ACCENT } else { MUTED }).on_click(self.credit_review_click(dock, review, cx, |app, _| {
+                        app.licenses.show_current = true;
+                        app.licenses.credit_page = 0;
+                    })))
+                    .child(button("lic-proposed", "Proposed file", if ui.show_current { MUTED } else { ACCENT }).on_click(self.credit_review_click(dock, review, cx, |app, _| {
+                        app.licenses.show_current = false;
+                        app.licenses.credit_page = 0;
+                    }))))
+                .child(div().text_xs().text_color(rgb(MUTED)).child(file.path))
+                .child(div().id("lic-credit-code").max_h(px(260.)).overflow_y_scroll().p_2().bg(rgb(PANEL2))
+                    .text_xs().font_family(MONO).children(lines));
+            if page_count > 1 {
+                let mut pages = div().flex().gap_1().items_center()
+                    .child(chip(format!("Page {} of {page_count}", page + 1), MUTED));
+                if page > 0 {
+                    pages = pages.child(button("lic-prev-page", "Previous", MUTED)
+                        .on_click(self.credit_review_click(dock, review, cx, move |app, _| {
+                            app.licenses.credit_page = page - 1;
+                        })));
+                }
+                if page + 1 < page_count {
+                    pages = pages.child(button("lic-next-page", "Next", ACCENT)
+                        .on_click(self.credit_review_click(dock, review, cx, move |app, _| {
+                            app.licenses.credit_page = page + 1;
+                        })));
+                }
+                col = col.child(pages);
+            }
+            if ui.writing {
+                col = col.child(div().text_xs().text_color(rgb(MUTED)).child("Checking the audit and writing credits…"));
+            } else if dock.is_none() && review.files().iter().any(licenses::CreditFile::changed) {
+                col = col.child(primary("lic-write", "Write previewed files", OK)
+                    .on_click(self.credit_review_click(dock, review, cx, |app, cx| app.licenses_write(cx))));
+            }
+        } else if dock.is_none() {
+            col = col.child(button("lic-review-rescan", "Refresh credits preview", ACCENT)
+                .on_click(cx.listener(|app, _, _, cx| app.licenses_run(cx))));
+        }
+        col
     }
 }

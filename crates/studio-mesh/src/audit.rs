@@ -73,6 +73,11 @@ impl AuditBudget {
         Ok(serde_json::from_value(base)?)
     }
 
+    /// Maximum bottom-center distance on any one axis of the rest bounds.
+    pub fn pivot_limit_m(&self, longest_side_m: f32) -> f32 {
+        (longest_side_m * self.pivot_tolerance).max(0.01)
+    }
+
     /// Default budget for a tier.
     pub fn for_tier(tier: AssetTier) -> Self {
         let (tris, mats, tex, bones) = match tier {
@@ -204,14 +209,7 @@ pub fn audit_scene(scene: &Scene, budget: &AuditBudget) -> AuditReport {
     // Geometry
     let triangles = scene.triangle_count();
     let vertices: usize = scene.meshes.iter().map(|m| m.source_vertex_count).sum();
-    let mut materials: Vec<String> = Vec::new();
-    for m in &scene.meshes {
-        for s in &m.material_slots {
-            if !materials.contains(s) {
-                materials.push(s.clone());
-            }
-        }
-    }
+    let materials: Vec<String> = scene.material_slot_names().into_iter().map(str::to_owned).collect();
     if let Some(max) = budget.max_tris {
         if triangles as u64 > max as u64 {
             issue(
@@ -354,7 +352,7 @@ pub fn audit_scene(scene: &Scene, budget: &AuditBudget) -> AuditReport {
     };
     let (bmin, bmax) = anim::pose_bounds(scene, &rest).unwrap_or((Vec3::ZERO, Vec3::ZERO));
     let size = bmax - bmin;
-    let tol = (size.max_element() * budget.pivot_tolerance).max(0.01);
+    let tol = budget.pivot_limit_m(size.max_element());
     let bottom_center = Vec3::new((bmin.x + bmax.x) * 0.5, bmin.y, (bmin.z + bmax.z) * 0.5);
     let pivot_ok = bottom_center.abs().max_element() <= tol;
     if budget.require_bottom_center_pivot && !scene.meshes.is_empty() && !pivot_ok {

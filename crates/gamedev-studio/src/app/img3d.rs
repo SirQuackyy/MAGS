@@ -3,10 +3,14 @@
 //! stages, progress, turntable, cost and the review link — read from db meta
 //! (`studio_core::img3d`), where the tool records every stage.
 
-use super::{StudioApp, Tab};
+use super::StudioApp;
 use crate::widgets::{button, chip, section, theme::*};
 use gpui::{div, img, prelude::*, px, rgb, Context, Div, PathPromptOptions, SharedString};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
+use studio_core::blueprint::AssetKind;
+use studio_core::db::{Db, ReviewItem};
+use studio_core::engine::Studio;
 use studio_core::events::Level;
 use studio_core::img3d::{self, Job, StageState};
 
@@ -58,6 +62,21 @@ pub struct Img3dUi {
     pub opts: Img3dOptions,
     jobs: Vec<Job>,
     last: Option<Instant>,
+    owner: Option<Weak<Studio>>,
+}
+
+fn job_submission(db: &Db, shown: &Job) -> Option<ReviewItem> {
+    let current: Job = serde_json::from_str(&db.meta_get(&shown.key()).ok()??).ok()?;
+    let model = shown.outputs.model.as_deref()?;
+    let id = shown.review_id?;
+    if current.id != shown.id || current.idea != shown.idea
+        || current.review_id != Some(id) || current.outputs.model.as_deref() != Some(model)
+    {
+        return None;
+    }
+    db.review_item(id).ok()?.filter(|review| {
+        review.kind == AssetKind::Model && review.idea_id == shown.idea && review.path == model
+    })
 }
 
 fn stage_icon(s: &StageState) -> (&'static str, u32) {
@@ -77,13 +96,21 @@ fn progress_bar(frac: f32, color: u32, width: f32) -> Div {
 
 impl StudioApp {
     fn refresh_img3d_jobs(&mut self, force: bool) {
-        if !force && self.img3d.last.is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) {
+        let Some(studio) = self.backend.studio() else {
+            self.img3d.owner = None;
+            self.img3d.last = None;
+            self.img3d.jobs.clear();
+            return;
+        };
+        let owner = Arc::downgrade(&studio);
+        if !force && self.img3d.owner.as_ref().is_some_and(|old| old.ptr_eq(&owner))
+            && self.img3d.last.is_some_and(|t| t.elapsed() < Duration::from_millis(1500))
+        {
             return;
         }
+        self.img3d.owner = Some(owner);
         self.img3d.last = Some(Instant::now());
-        if let Some(s) = self.backend.studio() {
-            self.img3d.jobs = img3d::load_all(&s.db).unwrap_or_default();
-        }
+        self.img3d.jobs = img3d::load_all(&studio.db).unwrap_or_default();
     }
 
     /// Options shown when the Forge kind is "Image → 3D model".
@@ -210,17 +237,34 @@ impl StudioApp {
             card = card.child(media);
             let mut actions = div().flex().gap_1();
             if let Some(m) = &j.outputs.model {
-                actions = actions.child(chip(m.clone(), MUTED));
+                let files = std::iter::once(std::path::PathBuf::from(m)).chain(j.outputs.thumbnails.iter().map(std::path::PathBuf::from)).collect::<Vec<_>>();
+                actions = actions.child(chip(m.clone(), MUTED)).when(self.editor_visible(), |d| d.child(button(("inspect-model", i as u64), "Inspect 3D", ACCENT)
+                    .on_click(cx.listener(self.tool_result_click(files, "Image to 3D")))));
             }
+            let owner = self.img3d.owner.clone();
             if j.review_id.is_some() {
-                actions = actions.child(button(("i3-rv", i as u64), "Open review", OK).on_click(cx.listener(|this, _, _, cx| {
-                    this.tab = Tab::Review;
-                    cx.notify();
+                let shown = j.clone();
+                let owner = owner.clone();
+                let tab = self.tab;
+                actions = actions.child(button(("i3-rv", i as u64), "Open review", OK).on_click(cx.listener(move |this, _, _, cx| {
+                    let Some(studio) = this.backend.studio() else { return };
+                    if this.tab != tab || !owner.as_ref().is_some_and(|owner| owner.ptr_eq(&Arc::downgrade(&studio))) {
+                        return;
+                    }
+                    if let Some(review) = job_submission(&studio.db, &shown) {
+                        this.inspect_submission(review, cx);
+                    } else {
+                        this.backend.log(Level::Warn, "img3d", "This job no longer points to the same review. Refresh the job list.");
+                        this.refresh_img3d_jobs(true);
+                        cx.notify();
+                    }
                 })));
             }
             let key = j.clone();
             actions = actions.child(button(("i3-rm", i as u64), "Remove from list", MUTED).on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(s) = this.backend.studio() {
+                if let Some(s) = this.backend.studio().filter(|studio| {
+                    owner.as_ref().is_some_and(|owner| owner.ptr_eq(&Arc::downgrade(studio)))
+                }) {
                     let _ = img3d::delete(&s.db, &key);
                 }
                 this.refresh_img3d_jobs(true);
@@ -243,7 +287,37 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use studio_core::router::{classify, TaskKind};
+    use studio_core::{router::{classify, TaskKind}, Role};
+
+    #[test]
+    fn job_review_resolves_the_recorded_worktree_and_refuses_a_stale_job_link() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Db::open_in_memory().unwrap();
+        let path = "_Staging/pier/models/lamp.glb";
+        let file = root.path().join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"linked model fixture").unwrap();
+        let hash = studio_core::review::sha256_file(&file).unwrap();
+        let id = db.insert_review_item(
+            "pier", None, AssetKind::Model, Role::Modeling3d, root.path(), path,
+            &serde_json::json!({}), true, "", &[], &hash,
+        ).unwrap();
+        let mut job = Job::new("lamp-job", "pier", "Lamp", "ref.png", serde_json::json!({}), true, 1);
+        job.review_id = Some(id);
+        job.outputs.model = Some(path.into());
+        img3d::save(&db, &job).unwrap();
+        let result = job_submission(&db, &job).unwrap();
+        assert_eq!(result.worktree, root.path());
+        assert_eq!(result.sha256, hash);
+
+        let shown = job.clone();
+        job.outputs.model = Some("_Staging/pier/models/other.glb".into());
+        img3d::save(&db, &job).unwrap();
+        assert!(job_submission(&db, &shown).is_none());
+        assert!(job_submission(&db, &job).is_none());
+        img3d::delete(&db, &job).unwrap();
+        assert!(job_submission(&db, &shown).is_none());
+    }
 
     #[test]
     fn prompt_routes_to_the_3d_agent_with_the_options() {

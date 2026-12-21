@@ -512,9 +512,7 @@ impl Studio {
     }
 
     fn unity_version(&self) -> Option<String> {
-        std::fs::read_to_string(self.paths.root.join("ProjectSettings/ProjectVersion.txt"))
-            .ok()
-            .and_then(|s| s.lines().find_map(|l| l.strip_prefix("m_EditorVersion:").map(|v| v.trim().to_owned())))
+        super::ship::build_profile::project_version(&self.paths.root)
     }
 
     /// The runner every build goes to ("builds always remote"), when set and enabled.

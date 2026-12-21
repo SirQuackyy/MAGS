@@ -3,17 +3,21 @@
 //! local release branch + annotated tag (confirmed, never pushed), the release build matrix,
 //! and hotfix branches cut from an older tag. Publishing hands off to the Ship tab.
 
-use super::{StudioApp, Tab};
+use super::{StudioApp, Tab, editor::PreviewScope};
 use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, SharedString};
 use std::collections::BTreeSet;
+use std::sync::{Arc, Weak};
+use studio_core::engine::Studio;
 use studio_core::build_targets::BuildTarget;
 use studio_core::events::Level;
 use studio_core::release::checks::{age_label, RunNow, OFFLINE_CHECKS};
 use studio_core::release::{self, Bump, CheckStatus, Checklist, CommitInfo, HotfixPlan, PlayerVersion, ReleasePlan, ReleaseTag, Verdict};
 
 pub(super) struct ReleaseUi {
-    checklist: Option<Checklist>,
+    owner: Option<Weak<Studio>>,
+    checklist: Option<Arc<Checklist>>,
+    selected_check: Option<String>,
     loaded_ms: i64,
     version: Option<PlayerVersion>,
     version_loading: bool,
@@ -39,7 +43,9 @@ pub(super) struct ReleaseUi {
 impl ReleaseUi {
     pub fn new(cx: &mut Context<StudioApp>) -> Self {
         Self {
+            owner: None,
             checklist: None,
+            selected_check: None,
             loaded_ms: 0,
             version: None,
             version_loading: false,
@@ -101,14 +107,93 @@ fn tab_named(name: &str) -> Option<Tab> {
 }
 
 impl StudioApp {
+    fn release_project(&self) -> Option<Arc<Studio>> {
+        self.backend.studio().filter(|studio| {
+            self.release_ui.owner.as_ref().is_some_and(|owner| owner.ptr_eq(&Arc::downgrade(studio)))
+        })
+    }
+
+    fn bind_release(&mut self, cx: &mut Context<Self>) {
+        if self.release_project().is_none() {
+            let mut ui = ReleaseUi::new(cx);
+            ui.owner = self.backend.studio().as_ref().map(Arc::downgrade);
+            self.release_ui = ui;
+        }
+    }
+
+    pub(in crate::app) fn release_dock_preview(&self, scope: &PreviewScope, cx: &Context<Self>) -> gpui::Div {
+        let panel = div().flex().flex_col().gap_2().text_xs();
+        let checklist = self.release_ui.checklist.as_ref().filter(|_| self.release_project().is_some());
+        let refresh_scope = scope.clone();
+        let refresh = button("release-dock-refresh", if checklist.is_some() { "Refresh checklist" } else { "Read release checklist" }, ACCENT)
+            .on_click(cx.listener(move |app, _, window, cx| {
+                if refresh_scope.current(app, window, cx) && app.backend.studio().is_some() {
+                    app.bind_release(cx);
+                    app.release_refresh(true);
+                    cx.notify();
+                }
+            }));
+        let Some(checklist) = checklist else { return panel.child(div().child(refresh)); };
+        let selected = self.release_ui.selected_check.as_ref()
+            .and_then(|id| checklist.items.iter().find(|item| &item.id == id))
+            .or_else(|| checklist.items.iter().find(|item| item.status == CheckStatus::Fail))
+            .or_else(|| checklist.items.iter().find(|item| item.status == CheckStatus::Warn))
+            .or_else(|| checklist.items.first());
+        let selected_id = selected.map(|item| item.id.as_str());
+        let now = studio_core::db::now_ms();
+        let panel = panel
+            .child(div().flex().flex_wrap().gap_1().items_center()
+                .child(chip(checklist.verdict.label(), verdict_color(checklist.verdict)))
+                .child(div().text_color(rgb(MUTED)).child(checklist.summary()))
+                .child(refresh))
+            .child(div().text_color(rgb(MUTED)).child(format!("Checklist read {}", age_label(now, checklist.generated_ms))));
+        let Some(item) = selected else { return panel; };
+        let jump_scope = scope.clone();
+        let reviewed = Arc::downgrade(checklist);
+        let inspected = div().flex().flex_col().gap_1().rounded_md().bg(rgb(PANEL2)).p_2()
+            .child(div().flex().flex_wrap().gap_1().items_center()
+                .child(div().text_color(rgb(TEXT)).child(item.title.clone()))
+                .child(chip(item.status.label(), status_color(item.status))))
+            .child(div().text_color(rgb(TEXT)).child(item.detail.clone()))
+            .child(div().text_color(rgb(MUTED)).child(item.at_ms.map_or_else(
+                || "No recorded observation time".into(), |time| format!("Observed {}", age_label(now, time)))))
+            .when_some(tab_named(&item.tab), |panel, tab| {
+                panel.child(div().child(button("release-dock-open", format!("Open {}", item.tab), ACCENT)
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        if jump_scope.current(app, window, cx)
+                            && app.release_ui.checklist.as_ref().is_some_and(|active| reviewed.ptr_eq(&Arc::downgrade(active)))
+                        {
+                            app.go_tab(tab);
+                            cx.notify();
+                        }
+                    }))))
+            });
+        let rows = checklist.items.iter().enumerate().map(|(index, item)| {
+            let inspection_scope = scope.clone();
+            let reviewed = Arc::downgrade(checklist);
+            let id = item.id.clone();
+            button(SharedString::from(format!("release-dock-check-{index}")), format!("{} · {}", item.title, item.status.label()),
+                if selected_id == Some(item.id.as_str()) { ACCENT } else { MUTED })
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    if inspection_scope.current(app, window, cx)
+                        && app.release_ui.checklist.as_ref().is_some_and(|active| reviewed.ptr_eq(&Arc::downgrade(active)))
+                    {
+                        app.release_ui.selected_check = Some(id.clone());
+                        cx.notify();
+                    }
+                }))
+        });
+        panel.child(inspected).child(div().flex().flex_wrap().gap_1().children(rows))
+    }
+
     fn release_refresh(&mut self, force: bool) {
         let now = studio_core::db::now_ms();
         if !force && now - self.release_ui.loaded_ms < 5000 {
             return;
         }
-        let Some(s) = self.backend.studio() else { return };
+        let Some(s) = self.release_project() else { return };
         self.release_ui.loaded_ms = now;
-        self.release_ui.checklist = Some(s.release_checklist());
+        self.release_ui.checklist = Some(Arc::new(s.release_checklist()));
         self.release_ui.tags = s.release_tags();
         if !self.release_ui.targets_loaded {
             self.release_ui.targets = s.release_targets().into_iter().collect();
@@ -116,39 +201,72 @@ impl StudioApp {
         }
     }
 
+    fn release_background<T: Send + 'static>(
+        &mut self,
+        owner: Weak<Studio>,
+        task: impl std::future::Future<Output = anyhow::Result<T>> + Send + 'static,
+        cx: &mut Context<Self>,
+        finish: impl FnOnce(&mut Self, anyhow::Result<T>) + 'static,
+    ) {
+        let handle = self.backend.rt.spawn(task);
+        cx.spawn(async move |this, cx| {
+            let result = handle.await.map_err(anyhow::Error::from).and_then(|value| value);
+            let _ = this.update(cx, |app, cx| {
+                if app.backend.studio().is_some_and(|studio| owner.ptr_eq(&Arc::downgrade(&studio))) {
+                    finish(app, result);
+                    cx.notify();
+                }
+            });
+        }).detach();
+    }
+
     fn release_load_version(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
+        let Some(s) = self.release_project() else { return };
         if self.release_ui.version_loading {
             return;
         }
         self.release_ui.version_loading = true;
-        self.run_bg("release", async move { Ok(s.release_version().await) }, cx, |app, v: PlayerVersion| {
+        self.release_background(Arc::downgrade(&s), async move { Ok(s.release_version().await) }, cx, |app, result| {
             app.release_ui.version_loading = false;
-            app.release_ui.version = Some(v);
+            match result {
+                Ok(version) => app.release_ui.version = Some(version),
+                Err(error) => {
+                    app.release_ui.message = Some((ERR, format!("Could not read the player version: {error:#}")));
+                    app.release_ui.version = Some(PlayerVersion::default());
+                }
+            }
         });
     }
 
     fn release_set_version(&mut self, v: PlayerVersion, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
+        let Some(s) = self.release_project() else { return };
         self.release_ui.message = Some((ACCENT, format!("setting version {}…", v.bundle_version.clone().unwrap_or_default())));
-        let s2 = s.clone();
-        self.run_bg("release", async move { s2.release_set_version(&v).await }, cx, |app, how: String| {
-            app.release_ui.message = Some((OK, format!("version {how}")));
-            app.release_ui.version = None;
+        self.release_background(Arc::downgrade(&s), async move { s.release_set_version(&v).await }, cx, |app, result| {
             app.release_ui.version_loading = false;
+            app.release_ui.message = Some(match result {
+                Ok(how) => {
+                    app.release_ui.version = None;
+                    (OK, format!("version {how}"))
+                }
+                Err(error) => (ERR, format!("Could not set the player version: {error:#}")),
+            });
         });
     }
 
     fn release_run_check(&mut self, id: String, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
+        let Some(s) = self.release_project() else { return };
         if !self.release_ui.running.insert(id.clone()) {
             return;
         }
         let id2 = id.clone();
+        let owner = Arc::downgrade(&s);
         let handle = self.backend.rt.spawn(async move { s.release_run_check(&id2).await });
         cx.spawn(async move |this, cx| {
             let r = handle.await;
             let _ = this.update(cx, |app, cx| {
+                if !app.backend.studio().is_some_and(|studio| owner.ptr_eq(&Arc::downgrade(&studio))) {
+                    return;
+                }
                 app.release_ui.running.remove(&id);
                 match r {
                     Ok(Ok(())) => {}
@@ -163,7 +281,7 @@ impl StudioApp {
     }
 
     fn release_draft_notes(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
+        let Some(s) = self.release_project() else { return };
         let v = self.release_version_text(cx);
         let notes = s.release_draft_notes(&v);
         self.release_ui.notes_input.update(cx, |t, _| t.text = notes);
@@ -179,7 +297,7 @@ impl StudioApp {
     }
 
     fn release_make_plan(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
+        let Some(s) = self.release_project() else { return };
         let v = self.release_version_text(cx);
         let notes = self.release_ui.notes_input.read(cx).text.clone();
         let notes = if notes.trim().is_empty() { s.release_draft_notes(&v) } else { notes };
@@ -189,7 +307,7 @@ impl StudioApp {
     }
 
     fn release_create(&mut self) {
-        let (Some(s), Some(plan)) = (self.backend.studio(), self.release_ui.plan.clone()) else { return };
+        let (Some(s), Some(plan)) = (self.release_project(), self.release_ui.plan.clone()) else { return };
         match s.release_create(plan) {
             Ok(p) => {
                 self.release_ui.message = Some((OK, format!("{} created on {} — build the targets below, then publish from the Ship tab", p.tag, p.branch)));
@@ -203,7 +321,7 @@ impl StudioApp {
     }
 
     fn release_build(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
+        let Some(s) = self.release_project() else { return };
         let targets: Vec<String> = self.release_ui.targets.iter().cloned().collect();
         if targets.is_empty() {
             self.release_ui.message = Some((WARN, "pick at least one build target".into()));
@@ -211,15 +329,20 @@ impl StudioApp {
         }
         self.release_ui.building = true;
         self.release_ui.message = Some((ACCENT, format!("building {}… (Unity runs them one after the other)", targets.join(", "))));
-        self.run_bg("release", async move { s.release_build(targets).await }, cx, |app, built: Vec<(String, std::path::PathBuf)>| {
+        self.release_background(Arc::downgrade(&s), async move { s.release_build(targets).await }, cx, |app, result| {
             app.release_ui.building = false;
-            app.release_ui.message = Some((OK, format!("built {} — publish from the Ship tab", built.iter().map(|(t, p)| format!("{t} → {}", p.display())).collect::<Vec<_>>().join(", "))));
-            app.backend.log(Level::Info, "release", "release builds finished");
+            app.release_ui.message = Some(match result {
+                Ok(built) => {
+                    app.backend.log(Level::Info, "release", "release builds finished");
+                    (OK, format!("built {} — publish from the Ship tab", built.iter().map(|(t, p)| format!("{t} → {}", p.display())).collect::<Vec<_>>().join(", ")))
+                }
+                Err(error) => (ERR, format!("Release build failed: {error:#}")),
+            });
         });
     }
 
     fn release_pick_hotfix_tag(&mut self, tag: String) {
-        let Some(s) = self.backend.studio() else { return };
+        let Some(s) = self.release_project() else { return };
         match s.release_hotfix_candidates(&tag) {
             Ok(c) => {
                 self.release_ui.candidates = c;
@@ -233,7 +356,7 @@ impl StudioApp {
     }
 
     fn release_plan_hotfix(&mut self) {
-        let (Some(s), Some(tag)) = (self.backend.studio(), self.release_ui.hotfix_tag.clone()) else { return };
+        let (Some(s), Some(tag)) = (self.release_project(), self.release_ui.hotfix_tag.clone()) else { return };
         let picks: Vec<String> = self.release_ui.picks.iter().cloned().collect();
         match s.release_hotfix_plan(&tag, &picks) {
             Ok(p) => self.release_ui.hotfix_plan = Some(p),
@@ -243,7 +366,7 @@ impl StudioApp {
     }
 
     fn release_create_hotfix(&mut self) {
-        let (Some(s), Some(p)) = (self.backend.studio(), self.release_ui.hotfix_plan.clone()) else { return };
+        let (Some(s), Some(p)) = (self.release_project(), self.release_ui.hotfix_plan.clone()) else { return };
         match s.release_hotfix_create(&p) {
             Ok(tip) => {
                 self.release_ui.message = Some((OK, format!("{} created ({}) — check it out, build and publish it like a release", p.branch, &tip[..tip.len().min(10)])));
@@ -259,6 +382,7 @@ impl StudioApp {
         if self.backend.studio().is_none() {
             return div().text_xs().text_color(rgb(MUTED)).child("Open a Unity project first (Setup tab).").into_any_element();
         }
+        self.bind_release(cx);
         self.release_refresh(false);
         if self.release_ui.version.is_none() && !self.release_ui.version_loading {
             self.release_load_version(cx);

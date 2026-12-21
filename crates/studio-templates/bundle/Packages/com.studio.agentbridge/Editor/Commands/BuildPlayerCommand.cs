@@ -15,6 +15,105 @@ namespace Studio.AgentBridge
 
         static readonly string[] Targets = { "windows64", "macos", "linux64", "android", "ios", "webgl" };
 
+        // Invoked by Bridge.OnUpdate on the Editor thread. This check does not
+        // switch targets, import scenes, read signing credentials or start a job.
+        [CliCommand("build_preflight", Description = "Inspect installed player support and enabled scene order in this attached Editor.")]
+        public static object Preflight(JObject args)
+        {
+            if (Application.isBatchMode || (string)args["editorEpoch"] != Bridge.Epoch ||
+                EditorApplication.isCompiling || EditorApplication.isUpdating ||
+                EditorApplication.isPlayingOrWillChangePlaymode || JobStore.ExclusiveJob != null)
+                throw new CliException("Attach an idle Editor in Edit Mode.");
+            string target = CliArgs.RequireStr(args, "target");
+            if (Array.IndexOf(Targets, target) < 0) throw new CliException("Unknown player target.");
+            BuildTarget bt = ToBuildTarget(target);
+            var settings = EditorBuildSettings.scenes;
+            var enabled = settings.Where(s => s.enabled).ToArray();
+            if (enabled.Length > 256) throw new CliException("Inspect large scene lists in Unity Build Profiles.");
+            var scenes = new JArray();
+            foreach (var entry in enabled)
+            {
+                var path = entry.path ?? "";
+                if (path.Length > 1024 || path.Contains("..") || path.Contains("\\") || path.Contains(":")
+                    || !(path.StartsWith("Assets/", StringComparison.Ordinal) || path.StartsWith("Packages/", StringComparison.Ordinal))
+                    || !path.EndsWith(".unity", StringComparison.Ordinal))
+                    path = "";
+                bool exists = path.Length != 0 && AssetDatabase.LoadAssetAtPath<SceneAsset>(path) != null;
+                var loaded = exists ? UnityEngine.SceneManagement.SceneManager.GetSceneByPath(path) : default;
+                scenes.Add(new JObject {
+                    ["index"] = scenes.Count, ["path"] = path, ["found"] = exists,
+                    ["dirty"] = loaded.IsValid() && loaded.isLoaded && loaded.isDirty
+                });
+            }
+            return new JObject {
+                ["schema"] = 1, ["epoch"] = Bridge.Epoch, ["target"] = target,
+                ["module"] = BuildPipeline.IsBuildTargetSupported(BuildPipeline.GetBuildTargetGroup(bt), bt),
+                ["host"] = target != "ios" || Application.platform == RuntimePlatform.OSXEditor,
+                ["orderStamp"] = OrderStamp(settings),
+                ["sceneInventory"] = BuildSceneInclusion.Read(settings, target),
+                ["disabled"] = settings.Length - enabled.Length, ["scenes"] = scenes
+            };
+        }
+
+        // Only the shared list is editable. Profile overrides are kept
+        // read-only so changing a target cannot edit another profile asset.
+        static string OrderStamp(EditorBuildSettingsScene[] settings)
+        {
+#if UNITY_6000_0_OR_NEWER
+            var profile = UnityEditor.Build.Profile.BuildProfile.GetActiveBuildProfile();
+            if (profile != null && profile.overrideGlobalScenes) return null;
+            if (settings.Length > 512 || settings.Count(x => x.enabled) < 2) return null;
+            var rows = new JArray { Bridge.Epoch, profile == null ? "" : AssetDatabase.GetAssetPath(profile) };
+            var seen = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in settings)
+            {
+                if (entry == null || string.IsNullOrEmpty(entry.path)) return null;
+                string guid = AssetDatabase.AssetPathToGUID(entry.path);
+                if (entry.enabled && (guid.Length != 32 || !seen.Add(guid) ||
+                    !entry.path.StartsWith("Assets/", StringComparison.Ordinal))) return null;
+                rows.Add(new JArray { entry.enabled, entry.path, guid, entry.guid.ToString() });
+            }
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+                return BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(
+                    rows.ToString(Newtonsoft.Json.Formatting.None)))).Replace("-", "").ToLowerInvariant();
+#else
+            return null;
+#endif
+        }
+
+        [CliCommand("build_scene_order", Description = "Review required. Apply one adjacent swap or inclusion change to the shared Unity scene list.")]
+        public static object Reorder(JObject args)
+        {
+            if (args["op"] != null) return BuildSceneInclusion.Apply(args);
+            if (args.Count != 5 || args["from"]?.Type != JTokenType.Integer ||
+                args["to"]?.Type != JTokenType.Integer || args["stamp"]?.Type != JTokenType.String)
+                throw new CliException("Review two adjacent scenes before changing their order.");
+            var before = (JObject)Preflight(args);
+            int from = (int)args["from"], to = (int)args["to"];
+            var enabled = (JArray)before["scenes"];
+            if (from < 0 || to < 0 || from >= enabled.Count || to >= enabled.Count ||
+                Math.Abs(from - to) != 1 || enabled.Any(x => !(bool)x["found"] || (bool)x["dirty"]))
+                throw new CliException("Check enabled scenes and save any changes before reordering.");
+            for (var i=0; i<UnityEngine.SceneManagement.SceneManager.sceneCount; ++i)
+                if (UnityEngine.SceneManagement.SceneManager.GetSceneAt(i).isDirty)
+                    throw new CliException("Save open scenes before reordering.");
+            var stamp = (string)args["stamp"];
+            var settings = EditorBuildSettings.scenes;
+            if (string.IsNullOrEmpty(stamp) || stamp != (string)before["orderStamp"] || stamp != OrderStamp(settings))
+                throw new CliException("The Unity scene list changed. Review the current order.");
+            int[] slots = Enumerable.Range(0, settings.Length).Where(i => settings[i].enabled).ToArray();
+            var previous = settings[slots[from]];
+            settings[slots[from]] = settings[slots[to]];
+            settings[slots[to]] = previous;
+            string expected = OrderStamp(settings);
+            if (expected == null || expected == stamp) throw new CliException("No verified scene change.");
+            EditorBuildSettings.scenes = settings;
+            var after = (JObject)Preflight(args);
+            if ((string)after["orderStamp"] != expected)
+                throw new CliException("Scene order unconfirmed. Check Unity before continuing.");
+            return after;
+        }
+
         [CliCommand("build_player", Exclusive = true, Description = "Build a player: target windows64 (.exe), macos (.app), linux64 (.x86_64), android (.apk/.aab), ios (Xcode project folder, Mac only) or webgl (folder); Development by default.")]
         public static object Run(JObject args)
         {

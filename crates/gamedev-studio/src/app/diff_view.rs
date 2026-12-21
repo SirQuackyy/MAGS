@@ -32,23 +32,44 @@ pub enum Load<T> {
 /// Decoded media for one file (built on a worker thread, turned into GPU images on the UI thread).
 enum AssetData {
     Image { old: Option<image::RgbaImage>, new: Option<image::RgbaImage>, heat: Option<image::RgbaImage>, stats: String },
-    Model { old: Vec<image::RgbaImage>, new: Vec<image::RgbaImage>, old_stats: String, new_stats: String },
+    Model { old: [Option<image::RgbaImage>; YAW.len()], new: [Option<image::RgbaImage>; YAW.len()], old_stats: String, new_stats: String },
     Audio { old: Option<(Vec<(f32, f32)>, String)>, new: Option<(Vec<(f32, f32)>, String)> },
 }
 
 pub enum AssetView {
     Image { old: Option<Arc<RenderImage>>, new: Option<Arc<RenderImage>>, heat: Option<Arc<RenderImage>>, stats: String },
-    Model { old: Vec<Arc<RenderImage>>, new: Vec<Arc<RenderImage>>, old_stats: String, new_stats: String },
+    Model { old: [Option<Arc<RenderImage>>; YAW.len()], new: [Option<Arc<RenderImage>>; YAW.len()], old_stats: String, new_stats: String },
     Audio { old: Option<(Vec<(f32, f32)>, String)>, new: Option<(Vec<(f32, f32)>, String)> },
+}
+
+// Reopening the same idea must never reuse a worker's generation.
+fn next_review_generation() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 pub struct ReviewUi {
     pub idea: String,
     title: String,
     quick: bool,
+    pub(super) full_width: bool,
+    pub(super) upgrade: bool,
+    owner: std::sync::Weak<studio_core::engine::Studio>,
+    confirm_discard: bool,
+    discard_error: Option<String>,
     /// Bumped on every (re)load so late worker results for an older diff are dropped.
     generation: u64,
     diff: Load<Arc<ReviewDiff>>,
+    target: Option<Result<studio_core::engine::CheckedMerge, String>>,
+    inspected_run: Option<receipts::Selection>,
+    previous_compile: Option<studio_core::engine::QuickCompileHistory>,
+    #[cfg(all(debug_assertions, feature = "quick-compile-lab"))]
+    active_probe: Option<receipts::active::Probe>,
+    #[cfg(debug_assertions)]
+    receipt_sample: Option<receipts::sample::Sample>,
+    #[cfg(debug_assertions)]
+    archived_receipt: Option<receipts::archived::Archive>,
     sel: usize,
     group: Option<KindGroup>,
     split: bool,
@@ -57,13 +78,87 @@ pub struct ReviewUi {
     raw_yaml: HashSet<usize>,
     full: HashMap<usize, Load<Arc<Vec<String>>>>,
     assets: HashMap<usize, Load<AssetView>>,
+    image_mode: image_compare::Mode,
+    model_view: model_compare::View,
+    rotation: rotation_compare::View,
     confirm_revert: Option<String>,
     busy: bool,
+    pub(super) applying: bool,
+    previewing: bool,
+    loading_stage: &'static str,
+    rechecking: bool,
+    retryable: bool,
     /// Files can be reverted until the feature is merged into your project.
     can_revert: bool,
     /// Read-only review of an arbitrary `(base, head)` commit pair (an agent turn from the
     /// timeline) instead of an idea's integration branch: no merge / revert buttons.
     range: Option<(String, String)>,
+}
+
+#[cfg(debug_assertions)]
+impl ReviewUi {
+    pub(super) fn lab_state(&self) -> serde_json::Value {
+        let diff = match &self.diff { Load::Ready(d) => Some(d), _ => None };
+        let image = self.assets.get(&self.sel).and_then(|a| match a {
+            Load::Ready(AssetView::Image{stats,..})=>Some(stats),
+            _=>None,
+        });
+        serde_json::json!({
+            "scene":diff.and_then(|d| d.files.get(self.sel)).and_then(|f|f.yaml.as_ref()),
+            "raw":self.raw_yaml.contains(&self.sel), "axes":self.rotation.lab_state(),
+            "model":self.assets.get(&self.sel).and_then(|a|match a {
+                Load::Ready(AssetView::Model{old,new,old_stats,new_stats}) => Some(serde_json::json!({
+                    "view":self.model_view.trace(old,new),"old":old_stats,"new":new_stats
+                })),_=>None,
+            }),
+            "image":image,"mode":format!("{:?}",self.image_mode),
+            "id":self.idea,"generation":self.generation,"wide":self.full_width,"previewing":self.previewing,"busy":self.busy || self.rechecking || diff.is_none(),
+            "quick":self.quick,"discard":self.confirm_discard,"discard_error":self.discard_error,"confirm":self.confirm_revert,"retry":self.retryable,
+            "available":matches!(self.target,Some(Ok(_))),
+            "head":diff.map(|d| &d.head), "base":diff.map(|d| &d.base),
+            "inspectedRun":self.inspected_run.as_ref().map(|selection| selection.index),
+            "receiptSample":self.receipt_sample.as_ref().map(|sample| sample.trace(self)),
+            "runChecks":self.target.as_ref().and_then(|t| t.as_ref().ok()).map(|t| t.checks.iter()
+                .map(|r| serde_json::json!({"head":t.head,"stage":r.stage,"result":r.result,"log":r.log_sha256}))
+                .collect::<Vec<_>>()),
+            "destination":self.target.as_ref().and_then(|t| t.as_ref().ok()).map(|t|
+                serde_json::json!({"branch": t.branch,"base":t.base,"head":t.head,"checked":t.checked_ms})),
+            // A bounded label only. Real merge errors may contain local paths or plugin diagnostics.
+            "notice":self.target.as_ref().and_then(|t| t.as_ref().err()).map(|reason| {
+                let note = blocker::describe(reason, &self.diff);
+                serde_json::json!({"label": note.label,
+                    "limit":note.text.contains("Assets/_Project/Scripts/Limit.cs"),
+                    "recheck":note.text.to_lowercase().contains("recheck"),
+                    "raw":note.text.contains("branch(es)") || note.text.contains("project-base")})
+            }),
+            "failure":self.target.as_ref().and_then(|t| t.as_ref().err()).map(|reason| {
+                if reason.contains("target or integration revision is unchecked") { "moved" }
+                else if reason.contains("conflicts:") && reason.contains("project-base") { "conflict" }
+                else if reason.contains("Save changes in the candidate checkout") { "dirty" }
+                else { "other" }
+            }),
+            "files":diff.map(|d|d.files.iter().map(|f|&f.path).collect::<Vec<_>>()),
+        })
+    }
+}
+
+fn measure_review(_app: &StudioApp, _name: &'static str, button: Stateful<gpui::Div>) -> Stateful<gpui::Div> {
+    #[cfg(debug_assertions)]
+    if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("merge-recheck") {
+        let targets = _app.editor.lab_targets.clone();
+        return button.relative().child(canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                #[cfg(feature = "quick-compile-lab")]
+                if std::env::var("MAGS_REVIEW_SCENARIO").as_deref() == Ok("active-quick")
+                    && (bounds.size.width <= px(8.) || bounds.size.height <= px(8.)
+                        || !window.content_mask().bounds.contains(&bounds.center())) { return; }
+                let _ = window;
+                targets.borrow_mut().insert(_name, bounds);
+            },
+        ).absolute().top_0().left_0().size_full());
+    }
+    button
 }
 
 fn to_render_image(mut img: image::RgbaImage) -> Arc<RenderImage> {
@@ -77,42 +172,30 @@ impl AssetData {
     fn into_view(self) -> AssetView {
         match self {
             AssetData::Image { old, new, heat, stats } => AssetView::Image { old: old.map(to_render_image), new: new.map(to_render_image), heat: heat.map(to_render_image), stats },
-            AssetData::Model { old, new, old_stats, new_stats } => AssetView::Model { old: old.into_iter().map(to_render_image).collect(), new: new.into_iter().map(to_render_image).collect(), old_stats, new_stats },
+            AssetData::Model { old, new, old_stats, new_stats } => AssetView::Model { old: old.map(|shot| shot.map(to_render_image)), new: new.map(|shot| shot.map(to_render_image)), old_stats, new_stats },
             AssetData::Audio { old, new } => AssetView::Audio { old, new },
         }
     }
 }
 
-/// Bytes of one side: the git blob (LFS-resolved), else — for the new side — the file
-/// in the integration worktree (LFS smudged on checkout).
-fn side_bytes(root: &Path, oid: Option<&str>, fallback: Option<&Path>) -> Option<Vec<u8>> {
-    let oid = oid?;
-    rd::blob_bytes(root, oid).ok().flatten().or_else(|| fallback.and_then(|p| std::fs::read(p).ok()))
-}
+mod snapshot;
+mod apply;
+mod first_look;
+mod blocker;
+mod receipts;
+#[cfg(debug_assertions)]
+pub(in crate::app) use receipts::archived::replay as replay_verified_receipt;
 
-/// Write one side to a temp file (decoders and the mesh loader are path based).
-fn temp_file(oid: &str, path: &str, bytes: &[u8]) -> Result<PathBuf, String> {
-    let dir = std::env::temp_dir().join("gamedev-studio-review");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let ext = path.rsplit_once('.').map(|(_, e)| e).unwrap_or("bin");
-    let p = dir.join(format!("{}.{ext}", &oid[..oid.len().min(16)]));
-    std::fs::write(&p, bytes).map_err(|e| e.to_string())?;
-    Ok(p)
-}
-
-fn load_asset(root: &Path, head_file: Option<PathBuf>, f: &FileReview) -> Result<AssetData, String> {
-    let old = side_bytes(root, f.old_oid.as_deref(), None);
-    let new = side_bytes(root, f.new_oid.as_deref(), head_file.as_deref().filter(|p| p.is_file()));
-    if f.old_oid.is_some() && old.is_none() && f.new_oid.is_some() && new.is_none() {
-        return Err("Git LFS objects are not downloaded on this machine (git lfs pull)".into());
-    }
+fn load_asset(root: &Path, checkout: Option<PathBuf>, base: &str, head: &str, f: &FileReview) -> Result<AssetData, String> {
+    let old = snapshot::load(root, base, f.old_path.as_deref().unwrap_or(&f.path), f.old_oid.as_deref(), None, f.kind)
+        .map_err(|e| format!("Before · {e:#}"))?;
+    let new = snapshot::load(root, head, &f.path, f.new_oid.as_deref(), checkout.as_deref(), f.kind)
+        .map_err(|e| format!("After · {e:#}"))?;
     match f.kind {
         FileKind::Texture => {
-            let dec = |b: &Option<Vec<u8>>| b.as_deref().and_then(|b| studio_media::image_diff::decode(b).ok());
-            let (o, n) = (dec(&old), dec(&new));
-            if o.is_none() && n.is_none() {
-                return Err(format!("cannot decode {} (PNG, JPEG, TGA and BMP are previewed)", f.path));
-            }
+            let dec = |b: &Option<snapshot::Snapshot>| b.as_ref().map(|s| studio_media::image_diff::decode(&s.bytes)).transpose();
+            let o = dec(&old).map_err(|e| format!("Cannot decode the previous image · {e}"))?;
+            let n = dec(&new).map_err(|e| format!("Cannot decode the proposed image · {e}"))?;
             let (heat, stats) = match (&o, &n) {
                 (Some(a), Some(b)) => {
                     let d = studio_media::image_diff::compare(a, b, 2);
@@ -126,24 +209,23 @@ fn load_asset(root: &Path, head_file: Option<PathBuf>, f: &FileReview) -> Result
         }
         FileKind::Model => {
             let mut previewer = studio_mesh::render::Previewer::new(true);
-            let mut side = |oid: Option<&str>, bytes: &Option<Vec<u8>>, direct: Option<&Path>| -> (Vec<image::RgbaImage>, String) {
-                let (Some(oid), Some(bytes)) = (oid, bytes) else { return (vec![], "—".into()) };
-                // glTF with external buffers only loads from its real folder.
-                let path = match direct {
-                    Some(p) => p.to_path_buf(),
-                    None => match temp_file(oid, &f.path, bytes) {
-                        Ok(p) => p,
-                        Err(e) => return (vec![], e),
-                    },
-                };
-                match studio_mesh::scene::load_scene(&path) {
+            let mut side = |snapshot: &Option<snapshot::Snapshot>| -> ([Option<image::RgbaImage>; YAW.len()], String) {
+                let Some(snapshot) = snapshot else { return (YAW.map(|_| None), "—".into()) };
+                match studio_mesh::scene::load_scene(&snapshot.path) {
                     Ok(scene) => {
-                        let shots = YAW
-                            .iter()
-                            .filter_map(|&yaw_deg| previewer.render(&scene, &studio_mesh::render::RenderParams { width: 200, height: 170, yaw_deg, ..Default::default() }).ok())
-                            .collect();
+                        let Some((min,max)) = studio_mesh::anim::pose_bounds(&scene, &studio_mesh::anim::rest_pose(&scene)) else {
+                            return (YAW.map(|_| None), "No geometry".into());
+                        };
+                        let Some(dimensions) = model_compare::dimensions(scene.triangle_count(), min.to_array(), max.to_array()) else {
+                            return (YAW.map(|_| None), "No visible triangle geometry or invalid bounds".into());
+                        };
+                        // A failed camera keeps its slot. This comparison uses
+                        // the measured dimensions and no world-origin grid.
+                        let shots = YAW.map(|yaw_deg| previewer.render(&scene, &studio_mesh::render::RenderParams {
+                            width: 360, height: 286, yaw_deg, show_grid:false, ..Default::default()
+                        }).ok());
                         let stats = format!(
-                            "{} tris · {} meshes · {} materials · {} clips · {} joints",
+                            "{} tris · {} meshes · {} materials · {} clips · {} joints{dimensions}",
                             scene.triangle_count(),
                             scene.meshes.len(),
                             scene.materials.len(),
@@ -152,19 +234,22 @@ fn load_asset(root: &Path, head_file: Option<PathBuf>, f: &FileReview) -> Result
                         );
                         (shots, stats)
                     }
-                    Err(e) => (vec![], format!("cannot load: {e:#}")),
+                    Err(e) => (YAW.map(|_| None), format!("cannot load: {e:#}")),
                 }
             };
-            let (o, os) = side(f.old_oid.as_deref(), &old, None);
-            let direct = head_file.as_deref().filter(|p| p.is_file());
-            let (n, ns) = side(f.new_oid.as_deref(), &new, direct);
+            let (o, os) = side(&old);
+            let (n, ns) = side(&new);
+            #[cfg(debug_assertions)]
+            if std::env::var("MAGS_CHECK_INPUT").as_deref() == Ok("merge-recheck")
+                && std::env::var("MAGS_REVIEW_SCENARIO").as_deref() == Ok("model") {
+                model_compare::record_pixels(&o,&n);
+            }
             Ok(AssetData::Model { old: o, new: n, old_stats: os, new_stats: ns })
         }
         FileKind::Audio => {
-            let side = |oid: Option<&str>, bytes: &Option<Vec<u8>>| -> Option<(Vec<(f32, f32)>, String)> {
-                let (oid, bytes) = (oid?, bytes.as_ref()?);
-                let p = temp_file(oid, &f.path, bytes).ok()?;
-                let stats = match studio_media::audio::analyze(&p) {
+            let side = |snapshot: &Option<snapshot::Snapshot>| -> Option<(Vec<(f32, f32)>, String)> {
+                let p = &snapshot.as_ref()?.path;
+                let stats = match studio_media::audio::analyze(p) {
                     Ok(s) => {
                         let db = |v: Option<f64>, unit: &str| v.map(|v| format!("{v:.1} {unit}")).unwrap_or_else(|| format!("— {unit}"));
                         format!(
@@ -180,9 +265,9 @@ fn load_asset(root: &Path, head_file: Option<PathBuf>, f: &FileReview) -> Result
                     }
                     Err(e) => format!("cannot decode: {e:#}"),
                 };
-                Some((studio_media::audio::waveform(&p, 240).unwrap_or_default(), stats))
+                Some((studio_media::audio::waveform(p, 240).unwrap_or_default(), stats))
             };
-            Ok(AssetData::Audio { old: side(f.old_oid.as_deref(), &old), new: side(f.new_oid.as_deref(), &new) })
+            Ok(AssetData::Audio { old: side(&old), new: side(&new) })
         }
         _ => Err("no media preview for this file".into()),
     }
@@ -296,10 +381,22 @@ pub(super) fn split_row(kind: FileKind, a: Option<&DiffLine>, b: Option<&DiffLin
     div().flex().w_full().gap(px(2.)).child(half_cell(kind, a, true)).child(half_cell(kind, b, false))
 }
 
-fn yaml_panel(y: &YamlSummary) -> gpui::Div {
+mod rotation_compare;
+
+fn yaml_panel(app: &StudioApp, rv: &ReviewUi, y: &YamlSummary, cx: &mut Context<StudioApp>) -> gpui::Div {
     let mut d = div().flex().flex_col().gap_1().p_2().rounded_md().bg(rgb(BG)).text_xs().child(div().text_color(rgb(ACCENT)).child(y.headline()));
     if y.is_empty() {
         return d.child(div().text_color(rgb(MUTED)).child("No object or property changes (formatting / ordering only)."));
+    }
+    for (i, r) in y.rotations.iter().take(100).enumerate() {
+        d = d.child(div().flex().flex_col().gap_1().rounded_md().bg(rgb(PANEL)).p_2()
+            .child(div().text_color(rgb(TEXT)).child(r.object.clone()))
+            .child(div().flex().flex_wrap().items_center().gap_2()
+                .child(div().text_color(rgb(MUTED)).child(r.property.clone()))
+                .child(div().text_color(rgb(TEXT)).child(r.old.clone().unwrap_or_default()))
+                .child(div().text_color(rgb(MUTED)).child("→"))
+                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(OK)).child(r.new.clone().unwrap_or_default())))
+            .when_some(y.rotation_pairs.get(i), |panel, pair| panel.child(rotation_compare::render(app,rv,i,*pair,cx))));
     }
     for a in y.added.iter().take(100) {
         d = d.child(div().text_color(rgb(OK)).child(format!("+ {a}")));
@@ -308,7 +405,7 @@ fn yaml_panel(y: &YamlSummary) -> gpui::Div {
         d = d.child(div().text_color(rgb(ERR)).child(format!("− {r}")));
     }
     let mut last: Option<&str> = None;
-    for c in y.changed.iter().take(400) {
+    for (index,c) in y.changed.iter().take(400).enumerate() {
         if last != Some(c.object.as_str()) {
             d = d.child(div().mt_1().text_color(rgb(TEXT)).child(c.object.clone()));
             last = Some(c.object.as_str());
@@ -320,7 +417,13 @@ fn yaml_panel(y: &YamlSummary) -> gpui::Div {
                 .gap_1()
                 .pl_3()
                 .font_family(MONO)
-                .child(div().text_color(rgb(MUTED)).child(c.property.clone()))
+                .child(div().id(("review-property",index)).text_color(rgb(MUTED))
+                    .tooltip(crate::app::perf::tip(c.property.clone()))
+                    .child(c.property.rsplit_once(":m_LocalRotation.")
+                        .and_then(|(_,end)|end.strip_suffix("].value"))
+                        .filter(|axis| matches!(*axis,"x"|"y"|"z"|"w"))
+                        .map(|axis|format!("Quaternion {}",axis.to_uppercase()))
+                        .unwrap_or_else(||c.property.clone())))
                 .child(div().text_color(rgb(ERR)).child(c.old.clone().unwrap_or_else(|| "∅".into())))
                 .child(div().text_color(rgb(MUTED)).child("→"))
                 .child(div().text_color(rgb(OK)).child(c.new.clone().unwrap_or_else(|| "∅".into()))),
@@ -353,37 +456,13 @@ fn waveform(wf: Vec<(f32, f32)>, color: u32) -> impl IntoElement {
     .h(px(90.))
 }
 
-fn picture(label: &str, im: Option<Arc<RenderImage>>) -> gpui::Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(div().text_xs().text_color(rgb(MUTED)).child(label.to_owned()))
-        .child(match im {
-            Some(im) => div().bg(rgb(0x3a3f4b)).rounded_md().p_1().child(img(im).max_w(px(320.)).max_h(px(320.))),
-            None => div().w(px(120.)).h(px(80.)).rounded_md().bg(rgb(PANEL)).flex().items_center().justify_center().text_xs().text_color(rgb(MUTED)).child("—"),
-        })
-}
+mod image_compare;
+mod model_compare;
 
-fn asset_panel(v: &AssetView) -> gpui::Div {
+fn asset_panel(app: &StudioApp, rv: &ReviewUi, v: &AssetView, cx: &mut Context<StudioApp>) -> gpui::Div {
     match v {
-        AssetView::Image { old, new, heat, stats } => div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(div().text_xs().text_color(rgb(TEXT)).child(stats.clone()))
-            .child(div().flex().flex_wrap().gap_3().child(picture("Before", old.clone())).child(picture("After", new.clone())).when(heat.is_some(), |d| d.child(picture("Changed pixels", heat.clone())))),
-        AssetView::Model { old, new, old_stats, new_stats } => {
-            let strip = |label: &str, shots: &[Arc<RenderImage>], stats: &str| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{label} — {stats}")))
-                    .child(div().flex().flex_wrap().gap_1().children(shots.iter().map(|s| div().rounded_md().bg(rgb(BG)).child(img(s.clone()).w(px(200.)).h(px(170.))))))
-            };
-            div().flex().flex_col().gap_2().child(strip("Before", old, old_stats)).child(strip("After", new, new_stats))
-        }
+        AssetView::Image {..} => image_compare::render(app,rv,v,cx),
+        AssetView::Model {..} => model_compare::render(app,rv,v,cx),
         AssetView::Audio { old, new } => {
             let side = |label: &str, s: &Option<(Vec<(f32, f32)>, String)>, color: u32| {
                 let d = div().flex().flex_col().gap_1().child(div().text_xs().text_color(rgb(MUTED)).child(label.to_owned()));
@@ -406,28 +485,59 @@ pub(super) fn review_button(cx: &mut Context<StudioApp>) -> Stateful<gpui::Div> 
     }))
 }
 
+impl ReviewUi {
+    fn is_receipt_archive(&self) -> bool {
+        #[cfg(debug_assertions)]
+        if self.archived_receipt.is_some() { return true; }
+        false
+    }
+}
+
 impl StudioApp {
     pub(super) fn open_diff_review(&mut self, idea: String, cx: &mut Context<Self>) {
+        if self.diff_review.as_ref().is_some_and(|r|r.applying) {return;}
         let v = self.model.ideas.get(&idea);
         let title = v.and_then(|v| v.blueprint.as_ref().map(|b| b.title.clone())).filter(|t| !t.is_empty()).unwrap_or_else(|| idea.clone());
-        let quick = v.is_some_and(|v| v.quick);
-        let can_revert = v.is_some_and(|v| v.merged_commit.is_none() && !v.discarded);
+        let quick = self.backend.studio().is_some_and(|s| s.is_quick_edit(&idea));
+        let can_revert = v.is_some_and(|v| v.merged_commit.is_none() && v.merge_revert.is_none() && !v.discarded);
         self.diff_review = Some(ReviewUi {
             idea,
             title,
             quick,
             generation: 0,
             diff: Load::Loading,
+            target: None,
+            inspected_run: None,
+            previous_compile: None,
+            #[cfg(all(debug_assertions, feature = "quick-compile-lab"))]
+            active_probe: None,
+            #[cfg(debug_assertions)]
+            receipt_sample: None,
+            #[cfg(debug_assertions)]
+            archived_receipt: None,
             sel: 0,
             group: None,
-            split: true,
+            split: !self.editor_visible(),
+            full_width: false,
+            upgrade: false,
+            owner: self.backend.studio().map(|s| Arc::downgrade(&s)).unwrap_or_default(),
+            confirm_discard: false,
+            discard_error: None,
             folded: HashSet::new(),
             expanded: HashSet::new(),
             raw_yaml: HashSet::new(),
             full: HashMap::new(),
             assets: HashMap::new(),
+            image_mode: Default::default(),
+            model_view: Default::default(),
+            rotation: Default::default(),
             confirm_revert: None,
             busy: false,
+            applying: false,
+            previewing: false,
+            loading_stage: "Comparing files and scene changes…",
+            rechecking: false,
+            retryable: false,
             can_revert,
             range: None,
         });
@@ -438,27 +548,54 @@ impl StudioApp {
     /// Review `base..head` read-only (e.g. what one agent turn changed). `key` identifies the
     /// review for late worker results; it is not an idea id.
     pub(super) fn open_range_review(&mut self, key: String, title: String, base: String, head: String, cx: &mut Context<Self>) {
+        if self.diff_review.as_ref().is_some_and(|r|r.applying) {return;}
+        self.prepare_range_review(key, title, base, head);
+        self.reload_diff_review(cx);
+        cx.notify();
+    }
+
+    fn prepare_range_review(&mut self, key: String, title: String, base: String, head: String) {
         self.diff_review = Some(ReviewUi {
             idea: key,
             title,
             quick: false,
             generation: 0,
             diff: Load::Loading,
+            target: None,
+            inspected_run: None,
+            previous_compile: None,
+            #[cfg(all(debug_assertions, feature = "quick-compile-lab"))]
+            active_probe: None,
+            #[cfg(debug_assertions)]
+            receipt_sample: None,
+            #[cfg(debug_assertions)]
+            archived_receipt: None,
             sel: 0,
             group: None,
-            split: true,
+            split: !self.editor_visible(),
+            full_width: false,
+            upgrade: false,
+            owner: self.backend.studio().map(|s| Arc::downgrade(&s)).unwrap_or_default(),
+            confirm_discard: false,
+            discard_error: None,
             folded: HashSet::new(),
             expanded: HashSet::new(),
             raw_yaml: HashSet::new(),
             full: HashMap::new(),
             assets: HashMap::new(),
+            image_mode: Default::default(),
+            model_view: Default::default(),
+            rotation: Default::default(),
             confirm_revert: None,
             busy: false,
+            applying: false,
+            previewing: false,
+            loading_stage: "Comparing files and scene changes…",
+            rechecking: false,
+            retryable: false,
             can_revert: false,
             range: Some((base, head)),
         });
-        self.reload_diff_review(cx);
-        cx.notify();
     }
 
     /// Run `work` on a blocking worker; `apply` runs on the UI thread if the review it
@@ -471,11 +608,13 @@ impl StudioApp {
     ) {
         let Some(rv) = self.diff_review.as_ref() else { return };
         let (idea, generation) = (rv.idea.clone(), rv.generation);
+        let owner = rv.owner.clone();
         let h = self.backend.rt.spawn_blocking(work);
         cx.spawn(async move |this, cx| {
             let r = h.await.unwrap_or_else(|e| Err(format!("worker failed: {e}")));
             let _ = this.update(cx, |app, cx| {
-                if let Some(rv) = app.diff_review.as_mut().filter(|r| r.idea == idea && r.generation == generation) {
+                if !app.backend.studio().is_some_and(|s| owner.ptr_eq(&Arc::downgrade(&s))) { return; }
+                if let Some(rv) = app.diff_review.as_mut().filter(|r| r.idea == idea && r.generation == generation && owner.ptr_eq(&r.owner)) {
                     apply(rv, r);
                     cx.notify();
                 }
@@ -486,27 +625,103 @@ impl StudioApp {
 
     fn reload_diff_review(&mut self, cx: &mut Context<Self>) {
         let (Some(s), Some(rv)) = (self.backend.studio(), self.diff_review.as_mut()) else { return };
-        rv.generation += 1;
+        if rv.busy || rv.rechecking || !rv.owner.ptr_eq(&Arc::downgrade(&s)) { return; }
+        rv.generation = next_review_generation();
+        rv.retryable = false;
+        rv.confirm_discard = false;
+        rv.discard_error = None;
+        rv.confirm_revert = None;
+        rv.raw_yaml.clear();
         rv.diff = Load::Loading;
+        rv.target = None;
+        rv.previous_compile = None;
+        rv.inspected_run = None;
         rv.full.clear();
+        rv.image_mode = Default::default();
+        rv.model_view = Default::default();
+        rv.rotation = Default::default();
         rv.assets.clear();
         rv.folded.clear();
         rv.expanded.clear();
         let idea = rv.idea.clone();
         let range = rv.range.clone();
+        let generation = rv.generation;
+        let quick_preview = rv.quick && range.is_none();
+        let owner = rv.owner.clone();
+        rv.loading_stage = if range.is_some() || quick_preview { "Comparing files and scene changes…" } else { "Checking the reviewed commit and verification records…" };
+        let (progress, mut changes) = tokio::sync::mpsc::channel::<first_look::Progress>(3);
+        cx.spawn(async move |this, cx| {
+            while let Some(update) = changes.recv().await {
+                let active = this.update(cx, |app, cx| {
+                    if !app.backend.studio().is_some_and(|s| owner.ptr_eq(&Arc::downgrade(&s))) { return false; }
+                    let Some(r) = app.diff_review.as_mut().filter(|r| r.generation == generation
+                        && owner.ptr_eq(&r.owner) && (matches!(r.diff, Load::Loading) || r.previewing)) else {return false};
+                    if let Some(diff) = update.preview {
+                        if !r.quick || r.busy || r.target.is_some() || r.range.is_some() { return false; }
+                        r.sel = r.sel.min(diff.files.len().saturating_sub(1));
+                        r.diff = Load::Ready(diff);
+                        r.previewing = true;
+                        r.busy = true;
+                    }
+                    r.loading_stage = update.label;
+                    cx.notify();
+                    true
+                });
+                if !matches!(active, Ok(true)) {break;}
+            }
+        }).detach();
         self.review_task(
             cx,
             move || {
-                match range {
-                    Some((base, head)) => rd::review_diff(&s.paths.root, &base, &head, &rd::GuidIndex::lazy(&s.paths.root)),
-                    None => s.review_diff(&idea),
-                }
-                .map(Arc::new)
-                .map_err(|e| format!("{e:#}"))
+                let (diff, target, history) = match range {
+                    Some((base, head)) => (rd::review_diff(&s.paths.root, &base, &head, &rd::GuidIndex::lazy(&s.paths.root)), None, None),
+                    None => {
+                        // Do not wait for hashing the complete Editor binary to read a patch.
+                        // Keep both independent proof checks around the authoritative diff.
+                        let preview = quick_preview.then(|| s.review_diff(&idea).ok().map(Arc::new)).flatten();
+                        if let Some(diff) = preview.as_ref() {
+                            let _ = progress.try_send(first_look::Progress {
+                                label: "Verifying the revision and compiler evidence…",
+                                preview: Some(diff.clone()),
+                            });
+                            #[cfg(debug_assertions)]
+                            if first_look::observe_preview() {
+                                // Only the disconnected replay delays this blocking worker.
+                                std::thread::sleep(std::time::Duration::from_millis(1350));
+                            }
+                        }
+                        let before = s.checked_merge_review(&idea).ok();
+                        let _ = progress.try_send(first_look::Progress { label: "Comparing files and scene changes…", preview: None });
+                        let diff = s.review_diff(&idea);
+                        let _ = progress.try_send(first_look::Progress { label: "Rechecking the branch and compiler evidence…", preview: None });
+                        let target = s.checked_merge_target(&idea).map_err(|e| e.to_string()).and_then(|target| {
+                            if before.as_ref().map(|(checked, _)| checked) == Some(&target)
+                                && diff.as_ref().is_ok_and(|d| d.head == target.head && d.base == target.base) {
+                                Ok(target)
+                            } else {
+                                Err("The project changed while loading. Refresh the review.".to_owned())
+                            }
+                        });
+                        let history = before.filter(|_| target.is_ok()).and_then(|(_, history)| history);
+                        if let Ok(checked) = &diff {
+                            first_look::same_diff(preview.as_deref(), checked)?;
+                        }
+                        (diff, Some(target), history)
+                    }
+                };
+                let retryable = matches!(&target, Some(Err(_))) && s.can_recheck_finished_merge(&idea).is_ok();
+                diff.map(|diff| (Arc::new(diff), target, retryable, history)).map_err(|e| format!("{e:#}"))
             },
             |rv, r| {
+                if rv.previewing {
+                    rv.busy = false;
+                    rv.previewing = false;
+                }
                 rv.diff = match r {
-                    Ok(d) => {
+                    Ok((d, target, retryable, history)) => {
+                        rv.previous_compile = history;
+                        rv.target = target;
+                        rv.retryable = retryable;
                         rv.sel = rv.sel.min(d.files.len().saturating_sub(1));
                         Load::Ready(d)
                     }
@@ -514,6 +729,38 @@ impl StudioApp {
                 }
             },
         );
+    }
+
+    fn recheck_review(&mut self, generation: u64, cx: &mut Context<Self>) {
+        let (Some(studio), Some(rv)) = (self.backend.studio(), self.diff_review.as_mut()) else { return };
+        if !rv.owner.ptr_eq(&Arc::downgrade(&studio)) || rv.confirm_discard || rv.generation != generation || !rv.retryable || rv.busy || rv.rechecking
+            || rv.range.is_some() || !matches!(rv.target, Some(Err(_))) {
+            return;
+        }
+        rv.rechecking = true;
+        rv.confirm_revert = None;
+        let idea = rv.idea.clone();
+        let bound = Arc::downgrade(&studio);
+        let task = self.backend.rt.spawn(async move {
+            studio
+                .check_finished_merge_from_review(&idea)
+                .await
+                .map_err(|e| format!("{e:#}"))
+        });
+        cx.spawn(async move |this, cx| {
+            let outcome = task.await.unwrap_or_else(|e| Err(format!("Checks interrupted · {e}")));
+            let _ = this.update(cx, |app, cx| {
+                let Some(rv) = app.diff_review.as_mut().filter(|rv| rv.generation == generation) else { return };
+                if !app.backend.studio().is_some_and(|s| bound.ptr_eq(&Arc::downgrade(&s))) { return; }
+                rv.rechecking = false;
+                match outcome {
+                    Ok(()) => app.reload_diff_review(cx),
+                    Err(reason) => rv.target = Some(Err(reason)),
+                }
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
     }
 
     fn review_ready(&self) -> Option<Arc<ReviewDiff>> {
@@ -528,6 +775,10 @@ impl StudioApp {
         let (Some(s), Some(d)) = (self.backend.studio(), self.review_ready()) else { return };
         let Some(rv) = self.diff_review.as_mut() else { return };
         if let Some(i) = i {
+            rv.confirm_discard = false;
+            rv.image_mode = Default::default();
+            rv.model_view = Default::default();
+            rv.rotation = Default::default();
             rv.sel = i;
             rv.confirm_revert = None;
         }
@@ -538,8 +789,8 @@ impl StudioApp {
         }
         rv.assets.insert(i, Load::Loading);
         let root = s.paths.root.clone();
-        let head_file = s.worktrees.path_for(&format!("integration-{}", rv.idea)).join(&f.path);
-        self.review_task(cx, move || load_asset(&root, Some(head_file), &f), move |rv, r| {
+        let checkout = rv.range.is_none().then(|| s.worktrees.path_for(&format!("integration-{}", rv.idea)));
+        self.review_task(cx, move || load_asset(&root, checkout, &d.base, &d.head, &f), move |rv, r| {
             rv.assets.insert(i, match r {
                 Ok(a) => Load::Ready(a.into_view()),
                 Err(e) => Load::Failed(e),
@@ -571,25 +822,30 @@ impl StudioApp {
     fn revert_review_file(&mut self, path: String, cx: &mut Context<Self>) {
         let Some(s) = self.backend.studio() else { return };
         let Some(rv) = self.diff_review.as_mut() else { return };
+        if !rv.owner.ptr_eq(&Arc::downgrade(&s)) || rv.confirm_discard || !rv.can_revert || rv.busy || rv.rechecking || rv.range.is_some()
+            || rv.confirm_revert.as_deref() != Some(path.as_str()) { return; }
+        let Some(Ok(target)) = rv.target.clone() else { return };
+        let generation = rv.generation;
         rv.busy = true;
         rv.confirm_revert = None;
         let (idea, quick) = (rv.idea.clone(), rv.quick);
         let tx = self.backend.tx.clone();
         let entity = cx.entity().downgrade();
-        let h = self.backend.rt.spawn_blocking(move || s.review_revert_file(&idea, &path).map(|r| (idea, path, r)));
+        let h = self.backend.rt.spawn_blocking(move || s.review_revert_checked_file(&idea, &path, &target).map(|r| (idea, path, r)));
         cx.spawn(async move |_, cx| {
             let r = h.await;
             let _ = entity.update(cx, |app, cx| {
-                if let Some(rv) = app.diff_review.as_mut() {
-                    rv.busy = false;
-                }
+                let current = app.diff_review.as_mut().filter(|rv| rv.generation == generation);
+                let still_open = current.is_some();
+                if let Some(rv) = current { rv.busy = false; }
                 match r {
                     Ok(Ok((idea, path, (commit, diff)))) => {
                         let _ = tx.try_send(StudioEvent::log(Level::Info, "review", format!("reverted {path} on {idea} ({}) — it will not be merged", &commit[..8.min(commit.len())])));
                         let _ = tx.try_send(StudioEvent::DiffReady { idea, quick, diff });
-                        app.reload_diff_review(cx);
+                        if still_open { app.reload_diff_review(cx); }
                     }
                     Ok(Err(e)) => {
+                        if still_open { app.reload_diff_review(cx); }
                         let _ = tx.try_send(StudioEvent::log(Level::Error, "review", format!("{e:#}")));
                     }
                     Err(e) => {
@@ -614,7 +870,7 @@ impl StudioApp {
         }
     }
 
-    fn review_file_list(&self, d: &ReviewDiff, rv: &ReviewUi, cx: &mut Context<Self>) -> impl IntoElement {
+    fn review_file_list(&self, d: &ReviewDiff, rv: &ReviewUi, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let chip_btn = |id: &str, label: String, on: bool| button(SharedString::from(id.to_owned()), label, if on { ACCENT } else { MUTED });
         let mut filters = div().flex().flex_wrap().gap_1().child(chip_btn("rv-g-all", format!("All {}", d.files.len()), rv.group.is_none()).on_click(cx.listener(|this, _, _, cx| {
             if let Some(r) = this.diff_review.as_mut() {
@@ -636,7 +892,8 @@ impl StudioApp {
         }
         div()
             .id("rv-files")
-            .w(px(320.))
+            .when(!compact, |d| d.w(px(290.)))
+            .when(compact, |d| d.w_full().max_h(px(119.)))
             .flex_none()
             .flex()
             .flex_col()
@@ -775,9 +1032,9 @@ impl StudioApp {
         out
     }
 
-    fn review_file_detail(&self, fi: usize, f: &FileReview, rv: &ReviewUi, cx: &mut Context<Self>) -> impl IntoElement {
+    fn review_file_detail(&self, fi: usize, f: &FileReview, rv: &ReviewUi, decision_open: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let path = f.path.clone();
-        let confirm = rv.confirm_revert.as_deref() == Some(f.path.as_str());
+        let confirm = decision_open && rv.confirm_revert.as_deref() == Some(f.path.as_str());
         let size = |b: Option<u64>| b.map(|b| if b >= 1 << 20 { format!("{:.1} MB", b as f64 / 1048576.0) } else { format!("{:.1} KB", b as f64 / 1024.0) }).unwrap_or_else(|| "—".into());
         let p2 = path.clone();
         let header = div()
@@ -792,21 +1049,24 @@ impl StudioApp {
             }))
             .child(chip(f.kind.label(), MUTED))
             .when(f.lfs, |d| d.child(chip("LFS", WARN)))
-            .child(div().flex_1().min_w_0().text_sm().text_color(rgb(TEXT)).child(f.display_path()))
+            .child(div().id("rv-current-file").flex_1().min_w_0().truncate().text_sm().text_color(rgb(TEXT))
+                .tooltip(crate::app::perf::tip(f.display_path())).child(if f.kind.is_media() {
+                    f.path.rsplit('/').next().unwrap_or(&f.path).to_owned()
+                } else { f.display_path() }))
             .when(f.binary || f.kind.is_media(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} → {}", size(f.old_size), size(f.new_size)))))
-            .when(f.status != "deleted", |d| {
+            .when(f.status != "deleted" && !rv.is_receipt_archive(), |d| {
                 d.child(button("rv-open", "Open in editor", ACCENT).on_click(cx.listener(move |this, _, _, cx| this.open_review_file(&p2, cx))))
             })
-            .when(rv.can_revert && !confirm && !rv.busy, |d| {
+            .when(decision_open && rv.can_revert && !rv.confirm_discard && !confirm && !rv.busy && !rv.rechecking && matches!(&rv.target, Some(Ok(_))), |d| {
                 let p = path.clone();
-                d.child(button("rv-revert", "↶ Revert file", WARN).on_click(cx.listener(move |this, _, _, cx| {
+                d.child(measure_review(self, "rv-revert", button("rv-revert", "↶ Revert file", WARN)).on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(r) = this.diff_review.as_mut() {
                         r.confirm_revert = Some(p.clone());
                     }
                     cx.notify();
                 })))
             })
-            .when(rv.busy, |d| d.child(chip("reverting…", WARN)));
+            .when(rv.busy && !rv.applying && !rv.previewing, |d| d.child(chip("reverting…", WARN)));
         let partner = if f.path.ends_with(".meta") { f.path.trim_end_matches(".meta").to_owned() } else { format!("{}.meta", f.path) };
         let with_meta = self.review_ready().is_some_and(|d| d.files.iter().any(|x| x.path == partner));
         let confirm_row = confirm.then(|| {
@@ -825,7 +1085,7 @@ impl StudioApp {
                     f.path,
                     if with_meta { " and its .meta" } else { "" }
                 )))
-                .child(primary("rv-revert-yes", "Yes, revert", WARN).on_click(cx.listener(move |this, _, _, cx| {
+                .child(measure_review(self, "rv-revert-yes", primary("rv-revert-yes", "Yes, revert", WARN)).on_click(cx.listener(move |this, _, _, cx| {
                     this.revert_review_file(p.clone(), cx);
                     cx.notify();
                 })))
@@ -837,28 +1097,48 @@ impl StudioApp {
                 })))
         });
         let mut body = div().flex().flex_col().gap_2();
+        let selectable = f.yaml.is_some() && !f.hunks.is_empty()
+            && !matches!(f.kind, FileKind::Meta | FileKind::Material);
+        let raw = selectable && rv.raw_yaml.contains(&fi);
         if let Some(y) = &f.yaml {
-            body = body.child(section(if f.kind == FileKind::Meta { "IMPORT SETTINGS" } else { "WHAT CHANGED" })).child(yaml_panel(y));
+            // Place both views at the same scroll position, even for large prefab changes.
+            // An old painted control cannot toggle a different file or a refreshed candidate.
+            let title = if raw { "RAW YAML DIFF" } else if f.kind == FileKind::Meta {
+                "IMPORT SETTINGS"
+            } else {
+                "WHAT CHANGED"
+            };
+            let generation = rv.generation;
+            let heading = div().flex().flex_wrap().items_center().gap_2().child(section(title))
+                .when(selectable, |d| {
+                    let label = if raw { "Show object changes" } else { "Show raw YAML diff" };
+                    d.child(measure_review(self, "rv-raw", button("rv-raw", label, ACCENT))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let Some(r) = this.diff_review.as_mut() else { return };
+                            if r.generation != generation || r.sel != fi || r.raw_yaml.contains(&fi) != raw {
+                                return;
+                            }
+                            if raw {
+                                r.raw_yaml.remove(&fi);
+                            } else {
+                                r.raw_yaml.insert(fi);
+                            }
+                            cx.notify();
+                        })))
+                });
+            body = body.child(heading);
+            if !raw {
+                body = body.child(yaml_panel(self, rv, y, cx));
+            }
         }
         if f.kind.is_media() {
             body = body.child(section("PREVIEW")).child(match rv.assets.get(&fi) {
-                Some(Load::Ready(v)) => asset_panel(v),
+                Some(Load::Ready(v)) => asset_panel(self,rv,v,cx),
                 Some(Load::Failed(e)) => div().text_xs().text_color(rgb(WARN)).child(e.clone()),
                 _ => div().text_xs().text_color(rgb(MUTED)).child("rendering preview…"),
             });
         }
-        let show_text = !f.hunks.is_empty() && (f.yaml.is_none() || rv.raw_yaml.contains(&fi) || f.kind == FileKind::Meta || f.kind == FileKind::Material);
-        if f.yaml.is_some() && !f.hunks.is_empty() && f.kind != FileKind::Meta && f.kind != FileKind::Material {
-            let on = rv.raw_yaml.contains(&fi);
-            body = body.child(button("rv-raw", if on { "Hide raw YAML diff" } else { "Show raw YAML diff" }, MUTED).on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(r) = this.diff_review.as_mut() {
-                    if !r.raw_yaml.remove(&fi) {
-                        r.raw_yaml.insert(fi);
-                    }
-                }
-                cx.notify();
-            })));
-        }
+        let show_text = !f.hunks.is_empty() && (!selectable || raw);
         if show_text {
             body = body.child(self.review_hunks(fi, f, rv, cx));
         } else if f.hunks.is_empty() && !f.kind.is_media() && f.yaml.is_none() {
@@ -877,57 +1157,144 @@ impl StudioApp {
             .child(body)
     }
 
-    /// Full-window review overlay (rendered from `Render for StudioApp`).
-    pub(super) fn diff_review_overlay(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// A menu action only opens the decision. Confirm against the visible revision.
+    pub(super) fn review_quick_discard(&mut self, idea: String, cx: &mut Context<Self>) {
+        if self.diff_review.as_ref().is_some_and(|r|r.applying) {return;}
+        let Some(studio) = self.backend.studio() else { return };
+        if !studio.is_quick_edit(&idea) {
+            self.backend.log(Level::Warn, "quick-edit", "Select a Quick Edit to discard.".to_string());
+            return;
+        }
+        self.open_diff_review(idea, cx);
+        if let Some(r) = &mut self.diff_review { r.confirm_discard = true; }
+    }
+
+    fn confirm_quick_discard(&mut self, generation: u64, cx: &mut Context<Self>) {
+        let (Some(studio),Some(r)) = (self.backend.studio(), self.diff_review.as_mut()) else { return };
+        if r.generation != generation || !r.quick || !r.confirm_discard || r.busy || r.rechecking
+            || r.range.is_some() || !r.owner.ptr_eq(&Arc::downgrade(&studio)) { return; }
+        let Load::Ready(diff) = &r.diff else { return };
+        let idea = r.idea.clone();
+        r.confirm_discard = false;
+        match studio.discard_reviewed_quick(&idea, &diff.base, &diff.head) {
+            Ok(()) => {
+                self.model.ideas.entry(idea).or_default().discarded = true;
+                self.diff_review = None;
+            }
+            Err(e) => {
+                r.discard_error = Some(format!("{e:#}"));
+                r.target = None;
+                r.inspected_run = None;
+                r.retryable = false;
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn cancel_diff_review(&mut self, cx: &mut Context<Self>) {
+        if self.diff_review.as_ref().is_some_and(|r|r.applying) { return; }
+        if let Some(r) = &mut self.diff_review {
+            if !std::mem::take(&mut r.confirm_discard) && r.confirm_revert.take().is_none() && r.inspected_run.take().is_none() {
+                self.diff_review = None;
+            }
+            cx.notify();
+        }
+    }
+
+    /// The same review occupies the editor tool dock or a full-width overlay.
+    pub(super) fn diff_review_overlay(&mut self, docked: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.diff_review.as_ref().is_some_and(|r| !self.backend.studio().is_some_and(|s| r.owner.ptr_eq(&Arc::downgrade(&s)))) {
+            self.diff_review = None;
+            cx.notify();
+            return div();
+        }
         // the first file's media preview starts once the diff has arrived
         self.select_review_file(None, cx);
         let Some(rv) = self.diff_review.as_ref() else { return div() };
         let merged = self.model.ideas.get(&rv.idea).is_some_and(|v| v.merged_commit.is_some());
+        let reverted = self.model.ideas.get(&rv.idea).is_some_and(|v| v.merge_revert.is_some());
         let discarded = self.model.ideas.get(&rv.idea).is_some_and(|v| v.discarded);
+        let decision_open = !merged && !reverted && !discarded;
         let headline = match &rv.diff {
             Load::Ready(d) => d.headline(),
             Load::Loading => "loading…".into(),
             Load::Failed(_) => "could not load the diff".into(),
         };
         let split = rv.split;
+        let code_selected = matches!(&rv.diff, Load::Ready(d) if d.files.get(rv.sel).is_some_and(|f| !f.kind.is_media() && !f.binary));
+        let compact = docked && self.nav.window_width < 920.;
+        let generation = rv.generation;
+        #[cfg(debug_assertions)]
+        let actions = rv.receipt_sample.is_none();
+        #[cfg(not(debug_assertions))]
+        let actions = true;
         let top = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap_2()
-            .child(div().text_lg().text_color(rgb(TEXT)).child(format!("Review — {}", rv.title)))
+            .child(div().min_w_0().max_w_full().truncate().font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(TEXT)).child(format!("Review · {}", rv.title)))
             .when(rv.quick, |d| d.child(chip("⚡ QUICK EDIT", WARN)))
             .child(div().text_xs().text_color(rgb(MUTED)).child(headline))
             .child(div().flex_1())
-            .child(button("rv-split", if split { "Unified" } else { "Side-by-side" }, MUTED).on_click(cx.listener(|this, _, _, cx| {
+            .when(self.editor_visible(), |d| d.child(measure_review(self, "rv-size",
+                button("rv-size", if docked { "Full width" } else { "Beside Scene" }, ACCENT))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(r) = this.diff_review.as_mut().filter(|r| r.generation == generation) {
+                        r.full_width = !r.full_width;
+                        r.confirm_discard = false;
+                        r.confirm_revert = None;
+                    }
+                    cx.notify();
+                }))))
+            .when(code_selected, |d| d.child(button("rv-split", if split { "Unified" } else { "Side-by-side" }, MUTED).on_click(cx.listener(|this, _, _, cx| {
                 if let Some(r) = this.diff_review.as_mut() {
                     r.split = !r.split;
                 }
                 cx.notify();
-            })))
-            .child(button("rv-reload", "⟳ Refresh", MUTED).on_click(cx.listener(|this, _, _, cx| {
+            }))))
+            .when(!rv.busy && !rv.rechecking && !matches!(rv.diff, Load::Loading) && !rv.is_receipt_archive(), |d| d.child(measure_review(self,"rv-reload",button("rv-reload", "⟳ Refresh", MUTED)).on_click(cx.listener(|this, _, _, cx| {
                 this.reload_diff_review(cx);
                 cx.notify();
-            })))
-            .when(rv.range.is_some(), |d| d.child(chip("one agent turn · read-only", MUTED)))
-            .when(rv.range.is_none() && !merged && !discarded && matches!(rv.diff, Load::Ready(_)), |d| {
-                d.child(primary("rv-merge", if rv.quick { "✔ Apply to my project" } else { "⤵ Merge into my project" }, OK).on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(idea) = this.diff_review.as_ref().map(|r| r.idea.clone()) {
-                        this.merge_feature(idea.clone());
-                        if this.model.ideas.get(&idea).is_some_and(|v| v.merged_commit.is_some()) {
-                            this.diff_review = None;
+            }))))
+            .when(rv.range.is_some(), |d| d.child(chip(
+                if rv.is_receipt_archive() { "Quick Edit · read-only" } else { "one agent turn · read-only" }, MUTED)))
+            .when(rv.quick && decision_open && !rv.busy && !rv.rechecking && !rv.confirm_discard
+                && rv.confirm_revert.is_none() && rv.discard_error.is_none() && matches!(&rv.diff, Load::Ready(_)), |d|
+                d.child(measure_review(self, "rv-discard", button("rv-discard", "Discard edit…", ERR))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(r) = this.diff_review.as_mut().filter(|r| r.generation == generation && !r.busy && !r.rechecking) {
+                            r.confirm_discard = true;
+                            cx.notify();
                         }
-                    }
-                    cx.notify();
-                })))
+                    }))))
+            .when(actions && decision_open && !rv.busy && !rv.rechecking && !rv.confirm_discard && rv.confirm_revert.is_none()
+                && matches!(&rv.target, Some(Ok(_))) &&
+                matches!(&rv.diff, Load::Ready(d) if !d.files.is_empty()), |d| {
+                let Some(Ok(shown)) = rv.target.clone() else {return d};
+                d.child(measure_review(self, "rv-merge", primary("rv-merge", if rv.quick { "✔ Apply to my project" } else { "⤵ Merge into my project" }, OK))
+                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, w, cx| {
+                        if w.is_window_active() && event.click_count() <= 1 {
+                            this.apply_review(generation, shown.clone(), cx);
+                        }
+                    })))
             })
+            .when(rv.previewing, |d| d.child(chip("Read-only preview", WARN))
+                .child(div().text_xs().text_color(rgb(MUTED)).child(rv.loading_stage)))
+            .when(rv.applying, |d| d.child(chip(if rv.quick { "Checking and applying edit…" } else { "Checking and merging…" }, ACCENT)))
             .when(merged, |d| d.child(chip("merged into your project", OK)))
-            .child(button("rv-close", "✕ Close", MUTED).on_click(cx.listener(|this, _, _, cx| {
-                this.diff_review = None;
-                cx.notify();
-            })));
+            .when(reverted, |d| d.child(chip("Merge reverted · read-only", MUTED)))
+            .when(!rv.applying, |d| d.child(measure_review(self, "rv-close", button("rv-close", "✕ Close", MUTED)).on_click(cx.listener(move |this, _, _, cx| {
+                if this.diff_review.as_ref().is_some_and(|r| r.generation == generation && !r.applying) {
+                    this.diff_review = None;
+                    cx.notify();
+                }
+            }))));
+        #[cfg(debug_assertions)]
+        let top = top.when_some(rv.archived_receipt.as_ref(), |d, archive| d.child(archive.panel(rv, cx)));
         let body = match &rv.diff {
-            Load::Loading => div().text_sm().text_color(rgb(MUTED)).child("Computing the diff (hunks, word diffs, scene summaries)…").into_any_element(),
+            Load::Loading => div().text_sm().text_color(rgb(MUTED)).child(rv.loading_stage).into_any_element(),
             Load::Failed(e) => div().text_sm().text_color(rgb(ERR)).child(e.clone()).into_any_element(),
             Load::Ready(d) if d.files.is_empty() => div().text_sm().text_color(rgb(MUTED)).child("No changes against your project.").into_any_element(),
             Load::Ready(d) => {
@@ -938,8 +1305,10 @@ impl StudioApp {
                     .min_h_0()
                     .flex()
                     .gap_3()
-                    .child(self.review_file_list(&d, rv, cx))
-                    .child(self.review_file_detail(sel, &d.files[sel], rv, cx))
+                    .min_w_0()
+                    .when(compact, |d| d.flex_col())
+                    .child(self.review_file_list(&d, rv, compact, cx))
+                    .child(self.review_file_detail(sel, &d.files[sel], rv, decision_open, cx))
                     .into_any_element()
             }
         };
@@ -949,13 +1318,13 @@ impl StudioApp {
             .left_0()
             .right_0()
             .bottom_0()
-            .bg(rgba(0x000000b0))
+            .when(!docked, |d| d.bg(rgba(0x000000b0)).p_4())
             .occlude()
-            .p_4()
             .flex()
             .child(
                 div()
                     .id("diff-review")
+                    .min_w_0()
                     .flex_1()
                     .min_h_0()
                     .flex()
@@ -968,6 +1337,42 @@ impl StudioApp {
                     .border_color(rgb(BORDER))
                     .occlude()
                     .child(top)
+                    .when_some(rv.discard_error.as_ref(), |d, err| d.child(div().text_xs().text_color(rgb(ERR)).child(err.clone())))
+                    .when(decision_open && rv.confirm_discard && rv.quick && !rv.busy && matches!(&rv.diff, Load::Ready(_)), |d|
+                        d.child(div().flex().flex_wrap().items_center().gap_2().p_2().bg(rgb(BG)).rounded_md()
+                            .child(div().text_xs().text_color(rgb(TEXT)).child("Remove this edit’s worktrees and branches? Your project stays unchanged."))
+                            .child(measure_review(self, "rv-discard-no", button("rv-discard-no", "Keep edit", MUTED))
+                                .on_click(cx.listener(|this, _, _, cx| this.cancel_diff_review(cx))))
+                            .child(measure_review(self, "rv-discard-yes", primary("rv-discard-yes", "Discard Quick Edit", ERR))
+                                .on_click(cx.listener(move |this, _, _, cx| this.confirm_quick_discard(generation, cx))))))
+                    .when(decision_open && !rv.confirm_discard, |d| d.when_some(rv.target.as_ref(), |d, target| {
+                        let row = div().flex().min_w_0().flex_wrap().items_center().gap_2().px_3().py_2().rounded_md().bg(rgb(BG)).text_xs();
+                        d.child(match target {
+                            Ok(t) => row
+                                .child(chip("Queue checked", OK))
+                                .child(div().id("review-destination").min_w_0().truncate()
+                                    .tooltip(crate::app::perf::tip(format!("{} · {}", t.branch, t.base)))
+                                    .text_color(rgb(TEXT)).child(format!("{}  ·  {:.10}", t.branch, t.base)))
+                                .child(div().text_color(rgb(MUTED)).child("←"))
+                                .child(div().id("review-candidate").tooltip(crate::app::perf::tip(t.head.clone()))
+                                    .text_color(rgb(TEXT)).child(format!("Candidate  {:.10}", t.head)))
+                                .child(receipts::badges(t, rv, cx))
+                                .when_some(receipts::expanded(t, rv, cx), |row, panel| row.child(panel)),
+                            Err(_) if rv.rechecking => row.child(chip("Checking integration…", ACCENT))
+                                .child(div().text_color(rgb(MUTED)).child("The updated diff will open for review. Your project stays unchanged.")),
+                            Err(reason) => {
+                                let notice = blocker::describe(reason, &rv.diff);
+                                row.child(chip(notice.label, WARN))
+                                .child(div().id("review-blocker").min_w_0().flex_1().text_color(rgb(TEXT))
+                                    .tooltip(crate::app::perf::tip(reason.clone()))
+                                    .child(notice.text.into_owned()))
+                                .when(actions && rv.retryable && !rv.busy && rv.range.is_none(), |d| d.child(
+                                    measure_review(self, "rv-recheck", button("rv-recheck", "Recheck merge", ACCENT))
+                                        .tooltip(crate::app::perf::tip("Run integration checks and refresh the diff. Applying changes is a separate step."))
+                                        .on_click(cx.listener(move |this, _, _, cx| this.recheck_review(generation, cx)))))
+                            },
+                        })
+                    }))
                     .child(body),
             )
     }
@@ -977,6 +1382,15 @@ impl StudioApp {
 mod tests {
     use super::*;
     use studio_core::review_diff::Span;
+
+    #[test]
+    fn closed_and_reopened_reviews_cannot_accept_each_others_workers() {
+        let before = next_review_generation();
+        let refreshed = next_review_generation();
+        let reopened = next_review_generation();
+        assert_ne!(before, reopened);
+        assert_ne!(refreshed, reopened);
+    }
 
     #[test]
     fn highlights_merge_syntax_and_word_changes() {

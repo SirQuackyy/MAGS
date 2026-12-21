@@ -11,6 +11,8 @@
 //! * [`view`]: pure view-model helpers for the Music tab (grid, lanes, graph, labels).
 //! * [`hooks`]: the gameplay calls (`MusicDirector.Instance.SetState("combat")` …).
 
+mod asset_path;
+pub use asset_path::{audio_binding, audio_path};
 pub mod hooks;
 pub mod mix;
 pub mod studio;
@@ -440,18 +442,29 @@ pub fn list_projects(root: &Path) -> Vec<String> {
 /// Stems that moved (e.g. after Accept & Import in the review queue) are found again by file
 /// name under `Assets/`. Returns `(old, new)` for every path it updated.
 pub fn relink(root: &Path, p: &mut MusicProject) -> Vec<(String, String)> {
-    let missing: BTreeSet<String> = p.files().into_iter().filter(|f| !root.join(f).is_file()).collect();
+    let missing: BTreeSet<String> = p.files().into_iter().filter(|f| audio_path(root, f, false).is_err()).collect();
     if missing.is_empty() {
         return vec![];
     }
+    let basename = |f: &str| f.rsplit(['/', '\\']).next().unwrap_or_default().to_ascii_lowercase();
+    let wanted: BTreeSet<_> = missing.iter().map(|f| basename(f)).collect();
     let mut by_name: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for e in walkdir::WalkDir::new(root.join("Assets")).into_iter().flatten() {
-        if e.file_type().is_file() {
-            if let (Some(n), Ok(rel)) = (e.file_name().to_str(), e.path().strip_prefix(root)) {
-                if is_audio(n) {
-                    by_name.entry(n.to_ascii_lowercase()).or_default().push(rel.to_string_lossy().replace('\\', "/"));
-                }
-            }
+    let entries = walkdir::WalkDir::new(root.join("Assets")).follow_root_links(false).follow_links(false).into_iter();
+    #[cfg(windows)]
+    let entries = entries.filter_entry(|e| {
+        use std::os::windows::fs::MetadataExt;
+        e.path().symlink_metadata().is_ok_and(|m| m.file_attributes() & 0x400 == 0)
+    });
+    for entry in entries {
+        // An incomplete search cannot establish a unique match.
+        let Ok(e) = entry else { return vec![] };
+        if !e.file_type().is_file() { continue; }
+        let Some(name) = e.file_name().to_str().map(str::to_ascii_lowercase) else { continue };
+        if !wanted.contains(&name) { continue; }
+        let Some(rel) = e.path().strip_prefix(root).ok().and_then(Path::to_str) else { continue };
+        let rel = rel.replace(std::path::MAIN_SEPARATOR, "/");
+        if audio_path(root, &rel, false).is_ok() {
+            by_name.entry(name).or_default().push(rel);
         }
     }
     let mut changes = vec![];
@@ -459,8 +472,8 @@ pub fn relink(root: &Path, p: &mut MusicProject) -> Vec<(String, String)> {
         if !missing.contains(f.as_str()) {
             return;
         }
-        let name = f.rsplit('/').next().unwrap_or(f).to_ascii_lowercase();
-        if let Some([only]) = by_name.get(&name).map(Vec::as_slice) {
+        if let Some([only]) = by_name.get(&basename(f)).map(Vec::as_slice) {
+            if audio_path(root, only, false).is_err() || audio_path(root, f, false).is_ok() { return; }
             changes.push((f.clone(), only.clone()));
             *f = only.clone();
         }
@@ -718,9 +731,13 @@ fn check_file(v: &mut Vec<Issue>, t: Target, file: &str, root: Option<&Path>) {
         v.push(issue(Level::Error, t, format!("{file} is not an audio file"), "Use .wav, .ogg, .mp3, .flac or .aif."));
         return;
     }
+    if !audio_binding(file) {
+        v.push(issue(Level::Error, t, format!("Invalid audio path {file}"), "Select a project-relative file under Assets/."));
+        return;
+    }
     if let Some(root) = root {
-        if !root.join(file).is_file() {
-            v.push(issue(Level::Error, t, format!("{file} is missing"), "Press Relink if it moved, or generate/import it again."));
+        if audio_path(root, file, false).is_err() {
+            v.push(issue(Level::Error, t, format!("{file} is missing or not a direct project file"), "Press Relink if it moved, or generate/import it again."));
         }
     }
 }
@@ -978,13 +995,60 @@ cue = "explore"
         let mut p = template(Template::Ambient, "Calm");
         p.cues[0].layers[0].file = "Assets/_Project/Audio/Music/Calm/ambient_pads.wav".into();
         let issues = validate(&p, Some(t.path()));
-        assert!(issues.iter().any(|i| i.message.ends_with("is missing")));
+        let layer = Target::Layer(p.cues[0].id.clone(), p.cues[0].layers[0].id.clone());
+        assert!(issues.iter().any(|i| i.target == layer && i.level == Level::Error
+            && i.message.ends_with("is missing or not a direct project file")));
         let moved = t.path().join("Assets/_Project/Audio/i7");
         std::fs::create_dir_all(&moved).unwrap();
         std::fs::write(moved.join("ambient_pads.wav"), b"RIFF").unwrap();
         let ch = relink(t.path(), &mut p);
         assert_eq!(ch, vec![("Assets/_Project/Audio/Music/Calm/ambient_pads.wav".to_owned(), "Assets/_Project/Audio/i7/ambient_pads.wav".to_owned())]);
-        assert!(!validate(&p, Some(t.path())).iter().any(|i| i.message.ends_with("is missing")));
+        assert!(!validate(&p, Some(t.path())).iter().any(|i| i.target == layer && i.level == Level::Error));
+    }
+
+    #[test]
+    fn relink_repairs_existing_staged_files_but_never_guesses_between_matches() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        for dir in ["_Staging", "Assets/A", "Assets/B"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for path in ["_Staging/Pad.wav", "_Staging/Alert.wav", "Assets/A/Pad.wav",
+                     "Assets/A/Alert.wav", "Assets/B/Alert.wav"] {
+            std::fs::write(root.join(path), b"unchanged").unwrap();
+        }
+        let mut p = template(Template::Action, "Lab");
+        p.cues[0].layers[0].file = "_Staging/Pad.wav".into();
+        p.stingers[0].file = "_Staging/Alert.wav".into();
+        assert_eq!(relink(root, &mut p), vec![("_Staging/Pad.wav".to_owned(), "Assets/A/Pad.wav".to_owned())]);
+        assert_eq!(p.stingers[0].file, "_Staging/Alert.wav");
+        std::fs::remove_file(root.join("Assets/A/Alert.wav")).unwrap();
+        assert_eq!(relink(root, &mut p), vec![("_Staging/Alert.wav".to_owned(), "Assets/B/Alert.wav".to_owned())]);
+        assert!(relink(root, &mut p).is_empty());
+        assert_eq!(std::fs::read(root.join("_Staging/Pad.wav")).unwrap(), b"unchanged");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relink_never_uses_a_linked_assets_tree_or_a_linked_candidate() {
+        use std::os::unix::fs::symlink;
+        let d = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let assets = d.path().join("Assets");
+        std::fs::write(other.path().join("Bass.wav"), b"outside").unwrap();
+        let mut p = template(Template::Action, "Lab");
+        p.cues[0].layers[0].file = "Assets/Linked/Bass.wav".into();
+        symlink(other.path(), &assets).unwrap();
+        assert!(relink(d.path(), &mut p).is_empty());
+        std::fs::remove_file(&assets).unwrap();
+        std::fs::create_dir(&assets).unwrap();
+        symlink(other.path(), assets.join("Linked")).unwrap();
+        symlink(other.path().join("Bass.wav"), assets.join("Bass.wav")).unwrap();
+        assert!(relink(d.path(), &mut p).is_empty());
+        std::fs::create_dir(assets.join("Direct")).unwrap();
+        std::fs::write(assets.join("Direct/Bass.wav"), b"project").unwrap();
+        assert_eq!(relink(d.path(), &mut p), vec![("Assets/Linked/Bass.wav".to_owned(), "Assets/Direct/Bass.wav".to_owned())]);
+        assert_eq!(std::fs::read(other.path().join("Bass.wav")).unwrap(), b"outside");
     }
 
     #[test]

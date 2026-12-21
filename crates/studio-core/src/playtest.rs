@@ -23,7 +23,8 @@ use crate::Role;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -187,6 +188,18 @@ impl Playtest {
         format!("{}/{}", self.rel_dir, shot.file)
     }
 
+    pub fn shot_path(&self, root: &Path, shot: &Shot) -> Option<PathBuf> {
+        let path = Path::new(&shot.file);
+        let name = path.strip_prefix("shots").ok()?;
+        if !matches!(name.components().next(), Some(Component::Normal(_)))
+            || name.components().count() != 1
+            || !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+        {
+            return None;
+        }
+        recording_file(root, Path::new(&self.shot_rel(shot)))
+    }
+
     /// List thumbnail: the shot nearest the first error, else the middle one (must exist).
     pub fn thumbnail(&self, root: &Path) -> Option<PathBuf> {
         let shots = self.shots();
@@ -194,9 +207,57 @@ impl Playtest {
             Some(e) => self.nearest_shot(e.t),
             None => shots.get(shots.len() / 2),
         }?;
-        let p = root.join(self.shot_rel(pick));
-        p.is_file().then_some(p)
+        self.shot_path(root, pick)
     }
+
+    /// Captures followed by the available recording documents. Read the
+    /// bytes needed to open one bounded Review set and pin each file digest.
+    pub fn preview_files(&self, root: &Path) -> Vec<crate::tool_preview::Asset> {
+        const FILE_LIMIT: u64 = 16 * 1024 * 1024;
+        let mut remaining = 64 * 1024 * 1024;
+        let captures = self.shots().iter().take(510).filter_map(|shot| self.shot_path(root, shot));
+        let log = Path::new(&self.rel_dir).join("log.json");
+        let docs = self.log.iter().map(|_| log.as_path())
+            .chain(std::iter::once(Path::new(&self.replay)))
+            .filter_map(|path| recording_file(root, path));
+        let mut seen = std::collections::HashSet::new();
+        let mut assets = Vec::new();
+        for file in captures.chain(docs) {
+            let Ok(relative) = file.strip_prefix(root) else { continue };
+            if !seen.insert(relative.to_owned()) {
+                continue;
+            }
+            let cap = FILE_LIMIT.min(remaining);
+            let mut data = Vec::new();
+            let Ok(file) = std::fs::File::open(&file) else { continue };
+            if !file.metadata().is_ok_and(|meta| meta.len() <= cap)
+                || file.take(cap + 1).read_to_end(&mut data).is_err()
+                || data.len() as u64 > cap || data.is_empty()
+            {
+                continue;
+            }
+            remaining -= data.len() as u64;
+            assets.push(crate::tool_preview::Asset {
+                relative: relative.to_owned(),
+                sha256: crate::golden::sha256_hex(&data),
+            });
+            if remaining == 0 { break; }
+        }
+        assets
+    }
+}
+
+fn recording_file(root: &Path, relative: &Path) -> Option<PathBuf> {
+    let tail = relative.strip_prefix(REPLAYS_DIR).ok()?;
+    if tail.as_os_str().is_empty() || !tail.components().all(|part| matches!(part, Component::Normal(_))) {
+        return None;
+    }
+    let file = root.join(relative);
+    let resolved = file.canonicalize().ok()?;
+    if resolved != root.canonicalize().ok()?.join(relative) || !resolved.is_file() {
+        return None;
+    }
+    Some(file)
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(p: &Path) -> Option<T> {
@@ -403,9 +464,10 @@ pub fn key_shots(root: &Path, p: &Playtest, max: usize) -> Vec<PathBuf> {
     }
     let mut out: Vec<PathBuf> = vec![];
     for s in picks {
-        let path = root.join(p.shot_rel(s));
-        if path.is_file() && !out.contains(&path) && out.len() < max {
-            out.push(path);
+        if let Some(path) = p.shot_path(root, s) {
+            if !out.contains(&path) && out.len() < max {
+                out.push(path);
+            }
         }
     }
     out
@@ -536,8 +598,7 @@ pub fn bug_screenshot(root: &Path, p: &Playtest) -> Option<PathBuf> {
         Some(e) => p.nearest_shot(e.t),
         None => p.shots().last(),
     }?;
-    let path = root.join(p.shot_rel(shot));
-    path.is_file().then_some(path)
+    p.shot_path(root, shot)
 }
 
 impl Studio {
@@ -748,6 +809,23 @@ mod tests {
         assert_eq!(j.thumbnail(root), Some(root.join("Tests/Replays/jump-bug/shots/001_6.0s.png")));
         assert_eq!(bug_screenshot(root, j), j.thumbnail(root));
         assert_eq!(key_shots(root, j, 3), vec![root.join("Tests/Replays/jump-bug/shots/001_6.0s.png")], "only shots that exist");
+        let files = j.preview_files(root);
+        assert_eq!(files.iter().map(|asset| asset.relative.as_path()).collect::<Vec<_>>(), [
+            Path::new("Tests/Replays/jump-bug/shots/001_6.0s.png"),
+            Path::new("Tests/Replays/jump-bug/log.json"),
+            Path::new("Tests/Replays/jump-bug/replay.json"),
+        ]);
+        assert_eq!(files[0].sha256, crate::golden::sha256_hex(b"png"));
+        let wrong = Shot { t: 6.0, file: "shots/../../../other.png".into() };
+        assert!(j.shot_path(root, &wrong).is_none());
+        #[cfg(unix)]
+        {
+            let target = rec.join("shots/001_6.0s.png");
+            let link = rec.join("shots/linked.png");
+            std::os::unix::fs::symlink(target, link).unwrap();
+            let wrong = Shot { t: 6.0, file: "shots/linked.png".into() };
+            assert!(j.shot_path(root, &wrong).is_none());
+        }
         let b = &all[1];
         assert_eq!((b.rel_dir.as_str(), b.events), ("Tests/Replays", 1));
         assert!((b.duration_s - 2.0).abs() < 1e-9, "last event + 0.5 s");

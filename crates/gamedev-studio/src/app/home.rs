@@ -186,7 +186,7 @@ impl StudioApp {
             review_pending: self.review.iter().filter(|r| r.status == studio_core::db::ReviewStatus::Pending).count(),
             review_passing: self.review.iter().filter(|r| r.status == studio_core::db::ReviewStatus::Pending && r.auto_pass).count(),
             scene_conflicts: self.scene_merge.sessions.len(),
-            merge_ready: ideas.iter().filter(|(_, v)| v.merge.as_ref().is_some_and(|m| m.1) && v.merged_commit.is_none() && !v.discarded).map(|(k, v)| (k.clone(), v.title.clone())).collect(),
+            merge_ready: ideas.iter().filter(|(_, v)| v.merge.as_ref().is_some_and(|m| m.1) && v.merged_commit.is_none() && v.merge_revert.is_none() && !v.discarded).map(|(k, v)| (k.clone(), v.title.clone())).collect(),
             release_failing: self.home.release.map(|r| r.1),
             uncommitted: self.uncommitted,
             backlog_queued: self.backlog.iter().filter(|i| i.status == studio_core::db::BacklogStatus::Queued).count(),
@@ -271,7 +271,7 @@ impl StudioApp {
                     this.go_tab(Tab::Activity);
                     cx.notify();
                 })))))
-            .when(!self.model.ideation.is_empty(), |d| d.child(button("see-pitches", "View ideation replies and pitches", ACCENT).on_click(cx.listener(|this, _, _, cx| { this.go_tab(Tab::Pitches); cx.notify(); }))))
+            .when(self.model.latest_ideation_reply.is_some() || !self.pitches.is_empty(), |d| d.child(button("see-pitches", "View ideation replies and pitches", ACCENT).on_click(cx.listener(|this, _, _, cx| { this.go_tab(Tab::Pitches); cx.notify(); }))))
             .when(!needs_rows.is_empty(), |d| d.child(section("NEEDS YOUR REVIEW")).children(needs_rows))
             .when(project, |d| d.child(self.workflows(true, cx)))
             .when(!next_rows.is_empty(), |d| d.child(section("NEXT STEPS")).children(next_rows))

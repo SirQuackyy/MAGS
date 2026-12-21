@@ -29,6 +29,8 @@ pub(super) fn status(v: &IdeaView) -> Status {
         (Attention,"Failed")
     } else if v.discarded {
         (History, "Discarded")
+    } else if v.merge_revert.is_some() {
+        (History, "Merge reverted")
     } else if v.merged_commit.is_some() {
         (History, "Merged")
     } else if v.gate == Some(GateState::Rejected) {
@@ -115,6 +117,37 @@ mod tests {
             assert!(!status(&run(&[Failed, t])).retry);
         }
     }
+    #[test]
+    fn reverted_workflow_stays_in_history_even_with_a_late_queue_event() {
+        use crate::state::Model;
+        use studio_core::events::StudioEvent;
+
+        let id = "fixture".to_owned();
+        let mut v = run(&[TaskStatus::Done]);
+        v.merge = Some(("Integration checks passed".into(), true));
+        v.merged_commit = Some("merge".into());
+        let mut model = Model::default();
+        model.ideas.insert(id.clone(), v);
+        model.apply(StudioEvent::MainMerge {
+            idea: id.clone(),
+            ok: true,
+            message: "Merge reverted".into(),
+            commit: Some("revert".into()),
+            undone: true,
+        });
+        model.apply(StudioEvent::MergeQueue {
+            idea: id.clone(),
+            message: "Late queue event".into(),
+            ok: true,
+        });
+        let v = &model.ideas[&id];
+        assert!(v.merged_commit.is_none());
+        assert!(v.merge.is_none());
+        assert_eq!(status(v).group, Filter::History);
+        assert_eq!(status(v).label, "Merge reverted");
+        assert!(!status(v).retry);
+    }
+
     #[test]
     fn an_old_failure_stays_visible_and_history_has_no_cutoff() {
         let mut ideas = std::collections::BTreeMap::new();

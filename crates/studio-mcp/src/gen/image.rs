@@ -172,6 +172,18 @@ pub async fn image_generate(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
     if let Some(p) = first {
         out["__image"] = json!(p);
     }
+    if let Some(idea) = ctx.idea.clone() {
+        let ctx = ctx.clone();
+        let preview = blocking(move || {
+            studio_core::tool_preview::write_generated_images(
+                &ctx.project, &ctx.worktree, &idea, ctx.role, &images.png,
+            )
+        }).await;
+        match preview {
+            Ok(receipt) => out["previewReceipt"] = json!(receipt),
+            Err(_) => out["previewNote"] = json!("The generated files are saved. A recorded variant preview is unavailable."),
+        }
+    }
     Ok(out)
 }
 
@@ -199,8 +211,26 @@ pub async fn texture_tileable(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
     }
     let (out_abs, out_rel) = ctx.write_path(&out_rel)?;
     let band = a.get("bandPct").and_then(Value::as_f64).unwrap_or(0.125) as f32;
-    let r = blocking(move || tile::fix_file(&abs, &out_abs, m, band)).await?;
-    Ok(json!({"path": rel, "output": out_rel, "method": r.method, "before": r.before, "after": r.after}))
+    let (r, preview) = blocking(move || {
+        let mut preview = None;
+        let report = tile::fix_file_with_preview(&abs, &out_abs, m, band, |source, repaired| {
+            if let Some(idea) = ctx.idea.as_deref() {
+                preview = Some(tile::repeat_comparison(source, repaired).and_then(|png| {
+                    studio_core::tool_preview::write_texture_seam_preview(
+                        &ctx.project, &ctx.worktree, idea, ctx.role, &png,
+                    )
+                }));
+            }
+        })?;
+        Ok((report, preview))
+    }).await?;
+    let mut result = json!({"path": rel, "output": out_rel, "method": r.method, "before": r.before, "after": r.after});
+    match preview {
+        Some(Ok(receipt)) => result["previewReceipt"] = json!(receipt),
+        Some(Err(_)) => result["previewNote"] = json!("The texture repair is saved. Its recorded comparison is unavailable."),
+        None => {}
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

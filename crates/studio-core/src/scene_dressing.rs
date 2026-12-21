@@ -966,7 +966,7 @@ pub fn plan(theme: &DressTheme, rooms: &[DressRoom], catalog: &[PropCandidate], 
                     break;
                 }
                 let cand = cands[rng.range(0, cands.len().min(4))];
-                let scale = set.scale[0] + (set.scale[1] - set.scale[0]) * rng.f32();
+                let scale = (set.scale[0] + (set.scale[1] - set.scale[0]) * rng.f32()).max(0.01);
                 let radius = set.footprint.unwrap_or_else(|| cand.radius()) * scale;
                 let jitter = (rng.f32() * 2.0 - 1.0) * set.rotation_jitter;
                 let (xz, mut yaw, y, host) = match set.mode {
@@ -1229,6 +1229,18 @@ mod tests {
         t2.props.push(set("Ghosts", PlacementMode::Floor, &["ghost"], 1.0, 2));
         let p = plan(&t2, &rooms, &cat, &PlanOptions::default()).unwrap();
         assert!(p.notes.iter().any(|n| n.contains("'Ghosts' has no matching prefabs")));
+    }
+
+    #[test]
+    fn plan_preview_uses_the_minimum_scale_unity_applies() {
+        let mut theme = preset("tavern").unwrap();
+        theme.props.retain(|prop| prop.mode == PlacementMode::Ceiling);
+        for prop in &mut theme.props {
+            prop.scale = [0.003, 0.005];
+        }
+        let plan = plan(&theme, &[tavern_room()], &catalog(), &PlanOptions::default()).unwrap();
+        assert!(!plan.placements.is_empty());
+        assert!(plan.placements.iter().all(|placement| placement.scale == 0.01));
     }
 
     #[test]

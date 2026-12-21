@@ -2,7 +2,7 @@
 use super::{settings::account, *};
 
 pub(super) enum Action {
-    Submit(String, Vec<String>, Vec<PathBuf>),
+    Submit(String, Vec<String>, Vec<PathBuf>, Option<String>),
     Approve(String),
     Auto,
 }
@@ -82,7 +82,7 @@ impl StudioApp {
 
     fn cancel_launch(&mut self, cx: &mut Context<Self>) {
         if let Some(Pending {
-            action: Action::Submit(text, _, refs),
+            action: Action::Submit(text, _, refs, _),
             ..
         }) = self.launch_check.take()
         {
@@ -116,11 +116,10 @@ impl StudioApp {
             return;
         };
         match self.launch_check.take().unwrap().action {
-            Action::Submit(text, labels, refs) => self.backend.spawn("submit", async move {
-                studio
-                    .submit_with_refs(text, labels, refs)
-                    .await
-                    .map(|_| ())
+            Action::Submit(text, labels, refs, saved_draft) => self.backend.spawn("submit", async move {
+                studio.clone().submit_with_refs(text, labels, refs).await?;
+                workspace::local_request::retire(&studio.db, saved_draft.as_deref());
+                Ok(())
             }),
             Action::Approve(idea) => self.backend.spawn("gate", async move {
                 studio.decide_gate(idea, GateDecision::Approve).await

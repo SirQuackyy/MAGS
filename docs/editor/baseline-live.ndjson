@@ -1,0 +1,6 @@
+{"command": "ping", "id": "761dacdb-75cb-4717-89c5-5243c7c216e4", "pid": 12347, "dispatch": 1797309857780, "outbox": 1797309857830, "received": 1797309857831, "ok": true, "duration": 2}
+{"command": "console", "id": "5e0416d0-1a05-4960-af5d-87a36f31843d", "pid": 12347, "dispatch": 1797309857833, "observedUptake": 1797309858021, "outbox": 1797309858021, "received": 1797309858026, "ok": true, "duration": 1}
+{"command": "scene_graph", "id": "c5657691-2a9e-423f-bbf0-85e60a52f669", "pid": 12347, "dispatch": 1797309858028, "observedUptake": 1797309858220, "outbox": 1797309858222, "received": 1797309858226, "ok": true, "duration": 3}
+{"command": "screenshot", "id": "f00f556d-dd0a-40a5-92ab-2410096a8083", "pid": 12347, "dispatch": 1797309858227, "observedUptake": 1797309858318, "outbox": 1797309858374, "received": 1797309858379, "ok": true, "duration": 56}
+{"command": "play_mode", "id": "7d00d190-df2d-4d73-879c-8a680e7278db", "pid": 12347, "dispatch": 1797309858380, "outbox": 1797309858521, "received": 1797309858525, "ok": true, "duration": 0}
+{"command": "run_tests", "id": "52acc34c-b7eb-4e9d-8d63-6a3b3471039a", "pid": 12347, "dispatch": 1797309858527, "observedUptake": 1797309858723, "observedJob": 1797309858723, "outbox": 1797309866222, "received": 1797309866226, "ok": true, "duration": 7501}

@@ -4,9 +4,31 @@
 //! compile the same API but [`AudioPlayer::new`] returns an error, so the rest of the
 //! studio does not need `cfg` gates.
 
+pub mod audition;
+pub mod timeline;
+
 use std::path::Path;
 
 use anyhow::Result;
+
+/// Honor the selected endpoint. Some Bluetooth routes reject Rodio's fixed
+/// buffer size even at their own sample rate. Let the driver choose the buffer
+/// and try other supported formats on this same device before reporting failure.
+#[cfg(any(windows, target_os = "macos"))]
+fn output_sink() -> Result<rodio::MixerDeviceSink> {
+    rodio::DeviceSinkBuilder::from_default_device()
+        .and_then(open_output)
+        .map_err(|e| anyhow::anyhow!("open default audio device: {e}"))
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn open_output(
+    builder: rodio::DeviceSinkBuilder,
+) -> std::result::Result<rodio::MixerDeviceSink, rodio::DeviceSinkError> {
+    builder
+        .with_buffer_size(rodio::cpal::BufferSize::Default)
+        .open_sink_or_fallback()
+}
 
 #[cfg(any(windows, target_os = "macos"))]
 mod imp {
@@ -16,7 +38,7 @@ mod imp {
     use std::time::Duration;
 
     use anyhow::{anyhow, Context, Result};
-    use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player};
+    use rodio::{Decoder, MixerDeviceSink, Player};
 
     pub struct AudioPlayer {
         // Dropping the device sink stops all audio, so it lives as long as the player.
@@ -26,8 +48,7 @@ mod imp {
 
     impl AudioPlayer {
         pub fn new() -> Result<Self> {
-            let sink = DeviceSinkBuilder::open_default_sink()
-                .map_err(|e| anyhow!("open default audio device: {e}"))?;
+            let sink = super::output_sink()?;
             Ok(Self { sink, player: None })
         }
 
@@ -47,6 +68,15 @@ mod imp {
             Ok(())
         }
 
+        /// Stream the exact PCM that was measured, including any live monitor gain.
+        pub fn play_preview(&mut self, source: super::audition::Stream) -> Result<()> {
+            self.stop();
+            let player = Player::connect_new(self.sink.mixer());
+            player.append(source);
+            self.player = Some(player);
+            Ok(())
+        }
+
         pub fn stop(&mut self) {
             if let Some(p) = self.player.take() {
                 p.stop();
@@ -54,7 +84,17 @@ mod imp {
         }
 
         pub fn is_playing(&self) -> bool {
-            self.player.as_ref().is_some_and(|p| !p.empty())
+            self.player.as_ref().is_some_and(|p| !p.empty() && !p.is_paused())
+        }
+
+        pub fn is_paused(&self) -> bool {
+            self.player.as_ref().is_some_and(|p| !p.empty() && p.is_paused())
+        }
+
+        pub fn set_paused(&self, paused: bool) {
+            if let Some(p) = &self.player {
+                if paused { p.pause() } else { p.play() }
+            }
         }
 
         pub fn position_s(&self) -> f64 {
@@ -80,6 +120,13 @@ mod imp {
         pub fn play(&mut self, _path: &Path, _looped: bool) -> Result<()> {
             bail!("audio playback is only available on Windows and macOS builds")
         }
+        pub fn play_preview(&mut self, _source: super::audition::Stream) -> Result<()> {
+            bail!("audio playback is only available on Windows and macOS builds")
+        }
+        pub fn is_paused(&self) -> bool {
+            false
+        }
+        pub fn set_paused(&self, _paused: bool) {}
         pub fn stop(&mut self) {}
         pub fn is_playing(&self) -> bool {
             false
@@ -95,8 +142,8 @@ mod imp {
 #[cfg(any(windows, target_os = "macos"))]
 mod mix_imp {
     use crate::music::{mix_frame, MixBuffers};
-    use anyhow::{anyhow, Context, Result};
-    use rodio::{ChannelCount, DeviceSinkBuilder, MixerDeviceSink, Player, Sample, SampleRate, Source};
+    use anyhow::{Context, Result};
+    use rodio::{ChannelCount, MixerDeviceSink, Player, Sample, SampleRate, Source};
     use std::num::NonZero;
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
     use std::sync::Arc;
@@ -169,7 +216,7 @@ mod mix_imp {
 
     impl MixPlayer {
         pub fn new() -> Result<Self> {
-            let sink = DeviceSinkBuilder::open_default_sink().map_err(|e| anyhow!("open default audio device: {e}"))?;
+            let sink = super::output_sink()?;
             Ok(Self { sink, player: None, targets: Arc::new(vec![]), pos: Arc::new(AtomicU64::new(0)), stop: Arc::new(AtomicBool::new(false)), rate: 1, frames: 0 })
         }
 
@@ -297,11 +344,21 @@ impl AudioPlayer {
     pub fn play(&mut self, path: &Path, looped: bool) -> Result<()> {
         self.0.play(path, looped)
     }
+    pub fn play_preview(&mut self, source: audition::Stream) -> Result<()> {
+        self.0.play_preview(source)
+    }
     pub fn stop(&mut self) {
         self.0.stop()
     }
     pub fn is_playing(&self) -> bool {
         self.0.is_playing()
+    }
+    pub fn is_paused(&self) -> bool {
+        self.0.is_paused()
+    }
+    /// Pause or resume the existing decoder without reopening the file.
+    pub fn set_paused(&self, paused: bool) {
+        self.0.set_paused(paused);
     }
     /// Playback position of the current clip in seconds.
     pub fn position_s(&self) -> f64 {
@@ -317,5 +374,41 @@ mod tests {
         assert!(e.contains("only available on"), "{e}");
         let e = super::MixPlayer::new().err().unwrap().to_string();
         assert!(e.contains("only available on"), "{e}");
+    }
+}
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+mod device_tests {
+    use super::MixPlayer;
+    use crate::music::MixBuffers;
+    use std::time::{Duration, Instant};
+
+    // Zero samples verify output clocking without sending a tone to the user.
+    #[test]
+    #[ignore = "requires an available OS audio endpoint"]
+    fn silent_mix_advances_changes_gain_stops_and_reopens() {
+        let mix = MixBuffers {
+            sample_rate: 48_000,
+            frames: 144_000,
+            stems: vec![vec![0.; 288_000], vec![0.; 288_000]],
+        };
+        for _ in 0..2 {
+            let mut player = MixPlayer::new().expect("default output");
+            player.play(mix.clone(), &[1., 0.], false).unwrap();
+            let start = Instant::now();
+            let wait_for = |minimum| {
+                while player.position_s() < minimum && start.elapsed() < Duration::from_secs(4) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert!(player.is_playing() && player.position_s() >= minimum);
+            };
+            wait_for(0.05);
+            let first = player.position_s();
+            player.set_gains(&[0., 1.]);
+            wait_for(first + 0.1);
+            println!("silent mix clock {first:.3} → {:.3} s", player.position_s());
+            player.stop();
+            assert!(!player.is_playing());
+        }
     }
 }

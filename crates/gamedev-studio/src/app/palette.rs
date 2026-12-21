@@ -3,8 +3,8 @@
 use super::{forge, search, StudioApp, Tab};
 use crate::widgets::{chip, theme::*};
 use gpui::{actions, div, prelude::*, px, rgb, App, Context, KeyBinding, SharedString, Window};
+use std::{path::PathBuf, sync::Arc, time::Instant};
 use studio_core::events::Level;
-use studio_core::review::ReviewDecision;
 
 actions!(studio, [TogglePalette, RunGame, BuildDev, OpenInUnity, SavePoint, ToggleAutopilot]);
 
@@ -22,6 +22,10 @@ pub fn bind_keys(cx: &mut App) {
     const K: [&str; 6] = ["cmd-k", "cmd-shift-p", "cmd-b", "cmd-shift-u", "cmd-shift-s", "cmd-shift-a"];
     #[cfg(not(target_os = "macos"))]
     const K: [&str; 6] = ["ctrl-k", "ctrl-shift-p", "ctrl-b", "ctrl-shift-u", "ctrl-shift-s", "ctrl-shift-a"];
+    if super::editor::enabled() {
+        super::editor::shortcuts::install(cx);
+        return;
+    }
     cx.bind_keys([
         KeyBinding::new(K[0], TogglePalette, None),
         KeyBinding::new(K[1], TogglePalette, None),
@@ -35,6 +39,9 @@ pub fn bind_keys(cx: &mut App) {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
+    Editor(super::editor::shortcuts::Command),
+    ResumeDraft(super::workspace::request::Request),
+    SaveLocalDraft(super::workspace::request::Request),
     Send,
     QuickEdit,
     Enqueue,
@@ -68,8 +75,8 @@ pub enum Cmd {
     SelectIdea(String),
     /// Open a web page (studio docs) in the browser.
     OpenUrl(String),
-    /// Show a project file in the system file manager.
-    RevealPath(std::path::PathBuf),
+    /// Open a project asset in Review or locate it from the legacy shell.
+    OpenAsset { path: PathBuf, generation: u64 },
     /// Open the first-run studio tour.
     Tour,
 }
@@ -92,10 +99,10 @@ pub fn entries() -> Vec<Entry> {
         e(Cmd::Build, if cfg!(target_os = "macos") { "Build macOS app (Dev)" } else { "Build Windows (Dev)" }, "Ctrl+B"),
         e(Cmd::OpenUnity, "Open project in Unity", "Ctrl+Shift+U"),
         e(Cmd::OpenFeatureUnity, "Open selected feature in Unity", ""),
-        e(Cmd::SavePoint, "Save point — commit my work so agents see it", "Ctrl+Shift+S"),
-        e(Cmd::MergeFeature, "Merge selected feature into my project / Apply quick edit", ""),
+        e(Cmd::SavePoint, "Save point — review a local Git commit", "Ctrl+Shift+S"),
+        e(Cmd::MergeFeature, "Review before Merge or Apply quick edit", ""),
         e(Cmd::UndoMerge, "Undo merge of selected feature", ""),
-        e(Cmd::DiscardQuick, "Discard selected quick edit", ""),
+        e(Cmd::DiscardQuick, "Review before discarding a quick edit", ""),
         e(Cmd::Autopilot, "Autopilot on/off", "Ctrl+Shift+A"),
         e(Cmd::PlanGdd, "Plan backlog from GDD", ""),
         e(Cmd::Report, "Write session report", ""),
@@ -184,11 +191,18 @@ pub fn filter(all: &[Entry], query: &str) -> Vec<Entry> {
 }
 
 impl StudioApp {
+    pub(super) fn reset_palette_selection(&mut self) {
+        self.palette_sel = (!self.palette_query.trim().is_empty()).then_some(0);
+        self.palette_scroll.scroll_to_item(0);
+    }
+
     pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette_open = !self.palette_open;
-        self.palette_sel = 0;
+        self.bind_palette_batch();
         if self.palette_open {
-            self.refresh_asset_index();
+            self.refresh_asset_index(cx);
+            self.palette_query.clear();
+            self.reset_palette_selection();
             self.palette_input.update(cx, |i, _| i.text.clear());
             let fh = self.palette_input.read(cx).focus_handle();
             window.focus(&fh, cx);
@@ -218,7 +232,52 @@ impl StudioApp {
                 cmd: e.cmd,
             })
             .collect();
-        items.extend(search::tab_items());
+        if !query.trim().is_empty() {
+            if let Some(ticket) = self.local_request_ticket(cx) {
+                items.push(search::Item {
+                    kind: search::Kind::Action,
+                    label: "Save draft locally".into(),
+                    detail: "Keep request text and module notes on this computer".into(),
+                    keywords: "park unsent request composer prompt".into(),
+                    keys: String::new(),
+                    cmd: Cmd::SaveLocalDraft(ticket),
+                });
+            }
+            if let Some(ticket) = self.request_visit(cx) {
+                items.push(search::Item {
+                    kind: search::Kind::Action,
+                    label: "Resume draft".into(),
+                    detail: "Focus the unsent request in this project".into(),
+                    keywords: "continue edit request composer prompt".into(),
+                    keys: String::new(),
+                    cmd: Cmd::ResumeDraft(ticket),
+                });
+            }
+        }
+        if super::editor::enabled() {
+            items.retain(|item| !matches!(item.cmd,Cmd::OpenUnity | Cmd::RunGame));
+            if self.editor_visible() { items.retain(|item| !matches!(item.cmd,Cmd::AcceptAllPassing | Cmd::Build)); }
+            for item in &mut items {
+                if self.editor_visible() && matches!(item.cmd, Cmd::SavePoint) {
+                    item.label = "Save point — review a local Git commit".into();
+                    item.keywords = "workspace branch changes".into();
+                }
+                if matches!(item.cmd, Cmd::SavePoint|Cmd::Autopilot|Cmd::Build) { item.keys.clear(); }
+            }
+            for &(command, label, _) in super::editor::shortcuts::REGISTRY {
+                if matches!(command, super::editor::shortcuts::Command::Palette | super::editor::shortcuts::Command::VertexHold) { continue; }
+                if command == super::editor::shortcuts::Command::VertexLatch && !self.vertex_available() { continue; }
+                if command == super::editor::shortcuts::Command::ToolRowPlacement && !self.tool_column_ready() { continue; }
+                if command.tool_tab_command() && self.tool_tab_destination(command).is_none() { continue; }
+                if command.camera_timeline() && !self.camera_tools_ready(command, cx) { continue; }
+                items.push(search::Item { kind:search::Kind::Action, label:label.into(), detail:"Editor".into(),
+                    keywords:"Unity".into(), keys:super::editor::shortcuts::key(command), cmd:Cmd::Editor(command) });
+            }
+        }
+        if self.editor_visible() {
+            items.extend(self.editor.palette_tools(&query));
+        }
+        items.extend(search::tab_items(self.editor_visible()));
         if !query.trim().is_empty() {
             items.extend(self.model.ideas.iter().filter(|(_, v)| !v.discarded && !v.title.is_empty()).map(|(id, v)| search::Item {
                 kind: search::Kind::Idea,
@@ -237,22 +296,67 @@ impl StudioApp {
                 cmd: Cmd::Tab(Tab::Backlog),
             }));
             items.extend(search::doc_items(&self.backend.config().updates.repo));
-            if let Some(root) = self.backend.studio().map(|s| s.paths.root.clone()) {
-                items.extend(search::asset_items(&root, &self.asset_index.1));
-            }
         }
-        search::rank(&items, &query, if query.trim().is_empty() { 14 } else { 6 }, 24)
+        let limit = if query.trim().is_empty() { 14 } else { 6 };
+        if let Some(studio) = self.backend.studio() {
+            self.asset_index.rank(self.backend.project_generation(), &studio.paths.root, &items, &query, limit, 24)
+        } else {
+            search::rank(&items, &query, limit, 24)
+        }
     }
 
     /// Refresh the asset-name index for search (at most once a minute).
-    pub(super) fn refresh_asset_index(&mut self) {
-        let now = studio_core::db::now_ms();
-        if now - self.asset_index.0 < 60_000 {
+    fn refresh_asset_index(&mut self, cx: &mut Context<Self>) {
+        let generation = self.backend.project_generation();
+        let Some(root) = self.backend.studio().map(|studio| studio.paths.root.clone()) else {
+            return;
+        };
+        let started = Instant::now();
+        if !self.asset_index.begin(generation, &root, started) {
             return;
         }
-        if let Some(root) = self.backend.studio().map(|s| s.paths.root.clone()) {
-            self.asset_index = (now, search::index_assets(&root, 20_000));
-        }
+        let scan_root = root.clone();
+        let backend = Arc::downgrade(&self.backend);
+        cx.spawn(async move |app, cx| {
+            let Some(assets) = cx.background_executor()
+                .spawn(async move {
+                    search::scan_asset_search(&scan_root, generation, 20_000, || {
+                        backend.upgrade().is_some_and(|backend| backend.project_generation() == generation)
+                    })
+                })
+                .await
+            else { return };
+            let _ = app.update(cx, |app, cx| {
+                if app.backend.project_generation() == generation
+                    && app.backend.studio().is_some_and(|studio| studio.paths.root == root)
+                {
+                    let selected = if app.palette_open && !app.palette_query.trim().is_empty() {
+                        app.palette_sel.map(|index| {
+                            app.palette_matches(cx).into_iter().nth(index).map(|hit| hit.item)
+                        })
+                    } else {
+                        None
+                    };
+                    app.asset_index.finish(generation, &root, started, assets);
+                    if app.palette_open {
+                        if let Some(selected) = selected {
+                            let updated = app.palette_matches(cx);
+                            // A background result must not make Return execute a different command.
+                            app.palette_sel = match selected {
+                                Some(selected) => updated.iter().position(|hit| {
+                                    hit.item.cmd == selected.cmd && hit.item.label == selected.label
+                                }),
+                                None => (!updated.is_empty()).then_some(0),
+                            };
+                            if let Some(index) = app.palette_sel {
+                                app.palette_scroll.scroll_to_item(index);
+                            }
+                        }
+                        cx.notify();
+                    }
+                }
+            });
+        }).detach();
     }
 
     pub(super) fn run_cmd(&mut self, cmd: Cmd, cx: &mut Context<Self>) {
@@ -260,9 +364,25 @@ impl StudioApp {
         let idea = self.model.selected_idea.clone();
         let prompt_text = self.prompt.read(cx).text.trim().to_owned();
         match cmd {
+            Cmd::Editor(cmd) => self.editor_command(cmd, cx),
+            Cmd::ResumeDraft(ticket) => self.queue_request_visit(ticket, cx),
+            Cmd::SaveLocalDraft(ticket) => self.save_local_request(ticket, cx),
+            Cmd::Send | Cmd::QuickEdit | Cmd::Enqueue if studio.is_none() && self.editor_visible() => {
+                // A disconnected editor lab has no scheduler. Setup would start
+                // app-server discovery and discard the user's editing context.
+                #[cfg(debug_assertions)]
+                if std::env::var("MAGS_CHECK_INPUT").as_deref()==Ok("keyboard-acceptance") {
+                    println!("MAGS_COMPOSER_ROUTE {cmd:?}");
+                }
+                self.backend.log(Level::Warn, "request", "Codex is offline in this lab. Your draft is unchanged.");
+            }
             Cmd::Send | Cmd::QuickEdit | Cmd::Enqueue if studio.is_none() => {
                 self.go_tab(Tab::Setup);
                 self.backend.log(Level::Warn, "request", "Open a project first. Your request is saved on Home.");
+            }
+            Cmd::Send | Cmd::QuickEdit | Cmd::Enqueue if !studio.as_ref().is_some_and(|s| self.workspace_ui.owns_draft(s)) => {
+                self.backend.log(Level::Warn, "request", "Project changed. Review the restored draft before sending.");
+                cx.notify();
             }
             Cmd::Send | Cmd::QuickEdit | Cmd::Enqueue if prompt_text.is_empty() => {
                 self.tab = Tab::Home;
@@ -274,17 +394,24 @@ impl StudioApp {
             }
             Cmd::Send => {
                 let goal = self.draft_request(&prompt_text, cx);
-                self.submit_prompt(goal, cx);
+                let Some(owner) = studio else { return };
+                self.nav.filter = super::workflow::Filter::All;
+                self.tab = Tab::Workflows;
+                self.submit_owned(owner, goal, vec![], self.saved_request_version(), cx);
                 self.prompt.update(cx, |p, _| p.text.clear());
                 self.nav.modules = Default::default();
                 self.nav.notes.clear();
             }
             Cmd::QuickEdit => {
                 self.prompt.update(cx, |p, _| p.text.clear());
-                self.quick_edit(prompt_text, cx);
+                let Some(owner) = studio else { return };
+                self.quick_edit_owned(owner, prompt_text, self.saved_request_version(), cx);
             }
             Cmd::Enqueue => {
-                if self.enqueue_text(self.draft_request(&prompt_text, cx), false, true) {
+                let Some(owner) = studio else { return };
+                if self.enqueue_owned(&owner, self.draft_request(&prompt_text, cx), false, true) {
+                    self.retire_request_preview(cx);
+                    super::workspace::local_request::retire(&owner.db, self.saved_request_version().as_deref());
                     self.nav.modules = Default::default();
                     self.nav.notes.clear();
                     self.prompt.update(cx, |p, _| p.text.clear());
@@ -292,7 +419,11 @@ impl StudioApp {
                 }
             }
             Cmd::RunGame => self.run_game(),
-            Cmd::Build => self.build_dev(),
+            Cmd::Build if self.editor_visible() => {
+                self.editor_command(super::editor::shortcuts::Command::BuildPreview, cx);
+            }
+            Cmd::Build => self.build_dev(cx),
+            Cmd::OpenUnity if self.editor_visible() => self.open_editor_project(cx),
             Cmd::OpenUnity => {
                 if let Some(s) = studio {
                     self.backend.spawn("unity", async move { s.open_in_unity(None, None).await.map(|_| ()) });
@@ -303,10 +434,10 @@ impl StudioApp {
                     self.backend.spawn("unity", async move { s.open_in_unity(Some(i), None).await.map(|_| ()) });
                 }
             }
-            Cmd::SavePoint => self.save_point(),
+            Cmd::SavePoint => self.review_save_point(cx),
             Cmd::MergeFeature => {
                 if let Some(i) = idea {
-                    self.merge_feature(i);
+                    self.open_diff_review(i, cx);
                 }
             }
             Cmd::UndoMerge => {
@@ -316,7 +447,7 @@ impl StudioApp {
             }
             Cmd::DiscardQuick => {
                 if let Some(i) = idea {
-                    self.discard(i);
+                    self.review_quick_discard(i, cx);
                 }
             }
             Cmd::Autopilot => self.toggle_autopilot(cx),
@@ -339,12 +470,7 @@ impl StudioApp {
                 }
                 self.model.paused_until_ms = None;
             }
-            Cmd::AcceptAllPassing => {
-                let ids: Vec<i64> = self.review.iter().filter(|i| i.status == studio_core::db::ReviewStatus::Pending && i.auto_pass).map(|i| i.id).collect();
-                for id in ids {
-                    self.review_decide(id, ReviewDecision::Accept, cx);
-                }
-            }
+            Cmd::AcceptAllPassing => self.accept_palette_batch(cx),
             Cmd::CommitBundle => {
                 if let Some(s) = studio {
                     if let Err(e) = s.commit_bundle() {
@@ -397,7 +523,17 @@ impl StudioApp {
                 self.refresh_lists();
             }
             Cmd::OpenUrl(url) => cx.open_url(&url),
-            Cmd::RevealPath(p) => reveal(&p, &self.backend),
+            Cmd::OpenAsset { path, generation } => {
+                if self.backend.project_generation() == generation
+                    && studio.is_some_and(|studio| path.starts_with(studio.paths.root.join("Assets")))
+                {
+                    if self.editor_visible() {
+                        self.inspect_tool_files_at(vec![path], None, "Project", cx);
+                    } else {
+                        reveal(&path, &self.backend);
+                    }
+                }
+            }
             Cmd::Tour => self.open_wizard(),
         }
         cx.notify();
@@ -405,17 +541,20 @@ impl StudioApp {
 
     pub(super) fn palette_overlay(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let matches = self.palette_matches(cx);
-        let sel = self.palette_sel.min(matches.len().saturating_sub(1));
+        let sel = self.palette_sel;
         let mut rows: Vec<gpui::AnyElement> = vec![];
         let mut last_kind = None;
         for (i, h) in matches.into_iter().enumerate() {
-            if last_kind != Some(h.item.kind) {
-                last_kind = Some(h.item.kind);
-                rows.push(div().px_2().pt_1().text_xs().text_color(rgb(MUTED)).font_weight(gpui::FontWeight::SEMIBOLD).child(h.item.kind.label().to_uppercase()).into_any_element());
-            }
+            let starts_group = last_kind != Some(h.item.kind);
+            last_kind = Some(h.item.kind);
             let cmd = h.item.cmd.clone();
+            let ticket=matches!(cmd,Cmd::AcceptAllPassing).then(||self.palette_batch_token());
             rows.push(
-                div()
+                div().flex_none()
+                    .when(starts_group, |d| d.child(div().px_2().pt_1().text_xs()
+                        .text_color(rgb(MUTED)).font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(h.item.kind.label().to_uppercase())))
+                    .child(div()
                     .id(SharedString::from(format!("pal-{i}")))
                     .flex()
                     .items_center()
@@ -424,31 +563,43 @@ impl StudioApp {
                     .py_1()
                     .rounded_sm()
                     .cursor_pointer()
-                    .when(i == sel, |d| d.bg(rgb(BORDER)))
+                    .when(Some(i) == sel, |d| d.bg(rgb(BORDER)))
                     .hover(|d| d.bg(rgb(BORDER)))
                     .child(div().flex_1().min_w_0().truncate().text_sm().text_color(rgb(TEXT)).child(h.item.label.clone()))
                     .when(!h.item.detail.is_empty(), |d| d.child(div().max_w(px(200.)).truncate().text_xs().text_color(rgb(MUTED)).child(h.item.detail.clone())))
                     .when(!h.item.keys.is_empty(), |d| d.child(chip(h.item.keys.clone(), MUTED)))
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        if !this.palette_open || !window.is_window_active()
+                            || cx.active_window() != Some(window.window_handle())
+                        {
+                            return;
+                        }
+                        if let Some(batch) = &ticket {
+                            if window.pending_input().is_some()
+                                || !batch.as_ref().zip(this.palette_batch_token()).is_some_and(|(before, now)| before.ptr_eq(&now))
+                            {
+                                return;
+                            }
+                        }
                         this.close_palette(window, cx);
                         this.run_cmd(cmd.clone(), cx);
                     }))
-                    .into_any_element(),
+                    ).into_any_element(),
             );
         }
         div()
             .absolute()
-            .top(px(48.))
-            .left_0()
-            .right_0()
+            .inset_0()
+            .pt(px(48.))
+            .occlude()
             .flex()
+            .items_start()
             .justify_center()
             .child(
                 div()
                     .id("palette")
                     .w(px(640_f32.min(self.nav.window_width - 32.)))
                     .max_h(px(620_f32.min((self.nav.window_height - 64.).max(120.))))
-                    .overflow_y_scroll()
                     .p_2()
                     .rounded_md()
                     .bg(rgb(PANEL2))
@@ -457,15 +608,16 @@ impl StudioApp {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(self.palette_input.clone())
-                    .children(rows)
-                    .child(div().text_xs().text_color(rgb(MUTED)).child("Search tabs, actions, features, backlog, docs and assets · ↑/↓ select · Enter open · Esc close")),
+                    .child(div().flex_none().child(self.palette_input.clone()))
+                    .child(div().id("palette-results").min_h_0().overflow_y_scroll()
+                        .track_scroll(&self.palette_scroll).flex().flex_col().gap_1().children(rows))
+                    .child(div().flex_none().text_xs().text_color(rgb(MUTED)).child("↑/↓ select · Enter open · Esc close")),
             )
     }
 }
 
 /// Show a file in the system file manager (Explorer / Finder / the desktop's file manager).
-fn reveal(p: &std::path::Path, backend: &crate::backend::Backend) {
+pub(in crate::app) fn reveal(p: &std::path::Path, backend: &crate::backend::Backend) {
     let r = if cfg!(windows) {
         studio_proc::std_command("explorer").arg(format!("/select,{}", p.display())).spawn()
     } else if cfg!(target_os = "macos") {

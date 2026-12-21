@@ -8,18 +8,25 @@
 //! * derived numbers: top speed (and what limits it), 0–100 km/h, peak power, kW/t, front/rear
 //!   weight, top speed per gear, plus review warnings
 //! * Save, Apply to Unity (`vehicle_profile_apply`, optionally onto a scene object's controller)
-//! * a test-track generator (oval / figure-8 / hill-climb) with an ASCII preview and Build
+//! * a test-track generator (oval / figure-8 / hill-climb) with a map preview and Build
 //!   (`level_build` blockout)
 //!
 //! Every action is also an agent tool (`vehicle_profile`, `vehicle_apply`, `vehicle_test_track`).
 
-use super::StudioApp;
+use super::levelgen::{cell_color, LevelMap};
+use std::{collections::HashSet, path::PathBuf, sync::Arc};
+
+use studio_core::engine::Studio;
+
+use super::{
+    workspace::draft_owner::{Owner, ProjectAction},
+    StudioApp,
+};
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
 use gpui::{canvas, div, point, prelude::*, px, rgb, Bounds, Context, Entity, PathBuilder, Pixels, SharedString};
 use studio_core::vehicles::{self as veh, Differential, Drivetrain, TrackKind, VehicleKind, VehicleProfile, FIELDS};
 
 const CELLS: usize = 24;
-const CURVE_W: f32 = 420.0;
 const CURVE_H: f32 = 140.0;
 /// Columns of the clickable torque-curve grid (rpm fraction steps) and rows (torque steps).
 const GRID_X: usize = 20;
@@ -28,31 +35,39 @@ const GRID_Y: usize = 10;
 pub struct VehiclesUi {
     profile: VehicleProfile,
     saved: Vec<String>,
-    loaded: bool,
+    owner: Owner<Studio>,
     name: Entity<TextInput>,
     assign_to: Entity<TextInput>,
     selected_point: usize,
+    drive_sample: usize,
     track: TrackKind,
     track_scale: usize,
     track_width: usize,
     status: Option<(String, u32)>,
-    busy: bool,
+    pending: HashSet<PathBuf>,
 }
 
 impl VehiclesUi {
     pub fn new(cx: &mut Context<StudioApp>) -> Self {
+        let profile = veh::preset("Sim-lite").unwrap_or_default();
+        let name = profile.name.clone();
         Self {
-            profile: veh::preset("Sim-lite").unwrap_or_default(),
+            profile,
             saved: vec![],
-            loaded: false,
-            name: cx.new(|cx| TextInput::new(cx, "Profile name (e.g. PlayerCar)", false)),
+            owner: Owner::default(),
+            name: cx.new(|cx| {
+                let mut field = TextInput::new(cx, "Profile name (e.g. PlayerCar)", false);
+                field.text = name;
+                field
+            }),
             assign_to: cx.new(|cx| TextInput::new(cx, "Assign to scene object (optional, e.g. Player/Car)", false)),
             selected_point: 0,
+            drive_sample: 0,
             track: TrackKind::Oval,
             track_scale: 1,
             track_width: 3,
             status: None,
-            busy: false,
+            pending: HashSet::new(),
         }
     }
 }
@@ -96,10 +111,26 @@ pub fn add_curve_point(curve: &mut Vec<[f32; 2]>, i: usize) -> usize {
 }
 
 impl StudioApp {
-    fn veh_reload(&mut self) {
-        if let Some(s) = self.backend.studio() {
-            self.veh_ui.saved = veh::list(&s.paths.root);
+    pub(super) fn veh_track_project(
+        &mut self,
+        active: Option<&Arc<Studio>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.veh_ui.owner.owns(active) {
+            return;
         }
+        self.veh_ui.owner.bind(active);
+        self.veh_ui.name.update(cx, |field, _| {
+            field.take();
+        });
+        self.veh_ui.assign_to.update(cx, |field, _| {
+            field.take();
+        });
+        self.veh_set_profile(veh::preset("Sim-lite").unwrap_or_default(), cx);
+        self.veh_ui.track = TrackKind::Oval;
+        self.veh_ui.track_scale = 1;
+        self.veh_ui.track_width = 3;
+        self.veh_ui.saved = active.map_or_else(Vec::new, |s| veh::list(&s.paths.root));
     }
 
     fn veh_set_profile(&mut self, p: VehicleProfile, cx: &mut Context<Self>) {
@@ -107,6 +138,7 @@ impl StudioApp {
         self.veh_ui.name.update(cx, |t, _| t.text = name);
         self.veh_ui.profile = p;
         self.veh_ui.selected_point = 0;
+        self.veh_ui.drive_sample = 0;
         self.veh_ui.status = None;
     }
 
@@ -119,17 +151,31 @@ impl StudioApp {
         p
     }
 
-    fn veh_apply(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
+    fn veh_apply(&mut self, target: &ProjectAction, cx: &mut Context<Self>) {
+        let Some(s) = target.resolve(self) else { return };
+        let root = s.paths.root.clone();
         let p = self.veh_current(cx);
-        let target = self.veh_ui.assign_to.read(cx).text.trim().to_owned();
-        self.veh_ui.busy = true;
+        let object = self.veh_ui.assign_to.read(cx).text.trim().to_owned();
+        if !self.veh_ui.pending.insert(root.clone()) {
+            return;
+        }
+        let scope = target.clone();
         self.veh_ui.status = Some(("applying in Unity…".into(), MUTED));
-        let handle = self.backend.rt.spawn(async move { s.vehicle_profile_apply(&p, None, if target.is_empty() { None } else { Some(target.as_str()) }).await });
+        let handle = self.backend.rt.spawn(async move { s.vehicle_profile_apply(&p, None, if object.is_empty() { None } else { Some(object.as_str()) }).await });
         cx.spawn(async move |this, cx| {
             let r = handle.await.unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
             let _ = this.update(cx, |app, cx| {
-                app.veh_ui.busy = false;
+                app.veh_ui.pending.remove(&root);
+                if scope.resolve(app).is_none() {
+                    if app.backend.studio().is_some_and(|studio| scope.owns(&studio)) {
+                        app.veh_ui.status = Some((
+                            "Unity request ended after the project selection changed. Check Unity before retrying.".into(),
+                            WARN,
+                        ));
+                    }
+                    cx.notify();
+                    return;
+                }
                 app.veh_ui.status = Some(match r {
                     Ok(v) => {
                         let unknown = v["unknown"].as_array().map(|a| a.len()).unwrap_or(0);
@@ -147,24 +193,31 @@ impl StudioApp {
         .detach();
     }
 
-    fn veh_build_track(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
-        let t = match veh::test_track(self.veh_ui.track, self.veh_ui.track_scale, self.veh_ui.track_width) {
-            Ok(t) => t,
-            Err(e) => {
-                self.veh_ui.status = Some((format!("{e:#}"), ERR));
-                return;
-            }
-        };
-        self.veh_ui.busy = true;
+    fn veh_build_track(&mut self, target: &ProjectAction, t: veh::TestTrack, width: usize, cx: &mut Context<Self>) {
+        let Some(s) = target.resolve(self) else { return };
+        let root = s.paths.root.clone();
+        if !self.veh_ui.pending.insert(root.clone()) {
+            return;
+        }
+        let scope = target.clone();
         self.veh_ui.status = Some((format!("building the {} test track…", t.kind.label()), MUTED));
-        let handle = self.backend.rt.spawn(async move { s.vehicle_test_track_build(&t, None).await });
+        let handle = self.backend.rt.spawn(async move { s.vehicle_test_track_build(&t, width).await });
         cx.spawn(async move |this, cx| {
             let r = handle.await.unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
             let _ = this.update(cx, |app, cx| {
-                app.veh_ui.busy = false;
+                app.veh_ui.pending.remove(&root);
+                if scope.resolve(app).is_none() {
+                    if app.backend.studio().is_some_and(|studio| scope.owns(&studio)) {
+                        app.veh_ui.status = Some((
+                            "Unity request ended after the project selection changed. Check Unity before retrying.".into(),
+                            WARN,
+                        ));
+                    }
+                    cx.notify();
+                    return;
+                }
                 app.veh_ui.status = Some(match r {
-                    Ok(v) => (format!("track built: {}", v["root"].as_str().or(v["name"].as_str()).unwrap_or("TestTrack")), OK),
+                    Ok(scene) => (format!("Test scene saved · {scene}"), OK),
                     Err(e) => (format!("track build failed: {e:#}"), ERR),
                 });
                 cx.notify();
@@ -175,18 +228,16 @@ impl StudioApp {
 
     pub(super) fn vehicles_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let desk = self.nav.sections.clone();
-        if !self.veh_ui.loaded {
-            self.veh_ui.loaded = true;
-            self.veh_reload();
-            let n = self.veh_ui.profile.name.clone();
-            self.veh_ui.name.update(cx, |t, _| t.text = n);
-        }
+        let active = self.backend.studio();
+        self.veh_track_project(active.as_ref(), cx);
+        let target = active.as_ref().map(|studio| ProjectAction::capture(self, studio));
+        let apply_target = target.clone();
         let p = self.veh_ui.profile.clone();
         let est = veh::estimate(&p);
-        let has_project = self.backend.studio().is_some();
-        let busy = self.veh_ui.busy;
+        let has_project = active.is_some();
+        let busy = active.as_ref().is_some_and(|s| self.veh_ui.pending.contains(&s.paths.root));
         let mut root = div().flex().flex_col().gap_1().child(div().text_xs().text_color(rgb(MUTED)).child(
-            "Tune cars, boats and hovercraft. The numbers on the right are estimates from the same physics the kit uses (torque curve × gears, grip, drag). Apply to Unity writes a VehicleProfile asset (vehicles starter kit) — every value is [Tweakable], so keep tuning in Play Mode from the Tweak tab. Docs: docs/environment-and-vehicles.md.",
+            "Tune cars, boats and hovercraft. The performance readouts are estimates from the same physics the kit uses (torque curve × gears, grip, drag). Apply to Unity writes a VehicleProfile asset (vehicles starter kit) — every value is [Tweakable], so keep tuning in Play Mode from the Tweak tab. Docs: docs/environment-and-vehicles.md.",
         ));
 
         // ------------------------------------------------------------ presets + saved + actions
@@ -199,8 +250,9 @@ impl StudioApp {
             })));
         }
         for (i, n) in self.veh_ui.saved.clone().into_iter().enumerate() {
+            let target = target.clone();
             presets = presets.child(button(sid(&[&"veh-saved", &i]), format!("📄 {n}"), MUTED).on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(s) = this.backend.studio() {
+                if let Some(s) = target.as_ref().and_then(|target| target.resolve(this)) {
                     match veh::load(&s.paths.root, &n) {
                         Ok(p) => this.veh_set_profile(p, cx),
                         Err(e) => this.veh_ui.status = Some((format!("{e:#}"), ERR)),
@@ -210,29 +262,31 @@ impl StudioApp {
             })));
         }
         root = root.child(presets);
+        let save_target = target.clone();
         root = root.child(
             div()
                 .flex()
                 .flex_wrap()
                 .gap_1()
+                .flex_wrap()
                 .items_center()
-                .child(div().w(px(220.)).child(self.veh_ui.name.clone()))
-                .child(div().w(px(300.)).child(self.veh_ui.assign_to.clone()))
-                .child(button("veh-save", "Save", OK).on_click(cx.listener(|this, _, _, cx| {
+                .child(div().w(px(220.)).max_w_full().child(self.veh_ui.name.clone()))
+                .child(div().w(px(300.)).max_w_full().child(self.veh_ui.assign_to.clone()))
+                .child(button("veh-save", "Save", OK).on_click(cx.listener(move |this, _, _, cx| {
                     let p = this.veh_current(cx);
-                    if let Some(s) = this.backend.studio() {
+                    if let Some(s) = save_target.as_ref().and_then(|target| target.resolve(this)) {
                         this.veh_ui.status = Some(match veh::save(&s.paths.root, &p) {
                             Ok(rel) => (format!("saved {rel}"), OK),
                             Err(e) => (format!("{e:#}"), ERR),
                         });
                         this.veh_ui.profile.name = p.name;
-                        this.veh_reload();
+                        this.veh_ui.saved = veh::list(&s.paths.root);
                     }
                     cx.notify();
                 })))
-                .child(primary("veh-apply", if busy { "Working…" } else { "Apply to Unity" }, ACCENT).on_click(cx.listener(|this, _, _, cx| {
-                    if !this.veh_ui.busy {
-                        this.veh_apply(cx);
+                .child(primary("veh-apply", if busy { "Working…" } else { "Apply to Unity" }, ACCENT).on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(target) = &apply_target {
+                        this.veh_apply(target, cx);
                     }
                     cx.notify();
                 })))
@@ -270,7 +324,7 @@ impl StudioApp {
         root = root.child(kinds);
 
         // ------------------------------------------------------------ fields | derived
-        let mut inputs = div().flex().flex_col().gap_0p5().w(px(470.));
+        let mut inputs = div().flex().flex_col().gap_0p5();
         let mut group = "";
         for f in veh::fields_for(p.kind) {
             if f.group != group {
@@ -280,10 +334,12 @@ impl StudioApp {
             inputs = inputs.child(self.veh_row(f.key, cx));
         }
 
-        let mut right = div().flex().flex_col().gap_1();
+        let mut right = div().flex().flex_col().gap_1()
+            .child(desk.heading("Acceleration", "Acceleration preview"))
+            .child(self.veh_drive_preview(&p, cx));
         let rows: Vec<(&str, String)> = match p.kind {
             VehicleKind::Car => vec![
-                ("Top speed", format!("{} km/h ({}{})", f2(est.top_speed_kmh), est.limited_by, est.top_speed_gear.map(|g| format!(", gear {}", g + 1)).unwrap_or_default())),
+                ("Top speed", format!("{} km/h ({}{})", f2(est.top_speed_kmh), est.limited_by, est.top_speed_gear.map(|g| format!(", gear {g}")).unwrap_or_default())),
                 ("0–100 km/h", est.zero_to_100_s.map(|s| format!("{} s{}", f2(s), if est.launch_traction_limited { " (wheelspin-limited launch)" } else { "" })).unwrap_or_else(|| "doesn't reach 100 km/h".into())),
                 ("Peak power", format!("{} kW at {} rpm · {} N·m peak torque", f2(est.peak_power_kw), f2(est.peak_power_rpm), f2(est.peak_torque_nm))),
                 ("Power to weight", format!("{} kW/t", f2(est.kw_per_tonne))),
@@ -301,7 +357,7 @@ impl StudioApp {
         for (k, v) in rows {
             table = table.child(div().flex().gap_2().child(div().w(px(140.)).text_xs().text_color(rgb(MUTED)).child(k)).child(div().flex_1().text_xs().text_color(rgb(TEXT)).child(v)));
         }
-        right = right.child(table);
+
 
         if p.kind == VehicleKind::Car {
             // torque curve editor
@@ -372,6 +428,7 @@ impl StudioApp {
             right = right.child(gears);
         }
 
+        right = right.child(table);
         let issues = veh::review(&p);
         right = right.child(desk.heading("Notes", "Notes"));
         if issues.is_empty() {
@@ -382,7 +439,7 @@ impl StudioApp {
         }
 
         // test track
-        right = right.child(desk.heading("Test track", "TEST TRACK (level_build blockout in the open scene)"));
+        right = right.child(desk.heading("Test track", "Test track"));
         let mut tk = div().flex().flex_wrap().gap_1().items_center();
         for k in TrackKind::ALL {
             tk = tk.child(button(sid(&[&"veh-tk", &k.as_str()]), k.label(), if self.veh_ui.track == k { WARN } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
@@ -409,23 +466,116 @@ impl StudioApp {
             .child(button("veh-tw-i", "+", MUTED).on_click(cx.listener(|this, _, _, cx| {
                 this.veh_ui.track_width = (this.veh_ui.track_width + 1).min(6);
                 cx.notify();
-            })))
-            .child(primary("veh-track-build", if busy { "Working…" } else { "Build track" }, ACCENT).on_click(cx.listener(|this, _, _, cx| {
-                if !this.veh_ui.busy {
-                    this.veh_build_track(cx);
-                }
-                cx.notify();
             })));
         right = right.child(tk);
         match veh::test_track(self.veh_ui.track, scale, width) {
             Ok(t) => {
-                right = right.child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} × {} cells of {} m · lap ≈ {} m", t.sketch.rows.first().map(|r| r.chars().count()).unwrap_or(0), t.sketch.rows.len(), f2(t.cell_size), f2(t.lap_cells as f32 * t.cell_size))));
-                right = right.child(div().font_family(MONO).text_xs().text_color(rgb(TEXT)).flex().flex_col().children(t.sketch.rows.iter().map(|r| div().child(r.clone()))));
+                right = right.child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} × {} cells of {} m · {} ≈ {} m", t.sketch.width, t.sketch.height, f2(t.cell_size), if t.kind == TrackKind::HillClimb { "run" } else { "lap" }, f2(t.lap_cells as f32 * t.cell_size))));
+                match LevelMap::new(&t.layout) {
+                    Ok(map) => {
+                        right = right.child(Arc::new(map).view(false, 184.));
+                        let mut legend = div().flex().flex_wrap().gap_2();
+                        for (tile, label) in [(b'.', "Road"), (b'#', "Barrier"), (b'/', "Ramp"), (b'S', "Start"), (b'G', "Finish")] {
+                            if !t.sketch.rows.iter().any(|row| row.as_bytes().contains(&tile)) {
+                                continue;
+                            }
+                            legend = legend.child(div().flex().items_center().gap_1()
+                                .child(div().size(px(7.)).rounded_xs().bg(rgb(cell_color(tile, 0).unwrap_or(MUTED))))
+                                .child(div().text_xs().text_color(rgb(MUTED)).child(label)));
+                        }
+                        right = right.child(legend)
+                            .child(div().text_xs().text_color(rgb(TEXT)).child(t.scene_path(width)))
+                            .child(div().text_xs().text_color(rgb(MUTED)).child(
+                                "Build opens a separate test scene in Unity. Save any open edits first.",
+                            ));
+                        if let Some(target) = target.filter(|_| !busy) {
+                            right = right.child(primary("veh-track-build", "Build test scene", ACCENT)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.veh_build_track(&target, t.clone(), width, cx);
+                                    cx.notify();
+                                })));
+                        }
+                    }
+                    Err(error) => right = right.child(div().text_xs().text_color(rgb(ERR)).child(format!("Track preview: {error:#}"))),
+                }
             }
             Err(e) => right = right.child(div().text_xs().text_color(rgb(ERR)).child(format!("{e:#}"))),
         }
 
-        root.child(div().flex().gap_3().items_start().when(self.nav.window_width < 1160., |d| d.flex_col()).child(inputs).child(right.when(self.nav.window_width >= 1160., |d| d.flex_1()).when(self.nav.window_width < 1160., |d| d.w_full())))
+        root.child(
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_wrap()
+                .gap_3()
+                .items_start()
+                .child(right.w(px(400.)).max_w_full().min_w_0().flex_grow(1.))
+                .child(inputs.w(px(400.)).max_w_full().min_w_0().flex_grow(1.)),
+        )
+    }
+
+    fn veh_drive_preview(&self, profile: &VehicleProfile, cx: &mut Context<Self>) -> impl IntoElement {
+        let samples = veh::drive_preview(profile);
+        let selected = self.veh_ui.drive_sample.min(samples.len() - 1);
+        let sample = samples[selected];
+        let highest = samples.iter().map(|sample| sample.speed_kmh).fold(1.0f32, f32::max);
+        let duration = veh::DRIVE_PREVIEW_SECONDS as f32;
+        let max_speed = (highest / 20.0).ceil() * 20.0;
+        let plot: Vec<_> = samples.iter()
+            .map(|sample| (sample.time_s / duration, 1.0 - sample.speed_kmh / max_speed))
+            .collect();
+        let marker = plot[selected];
+        let seek = |index: usize| cx.listener(move |app: &mut StudioApp, _: &gpui::ClickEvent, _, cx| {
+            app.veh_ui.drive_sample = index;
+            cx.notify();
+        });
+        let mut track = div().flex().gap_px().h(px(20.));
+        for index in 0..samples.len() {
+            track = track.child(div().id(("veh-drive-sample", index as u64))
+                .flex_1().h_full().cursor_pointer()
+                .bg(rgb(if index == selected { ACCENT } else { PANEL2 }))
+                .on_click(seek(index)));
+        }
+        let gear = match sample.gear {
+            Some(gear) if sample.shifting => format!(" · shifting to gear {gear}"),
+            Some(gear) => format!(" · gear {gear}"),
+            None => String::new(),
+        };
+
+        div().flex().flex_col().gap_1()
+            .child(div().text_xs().text_color(rgb(MUTED))
+                .child(format!("Full-throttle estimate · flat ground · 0–{} km/h", f2(max_speed))))
+            .child(div().h(px(92.)).w_full().bg(rgb(BG)).rounded_md().overflow_hidden().child(
+                canvas(|_, _, _| {}, move |bounds: Bounds<Pixels>, _, window, _| {
+                    let inset = px(8.);
+                    let at = |(x, y): (f32, f32)| point(
+                        bounds.origin.x + inset + (bounds.size.width - inset * 2.).max(px(1.)) * x,
+                        bounds.origin.y + inset + (bounds.size.height - inset * 2.).max(px(1.)) * y,
+                    );
+                    let mut stroke = |points: &[(f32, f32)], width: f32, color| {
+                        let mut path = PathBuilder::stroke(px(width));
+                        path.move_to(at(points[0]));
+                        for point in &points[1..] {
+                            path.line_to(at(*point));
+                        }
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, rgb(color));
+                        }
+                    };
+                    stroke(&[(0., 0.5), (1., 0.5)], 1., PANEL2);
+                    stroke(&[(0., 1.), (1., 1.)], 1., PANEL2);
+                    stroke(&plot, 2., ACCENT);
+                    stroke(&[(marker.0, 0.), (marker.0, 1.)], 1., WARN);
+                }).size_full(),
+            ))
+            .child(track)
+            .child(div().flex().flex_wrap().gap_2().items_center()
+                .child(button("veh-drive-start", "Start", MUTED).on_click(seek(0)))
+                .child(button("veh-drive-mid", "6 s", MUTED).on_click(seek(samples.len() / 2)))
+                .child(button("veh-drive-end", "12 s", MUTED).on_click(seek(samples.len() - 1)))
+                .child(div().text_xs().text_color(rgb(TEXT))
+                    .child(format!("{} s · {} km/h{gear}", f2(sample.time_s), f2(sample.speed_kmh)))))
     }
 
     fn veh_row(&self, key: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
@@ -459,15 +609,15 @@ impl StudioApp {
         let torque: Vec<(f32, f32)> = (0..=60)
             .map(|i| {
                 let x = i as f32 / 60.0;
-                (x * CURVE_W, CURVE_H - veh::curve(&p.torque_curve, x).clamp(0.0, 1.0) * (CURVE_H - 6.0) - 3.0)
+                (x, CURVE_H - veh::curve(&p.torque_curve, x).clamp(0.0, 1.0) * (CURVE_H - 6.0) - 3.0)
             })
             .collect();
         // power = torque × rpm, normalised to its own peak
         let pw: Vec<f32> = (0..=60).map(|i| i as f32 / 60.0).map(|x| veh::curve(&p.torque_curve, x) * x).collect();
         let peak = pw.iter().copied().fold(1e-6f32, f32::max);
-        let power: Vec<(f32, f32)> = pw.iter().enumerate().map(|(i, v)| (i as f32 / 60.0 * CURVE_W, CURVE_H - v / peak * (CURVE_H - 6.0) - 3.0)).collect();
-        let points: Vec<(f32, f32)> = p.torque_curve.iter().map(|q| (q[0] * CURVE_W, CURVE_H - q[1].clamp(0.0, 1.0) * (CURVE_H - 6.0) - 3.0)).collect();
-        let shift = (p.shift_up_rpm / p.max_rpm.max(1.0)).clamp(0.0, 1.0) * CURVE_W;
+        let power: Vec<(f32, f32)> = pw.iter().enumerate().map(|(i, v)| (i as f32 / 60.0, CURVE_H - v / peak * (CURVE_H - 6.0) - 3.0)).collect();
+        let points: Vec<(f32, f32)> = p.torque_curve.iter().map(|q| (q[0], CURVE_H - q[1].clamp(0.0, 1.0) * (CURVE_H - 6.0) - 3.0)).collect();
+        let shift = (p.shift_up_rpm / p.max_rpm.max(1.0)).clamp(0.0, 1.0);
         let sel = self.veh_ui.selected_point;
         let mut grid = div().absolute().size_full().flex().flex_col();
         for r in 0..GRID_Y {
@@ -499,7 +649,8 @@ impl StudioApp {
             .child(
                 div()
                     .relative()
-                    .w(px(CURVE_W))
+                    .w_full()
+                    .overflow_hidden()
                     .h(px(CURVE_H))
                     .bg(rgb(BG))
                     .rounded_md()
@@ -509,7 +660,8 @@ impl StudioApp {
                         canvas(
                             |_, _, _| {},
                             move |b: Bounds<Pixels>, _, window, _| {
-                                let at = |p: (f32, f32)| point(b.origin.x + px(p.0), b.origin.y + px(p.1));
+                                let width = f32::from(b.size.width);
+                                let at = |p: (f32, f32)| point(b.origin.x + px(p.0 * width), b.origin.y + px(p.1));
                                 let mut line = |pts: &[(f32, f32)], width: f32, color: u32| {
                                     if pts.len() < 2 {
                                         return;
@@ -524,7 +676,7 @@ impl StudioApp {
                                     }
                                 };
                                 for i in 1..4 {
-                                    let x = CURVE_W * i as f32 / 4.0;
+                                    let x = i as f32 / 4.0;
                                     line(&[(x, 0.0), (x, CURVE_H)], 1.0, PANEL2);
                                 }
                                 line(&[(shift, 0.0), (shift, CURVE_H)], 1.0, ERR);
@@ -532,7 +684,8 @@ impl StudioApp {
                                 line(&torque, 2.0, ACCENT);
                                 for (i, q) in points.iter().enumerate() {
                                     let r = if i == sel { 5.0 } else { 3.0 };
-                                    line(&[(q.0 - r, q.1), (q.0 + r, q.1)], 2.0, if i == sel { OK } else { TEXT });
+                                    let dx = r / width.max(1.0);
+                                    line(&[(q.0 - dx, q.1), (q.0 + dx, q.1)], 2.0, if i == sel { OK } else { TEXT });
                                     line(&[(q.0, q.1 - r), (q.0, q.1 + r)], 2.0, if i == sel { OK } else { TEXT });
                                 }
                             },
@@ -542,7 +695,7 @@ impl StudioApp {
                     )
                     .child(grid),
             )
-            .child(div().flex().gap_2().child(div().text_xs().text_color(rgb(ACCENT)).child("━ torque")).child(div().text_xs().text_color(rgb(WARN)).child("━ power (relative)")).child(div().text_xs().text_color(rgb(ERR)).child("| shift-up rpm")).child(div().text_xs().text_color(rgb(OK)).child("+ selected point")))
+            .child(div().flex().flex_wrap().gap_2().child(div().text_xs().text_color(rgb(ACCENT)).child("━ torque")).child(div().text_xs().text_color(rgb(WARN)).child("━ power (relative)")).child(div().text_xs().text_color(rgb(ERR)).child("| shift-up rpm")).child(div().text_xs().text_color(rgb(OK)).child("+ selected point")))
     }
 }
 

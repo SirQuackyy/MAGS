@@ -111,6 +111,17 @@ impl StudioApp {
 
     pub(super) fn music_view(&mut self, projects: Vec<String>, cx: &mut Context<Self>) -> impl IntoElement {
         if self.backend.studio().is_none() {
+            #[cfg(debug_assertions)]
+            if self.music_navigation_lab_window().is_some() && self.music_ui.project.is_some() {
+                return div().flex().flex_col().gap_2()
+                    .child("Keyboard check · Silent preview, no audio device")
+                    .when(self.music_ui.editing.is_some(), |d| d.child(self.music_ui.text.clone()))
+                    .child(self.music_editor(cx)).into_any_element();
+            }
+            #[cfg(debug_assertions)]
+            if self.editor_visible() && matches!(std::env::var("MAGS_CHECK_INPUT").as_deref(),Ok("music" | "music-sources")) && self.music_ui.project.is_some() {
+                return div().flex().flex_col().gap_2().child("Local preview · Inspect a layer to listen to its original audio.").child(self.music_editor(cx)).into_any_element();
+            }
             return div().p_4().text_sm().text_color(rgb(MUTED)).child("Open a game project to compose its adaptive music.").into_any_element();
         }
         let mut top = div().flex().flex_col().gap_2();
@@ -135,6 +146,7 @@ impl StudioApp {
         }
         if let Some(t) = self.music_ui.editing.clone() {
             let text = self.music_ui.text.clone();
+            let owner = text.entity_id();
             let mut bx = div().flex().flex_col().gap_1().p_2().rounded_md().bg(rgb(PANEL2)).child(
                 div()
                     .flex()
@@ -142,7 +154,11 @@ impl StudioApp {
                     .gap_2()
                     .child(div().text_xs().text_color(rgb(ACCENT)).child(t.label()))
                     .child(div().flex_1().child(text))
-                    .child(button("mu-text-cancel", "Cancel", MUTED).on_click(on(cx, |a, _, _| a.music_ui.editing = None))),
+                    .child(button("mu-text-cancel", "Cancel", MUTED).on_click(on(cx, move |a, w, cx| {
+                        if a.music_ui.text.entity_id() == owner {
+                            a.music_close_text(None, w, cx);
+                        }
+                    }))),
             );
             if let super::TextTarget::NewProject(kind) = t {
                 let opts: Vec<(Template, String, String)> = Template::ALL.iter().map(|t| (*t, t.label().to_owned(), String::new())).collect();

@@ -17,13 +17,15 @@ pub struct AgentInfo {
     pub id: String,
     pub name: String,
     pub tree: String,
+    pub source_path: String,
+    pub source_hash: String,
     pub position: [f64; 3],
     pub watching: bool,
 }
 
 impl Default for AgentInfo {
     fn default() -> Self {
-        Self { id: String::new(), name: String::new(), tree: String::new(), position: [0.0; 3], watching: false }
+        Self { id: String::new(), name: String::new(), tree: String::new(), source_path: String::new(), source_hash: String::new(), position: [0.0; 3], watching: false }
     }
 }
 
@@ -33,6 +35,8 @@ impl Default for AgentInfo {
 pub struct Snapshot {
     pub frame: u64,
     pub time: f64,
+    pub source_path: String,
+    pub source_hash: String,
     /// Running node ids, root → leaf.
     pub path: Vec<String>,
     /// Result of every node ticked in that tick (`success` / `failure` / `running`).
@@ -41,6 +45,10 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    pub fn matches_source(&self, path: &str, hash: &str) -> bool {
+        !hash.is_empty() && !path.is_empty() && self.source_path == path && self.source_hash == hash
+    }
+
     pub fn status_map(&self) -> BTreeMap<String, Status> {
         self.statuses.iter().filter_map(|(k, v)| Status::parse(v).map(|s| (k.clone(), s))).collect()
     }
@@ -54,6 +62,7 @@ pub struct WatchResult {
     /// Pass back as `since` to get only newer snapshots.
     pub cursor: u64,
     pub snapshots: Vec<Snapshot>,
+    pub error: Option<String>,
 }
 
 fn opts(secs: u64) -> CallOptions {
@@ -83,7 +92,18 @@ impl Studio {
     /// Compile `Design/ai/<file>` and write its BehaviourTreeAsset.
     pub async fn ai_tree_build(&self, source_rel: &str, asset: Option<&str>) -> Result<Value> {
         let (t, text) = load(&self.paths.root, source_rel)?;
-        let req = build_request(&t, source_rel, &text, asset)?;
+        self.ai_tree_submit(source_rel, &t, &text, asset).await
+    }
+
+    /// Build the exact saved source the desktop tree preview was based on.
+    pub async fn ai_tree_build_selected(&self, source_rel: &str, text: &str) -> Result<Value> {
+        super::require_selected(&self.paths.root, source_rel, text)?;
+        let tree = super::parse(text, source_rel.to_ascii_lowercase().ends_with(".json"))?;
+        self.ai_tree_submit(source_rel, &tree, text, None).await
+    }
+
+    async fn ai_tree_submit(&self, source_rel: &str, tree: &TreeDef, text: &str, asset: Option<&str>) -> Result<Value> {
+        let req = build_request(tree, source_rel, text, asset)?;
         self.enemy_ai_bridge()?.call("ai_tree_build", req, &opts(60)).await?.into_result()
     }
 

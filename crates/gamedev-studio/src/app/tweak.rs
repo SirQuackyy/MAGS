@@ -11,16 +11,66 @@ use super::{StudioApp, Tab};
 use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, px, rgb, Context, Div, Entity, SharedString};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
-use studio_core::events::Level;
-use studio_core::tweak::{self, Change, Debouncer, PendingChange, TweakField, TweakKind, TweakList, TweakTargetEntry};
+use studio_core::{engine::Studio, events::Level};
+use studio_core::tweak::{self, Change, Debouncer, PendingChange, TweakField, TweakKind, TweakList, TweakPreset, TweakReview, TweakTargetEntry};
 
 /// Slider resolution (clickable cells).
 const CELLS: usize = 24;
 const CHANNEL_CELLS: usize = 12;
+const COMPARISON_PAGE: usize = 8;
+
+struct PresetComparison {
+    a: TweakPreset,
+    b: TweakPreset,
+    changes: Vec<PresetDifference>,
+}
+
+struct PresetDifference {
+    label: String,
+    context: String,
+    a: Option<String>,
+    b: Option<String>,
+}
+
+fn compare_presets(a: &TweakPreset, b: &TweakPreset) -> anyhow::Result<Vec<PresetDifference>> {
+    use tweak::{PresetValue, TweakTarget};
+
+    fn collect(preset: &TweakPreset) -> anyhow::Result<BTreeMap<(&TweakTarget, &str), &PresetValue>> {
+        let mut fields = BTreeMap::new();
+        for value in &preset.values {
+            if fields.insert((&value.target, value.field.as_str()), value).is_some() {
+                anyhow::bail!("Preset {} lists {} more than once.", preset.name, value.field);
+            }
+        }
+        Ok(fields)
+    }
+
+    let a = collect(a)?;
+    let b = collect(b)?;
+    let fields = a.keys().chain(b.keys()).copied().collect::<BTreeSet<_>>();
+    Ok(fields.into_iter().filter_map(|(target, field)| {
+        let a = a.get(&(target, field));
+        let b = b.get(&(target, field));
+        if a.map(|v| &v.value) == b.map(|v| &v.value) {
+            return None;
+        }
+        let label = a.or(b).map(|v| v.label.as_str()).filter(|label| !label.is_empty()).unwrap_or(field);
+        let context = format!("{} · {} · {} · {} · {}", target.path, target.object, target.component,
+            u64::from(target.index) + 1, u64::from(target.occurrence) + 1);
+        Some(PresetDifference {
+            label: label.to_owned(),
+            context,
+            a: a.map(|v| v.value.to_string()),
+            b: b.map(|v| v.value.to_string()),
+        })
+    }).collect())
+}
 
 pub struct TweakUi {
+    owner: Option<Weak<Studio>>,
     list: Option<TweakList>,
     error: Option<String>,
     in_flight: bool,
@@ -30,13 +80,20 @@ pub struct TweakUi {
     include_prefabs: bool,
     collapsed: BTreeSet<String>,
     pending: Vec<PendingChange>,
+    review: Option<TweakReview>,
+    retired_review: Option<TweakReview>,
+    reading_pending: bool,
+    deciding: bool,
     keep: BTreeSet<String>,
     deb: Debouncer,
     sending: bool,
     presets: Option<Vec<String>>,
     preset_name: Entity<TextInput>,
     ab: (Option<String>, Option<String>),
-    showing_b: bool,
+    preset_comparison: Option<Result<PresetComparison, String>>,
+    comparison_page: usize,
+    applied_preset: Option<String>,
+    applying_preset: bool,
     polish: Entity<TextInput>,
     status: Option<(String, u32)>,
 }
@@ -44,6 +101,7 @@ pub struct TweakUi {
 impl TweakUi {
     pub fn new(cx: &mut Context<StudioApp>) -> Self {
         Self {
+            owner: None,
             list: None,
             error: None,
             in_flight: false,
@@ -53,13 +111,20 @@ impl TweakUi {
             include_prefabs: false,
             collapsed: BTreeSet::new(),
             pending: vec![],
+            review: None,
+            retired_review: None,
+            reading_pending: false,
+            deciding: false,
             keep: BTreeSet::new(),
             deb: Debouncer::default(),
             sending: false,
             presets: None,
             preset_name: cx.new(|cx| TextInput::new(cx, "Preset name (e.g. floaty-jump)", false)),
             ab: (None, None),
-            showing_b: false,
+            preset_comparison: None,
+            comparison_page: 0,
+            applied_preset: None,
+            applying_preset: false,
             polish: cx.new(|cx| TextInput::new(cx, "Polish pass: what should get juice? (e.g. player jump and landing, enemy hits)", false)),
             status: None,
         }
@@ -76,9 +141,27 @@ fn sid(parts: &[&dyn std::fmt::Display]) -> SharedString {
 }
 
 impl StudioApp {
+    fn bind_tweak_project(&mut self, cx: &mut Context<Self>) {
+        let owner = self.backend.studio().as_ref().map(Arc::downgrade);
+        let same = match (&self.tweak_ui.owner, &owner) {
+            (Some(old), Some(new)) => old.ptr_eq(new),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            let ticking = self.tweak_ui.ticking;
+            self.tweak_ui = TweakUi { owner, ticking, ..TweakUi::new(cx) };
+        }
+    }
+
+    fn tweak_owns(&self, studio: &Arc<Studio>) -> bool {
+        self.tweak_ui.owner.as_ref().is_some_and(|owner| owner.ptr_eq(&Arc::downgrade(studio)))
+    }
+
     /// Like `run_bg`, but the result (error included) goes to `done` — offline polls must not spam the log.
     fn tweak_bg<T: Send + 'static>(
         &mut self,
+        owner: Weak<Studio>,
         fut: impl std::future::Future<Output = anyhow::Result<T>> + Send + 'static,
         cx: &mut Context<Self>,
         done: impl FnOnce(&mut StudioApp, anyhow::Result<T>, &mut Context<StudioApp>) + 'static,
@@ -87,8 +170,12 @@ impl StudioApp {
         cx.spawn(async move |this, cx| {
             let r = handle.await.unwrap_or_else(|e| Err(anyhow::anyhow!("background task failed: {e}")));
             let _ = this.update(cx, |app, cx| {
-                done(app, r, cx);
-                cx.notify();
+                if app.backend.studio().is_some_and(|studio| {
+                    owner.ptr_eq(&Arc::downgrade(&studio)) && app.tweak_owns(&studio)
+                }) {
+                    done(app, r, cx);
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -108,6 +195,7 @@ impl StudioApp {
                         app.tweak_ui.ticking = false;
                         return false;
                     }
+                    app.bind_tweak_project(cx);
                     app.tweak_flush(cx);
                     app.tweak_poll(false, cx);
                     true
@@ -121,6 +209,7 @@ impl StudioApp {
     }
 
     fn tweak_poll(&mut self, force: bool, cx: &mut Context<Self>) {
+        self.bind_tweak_project(cx);
         let ui = &self.tweak_ui;
         let playing = ui.list.as_ref().is_some_and(|l| l.playing);
         let every = if ui.error.is_some() { 3000 } else if playing { 250 } else { 1500 };
@@ -134,11 +223,15 @@ impl StudioApp {
         self.tweak_ui.in_flight = true;
         self.tweak_ui.last_poll = Some(Instant::now());
         let prefabs = self.tweak_ui.include_prefabs;
-        self.tweak_bg(async move { s.tweak_list(prefabs, None).await }, cx, |app, r, cx| {
+        self.tweak_bg(Arc::downgrade(&s), async move { s.tweak_list(prefabs, None).await }, cx, |app, r, cx| {
             app.tweak_ui.in_flight = false;
             match r {
                 Ok(mut list) => {
-                    // keep the optimistic values of slider moves that are not sent yet
+                    let previous = app.tweak_ui.list.as_ref().and_then(TweakList::write_scope);
+                    if previous != list.write_scope() {
+                        app.tweak_ui.deb = Debouncer::default();
+                    }
+                    // Optimistic values belong only to this Editor and Play interval.
                     if !app.tweak_ui.deb.is_empty() {
                         if let Some(old) = &app.tweak_ui.list {
                             for t in &old.targets {
@@ -152,6 +245,13 @@ impl StudioApp {
                     }
                     let stopped = app.tweak_ui.was_playing && !list.playing;
                     app.tweak_ui.was_playing = list.playing;
+                    let obsolete = app.tweak_ui.review.as_ref()
+                        .is_some_and(|review| list.write_scope() != Some(review.scope.as_str()));
+                    if list.playing || obsolete {
+                        app.tweak_ui.pending.clear();
+                        app.tweak_ui.keep.clear();
+                        app.tweak_ui.review = None;
+                    }
                     let fetch_pending = !list.playing && (stopped || (list.pending > 0 && app.tweak_ui.pending.is_empty()));
                     app.tweak_ui.list = Some(list);
                     app.tweak_ui.error = None;
@@ -159,24 +259,133 @@ impl StudioApp {
                         app.tweak_fetch_pending(cx);
                     }
                 }
-                Err(e) => app.tweak_ui.error = Some(format!("{e:#}")),
+                Err(e) => {
+                    app.tweak_ui.deb = Debouncer::default();
+                    app.tweak_ui.error = Some(format!("{e:#}"));
+                }
             }
         });
     }
 
     fn tweak_fetch_pending(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
-        self.tweak_bg(async move { s.tweak_pending().await }, cx, |app, r, _cx| match r {
-            Ok(p) => {
-                app.tweak_ui.keep = p.iter().filter(|c| c.persistable && !c.is_noop()).map(|c| c.id.clone()).collect();
-                app.tweak_ui.pending = p;
-            }
-            Err(e) => app.tweak_ui.status = Some((format!("could not read play-mode changes: {e:#}"), ERR)),
-        });
+        if self.tweak_ui.reading_pending || self.tweak_ui.deciding {
+            return;
+        }
+        let Some(s) = self
+            .backend
+            .studio()
+            .filter(|studio| self.tweak_owns(studio))
+        else {
+            return;
+        };
+        self.tweak_ui.reading_pending = true;
+        self.tweak_bg(
+            Arc::downgrade(&s),
+            async move { s.tweak_pending().await },
+            cx,
+            |app, r, _cx| {
+                let ui = &mut app.tweak_ui;
+                ui.reading_pending = false;
+                match r {
+                    Ok((pending, review)) => {
+                        if let Some(review) = &review {
+                            if !ui.list.as_ref().is_some_and(|list| {
+                                !list.playing && list.write_scope() == Some(review.scope.as_str())
+                            }) {
+                                return;
+                            }
+                        }
+                        let reviewed_scene =
+                            review.is_some() && pending.iter().any(|row| row.reviewable);
+                        if reviewed_scene {
+                            if ui.review != review {
+                                ui.keep.clear();
+                            }
+                        } else {
+                            ui.keep = pending
+                                .iter()
+                                .filter(|row| row.persistable && !row.is_noop())
+                                .map(|row| row.id.clone())
+                                .collect();
+                        }
+                        ui.pending = pending;
+                        ui.review = review;
+                    }
+                    Err(e) => {
+                        ui.status = Some((format!("Could not read Play Mode changes. {e:#}"), ERR))
+                    }
+                }
+            },
+        );
     }
 
-    fn tweak_push(&mut self, key: &str, field: &str, value: Value) {
-        let Some(list) = self.tweak_ui.list.as_mut() else { return };
+    fn tweak_apply_review(
+        &mut self,
+        review: TweakReview,
+        keep: BTreeSet<String>,
+        head: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(s) = self
+            .backend
+            .studio()
+            .filter(|studio| self.tweak_owns(studio))
+        else {
+            return;
+        };
+        let ui = &mut self.tweak_ui;
+        if self.tab != Tab::Tweak
+            || ui.deciding
+            || ui.error.is_some()
+            || ui.review.as_ref() != Some(&review)
+            || ui.retired_review.as_ref() == Some(&review)
+            || keep.is_empty()
+            || keep != ui.keep
+            || !ui.list.as_ref().is_some_and(|list| {
+                !list.playing && list.write_scope() == Some(review.scope.as_str())
+            })
+        {
+            return;
+        }
+
+        ui.deciding = true;
+        ui.retired_review = Some(review.clone());
+        self.tweak_bg(
+            Arc::downgrade(&s),
+            async move { s.tweak_apply_review(review, keep, head).await },
+            cx,
+            |app, result, cx| {
+                let ui = &mut app.tweak_ui;
+                ui.deciding = false;
+                ui.keep.clear();
+                ui.last_poll = None;
+                ui.status = Some(match result {
+                    Ok(value) => {
+                        let count = value["kept"].as_array().map_or(0, Vec::len);
+                        (
+                            format!(
+                                "Applied {count} scene change(s) · Save separately to keep them."
+                            ),
+                            OK,
+                        )
+                    }
+                    Err(error) => (format!("Unity did not confirm this review. {error:#}"), ERR),
+                });
+                app.tweak_fetch_pending(cx);
+            },
+        );
+    }
+
+    fn tweak_push(&mut self, owner: &Weak<Studio>, scope: &str, key: &str, field: &str, value: Value) {
+        if self.tab != Tab::Tweak || self.tweak_ui.error.is_some()
+            || !self.backend.studio().is_some_and(|studio| {
+                owner.ptr_eq(&Arc::downgrade(&studio)) && self.tweak_owns(&studio)
+            })
+        {
+            return;
+        }
+        let Some(list) = self.tweak_ui.list.as_mut().filter(|list| list.write_scope() == Some(scope))
+            else { return };
         let Some((t, _)) = list.find(key, field) else { return };
         let change = Change { target: t.target.clone(), field: field.to_owned(), value: value.clone() };
         list.set_local(key, field, value);
@@ -184,16 +393,19 @@ impl StudioApp {
     }
 
     fn tweak_flush(&mut self, cx: &mut Context<Self>) {
-        if self.tweak_ui.sending {
+        if self.tweak_ui.sending || self.tweak_ui.error.is_some() {
             return;
         }
+        let Some(scope) = self.tweak_ui.list.as_ref().and_then(TweakList::write_scope).map(str::to_owned)
+            else { return };
+        let Some(s) = self.backend.studio().filter(|studio| self.tweak_owns(studio))
+            else { return };
         let due = self.tweak_ui.deb.take_due(studio_core::db::now_ms());
         if due.is_empty() {
             return;
         }
-        let Some(s) = self.backend.studio() else { return };
         self.tweak_ui.sending = true;
-        self.tweak_bg(async move { s.tweak_set(due).await }, cx, |app, r, _cx| {
+        self.tweak_bg(Arc::downgrade(&s), async move { s.tweak_set(due, &scope).await }, cx, |app, r, _cx| {
             app.tweak_ui.sending = false;
             match r {
                 Ok(v) => {
@@ -201,36 +413,98 @@ impl StudioApp {
                         app.tweak_ui.status = Some((e["error"].as_str().unwrap_or("tweak failed").to_owned(), WARN));
                     }
                 }
-                Err(e) => app.tweak_ui.status = Some((format!("{e:#}"), ERR)),
+                Err(e) => {
+                    app.tweak_ui.deb = Debouncer::default();
+                    app.tweak_ui.last_poll = None;
+                    app.tweak_ui.status = Some((format!("{e:#}"), ERR));
+                }
             }
         });
     }
 
-    fn tweak_keep(&mut self, keep_all: bool, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
+    fn tweak_keep(
+        &mut self,
+        keep_all: bool,
+        snapshot: Option<TweakReview>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tab != Tab::Tweak
+            || self.tweak_ui.deciding
+            || self.tweak_ui.error.is_some()
+            || self.tweak_ui.review != snapshot
+        {
+            return;
+        }
+        let Some(s) = self
+            .backend
+            .studio()
+            .filter(|studio| self.tweak_owns(studio))
+        else {
+            return;
+        };
         let pending = std::mem::take(&mut self.tweak_ui.pending);
-        let keep = if keep_all { std::mem::take(&mut self.tweak_ui.keep) } else { BTreeSet::new() };
+        let keep = if keep_all {
+            std::mem::take(&mut self.tweak_ui.keep)
+        } else {
+            BTreeSet::new()
+        };
         self.tweak_ui.keep.clear();
-        let p2 = pending.clone();
-        self.tweak_bg(async move { s.tweak_keep(&p2, &keep).await }, cx, move |app, r, _cx| match r {
-            Ok(v) => {
-                let n = v["kept"].as_array().map(Vec::len).unwrap_or(0);
-                let saved: Vec<&str> = v["savedScenes"].as_array().into_iter().flatten().chain(v["savedAssets"].as_array().into_iter().flatten()).filter_map(Value::as_str).collect();
-                let unsaved: Vec<&str> = v["unsavedScenes"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-                let mut msg = if n > 0 { format!("kept {n} change(s){}", if saved.is_empty() { String::new() } else { format!(" — saved {}", saved.join(", ")) }) } else { "discarded the play-mode changes".to_owned() };
-                if !unsaved.is_empty() {
-                    msg.push_str(&format!(" · {} had other unsaved edits: changed but not saved", unsaved.join(", ")));
+        let discard_review = if keep_all { None } else { snapshot };
+        self.tweak_ui.deciding = true;
+        self.tweak_bg(
+            Arc::downgrade(&s),
+            async move { s.tweak_keep(&pending, &keep, discard_review).await },
+            cx,
+            move |app, r, cx| {
+                app.tweak_ui.deciding = false;
+                app.tweak_ui.last_poll = None;
+                match r {
+                    Ok(v) => {
+                        let n = v["kept"].as_array().map(Vec::len).unwrap_or(0);
+                        let saved: Vec<&str> = v["savedScenes"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .chain(v["savedAssets"].as_array().into_iter().flatten())
+                            .filter_map(Value::as_str)
+                            .collect();
+                        let unsaved: Vec<&str> = v["unsavedScenes"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .collect();
+                        let mut msg = if n > 0 {
+                            format!(
+                                "kept {n} change(s){}",
+                                if saved.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" — saved {}", saved.join(", "))
+                                }
+                            )
+                        } else {
+                            "discarded the play-mode changes".to_owned()
+                        };
+                        if !unsaved.is_empty() {
+                            msg.push_str(&format!(
+                                " · {} had other unsaved edits: changed but not saved",
+                                unsaved.join(", ")
+                            ));
+                        }
+                        if let Some(e) = v["errors"].as_array().and_then(|e| e.first()) {
+                            msg.push_str(&format!(" · {}", e["error"].as_str().unwrap_or("error")));
+                        }
+                        app.tweak_ui.status = Some((msg, OK));
+                    }
+                    Err(e) => {
+                        app.tweak_ui.status =
+                            Some((format!("Could not confirm the decision. {e:#}"), ERR));
+                    }
                 }
-                if let Some(e) = v["errors"].as_array().and_then(|e| e.first()) {
-                    msg.push_str(&format!(" · {}", e["error"].as_str().unwrap_or("error")));
-                }
-                app.tweak_ui.status = Some((msg, OK));
-            }
-            Err(e) => {
-                app.tweak_ui.pending = pending; // nothing happened: ask again
-                app.tweak_ui.status = Some((format!("{e:#}"), ERR));
-            }
-        });
+                app.tweak_fetch_pending(cx);
+            },
+        );
     }
 
     fn tweak_presets(&mut self) -> Vec<String> {
@@ -242,30 +516,129 @@ impl StudioApp {
 
     fn tweak_save_preset(&mut self, cx: &mut Context<Self>) {
         let name = self.tweak_ui.preset_name.read(cx).text.clone();
-        let (Some(s), Some(list)) = (self.backend.studio(), self.tweak_ui.list.as_ref()) else { return };
+        let (Some(s), Some(list)) = (self.backend.studio().filter(|studio| self.tweak_owns(studio)), self.tweak_ui.list.as_ref())
+            else { return };
         let r = tweak::preset_from_list(&name, list, None, studio_core::db::now_ms()).and_then(|p| tweak::save_preset(&s.paths.root, &p).map(|path| (p.name, p.values.len(), path)));
         match r {
             Ok((name, n, _)) => {
                 self.tweak_ui.status = Some((format!("saved preset {name} ({n} values) in {}/", tweak::PRESET_DIR), OK));
                 self.tweak_ui.presets = None;
+                self.tweak_refresh_comparison();
             }
             Err(e) => self.tweak_ui.status = Some((format!("{e:#}"), ERR)),
         }
     }
 
-    fn tweak_apply_preset(&mut self, name: String, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
+    fn tweak_refresh_comparison(&mut self) {
+        self.tweak_ui.comparison_page = 0;
+        self.tweak_ui.preset_comparison = self.tweak_ui.ab.0.as_ref()
+            .zip(self.tweak_ui.ab.1.as_ref())
+            .zip(self.backend.studio().filter(|studio| self.tweak_owns(studio)))
+            .map(|((a, b), studio)| {
+                let root = &studio.paths.root;
+                let compare = || -> anyhow::Result<PresetComparison> {
+                    let a = tweak::load_preset(root, a)?;
+                    let b = tweak::load_preset(root, b)?;
+                    let changes = compare_presets(&a, &b)?;
+                    Ok(PresetComparison { a, b, changes })
+                };
+                compare().map_err(|error| format!("{error:#}"))
+            });
+    }
+
+    fn tweak_apply_preset(&mut self, name: String, reviewed: Option<TweakPreset>, cx: &mut Context<Self>) {
+        if self.tweak_ui.applying_preset {
+            return;
+        }
+        let Some(s) = self.backend.studio().filter(|studio| self.tweak_owns(studio))
+            else { return };
+        let Some(scope) = self.tweak_ui.list.as_ref().and_then(TweakList::write_scope).map(str::to_owned)
+            else {
+                self.tweak_ui.status = Some(("Wait for a current Editor session before applying a preset.".into(), WARN));
+                return;
+            };
         let n2 = name.clone();
-        self.tweak_bg(async move { s.tweak_apply_preset(&n2).await }, cx, move |app, r, _cx| match r {
-            Ok((_, missing)) => {
-                app.tweak_ui.status = Some((
-                    format!("applied {name}{}", if missing.is_empty() { String::new() } else { format!(" — {} value(s) no longer exist", missing.len()) }),
-                    if missing.is_empty() { OK } else { WARN },
-                ));
-                app.tweak_ui.last_poll = None;
-            }
-            Err(e) => app.tweak_ui.status = Some((format!("{e:#}"), ERR)),
-        });
+        self.tweak_ui.applying_preset = true;
+        self.tweak_bg(
+            Arc::downgrade(&s),
+            async move { s.tweak_apply_preset_checked(&n2, &scope, reviewed.as_ref()).await },
+            cx,
+            move |app, r, _cx| {
+                app.tweak_ui.applying_preset = false;
+                match r {
+                    Ok((_, missing)) => {
+                        app.tweak_ui.applied_preset = missing.is_empty().then(|| name.clone());
+                        let message = if missing.is_empty() {
+                            format!("Applied {name}.")
+                        } else {
+                            format!("Applied available values from {name}. {} values no longer exist.", missing.len())
+                        };
+                        app.tweak_ui.status = Some((message, if missing.is_empty() { OK } else { WARN }));
+                        app.tweak_ui.last_poll = None;
+                    }
+                    Err(error) => {
+                        app.tweak_ui.applied_preset = None;
+                        app.tweak_ui.status = Some((format!("{error:#}"), ERR));
+                    }
+                }
+            },
+        );
+    }
+
+    fn tweak_comparison_view(&self, cx: &mut Context<Self>) -> Div {
+        let ui = &self.tweak_ui;
+        let mut panel = div().flex().flex_col().gap_2().p_2().rounded_md().bg(rgb(PANEL2))
+            .child(div().flex().flex_wrap().items_center().gap_2()
+                .child(div().text_sm().text_color(rgb(TEXT)).child("Saved preset comparison"))
+                .child(button("tw-compare-reload", "Reload comparison", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                    this.tweak_refresh_comparison();
+                    cx.notify();
+                }))));
+        let rows = match ui.preset_comparison.as_ref() {
+            Some(Ok(comparison)) => &comparison.changes,
+            Some(Err(error)) => return panel.child(div().text_xs().text_color(rgb(WARN)).child(error.clone())),
+            None => return panel.child(div().text_xs().text_color(rgb(MUTED)).child("Choose a preset for A and B.")),
+        };
+        let a = ui.ab.0.as_deref().unwrap_or_default();
+        let b = ui.ab.1.as_deref().unwrap_or_default();
+        panel = panel.child(div().text_xs().text_color(rgb(MUTED)).child(format!("A · {a}     B · {b}")));
+        if rows.is_empty() {
+            return panel.child(div().text_xs().text_color(rgb(TEXT)).child("The saved values match."));
+        }
+        let start = ui.comparison_page.min((rows.len() - 1) / COMPARISON_PAGE) * COMPARISON_PAGE;
+        let end = (start + COMPARISON_PAGE).min(rows.len());
+        panel = panel.child(div().text_xs().text_color(rgb(MUTED))
+            .child(format!("Changed fields {}–{} of {}", start + 1, end, rows.len())));
+        for row in &rows[start..end] {
+            panel = panel.child(div().flex().flex_col().gap_1().border_t_1().border_color(rgb(BORDER)).pt_1()
+                .child(div().text_xs().text_color(rgb(TEXT)).child(row.label.clone()))
+                .child(div().text_xs().text_color(rgb(MUTED)).child(row.context.clone()))
+                .child(div().flex().flex_wrap().gap_3()
+                    .child(div().text_xs().text_color(rgb(WARN))
+                        .child(format!("A  {}", row.a.as_deref().unwrap_or("Absent"))))
+                    .child(div().text_xs().text_color(rgb(ACCENT))
+                        .child(format!("B  {}", row.b.as_deref().unwrap_or("Absent"))))));
+        }
+        let previous = button("tw-compare-previous", "Previous changes", MUTED);
+        let next = button("tw-compare-next", "Next changes", MUTED);
+        let controls = div().flex().flex_wrap().gap_2()
+            .child(if start > 0 {
+                previous.on_click(cx.listener(|this, _, _, cx| {
+                    this.tweak_ui.comparison_page = this.tweak_ui.comparison_page.saturating_sub(1);
+                    cx.notify();
+                }))
+            } else {
+                previous.cursor_default().opacity(0.45)
+            })
+            .child(if end < rows.len() {
+                next.on_click(cx.listener(|this, _, _, cx| {
+                    this.tweak_ui.comparison_page += 1;
+                    cx.notify();
+                }))
+            } else {
+                next.cursor_default().opacity(0.45)
+            });
+        panel.child(controls)
     }
 
     fn tweak_polish(&mut self, cx: &mut Context<Self>) {
@@ -282,6 +655,7 @@ impl StudioApp {
 
     pub(super) fn tweak_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let desk = self.nav.sections.clone();
+        self.bind_tweak_project(cx);
         self.tweak_ensure_ticker(cx);
         if self.tweak_ui.list.is_none() && self.tweak_ui.error.is_none() {
             self.tweak_poll(false, cx);
@@ -292,6 +666,8 @@ impl StudioApp {
         let (mode, mode_color) = match (&ui.error, &ui.list) {
             (Some(e), _) => (format!("Unity not reachable — {e}"), WARN),
             (None, None) => ("connecting to the Unity Editor…".to_owned(), MUTED),
+            (None, Some(snapshot)) if snapshot.write_scope().is_none() =>
+                ("Read-only fields. Wait for Play or Edit Mode to settle, or update Agent Bridge.".to_owned(), WARN),
             (None, Some(_)) if playing => ("● Play Mode — changes are live; when you stop playing you choose which ones to keep".to_owned(), OK),
             (None, Some(_)) => ("Edit Mode — changes use Undo and mark the scene/asset dirty (save in Unity)".to_owned(), MUTED),
         };
@@ -329,15 +705,25 @@ impl StudioApp {
 
         // ---------------------------------------------------------- keep changes
         if !ui.pending.is_empty() && !playing {
+            let review = ui.review.clone().filter(|_| ui.pending.iter().any(|row| row.reviewable));
+            let head = self.backend.studio().and_then(|studio| self.editor.tweak_play_head(&studio.paths.root).map(str::to_owned));
+            let settled = !ui.deciding && !ui.reading_pending && ui.error.is_none();
+            let retired = review.as_ref().is_some_and(|review| ui.retired_review.as_ref() == Some(review));
+            let writable = settled && !retired;
             let mut card = div().flex().flex_col().gap_1().p_2().rounded_md().border_1().border_color(rgb(WARN)).child(
                 div().text_sm().text_color(rgb(WARN)).child(format!("Keep changes from Play Mode? ({} captured)", ui.pending.len())),
             );
+            if review.is_some() {
+                let source = head.as_deref().map_or("Play source Git unavailable".to_owned(),
+                    |head| format!("Play source Git {}", head.chars().take(12).collect::<String>()));
+                card = card.child(div().text_xs().text_color(rgb(MUTED)).child(source));
+            }
             for (i, p) in ui.pending.iter().enumerate() {
                 let on = ui.keep.contains(&p.id);
                 let id = p.id.clone();
-                let can = p.persistable && !p.is_noop();
+                let can = if review.is_some() { p.reviewable } else { p.persistable && !p.is_noop() };
                 let mut row = div().flex().gap_2().items_center();
-                row = if can {
+                row = if can && writable {
                     row.child(button(("tw-keep", i as u64), if on { "● keep" } else { "○ keep" }, if on { OK } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
                         if !this.tweak_ui.keep.remove(&id) {
                             this.tweak_ui.keep.insert(id.clone());
@@ -345,63 +731,101 @@ impl StudioApp {
                         cx.notify();
                     })))
                 } else {
-                    row.child(chip(if p.is_noop() { "unchanged" } else { "can't keep" }, MUTED))
+                    row.child(chip(if p.is_noop() { "unchanged" } else if can && retired { "Review expired" } else if can { "waiting" } else { "unavailable" }, MUTED))
                 };
-                row = row.child(div().flex_1().text_xs().text_color(rgb(if can { TEXT } else { MUTED })).child(p.summary()));
+                let summary = if review.is_some() { p.reviewed_summary() } else { p.summary() };
+                row = row.child(div().flex_1().text_xs().text_color(rgb(if can { TEXT } else { MUTED })).child(summary));
                 card = card.child(row);
-                if let Some(r) = p.reason.as_ref().filter(|_| !p.persistable) {
+                if let Some(r) = p.review_reason.as_ref().or(p.reason.as_ref().filter(|_| !p.persistable)) {
                     card = card.child(div().pl_8().text_xs().text_color(rgb(MUTED)).child(r.clone()));
                 }
             }
             let n = ui.keep.len();
-            card = card.child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .pt_1()
-                    .child(primary("tw-keep-go", format!("Keep selected ({n})"), OK).on_click(cx.listener(|this, _, _, cx| {
-                        this.tweak_keep(true, cx);
+            let mut actions = div().flex().flex_wrap().gap_2().pt_1();
+            if let Some(review) = review {
+                let keep = ui.keep.clone();
+                let apply = primary("tw-apply-review", format!("Apply selected ({n})"), OK);
+                actions = actions.child(if writable && n > 0 {
+                    apply.on_click(cx.listener(move |app, _, _, cx| {
+                        app.tweak_apply_review(review.clone(), keep.clone(), head.clone(), cx);
                         cx.notify();
-                    })))
-                    .child(button("tw-discard", "Discard all", ERR).on_click(cx.listener(|this, _, _, cx| {
-                        this.tweak_keep(false, cx);
+                    }))
+                } else {
+                    apply.cursor_default().opacity(0.45)
+                });
+                card = card.child(div().text_xs().text_color(rgb(MUTED))
+                    .child("Apply adds one Unity Undo entry. Save the scene separately. Unselected changes stay in review."));
+            } else if writable {
+                let snapshot = ui.review.clone();
+                actions = actions.child(primary("tw-keep-go", format!("Keep selected ({n})"), OK)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.tweak_keep(true, snapshot.clone(), cx);
                         cx.notify();
-                    }))),
-            );
-            card = card.child(div().text_xs().text_color(rgb(MUTED)).child("Kept values are written into the scene/prefab/asset and saved; discarded asset/prefab values go back to what they were before Play Mode."));
+                    })));
+                card = card.child(div().text_xs().text_color(rgb(MUTED))
+                    .child("Keep writes and saves eligible scene or asset values. Discard restores changed prefab and asset values."));
+            }
+            if settled {
+                let snapshot = ui.review.clone();
+                actions = actions.child(button("tw-discard", "Discard all", ERR)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.tweak_keep(false, snapshot.clone(), cx);
+                        cx.notify();
+                    })));
+            }
+            card = card.child(actions);
             root = root.child(card);
         }
 
         // ---------------------------------------------------------------- presets
+        let can_apply_preset = !ui.applying_preset && ui.error.is_none()
+            && ui.list.as_ref().and_then(TweakList::write_scope).is_some();
         let mut preset_row = div().flex().flex_wrap().gap_1().items_center();
         for (i, name) in presets.iter().enumerate() {
             let (n1, n2, n3) = (name.clone(), name.clone(), name.clone());
             let is_a = ui.ab.0.as_deref() == Some(name.as_str());
             let is_b = ui.ab.1.as_deref() == Some(name.as_str());
+            let apply = button(("tw-pre", i as u64), format!("Apply {name}"), ACCENT);
+            let apply = if can_apply_preset {
+                apply.on_click(cx.listener(move |this, _, _, cx| {
+                    this.tweak_apply_preset(n1.clone(), None, cx);
+                    cx.notify();
+                }))
+            } else {
+                apply.cursor_default().opacity(0.45)
+            };
             preset_row = preset_row.child(
                 div()
                     .flex()
                     .gap_0p5()
                     .items_center()
-                    .child(button(("tw-pre", i as u64), name.clone(), ACCENT).on_click(cx.listener(move |this, _, _, cx| {
-                        this.tweak_apply_preset(n1.clone(), cx);
-                        cx.notify();
-                    })))
-                    .child(button(("tw-pre-a", i as u64), "A", if is_a { WARN } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
+                    .child(apply)
+                    .child(button(("tw-pre-a", i as u64), if is_a { "✓ A" } else { "Compare as A" }, if is_a { WARN } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
                         this.tweak_ui.ab.0 = Some(n2.clone());
+                        this.tweak_refresh_comparison();
                         cx.notify();
                     })))
-                    .child(button(("tw-pre-b", i as u64), "B", if is_b { WARN } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
+                    .child(button(("tw-pre-b", i as u64), if is_b { "✓ B" } else { "Compare as B" }, if is_b { WARN } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
                         this.tweak_ui.ab.1 = Some(n3.clone());
+                        this.tweak_refresh_comparison();
                         cx.notify();
                     }))),
             );
         }
-        let ab_ready = ui.ab.0.is_some() && ui.ab.1.is_some();
-        let ab_label = match (&ui.ab, ui.showing_b) {
-            ((Some(a), Some(b)), false) => format!("A/B: showing A ({a}) — switch to {b}"),
-            ((Some(a), Some(b)), true) => format!("A/B: showing B ({b}) — switch to {a}"),
-            _ => "A/B: mark two presets A and B".to_owned(),
+        let apply_b = ui.applied_preset.as_ref().is_some_and(|name| Some(name) == ui.ab.0.as_ref());
+        let switch_to = if apply_b { ui.ab.1.as_ref() } else { ui.ab.0.as_ref() };
+        let switch = button("tw-ab", switch_to.map_or_else(|| "Apply comparison preset".into(),
+            |name| format!("Apply {name} from A/B")), WARN);
+        let switch = if let Some(name) = switch_to.filter(|_| can_apply_preset && matches!(ui.preset_comparison.as_ref(), Some(Ok(_)))) {
+            let name = name.clone();
+            switch.on_click(cx.listener(move |this, _, _, cx| {
+                let Some(Ok(comparison)) = this.tweak_ui.preset_comparison.as_ref() else { return };
+                let selected = if apply_b { &comparison.b } else { &comparison.a };
+                this.tweak_apply_preset(name.clone(), Some(selected.clone()), cx);
+                cx.notify();
+            }))
+        } else {
+            switch.cursor_default().opacity(0.45)
         };
         root = root
             .child(desk.heading("Presets", "PRESETS (Design/tweaks/)"))
@@ -417,14 +841,7 @@ impl StudioApp {
                     }))),
             )
             .child(if presets.is_empty() { div().text_xs().text_color(rgb(MUTED)).child("No presets yet — save one, tweak, save another, then compare them with A/B.") } else { preset_row })
-            .child(button("tw-ab", ab_label, if ab_ready { WARN } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
-                if let (Some(a), Some(b)) = this.tweak_ui.ab.clone() {
-                    this.tweak_ui.showing_b = !this.tweak_ui.showing_b;
-                    let target = if this.tweak_ui.showing_b { b } else { a };
-                    this.tweak_apply_preset(target, cx);
-                }
-                cx.notify();
-            })));
+            .when(!presets.is_empty(), |panel| panel.child(self.tweak_comparison_view(cx)).child(switch));
 
         // ------------------------------------------------------------------- feel
         let list = ui.list.clone();
@@ -515,10 +932,15 @@ impl StudioApp {
             None => f.label.clone(),
         };
         let row = div().flex().gap_2().items_center().child(div().w(px(150.)).text_xs().text_color(rgb(TEXT)).truncate().child(label));
+        let write_scope = self.tweak_ui.list.as_ref().and_then(TweakList::write_scope);
+        let (Some(owner), Some(write_scope), None) = (&self.tweak_ui.owner, write_scope, &self.tweak_ui.error)
+            else { return row.child(div().text_xs().text_color(rgb(MUTED)).child(f.display())); };
         let id = |part: &str, i: usize| sid(&[&"tw", &scope, &f.field, &part, &i]);
         let push = |key: String, field: String, v: Value| {
+            let owner = owner.clone();
+            let write_scope = write_scope.to_owned();
             cx.listener(move |this: &mut StudioApp, _: &gpui::ClickEvent, _: &mut gpui::Window, cx: &mut Context<StudioApp>| {
-                this.tweak_push(&key, &field, v.clone());
+                this.tweak_push(&owner, &write_scope, &key, &field, v.clone());
                 cx.notify();
             })
         };
@@ -603,5 +1025,38 @@ impl StudioApp {
             }
             TweakKind::String => row.child(div().flex_1().text_xs().text_color(rgb(MUTED)).truncate().child(format!("\"{}\" (edit text in Unity)", f.value.as_str().unwrap_or_default()))),
         }
+    }
+}
+
+
+#[cfg(test)]
+mod preset_comparison_tests {
+    use super::*;
+
+    fn preset(values: &[(u32, &str, Value)]) -> TweakPreset {
+        let values: Vec<_> = values.iter().map(|(occurrence, field, value)| json!({
+            "target": {"path": "Assets/Test.unity", "object": "Player", "component": "Motion", "occurrence": occurrence},
+            "field": field, "label": format!("Player · {field}"), "value": value,
+        })).collect();
+        serde_json::from_value(json!({"name": "motion", "values": values})).unwrap()
+    }
+
+    #[test]
+    fn comparison_uses_full_target_and_shows_removed_added_and_changed_values() {
+        let a = preset(&[(0, "speed", json!(5)), (1, "speed", json!(9)), (0, "grounded", json!(true))]);
+        let b = preset(&[(0, "speed", json!(6)), (1, "speed", json!(9)), (0, "fall", json!(null))]);
+        let changes = compare_presets(&a, &b).unwrap();
+        assert_eq!(changes.len(), 3);
+        assert_eq!((changes[0].a.as_deref(), changes[0].b.as_deref()), (None, Some("null")));
+        assert_eq!((changes[1].a.as_deref(), changes[1].b.as_deref()), (Some("true"), None));
+        assert_eq!((changes[2].a.as_deref(), changes[2].b.as_deref()), (Some("5"), Some("6")));
+        assert!(compare_presets(&a, &a).unwrap().is_empty());
+    }
+
+    #[test]
+    fn comparison_rejects_duplicate_target_fields() {
+        let a = preset(&[(0, "speed", json!(5)), (0, "speed", json!(6))]);
+        let b = preset(&[(0, "speed", json!(5))]);
+        assert!(compare_presets(&a, &b).is_err());
     }
 }

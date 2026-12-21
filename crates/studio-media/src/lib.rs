@@ -23,7 +23,7 @@
 //! | [`store_kit`], [`trailer`] | Store kit panel (Steam/itch image presets, ffmpeg highlight cuts, GIFs, screenshots) |
 //! | [`heatmap`] | `playtest_heatmap` (gaussian splats over a top-down level capture) |
 //! | [`contact_sheet`] | `cutscene_preview` contact sheets |
-//! | [`vfx_textures`] | VFX generator: procedural particle textures, offline effect sketches, preview GIF args |
+//! | [`vfx_textures`] | VFX generator: procedural particle textures and offline effect sketches |
 //! | [`exposure`] | lighting assistant: luminance histogram, clipped/crushed %, exposure verdict |
 //! | [`golden`] | golden-image screenshot regression (ΔE / SSIM / AA tolerance / masks) |
 //! | [`lipsync`], [`dubbing`] | `lipsync_generate` viseme tracks; `voice_dub` (ElevenLabs dubbing / timestamped TTS, forced alignment) |
@@ -70,6 +70,7 @@ pub mod upscale;
 pub mod uxml;
 pub mod voice;
 pub mod voice_batch;
+pub mod frame_capture;
 pub mod vfx_textures;
 
 /// Forward-slash path relative to `root` when possible (stable in reports across OSes).

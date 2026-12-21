@@ -1,0 +1,898 @@
+{
+  "panels": {
+    "Abilities": "abilities",
+    "Accessibility": "accessibility",
+    "Activity": "activity",
+    "AgentReview": "agent-review",
+    "Anim2d": "anim-2d",
+    "Animator": "animator",
+    "Architecture": "architecture",
+    "Backlog": "backlog",
+    "Balance": "balance",
+    "Blueprint": "blueprint",
+    "Cameras": "cameras",
+    "Chat": "chat",
+    "Checkpoints": "checkpoints",
+    "CodeHealth": "code-health",
+    "Coverage": "coverage",
+    "Crashes": "crashes",
+    "Cutscenes": "cutscenes",
+    "DesignDoc": "design-doc",
+    "Devices": "devices",
+    "Devlog": "devlog",
+    "Difficulty": "difficulty",
+    "EnemyAi": "enemy-ai",
+    "Environment": "environment",
+    "FeelTuner": "feel-tuner",
+    "Forge": "forge",
+    "GameCi": "game-ci",
+    "Golden": "golden",
+    "Heatmaps": "heatmaps",
+    "Home": "home",
+    "Items": "items",
+    "Jam": "jam",
+    "Knowledge": "knowledge",
+    "Levels": "levels",
+    "Licenses": "licenses",
+    "Lighting": "lighting",
+    "Localization": "localization",
+    "Materials": "materials",
+    "Music": "music",
+    "Narrative": "narrative",
+    "Performance": "performance",
+    "PhysicsFx": "physics-fx",
+    "Pitches": "pitches",
+    "Playtests": "playtests",
+    "Progression": "progression",
+    "Release": "release",
+    "Review": "review",
+    "SceneDressing": "scene-dressing",
+    "Settings": "settings",
+    "Setup": "setup",
+    "Ship": "ship",
+    "SketchLevel": "sketch-level",
+    "Soak": "soak",
+    "StoreKit": "store-kit",
+    "SurfaceAudio": "surface-audio",
+    "Terrain": "terrain",
+    "Toolchain": "toolchain",
+    "Tools": "tools",
+    "Tutorial": "tutorial",
+    "Tweak": "tweak",
+    "UiFlow": "ui-flow",
+    "Upgrades": "upgrades",
+    "Usage": "usage",
+    "Vehicles": "vehicles",
+    "Vfx": "vfx",
+    "Workflows": "workflows",
+    "Workspace": "workspace"
+  },
+  "tools": {
+    "ability_balance": {
+      "ideation-generalist": "babb3cf5c49937dcb83b784d496ee28667ce843c1c258ca562a86ea7d17bed85",
+      "qa-telemetry": "babb3cf5c49937dcb83b784d496ee28667ce843c1c258ca562a86ea7d17bed85",
+      "unity-systems": "babb3cf5c49937dcb83b784d496ee28667ce843c1c258ca562a86ea7d17bed85"
+    },
+    "ability_build": {
+      "unity-systems": "a4faea5f8e41528d4d4aac4196cc450c2cba5327da429876ce2a7e152b962554"
+    },
+    "ability_design": {
+      "ideation-generalist": "39d5a89b0f60323fa82951fc365ebb26dbaa62e3ce757f2965d1e5123e0cb599",
+      "unity-systems": "39d5a89b0f60323fa82951fc365ebb26dbaa62e3ce757f2965d1e5123e0cb599"
+    },
+    "accessibility_audit": {
+      "2d-ui-design": "19f8edede622449c4224bbe2a4308df68cd5dcf7375f043e7398966e9b6676ff",
+      "qa-telemetry": "19f8edede622449c4224bbe2a4308df68cd5dcf7375f043e7398966e9b6676ff"
+    },
+    "agent_stats": {
+      "ideation-generalist": "c51618fbb48b997f467479794cb1937ed7e2f5f5769b163e91e2d1eae7444b09",
+      "orchestrator": "c51618fbb48b997f467479794cb1937ed7e2f5f5769b163e91e2d1eae7444b09"
+    },
+    "ai_debug": {
+      "qa-telemetry": "d7834573c640757e6a6f1676a7c11171d47dd09bd01de9c401d3dca91c7b599f",
+      "unity-systems": "d7834573c640757e6a6f1676a7c11171d47dd09bd01de9c401d3dca91c7b599f"
+    },
+    "ai_tree_build": {
+      "unity-systems": "77c7e309b588faed8241771dec13d914590a3fc8b49b1290b92a98310fb71f21"
+    },
+    "ai_tree_check": {
+      "qa-telemetry": "0891d63ef8fd8cf53a85b8e00f60299b4518e60ea2226644e2765dd8fda6ec37",
+      "unity-systems": "0891d63ef8fd8cf53a85b8e00f60299b4518e60ea2226644e2765dd8fda6ec37"
+    },
+    "animation_contact_sheet_renderer": {
+      "animation-rigging": "69badfe131492c2f4c18ad7a8eb54cd16a122c30c00abc2fa7f984d937d2318c"
+    },
+    "animator_build": {
+      "animation-rigging": "a4faea5f8e41528d4d4aac4196cc450c2cba5327da429876ce2a7e152b962554",
+      "unity-systems": "a4faea5f8e41528d4d4aac4196cc450c2cba5327da429876ce2a7e152b962554"
+    },
+    "animator_inspect": {
+      "animation-rigging": "8d43d6875b3d80dfc9f8433e90fbec79d3966f00ea9f1f455d4a7184f8a86139",
+      "unity-systems": "8d43d6875b3d80dfc9f8433e90fbec79d3966f00ea9f1f455d4a7184f8a86139"
+    },
+    "animator_spec": {
+      "animation-rigging": "c224ffbff8e96a25b24fcd3b675d101ec0688dfb8db44aaa09cd8edc089920f4",
+      "unity-systems": "c224ffbff8e96a25b24fcd3b675d101ec0688dfb8db44aaa09cd8edc089920f4"
+    },
+    "architecture_check": {
+      "orchestrator": "3fb2cee7cda3547aab39b8be2fc7ecb25ffd7ffa505e70df4f228f82a26d7f88",
+      "qa-telemetry": "3fb2cee7cda3547aab39b8be2fc7ecb25ffd7ffa505e70df4f228f82a26d7f88",
+      "unity-systems": "3fb2cee7cda3547aab39b8be2fc7ecb25ffd7ffa505e70df4f228f82a26d7f88"
+    },
+    "architecture_rules": {
+      "orchestrator": "6dee5f4a4d8a1e895815f2a35b7321a9beb16baead59e71db257d2a3589c067b",
+      "qa-telemetry": "6dee5f4a4d8a1e895815f2a35b7321a9beb16baead59e71db257d2a3589c067b",
+      "unity-systems": "6dee5f4a4d8a1e895815f2a35b7321a9beb16baead59e71db257d2a3589c067b"
+    },
+    "asset_library_fetch": {
+      "2d-ui-design": "42edf3c26e59781f4df1151cf38d2fde2e8f47b8a39096c005c459d16032fcc2",
+      "3d-modeling": "42edf3c26e59781f4df1151cf38d2fde2e8f47b8a39096c005c459d16032fcc2",
+      "animation-rigging": "42edf3c26e59781f4df1151cf38d2fde2e8f47b8a39096c005c459d16032fcc2",
+      "audio-sound": "42edf3c26e59781f4df1151cf38d2fde2e8f47b8a39096c005c459d16032fcc2"
+    },
+    "asset_library_search": {
+      "2d-ui-design": "395ad0131ced742727972240c9d5cb12333ac7810dfbf9e9bbd99b05c0f3c028",
+      "3d-modeling": "395ad0131ced742727972240c9d5cb12333ac7810dfbf9e9bbd99b05c0f3c028",
+      "animation-rigging": "395ad0131ced742727972240c9d5cb12333ac7810dfbf9e9bbd99b05c0f3c028",
+      "audio-sound": "395ad0131ced742727972240c9d5cb12333ac7810dfbf9e9bbd99b05c0f3c028",
+      "ideation-generalist": "395ad0131ced742727972240c9d5cb12333ac7810dfbf9e9bbd99b05c0f3c028",
+      "orchestrator": "395ad0131ced742727972240c9d5cb12333ac7810dfbf9e9bbd99b05c0f3c028",
+      "unity-systems": "395ad0131ced742727972240c9d5cb12333ac7810dfbf9e9bbd99b05c0f3c028"
+    },
+    "audio_batch_master": {
+      "audio-sound": "1bc8a4b2f9869820a19dccc97e195518a45170b59585efb882e7bc92b7a66ef6"
+    },
+    "audio_generate": {
+      "audio-sound": "c3b8cc571fe7a29f113ac9055333926f4104e9582affa7f0ab015243f307d068"
+    },
+    "auto_rig": {
+      "animation-rigging": "a63df37efcd7c884dc3d6d1d99c77f907a356f190b70c223bc6e0b45a91d0da4"
+    },
+    "backlog": {
+      "ideation-generalist": "f30411d53c91d938bff24a20883ff95a1fa730fde370b949a8918bd638aad8b5",
+      "orchestrator": "f30411d53c91d938bff24a20883ff95a1fa730fde370b949a8918bd638aad8b5",
+      "qa-telemetry": "f30411d53c91d938bff24a20883ff95a1fa730fde370b949a8918bd638aad8b5",
+      "unity-systems": "f30411d53c91d938bff24a20883ff95a1fa730fde370b949a8918bd638aad8b5"
+    },
+    "balance_simulate": {
+      "ideation-generalist": "99a9ce1ed411e5206b3b79ba46ccb170e4dc6d4b9142bce90c417fc288a2d56e",
+      "unity-systems": "99a9ce1ed411e5206b3b79ba46ccb170e4dc6d4b9142bce90c417fc288a2d56e"
+    },
+    "blender_batch": {
+      "3d-modeling": "9bd8d31398a115a98737d05ae5653c1f49685a23e72e41b2f803362917f18854",
+      "animation-rigging": "9bd8d31398a115a98737d05ae5653c1f49685a23e72e41b2f803362917f18854"
+    },
+    "blender_queue_lock": {
+      "3d-modeling": "655a2a38564c5ee1b3326865f7a1cb70f8c1e142c97bd54418685d05655f7c6e",
+      "animation-rigging": "655a2a38564c5ee1b3326865f7a1cb70f8c1e142c97bd54418685d05655f7c6e"
+    },
+    "build_size_report": {
+      "2d-ui-design": "b7bce535a50b9add92b3cc43b153076f6b458031819abc7f81da99e070a395ab",
+      "3d-modeling": "b7bce535a50b9add92b3cc43b153076f6b458031819abc7f81da99e070a395ab",
+      "animation-rigging": "b7bce535a50b9add92b3cc43b153076f6b458031819abc7f81da99e070a395ab",
+      "audio-sound": "b7bce535a50b9add92b3cc43b153076f6b458031819abc7f81da99e070a395ab",
+      "qa-telemetry": "b7bce535a50b9add92b3cc43b153076f6b458031819abc7f81da99e070a395ab",
+      "unity-systems": "b7bce535a50b9add92b3cc43b153076f6b458031819abc7f81da99e070a395ab"
+    },
+    "camera_rig": {
+      "animation-rigging": "ed4105dc374156b459be93e9e8f4fb81f26ec52d76281db5316a9532efcbe1ef",
+      "ideation-generalist": "ed4105dc374156b459be93e9e8f4fb81f26ec52d76281db5316a9532efcbe1ef",
+      "unity-systems": "ed4105dc374156b459be93e9e8f4fb81f26ec52d76281db5316a9532efcbe1ef"
+    },
+    "camera_rig_build": {
+      "animation-rigging": "fa5a4ae2ddec0c03353e6083aca7d83b49c6bf7a68c7edeb5ba9ed0fbfbfabc8",
+      "unity-systems": "fa5a4ae2ddec0c03353e6083aca7d83b49c6bf7a68c7edeb5ba9ed0fbfbfabc8"
+    },
+    "camera_rig_live": {
+      "animation-rigging": "822fb5f34a867ff404a00d3a56cd9d0c4288d44c2c56c9c9b42700b32784dca3",
+      "qa-telemetry": "822fb5f34a867ff404a00d3a56cd9d0c4288d44c2c56c9c9b42700b32784dca3",
+      "unity-systems": "822fb5f34a867ff404a00d3a56cd9d0c4288d44c2c56c9c9b42700b32784dca3"
+    },
+    "camera_rig_preview": {
+      "animation-rigging": "ea7ad1147a534f9948ba180e9c8c25ae07e9b71adc89567f3ec0fa8b72d6aa5a",
+      "unity-systems": "ea7ad1147a534f9948ba180e9c8c25ae07e9b71adc89567f3ec0fa8b72d6aa5a"
+    },
+    "cloth_setup": {
+      "3d-modeling": "234048bcd597d5f3aaa28918ac6970cfd59719ac2ca816761293b134ba84af07",
+      "animation-rigging": "234048bcd597d5f3aaa28918ac6970cfd59719ac2ca816761293b134ba84af07",
+      "unity-systems": "234048bcd597d5f3aaa28918ac6970cfd59719ac2ca816761293b134ba84af07"
+    },
+    "code_health": {
+      "qa-telemetry": "932868e583773b570e1ab3e1cf87a58662e6c883c71b65b41710d22513e1e0a7",
+      "unity-systems": "932868e583773b570e1ab3e1cf87a58662e6c883c71b65b41710d22513e1e0a7"
+    },
+    "coverage_gaps": {
+      "orchestrator": "757bb2f659ffbe8626c77ceed2ae7a908b9c23f6a8371d76a97ed375c4eae0d9",
+      "qa-telemetry": "757bb2f659ffbe8626c77ceed2ae7a908b9c23f6a8371d76a97ed375c4eae0d9",
+      "unity-systems": "757bb2f659ffbe8626c77ceed2ae7a908b9c23f6a8371d76a97ed375c4eae0d9"
+    },
+    "coverage_map": {
+      "orchestrator": "f3650778b0bb6c14029bf622800a9dfa148fff856507f953d1a3ef6e7941012f",
+      "qa-telemetry": "f3650778b0bb6c14029bf622800a9dfa148fff856507f953d1a3ef6e7941012f",
+      "unity-systems": "f3650778b0bb6c14029bf622800a9dfa148fff856507f953d1a3ef6e7941012f"
+    },
+    "crash_list": {
+      "qa-telemetry": "4bca95f92e43ee09a1e012076e8b96d464fca46febfb44390554af6f01103c38",
+      "unity-systems": "4bca95f92e43ee09a1e012076e8b96d464fca46febfb44390554af6f01103c38"
+    },
+    "cutscene_build": {
+      "animation-rigging": "c7e029dc79ee92e8d6445ce8b1c749d5abb55ab05f548e4d1da7ece91f407979"
+    },
+    "cutscene_preview": {
+      "animation-rigging": "2fee7d98d6c9766f85febcc1fa645e4ebdd6df03dc82f02281aaae5c69b77079"
+    },
+    "cutscene_script": {
+      "animation-rigging": "703a8e6d4f720a3b35f413f281d882d3f4a933dbc7e2d7f676202f4dfbc31c57",
+      "ideation-generalist": "703a8e6d4f720a3b35f413f281d882d3f4a933dbc7e2d7f676202f4dfbc31c57"
+    },
+    "data_table": {
+      "ideation-generalist": "6096a4996fb949a9eba46bfca28a0c7b1d3c62f8dfe3497a4204c29e07c1a8a7",
+      "unity-systems": "6096a4996fb949a9eba46bfca28a0c7b1d3c62f8dfe3497a4204c29e07c1a8a7"
+    },
+    "destructible_build": {
+      "3d-modeling": "491829d70cbf670e6a7aaed4d66c07c40cc147c0252198cb9184444611028f7a",
+      "unity-systems": "491829d70cbf670e6a7aaed4d66c07c40cc147c0252198cb9184444611028f7a"
+    },
+    "dialogue_check": {
+      "2d-ui-design": "e2791e4239a05a7e25783bab4fd5789cba287a6f3f08999f850916b97a13726b",
+      "ideation-generalist": "e2791e4239a05a7e25783bab4fd5789cba287a6f3f08999f850916b97a13726b",
+      "qa-telemetry": "e2791e4239a05a7e25783bab4fd5789cba287a6f3f08999f850916b97a13726b"
+    },
+    "dialogue_lines": {
+      "2d-ui-design": "bb357689742cd22b63dc0caeb229aa0bfe86fb99d946512fb39894ced7530a50"
+    },
+    "difficulty_fit": {
+      "ideation-generalist": "51e7ab5c1cee5de5b029b41a8825224c4e49cbd4cfe4495a8ebf27c2d9ee3c69",
+      "qa-telemetry": "51e7ab5c1cee5de5b029b41a8825224c4e49cbd4cfe4495a8ebf27c2d9ee3c69",
+      "unity-systems": "51e7ab5c1cee5de5b029b41a8825224c4e49cbd4cfe4495a8ebf27c2d9ee3c69"
+    },
+    "difficulty_profile": {
+      "ideation-generalist": "ca1f63312e733ae753b74c142a8fda823264add856518b6381dce048466dbf1d",
+      "qa-telemetry": "ca1f63312e733ae753b74c142a8fda823264add856518b6381dce048466dbf1d",
+      "unity-systems": "ca1f63312e733ae753b74c142a8fda823264add856518b6381dce048466dbf1d"
+    },
+    "difficulty_simulate": {
+      "ideation-generalist": "7d11cc23650280ff5e47c26a7de6f88d9fa7e185ac9d01334e61f83e3dd834cb",
+      "qa-telemetry": "7d11cc23650280ff5e47c26a7de6f88d9fa7e185ac9d01334e61f83e3dd834cb",
+      "unity-systems": "7d11cc23650280ff5e47c26a7de6f88d9fa7e185ac9d01334e61f83e3dd834cb"
+    },
+    "doctor_quick": {
+      "orchestrator": "9284f72895b68d5da186e57484e6016aaea4ebb94234017590759919bde51cc4",
+      "qa-telemetry": "9284f72895b68d5da186e57484e6016aaea4ebb94234017590759919bde51cc4",
+      "unity-systems": "9284f72895b68d5da186e57484e6016aaea4ebb94234017590759919bde51cc4"
+    },
+    "dressing_apply": {
+      "3d-modeling": "bd76fc6ab0d31d0c3dd57899069cc27e15b3ecf57bd31169ed4bb3675266cdea",
+      "unity-systems": "bd76fc6ab0d31d0c3dd57899069cc27e15b3ecf57bd31169ed4bb3675266cdea"
+    },
+    "dressing_plan": {
+      "3d-modeling": "ca0dd89c020d751525a3b83736065ed0b08a35ab1491d9a51e5ae9112f9b3387",
+      "ideation-generalist": "ca0dd89c020d751525a3b83736065ed0b08a35ab1491d9a51e5ae9112f9b3387",
+      "unity-systems": "ca0dd89c020d751525a3b83736065ed0b08a35ab1491d9a51e5ae9112f9b3387"
+    },
+    "dressing_probe": {
+      "3d-modeling": "78e22de20ee2ac8a95ba1c994c30f84a56f853afb4a3f343396b1973e1871632",
+      "unity-systems": "78e22de20ee2ac8a95ba1c994c30f84a56f853afb4a3f343396b1973e1871632"
+    },
+    "environment_build": {
+      "3d-modeling": "0678036a7a449ffe5c2f8722614227d7a49727166deb957ac72496ab70a594d4",
+      "unity-systems": "0678036a7a449ffe5c2f8722614227d7a49727166deb957ac72496ab70a594d4"
+    },
+    "environment_live": {
+      "3d-modeling": "55194dd3bf932950acc4cb62fddf9ccff0deb02d328ccd058f09755e4c6d5162",
+      "unity-systems": "55194dd3bf932950acc4cb62fddf9ccff0deb02d328ccd058f09755e4c6d5162"
+    },
+    "environment_spec": {
+      "3d-modeling": "5459cebe19aae2c563ce55c4ba369b0836291dd4695b29f52b94649cebfe8497",
+      "audio-sound": "5459cebe19aae2c563ce55c4ba369b0836291dd4695b29f52b94649cebfe8497",
+      "ideation-generalist": "5459cebe19aae2c563ce55c4ba369b0836291dd4695b29f52b94649cebfe8497",
+      "unity-systems": "5459cebe19aae2c563ce55c4ba369b0836291dd4695b29f52b94649cebfe8497"
+    },
+    "extmodels_import": {
+      "3d-modeling": "c8b61967f55796a1f8fa5dc9b1b866234109f1609ff352aa3446f5383d7daa49"
+    },
+    "extmodels_search": {
+      "3d-modeling": "000251d78a0420a3a2aa8aefe2af36cfd5014028b6fbdace9a5a2fc5acba8ded",
+      "ideation-generalist": "000251d78a0420a3a2aa8aefe2af36cfd5014028b6fbdace9a5a2fc5acba8ded"
+    },
+    "feel_apply": {
+      "unity-systems": "1a2090f787b5e5cff94b48823f4707c81bdd6321b6983ed75981d93f25d2d772"
+    },
+    "feel_profile": {
+      "unity-systems": "48dc1ae15c90814c8a47ebc3d2e91cb38fabb04f11e777d4125b80811848944c"
+    },
+    "fracture_mesh": {
+      "3d-modeling": "9aa28bfcee5fcd8f1d9990edafce7fd164bb037e3dd24af4b9949448500ee5aa"
+    },
+    "game_ci_preview": {
+      "orchestrator": "870329d5aef747c2d84524c4b32c70051d7fc17b98dea78ed9c31b827844eafe",
+      "qa-telemetry": "870329d5aef747c2d84524c4b32c70051d7fc17b98dea78ed9c31b827844eafe",
+      "unity-systems": "870329d5aef747c2d84524c4b32c70051d7fc17b98dea78ed9c31b827844eafe"
+    },
+    "game_context_snapshot": {
+      "2d-ui-design": "5291edc6369d520f650782d0200995b5398351d40fae38dfa2b7339b0cde792f",
+      "3d-modeling": "5291edc6369d520f650782d0200995b5398351d40fae38dfa2b7339b0cde792f",
+      "animation-rigging": "5291edc6369d520f650782d0200995b5398351d40fae38dfa2b7339b0cde792f",
+      "audio-sound": "5291edc6369d520f650782d0200995b5398351d40fae38dfa2b7339b0cde792f",
+      "ideation-generalist": "5291edc6369d520f650782d0200995b5398351d40fae38dfa2b7339b0cde792f",
+      "orchestrator": "5291edc6369d520f650782d0200995b5398351d40fae38dfa2b7339b0cde792f",
+      "qa-telemetry": "5291edc6369d520f650782d0200995b5398351d40fae38dfa2b7339b0cde792f",
+      "unity-systems": "5291edc6369d520f650782d0200995b5398351d40fae38dfa2b7339b0cde792f"
+    },
+    "gdd_and_symbol_indexer": {
+      "2d-ui-design": "860e71adf0e555330c28108d74566ab92e510da44d4310c8bde451e4d3873fd9",
+      "3d-modeling": "860e71adf0e555330c28108d74566ab92e510da44d4310c8bde451e4d3873fd9",
+      "animation-rigging": "860e71adf0e555330c28108d74566ab92e510da44d4310c8bde451e4d3873fd9",
+      "audio-sound": "860e71adf0e555330c28108d74566ab92e510da44d4310c8bde451e4d3873fd9",
+      "ideation-generalist": "860e71adf0e555330c28108d74566ab92e510da44d4310c8bde451e4d3873fd9",
+      "orchestrator": "860e71adf0e555330c28108d74566ab92e510da44d4310c8bde451e4d3873fd9",
+      "qa-telemetry": "860e71adf0e555330c28108d74566ab92e510da44d4310c8bde451e4d3873fd9",
+      "unity-systems": "860e71adf0e555330c28108d74566ab92e510da44d4310c8bde451e4d3873fd9"
+    },
+    "gdd_sections": {
+      "2d-ui-design": "28b2a26eb7345dc289271942f6a3d1fc44a15aa0c749e34df7ad9abee19d5bdc",
+      "ideation-generalist": "28b2a26eb7345dc289271942f6a3d1fc44a15aa0c749e34df7ad9abee19d5bdc",
+      "orchestrator": "28b2a26eb7345dc289271942f6a3d1fc44a15aa0c749e34df7ad9abee19d5bdc",
+      "qa-telemetry": "28b2a26eb7345dc289271942f6a3d1fc44a15aa0c749e34df7ad9abee19d5bdc",
+      "unity-systems": "28b2a26eb7345dc289271942f6a3d1fc44a15aa0c749e34df7ad9abee19d5bdc"
+    },
+    "golden_accept": {
+      "qa-telemetry": "af4d276c5ae7447cff94d342cd417e8693606294dd4286a7d35c4618aa83e780"
+    },
+    "golden_capture": {
+      "qa-telemetry": "d1fb741b933767a404d0d96a67298489128786e3e157fc4d9f4cceca28dbad6c"
+    },
+    "golden_compare": {
+      "qa-telemetry": "8b5526c209f4d2a8c3c53ae1be8dc990eb57874025f16011b10ef7ff52148ada"
+    },
+    "image_generate": {
+      "2d-ui-design": "08f4889915cb6338df3db9e85a751cd700ab705a28eb7b26c1b1a1b9325d3c7b",
+      "3d-modeling": "08f4889915cb6338df3db9e85a751cd700ab705a28eb7b26c1b1a1b9325d3c7b",
+      "ideation-generalist": "08f4889915cb6338df3db9e85a751cd700ab705a28eb7b26c1b1a1b9325d3c7b"
+    },
+    "import_fix": {
+      "2d-ui-design": "5b559e1dafeba43b15ed6cb3121051c9973d35a30239382b4da412ffdec9156b",
+      "3d-modeling": "5b559e1dafeba43b15ed6cb3121051c9973d35a30239382b4da412ffdec9156b",
+      "animation-rigging": "5b559e1dafeba43b15ed6cb3121051c9973d35a30239382b4da412ffdec9156b",
+      "audio-sound": "5b559e1dafeba43b15ed6cb3121051c9973d35a30239382b4da412ffdec9156b",
+      "unity-systems": "5b559e1dafeba43b15ed6cb3121051c9973d35a30239382b4da412ffdec9156b"
+    },
+    "input_rebind_ui_create": {
+      "unity-systems": "a9dd705eba71d891680eb11353a176e712f8fdf2fe1266719ff460382cd23a48"
+    },
+    "items_build": {
+      "unity-systems": "4c7a454513de2ba5ff21f9d800e38a5a0d4e3bf027de59b868913edc83601f88"
+    },
+    "items_design": {
+      "2d-ui-design": "bc8edbbe1947b09a4b31fd5e588d1f3b7c57acdf13f45616b358a8ea73b50240",
+      "ideation-generalist": "bc8edbbe1947b09a4b31fd5e588d1f3b7c57acdf13f45616b358a8ea73b50240",
+      "orchestrator": "bc8edbbe1947b09a4b31fd5e588d1f3b7c57acdf13f45616b358a8ea73b50240",
+      "qa-telemetry": "bc8edbbe1947b09a4b31fd5e588d1f3b7c57acdf13f45616b358a8ea73b50240",
+      "unity-systems": "bc8edbbe1947b09a4b31fd5e588d1f3b7c57acdf13f45616b358a8ea73b50240"
+    },
+    "items_icons": {
+      "2d-ui-design": "9284f72895b68d5da186e57484e6016aaea4ebb94234017590759919bde51cc4",
+      "unity-systems": "9284f72895b68d5da186e57484e6016aaea4ebb94234017590759919bde51cc4"
+    },
+    "jam_status": {
+      "ideation-generalist": "9284f72895b68d5da186e57484e6016aaea4ebb94234017590759919bde51cc4",
+      "orchestrator": "9284f72895b68d5da186e57484e6016aaea4ebb94234017590759919bde51cc4"
+    },
+    "knowledge_remember": {
+      "ideation-generalist": "a6a88bde46f5eeedd20a5e5dd6e1640ff4281d0cdeed9992496e31e40c63721b",
+      "orchestrator": "a6a88bde46f5eeedd20a5e5dd6e1640ff4281d0cdeed9992496e31e40c63721b"
+    },
+    "knowledge_search": {
+      "2d-ui-design": "12e9e05e2eddb5b9c771043f49b9305dfa02fcfbd5107d850405402f22b6cf95",
+      "3d-modeling": "12e9e05e2eddb5b9c771043f49b9305dfa02fcfbd5107d850405402f22b6cf95",
+      "animation-rigging": "12e9e05e2eddb5b9c771043f49b9305dfa02fcfbd5107d850405402f22b6cf95",
+      "audio-sound": "12e9e05e2eddb5b9c771043f49b9305dfa02fcfbd5107d850405402f22b6cf95",
+      "ideation-generalist": "12e9e05e2eddb5b9c771043f49b9305dfa02fcfbd5107d850405402f22b6cf95",
+      "orchestrator": "12e9e05e2eddb5b9c771043f49b9305dfa02fcfbd5107d850405402f22b6cf95",
+      "qa-telemetry": "12e9e05e2eddb5b9c771043f49b9305dfa02fcfbd5107d850405402f22b6cf95",
+      "unity-systems": "12e9e05e2eddb5b9c771043f49b9305dfa02fcfbd5107d850405402f22b6cf95"
+    },
+    "l10n_visual_qa": {
+      "2d-ui-design": "95ce77a9366c76c559ee2d78b45c70952ca77812a5c5c2949b87a5eb34acc063",
+      "qa-telemetry": "95ce77a9366c76c559ee2d78b45c70952ca77812a5c5c2949b87a5eb34acc063"
+    },
+    "level_generate": {
+      "ideation-generalist": "48b82ce3ac7721a1c4ea73ec2e91264df375a34e848af3f6b7359de1ced029a4",
+      "unity-systems": "48b82ce3ac7721a1c4ea73ec2e91264df375a34e848af3f6b7359de1ced029a4"
+    },
+    "level_sketch": {
+      "3d-modeling": "c6cb112e554ce859d6bc49830c2934b54152cd14bb8446e3e0463fd7c03c9b0a",
+      "ideation-generalist": "c6cb112e554ce859d6bc49830c2934b54152cd14bb8446e3e0463fd7c03c9b0a",
+      "unity-systems": "c6cb112e554ce859d6bc49830c2934b54152cd14bb8446e3e0463fd7c03c9b0a"
+    },
+    "license_audit": {
+      "qa-telemetry": "e40bfa876d2e0c53c8e2e6076a0f14a4507a24bad0faa951150bec5588e0ee9f",
+      "unity-systems": "e40bfa876d2e0c53c8e2e6076a0f14a4507a24bad0faa951150bec5588e0ee9f"
+    },
+    "lighting_apply": {
+      "3d-modeling": "c51b19ac9b573fb8aa9f3d15fb2e113f6839ecd9811af7d3004fe4fc3b07c39b",
+      "unity-systems": "c51b19ac9b573fb8aa9f3d15fb2e113f6839ecd9811af7d3004fe4fc3b07c39b"
+    },
+    "lighting_bake": {
+      "3d-modeling": "3e3f873d2a279d3ab9521b381f10dd0063f6d044f9c2f9fd2d36979747a5dbaf",
+      "unity-systems": "3e3f873d2a279d3ab9521b381f10dd0063f6d044f9c2f9fd2d36979747a5dbaf"
+    },
+    "lighting_presets": {
+      "3d-modeling": "9d5924a15d74e7231aa77253d38fbda7aad9a2e0e8b7574d76052a4eaa379cf7",
+      "unity-systems": "9d5924a15d74e7231aa77253d38fbda7aad9a2e0e8b7574d76052a4eaa379cf7"
+    },
+    "lighting_probes": {
+      "3d-modeling": "1f3f56c20c78b52282928ed38cfea51be82e3a0d475783471853e8f0f0e2ecb4",
+      "unity-systems": "1f3f56c20c78b52282928ed38cfea51be82e3a0d475783471853e8f0f0e2ecb4"
+    },
+    "lighting_snapshot": {
+      "3d-modeling": "0d7b68b0b0d756547c18a2e5502bc725694c3736601664fed2c291ef504787df",
+      "unity-systems": "0d7b68b0b0d756547c18a2e5502bc725694c3736601664fed2c291ef504787df"
+    },
+    "lipsync_bake": {
+      "animation-rigging": "b3ca3f37c33732f47832c5632114e8520be349992db4bdced406b33e74cb5361",
+      "audio-sound": "b3ca3f37c33732f47832c5632114e8520be349992db4bdced406b33e74cb5361"
+    },
+    "lipsync_generate": {
+      "animation-rigging": "d6d4b8130a8c57a42c8647f419f1979b34d8d2b6bd58bb892419095ff3d3983e",
+      "audio-sound": "d6d4b8130a8c57a42c8647f419f1979b34d8d2b6bd58bb892419095ff3d3983e"
+    },
+    "lipsync_map": {
+      "animation-rigging": "ee4e416ddf4ea9b116d2e705294bf4937f111a593dcbafed9b50753815fc252e",
+      "audio-sound": "ee4e416ddf4ea9b116d2e705294bf4937f111a593dcbafed9b50753815fc252e"
+    },
+    "localization_string_extractor": {
+      "2d-ui-design": "8d37a79ae7840ec751ca5dad17f0dc3089d20796a19ac3efde8cae9cf6fc9dd4",
+      "qa-telemetry": "8d37a79ae7840ec751ca5dad17f0dc3089d20796a19ac3efde8cae9cf6fc9dd4",
+      "unity-systems": "8d37a79ae7840ec751ca5dad17f0dc3089d20796a19ac3efde8cae9cf6fc9dd4"
+    },
+    "loot_simulate": {
+      "ideation-generalist": "2ea44f073125632e124cad78e756a397d34cacca3201ff6db601894fa46794e3",
+      "qa-telemetry": "2ea44f073125632e124cad78e756a397d34cacca3201ff6db601894fa46794e3",
+      "unity-systems": "2ea44f073125632e124cad78e756a397d34cacca3201ff6db601894fa46794e3"
+    },
+    "material_from_textures": {
+      "2d-ui-design": "7ccdf6c54b23312a009c4635ddfd841f0671ef4ed7c4959dad865484453bf836",
+      "3d-modeling": "7ccdf6c54b23312a009c4635ddfd841f0671ef4ed7c4959dad865484453bf836"
+    },
+    "material_generate": {
+      "2d-ui-design": "649560e88414aa2aa0b1049f167faac1e1401827f88373f7ed27e7b857acb43c",
+      "3d-modeling": "649560e88414aa2aa0b1049f167faac1e1401827f88373f7ed27e7b857acb43c"
+    },
+    "material_library": {
+      "2d-ui-design": "a2375da032b2d159111312030a002711e2aa5f64b7684736bbc5fe78cfade278",
+      "3d-modeling": "a2375da032b2d159111312030a002711e2aa5f64b7684736bbc5fe78cfade278",
+      "ideation-generalist": "a2375da032b2d159111312030a002711e2aa5f64b7684736bbc5fe78cfade278"
+    },
+    "memory_append": {
+      "2d-ui-design": "4de479f157b5d846bd13a53d3756f73984c3d690e88f4758cdd8ee1a8c1e67f4",
+      "3d-modeling": "4de479f157b5d846bd13a53d3756f73984c3d690e88f4758cdd8ee1a8c1e67f4",
+      "animation-rigging": "4de479f157b5d846bd13a53d3756f73984c3d690e88f4758cdd8ee1a8c1e67f4",
+      "audio-sound": "4de479f157b5d846bd13a53d3756f73984c3d690e88f4758cdd8ee1a8c1e67f4",
+      "ideation-generalist": "4de479f157b5d846bd13a53d3756f73984c3d690e88f4758cdd8ee1a8c1e67f4",
+      "orchestrator": "4de479f157b5d846bd13a53d3756f73984c3d690e88f4758cdd8ee1a8c1e67f4",
+      "qa-telemetry": "4de479f157b5d846bd13a53d3756f73984c3d690e88f4758cdd8ee1a8c1e67f4",
+      "unity-systems": "4de479f157b5d846bd13a53d3756f73984c3d690e88f4758cdd8ee1a8c1e67f4"
+    },
+    "mesh_budget_and_rig_auditor": {
+      "3d-modeling": "1480b62ab61cbf0211020ec61de0d2f55b98e9081865deb44c2217be3da22729",
+      "animation-rigging": "1480b62ab61cbf0211020ec61de0d2f55b98e9081865deb44c2217be3da22729"
+    },
+    "model_from_image": {
+      "3d-modeling": "a4fba3378416a6b55cbe8b3550043fb31f8d6df7c7d850249ab8445454a4ba8a"
+    },
+    "model_postprocess": {
+      "3d-modeling": "be597245ffe056fc4145f7fa0c4eaf8d5200b61ba2c650db30bbae8f0e6159b2",
+      "animation-rigging": "be597245ffe056fc4145f7fa0c4eaf8d5200b61ba2c650db30bbae8f0e6159b2"
+    },
+    "music_analyze": {
+      "audio-sound": "4f03c29d517b5c98fd2f53c76d2e007a7c0c39b5af9468b75455bac5df894850"
+    },
+    "music_build": {
+      "audio-sound": "ef33b23f25e95ed1efc7baca25c08b4b22d049423c6a13b3ec6f7351d11a2e7a"
+    },
+    "music_fix": {
+      "audio-sound": "dc2432cb38fd385eb475971ca8dff47be153d79ab290934d82110b298b17ccc6"
+    },
+    "music_hooks": {
+      "unity-systems": "ba9379c783e290ba9bb0d3b234eb35a5bc2f4b8274c148e50d5edf42616eb25e"
+    },
+    "music_project": {
+      "audio-sound": "15db8b8226f1f0aafe346148be2408d8e288edcc5c2566c8a68ffae2f6933b87",
+      "unity-systems": "15db8b8226f1f0aafe346148be2408d8e288edcc5c2566c8a68ffae2f6933b87"
+    },
+    "netcode_check": {
+      "qa-telemetry": "df08a5bed5a8236203322780cc0fdb771d9fb9514130bfde92a82151ae12ca2e",
+      "unity-systems": "df08a5bed5a8236203322780cc0fdb771d9fb9514130bfde92a82151ae12ca2e"
+    },
+    "perf_audit": {
+      "3d-modeling": "452391f35afe725a38505e6401f80fcb0c5364bbe2624980ce9536d967d6ae14",
+      "orchestrator": "452391f35afe725a38505e6401f80fcb0c5364bbe2624980ce9536d967d6ae14",
+      "qa-telemetry": "452391f35afe725a38505e6401f80fcb0c5364bbe2624980ce9536d967d6ae14",
+      "unity-systems": "452391f35afe725a38505e6401f80fcb0c5364bbe2624980ce9536d967d6ae14"
+    },
+    "perf_fix": {
+      "3d-modeling": "fd60c2f1f9f787fe5f6cbe68294f969cad97e98bbe0aefcd9a8761cb345d8a9a",
+      "unity-systems": "fd60c2f1f9f787fe5f6cbe68294f969cad97e98bbe0aefcd9a8761cb345d8a9a"
+    },
+    "perf_history": {
+      "3d-modeling": "28474dcd363d54feb5a6eca6a61e5ddefe0148bfcfab47a796a48b72723dcc36",
+      "orchestrator": "28474dcd363d54feb5a6eca6a61e5ddefe0148bfcfab47a796a48b72723dcc36",
+      "qa-telemetry": "28474dcd363d54feb5a6eca6a61e5ddefe0148bfcfab47a796a48b72723dcc36",
+      "unity-systems": "28474dcd363d54feb5a6eca6a61e5ddefe0148bfcfab47a796a48b72723dcc36"
+    },
+    "perf_verify": {
+      "3d-modeling": "3c76e870dc23d3c0b6bc1f8bb8955add07c65eddc499b938cf2c37af6ec6f2a6",
+      "unity-systems": "3c76e870dc23d3c0b6bc1f8bb8955add07c65eddc499b938cf2c37af6ec6f2a6"
+    },
+    "playtest_heatmap": {
+      "ideation-generalist": "48e49b0b37363d1cc75b08baf9dd3f0add11928c5ddd1d25b3b99d956b111782",
+      "qa-telemetry": "48e49b0b37363d1cc75b08baf9dd3f0add11928c5ddd1d25b3b99d956b111782"
+    },
+    "playtest_list": {
+      "ideation-generalist": "5192e7eab884eb51cd0131eaddb01d2b99223fe5bcfe0775e7f72ad37f3db0f7",
+      "orchestrator": "5192e7eab884eb51cd0131eaddb01d2b99223fe5bcfe0775e7f72ad37f3db0f7",
+      "qa-telemetry": "5192e7eab884eb51cd0131eaddb01d2b99223fe5bcfe0775e7f72ad37f3db0f7",
+      "unity-systems": "5192e7eab884eb51cd0131eaddb01d2b99223fe5bcfe0775e7f72ad37f3db0f7"
+    },
+    "progression_check": {
+      "ideation-generalist": "57ac1c041c9dd447b99b8a5406cf61da82681ef777017e1ae475b2187811d268",
+      "qa-telemetry": "57ac1c041c9dd447b99b8a5406cf61da82681ef777017e1ae475b2187811d268",
+      "unity-systems": "57ac1c041c9dd447b99b8a5406cf61da82681ef777017e1ae475b2187811d268"
+    },
+    "prop_scatter": {
+      "3d-modeling": "916d100447c526d0b4b1fb23d16c01564e42ee57db88e628f9afb3e9a1326528",
+      "unity-systems": "916d100447c526d0b4b1fb23d16c01564e42ee57db88e628f9afb3e9a1326528"
+    },
+    "publish_plan": {
+      "orchestrator": "bc83a7d3c6eed8733821455272e52c7f614fbcb1ebc66f9541692741af9b7e82",
+      "qa-telemetry": "bc83a7d3c6eed8733821455272e52c7f614fbcb1ebc66f9541692741af9b7e82"
+    },
+    "ragdoll_build": {
+      "3d-modeling": "b5788f734744c471894d085ab7c9718c36b484561f7603ad3b4a6629056aa112",
+      "animation-rigging": "b5788f734744c471894d085ab7c9718c36b484561f7603ad3b4a6629056aa112",
+      "unity-systems": "b5788f734744c471894d085ab7c9718c36b484561f7603ad3b4a6629056aa112"
+    },
+    "release_prepare": {
+      "orchestrator": "0bb089d2f00a341b317086c2ef0ae28ff1b005f3b5d2ae2bd8416669a11a9137"
+    },
+    "release_status": {
+      "2d-ui-design": "fd850b2d2bb410f9cd1c2f8d3f1661d01b7e4fbdee7ee6094539406d608ac7a3",
+      "3d-modeling": "fd850b2d2bb410f9cd1c2f8d3f1661d01b7e4fbdee7ee6094539406d608ac7a3",
+      "animation-rigging": "fd850b2d2bb410f9cd1c2f8d3f1661d01b7e4fbdee7ee6094539406d608ac7a3",
+      "audio-sound": "fd850b2d2bb410f9cd1c2f8d3f1661d01b7e4fbdee7ee6094539406d608ac7a3",
+      "ideation-generalist": "fd850b2d2bb410f9cd1c2f8d3f1661d01b7e4fbdee7ee6094539406d608ac7a3",
+      "orchestrator": "fd850b2d2bb410f9cd1c2f8d3f1661d01b7e4fbdee7ee6094539406d608ac7a3",
+      "qa-telemetry": "fd850b2d2bb410f9cd1c2f8d3f1661d01b7e4fbdee7ee6094539406d608ac7a3",
+      "unity-systems": "fd850b2d2bb410f9cd1c2f8d3f1661d01b7e4fbdee7ee6094539406d608ac7a3"
+    },
+    "report_progress": {
+      "2d-ui-design": "4be66cd979112d2ebc348260af294e5b8a68968b7ffaa8b590e4f06519d16c96",
+      "3d-modeling": "4be66cd979112d2ebc348260af294e5b8a68968b7ffaa8b590e4f06519d16c96",
+      "animation-rigging": "4be66cd979112d2ebc348260af294e5b8a68968b7ffaa8b590e4f06519d16c96",
+      "audio-sound": "4be66cd979112d2ebc348260af294e5b8a68968b7ffaa8b590e4f06519d16c96",
+      "ideation-generalist": "4be66cd979112d2ebc348260af294e5b8a68968b7ffaa8b590e4f06519d16c96",
+      "orchestrator": "4be66cd979112d2ebc348260af294e5b8a68968b7ffaa8b590e4f06519d16c96",
+      "qa-telemetry": "4be66cd979112d2ebc348260af294e5b8a68968b7ffaa8b590e4f06519d16c96",
+      "unity-systems": "4be66cd979112d2ebc348260af294e5b8a68968b7ffaa8b590e4f06519d16c96"
+    },
+    "retarget": {
+      "animation-rigging": "92d217b2396f74a66613bb1a592a5c300f203211d990f09252db1ad4d6fb3257"
+    },
+    "reverb_zones_build": {
+      "audio-sound": "617c25cde01b9d2f395139cc7a946b5a85e5d1c516ddd241854a71aeb321dad5",
+      "unity-systems": "617c25cde01b9d2f395139cc7a946b5a85e5d1c516ddd241854a71aeb321dad5"
+    },
+    "rig2d_setup": {
+      "2d-ui-design": "5fe55af4e85d686b4b0e9722069456b2d849b010b1ce595789966b9004834fa8",
+      "animation-rigging": "5fe55af4e85d686b4b0e9722069456b2d849b010b1ce595789966b9004834fa8"
+    },
+    "rig_setup": {
+      "animation-rigging": "7a85e62c73ef912f440c4e5af95ac267162dae3362a91d54272208572d6bddae",
+      "unity-systems": "7a85e62c73ef912f440c4e5af95ac267162dae3362a91d54272208572d6bddae"
+    },
+    "save_migration_scaffold": {
+      "qa-telemetry": "e281c82bfa2f65c583c4057d16e87a70907db180ede20b14ff1ba372c54bc874",
+      "unity-systems": "e281c82bfa2f65c583c4057d16e87a70907db180ede20b14ff1ba372c54bc874"
+    },
+    "save_schema_snapshot": {
+      "qa-telemetry": "81ef44cd9a21b08ff669165da02f515646ecd7c92451b0d4716a2d5160bbcfbc",
+      "unity-systems": "81ef44cd9a21b08ff669165da02f515646ecd7c92451b0d4716a2d5160bbcfbc"
+    },
+    "scene_merge_status": {
+      "orchestrator": "9284f72895b68d5da186e57484e6016aaea4ebb94234017590759919bde51cc4",
+      "unity-systems": "9284f72895b68d5da186e57484e6016aaea4ebb94234017590759919bde51cc4"
+    },
+    "sfx_generate": {
+      "audio-sound": "ead3aa2dcf3b60409cb6d8c45b3a24cffeb99f1d1bcbd6a348eadf374ec38b45"
+    },
+    "shader_check": {
+      "2d-ui-design": "ae4a13ec23113ae4216e9d326cfaa603bf1ed72a002a3a46ef17c4ec15a7933d",
+      "3d-modeling": "ae4a13ec23113ae4216e9d326cfaa603bf1ed72a002a3a46ef17c4ec15a7933d"
+    },
+    "shader_create": {
+      "2d-ui-design": "f7d3490612d78ceafd5dbe3271bfbe4df56a416089a869c278c2e3f3a6b10c6d",
+      "3d-modeling": "f7d3490612d78ceafd5dbe3271bfbe4df56a416089a869c278c2e3f3a6b10c6d"
+    },
+    "shader_preview": {
+      "2d-ui-design": "02a95effb82853158782f133a412179f2fafd266ed206847de3c62a30b32e05f",
+      "3d-modeling": "02a95effb82853158782f133a412179f2fafd266ed206847de3c62a30b32e05f"
+    },
+    "shared_kit_install": {
+      "unity-systems": "ed2f0aef13e54991fc39397bd1324aeda972523285784709d87fbd40b965e655"
+    },
+    "shared_kits_list": {
+      "orchestrator": "9284f72895b68d5da186e57484e6016aaea4ebb94234017590759919bde51cc4",
+      "unity-systems": "9284f72895b68d5da186e57484e6016aaea4ebb94234017590759919bde51cc4"
+    },
+    "shared_library_import": {
+      "2d-ui-design": "ed2f0aef13e54991fc39397bd1324aeda972523285784709d87fbd40b965e655",
+      "3d-modeling": "ed2f0aef13e54991fc39397bd1324aeda972523285784709d87fbd40b965e655",
+      "animation-rigging": "ed2f0aef13e54991fc39397bd1324aeda972523285784709d87fbd40b965e655",
+      "audio-sound": "ed2f0aef13e54991fc39397bd1324aeda972523285784709d87fbd40b965e655"
+    },
+    "shared_library_search": {
+      "2d-ui-design": "6f4ac4b18d782c31f6f3b2c66ffa75286ce6fd4cdf881b7addb7cec230f1b038",
+      "3d-modeling": "6f4ac4b18d782c31f6f3b2c66ffa75286ce6fd4cdf881b7addb7cec230f1b038",
+      "animation-rigging": "6f4ac4b18d782c31f6f3b2c66ffa75286ce6fd4cdf881b7addb7cec230f1b038",
+      "audio-sound": "6f4ac4b18d782c31f6f3b2c66ffa75286ce6fd4cdf881b7addb7cec230f1b038",
+      "orchestrator": "6f4ac4b18d782c31f6f3b2c66ffa75286ce6fd4cdf881b7addb7cec230f1b038",
+      "unity-systems": "6f4ac4b18d782c31f6f3b2c66ffa75286ce6fd4cdf881b7addb7cec230f1b038"
+    },
+    "soak_report": {
+      "qa-telemetry": "5b9988813171d1f5b0ead73d21f077467cd39b90f206243783e7e31ab14e9961"
+    },
+    "sprite_frames_generate": {
+      "2d-ui-design": "065219cc74107485505f506c9fdb08adebfc3c06b160bafcbc09c1b2999e3a35",
+      "animation-rigging": "065219cc74107485505f506c9fdb08adebfc3c06b160bafcbc09c1b2999e3a35",
+      "orchestrator": "065219cc74107485505f506c9fdb08adebfc3c06b160bafcbc09c1b2999e3a35"
+    },
+    "sprite_tool": {
+      "2d-ui-design": "ac61dbb694956ada9d05fac7db99a455d9ece88d99d68ac7d16479692caf3d77"
+    },
+    "spritesheet_import": {
+      "2d-ui-design": "741215a7211c1892e393e88d16386413b3c7cd57785af933cd2151167ae881ae",
+      "animation-rigging": "741215a7211c1892e393e88d16386413b3c7cd57785af933cd2151167ae881ae"
+    },
+    "spritesheet_pack": {
+      "2d-ui-design": "a4faea5f8e41528d4d4aac4196cc450c2cba5327da429876ce2a7e152b962554",
+      "animation-rigging": "a4faea5f8e41528d4d4aac4196cc450c2cba5327da429876ce2a7e152b962554"
+    },
+    "steam_achievements": {
+      "qa-telemetry": "51c110fd66eade618a3ac60cdde926596db3d4cd023375b63aaa598850c9922d",
+      "unity-systems": "51c110fd66eade618a3ac60cdde926596db3d4cd023375b63aaa598850c9922d"
+    },
+    "studio_job": {
+      "2d-ui-design": "476b32f87c46553af14febdf016be110c7cb64ee2e5b620dbd07c2a5d54dec3c",
+      "ideation-generalist": "476b32f87c46553af14febdf016be110c7cb64ee2e5b620dbd07c2a5d54dec3c",
+      "orchestrator": "476b32f87c46553af14febdf016be110c7cb64ee2e5b620dbd07c2a5d54dec3c",
+      "qa-telemetry": "476b32f87c46553af14febdf016be110c7cb64ee2e5b620dbd07c2a5d54dec3c",
+      "unity-systems": "476b32f87c46553af14febdf016be110c7cb64ee2e5b620dbd07c2a5d54dec3c"
+    },
+    "studio_status": {
+      "ideation-generalist": "ad6a59efb1ad35c4db836613991c44f81d235bc6f879116a0a1dde414f620004",
+      "orchestrator": "ad6a59efb1ad35c4db836613991c44f81d235bc6f879116a0a1dde414f620004",
+      "qa-telemetry": "ad6a59efb1ad35c4db836613991c44f81d235bc6f879116a0a1dde414f620004",
+      "unity-systems": "ad6a59efb1ad35c4db836613991c44f81d235bc6f879116a0a1dde414f620004"
+    },
+    "style_bible_checker": {
+      "2d-ui-design": "429abbebd77c85074549b094a529c33fc7fc741963934896ba700006fb5e5006",
+      "3d-modeling": "429abbebd77c85074549b094a529c33fc7fc741963934896ba700006fb5e5006"
+    },
+    "submit_for_review": {
+      "2d-ui-design": "e09d6d0b8192a4534ff7a000aaf8bfcb9a3e7da613eb4644b9c6665d464c3609",
+      "3d-modeling": "e09d6d0b8192a4534ff7a000aaf8bfcb9a3e7da613eb4644b9c6665d464c3609",
+      "animation-rigging": "e09d6d0b8192a4534ff7a000aaf8bfcb9a3e7da613eb4644b9c6665d464c3609",
+      "audio-sound": "e09d6d0b8192a4534ff7a000aaf8bfcb9a3e7da613eb4644b9c6665d464c3609"
+    },
+    "surface_audio_build": {
+      "audio-sound": "6bb960259279c86a2d68237b76daecb4710e5a2226611cfffd15ea9ca509b76b",
+      "unity-systems": "6bb960259279c86a2d68237b76daecb4710e5a2226611cfffd15ea9ca509b76b"
+    },
+    "surface_audio_map": {
+      "audio-sound": "879242a95ac998ec1f501278e2db96b3a1be503f323b04b5a38159853eaceeb3",
+      "orchestrator": "879242a95ac998ec1f501278e2db96b3a1be503f323b04b5a38159853eaceeb3",
+      "qa-telemetry": "879242a95ac998ec1f501278e2db96b3a1be503f323b04b5a38159853eaceeb3",
+      "unity-systems": "879242a95ac998ec1f501278e2db96b3a1be503f323b04b5a38159853eaceeb3"
+    },
+    "system_kits_list": {
+      "2d-ui-design": "9284f72895b68d5da186e57484e6016aaea4ebb94234017590759919bde51cc4",
+      "ideation-generalist": "9284f72895b68d5da186e57484e6016aaea4ebb94234017590759919bde51cc4",
+      "orchestrator": "9284f72895b68d5da186e57484e6016aaea4ebb94234017590759919bde51cc4",
+      "unity-systems": "9284f72895b68d5da186e57484e6016aaea4ebb94234017590759919bde51cc4"
+    },
+    "terrain_build": {
+      "3d-modeling": "b74f00e8638ca8c5e65dcb6ead7dcf2a85c65fd22dda761a42732a72ee657723",
+      "unity-systems": "b74f00e8638ca8c5e65dcb6ead7dcf2a85c65fd22dda761a42732a72ee657723"
+    },
+    "terrain_generate": {
+      "3d-modeling": "2f101ee36404a2b3953932dd7b45df2a666da9a317cab3647222110367eaf633",
+      "ideation-generalist": "2f101ee36404a2b3953932dd7b45df2a666da9a317cab3647222110367eaf633",
+      "unity-systems": "2f101ee36404a2b3953932dd7b45df2a666da9a317cab3647222110367eaf633"
+    },
+    "tests_generate": {
+      "orchestrator": "ab713d8e6c338ae163d99b3a55417f4861b18c502b596adf696daeb7b8a92a33",
+      "qa-telemetry": "ab713d8e6c338ae163d99b3a55417f4861b18c502b596adf696daeb7b8a92a33",
+      "unity-systems": "ab713d8e6c338ae163d99b3a55417f4861b18c502b596adf696daeb7b8a92a33"
+    },
+    "texture_tileable": {
+      "2d-ui-design": "1054bbf1e704de79d0a68a252ddc8179c8dff12ab97dfc889b5d97d6f55e39ff",
+      "3d-modeling": "1054bbf1e704de79d0a68a252ddc8179c8dff12ab97dfc889b5d97d6f55e39ff"
+    },
+    "texture_upscale": {
+      "2d-ui-design": "2d75f64e3342dbf75d5554b8b75df384ee8c28598e8df87611d6650e9d73a497",
+      "3d-modeling": "2d75f64e3342dbf75d5554b8b75df384ee8c28598e8df87611d6650e9d73a497"
+    },
+    "tutorial_mechanics": {
+      "2d-ui-design": "ef2cadb313dc988ff88975469cf9d4edfaa0b9e006a730f52e7f0f29ca8b1c5e",
+      "ideation-generalist": "ef2cadb313dc988ff88975469cf9d4edfaa0b9e006a730f52e7f0f29ca8b1c5e"
+    },
+    "tweak_list": {
+      "unity-systems": "0ee3a2dd52c3f5fcd6ce34acecd227b5ff5edb0423441659ffcc275093b48baa"
+    },
+    "tweak_set": {
+      "unity-systems": "eb067a5618c7f751ce46fdabf8579086b4d6af1fb446a2522b86736641571c09"
+    },
+    "ui_flow": {
+      "2d-ui-design": "ced5bbea75baefc53b4e9c4601b8a4502cb4169d95899d0425cf0eb309af39d7",
+      "ideation-generalist": "ced5bbea75baefc53b4e9c4601b8a4502cb4169d95899d0425cf0eb309af39d7",
+      "orchestrator": "ced5bbea75baefc53b4e9c4601b8a4502cb4169d95899d0425cf0eb309af39d7",
+      "unity-systems": "ced5bbea75baefc53b4e9c4601b8a4502cb4169d95899d0425cf0eb309af39d7"
+    },
+    "ui_resolution_matrix_renderer": {
+      "2d-ui-design": "82aa594aefc904b6a3bcfcb3a4019f846ca7e2d044fe212a50b24796a7bb5a1d",
+      "qa-telemetry": "82aa594aefc904b6a3bcfcb3a4019f846ca7e2d044fe212a50b24796a7bb5a1d"
+    },
+    "ui_screen_generate": {
+      "2d-ui-design": "8067fa35cf5955c091e12f8267cd8689a9f9e01896573681094ec614973d24b6",
+      "unity-systems": "8067fa35cf5955c091e12f8267cd8689a9f9e01896573681094ec614973d24b6"
+    },
+    "unity_blockout": {
+      "unity-systems": "6fd5fe2318954b8e22752cf65e9d5228a9e32d96e286b147e42f812a1327ab45"
+    },
+    "unity_compile": {
+      "qa-telemetry": "0de7543794113e5ef0a1ead4d137288d216007949b1909bad65720751ee8658b",
+      "unity-systems": "0de7543794113e5ef0a1ead4d137288d216007949b1909bad65720751ee8658b"
+    },
+    "unity_console": {
+      "qa-telemetry": "56df8a835c80725d7b47a084eb3790c530c16a61e294ac47e2ec0579f8dcb8ed",
+      "unity-systems": "56df8a835c80725d7b47a084eb3790c530c16a61e294ac47e2ec0579f8dcb8ed"
+    },
+    "unity_create_animator": {
+      "unity-systems": "13bc411f1244c18e9598fd7a493b6bc51ffe9e0010d48b0d97d755f9c10106ba"
+    },
+    "unity_create_asset": {
+      "audio-sound": "7efb0b3787803c4e726d615ad89b9d05b70e2a4710978350ecf2331f15f4bdac",
+      "unity-systems": "7efb0b3787803c4e726d615ad89b9d05b70e2a4710978350ecf2331f15f4bdac"
+    },
+    "unity_create_material": {
+      "unity-systems": "8a65f6b7218bba6483a7c3a1624e398e277da038c34e82a4e56b6742307a688a"
+    },
+    "unity_import_settings": {
+      "2d-ui-design": "de07abe5273a144a83f078b62262581daeecf4a3161d48419fafc7e990f0e8b6",
+      "animation-rigging": "de07abe5273a144a83f078b62262581daeecf4a3161d48419fafc7e990f0e8b6",
+      "unity-systems": "de07abe5273a144a83f078b62262581daeecf4a3161d48419fafc7e990f0e8b6"
+    },
+    "unity_import_unitypackage": {
+      "unity-systems": "03c451e412f857ac30b4c83d4bd1af68bf4a43af8cd63566ecbfc6f4dc70adb7"
+    },
+    "unity_input_record": {
+      "qa-telemetry": "0745c36017c404217f54f6dd5bcf48aee22b461aab2099bd04b678251332cfc2"
+    },
+    "unity_input_replay": {
+      "qa-telemetry": "c07682c191781a4a07cc696d5ce9e91ca2463119362bf60d6459117c096eaf01"
+    },
+    "unity_level_build": {
+      "unity-systems": "32eec46d939c7eef61b993d35de75cd3692a92e20b8331c7748e3a0607ad7c0b"
+    },
+    "unity_live_eval": {
+      "qa-telemetry": "2cffd22db0f132e0310b7800be13cd5a01e794881b5272397a90c499c484e4cd",
+      "unity-systems": "2cffd22db0f132e0310b7800be13cd5a01e794881b5272397a90c499c484e4cd"
+    },
+    "unity_localization_tables": {
+      "2d-ui-design": "0d2d69ee631aa17f462a3d26f2fb9efaec0b931cf4d99050ab8cb3824313d1e6",
+      "qa-telemetry": "0d2d69ee631aa17f462a3d26f2fb9efaec0b931cf4d99050ab8cb3824313d1e6",
+      "unity-systems": "0d2d69ee631aa17f462a3d26f2fb9efaec0b931cf4d99050ab8cb3824313d1e6"
+    },
+    "unity_multiplayer_scene": {
+      "unity-systems": "7458ec81f26469e6569dc89490f27a536787d953daf69bd50c2b0bec9371c60a"
+    },
+    "unity_package_add": {
+      "unity-systems": "5d183105f31ac0a2916b25fac47bded305fe83c24dc758788aa25b07362a8f6c"
+    },
+    "unity_play_mode": {
+      "qa-telemetry": "669d9d7123649d0438fcd189960967a2ac3371bfad878134ca4a37d2c0743945",
+      "unity-systems": "669d9d7123649d0438fcd189960967a2ac3371bfad878134ca4a37d2c0743945"
+    },
+    "unity_play_session": {
+      "qa-telemetry": "fa5929a5c162ea5722790d3984f9f768ade0559537fe4b00ad913cbf5c5d95ee"
+    },
+    "unity_play_step": {
+      "qa-telemetry": "db49ea57ed15789e823e3ced1b2f7e4e15a47eaaceb97be34aa8d7cc5e1eb003"
+    },
+    "unity_prefab_wire": {
+      "unity-systems": "b62447a899dcb6a1839e6231f4b4c60f223f843a69e6101c9b92b9f1f78461da"
+    },
+    "unity_profiler_gate": {
+      "qa-telemetry": "68ab672e5f0e73fef52a1fea7e853204ba7013d299bb433ccd446ee3996d250b"
+    },
+    "unity_run_tests": {
+      "qa-telemetry": "3b57e221d1cc9212285ef2afc1eb73b5468a630b481156e86567b74e3e86b5d3",
+      "unity-systems": "3b57e221d1cc9212285ef2afc1eb73b5468a630b481156e86567b74e3e86b5d3"
+    },
+    "unity_scene_graph": {
+      "qa-telemetry": "67cd675f69ea0e1154c051ab011f9d5f0b31fc2f5cc0680005240b843183c7c4",
+      "unity-systems": "67cd675f69ea0e1154c051ab011f9d5f0b31fc2f5cc0680005240b843183c7c4"
+    },
+    "unity_screenshot": {
+      "2d-ui-design": "a6852689868e7e6021e9a7b645ed7093f6411a507abd6edb31914a09d11b979f",
+      "qa-telemetry": "a6852689868e7e6021e9a7b645ed7093f6411a507abd6edb31914a09d11b979f",
+      "unity-systems": "a6852689868e7e6021e9a7b645ed7093f6411a507abd6edb31914a09d11b979f"
+    },
+    "unity_setup_project": {
+      "unity-systems": "b58ddb7fc5142bdb4ee9d24c5ab27dcee7995c90cb25c16f9899e3f05e8407d7"
+    },
+    "unity_sprite_animation": {
+      "2d-ui-design": "ce7905611e6d20273b872edfa2cc7bf696bd0c4820a972464908ec55690cdc2b",
+      "animation-rigging": "ce7905611e6d20273b872edfa2cc7bf696bd0c4820a972464908ec55690cdc2b",
+      "unity-systems": "ce7905611e6d20273b872edfa2cc7bf696bd0c4820a972464908ec55690cdc2b"
+    },
+    "unity_sprite_slice": {
+      "2d-ui-design": "25f75a3ccb1a34e1d8d6fd9664c47f2c9d44a9b92124e472c1035169d88fbd0b",
+      "animation-rigging": "25f75a3ccb1a34e1d8d6fd9664c47f2c9d44a9b92124e472c1035169d88fbd0b",
+      "unity-systems": "25f75a3ccb1a34e1d8d6fd9664c47f2c9d44a9b92124e472c1035169d88fbd0b"
+    },
+    "unity_starter_kit_install": {
+      "unity-systems": "71fe83b910f35e66a91a2cf49ad762f56a33b98a62b64d438ae65dd8939c1559"
+    },
+    "unity_starter_scene": {
+      "unity-systems": "a059b818c9cdb16b0fdd5e5ccc99f4c1f1b7d0617d7f94b1a8cdf02084547ac1"
+    },
+    "unity_system_kit_hookup": {
+      "unity-systems": "e215958abefcab9ed7e4d0b8771767db782241dad1b7fe769f555be4425c9cb5"
+    },
+    "usage_report": {
+      "orchestrator": "2cb6a75baf82deddd021c23e05eb3310bd3bc8566e4e40a579944f512f5f05ab",
+      "qa-telemetry": "2cb6a75baf82deddd021c23e05eb3310bd3bc8566e4e40a579944f512f5f05ab"
+    },
+    "vehicle_apply": {
+      "unity-systems": "c21d2b82b14cf6eeaa4b3a77c8c86ecd597ff869ce19d9e4f0932a449d6cb01e"
+    },
+    "vehicle_profile": {
+      "ideation-generalist": "ec483a137183b3557a0317fe3192be6372e13bae1f834828fbabbf90a7a75e8e",
+      "unity-systems": "ec483a137183b3557a0317fe3192be6372e13bae1f834828fbabbf90a7a75e8e"
+    },
+    "vehicle_test_track": {
+      "unity-systems": "08f0132dfbb3b2e4bade1b74acc7960a1ae5fc32cb4afaededdb85e2e2a3fb08"
+    },
+    "vfx_build": {
+      "2d-ui-design": "d7ed021f3cc841fb07dc0859ea7a18f1e3d0824cf27aed6bf25608296ef4b4da",
+      "3d-modeling": "d7ed021f3cc841fb07dc0859ea7a18f1e3d0824cf27aed6bf25608296ef4b4da"
+    },
+    "vfx_presets": {
+      "2d-ui-design": "829dcf34e2a13a2ccd4d7046875cb221f2831b9af90165edb30e87232d84877a",
+      "3d-modeling": "829dcf34e2a13a2ccd4d7046875cb221f2831b9af90165edb30e87232d84877a"
+    },
+    "vfx_preview": {
+      "2d-ui-design": "6e1958cbadc49c723b498f78f0092f57dc24346cf7ea7f61fddd3d8b49a9506c",
+      "3d-modeling": "6e1958cbadc49c723b498f78f0092f57dc24346cf7ea7f61fddd3d8b49a9506c"
+    },
+    "voice_dub": {
+      "audio-sound": "450f02b9c65d2c4562e0e42d8cef80fd209d1a6cc9afd332bbd5448264176440"
+    },
+    "voice_dub_status": {
+      "audio-sound": "c80c0d976f780d2cd1185cff9b5f0e1bbfa32669d8d8d8d1fe87dfd8df56f8cf",
+      "orchestrator": "c80c0d976f780d2cd1185cff9b5f0e1bbfa32669d8d8d8d1fe87dfd8df56f8cf",
+      "qa-telemetry": "c80c0d976f780d2cd1185cff9b5f0e1bbfa32669d8d8d8d1fe87dfd8df56f8cf"
+    },
+    "voice_lines_generate": {
+      "audio-sound": "9c0852fb24c6af8e02aa193e9051b53848fdc24c14ccc37acdc5a6f0282500f2"
+    },
+    "voice_list": {
+      "audio-sound": "cbb3012e35e1a4d2fe4d2a8d74fc96f6bb27da5698b52e375b3321f3e7133371"
+    },
+    "workspace_projects": {
+      "orchestrator": "9284f72895b68d5da186e57484e6016aaea4ebb94234017590759919bde51cc4"
+    }
+  }
+}

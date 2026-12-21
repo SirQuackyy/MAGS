@@ -29,6 +29,8 @@ def check(binary, compact, wide=False, mode="solo"):
     with tempfile.TemporaryDirectory(prefix="mags-ui-") as home:
         env = {key: os.environ[key] for key in ("PATH", "LANG", "TMPDIR", "USER") if key in os.environ}
         env.update(MAGS_CHECK_MODULES=mode, HOME=home, XDG_CONFIG_HOME=home, XDG_DATA_HOME=home, CODEX_HOME=home)
+        if os.environ.get("MAGS_CHECK_DRAW") == "1":
+            env["MAGS_CHECK_DRAW"] = "1"
         if sys.platform.startswith("linux"):
             env["GPUI_HEADLESS"] = "1"
         # On a locked Mac, the compositor can stop sending frames partway

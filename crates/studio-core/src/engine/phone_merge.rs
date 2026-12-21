@@ -37,6 +37,10 @@ struct Offer {
     head: String,
     source: String,
     checked: i64,
+    #[serde(skip)]
+    proof_record: String,
+    #[serde(skip)]
+    pin_record: String,
     tasks: usize,
     qa: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -63,14 +67,7 @@ fn clean(root: &Path, repo: &Repository, base: git2::Oid, head: git2::Oid) -> Re
         repo.state() == RepositoryState::Clean && !repo.is_bare() && !repo.is_worktree(),
         "Finish the current Git operation on the desktop"
     );
-    // Users who configured merge checks must keep their normal local hook flow.
-    for name in ["pre-merge-commit", "prepare-commit-msg", "commit-msg", "reference-transaction"] {
-        let hook = git(root, &["rev-parse", "--git-path", &format!("hooks/{name}")])?;
-        ensure!(
-            !root.join(hook.trim()).exists(),
-            "Run configured Git hooks on the desktop"
-        );
-    }
+    gitops::merge_hooks::check(root)?;
     gitops::preserve_worktree(root, base, head)
 }
 
@@ -332,7 +329,11 @@ impl Studio {
 
     fn merge_offer(&self, idea: &str) -> Result<Offer> {
         self.require_upstream_merges(idea)?;
+        let proof_record = self.db.meta_get(&format!("verified-v1:{idea}"))?.context("Recheck this workflow")?;
         let (proof, acceptance)=self.verified_with_receipts(idea)?;
+        let target = self.checked_merge_target(idea)?;
+        ensure!(self.db.meta_get(&format!("verified-v1:{idea}"))?.as_ref() == Some(&proof_record),
+            "The workflow was rechecked while preparing this offer");
         ensure!(
             !idea.is_empty()
                 && idea.len() <= 128
@@ -433,8 +434,12 @@ impl Studio {
             !title.trim().is_empty() && title.len() <= 400 && !title.chars().any(char::is_control),
             "Invalid title"
         );
+        ensure!(head == target.head && branch == target.branch && base == target.base && checked == target.checked_ms.to_string(),
+            "The merge changed during review");
         Ok(Offer {
             acceptance,
+            proof_record,
+            pin_record: format!("{checked}:{pin}"),
             id: idea.to_owned(),
             title,
             branch,
@@ -460,7 +465,7 @@ impl Studio {
             "An untracked or ignored file is in the way" => "untracked",
             "Team approval required" => "team",
             "Resolve pending reviews first" => "reviews",
-            "Run configured Git hooks on the desktop" => "hooks",
+            gitops::merge_hooks::REQUIRED => "hooks",
             "Finish the current Git operation on the desktop" => "operation",
             "Review large changes on the desktop"
             | "Review a large change on the desktop"
@@ -1156,6 +1161,433 @@ mod tests {
         assert_eq!(s.phone_pin(&id).unwrap(), serde_json::to_string(&(
             before.inputs.branch, before.inputs.base, before.head
         )).unwrap());
+    }
+
+    #[tokio::test]
+    async fn reviewed_desktop_and_phone_require_the_same_live_upstream_merge() {
+        let (_dir, s, idea) = fixture().await;
+        let producer = s.db.create_idea("Harvest", "Dependency", "Full-Feature", None).unwrap();
+        let target = s.checked_merge_target(&idea).unwrap();
+        let inputs = json!([[producer, "orchard", target.base]]);
+        s.db.meta_set(&format!("blueprint-inputs:{idea}"), &inputs.to_string()).unwrap();
+        assert!(s.checked_merge_target(&idea).is_err());
+        assert!(s.merge_offer(&idea).is_err());
+        assert!(s.merge_reviewed_target(&idea, &target).is_err());
+        s.db.meta_set(&main_merge_key(&producer), &json!({"commit": target.base}).to_string()).unwrap();
+        // Adding a dependency invalidates the checked policy even if both commits
+        // still match. A refreshed offer must require fresh candidate evidence.
+        assert!(s.merge_offer(&idea).is_err());
+        assert!(s.merge_reviewed_target(&idea, &target).is_err());
+        s.clone().check_finished_merge(&idea).await.unwrap();
+        let target = s.checked_merge_target(&idea).unwrap();
+        assert!(s.merge_offer(&idea).is_ok());
+        s.db.meta_set(&format!("main-merge-undone:{producer}"), "yes").unwrap();
+        assert!(s.merge_offer(&idea).is_err());
+        assert!(s.merge_reviewed_target(&idea, &target).is_err());
+        assert!(s.main_merge_commit(&idea).is_none());
+        assert_eq!(git(&s.paths.root, &["rev-parse", "HEAD"]).unwrap().trim(), target.base);
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn quick_discard_checks_every_worktree_and_the_displayed_revision_first() {
+        let (_dir, s, idea) = fixture().await;
+        let target = s.checked_merge_target(&idea).unwrap();
+        let discard = || s.discard_reviewed_quick(&idea, &target.base, &target.head);
+        assert!(discard().is_err(), "a feature is not a Quick Edit");
+        s.db.meta_set(&format!("quick-edit:{idea}"), "1").unwrap();
+        let wt = s.worktrees.ensure_integration(&idea).unwrap().path;
+        let role = s.worktrees.ensure(Role::UnitySystems, &idea).unwrap().path;
+        let candidate = s.worktrees.candidate(&idea).unwrap();
+        let task = s.worktrees.ensure_task(Role::QaTelemetry, &idea, "review").unwrap();
+        s.db.meta_set(&format!("task-tree:{idea}:review"), &task.name).unwrap();
+        let note = task.path.join("Uncommitted.txt");
+        fs::write(&note, "local task edit").unwrap();
+        assert!(discard().is_err());
+        assert!(candidate.path.exists() && wt.exists() && role.exists());
+        fs::remove_file(note).unwrap();
+        let local = role.join("Local.cs");
+        fs::write(&local, "class Local {}").unwrap();
+        assert!(discard().is_err());
+        assert!(wt.join(SCRIPT).is_file() && local.is_file());
+        git(&role, &["add", "Local.cs"]).unwrap();
+        assert!(discard().is_err());
+        commit_all(&role, "Separate work").unwrap();
+        assert!(discard().unwrap_err().to_string().contains("outside this review"));
+        assert!(wt.join(SCRIPT).is_file() && local.is_file());
+        git(&wt, &["merge", "--ff-only", &worktree::role_branch(&idea, Role::UnitySystems)]).unwrap();
+        assert!(discard().is_err(), "the candidate has advanced");
+        let revised = git(&wt, &["rev-parse","HEAD"]).unwrap();
+        assert!(s.discard_reviewed_quick(&idea, &target.head, revised.trim()).is_err());
+        s.discard_reviewed_quick(&idea, &target.base, revised.trim()).unwrap();
+        assert!(!wt.exists() && !role.exists() && !candidate.path.exists() && !task.path.exists());
+        for branch in [&candidate.branch, &task.branch, &worktree::integration_branch(&idea),
+                       &worktree::role_branch(&idea, Role::UnitySystems)] {
+            assert!(git(&s.paths.root, &["rev-parse", "--verify", &format!("refs/heads/{branch}")]).is_err());
+        }
+        assert_eq!(git(&s.paths.root, &["rev-parse","HEAD"]).unwrap().trim(), target.base);
+        assert!(discard().is_err());
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn quick_discard_protects_private_candidate_hidden_edits_and_worktree_locks() {
+        let (_dir, s, idea) = fixture().await;
+        let shown = s.checked_merge_target(&idea).unwrap();
+        s.db.meta_set(&format!("quick-edit:{idea}"), "1").unwrap();
+        let candidate = s.worktrees.candidate(&idea).unwrap();
+        let integration = s.worktrees.ensure_integration(&idea).unwrap();
+        let role = s.worktrees.ensure(Role::QaTelemetry, &idea).unwrap();
+        let root = &s.paths.root;
+        let refuse = || {
+            assert!(s.discard_reviewed_quick(&idea, &shown.base, &shown.head).is_err());
+            assert!(s.discard(&idea).is_err(), "generic discard must use the same guard");
+            assert!(integration.path.join(SCRIPT).exists() && role.path.exists() && candidate.path.exists());
+            assert!(s.db.meta_get(&format!("discarded:{idea}")).unwrap().is_none());
+            assert_eq!(git(root, &["rev-parse", "HEAD"]).unwrap().trim(), shown.base);
+        };
+        let note = candidate.path.join("Draft.cs");
+        fs::write(&note, "private note").unwrap();
+        refuse();
+        git(&candidate.path, &["add", "Draft.cs"]).unwrap();
+        refuse();
+        git(&candidate.path, &["rm", "--cached", "-q", "Draft.cs"]).unwrap();
+        fs::remove_file(&note).unwrap();
+        let staging = candidate.path.join("_Staging");
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(staging.join("art.psd"), b"unsaved").unwrap();
+        refuse();
+        assert_eq!(fs::read(staging.join("art.psd")).unwrap(), b"unsaved");
+        fs::remove_file(staging.join("art.psd")).unwrap();
+        git(&candidate.path, &["update-index", "--assume-unchanged", SCRIPT]).unwrap();
+        let local = candidate.path.join(SCRIPT);
+        let original = fs::read(&local).unwrap();
+        fs::write(&local, "hidden").unwrap();
+        refuse();
+        assert_eq!(fs::read(&local).unwrap(), b"hidden");
+        fs::write(local, original).unwrap();
+        git(&candidate.path, &["update-index", "--no-assume-unchanged", SCRIPT]).unwrap();
+        let path = candidate.path.to_str().unwrap();
+        git(root, &["worktree", "lock", path]).unwrap();
+        refuse();
+        git(root, &["worktree", "unlock", path]).unwrap();
+        git(&candidate.path, &["checkout", "-q", "--detach"]).unwrap();
+        refuse();
+        git(&candidate.path, &["checkout", "-q", &candidate.branch]).unwrap();
+        let busy = s.write_guard(&format!("queue-{idea}")).unwrap();
+        refuse();
+        drop(busy);
+        fs::write(&note, "independent work").unwrap();
+        commit_all(&candidate.path, "private work after review").unwrap();
+        refuse();
+        assert_eq!(fs::read_to_string(&note).unwrap(), "independent work");
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn quick_discard_requires_the_displayed_private_revert_and_preserves_unrelated_work() {
+        let (_dir, s, idea) = fixture().await;
+        let shown = s.checked_merge_target(&idea).unwrap();
+        s.db.meta_set(&format!("quick-edit:{idea}"), "1").unwrap();
+        let (revised, _) = s.review_revert_checked_file(&idea, EXTRA, &shown).unwrap();
+        let candidate = s.worktrees.candidate(&idea).unwrap();
+        let integration = s.worktrees.ensure_integration(&idea).unwrap();
+        let other = s.worktrees.ensure(Role::QaTelemetry, "unrelated-idea").unwrap();
+        fs::write(other.path.join("mine.txt"), b"another worker").unwrap();
+        let unsaved = s.paths.root.join(SCRIPT);
+        fs::write(&unsaved, "project edit").unwrap();
+        assert!(s.discard_reviewed_quick(&idea, &shown.base, &shown.head).is_err());
+        assert!(s.discard(&idea).is_err(), "an unpublished revert needs explicit review");
+        assert!(integration.path.join(EXTRA).exists() && !candidate.path.join(EXTRA).exists());
+        let refreshed = s.review_diff(&idea).unwrap();
+        assert_eq!(refreshed.head, revised);
+        s.discard_reviewed_quick(&idea, &refreshed.base, &refreshed.head).unwrap();
+        assert!(!candidate.path.exists() && !integration.path.exists());
+        assert_eq!(fs::read_to_string(unsaved).unwrap(), "project edit");
+        assert_eq!(fs::read(other.path.join("mine.txt")).unwrap(), b"another worker");
+        assert_eq!(git(&s.paths.root, &["rev-parse", "HEAD"]).unwrap().trim(), shown.base);
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn desktop_review_rejects_moved_source_target_and_replaced_gate() {
+        let (dir, s, id) = fixture().await;
+        let target = s.checked_merge_target(&id).unwrap();
+        assert_eq!(s.review_diff(&id).unwrap().head, target.head);
+        assert!(target.checks.is_empty());
+        let mut invented = target.clone();
+        invented.checks.push(CheckedRun {
+            stage: "Compile".into(),
+            result: "Passed".into(),
+            log_sha256: "b".repeat(64),
+            editor_sha256: "c".repeat(64),
+            results_sha256: None,
+        });
+        assert!(s.merge_reviewed_target(&id, &invented).is_err());
+        assert_eq!(s.checked_merge_target(&id).unwrap(), target);
+        let wt = s.worktrees.ensure_integration(&id).unwrap();
+        fs::write(wt.path.join(EXTRA), "class ChangedAfterReview {}").unwrap();
+        commit_all(&wt.path, "changed after review").unwrap();
+        assert!(s.merge_to_main(&id).is_err());
+        assert!(s.merge_reviewed_target(&id, &target).is_err());
+        assert!(!dir.path().join(EXTRA).exists());
+        let new_check = target.checked_ms + 1;
+        let pin = s.phone_pin(&id).unwrap();
+        s.db.meta_set(&format!("phone-merge-pin:{id}"), &format!("{new_check}:{pin}")).unwrap();
+        s.db.meta_set(&format!("merge-done:{id}"), &new_check.to_string()).unwrap();
+        // A timestamp and pin alone cannot certify an unrecognized change.
+        assert!(s.checked_merge_target(&id).is_err());
+        assert!(s.merge_offer(&id).is_err());
+        assert!(s.merge_to_main(&id).is_err());
+        assert!(s.clone().check_finished_merge(&id).await.is_err());
+        assert!(!dir.path().join(EXTRA).exists());
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn desktop_review_rejects_a_changed_project_branch() {
+        let (dir, s, id) = fixture().await;
+        let current = s.checked_merge_target(&id).unwrap();
+        fs::write(dir.path().join("Another.txt"), "human edit").unwrap();
+        commit_all(dir.path(), "move target").unwrap();
+        assert!(s.merge_reviewed_target(&id, &current).is_err());
+        assert!(!dir.path().join(EXTRA).exists());
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn changed_proof_or_pin_never_advances_a_phone_merge_after_offer_validation() -> Result<()> {
+        let (dir, s, id) = fixture().await;
+        let offer = s.merge_offer(&id)?;
+        let body = encode(&offer)?;
+        assert!(!body.contains("proofRecord") && !body.contains("pinRecord"));
+        for (i, key) in ["verified-v1", "phone-merge-pin"].iter().enumerate() {
+            let record = format!("{key}:{id}");
+            let before = s.db.meta_get(&record)?.unwrap();
+            let ticket = format!("test:changed-proof:{i}");
+            s.db.meta_set(&record, "replaced")?;
+            let apply = || s.db.commit_phone_merge(
+                &id, &offer.title, offer.checked, &ticket, &offer.proof_record, &offer.pin_record,
+                || panic!("A stale decision must not touch Git"),
+            );
+            assert!(apply()?.is_none());
+            assert_eq!(s.db.meta_get(&ticket)?.as_deref(), Some("stale"));
+            s.db.meta_set(&record, &before)?;
+            assert!(apply()?.is_none(), "A retry must respect the original denial");
+            assert_eq!(git(dir.path(), &["rev-parse", "HEAD"])?.trim(), offer.base);
+        }
+        assert!(s.main_merge_commit(&id).is_none());
+        s.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn hooks_installed_after_review_block_desktop_and_phone_before_publication() -> Result<()> {
+        let (dir, s, id) = fixture().await;
+        let root = dir.path();
+        let shown = s.checked_merge_target(&id)?;
+        let body = encode(&s.merge_offer(&id)?)?;
+        let digest = crate::phone_assets::digest(&body);
+        let hooks = root.join("Library/local merge checks");
+        fs::create_dir_all(&hooks)?;
+        git(root, &["config", "core.hooksPath", "Library/local merge checks"])?;
+        for name in ["pre-merge-commit", "prepare-commit-msg", "commit-msg", "reference-transaction"] {
+            let hook = hooks.join(name);
+            fs::write(&hook, "#!/bin/sh\necho unexpected > Library/hook-ran\nexit 1\n")?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
+            }
+            assert_eq!(s.merge_restriction(&id), Some("hooks"));
+            let ticket = format!("test:hook:{name}");
+            s.approve_phone_merge(&id, &digest, &ticket)?;
+            assert_eq!(s.db.meta_get(&ticket)?.as_deref(), Some("stale"));
+            let err = s.merge_reviewed_target(&id, &shown).unwrap_err();
+            assert_eq!(err.to_string(), gitops::merge_hooks::REQUIRED);
+            assert_eq!(git(root, &["rev-parse", "HEAD"])?.trim(), shown.base);
+            assert!(!root.join(EXTRA).exists() && !root.join("Library/hook-ran").exists());
+            assert!(s.main_merge_commit(&id).is_none());
+            fs::remove_file(hook)?;
+        }
+        s.merge_reviewed_target(&id, &shown)?;
+        assert!(root.join(EXTRA).is_file());
+        s.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn desktop_rechecks_restrictions_and_staged_edits_before_merging() {
+        let (dir, s, id) = fixture().await;
+        let root = dir.path();
+        let shown = s.checked_merge_target(&id).unwrap();
+        for key in ["mags-cancelled", "merge-blocked", "mags-deleted"] {
+            let flag = format!("{key}:{id}");
+            s.db.meta_set(&flag, "1").unwrap();
+            assert!(s.merge_reviewed_target(&id, &shown).is_err());
+            s.db.meta_delete(&flag).unwrap();
+        }
+        let ignore = root.join(".gitignore");
+        let change = fs::read_to_string(&ignore).unwrap() + "# unsaved local choice\n";
+        fs::write(&ignore, &change).unwrap();
+        git(root, &["add", ".gitignore"]).unwrap();
+        assert!(s.merge_reviewed_target(&id, &shown).is_err());
+        assert_eq!(git(root, &["show", ":.gitignore"]).unwrap(), change);
+        assert!(!root.join(EXTRA).exists());
+        git(root, &["restore", "--staged", ".gitignore"]).unwrap();
+        s.merge_reviewed_target(&id, &shown).unwrap();
+        assert_eq!(fs::read_to_string(ignore).unwrap(), change);
+        assert!(!git(root, &["show", "HEAD:.gitignore"]).unwrap().contains("unsaved local choice"));
+        let repo = Repository::open(root).unwrap();
+        let sha = s.main_merge_commit(&id).unwrap().parse().unwrap();
+        let merge = repo.find_commit(sha).unwrap();
+        assert_eq!(merge.parent_id(0).unwrap().to_string(), shown.base);
+        assert_eq!(merge.parent_id(1).unwrap().to_string(), shown.head);
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn review_waits_for_the_one_running_check_and_reads_the_exact_candidate() {
+        let (dir, studio, id) = fixture().await;
+        let old = studio.checked_merge_target(&id).unwrap();
+        fs::write(dir.path().join("separate.txt"), "independent edit").unwrap();
+        commit_all(dir.path(), "advance merge target").unwrap();
+        let base = git(dir.path(), &["rev-parse", "HEAD"]).unwrap();
+        assert!(studio.checked_merge_target(&id).is_err());
+        assert!(studio.executing.lock().insert(id.clone()));
+        let running = studio.executing_reservation(&id);
+        let (review, checked) = tokio::join!(
+            studio.clone().check_finished_merge_from_review(&id),
+            async {
+                let busy = studio.clone().check_finished_merge(&id).await.unwrap_err();
+                assert_eq!(busy.to_string(), "Workflow already executing");
+                drop(running);
+                studio.clone().check_finished_merge(&id).await.unwrap();
+                studio.checked_merge_target(&id).unwrap()
+            }
+        );
+        review.unwrap();
+        assert_eq!(checked.base, base.trim());
+        assert_ne!(checked.head, old.head);
+        assert!(studio.checked_merge_target(&id).unwrap() == checked);
+        assert!(studio.main_merge_commit(&id).is_none());
+        studio.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn review_waiting_for_checks_surfaces_a_block_and_never_retries_it() {
+        let (_dir, studio, id) = fixture().await;
+        let blocked = format!("merge-blocked:{id}");
+        let receipt = format!("merge-done:{id}");
+        assert!(studio.executing.lock().insert(id.clone()));
+        let running = studio.executing_reservation(&id);
+        let (review, ()) = tokio::join!(
+            studio.clone().check_finished_merge_from_review(&id),
+            async {
+                studio.db.meta_delete(&receipt).unwrap();
+                studio.db.meta_set(&blocked, "Candidate failed verification").unwrap();
+                drop(running);
+            }
+        );
+        assert_eq!(review.unwrap_err().to_string(), "Candidate failed verification");
+        assert!(studio.db.meta_get(&receipt).unwrap().is_none());
+        assert!(studio.checked_merge_target(&id).is_err());
+        studio.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn revert_recheck_and_apply_bind_the_displayed_file_and_surviving_diff() {
+        let (dir, s, id) = fixture().await;
+        let shown = s.checked_merge_target(&id).unwrap();
+        let wt = s.worktrees.ensure_integration(&id).unwrap();
+        s.clone().check_finished_merge(&id).await.unwrap();
+        assert!(s.review_revert_checked_file(&id, EXTRA, &shown).is_err());
+        let current = s.checked_merge_target(&id).unwrap();
+        let (after_revert, _) = s.review_revert_checked_file(&id, EXTRA, &current).unwrap();
+        assert!(wt.path.join(EXTRA).exists(), "Published input stays intact until rechecked");
+        assert_eq!(s.review_diff(&id).unwrap().head, after_revert);
+        assert!(!s.worktrees.candidate(&id).unwrap().path.join(EXTRA).exists());
+        assert!(s.merge_offer(&id).is_err());
+        assert!(s.checked_merge_target(&id).is_err());
+        assert!(s.merge_reviewed_target(&id, &current).is_err());
+        s.clone().check_finished_merge(&id).await.unwrap();
+        let checked = s.checked_merge_target(&id).unwrap();
+        assert_eq!(checked.head, after_revert);
+        assert!(!wt.path.join(EXTRA).exists());
+        let diff = s.review_diff(&id).unwrap();
+        assert_eq!(diff.files.len(), 1);
+        assert_eq!(diff.files[0].path, SCRIPT);
+        assert_eq!(diff.head, checked.head);
+        assert!(s.main_merge_commit(&id).is_none());
+        assert!(!fs::read_to_string(dir.path().join(SCRIPT)).unwrap().contains("Goal = 10"));
+        s.merge_reviewed_target(&id, &checked).unwrap();
+        assert!(!dir.path().join(EXTRA).exists());
+        assert!(fs::read_to_string(dir.path().join(SCRIPT)).unwrap().contains("Goal = 10"));
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn interrupted_recheck_resumes_once_without_applying_or_retrieving_tasks() {
+        let (dir, s, id) = fixture().await;
+        let reviewed = s.checked_merge_target(&id).unwrap();
+        let key = format!("merge-recheck:{id}");
+        s.db.meta_set(&key, &s.phone_pin(&id).unwrap()).unwrap();
+        s.db.meta_delete(&format!("merge-done:{id}")).unwrap();
+        s.db.meta_delete(&format!("phone-merge-pin:{id}")).unwrap();
+        assert!(s.merge_reviewed_target(&id, &reviewed).is_err());
+        s.refresh_integrations().await;
+        let fresh = s.checked_merge_target(&id).unwrap();
+        assert_eq!(fresh.head, reviewed.head);
+        assert_eq!(fresh.base, reviewed.base);
+        assert!(s.db.meta_get(&key).unwrap().is_none());
+        s.refresh_integrations().await;
+        assert_eq!(fresh, s.checked_merge_target(&id).unwrap());
+        assert!(s.main_merge_commit(&id).is_none());
+        assert!(!dir.path().join(EXTRA).exists());
+        let tasks = s.db.tasks(&id).unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].0.attempts, 1);
+        assert_eq!(tasks[0].0.status, TaskStatus::Done);
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_recheck_preserves_the_existing_receipt() {
+        let (_dir, s, id) = fixture().await;
+        let shown = s.checked_merge_target(&id).unwrap();
+        let key = format!("mags-cancelled:{id}");
+        s.db.meta_set(&key, "1").unwrap();
+        assert!(s.can_recheck_finished_merge(&id).is_err());
+        assert!(s.clone().check_finished_merge(&id).await.is_err());
+        s.db.meta_delete(&key).unwrap();
+        assert_eq!(s.checked_merge_target(&id).unwrap(), shown);
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn desktop_review_applies_the_displayed_commit_and_can_revert() {
+        let (dir, s, id) = fixture().await;
+        let target = s.checked_merge_target(&id).unwrap();
+        s.merge_reviewed_target(&id, &target).unwrap();
+        let repo = Repository::open(dir.path()).unwrap();
+        // Capturing a decision can add a documentation commit after the merge.
+        let recorded = git2::Oid::from_str(&s.main_merge_commit(&id).unwrap()).unwrap();
+        let merge = repo.find_commit(recorded).unwrap();
+        let tip = repo.head().unwrap().peel_to_commit().unwrap().id();
+        assert!(tip == recorded || repo.graph_descendant_of(tip, recorded).unwrap());
+        assert_eq!(merge.parent_id(0).unwrap().to_string(), target.base);
+        assert_eq!(merge.parent_id(1).unwrap().to_string(), target.head);
+        assert!(s.merge_reviewed_target(&id, &target).is_err());
+        s.undo_merge(&id).unwrap();
+        let revert = repo.head().unwrap().peel_to_commit().unwrap().id();
+        assert_eq!(s.main_merge_revert(&id).unwrap(), Some(revert.to_string()));
+        assert!(s.checked_merge_target(&id).unwrap_err().to_string().contains("reverted"));
+        assert!(s.clone().check_finished_merge(&id).await.is_err());
+        assert!(s.merge_reviewed_target(&id, &target).is_err());
+        assert!(s.merge_offer(&id).is_err());
+        assert_eq!(repo.head().unwrap().peel_to_commit().unwrap().id(), revert);
+        assert!(!dir.path().join(EXTRA).exists());
+        s.shutdown().await;
     }
 
     #[tokio::test]

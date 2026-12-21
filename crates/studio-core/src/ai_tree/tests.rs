@@ -576,3 +576,44 @@ fn rust_catalog_matches_the_csharp_runtime() {
         assert!(asset.contains(&format!(" {k}")), "BTNodeData has no field `{k}`");
     }
 }
+
+#[test]
+fn selected_tree_save_keeps_newer_file_and_the_other_project() {
+    let pier = tempfile::tempdir().unwrap();
+    let foundry = tempfile::tempdir().unwrap();
+    let path = create_from_template(pier.path(), "melee", "guards").unwrap();
+    create_from_template(foundry.path(), "ranged", "guards").unwrap();
+    let (mut draft, baseline) = load(pier.path(), &path).unwrap();
+    let (_, other) = load(foundry.path(), &path).unwrap();
+    draft.name = "Pier Guards".into();
+    let newer = format!("# external edit\n{baseline}");
+    std::fs::write(pier.path().join(&path), &newer).unwrap();
+    assert!(save_selected(pier.path(), &path, &baseline, &draft).unwrap_err()
+        .to_string().contains("changed on disk"));
+    assert_eq!(load(pier.path(), &path).unwrap().1, newer);
+    let saved = save_selected(pier.path(), &path, &newer, &draft).unwrap();
+    assert_ne!(saved, newer);
+    assert_eq!(load(pier.path(), &path).unwrap().0.name, "Pier Guards");
+    assert_eq!(load(pier.path(), &path).unwrap().1, saved);
+    assert_eq!(load(foundry.path(), &path).unwrap().1, other);
+}
+
+#[test]
+fn runtime_trace_requires_matching_source_path_and_revision() {
+    use super::bridge::{Snapshot, WatchResult};
+
+    let old: Snapshot = serde_json::from_str(r#"{"frame":42,"path":["root"]}"#).unwrap();
+    assert_eq!(old.path, ["root"]);
+    assert!(!old.matches_source("Design/ai/guards.toml", "original"));
+
+    let snapshot: Snapshot = serde_json::from_str(
+        r#"{"sourcePath":"Design/ai/guards.toml","sourceHash":"original","path":["root"]}"#,
+    ).unwrap();
+    assert!(snapshot.matches_source("Design/ai/guards.toml", "original"));
+    assert!(!snapshot.matches_source("Design/ai/other.toml", "original"));
+    assert!(!snapshot.matches_source("Design/ai/guards.toml", "revised"));
+    let missing: WatchResult = serde_json::from_str(
+        r#"{"playing":true,"error":"no running enemy with that id"}"#,
+    ).unwrap();
+    assert_eq!(missing.error.as_deref(), Some("no running enemy with that id"));
+}

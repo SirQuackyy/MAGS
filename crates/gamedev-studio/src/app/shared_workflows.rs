@@ -224,21 +224,22 @@ impl StudioApp {
             if cloud_records::removable(&flow) {
                 let digest=flow.digest.clone();
                 let dir=root.clone();
-                let confirming=self.nav.confirm_workflow.as_ref()==Some(&(digest.clone(),true));
+                let review=crate::app::studio::Confirmation::SharedHistory(digest.clone());
+                let confirming=self.nav.confirm_workflow.as_deref()==Some(&review);
                 card=card.child(button(SharedString::from(format!("remove-cloud-{i}")),if confirming {"Confirm delete from shared history"}else{"Delete workflow"},ERR)
-                    .on_click(cx.listener(move |this,_,_,cx|{
+                    .on_click(self.workflow_click(cx,move |this,owner,cx|{
+                        if owner.paths.root!=dir {return}
                         if confirming {
                             this.nav.confirm_workflow=None;
-                            if !this.backend.studio().is_some_and(|s|s.paths.root==dir) {return}
                             match cloud_records::remove_history(&dir,&digest) {
                                 Ok(())=>if let Some(view)=this.settings.connections.lock().unwrap().get_mut(&dir){view.cloud_flows.retain(|f|f.digest!=digest);},
                                 Err(e)=>this.backend.log(Level::Warn,"sync",format!("Could not remove workflow. {e}")),
                             }
-                        } else {this.nav.confirm_workflow=Some((digest.clone(),true));}
+                        } else {this.nav.confirm_workflow=Some(std::sync::Arc::new(review.clone()));}
                         cx.notify();
                     })));
                 if confirming {card=card.child(div().text_xs().child("Project files and saved work are kept. A later retry will appear again."))
-                    .child(button(SharedString::from(format!("keep-cloud-{i}")),"Keep workflow",MUTED).on_click(cx.listener(|this,_,_,cx|{this.nav.confirm_workflow=None;cx.notify();})));}
+                    .child(button(SharedString::from(format!("keep-cloud-{i}")),"Keep workflow",MUTED).on_click(self.workflow_click(cx,|this,_,cx|{this.nav.confirm_workflow=None;cx.notify();})));}
             }
             let closeable = matches!(flow.gate.as_str(), "failed" | "merge-needs-review")
                 && flow.standalone_asset.is_none()

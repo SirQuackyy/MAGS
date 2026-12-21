@@ -18,10 +18,19 @@ use crate::events::Level;
 use crate::unity::{CallOptions, UnityBridge};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+mod digest;
+pub use digest::plan_digest;
+mod dispatch;
+pub use dispatch::{CameraCurveRead, CameraValues, CueReview, CueSource, CueValues, ReviewedCutscene};
+mod inspection;
+pub use inspection::{AnimatorBlend, AnimatorInspection, AnimatorInterrupt, AnimatorTriggerOption};
+mod keyframes;
+pub use keyframes::{editable_camera_keys, patch_camera_keys, patch_camera_motion, patch_shot_triggers, MAX_CAMERA_KEYS};
 
 pub const SCRIPTS_DIR: &str = "Design/cutscenes";
 pub const ASSETS_ROOT: &str = "Assets/_Project/Cutscenes";
@@ -36,6 +45,30 @@ pub const MAX_LINES_PER_SHOT: usize = 50;
 pub const MAX_LETTERBOX: f64 = 0.25;
 
 // ------------------------------------------------------------------ script
+
+/// Position curves only. Auto leaves the original bridge tangent selection intact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CameraInterpolation {
+    #[default]
+    Auto,
+    Linear,
+    Hold,
+}
+
+impl CameraInterpolation {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Linear => "linear",
+            Self::Hold => "hold",
+        }
+    }
+
+    fn is_auto(&self) -> bool {
+        *self == Self::Auto
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -198,6 +231,12 @@ pub struct Shot {
     pub animations: Vec<ShotAnimation>,
     pub signals: Vec<ShotSignal>,
     pub triggers: Vec<ShotTrigger>,
+    /// Optional subject-local or world-space camera keys, timed from the shot's cut.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub camera_keys: Vec<CameraKey>,
+    /// Linear and Hold require authored camera keys.
+    #[serde(skip_serializing_if = "CameraInterpolation::is_auto")]
+    pub camera_interpolation: CameraInterpolation,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -234,7 +273,7 @@ fn extract_toml_block(md: &str) -> Option<&str> {
 }
 
 pub fn to_toml(s: &CutsceneScript) -> Result<String> {
-    Ok(toml::to_string_pretty(s)?)
+    keyframes::to_source(s)
 }
 
 pub fn valid_name(s: &str) -> bool {
@@ -309,8 +348,12 @@ pub fn validate(s: &CutsceneScript, fallback_name: &str) -> Vec<String> {
         e.push("fade_in + fade_out are longer than the cutscene".into());
     }
     let mut ids = BTreeSet::new();
+    let mut trigger_ticks = BTreeSet::new();
     let mut signals = 0usize;
+    let mut elapsed = 0.0;
     for (i, shot) in s.shots.iter().enumerate() {
+        let start = elapsed;
+        elapsed += shot.duration;
         let w = if shot.id.is_empty() { format!("shot #{}", i + 1) } else { format!("shot `{}`", shot.id) };
         if !valid_name(&shot.id) {
             e.push(format!("{w}: id must be 1–64 characters of A–Z a–z 0–9 - _"));
@@ -351,6 +394,14 @@ pub fn validate(s: &CutsceneScript, fallback_name: &str) -> Vec<String> {
         if let Some(d) = shot.orbit_degrees {
             if !(1.0..=720.0).contains(&d) {
                 e.push(format!("{w}: orbit_degrees must be 1..720"));
+            }
+        }
+        if let Err(reason) = keyframes::validate_keys(shot) {
+            e.push(format!("{w}: {reason}"));
+        } else if !shot.camera_keys.is_empty() {
+            let clip_start = (start - blend_into(s, i)).max(0.);
+            if let Err(reason) = keyframes::planned(shot, start, clip_start, elapsed) {
+                e.push(format!("{w}: {reason}"));
             }
         }
         let b = shot.blend.unwrap_or(s.default_blend);
@@ -417,6 +468,12 @@ pub fn validate(s: &CutsceneScript, fallback_name: &str) -> Vec<String> {
                 e.push(format!("{w}: trigger `{}` must be an Animator parameter name", t.trigger));
             }
             within(&format!("trigger {}", t.trigger), t.at, &mut e);
+            if t.at.is_finite() && start.is_finite() && shot.duration.is_finite() {
+                let tick = cue_tick(start, shot.duration, t.at);
+                if !trigger_ticks.insert((t.target.as_str(), t.trigger.as_str(), tick)) {
+                    e.push(format!("{w}: Trigger {} on {} already fires at {:.3} s. Choose a different Timeline millisecond.", t.trigger, t.target, tick as f64 / 1000.));
+                }
+            }
             signals += 1;
         }
     }
@@ -429,9 +486,9 @@ pub fn validate(s: &CutsceneScript, fallback_name: &str) -> Vec<String> {
 // ------------------------------------------------------------------ plan
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CameraKey {
-    /// Seconds from the shot clip's start (blend-in included).
+    /// Seconds from the cut in a script or from the start of the clip (including blend-in) in a plan.
     pub t: f64,
     /// Camera position: subject-local offset (`space = subject`) or world position.
     pub offset: [f64; 3],
@@ -469,6 +526,8 @@ pub struct ShotPlan {
     pub clip_start: f64,
     pub blend_in: f64,
     pub camera: CameraPlan,
+    #[serde(default, skip_serializing_if = "CameraInterpolation::is_auto")]
+    pub camera_interpolation: CameraInterpolation,
     pub description: String,
 }
 
@@ -530,6 +589,23 @@ pub struct CutscenePlan {
 
 fn round3(v: f64) -> f64 {
     (v * 1000.0).round() / 1000.0
+}
+
+// Add an authored offset to the unrounded cut before projecting once onto
+// the Timeline clock. The within-shot tolerance must never push a final cue
+// past the published end of a fractional-millisecond shot.
+fn cue_tick(cut: f64, duration: f64, offset: f64) -> i64 {
+    ((cut + offset.min(duration)) * 1000.).round() as i64
+}
+
+/// Absolute seconds on the same millisecond clock as the generated Timeline.
+pub fn cue_time(s: &CutsceneScript, index: usize, offset: f64) -> Result<f64> {
+    let shot = s.shots.get(index).context("Cue shot no longer exists.")?;
+    let cut = s.shots[..index].iter().fold(0., |t, shot| t + shot.duration);
+    if !cut.is_finite() || !shot.duration.is_finite() || !offset.is_finite() || !(0.0..=shot.duration + 1e-9).contains(&offset) {
+        bail!("Cue must fall inside its shot.");
+    }
+    Ok(cue_tick(cut, shot.duration, offset) as f64 / 1000.)
 }
 
 fn camera_keys(preset: CameraPreset, offset: Option<[f64; 3]>, orbit_degrees: Option<f64>, clip_len: f64) -> Vec<CameraKey> {
@@ -643,10 +719,7 @@ pub fn plan(s: &CutsceneScript, fallback_name: &str) -> Result<CutscenePlan> {
         let end = t + shot.duration;
         let clip_start = (start - blend).max(0.0);
         let space = if shot.subject.is_some() { "subject" } else { "world" };
-        let keys = match (&shot.subject, shot.position) {
-            (None, Some(pos)) => vec![CameraKey { t: 0.0, offset: pos }, CameraKey { t: round3(end - clip_start), offset: pos }],
-            _ => camera_keys(shot.camera, shot.offset, shot.orbit_degrees, end - clip_start),
-        };
+        let keys = keyframes::planned(shot, start, clip_start, end)?;
         let look_forward = shot.camera == CameraPreset::OverShoulder && shot.look_at.is_none();
         shots.push(ShotPlan {
             id: shot.id.clone(),
@@ -666,6 +739,7 @@ pub fn plan(s: &CutsceneScript, fallback_name: &str) -> Result<CutscenePlan> {
                 follow: shot.camera == CameraPreset::Tracking,
                 keys,
             },
+            camera_interpolation: shot.camera_interpolation,
             description: shot.description.clone(),
         });
         t = end;
@@ -676,24 +750,27 @@ pub fn plan(s: &CutsceneScript, fallback_name: &str) -> Result<CutscenePlan> {
     let mut audio = vec![];
     let mut animations = vec![];
     let mut signals = vec![];
+    let mut cut = 0.0;
     for (shot, p) in s.shots.iter().zip(&shots) {
+        let at_time = |offset| cue_tick(cut, shot.duration, offset) as f64 / 1000.;
         for d in &shot.dialogue {
-            let at = round3(p.start + d.at);
+            let at = at_time(d.at);
             if let Some(a) = &d.audio {
                 audio.push(AudioPlan { time: at, path: a.clone(), line: d.line.clone(), shot: p.id.clone() });
             }
             signals.push(SignalPlan { time: at, name: format!("Line.{}", d.line), kind: "line".into(), target: None, trigger: None, shot: p.id.clone() });
         }
         for a in &shot.animations {
-            animations.push(AnimPlan { time: round3(p.start + a.at), target: a.target.clone(), clip: a.clip.clone(), duration: a.duration, shot: p.id.clone() });
+            animations.push(AnimPlan { time: at_time(a.at), target: a.target.clone(), clip: a.clip.clone(), duration: a.duration, shot: p.id.clone() });
         }
         for sg in &shot.signals {
-            signals.push(SignalPlan { time: round3(p.start + sg.at), name: sg.name.clone(), kind: "signal".into(), target: None, trigger: None, shot: p.id.clone() });
+            signals.push(SignalPlan { time: at_time(sg.at), name: sg.name.clone(), kind: "signal".into(), target: None, trigger: None, shot: p.id.clone() });
         }
         for tr in &shot.triggers {
             let n: String = format!("{}.{}", leaf(&tr.target), tr.trigger).chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' }).collect();
-            signals.push(SignalPlan { time: round3(p.start + tr.at), name: n, kind: "trigger".into(), target: Some(tr.target.clone()), trigger: Some(tr.trigger.clone()), shot: p.id.clone() });
+            signals.push(SignalPlan { time: at_time(tr.at), name: n, kind: "trigger".into(), target: Some(tr.target.clone()), trigger: Some(tr.trigger.clone()), shot: p.id.clone() });
         }
+        cut += shot.duration;
     }
     audio.sort_by(|a, b| a.time.total_cmp(&b.time));
     animations.sort_by(|a, b| a.time.total_cmp(&b.time));
@@ -821,7 +898,13 @@ fn load_entry(root: &Path, rel: &str, stem: &str) -> ScriptEntry {
 
 /// Find a script by name (file stem or its `name`).
 pub fn find(root: &Path, name: &str) -> Result<ScriptEntry> {
-    list(root).into_iter().find(|e| e.name == name || Path::new(&e.path).file_stem().is_some_and(|s| s == name)).with_context(|| format!("no cutscene `{name}` under {SCRIPTS_DIR}/"))
+    let mut matches = list(root).into_iter().filter(|e|
+        e.name == name || Path::new(&e.path).file_stem().is_some_and(|s| s == name));
+    let entry = matches.next().with_context(|| format!("no cutscene `{name}` under {SCRIPTS_DIR}/"))?;
+    if matches.next().is_some() {
+        bail!("Ambiguous cutscene `{name}`. Use a unique script name and file stem.");
+    }
+    Ok(entry)
 }
 
 /// Validate and write `Design/cutscenes/<name>.toml` (returns the project-relative path).
@@ -866,16 +949,26 @@ impl Studio {
 
     /// Build a cutscene from its script in your project's open Editor.
     pub async fn cutscene_build(&self, name: &str) -> Result<Value> {
-        let e = find(&self.paths.root, name)?;
-        let script = e.script.with_context(|| e.problems.join("; "))?;
-        let stem = Path::new(&e.path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let plan = plan(&script, &stem)?;
+        let reviewed = ReviewedCutscene::named(&self.paths.root, name)?;
+        self.cutscene_build_reviewed(&reviewed, || Ok(())).await
+    }
+
+    /// Build only the plan from the artist's exact source revision. The owner
+    /// check also runs on the publishing side of any asynchronous bridge wait.
+    pub async fn cutscene_build_reviewed(
+        &self, reviewed: &ReviewedCutscene, owner: impl FnOnce() -> Result<()> + Send,
+    ) -> Result<Value> {
+        let plan = reviewed.plan();
         let bridge = bridge_for(self);
         if !bridge.is_online() {
             bail!("open the project in Unity first — the cutscene is built in the Editor");
         }
+        if plan.shots.iter().any(|shot| shot.camera_interpolation != CameraInterpolation::Auto) {
+            bridge.require_camera_interpolation()?;
+        }
         let opts = CallOptions { timeout: Duration::from_secs(180), role: "studio".into(), allow_batch: false };
-        let r = bridge.call("cutscene_build", json!({ "plan": plan, "save": true }), &opts).await?.into_result()?;
+        let r = bridge.call_live_checked("cutscene_build", reviewed.build_args()?, &opts,
+            || reviewed.check_dispatch(&self.paths.root, owner)).await?.into_result()?;
         self.log(
             Level::Info,
             "cutscene",
@@ -894,24 +987,23 @@ impl Studio {
     /// Render contact-sheet frames of a built cutscene (Edit Mode scrub). Returns the bridge
     /// result (`frames: [{t, shot, path}]`) plus the plan's sample times.
     pub async fn cutscene_preview(&self, name: &str, count: usize, width: u32, height: u32) -> Result<Value> {
-        let e = find(&self.paths.root, name)?;
-        let script = e.script.with_context(|| e.problems.join("; "))?;
-        let stem = Path::new(&e.path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let plan = plan(&script, &stem)?;
-        let times = preview_times(&plan, count);
+        let reviewed = ReviewedCutscene::named(&self.paths.root, name)?;
+        self.cutscene_preview_reviewed(&reviewed, count, width, height, || Ok(())).await
+    }
+
+    /// Sample only the matching saved plan, using the same dispatch gate as Build.
+    pub async fn cutscene_preview_reviewed(
+        &self, reviewed: &ReviewedCutscene, count: usize, width: u32, height: u32,
+        owner: impl FnOnce() -> Result<()> + Send,
+    ) -> Result<Value> {
         let bridge = bridge_for(self);
         if !bridge.is_online() {
             bail!("open the project in Unity first — previews render in the Editor");
         }
         let opts = CallOptions { timeout: Duration::from_secs(180), role: "studio".into(), allow_batch: false };
-        let args = json!({
-            "root": plan.root_name,
-            "scenePath": plan.scene,
-            "times": times.iter().map(|(t, s)| json!({"t": t, "shot": s})).collect::<Vec<_>>(),
-            "width": width.clamp(64, 1920),
-            "height": height.clamp(36, 1080),
-        });
-        bridge.call("cutscene_preview", args, &opts).await?.into_result()
+        let args = reviewed.preview_args(count, width, height)?;
+        bridge.call_live_checked("cutscene_preview", args, &opts,
+            || reviewed.check_dispatch(&self.paths.root, owner)).await?.into_result()
     }
 }
 
@@ -961,6 +1053,51 @@ fade_out = 0.0
 
     fn script() -> CutsceneScript {
         parse(SCRIPT).unwrap()
+    }
+
+    #[test]
+    fn all_cue_lanes_share_the_unrounded_cut_and_reach_the_published_end() {
+        for (a, b, expected_end) in [(4.0006, 3.0006, 7.001), (4.0004, 3.0004, 7.001)] {
+            let mut s = script();
+            s.shots[0].duration = a;
+            s.shots[1].duration = b;
+            for offset in [0., 1.0006, b, b + 0.5e-9] {
+                let shot = &mut s.shots[1];
+                shot.dialogue[0].at = offset;
+                shot.animations[0].at = offset;
+                shot.triggers[0].at = offset;
+                shot.signals[0].at = offset;
+                let p = plan(&s, "intro").unwrap();
+                let expected = if offset >= b { expected_end } else { round3(a + offset) };
+                assert_eq!(p.shots[1].end, expected_end);
+                assert_eq!(cue_time(&s, 1, offset).unwrap(), expected);
+                assert_eq!(p.audio[0].time, expected);
+                assert_eq!(p.animations[0].time, expected);
+                assert_eq!(p.signals.len(), 3);
+                assert!(p.signals.iter().all(|cue| cue.time == expected));
+            }
+            assert!(cue_time(&s, 1, b + 0.1).is_err());
+            assert!(cue_time(&s, 1, f64::NAN).is_err());
+            assert!(cue_time(&s, 99, 0.).is_err());
+        }
+    }
+
+    #[test]
+    fn same_trigger_cannot_fire_on_one_timeline_tick_across_two_shots() {
+        let mut s = script();
+        let mut previous = s.shots[1].triggers[0].clone();
+        s.shots[1].triggers[0].at = 0.;
+        previous.at = 3.9996;
+        s.shots[0].triggers.push(previous);
+        assert!(plan(&s, "intro").unwrap_err().to_string().contains("already fires at 4.000 s"));
+        s.shots[0].triggers[0].at = 3.999;
+        assert!(plan(&s, "intro").is_ok());
+        s.shots[0].triggers[0].at = 4.;
+        s.shots[0].triggers[0].trigger = "Close".into();
+        assert!(plan(&s, "intro").is_ok());
+        s.shots[0].triggers[0].trigger = "Open".into();
+        s.shots[0].triggers[0].target = "Environment/Door".into();
+        assert!(plan(&s, "intro").is_ok());
     }
 
     #[test]

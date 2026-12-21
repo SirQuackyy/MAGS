@@ -80,6 +80,9 @@ pub struct Mesh {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub uv0: Option<Vec<[f32; 2]>>,
+    /// Linear glTF COLOR_0 multiplied by the material base color. Missing
+    /// entries use white for textured primitives, otherwise the slot palette.
+    pub preview_colors: Vec<Option<[f32; 3]>>,
     pub indices: Vec<u32>,
     /// Material name per triangle-range slot (see `triangle_material`).
     pub material_slots: Vec<String>,
@@ -161,6 +164,8 @@ pub struct Scene {
     pub meshes: Vec<Mesh>,
     pub materials: Vec<String>,
     pub textures: Vec<TextureInfo>,
+    pub(crate) maps: Vec<crate::base_maps::Surface>,
+    requested_maps: usize,
     pub clips: Vec<Clip>,
 }
 
@@ -200,7 +205,51 @@ impl Scene {
             meshes,
             materials,
             textures,
+            maps: Vec::new(),
+            requested_maps: 0,
             clips,
+        }
+    }
+
+    /// Number of primitive instances with a decoded and requested base-color map.
+    pub fn preview_maps(&self) -> (usize, usize) {
+        (self.maps.len(), self.requested_maps)
+    }
+
+    /// Imported primitives whose embedded map can discard pixels in the preview.
+    pub fn preview_cutouts(&self) -> usize {
+        self.maps.iter().filter(|m| m.cutoff > 0.).count()
+    }
+
+    /// Embedded base maps composited after opaque geometry, in approximate depth order.
+    pub fn preview_blends(&self) -> usize {
+        self.maps.iter().filter(|m| m.blend).count()
+    }
+
+    /// Active preview samplers, counted per textured primitive. Does not infer
+    /// Unity importer settings from the source model.
+    pub fn preview_sampling(&self) -> String {
+        let count = self.maps.len();
+        if count == 0 {
+            return "No embedded base map in this preview".into();
+        }
+        let point = self.maps.iter().filter(|map|map.nearest).count();
+        let distant = self.maps.iter().filter(|map|map.min.nearest).count();
+        let mipped = self.maps.iter().filter(|map|!map.mips.is_empty()).count();
+        let blend = self.maps.iter().filter(|map|!map.mips.is_empty() && map.min.blend_levels).count();
+        let filter = |n| if n==0 { "linear" } else if n==count { "nearest" } else { "mixed" };
+        format!("Preview sampling · Close {} · Distant {} · Mipmaps {mipped}/{count} · Blended levels {blend}",
+            filter(point),filter(distant))
+    }
+
+    pub fn preview_materials(&self) -> &'static str {
+        match self.preview_maps() {
+            (0, 0) => "Solid colors",
+            (0, _) => "Base maps unavailable · Solid colors",
+            (n, m) if n == m && self.preview_blends() > 0 => "Base color · Approximate transparency",
+            (n, m) if n == m && self.preview_cutouts() > 0 => "Base color and cutout textures",
+            (n, m) if n == m => "Base color textures",
+            _ => "Some base maps unavailable",
         }
     }
 
@@ -234,6 +283,15 @@ impl Scene {
     /// Total triangle count.
     pub fn triangle_count(&self) -> usize {
         self.meshes.iter().map(Mesh::triangle_count).sum()
+    }
+
+    /// Unique authored slot names in first-use order, as counted by the audit.
+    pub fn material_slot_names(&self) -> Vec<&str> {
+        let mut seen = std::collections::HashSet::new();
+        self.meshes.iter()
+            .flat_map(|mesh| mesh.material_slots.iter().map(String::as_str))
+            .filter(|name| seen.insert(*name))
+            .collect()
     }
 
     /// Node whose translation drives root motion for `clip`: the shallowest
@@ -276,13 +334,22 @@ fn topo_order(nodes: &[Node]) -> Vec<usize> {
 
 /// Load `.glb`, `.gltf` or `.fbx`.
 pub fn load_scene(path: &Path) -> Result<Scene> {
+    load_scene_inner(path, false)
+}
+
+/// Load a model already materialized with its verified sibling resources.
+pub fn load_reviewed_scene(path: &Path) -> Result<Scene> {
+    load_scene_inner(path, true)
+}
+
+fn load_scene_inner(path: &Path, linked_maps: bool) -> Result<Scene> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
     match ext.as_str() {
-        "gltf" | "glb" => load_gltf(path).with_context(|| format!("loading glTF {}", path.display())),
+        "gltf" | "glb" => load_gltf(path, None, linked_maps).with_context(|| format!("loading glTF {}", path.display())),
         "fbx" => load_fbx(path).with_context(|| format!("loading FBX {}", path.display())),
         other => bail!("unsupported mesh format '.{other}' (expected .glb, .gltf or .fbx)"),
     }
@@ -292,7 +359,7 @@ pub fn load_scene(path: &Path) -> Result<Scene> {
 // glTF
 // ---------------------------------------------------------------------------
 
-fn load_gltf(path: &Path) -> Result<Scene> {
+pub(crate) fn load_gltf(path: &Path, mut review: Option<&mut crate::topology::UvSets>, linked_maps: bool) -> Result<Scene> {
     let gltf::Gltf { document, blob } = gltf::Gltf::open(path)?;
     let base = path.parent();
     let format = if blob.is_some() { SourceFormat::Glb } else { SourceFormat::Gltf };
@@ -335,6 +402,11 @@ fn load_gltf(path: &Path) -> Result<Scene> {
         .map(|m| m.name().map(str::to_owned).unwrap_or_else(|| format!("material_{}", m.index().unwrap_or(0))))
         .collect();
 
+    let mut maps = crate::base_maps::Decoder::default();
+    if linked_maps {
+        maps.verified_folder = base.map(Path::to_path_buf);
+    }
+    let mut first = 0;
     // Meshes (one Mesh per glTF mesh instance node; primitives merged)
     let mut meshes = Vec::new();
     for node in document.nodes() {
@@ -344,6 +416,7 @@ fn load_gltf(path: &Path) -> Result<Scene> {
         let mut normals: Vec<[f32; 3]> = Vec::new();
         let mut uv0: Vec<[f32; 2]> = Vec::new();
         let mut all_have_uv = true;
+        let mut preview_colors = Vec::new();
         let mut indices: Vec<u32> = Vec::new();
         let mut slots: Vec<String> = Vec::new();
         let mut tri_mat: Vec<u16> = Vec::new();
@@ -359,9 +432,39 @@ fn load_gltf(path: &Path) -> Result<Scene> {
             let p: Vec<[f32; 3]> = pos.collect();
             let count = p.len();
             positions.extend_from_slice(&p);
+            let factor = prim.material().pbr_metallic_roughness().base_color_factor();
+            let factor = [factor[0], factor[1], factor[2]];
+            if let Some(colors) = reader.read_colors(0) {
+                preview_colors.resize(base_v as usize, None);
+                let start = preview_colors.len();
+                for c in colors.into_rgb_f32().take(count + 1) {
+                    preview_colors.push(Some(std::array::from_fn(|k| c[k] * factor[k])));
+                }
+                anyhow::ensure!(preview_colors.len() - start == count, "COLOR_0 count differs from POSITION");
+            } else if factor != [1.0; 3] || prim.material().pbr_metallic_roughness().base_color_texture().is_some() {
+                preview_colors.resize(base_v as usize, None);
+                preview_colors.resize(positions.len(), Some(factor));
+            }
             match reader.read_normals() {
                 Some(n) => normals.extend(n),
                 None => normals.extend(std::iter::repeat_n([0.0, 0.0, 0.0], count)),
+            }
+            if let Some(sets) = review.as_deref_mut() {
+                if let Some(materials) = sets.materials.as_mut() {
+                    materials.record(prim.material(), &buffers);
+                }
+                // Capture in the same primitive and instance order as the decoded positions.
+                // Never replace UV0 in the scene used for rendering, export or budget checks.
+                for (semantic, accessor) in prim.attributes() {
+                    if let gltf::Semantic::TexCoords(set) = semantic {
+                        if sets.accepts(set, count) && accessor.count() == count {
+                            if let Some(values) = reader.read_tex_coords(set) {
+                                sets.record(set, count, values.into_f32());
+                            }
+                        }
+                    }
+                }
+                sets.advance(count);
             }
             match reader.read_tex_coords(0) {
                 Some(t) => uv0.extend(t.into_f32()),
@@ -399,6 +502,10 @@ fn load_gltf(path: &Path) -> Result<Scene> {
                 }
             } as u16;
             let tris = prim_idx.len() / 3;
+            if format == SourceFormat::Glb || linked_maps {
+                maps.add(&prim, &buffers, base_v as usize, count, first..first + tris * 3);
+            }
+            first += tris * 3;
             indices.extend_from_slice(&prim_idx[..tris * 3]);
             tri_mat.extend(std::iter::repeat_n(slot, tris));
         }
@@ -425,6 +532,7 @@ fn load_gltf(path: &Path) -> Result<Scene> {
             node: node.index(),
             positions,
             normals,
+            preview_colors,
             uv0: if all_have_uv { Some(uv0) } else { None },
             indices,
             material_slots: slots,
@@ -514,7 +622,10 @@ fn load_gltf(path: &Path) -> Result<Scene> {
         });
     }
 
-    Ok(Scene::new(path.to_path_buf(), format, 1.0, nodes, meshes, materials, textures, clips))
+    let mut scene = Scene::new(path.to_path_buf(), format, 1.0, nodes, meshes, materials, textures, clips);
+    scene.maps = maps.maps;
+    scene.requested_maps = maps.requested;
+    Ok(scene)
 }
 
 /// Estimate frames-per-second from the median key spacing of the densest channel.
@@ -567,13 +678,13 @@ fn image_dims_from_file(path: &Path) -> Option<(u32, u32)> {
     image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_dimensions().ok()
 }
 
-fn percent_decode(s: &str) -> String {
+pub(super) fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+            if let Some(v) = std::str::from_utf8(&bytes[i + 1..i + 3]).ok().and_then(|digits| u8::from_str_radix(digits, 16).ok()) {
                 out.push(v);
                 i += 3;
                 continue;
@@ -775,6 +886,7 @@ fn load_fbx(path: &Path) -> Result<Scene> {
             node: node_idx,
             positions,
             normals,
+            preview_colors: Vec::new(),
             uv0: if has_uv { Some(uv0) } else { None },
             indices,
             material_slots: slots,

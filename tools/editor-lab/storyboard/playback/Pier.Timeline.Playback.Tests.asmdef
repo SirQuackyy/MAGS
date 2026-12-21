@@ -1,0 +1,5 @@
+{
+  "name": "Pier.Timeline.Playback.Tests",
+  "references": ["Unity.Timeline"],
+  "optionalUnityReferences": ["TestAssemblies"]
+}

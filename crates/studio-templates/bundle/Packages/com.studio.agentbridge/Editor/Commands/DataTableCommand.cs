@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
@@ -38,6 +39,59 @@ namespace Studio.AgentBridge
                 default:
                     throw new CliException("action must be types, export or import");
             }
+        }
+
+        [CliCommand("data_table_reviewed", Description = "Validate or apply a reviewed Balance draft in the attached Editor.")]
+        public static object Reviewed(JObject args)
+        {
+            if (Application.isBatchMode || EditorApplication.isPlayingOrWillChangePlaymode ||
+                EditorApplication.isCompiling || EditorApplication.isUpdating ||
+                (string)args["editorEpoch"] != Bridge.Epoch)
+                throw new CliException("Balance review requires the attached Editor in Edit Mode.");
+
+            string op = CliArgs.RequireStr(args, "op");
+            if (op != "validate" && op != "apply") throw new CliException("Invalid Balance review action.");
+            string type = CliArgs.RequireStr(args, "type");
+            string candidate = CliArgs.RequireStr(args, "csv");
+            if (Encoding.UTF8.GetByteCount(candidate) > 4 * 1024 * 1024)
+                throw new CliException("The Balance draft exceeds 4 MiB.");
+
+            var exportArgs = new JObject { ["type"] = type };
+            string current = (string)Export(exportArgs)["csv"];
+            if (Hash(current) != CliArgs.RequireStr(args, "baseline"))
+                throw new CliException("Unity values changed since this table opened. Reopen it before applying.");
+
+            var original = Csv.Read(current);
+            var draft = Csv.Read(candidate);
+            if (draft.Count != original.Count || !draft[0].SequenceEqual(original[0]) ||
+                draft.Skip(1).Any(row => row.Count != original[0].Count) ||
+                !draft.Skip(1).Select(row => (row[0], row[1])).OrderBy(row => row.Item1, StringComparer.Ordinal)
+                    .SequenceEqual(original.Skip(1).Select(row => (row[0], row[1])).OrderBy(row => row.Item1, StringComparer.Ordinal)))
+                throw new CliException("Balance row identities or columns changed.");
+
+            Type expected = TypeResolver.DerivedType(type, typeof(ScriptableObject));
+            JObject validation = ImportTable(draft, expected, true, null);
+            int changed = (int)validation["changedCells"];
+            if (changed > MaxChanges) throw new CliException($"Review at most {MaxChanges} changed cells at a time.");
+            string review = Hash(candidate + "\\n" + validation["changes"].ToString(Newtonsoft.Json.Formatting.None));
+            bool ready = changed > 0 && !validation["errors"].HasValues;
+            if (op == "validate")
+            {
+                if (ready) validation["review"] = review;
+                return validation;
+            }
+            if (!ready || review != CliArgs.RequireStr(args, "review"))
+                throw new CliException("The draft does not match its successful Unity validation. Validate it again.");
+
+            var result = ImportTable(draft, expected, false, expected.Name, save: false);
+            result["csv"] = Export(exportArgs)["csv"];
+            return result;
+        }
+
+        static string Hash(string text)
+        {
+            using (var sha = SHA256.Create())
+                return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(text))).Replace("-", "").ToLowerInvariant();
         }
 
         // ------------------------------------------------------------------ discovery
@@ -368,7 +422,7 @@ namespace Studio.AgentBridge
 
         // ------------------------------------------------------------------ export
 
-        static object Export(JObject args)
+        static JObject Export(JObject args)
         {
             string[] folders = Folders(args);
             Type type = ResolveType(args, folders);
@@ -461,7 +515,11 @@ namespace Studio.AgentBridge
                 ? TypeResolver.DerivedType(typeName, typeof(ScriptableObject))
                 : null;
 
-            List<List<string>> table = Csv.Read(File.ReadAllText(full));
+            return ImportTable(Csv.Read(File.ReadAllText(full)), expected, dryRun, Path.GetFileName(full));
+        }
+
+        static JObject ImportTable(List<List<string>> table, Type expected, bool dryRun, string label, bool save = true)
+        {
             if (table.Count == 0) throw new CliException("the CSV is empty");
             List<string> header = table[0];
             int guidCol = header.IndexOf("guid");
@@ -472,9 +530,13 @@ namespace Studio.AgentBridge
             var changes = new JArray();
             int changedCells = 0;
             var changedAssets = new List<string>();
-            Undo.IncrementCurrentGroup();
-            Undo.SetCurrentGroupName("Studio data table import: " + Path.GetFileName(full));
-            int group = Undo.GetCurrentGroup();
+            int group = -1;
+            if (!dryRun)
+            {
+                Undo.IncrementCurrentGroup();
+                Undo.SetCurrentGroupName("Studio data table import: " + label);
+                group = Undo.GetCurrentGroup();
+            }
 
             for (int r = 1; r < table.Count; r++)
             {
@@ -550,8 +612,11 @@ namespace Studio.AgentBridge
                     }
                 }
             }
-            if (!dryRun && changedAssets.Count > 0) AssetDatabase.SaveAssets();
-            Undo.CollapseUndoOperations(group);
+            if (!dryRun)
+            {
+                if (save && changedAssets.Count > 0) AssetDatabase.SaveAssets();
+                Undo.CollapseUndoOperations(group);
+            }
             return new JObject
             {
                 ["rows"] = table.Count - 1,

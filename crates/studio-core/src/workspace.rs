@@ -30,6 +30,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 
+mod desktop;
+pub use desktop::DesktopEvents;
+
 // ------------------------------------------------------------------ config
 
 /// What happens to the project you switch away from.
@@ -97,6 +100,7 @@ pub fn shared_kits_dir() -> Option<PathBuf> {
 // ------------------------------------------------------------------ engines
 
 struct Slot {
+    inbox: Option<Arc<desktop::Inbox>>,
     studio: Arc<Studio>,
     active: Arc<AtomicBool>,
     last_activity: Arc<AtomicI64>,
@@ -120,6 +124,7 @@ pub struct Engines {
     slots: Mutex<BTreeMap<PathBuf, Slot>>,
     active: Mutex<Option<PathBuf>>,
     ui: EventTx,
+    wake: Option<async_channel::Sender<()>>,
 }
 
 fn display_name(root: &Path) -> String {
@@ -148,7 +153,7 @@ fn is_activity(ev: &StudioEvent) -> bool {
 
 impl Engines {
     pub fn new(ui: EventTx) -> Self {
-        Self { slots: Mutex::new(BTreeMap::new()), active: Mutex::new(None), ui }
+        Self { slots: Mutex::new(BTreeMap::new()), active: Mutex::new(None), ui, wake: None }
     }
 
     pub fn active_root(&self) -> Option<PathBuf> {
@@ -171,17 +176,23 @@ impl Engines {
 
     /// A per-project event channel. Events go to the UI unchanged while `root` is active,
     /// otherwise through [`background_event`]. Must be called inside a tokio runtime.
-    fn channel(&self, root: &Path) -> (EventTx, Arc<AtomicBool>, Arc<AtomicI64>, tokio::task::JoinHandle<()>) {
+    fn channel(&self, root: &Path) -> (EventTx, Arc<AtomicBool>, Arc<AtomicI64>, tokio::task::JoinHandle<()>, Option<Arc<desktop::Inbox>>) {
         let (tx, rx) = events::channel();
         let active = Arc::new(AtomicBool::new(false));
         let last = Arc::new(AtomicI64::new(now_ms()));
         let (ui, a2, l2, name) = (self.ui.clone(), active.clone(), last.clone(), display_name(root));
+        let inbox = self.wake.as_ref().map(desktop::Inbox::new);
+        let route = inbox.clone();
         let h = tokio::spawn(async move {
             while let Ok(ev) = rx.recv().await {
                 if is_activity(&ev) {
                     l2.store(now_ms(), Ordering::SeqCst);
                 }
-                let out = if a2.load(Ordering::SeqCst) { Some(ev) } else { background_event(&name, &ev) };
+                let out = match &route {
+                    Some(queue) => queue.route(&a2, &name, ev),
+                    None if a2.load(Ordering::SeqCst) => Some(ev),
+                    None => background_event(&name, &ev),
+                };
                 if let Some(e) = out {
                     if ui.send(e).await.is_err() {
                         break;
@@ -189,7 +200,7 @@ impl Engines {
                 }
             }
         });
-        (tx, active, last, h)
+        (tx, active, last, h, inbox)
     }
 
     /// Make `root` the active project. `open` creates its engine when it is not open yet (it
@@ -214,7 +225,11 @@ impl Engines {
             {
                 let mut slots = self.slots.lock();
                 if let Some(slot) = slots.get_mut(&p) {
-                    slot.active.store(false, Ordering::SeqCst);
+                    if let Some(inbox) = &slot.inbox {
+                        inbox.leave(&slot.active, &display_name(&p), &self.ui);
+                    } else {
+                        slot.active.store(false, Ordering::SeqCst);
+                    }
                     match policy {
                         BackgroundPolicy::KeepRunning => {}
                         BackgroundPolicy::Pause => {
@@ -252,7 +267,7 @@ impl Engines {
                 s
             }
             None => {
-                let (tx, active, last, forwarder) = self.channel(root);
+                let (tx, active, last, forwarder, inbox) = self.channel(root);
                 active.store(true, Ordering::SeqCst);
                 let s = match open(tx).await {
                     Ok(s) => s,
@@ -262,7 +277,7 @@ impl Engines {
                         return Err(e);
                     }
                 };
-                self.slots.lock().insert(root.to_path_buf(), Slot { studio: s.clone(), active, last_activity: last, paused_by_workspace: false, forwarder });
+                self.slots.lock().insert(root.to_path_buf(), Slot { studio: s.clone(), active, last_activity: last, paused_by_workspace: false, forwarder, inbox });
                 s
             }
         };
@@ -954,6 +969,31 @@ mod tests {
         }
         assert!(matches!(background_event("P", &StudioEvent::Gate { idea: "i".into(), state: GateState::AwaitingApproval }), Some(StudioEvent::Log { .. })));
         assert!(background_event("P", &StudioEvent::Gate { idea: "i".into(), state: GateState::Drafting }).is_none());
+    }
+
+    #[test]
+    fn unloaded_project_status_reads_during_rollback_mode_transaction() -> anyhow::Result<()> {
+        let project = tempfile::tempdir()?;
+        let db_path = project.path().join(".gamedev-studio/studio.db");
+        {
+            let db = Db::open(&db_path)?;
+            let idea = db.create_idea("Grapple", "Add a grapple", "full-feature", None)?;
+            db.set_gate(&idea, GateState::AwaitingApproval)?;
+        }
+        let reader = rusqlite::Connection::open(&db_path)?;
+        reader.pragma_update(None, "journal_mode", "DELETE")?;
+        reader.execute_batch("BEGIN")?;
+        let count: i64 = reader.query_row("SELECT COUNT(*) FROM ideas", [], |row| row.get(0))?;
+        assert_eq!(count, 1);
+
+        let entry = ProjectEntry { name: "Grapple lab".into(), path: project.path().into() };
+        let status = project_status(&entry, None, 0, false);
+        assert_eq!(status.open_gates, 1);
+        assert!(status.last_activity_ms.is_some());
+        reader.execute_batch("COMMIT")?;
+        let mode: String = reader.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+        assert_eq!(mode, "delete");
+        Ok(())
     }
 
     #[test]

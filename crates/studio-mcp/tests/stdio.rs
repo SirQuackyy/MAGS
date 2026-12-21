@@ -12,7 +12,11 @@ struct Mcp {
 
 impl Mcp {
     fn start(project: &std::path::Path, role: &str, idea: &str) -> Self {
+        Self::start_in(project, project, role, idea)
+    }
+    fn start_in(project: &std::path::Path, worktree: &std::path::Path, role: &str, idea: &str) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_gamedev-studio-mcp"))
+            .arg("--worktree").arg(worktree)
             .args(["--project", project.to_str().unwrap(), "--role", role, "--idea", idea])
             .env("HOME", project) // isolate global studio config lookup
             .env("XDG_CONFIG_HOME", project.join(".cfg"))
@@ -118,11 +122,18 @@ fn audio_role_end_to_end() {
     let mem = mcp.tool("memory_append", json!({"bullet": "Whooshes: 0.3 s pre-roll gets trimmed; author tight.", "heading": "Pitfalls"}));
     assert_eq!(mem["isError"], false, "{mem}");
     assert_eq!(mem["structuredContent"]["storage"], "project-role-journal");
+    assert!(mem["structuredContent"].get("file").is_none());
+    // Worker notes belong to the project database, even from a role checkout.
+    // Retrying the same note must leave both the source tree and sibling roles alone.
+    let retry = mcp.tool("memory_append", json!({"bullet": "Whooshes: 0.3 s pre-roll gets trimmed; author tight.", "heading": "Pitfalls"}));
+    assert_eq!(retry["isError"], false, "{retry}");
     assert!(!root.join(".gamedev-agent/audio-sound/MEMORY.md").exists());
+
     let db = studio_core::db::Db::open(&root.join(".gamedev-studio/studio.db")).unwrap();
-    let memory = db.role_notes(studio_core::roles::Role::AudioSound).unwrap();
-    assert!(memory.contains("pre-roll") && memory.contains("Pitfalls"));
-    assert!(!db.role_notes(studio_core::roles::Role::UnitySystems).unwrap().contains("pre-roll"));
+    use studio_core::roles::Role;
+    let notes = db.role_notes(Role::AudioSound).unwrap();
+    assert_eq!(notes.matches("[Pitfalls] Whooshes: 0.3 s pre-roll").count(), 1);
+    assert!(!db.role_notes(Role::UnitySystems).unwrap().contains("pre-roll"));
     let items = db.review_items(Some(studio_core::db::ReviewStatus::Pending)).unwrap();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].asset_id.as_deref(), Some("whoosh"));
@@ -269,4 +280,98 @@ fn polyhaven_fetch_live() {
     let main_tex = tf["structuredContent"]["main"].as_str().unwrap().to_owned();
     let sub = mcp.tool("submit_for_review", json!({"path": main_tex, "assetId": "planks", "kind": "model"}));
     assert_eq!(sub["structuredContent"]["queued"], true, "{sub}");
+}
+
+#[test]
+fn parallel_audio_worktrees_queue_and_correct_one_shared_filename_independently() {
+    use studio_core::{
+        db::{Db, ReviewStatus},
+        review,
+        roles::Role,
+        worktree::{commit_all, git, WorktreeManager},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = studio_core::guard::dunce_canonical(dir.path());
+    git(&root, &["init", "-q", "-b", "main"]).unwrap();
+    std::fs::write(
+        root.join(".gitignore"),
+        "/.gamedev-studio/\n/worktrees/\n/_Staging/\n",
+    )
+    .unwrap();
+    commit_all(&root, "Audio review fixture").unwrap();
+    let idea = "idea-0001-chime";
+    let manager = WorktreeManager::new(&root);
+    let db = Db::open(&root.join(".gamedev-studio/studio.db")).unwrap();
+    let prepare = |task, duration| {
+        let wt = manager
+            .ensure_task(Role::AudioSound, idea, task)
+            .unwrap()
+            .path;
+        let mut server = Mcp::start_in(&root, &wt, "audio-sound", idea);
+        let input = format!("_Staging/{idea}/audio/chime.wav");
+        std::fs::create_dir_all(wt.join(&input).parent().unwrap()).unwrap();
+        write_sine(&wt.join(&input), 0.9, duration, 0.3);
+        let result = server.tool("audio_batch_master", json!({"inputs":[input],"kind":"sfx"}));
+        assert_eq!(result["isError"], false, "{result}");
+        let output = result["structuredContent"]["results"][0]["output"]
+            .as_str()
+            .unwrap();
+        let rel = std::path::Path::new(output)
+            .strip_prefix(&wt)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        (server, wt, rel)
+    };
+    let (mut left, a, rel) = prepare("start", 1.0);
+    let (mut right, b, other) = prepare("stop", 1.5);
+    assert_eq!(rel, other);
+    assert_ne!(left.child.id(), right.child.id());
+    let submit = |server: &mut Mcp, asset: &str| {
+        let result = server.tool("submit_for_review", json!({"path":rel,"assetId":asset}));
+        assert_eq!(result["structuredContent"]["queued"], true, "{result}");
+        result["structuredContent"]["reviewItemId"]
+            .as_i64()
+            .unwrap()
+    };
+    let (one, two) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| submit(&mut left, "start"));
+        let second = submit(&mut right, "stop");
+        (first.join().unwrap(), second)
+    });
+    let row = |id| db.review_item(id).unwrap().unwrap();
+    assert_ne!(row(one).sha256, row(two).sha256);
+    for (id, wt) in [(one, &a), (two, &b)] {
+        let item = row(id);
+        assert_eq!(item.status, ReviewStatus::Pending);
+        assert_eq!(item.worktree, *wt);
+        assert_eq!(item.revision, 1);
+        assert_eq!(item.sha256, review::sha256_file(&wt.join(&rel)).unwrap());
+    }
+    let old_plan = review::import_plan(&row(one)).unwrap();
+    review::send_back(&db, one, "Shorten the tone").unwrap();
+    drop(left);
+    let (mut replacement, tree, new_rel) = prepare("start", 0.7);
+    assert_eq!((tree, new_rel), (a.clone(), rel.clone()));
+    let corrected = submit(&mut replacement, "start");
+    assert_eq!(row(one).status, ReviewStatus::Superseded);
+    assert_eq!(row(corrected).revision, 2);
+    assert_ne!(row(corrected).sha256, row(one).sha256);
+    assert!(review::accept_compared(&db, corrected, &old_plan).is_err());
+    let plan = review::import_plan(&row(corrected)).unwrap();
+    let (item, dest) = review::accept_compared(&db, corrected, &plan).unwrap();
+    let saved = review::ImportReceipt::read(&db, &item).unwrap().unwrap();
+    assert_eq!(
+        saved.commit,
+        git(&a, &["rev-parse", "HEAD"]).unwrap().trim()
+    );
+    assert_eq!(
+        saved.parent,
+        git(&b, &["rev-parse", "HEAD"]).unwrap().trim()
+    );
+    assert_eq!(saved.sha256, review::sha256_file(&a.join(&dest)).unwrap());
+    assert!(!b.join(dest).exists());
+    assert_eq!(row(two).status, ReviewStatus::Pending);
+    assert_eq!(row(two).sha256, review::sha256_file(&b.join(rel)).unwrap());
+    assert!(review::accept_compared(&db, corrected, &plan).is_err());
 }

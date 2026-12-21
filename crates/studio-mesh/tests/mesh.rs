@@ -182,6 +182,59 @@ fn gpu_init_fails_gracefully() {
 }
 
 #[test]
+fn motion_contact_sheets_keep_colliding_clip_names_separate() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = common::skinned_bar_gltf(dir.path(), "bar.gltf");
+    let mut scene = load_scene(&input).unwrap();
+    scene.clips.truncate(2);
+    scene.clips[0].name = "Walk slow".into();
+    scene.clips[1].name = "Walk/slow".into();
+    let opts = ContactSheetOptions { cell_width: 64, cell_height: 64, prefer_gpu: false, ..Default::default() };
+    let mut renderer = Previewer::cpu();
+    let report = studio_mesh::contact_sheet::render_contact_sheets_for_scene(
+        &scene, &mut renderer, dir.path(), &opts,
+    ).unwrap();
+    let [first, second] = report.sheets.as_slice() else { panic!("Expected two motion sheets") };
+    assert_eq!(first.clip.as_deref(), Some("Walk slow"));
+    assert_eq!(second.clip.as_deref(), Some("Walk/slow"));
+    assert_ne!(first.png_path, second.png_path);
+    assert_ne!(std::fs::read(&first.png_path).unwrap(), std::fs::read(&second.png_path).unwrap());
+}
+
+#[test]
+fn cancelled_contact_sheet_stops_before_export_and_can_restart() {
+    use studio_mesh::contact_sheet::render_contact_sheets_with_check;
+
+    let dir = tempfile::tempdir().unwrap();
+    let input = common::skinned_bar_gltf(dir.path(), "bar.gltf");
+    let scene = load_scene(&input).unwrap();
+    let out = dir.path().join("sheets");
+    let opts = ContactSheetOptions {
+        cell_width: 64,
+        cell_height: 64,
+        prefer_gpu: false,
+        ..Default::default()
+    };
+    let mut renderer = Previewer::cpu();
+
+    let mut checks = 0;
+    let error = render_contact_sheets_with_check(&scene, &mut renderer, &out, &opts, || {
+        checks += 1;
+        anyhow::ensure!(checks < 11, "request ended");
+        Ok(())
+    })
+    .unwrap_err();
+    assert_eq!(error.to_string(), "request ended");
+    assert_eq!(checks, 11);
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+
+    let report = render_contact_sheets_with_check(&scene, &mut renderer, &out, &opts, || Ok(()))
+        .unwrap();
+    assert_eq!(report.sheets.len(), scene.clips.len());
+    assert!(report.sheets.iter().all(|sheet| sheet.png_path.is_file()));
+}
+
+#[test]
 fn contact_sheets_have_expected_dimensions() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("sheets");
@@ -205,6 +258,13 @@ fn contact_sheets_have_expected_dimensions() {
     let swing = rep.sheets.iter().find(|s| s.clip.as_deref() == Some("Swing")).unwrap();
     assert!((swing.frame_times_s[2] - 0.5).abs() < 1e-6);
     assert!(!swing.loop_seam_error.as_ref().unwrap().seamless);
+
+    assert!(swing.root_displacements_m.is_none());
+    let walk = rep.sheets.iter().find(|s| s.clip.as_deref() == Some("Walk")).unwrap();
+    assert_eq!(
+        walk.root_displacements_m.as_deref(),
+        Some([[0., 0., 0.], [0., 0., 0.5], [0., 0., 1.], [0., 0., 1.5], [0., 0., 2.]].as_slice())
+    );
 
     // Static file → one turntable sheet.
     let cube = common::cube_gltf(dir.path(), "crate.gltf", [-0.5, 0.0, -0.5], [0.5, 1.0, 0.5], true, 1.0);
@@ -257,4 +317,28 @@ fn cpu_render_20k_tris_timing() {
     let _ = audit(&common::grid_gltf(dir.path(), "g2.gltf", 40), &AuditBudget::default()).unwrap();
     eprintln!("audit 3.2k tris: {:.2} ms", t0.elapsed().as_secs_f64() * 1000.0);
     assert!(ms < 25.0, "{ms} ms");
+}
+
+#[test]
+fn vertex_tint_and_material_factor_survive_the_dock_renderer() {
+    use serde_json::json;
+    let mut b = common::Builder::default();
+    let pos = b.vec3(&[[-1., -1., 0.], [1., -1., 0.], [0., 1., 0.]]);
+    let colors = b.vec3(&[[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]);
+    let doc = b.finish(json!({
+        "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+        "materials": [{"pbrMetallicRoughness": {"baseColorFactor": [1.0, 0.5, 0.25, 1.0]}}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": pos, "COLOR_0": colors}, "material": 0}]}]
+    }));
+    let dir = tempfile::tempdir().unwrap();
+    let source = common::write(dir.path(), "mixed.gltf", &doc);
+    let scene = load_scene(&source).unwrap();
+    assert_eq!(scene.meshes[0].preview_colors, [Some([1.,0.,0.]),Some([0.,0.5,0.]),Some([0.,0.,0.25])]);
+    let img = Previewer::cpu().render(&scene, &RenderParams {
+        width: 96, height: 96, yaw_deg: 0., pitch_deg: 0., show_grid: false, ..Default::default()
+    }).unwrap();
+    for channel in 0..3 {
+        assert!(img.pixels().any(|p| p[channel] > 60 && (0..3).all(|i| i == channel || p[i] < p[channel] / 2)));
+    }
+    assert!(img.get_pixel(48,48).0[..3].iter().all(|&v| v > 20));
 }

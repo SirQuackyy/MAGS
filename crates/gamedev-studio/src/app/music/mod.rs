@@ -9,15 +9,23 @@
 mod editor;
 mod graph;
 mod inspector;
+mod keys;
+#[cfg(debug_assertions)]
+mod navigation_check;
 mod layout;
 mod live;
+mod preview_mix;
+mod outputs;
+mod session;
+mod waveforms;
 mod sidebar;
 
 use super::StudioApp;
 use crate::backend::music as mb;
 use crate::widgets::{theme::*, InputEvent, TextInput};
 use gpui::{prelude::*, Context, Entity, FocusHandle};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use studio_core::events::Level;
 use studio_core::music::{self, mix, studio::LiveStatus, Issue, MusicProject, Template};
@@ -80,14 +88,19 @@ pub enum Confirm {
 }
 
 pub struct MusicUi {
+    pub(in crate::app) loaded_root: Option<std::path::PathBuf>,
     pub projects: Option<Vec<String>>,
     pub project: Option<MusicProject>,
     pub issues: Vec<Issue>,
     pub sel: Sel,
     pub cue: Option<String>,
     pub lanes: BTreeMap<String, mix::LaneState>,
-    pub peaks: HashMap<String, Vec<(f32, f32)>>,
-    pub peaks_loading: HashSet<String>,
+    owner: Option<Weak<studio_core::engine::Studio>>,
+    revision: session::Revision,
+    busy_job: session::Pending,
+    preview_request: session::Pending,
+    playback: Option<waveforms::Playback>,
+    waves: waveforms::Waves,
     pub intensity: f32,
     pub params: BTreeMap<String, f32>,
     pub player: Option<studio_media::player::MixPlayer>,
@@ -110,30 +123,20 @@ pub struct MusicUi {
 impl MusicUi {
     pub fn new(cx: &mut Context<StudioApp>) -> Self {
         let text = cx.new(|cx| TextInput::new(cx, "", false));
-        cx.subscribe(&text, |this: &mut StudioApp, input, ev: &InputEvent, cx| {
-            match ev {
-                InputEvent::Submit(v) => {
-                    let v = v.trim().to_owned();
-                    if let Some(t) = this.music_ui.editing.take() {
-                        this.music_apply_text(t, v, cx);
-                    }
-                    input.update(cx, |i, _| i.text.clear());
-                }
-                InputEvent::Cancel => this.music_ui.editing = None,
-                _ => {}
-            }
-            cx.notify();
-        })
-        .detach();
         Self {
+            loaded_root: None,
             projects: None,
             project: None,
             issues: vec![],
             sel: Sel::Project,
             cue: None,
             lanes: BTreeMap::new(),
-            peaks: HashMap::new(),
-            peaks_loading: HashSet::new(),
+            owner: None,
+            revision: Default::default(),
+            busy_job: Default::default(),
+            preview_request: Default::default(),
+            playback: None,
+            waves: Default::default(),
             intensity: 0.5,
             params: BTreeMap::new(),
             player: None,
@@ -144,7 +147,7 @@ impl MusicUi {
             confirm: None,
             editing: None,
             text,
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(crate::app::editor::enabled()),
             live: None,
             live_error: None,
             live_in_flight: false,
@@ -157,7 +160,7 @@ impl MusicUi {
 
 impl StudioApp {
     fn music_root(&self) -> Option<std::path::PathBuf> {
-        self.backend.studio().map(|s| s.paths.root.clone())
+        self.music_session().map(|s| s.paths.root.clone())
     }
 
     /// Run blocking/async work on the runtime; `done` gets the result (errors → status line).
@@ -168,16 +171,25 @@ impl StudioApp {
         cx: &mut Context<Self>,
         done: impl FnOnce(&mut StudioApp, T, &mut Context<StudioApp>) + 'static,
     ) {
-        if !busy.is_empty() {
+        if self.music_session().is_none() { return; }
+        let revision = self.music_ui.revision.receipt();
+        let job = (!busy.is_empty()).then(|| {
             self.music_ui.busy = Some(busy.to_owned());
-        }
-        let quiet = busy.is_empty();
+            self.music_ui.busy_job.start()
+        });
         let handle = self.backend.rt.spawn(fut);
         cx.spawn(async move |this, cx| {
             let r = handle.await.unwrap_or_else(|e| Err(anyhow::anyhow!("background task failed: {e}")));
             let _ = this.update(cx, |app, cx| {
-                if !quiet {
-                    app.music_ui.busy = None;
+                if app.music_session().is_none() { return; }
+                let owns_status = job.as_ref().is_some_and(|id| app.music_ui.busy_job.finish(id));
+                if owns_status { app.music_ui.busy = None; }
+                if !app.music_ui.revision.accepts(&revision) {
+                    if owns_status {
+                        app.music_say("Music changed during the task. Review its files before applying changes.", WARN);
+                        cx.notify();
+                    }
+                    return;
                 }
                 match r {
                     Ok(v) => done(app, v, cx),
@@ -211,12 +223,24 @@ impl StudioApp {
         let Some(root) = self.music_root() else { return };
         self.music_stop();
         match music::load(&root, name) {
+            Ok(p) if p.name != name => {
+                self.music_say("Music project name differs from its file name. Correct it before editing.", ERR);
+            }
             Ok(p) => {
+                self.music_ui.revision = Default::default();
+                self.music_ui.busy_job.cancel();
+                self.music_ui.busy = None;
+                self.music_ui.confirm = None;
+                self.music_ui.editing = None;
+                self.music_ui.status = None;
+                self.music_ui.saved_at = None;
+                self.music_ui.waves = Default::default();
                 self.music_ui.cue = p.cues.first().map(|c| c.id.clone());
                 self.music_ui.params = p.parameters.iter().map(|q| (q.id.clone(), q.default)).collect();
                 self.music_ui.sel = Sel::Project;
                 self.music_ui.lanes.clear();
                 self.music_ui.analysis = None;
+                self.music_ui.loaded_root = Some(root);
                 self.music_ui.project = Some(p);
                 self.music_revalidate();
             }
@@ -233,13 +257,22 @@ impl StudioApp {
 
     /// Change the open project, save it, re-check it and update the preview mix.
     pub(super) fn music_edit(&mut self, f: impl FnOnce(&mut MusicProject)) {
+        let Some(root) = self.music_root() else { return };
         let Some(p) = self.music_ui.project.as_mut() else { return };
+        let cue = self.music_ui.cue.as_deref();
+        let previous = waveforms::bindings(p, cue);
         f(p);
-        if let Some(root) = self.music_root() {
-            match music::save(&root, self.music_ui.project.as_ref().unwrap()) {
-                Ok(_) => self.music_ui.saved_at = Some(Instant::now()),
-                Err(e) => self.music_say(format!("not saved: {e:#}"), ERR),
-            }
+        let changed = previous != waveforms::bindings(p, cue);
+        self.music_ui.revision = Default::default();
+        self.music_ui.preview_request.cancel();
+        self.music_ui.saved_at = None;
+        match music::save(&root, p) {
+            Ok(_) => self.music_ui.saved_at = Some(Instant::now()),
+            Err(e) => self.music_say(format!("not saved: {e:#}"), ERR),
+        }
+        if changed {
+            self.music_stop();
+            self.music_ui.waves.refresh();
         }
         self.music_revalidate();
         self.music_push_gains();
@@ -275,6 +308,7 @@ impl StudioApp {
                     c.layers.push(music::Layer::new("main", "other", 0.0, 1.0));
                     p.cues.push(c);
                 });
+                self.music_stop();
                 self.music_ui.cue = Some(id.clone());
                 self.music_ui.sel = Sel::Cue(id);
             }
@@ -512,32 +546,57 @@ impl StudioApp {
         self.music_ui.sel = Sel::Project;
     }
 
-    fn music_begin_text(&mut self, t: TextTarget, initial: &str, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        self.music_ui.editing = Some(t);
-        let init = initial.to_owned();
-        self.music_ui.text.update(cx, |i, _| i.text = init);
-        let f = self.music_ui.text.read(cx).focus_handle();
-        window.focus(&f, cx);
+    fn music_begin_text(&mut self, target: TextTarget, initial: &str, w: &mut gpui::Window, cx: &mut Context<Self>) {
+        // Each form owns its input and its window. A delayed cancel or submit
+        // from an earlier form must not close a new one, even for the same cue.
+        let field = cx.new(|cx| {
+            let mut input = TextInput::new(cx, "", false);
+            input.text = initial.to_owned();
+            input
+        });
+        cx.subscribe_in(&field, w, |s, field, event: &InputEvent, w, cx| {
+            if s.tab != super::Tab::Music || !w.is_window_active()
+                || !field.read(cx).focus_handle().is_focused(w) || field.read(cx).composition_pending()
+            {
+                return;
+            }
+            s.music_sync_session(cx);
+            if field.entity_id() != s.music_ui.text.entity_id() {
+                return;
+            }
+            match event {
+                InputEvent::Submit(value) => s.music_close_text(Some(value.trim().to_owned()), w, cx),
+                InputEvent::Cancel => s.music_close_text(None, w, cx),
+                _ => {}
+            }
+        }).detach();
+        self.music_ui.editing = Some(target);
+        self.music_ui.text = field;
+        w.focus(&self.music_ui.text.read(cx).focus_handle(), cx);
+    }
+
+    fn music_close_text(&mut self, value: Option<String>, w: &mut gpui::Window, cx: &mut Context<Self>) {
+        let Some(target) = self.music_ui.editing.take() else { return };
+        self.music_ui.text.update(cx, |input, _| { let _ = input.take(); });
+        if let Some(value) = value {
+            self.music_apply_text(target, value, cx);
+        }
+        // A focused handle may outlive its element. Without this handoff,
+        // the next Tab targets a removed field and never reaches the mix.
+        if self.tab == super::Tab::Music && w.is_window_active()
+            && (!self.editor_visible() || self.editor_unobstructed())
+        {
+            let ui = &self.music_ui;
+            let has_mix = ui.cue.as_deref().and_then(|id| ui.project.as_ref()?.cue(id)).is_some();
+            w.focus(if has_mix { &ui.focus } else { &self.focus }, cx);
+        }
+        cx.notify();
     }
 
     // ------------------------------------------------------------------ waveforms
 
-    fn music_ensure_peaks(&mut self, cx: &mut Context<Self>) {
-        let (Some(root), Some(p)) = (self.music_root(), self.music_ui.project.as_ref()) else { return };
-        let files: Vec<String> = p.files().into_iter().filter(|f| !self.music_ui.peaks.contains_key(f) && !self.music_ui.peaks_loading.contains(f) && root.join(f).is_file()).collect();
-        for f in files {
-            self.music_ui.peaks_loading.insert(f.clone());
-            let (r2, f2) = (root.clone(), f.clone());
-            self.music_bg("", async move { tokio::task::spawn_blocking(move || mb::peaks(&r2, &f2)).await? }, cx, move |app, peaks, _| {
-                app.music_ui.peaks_loading.remove(&f);
-                app.music_ui.peaks.insert(f, peaks);
-            });
-        }
-    }
-
     fn music_forget_peaks(&mut self, rel: &str) {
-        self.music_ui.peaks.remove(rel);
-        self.music_ui.peaks_loading.remove(rel);
+        self.music_ui.waves.forget(rel);
     }
 
     // ------------------------------------------------------------------ preview
@@ -557,7 +616,9 @@ impl StudioApp {
         }
     }
 
-    fn music_stop(&mut self) {
+    pub(in crate::app) fn music_stop(&mut self) {
+        self.music_ui.preview_request.cancel();
+        self.music_ui.playback = None;
         if let Some(pl) = self.music_ui.player.as_mut() {
             pl.stop();
         }
@@ -565,33 +626,52 @@ impl StudioApp {
     }
 
     pub(super) fn music_toggle_play(&mut self, cx: &mut Context<Self>) {
-        if self.music_ui.playing.is_some() {
+        if self.music_ui.playing.is_some() || self.music_ui.preview_request.active() {
             self.music_stop();
             return;
         }
         let (Some(root), Some(p), Some(cue)) = (self.music_root(), self.music_ui.project.clone(), self.music_ui.cue.clone()) else { return };
         let looped = p.cue(&cue).map(|c| c.looped).unwrap_or(true);
+        let request = self.music_ui.preview_request.start();
         let c2 = cue.clone();
-        self.music_bg("loading stems…", async move { tokio::task::spawn_blocking(move || mb::load_mix(&root, &p, &c2)).await? }, cx, move |app, mixbuf, cx| {
-            if app.music_ui.player.is_none() {
-                match studio_media::player::MixPlayer::new() {
-                    Ok(pl) => app.music_ui.player = Some(pl),
+        let load = self.backend.rt.spawn_blocking(move || waveforms::load(&root, &p, &c2));
+        cx.spawn(async move |this, cx| {
+            let result = load.await.unwrap_or_else(|e| Err(anyhow::anyhow!("loading stems failed: {e}")));
+            let _ = this.update(cx, |app, cx| {
+                if !app.music_ui.preview_request.finish(&request) { return; }
+                cx.notify();
+                if app.tab != super::Tab::Music || app.palette_open || app.music_session().is_none()
+                    || app.music_ui.cue.as_ref() != Some(&cue) {
+                    return;
+                }
+                let (mixbuf, playback) = match result {
+                    Ok(ready) => ready,
                     Err(e) => {
                         app.music_say(format!("preview unavailable: {e:#}"), WARN);
                         return;
                     }
+                };
+                if app.music_ui.player.is_none() {
+                    match studio_media::player::MixPlayer::new() {
+                        Ok(pl) => app.music_ui.player = Some(pl),
+                        Err(e) => {
+                            app.music_say(format!("preview unavailable: {e:#}"), WARN);
+                            return;
+                        }
+                    }
                 }
-            }
-            app.music_ui.playing = Some(cue);
-            let gains = app.music_gains();
-            if let Some(pl) = app.music_ui.player.as_mut() {
-                if let Err(e) = pl.play(mixbuf, &gains, looped) {
-                    app.music_say(format!("{e:#}"), ERR);
-                    app.music_ui.playing = None;
+                let gains = app.music_gains();
+                if let Some(pl) = app.music_ui.player.as_mut() {
+                    if let Err(e) = pl.play(mixbuf, &gains, looped) {
+                        app.music_say(format!("{e:#}"), ERR);
+                        return;
+                    }
+                    app.music_ui.playing = Some(cue);
+                    app.music_ui.playback = Some(playback);
                 }
-            }
-            app.music_ensure_ticker(cx);
-        });
+                app.music_ensure_ticker(cx);
+            });
+        }).detach();
     }
 
     fn music_position(&self) -> Option<f64> {
@@ -610,13 +690,16 @@ impl StudioApp {
             cx.background_executor().timer(Duration::from_millis(100)).await;
             let alive = this
                 .update(cx, |app, cx| {
+                    app.music_sync_session(cx);
                     if app.tab != super::Tab::Music {
+                        app.music_stop();
                         app.music_ui.ticking = false;
                         return false;
                     }
                     if app.music_ui.playing.is_some() && !app.music_ui.player.as_ref().is_some_and(|p| p.is_playing()) {
-                        app.music_ui.playing = None; // one-shot cue ended
+                        app.music_stop(); // one-shot cue ended
                     }
+                    app.music_ensure_peaks(cx);
                     app.music_live_poll(false, cx);
                     // redraw only for the moving playhead; live results and jobs notify themselves
                     if app.music_ui.playing.is_some() {
@@ -783,10 +866,13 @@ impl StudioApp {
     }
 
     pub(super) fn music_pick_files(&mut self, cx: &mut Context<Self>) {
+        let revision = self.music_ui.revision.receipt();
+        let cue = self.music_ui.cue.clone();
         let rx = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Import stems (WAV / OGG / MP3 / FLAC)".into()) });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await {
                 let _ = this.update(cx, |app, cx| {
+                    if !app.music_ui.revision.accepts(&revision) || app.music_ui.cue != cue || app.tab != super::Tab::Music { return; }
                     app.music_import(paths, cx);
                     cx.notify();
                 });
@@ -810,21 +896,19 @@ impl StudioApp {
 
     pub(super) fn music_relink(&mut self) {
         let Some(root) = self.music_root() else { return };
-        let mut changes = vec![];
-        if let Some(p) = self.music_ui.project.as_mut() {
-            changes = music::relink(&root, p);
-        }
+        let Some(mut p) = self.music_ui.project.clone() else { return };
+        let changes = music::relink(&root, &mut p);
         if changes.is_empty() {
             self.music_say("nothing to relink — every file is where the project expects it (or wasn't found under Assets/)", MUTED);
         } else {
             let n = changes.len();
-            self.music_edit(|_| {});
+            self.music_edit(move |old| *old = p);
             self.music_say(format!("relinked {n} file(s)"), OK);
         }
     }
 
     pub(super) fn music_build(&mut self, force: bool, cx: &mut Context<Self>) {
-        let (Some(s), Some(p)) = (self.backend.studio(), self.music_ui.project.clone()) else { return };
+        let (Some(s), Some(p)) = (self.music_session(), self.music_ui.project.clone()) else { return };
         let name = p.name.clone();
         self.music_bg("building into Unity…", async move { s.music_build(&name, force).await }, cx, |app, r, _| {
             if r["needsForce"].as_bool() == Some(true) {
@@ -858,13 +942,15 @@ impl StudioApp {
         if ui.live_in_flight || (!force && ui.live_last.is_some_and(|t| t.elapsed() < Duration::from_millis(every))) {
             return;
         }
-        let Some(s) = self.backend.studio() else { return };
+        let Some(s) = self.music_session() else { return };
+        let owner = Arc::downgrade(&s);
         self.music_ui.live_in_flight = true;
         self.music_ui.live_last = Some(Instant::now());
         let handle = self.backend.rt.spawn(async move { s.music_live("status", serde_json::json!({})).await });
         cx.spawn(async move |this, cx| {
             let r = handle.await.unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
             let _ = this.update(cx, |app, cx| {
+                if !app.music_session().is_some_and(|s| owner.ptr_eq(&Arc::downgrade(&s))) { return; }
                 app.music_ui.live_in_flight = false;
                 match r {
                     Ok(st) => {
@@ -883,7 +969,7 @@ impl StudioApp {
     }
 
     pub(super) fn music_live_send(&mut self, action: &'static str, args: serde_json::Value, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
+        let Some(s) = self.music_session() else { return };
         self.music_bg("", async move { s.music_live(action, args).await }, cx, |app, st, _| {
             app.music_ui.live = Some(st);
         });
@@ -892,6 +978,7 @@ impl StudioApp {
 
 impl StudioApp {
     pub(super) fn music_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        self.music_sync_session(cx);
         self.music_ensure_ticker(cx);
         let projects = self.music_projects();
         self.music_ensure_peaks(cx);

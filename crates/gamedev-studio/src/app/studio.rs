@@ -1,4 +1,10 @@
 //! Project controls, request composer and workflow views.
+mod confirmation;
+pub(super) mod request_preview;
+pub(in crate::app) use confirmation::Confirmation;
+pub(super) mod patch;
+pub(super) mod tasks;
+pub(super) use patch::PatchPages;
 use super::*;
 use crate::icons::Icon;
 use workflow::Filter as RunFilter;
@@ -19,7 +25,137 @@ fn command(id: &'static str, label: impl Into<SharedString>, cmd: palette::Cmd, 
     button(id, label, MUTED).on_click(cx.listener(move |this, _, _, cx| this.run_cmd(cmd.clone(), cx)))
 }
 
+pub(super) fn request_image_path(path: &std::path::Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default();
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "tga" | "psd" | "gif" | "bmp"
+    )
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ReferenceUse {
+    Request,
+    Forge,
+}
+
 impl StudioApp {
+    pub(super) fn request_image_button(
+        &self,
+        reference_use: ReferenceUse,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
+        let owner = self
+            .backend
+            .studio()
+            .filter(|owner| self.workspace_ui.owns_draft(owner))?;
+        let owner = Arc::downgrade(&owner);
+        let keyboard_owner = owner.clone();
+        let picking = self.workspace_ui.request_image_picker.is_some();
+        let label = if picking { "Choosing images…" } else { "Add images" };
+        let (id, tooltip) = match reference_use {
+            ReferenceUse::Request => ("pick-request-images", "Choose reference images to include with this request"),
+            ReferenceUse::Forge => ("pick-forge-images", "Choose reference images to guide asset generation"),
+        };
+        Some(
+            button(id, label, MUTED)
+                .tab_index(0)
+                .focus(|style| style.border_color(rgb(TEXT)))
+                .tooltip(super::perf::tip(tooltip))
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    app.pick_request_images(&owner, window, cx);
+                }))
+                .on_key_down(cx.listener(move |app, event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "enter"
+                        && event.keystroke.modifiers == Default::default()
+                        && !event.prefer_character_input
+                        && window.pending_input().is_none()
+                    {
+                        cx.stop_propagation();
+                        if !event.is_held {
+                            app.pick_request_images(&keyboard_owner, window, cx);
+                        }
+                    }
+                })),
+        )
+    }
+
+    fn pick_request_images(
+        &mut self,
+        expected_owner: &std::sync::Weak<studio_core::engine::Studio>,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !window.is_window_active()
+            || cx.active_window() != Some(window.window_handle())
+            || window.pending_input().is_some()
+            || self.workspace_ui.request_image_picker.is_some()
+            || (self.editor_visible() && !self.editor_unobstructed())
+        {
+            return;
+        }
+        let Some(studio) = self.backend.studio().filter(|s| self.workspace_ui.owns_draft(s))
+        else {
+            return;
+        };
+        let owner = Arc::downgrade(&studio);
+        if !expected_owner.ptr_eq(&owner) {
+            return;
+        }
+        let picker = Arc::new(());
+        self.workspace_ui.request_image_picker = Some(picker.clone());
+        let result = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Add reference images".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = result.await;
+            let _ = this.update(cx, move |app, cx| {
+                if !app
+                    .workspace_ui
+                    .request_image_picker
+                    .as_ref()
+                    .is_some_and(|active| Arc::ptr_eq(active, &picker))
+                {
+                    return;
+                }
+                app.workspace_ui.request_image_picker = None;
+                cx.notify();
+                if !app.backend.studio().is_some_and(|s| {
+                    owner.ptr_eq(&Arc::downgrade(&s)) && app.workspace_ui.owns_draft(&s)
+                }) {
+                    return;
+                }
+                match result {
+                    Ok(Ok(Some(paths))) => {
+                        let mut ignored = 0;
+                        for path in paths {
+                            if !request_image_path(&path) {
+                                ignored += 1;
+                            } else if !app.attachments.contains(&path) {
+                                app.attachments.push(path);
+                            }
+                        }
+                        if ignored > 0 {
+                            app.backend.log(Level::Warn, "request", format!(
+                                "{ignored} selected file(s) were skipped. Choose PNG, JPEG, WebP, TGA, PSD, GIF or BMP."
+                            ));
+                        }
+                    }
+                    Ok(Ok(None)) => {}
+                    _ => app.backend.log(Level::Warn, "request", "Could not open the image chooser."),
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub(super) fn top_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         use palette::Cmd;
         let project = self.workspace_switcher(cx);
@@ -65,6 +201,120 @@ impl StudioApp {
             })
     }
 
+    pub(super) fn request_references(&self, inline_preview: bool, reference_use: ReferenceUse, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let studio = self.backend.studio()?;
+        if self.attachments.is_empty() || !self.workspace_ui.owns_draft(&studio) {
+            return None;
+        }
+
+        let mut owner = workspace::draft_owner::Owner::default();
+        owner.bind(Some(&studio));
+        let owner = std::rc::Rc::new(owner);
+        let count = self.attachments.len();
+        let (list_id, preview_id, remove_id) = match reference_use {
+            ReferenceUse::Request => ("request-references", "preview-request-reference", "remove-request-reference"),
+            ReferenceUse::Forge => ("forge-references", "preview-forge-reference", "remove-forge-reference"),
+        };
+        let cards = self.attachments.iter().enumerate().map(|(i, path)| {
+            let relative = path.strip_prefix(&studio.paths.root).unwrap_or(path);
+            let file = relative
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let folder = relative
+                .parent()
+                .and_then(std::path::Path::file_name)
+                .map(|name| name.to_string_lossy().into_owned());
+            let remove_tip = format!("Remove {}", relative.display());
+            let preview_tip = format!("Preview {}", relative.display());
+            let path = path.clone();
+            let owner = owner.clone();
+            let preview_path = path.clone();
+            let preview_owner = owner.clone();
+            let keyboard_path = path.clone();
+            let keyboard_owner = owner.clone();
+            div()
+                .flex()
+                .flex_none()
+                .w_full()
+                .items_center()
+                .gap_1()
+                .rounded_md()
+                .px_2()
+                .border_1()
+                .border_color(rgb(BORDER))
+                .bg(rgb(PANEL))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .child(div().truncate().child(file))
+                        .when_some(folder, |d, folder| d.child(hint(folder).truncate())),
+                )
+                .child(
+                    button((preview_id, i as u64), "Preview", MUTED)
+                        .tab_index(0)
+                        .focus(|style| style.border_color(rgb(TEXT)))
+                        .tooltip(super::perf::tip(preview_tip))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.select_request_preview(&preview_owner, preview_path.clone(), cx);
+                        }))
+                        .on_key_down(cx.listener(move |app, event: &gpui::KeyDownEvent, window, cx| {
+                            if event.keystroke.key == "enter"
+                                && event.keystroke.modifiers == Default::default()
+                                && !event.prefer_character_input
+                                && window.pending_input().is_none()
+                            {
+                                cx.stop_propagation();
+                                if !event.is_held {
+                                    app.select_request_preview(&keyboard_owner, keyboard_path.clone(), cx);
+                                }
+                            }
+                        })),
+                )
+                .child(
+                    button((remove_id, i as u64), "×", MUTED)
+                        .tooltip(super::perf::tip(remove_tip))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let active = this.backend.studio();
+                            if owner.owns(active.as_ref())
+                                && active.as_ref().is_some_and(|s| this.workspace_ui.owns_draft(s))
+                            {
+                                this.attachments.retain(|p| p != &path);
+                                this.close_request_preview_for(&path, cx);
+                                cx.notify();
+                            }
+                        })),
+                )
+        });
+        let disclosure = match (reference_use, count) {
+            (ReferenceUse::Request, 1) => "1 image will be sent with this request".to_owned(),
+            (ReferenceUse::Request, n) => format!("{n} images will be sent with this request"),
+            (ReferenceUse::Forge, 1) => "1 reference image selected".to_owned(),
+            (ReferenceUse::Forge, n) => format!("{n} reference images selected"),
+        };
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .min_w_0()
+                .child(hint(disclosure))
+                .child(
+                    div()
+                        .id(list_id)
+                        .min_w_0()
+                        .max_h(px(90.))
+                        .overflow_y_scroll()
+                        .child(div().flex().flex_col().gap_1().children(cards)),
+                )
+                .children(inline_preview.then(|| self.request_preview_panel(cx)).flatten()),
+        )
+    }
+
     pub(super) fn composer(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         use palette::Cmd;
         if self.backend.studio().is_none() {
@@ -79,7 +329,7 @@ impl StudioApp {
         }
         let mic = self.mic_button(cx);
         let manual = !self.nav.modules.steps().is_empty();
-        let mut form = card().border_color(rgb(0x375553))
+        let form = card().border_color(rgb(0x375553))
             .child(div().flex().items_center().flex_wrap().gap_2()
                 .child(Icon::Plan.draw(ACCENT, 18.))
                 .child(title("New request"))
@@ -92,24 +342,20 @@ impl StudioApp {
                     (!note.is_empty()).then(|| hint(format!("{} · {}", meta.label, note)))
                 })))
             .child(self.prompt.clone());
-        if !self.attachments.is_empty() {
-            form = form.child(div().flex().flex_wrap().gap_1().children(self.attachments.iter().enumerate().map(|(i, path)| {
-                let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                let path = path.clone();
-                button(("ref", i as u64), format!("{file}  ×"), ACCENT).on_click(cx.listener(move |this, _, _, cx| {
-                    this.attachments.retain(|p| *p != path);
-                    cx.notify();
-                }))
-            })));
-        }
+        let form = form.children(self.request_references(true, ReferenceUse::Request, cx));
         form.child(div().flex().flex_wrap().items_center().gap_2()
             .child(primary("send", if manual { "Plan workflow" } else { "Start request" }, ACCENT).on_click(cx.listener(|this, _, _, cx| this.run_cmd(Cmd::Send, cx))))
             .when(!manual && self.attachments.is_empty(), |d| d.child(command("quick", "Quick edit", Cmd::QuickEdit, cx)))
+            .children(self.request_image_button(ReferenceUse::Request, cx))
             .child(command("queue", "Save to backlog", Cmd::Enqueue, cx))
+            .when_some(self.local_request_ticket(cx), |d, ticket| {
+                d.child(command("save-local-draft", "Save draft", Cmd::SaveLocalDraft(ticket), cx)
+                    .tooltip(super::perf::tip("Save text and module notes on this computer")))
+            })
             .child(div().flex_1()).child(mic))
             .child(hint(if manual { "Select a step to edit its instructions. Move it earlier with ← or remove it with ×." } else if self.attachments.is_empty() {
                 "AI chooses relevant modules. Quick edit skips planning. Drop images here for reference."
-            } else { "Images are included with your request. Click a filename to remove it." }))
+            } else { "Use the remove button on an image to leave it out of the request." }))
     }
 
     pub(super) fn project_actions(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -134,7 +380,7 @@ impl StudioApp {
         let remote=crate::backend::film::cloud_state(&s,id);
         let mut header=div().flex().flex_wrap().gap_2().items_center().child(
             button(SharedString::from(format!("movie-panel-{id}")),if open{"Close composer"}else{"Film devlog…"},ACCENT)
-            .on_click(cx.listener(move|this,_,_,cx|{
+            .on_click(self.workflow_click(cx,move|this,_,cx|{
                 this.nav.confirm_workflow=None;
                 this.nav.film_sources.clear();
                 this.nav.film_focus.clear();
@@ -162,20 +408,20 @@ impl StudioApp {
         let mut row=div().flex().flex_wrap().gap_2().items_center();
         for (i,(_,label,_)) in lengths.iter().enumerate(){
             row=row.child(button(SharedString::from(format!("movie-time-{i}")),*label,if self.nav.film_length==i{ACCENT}else{MUTED})
-                .on_click(cx.listener(move|this,_,_,cx|{this.nav.film_length=i;this.nav.confirm_workflow=None;cx.notify();})));
+                .on_click(self.workflow_click(cx,move|this,_,cx|{this.nav.film_length=i;this.nav.confirm_workflow=None;cx.notify();})));
         }
         panel=panel.child(row);
         let mut row=div().flex().flex_wrap().gap_2().items_center().child(hint("Generated visuals"));
         for (i,(_,label)) in styles.iter().enumerate(){
             row=row.child(button(SharedString::from(format!("movie-art-{i}")),*label,if self.nav.film_style==i{ACCENT}else{MUTED})
-                .on_click(cx.listener(move|this,_,_,cx|{this.nav.film_style=i;this.nav.confirm_workflow=None;cx.notify();})));
+                .on_click(self.workflow_click(cx,move|this,_,cx|{this.nav.film_style=i;this.nav.confirm_workflow=None;cx.notify();})));
         }
         panel=panel.child(row);
         let voices=[("auto","Auto"),("liam","Liam · energetic"),("laura","Laura · playful"),("alice","Alice · clear"),("george","George · warm")];
         let mut row=div().flex().flex_wrap().gap_2().items_center().child(hint("ElevenLabs v4"));
         for (i,(_,label)) in voices.iter().enumerate(){
             row=row.child(button(SharedString::from(format!("movie-narrator-{i}")),*label,if self.nav.film_narrator==i{ACCENT}else{MUTED})
-                .on_click(cx.listener(move|this,_,_,cx|{this.nav.film_narrator=i;this.nav.confirm_workflow=None;cx.notify();})));
+                .on_click(self.workflow_click(cx,move|this,_,cx|{this.nav.film_narrator=i;this.nav.confirm_workflow=None;cx.notify();})));
         }
         panel=panel.child(row).child(hint("Auto matches the narrator to the cut. Delivery changes with the story."))
             .child(hint("Select workflows. Open Tasks to focus on particular changes."));
@@ -194,19 +440,19 @@ impl StudioApp {
             }
             if k==id{row=row.child(hint("Included"))}else{
                 row=row.child(button(SharedString::from(format!("movie-add-{i}")),if enabled{"Remove"}else{"Add"},if enabled{ACCENT}else{MUTED})
-                    .on_click(cx.listener(move|this,_,_,cx|{
+                    .on_click(self.workflow_click(cx,move|this,_,cx|{
                         if enabled{this.nav.film_sources.remove(&key);}else{this.nav.film_sources.insert(key.clone(),Default::default());}
                         this.nav.confirm_workflow=None;cx.notify();
                     })));
             }
             let label=chosen.filter(|v|!v.is_empty()).map(|v|format!("{} selected",v.len())).unwrap_or_else(||if enabled{"All tasks".into()}else{"Tasks".into()});
             row=row.child(button(SharedString::from(format!("movie-tasks-{i}")),label,MUTED)
-                .on_click(cx.listener(move|this,_,_,cx|{this.nav.film_focus=if current{String::new()}else{focus.clone()};cx.notify();}))).child(hint(title));
+                .on_click(self.workflow_click(cx,move|this,_,cx|{this.nav.film_focus=if current{String::new()}else{focus.clone()};cx.notify();}))).child(hint(title));
             panel=panel.child(row);
             if current {
                 let mut steps=div().flex().flex_wrap().gap_2().pl_3();
                 let all=k.clone();
-                steps=steps.child(button("movie-all","Include all",ACCENT).on_click(cx.listener(move|this,_,_,cx|{
+                steps=steps.child(button("movie-all","Include all",ACCENT).on_click(self.workflow_click(cx,move|this,_,cx|{
                     this.nav.film_sources.insert(all.clone(),Default::default());this.nav.confirm_workflow=None;cx.notify();
                 })));
                 for (j,(tid,label)) in nodes.into_iter().enumerate(){
@@ -214,7 +460,7 @@ impl StudioApp {
                     let picked=chosen.is_some_and(|v|v.contains(&tid));
                     let text=format!("{} {}",if picked{"✓"}else{"+"},label);
                     steps=steps.child(button(SharedString::from(format!("movie-step-{j}")),text,if picked{ACCENT}else{MUTED})
-                        .on_click(cx.listener(move|this,_,_,cx|{
+                        .on_click(self.workflow_click(cx,move|this,_,cx|{
                             let ids=this.nav.film_sources.entry(key.clone()).or_default();
                             if !ids.insert(tid.clone()){ids.remove(&tid);}
                             this.nav.confirm_workflow=None;cx.notify();
@@ -228,7 +474,7 @@ impl StudioApp {
         let mut row=div().flex().items_center().flex_wrap().gap_2();
         for (remote,label) in [(false,"This desktop"),(true,"Cloud")]{
             row=row.child(button(SharedString::from(format!("movie-on-{remote}")),label,if cloud==remote{ACCENT}else{MUTED})
-                .on_click(cx.listener(move|this,_,_,cx|{this.nav.film_cloud=remote;this.nav.confirm_workflow=None;cx.notify();})));
+                .on_click(self.workflow_click(cx,move|this,_,cx|{this.nav.film_cloud=remote;this.nav.confirm_workflow=None;cx.notify();})));
         }
         panel=panel.child(row.child(hint(format!("{} workflows · {count} tasks",plan.len()))));
         if cloud&&!connected{return panel.child(hint("Connect the project to submit this cloud render."))}
@@ -236,21 +482,24 @@ impl StudioApp {
         let include=!self.nav.film_without_media;
         panel=panel.child(div().flex().flex_wrap().items_center().gap_2().child(
             button("movie-unity",if include{"✓ Unity & game assets"}else{"Use Unity & game assets"},if include{ACCENT}else{MUTED})
-                .on_click(cx.listener(move|this,_,_,cx|{this.nav.film_without_media=include;this.nav.confirm_workflow=None;cx.notify();})))
+                .on_click(self.workflow_click(cx,move|this,_,cx|{this.nav.film_without_media=include;this.nav.confirm_workflow=None;cx.notify();})))
             .child(hint("Play the feature in Unity before rendering to capture the Game view. Otherwise MAGS looks for saved playtests and relevant art.")));
         let opts=serde_json::json!({"length":length,"style":styles[self.nav.film_style].0,"sources":plan,"unity":include,"narrator":voices[self.nav.film_narrator].0});
         let film=if cloud{remote}else{local};
         if matches!(film["state"].as_str(),Some("submitting"|"queued"|"rendering")){return panel}
-        let video_confirm=self.nav.confirm_workflow.as_ref()==Some(&(format!("film:{id}"),false));
+        let previous=film["id"].as_str().unwrap_or("").to_owned();
+        let review=Confirmation::Film { idea:id.into(), previous:previous.clone(), options:opts.clone(), count, cloud };
+        let video_confirm=self.nav.confirm_workflow.as_deref()==Some(&review);
         let mut row=div().flex().items_center().flex_wrap().gap_2();
         {
             let mode="narrate";
             let label=if video_confirm{"Confirm ElevenLabs credits"}else{"Render with ElevenLabs v4…"};
-            let target=id.to_owned();let previous=film["id"].as_str().unwrap_or("").to_owned();let options=opts.clone();
+            let target=id.to_owned();let options=opts;
             row=row.child(button(SharedString::from(format!("film-{mode}-{id}")),label,ACCENT)
-                .on_click(cx.listener(move|this,_,_,cx|{
-                    if !video_confirm {this.nav.confirm_workflow=Some((format!("film:{target}"),false));}
-                    else if let Some(s)=this.backend.studio(){
+                .on_click(self.workflow_click(cx,move|this,s,cx|{
+                    if this.nav.film_anchor!=target || this.nav.film_cloud!=cloud {return}
+                    if !video_confirm {this.nav.confirm_workflow=Some(Arc::new(review.clone()));}
+                    else {
                         this.nav.confirm_workflow=None;
                         this.backend.film(s,target.clone(),crate::backend::film::fresh(&target),mode.into(),previous.clone(),options.clone(),cloud);
                     }
@@ -259,7 +508,7 @@ impl StudioApp {
         }
         if cloud {panel=panel.child(hint("Selected notes and included media sync privately. Once queued, the movie can finish offline."))}
         if video_confirm {row=row.child(hint(format!("Send up to {limit} characters to ElevenLabs v4, including delivery cues. Voice credits apply.")))
-            .child(button("movie-back","Back",MUTED).on_click(cx.listener(|this,_,_,cx|{this.nav.confirm_workflow=None;cx.notify();})))}
+            .child(button("movie-back","Back",MUTED).on_click(self.workflow_click(cx,|this,_,cx|{this.nav.confirm_workflow=None;cx.notify();})))}
         panel.child(row)
     }
 
@@ -307,8 +556,8 @@ impl StudioApp {
         let remove=!active && v.gate!=Some(studio_core::blueprint::GateState::AwaitingApproval);
         let can_end=remove && (!v.nodes.is_empty() || v.gate==Some(studio_core::blueprint::GateState::Rejected) || status.label=="Failed")
             || !remove && matches!(v.gate,Some(studio_core::blueprint::GateState::Approved|studio_core::blueprint::GateState::AwaitingApproval));
-        let confirming=self.nav.confirm_workflow.as_ref()==Some(&(end_id.clone(),remove));
-        let retry_id = id.to_owned();
+        let end=Confirmation::End {idea:end_id.clone(),remove};
+        let confirming=self.nav.confirm_workflow.as_deref()==Some(&end);
         let blocked = status.label == "Merge blocked" && done == total && total > 0;
         let repair = blocked && !held && self.backend.studio().is_some_and(|s| s.repair_view(id).is_ok());
         let check_id = id.to_owned();
@@ -320,40 +569,34 @@ impl StudioApp {
             .child(self.film_controls(id,cx))
             .when(held || active && v.gate==Some(studio_core::blueprint::GateState::Approved), |d|d.child(
                 button(SharedString::from(format!("pause-{id}")), if held {"Resume workflow"} else {"Pause workflow"}, ACCENT)
-                .on_click(cx.listener(move|this,_,_,cx|{
-                    if let Some(s)=this.backend.studio(){this.backend.spawn("workflow",s.set_paused(pause_id.clone(),None,!held));}
+                .on_click(self.workflow_click(cx,move|this,s,cx|{
+                    if s.db.manually_paused(&pause_id,None).ok()==Some(held) {
+                        this.backend.spawn("workflow",s.set_paused(pause_id.clone(),None,!held));
+                    }
                     cx.notify();
                 }))))
             .when(can_end,|d|d.child(button(SharedString::from(format!("end-{id}")),
                 match (confirming,remove) {(true,true)=>"Confirm delete from history",(true,false)=>"Confirm cancel",(false,true)=>"Delete",(false,false)=>"Cancel workflow"}, ERR)
-                .on_click(cx.listener(move|this,_,_,cx|{
+                .on_click(self.workflow_click(cx,move|this,s,cx|{
                     if confirming {
-                        if let Some(s)=this.backend.studio(){this.backend.spawn("workflow",s.end_workflow(end_id.clone(),remove));}
                         this.nav.confirm_workflow=None;
-                    } else {this.nav.confirm_workflow=Some((end_id.clone(),remove));}
+                        this.backend.spawn("workflow",s.end_workflow(end_id.clone(),remove));
+                    } else {this.nav.confirm_workflow=Some(Arc::new(end.clone()));}
                     cx.notify();
                 }))))
             .when(confirming,|d|d.child(hint("Project files and commits are kept."))
-                .child(button(SharedString::from(format!("keep-{id}")),"Keep",MUTED).on_click(cx.listener(|this,_,_,cx|{this.nav.confirm_workflow=None;cx.notify();}))))
+                .child(button(SharedString::from(format!("keep-{id}")),"Keep",MUTED).on_click(self.workflow_click(cx,|this,_,cx|{this.nav.confirm_workflow=None;cx.notify();}))))
             .when(blocked && !held && !repair, |d| d.child(
                 button(SharedString::from(format!("check-merge-{id}")), "Recheck merge", ACCENT)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(studio) = this.backend.studio() {
-                            if let Ok(plan) = studio.repair_view(&check_id) {
-                                this.backend.spawn("merge recovery",studio.repair_command(check_id.clone(),"repair-recheck".into(),plan.digest(),String::new(),None));
-                            } else {
-                                studio.rerun_merge_queue(check_id.clone());
-                            }
+                    .on_click(self.workflow_click(cx,move |this, studio, cx| {
+                        if let Ok(plan) = studio.repair_view(&check_id) {
+                            this.backend.spawn("merge recovery",studio.repair_command(check_id.clone(),"repair-recheck".into(),plan.digest(),String::new(),None));
+                        } else {
+                            studio.rerun_merge_queue(check_id.clone());
                         }
                         cx.notify();
                     }))))
-            .when(status.retry, |d| d.child(button(SharedString::from(format!("retry-{id}")), "Retry failed tasks", ACCENT)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(studio) = this.backend.studio() {
-                        this.backend.spawn("retry", studio.retry_failed(retry_id.clone()));
-                    }
-                    cx.notify();
-                }))))
+            .when(status.retry, |d| d.child(tasks::retry::open(self,id,cx)))
             .when(v.nodes.iter().any(|n| n.status == TaskStatus::AwaitingReview), |d| {
                 d.child(button(SharedString::from(format!("review-{id}")), "Review", ACCENT)
                     .on_click(cx.listener(|this, _, _, cx| { this.go_tab(Tab::Review); cx.notify(); })))
@@ -366,6 +609,7 @@ impl StudioApp {
                     cx.notify();
                 })))));
         row.child(controls).when(repair, |d| d.child(self.recovery_card(id, cx)))
+            .when_some(tasks::retry::panel(self,id,status.retry,cx), |d,review|d.child(review))
     }
 
     fn recovery_card(&self, id: &str, cx: &mut Context<Self>) -> gpui::Div {
@@ -388,9 +632,9 @@ impl StudioApp {
             let (workflow, hash) = (id.to_string(), digest.clone());
             let key = SharedString::from(format!("{op}-{workflow}"));
             let control = if main { primary(key,label,ACCENT) } else { button(key,label,MUTED) };
-            control.on_click(cx.listener(move |this, _, _, cx| {
+            control.on_click(self.workflow_click(cx,move |this, owner, cx| {
                 if this.nav.repair_pending.get(&workflow).is_some_and(|(_,p)| p.upgrade().is_some()) { return }
-                let Some(owner) = this.backend.studio() else { return };
+                if op=="repair-apply" && this.nav.repair_confirm.as_ref()!=Some(&(workflow.clone(),hash.clone())) {return}
                 let note=if op=="draft-feedback" {
                     let Some((_,_,input))=this.nav.repair_note.as_ref().filter(|(k,d,_)|k==&workflow&&d==&hash) else{return};
                     let note=input.read(cx).text.trim().to_owned();
@@ -502,7 +746,7 @@ impl StudioApp {
             let files=if reviewing && !expanded { primary(tag,if reviewing {"Review proposed changes"} else {"Review files"},ACCENT) }
                 else { button(tag,if expanded {"Hide files"} else if selectable {"Choose versions"} else {"Compare files"},MUTED) };
             buttons=buttons.child(files.on_click(cx.listener(move |this,_,_,cx| {
-                this.nav.repair_confirm=None;this.nav.repair_open=(!expanded).then(||(key.clone(),hash.clone()));cx.notify();
+                this.nav.repair_confirm=None;this.nav.patch_pages=Default::default();this.nav.repair_open=(!expanded).then(||(key.clone(),hash.clone()));cx.notify();
             })));
         }
         if reviewing && !selected && plan.agent=="patch" && plan.batch.is_none() && plan.role!="integration" {
@@ -515,7 +759,7 @@ impl StudioApp {
             let show=editor.is_none();
             let toggle=if !show {button(tag,"Close feedback",MUTED)}else if manual {primary(tag,"Answer agent",ACCENT)}
                 else {button(tag,if reviewing {"Ask or revise"}else{"Add context"},MUTED)};
-            buttons=buttons.child(toggle.on_click(cx.listener(move|this,_,_,cx|{
+            buttons=buttons.child(toggle.on_click(self.workflow_click(cx,move|this,_,cx|{
                 this.nav.repair_note=show.then(||(idea.clone(),revision.clone(),cx.new(|cx|TextInput::new(cx,"Ask a question, answer the agent or describe what to change",true))));
                 cx.notify();
             })));
@@ -546,20 +790,36 @@ impl StudioApp {
             if selectable {
                 panel=panel.child(hint("Choose one version per file, or ask the agent to combine edits. Creating a draft leaves every branch unchanged."));
             }
-            for (i,file) in plan.files.iter().enumerate(){
+            if reviewing && plan.agent=="patch" && !plan.draft.as_ref().is_some_and(|d|
+                d.question.is_empty() && total>0 && d.rows.len()==total &&
+                d.rows.iter().enumerate().all(|(i,row)|row.index==i && match row.choice.as_str() {
+                    "combined"=>!row.diff.is_empty(),
+                    "local"|"task"=>true,
+                    _=>false,
+                })) {
+                return panel.child(hint("The draft no longer matches the file list. Inspect the conflict again."));
+            }
+            let files=patch::filter(self,&digest,plan.files.iter().map(|f|f.path.as_str()),cx);
+            if total>1 {panel=panel.child(files.bar);}
+            if files.matches.is_empty() && files.active {panel=panel.child(hint("No matching files."));}
+            for i in files.matches {
+                let file=&plan.files[i];
                 if let Some(row)=plan.draft.as_ref().and_then(|d|d.rows.get(i)) {
-                    let label=match row.choice.as_str(){"combined"=>"Combined","local"=>"Keep local",_=>"Keep task"};
-                    panel=panel.child(div().flex().flex_wrap().gap_2().child(chip(label,BLUE)).child(hint(file.path.clone())))
+                    let label=match row.choice.as_str(){
+                        "combined"=>"Combined",
+                        "local" if plan.reason=="conflict"=>"Keep current branch",
+                        "local"=>"Keep local",
+                        "task" if plan.reason=="edits" && file.local!=file.committed=>"Local edits to backup only",
+                        "task"=>"Keep task",
+                        _=>"Unknown choice"
+                    };
+                    panel=panel.child(div().flex().flex_wrap().gap_2()
+                        .child(hint(format!("{} / {total}",i+1)))
+                        .child(chip(label,if label=="Local edits to backup only" {WARN} else {BLUE}))
+                        .child(hint(file.path.clone())))
                         .child(hint(row.why.clone()));
                     if !row.diff.is_empty(){
-                        let (idea,revision)=(id.to_owned(),digest.clone());
-                        panel=panel.child(div().flex().child(button(SharedString::from(format!("draft-preview-{id}-{i}")),"Show code changes",ACCENT)
-                            .on_click(cx.listener(move|this,_,_,cx|{
-                                this.nav.repair_confirm=None;
-                                this.nav.repair_preview=this.backend.studio().and_then(|s|s.repair_view(&idea).ok())
-                                    .filter(|v|v.digest()==revision).and_then(|v|super::repair_diff::Preview::new(&v,i,this.nav.window_width>=1050.));
-                                cx.notify();
-                            }))));
+                        panel=panel.child(patch::view(self, Some(id), &digest, i, &row.diff, cx));
                     }
                     continue;
                 }
@@ -595,17 +855,21 @@ impl StudioApp {
                 if picked==total { row=row.child(action("repair-choose","Preview selected versions",true,cx)); }
                 panel=panel.child(row);
             }
+            if reviewing && files.active {
+                return panel.child(hint("Show all files to confirm the complete proposal."));
+            }
             if reviewing {
                 let key=(id.to_owned(),digest.clone());
                 if self.nav.repair_confirm.as_ref()==Some(&key) {
-                    panel=panel.child(hint("Apply these exact choices to the working branch? The final project merge is a separate decision."))
+                    let scope=if total==1 {"the reviewed file".to_string()}else{format!("all {total} files")};
+                    panel=panel.child(hint(format!("Confirm {scope} on the role branch? The final project merge is a separate decision.")))
                         .child(div().flex().flex_wrap().gap_2().child(action("repair-apply","Confirm and recheck",true,cx))
                         .child(button(SharedString::from(format!("cancel-draft-{id}")),"Cancel",MUTED)
-                        .on_click(cx.listener(|this,_,_,cx|{this.nav.repair_confirm=None;cx.notify();}))));
+                        .on_click(self.workflow_click(cx,|this,_,cx|{this.nav.repair_confirm=None;this.nav.workflow_controls=Arc::new(());cx.notify();}))));
                 }else{
                     let label=match plan.agent.as_str(){"patch" if selected=>"Apply selected versions…","patch"=>"Accept agent edits…","resolve"=>"Apply choices…",_=>"Back up edits…"};
                     panel=panel.child(div().flex().child(primary(SharedString::from(format!("confirm-draft-{id}")),label,ACCENT)
-                        .on_click(cx.listener(move |this,_,_,cx|{this.nav.repair_confirm=Some(key.clone());cx.notify();}))));
+                        .on_click(self.workflow_click(cx,move |this,_,cx|{this.nav.repair_confirm=Some(key.clone());this.nav.workflow_controls=Arc::new(());cx.notify();}))));
                 }
             }
         }
@@ -613,6 +877,10 @@ impl StudioApp {
     }
 
     pub(super) fn workflows(&self, preview: bool, cx: &mut Context<Self>) -> gpui::Div {
+        #[cfg(debug_assertions)]
+        if !preview && self.editor.patch_sample && self.backend.studio().is_none() {
+            return patch::sample(self, cx);
+        }
         use RunFilter::*;
         let filter = if preview { All } else { self.nav.filter };
         let runs = workflow::ordered(self.model.ideas.iter(), filter);
@@ -626,7 +894,7 @@ impl StudioApp {
                     cx.notify();
                 }))));
         } else {
-            if !self.model.ideation.is_empty() {
+            if self.model.latest_ideation_reply.is_some() || !self.pitches.is_empty() {
                 list = list.child(command("replies", "View ideation replies and pitches", palette::Cmd::Tab(Tab::Pitches), cx));
             }
             let mut filters = div().flex().flex_wrap().gap_2();
@@ -723,12 +991,19 @@ impl StudioApp {
             }
         }
         if !v.nodes.is_empty() {
-            out = out.child(div().flex().flex_wrap().gap_2()
-                .child(button("graph-toggle", if self.nav.show_graph { "Hide dependencies" } else { "Show dependencies" }, ACCENT)
-                    .on_click(cx.listener(|this, _, _, cx| { this.nav.show_graph = !this.nav.show_graph; cx.notify(); })))
-                .child(command("activity", "Open activity", palette::Cmd::Tab(Tab::Activity), cx)));
-            if self.nav.show_graph { out = out.child(self.dag_view(cx)); }
-            if let Some(studio)=self.backend.studio() {
+            let quick = v.quick;
+            if let Some(studio) = self.backend.studio().filter(|s|self.workspace_ui.owns_draft(s)) {
+                let Ok(mut rows) = studio.db.tasks(id) else {
+                    return out.child(hint("The saved task list is unavailable. Reopen the workflow to check it."));
+                };
+                let Some(view) = tasks::View::new(&studio, id, rows.iter().map(|(n,_,_)| n.clone()).collect()) else {
+                    return out.child(hint("The saved task graph is empty or inconsistent. Review the blueprint before proceeding."));
+                };
+                out = out.child(div().flex().flex_wrap().gap_2()
+                    .child(view.graph_toggle(self.nav.show_graph, cx))
+                    .child(command("activity", "Open activity", palette::Cmd::Tab(Tab::Activity), cx)));
+                if self.nav.show_graph { out = out.child(self.dag_view(Some(&view), cx)); }
+                out = out.child(view.inspect_panel(self, &rows, quick, cx));
                 let unresolved=studio.db.meta_prefixed(&format!("effect-v1:{id}:")).map(|records|
                     records.iter().filter(|(_,value)|!serde_json::from_str::<serde_json::Value>(value).is_ok_and(|r|r["state"]=="confirmed")).count());
                 match unresolved {
@@ -737,7 +1012,6 @@ impl StudioApp {
                         .child(hint(format!("{count} unconfirmed request(s). Check the provider’s history before requesting more output. Cancelling a workflow may leave a charge.")))),
                     Err(_)=>out=out.child(hint("Provider receipts unavailable. Verify previous requests before retrying.")),
                 }
-                let rows=studio.db.tasks(id).unwrap_or_default();
                 let decisions=studio.db.decisions(id).unwrap_or_default();
                 let schedule=studio_core::dag::Dag::from_nodes(rows.iter().map(|(n,_,_)|n.clone()).collect()).ok().map(|g|studio.simulate_workflow(&g));
                 if let Some(s)=&schedule {
@@ -766,32 +1040,32 @@ impl StudioApp {
                     studio_core::resilience::GateStatus::Paused{until_ms,..} if until_ms!=i64::MAX=>Some(until_ms.to_string()),
                     _=>None
                 };
-                let mut rows=rows;
-                rows.sort_by_key(|(n,_,_)|match n.status{TaskStatus::AwaitingReview|TaskStatus::Failed=>0,TaskStatus::Running=>1,TaskStatus::Done|TaskStatus::Cancelled=>3,_=>2});
+                rows.sort_by_key(|(n,_,_)| tasks::priority(n.status));
                 for (n,_,summary) in rows {
-                    let pair=(id.clone(),n.id.clone());
-                    let expanded=self.nav.task_detail.as_ref()==Some(&pair);
+                    let expanded = view.active(self, &n.id);
                     let paused=flags.iter().any(|(k,_)|k==&format!("mags-pause:{id}/{}",n.id));
                     let stopping=draining.iter().any(|(k,_)|k==&format!("mags-drain:{id}/{}",n.id));
-                    let receipt=if n.status==TaskStatus::Done{studio.task_evidence(id,&n.id).ok().flatten()}else{None};
+                    let receipt=if expanded && n.status==TaskStatus::Done{studio.task_evidence(id,&n.id).ok().flatten()}else{None};
                     let unmet=n.deps.iter().filter(|k|!finished.contains(*k)).cloned().collect::<Vec<_>>();
                     let label=if stopping {"Pausing".to_owned()}else if paused{"Paused".into()}else{match n.status{
                         TaskStatus::Running if quota.is_some() && studio.db.meta_get(&format!("codex-task-wait-v1:{id}:{}",n.id)).ok().flatten()==quota=>"Waiting for Codex · resumes automatically".into(),
-                        TaskStatus::Running=>"Working".into(),TaskStatus::Done if receipt.is_some()=>"Output verified".into(),
+                        TaskStatus::Running=>"Working".into(),TaskStatus::Done=>"Completed".into(),
                         TaskStatus::AwaitingReview=>"Needs you · review".into(),TaskStatus::Failed=>"Needs you · failed".into(),
                         TaskStatus::Pending|TaskStatus::Ready if !unmet.is_empty()=>format!("Waiting for {}",unmet.join(", ")),
                         TaskStatus::Pending|TaskStatus::Ready=>"Queued".into(),_=>format!("{:?}",n.status)
                     }};
-                    let mut row=div().flex().items_center().gap_2().child(div().flex_1().child(
-                        button(SharedString::from(format!("summary-{id}-{}",n.id)),format!("{}  {}  ·  {label}",if expanded {"⌄"}else{"›"},n.title),if expanded{ACCENT}else{MUTED})
-                        .on_click(cx.listener(move|this,_,_,cx|{
-                            this.nav.task_detail=if expanded {None}else{Some(pair.clone())};cx.notify();
-                        }))));
+                    let label = format!("{}  {}  ·  {label}", if expanded {"⌄"} else {"›"}, n.title);
+                    let mut row = div().flex().items_center().gap_2()
+                        .child(div().flex_1().child(view.summary(&n.id, label, expanded, cx)));
                     if paused || matches!(n.status,TaskStatus::Running|TaskStatus::Ready|TaskStatus::Pending) {
                         let (idea,task)=(id.clone(),n.id.clone());
+                        let painted = view.clone();
                         row=row.child(button(SharedString::from(format!("hold-{id}-{}",n.id)),if paused {"Resume task"}else{"Pause task"},ACCENT)
-                            .on_click(cx.listener(move|this,_,_,cx|{
-                                if let Some(s)=this.backend.studio(){this.backend.spawn("task",s.set_paused(idea.clone(),Some(task.clone()),!paused));}
+                            .on_click(cx.listener(move|this,_,w,cx|{
+                                if let Some(s)=painted.can_pause(this,w).filter(|s|
+                                    s.db.manually_paused(&idea, Some(&task)).ok()==Some(paused)) {
+                                    this.backend.spawn("task",s.set_paused(idea.clone(),Some(task.clone()),!paused));
+                                }
                                 cx.notify();
                             })));
                     }
@@ -803,6 +1077,8 @@ impl StudioApp {
                         if let Some(lines)=receipt{
                             block=block.child(title("Recorded evidence"));
                             for line in lines {block=block.child(hint(line));}
+                        } else if n.status == TaskStatus::Done {
+                            block = block.child(hint("No readable output receipt. Completion alone does not verify the files."));
                         }
                         if let Some(stats)=&schedule{
                             block=block.child(hint(format!("{} · {} downstream tasks",studio_core::coordination::admission::pool(&n),stats.impacted.get(&n.id).copied().unwrap_or_default())));
@@ -819,6 +1095,8 @@ impl StudioApp {
                     }
                     out=out.child(block);
                 }
+            } else if self.nav.show_graph {
+                out = out.child(self.dag_view(None, cx));
             }
         }
         out

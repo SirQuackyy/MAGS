@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use worktree::git;
 
+mod inspect;
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "mode", rename_all = "kebab-case", deny_unknown_fields)]
 enum Fallback {
@@ -47,6 +49,28 @@ struct Input {
     snapshot: String,
     scope: blueprint::TaskContract,
     outputs: Vec<String>,
+}
+
+fn approved_task<'a>(
+    bp: &'a FeatureBlueprint,
+    plan: &Plan,
+    task: &TaskNode,
+) -> Result<&'a blueprint::BlueprintTask> {
+    ensure!(
+        planning::digest(bp)? == plan.revision,
+        "Blueprint changed since approval. Revalidate the plan."
+    );
+    let spec = bp.tasks.iter().find(|t| t.id == task.id)
+        .context("Task missing from approved plan")?;
+    let approved = bp.to_dag()?;
+    let original = approved.get(&task.id).context("Missing approved task")?;
+    ensure!(
+        original.deps == task.deps
+            && original.role == task.role
+            && original.consumes_assets == task.consumes_assets,
+        "Task edges or capabilities changed since approval"
+    );
+    Ok(spec)
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Delivery {
@@ -121,43 +145,26 @@ fn asset(repo: &Repository, commit: Oid, r: &ReviewItem) -> Result<Value> {
         .destination
         .as_deref()
         .context("Accepted asset has no import destination")?;
-    let (object, sha) = blob(repo, commit, dest)?;
-    ensure!(
-        sha == r.sha256,
-        "Accepted asset changed: {dest}. Review the new revision."
-    );
+    let tree = repo.find_commit(commit)?.tree()?;
+    crate::review::blobs::verify(repo, &tree, dest, &r.sha256, None)
+        .with_context(|| format!("Accepted asset changed: {dest}. Review the new revision."))?;
+    let object = tree.get_path(Path::new(dest))?.id().to_string();
+    let sha = &r.sha256;
     let meta = blob(repo, commit, &format!("{dest}.meta"))?;
-    // Imported companion textures and styles participate in the same receipt.
-    // Look them up on the reviewed tree even if the checkout has since moved.
-    let path = Path::new(dest);
-    let parent = path.parent().context("Missing asset folder")?;
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .context("Invalid asset name")?;
-    let dir = repo.find_tree(repo.find_commit(commit)?.tree()?.get_path(parent)?.id())?;
+    // Only explicitly reviewed attachments can appear on the receipt.
     let mut companions = BTreeMap::new();
-    for e in dir.iter() {
-        let name = e.name().context("Invalid asset filename")?;
-        if e.kind() != Some(git2::ObjectType::Blob)
-            || name.ends_with(".meta")
-            || !(name.starts_with(&format!("{stem}.")) || name.starts_with(&format!("{stem}_")))
-        {
-            continue;
-        }
-        let rel = parent
-            .join(name)
+    for f in crate::review::included_files(r)? {
+        let path = Path::new(dest).with_file_name(&f.name);
+        let path = path
             .to_str()
-            .context("Invalid asset path")?
+            .context("Invalid reviewed companion")?
             .replace('\\', "/");
-        if rel != dest {
-            companions.insert(
-                rel.clone(),
-                (
-                    blob(repo, commit, &rel)?,
-                    blob(repo, commit, &format!("{rel}.meta"))?,
-                ),
-            );
+        crate::review::blobs::verify(repo, &tree, &path, &f.sha256, Some(f.bytes))
+            .with_context(|| format!("Reviewed companion changed: {path}"))?;
+        if !path.ends_with(".meta") {
+            let object = tree.get_path(Path::new(&path))?.id().to_string();
+            let importer = blob(repo, commit, &format!("{path}.meta"))?;
+            companions.insert(path, ((object, f.sha256), importer));
         }
     }
     Ok(
@@ -165,6 +172,7 @@ fn asset(repo: &Repository, commit: Oid, r: &ReviewItem) -> Result<Value> {
         "destination":dest,"importer":meta,"companions":companions,"recipe":planning::digest(&r.auto_report)?}),
     )
 }
+
 fn fallback(repo: &Repository, plan: &Plan, id: &str) -> Result<Value> {
     match plan.fallbacks.get(id).with_context(|| {
         format!("Required asset {id} was rejected. A replacement needs approval.")
@@ -246,6 +254,19 @@ impl Studio {
     }
     pub(super) fn execution_plan(&self, id: &str) -> Result<Option<Plan>> {
         continuity::read(self, id)
+    }
+
+    /// Declared assets for the current task in the approved Blueprint revision.
+    /// A legacy workflow without an approved plan has no verified output links.
+    pub fn declared_task_outputs(&self, idea: &str, task: &TaskNode) -> Result<Vec<String>> {
+        let Some(plan) = self.execution_plan(idea)? else {
+            return Ok(Vec::new());
+        };
+        let bp = self.db.idea(idea)?
+            .filter(|row| row.gate == GateState::Approved)
+            .and_then(|row| row.blueprint)
+            .context("No approved Blueprint for the saved plan")?;
+        Ok(approved_task(&bp, &plan, task)?.produces_assets.clone())
     }
     pub(super) fn latest_assets(&self, id: &str) -> Result<BTreeMap<String, ReviewItem>> {
         Ok(self
@@ -482,7 +503,7 @@ impl Studio {
     }
 
     #[cfg(test)]
-    fn snapshot(&self, id: &str, n: &TaskNode, bp: &FeatureBlueprint, plan: Plan) -> Result<PathBuf> {
+    pub(super) fn snapshot(&self, id: &str, n: &TaskNode, bp: &FeatureBlueprint, plan: Plan) -> Result<PathBuf> {
         self.prepare_dispatch(id, n, bp, plan).map(|(path, _)| path)
     }
 
@@ -1497,6 +1518,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn declared_output_links_require_the_approved_plan_and_matching_task() -> Result<()> {
+        let dir = init_repo();
+        let (tx, _rx) = crate::events::channel();
+        let studio = Studio::open(dir.path(), StudioConfig::default(), tx).await?;
+        let idea = studio.db.create_idea("Hook", "Fixture", "Full-Feature", None)?;
+        let mut bp = crate::blueprint::tests::sample();
+        bp.tasks[1].produces_assets = vec!["hook-model".into()];
+        let graph = bp.to_dag()?;
+        let producer = graph.get("hook").unwrap();
+        let consumer = graph.get("wire").unwrap();
+        studio.db.set_blueprint(&idea, &bp)?;
+        assert!(studio.declared_task_outputs(&idea, producer)?.is_empty());
+        studio.worktrees.ensure_integration_branch(&idea)?;
+        studio.bind_plan(&idea, &bp)?;
+        assert!(studio.declared_task_outputs(&idea, producer).is_err());
+        studio.db.set_gate(&idea, GateState::Approved)?;
+        assert_eq!(studio.declared_task_outputs(&idea, producer)?, ["hook-model"]);
+        assert!(studio.declared_task_outputs(&idea, consumer)?.is_empty());
+        let mut changed_task = producer.clone();
+        changed_task.deps.push("core".into());
+        assert!(studio.declared_task_outputs(&idea, &changed_task).is_err());
+        bp.summary.push_str(" Revised");
+        studio.db.set_blueprint(&idea, &bp)?;
+        studio.db.set_gate(&idea, GateState::Approved)?;
+        assert!(studio.declared_task_outputs(&idea, producer).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn task_receipts_exclude_unrelated_role_work_and_reject_missing_deliverables(
     ) -> Result<()> {
         let dir = init_repo();
@@ -1587,6 +1637,18 @@ mod tests {
         assert_eq!(fs::read_to_string(c.join(FILE))?, "class Declared {}\n");
         assert!(!c.join(EXTRA).exists());
         assert_eq!(s.task_input(&id, "core")?, original);
+        // The read-only inspector must follow the exact delivery even after
+        // another checkout owned by the same role has moved independently.
+        let report = s.inspect_task_inputs(&id, "consumer")?;
+        assert!(report.iter().any(|line| line.starts_with(&format!("core · {original} merged as "))));
+        let input_key = format!("inputs-v1:{id}:consumer");
+        let saved_input = s.db.meta_get(&input_key)?.unwrap();
+        let mut altered: Input = serde_json::from_str(&saved_input)?;
+        altered.predecessors.insert("core".into(), plan.base.clone());
+        s.db.meta_set(&input_key, &serde_json::to_string(&altered)?)?;
+        assert!(s.inspect_task_inputs(&id, "consumer").is_err());
+        s.db.meta_set(&input_key, &saved_input)?;
+        assert_eq!(s.inspect_task_inputs(&id, "consumer")?, report);
         let mut changed = use_it.clone();
         changed.deps.clear();
         assert!(s.snapshot(&id, &changed, &bp, plan.clone()).is_err());
@@ -1636,16 +1698,22 @@ mod tests {
         rejected.status = ReviewStatus::Rejected;
         assert!(!reviewed_input(&repo, pin, &rejected, &dest)?);
         assert_eq!(approved["companions"].as_object().unwrap().len(), 1);
+        fs::write(root.join(dest.replace("crate.glb", "crate_extra.png")), b"unreviewed")?;
+        commit_all(root, "another same-prefix file")?;
+        assert_eq!(approved, read()?, "a prefix match must never become an approved output");
         fs::write(
             root.join(dest.replace("crate.glb", "crate_base.png")),
             b"replacement",
         )?;
         commit_all(root, "texture changed")?;
-        let changed = read()?;
-        assert_ne!(approved, changed);
+        assert!(read().is_err(), "changed sidecar cannot seed a fresh receipt");
+        fs::remove_file(root.join(dest.replace("crate.glb", "crate_base.png")))?;
+        commit_all(root, "texture removed")?;
+        assert!(read().is_err(), "missing sidecar cannot seed a fresh receipt");
+        fs::write(root.join(dest.replace("crate.glb", "crate_base.png")), b"texture")?;
         fs::write(root.join(format!("{dest}.meta")), "different settings")?;
         commit_all(root, "import changed")?;
-        assert_ne!(changed, read()?);
+        assert_ne!(approved, read()?);
         fs::write(root.join(&dest), b"different model")?;
         commit_all(root, "unapproved revision")?;
         assert!(read().is_err());

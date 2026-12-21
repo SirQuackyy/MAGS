@@ -2,6 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import Network
 
+#if !(DEBUG && targetEnvironment(simulator) && MAGS_MERGE_FIXTURE)
 @main struct Companion:App {
     @UIApplicationDelegateAdaptor(PhoneAlerts.self) var alerts
     @StateObject private var account=AccountCloud()
@@ -80,6 +81,8 @@ private struct ActiveWorkspace:View {
             .onChange(of:phase){ _,value in studio.monitor(value == .active) }
     }
 }
+
+#endif
 
 struct WorkspaceTabs:View {
     @EnvironmentObject var alerts:PhoneAlerts

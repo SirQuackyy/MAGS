@@ -55,11 +55,13 @@ impl Studio {
         if dag.is_finished() || !dag.ready_workers(&satisfied, &HashSet::new()).is_empty() {
             return Ok(true);
         }
-        if self.budget.blocks_idea(idea) || dag.nodes().any(|n| matches!(n.status, TaskStatus::Running | TaskStatus::Paused)) {
+        if self.budget.blocks_idea(idea) || dag.nodes().any(|n| n.status == TaskStatus::Running) {
             return Ok(false);
         }
 
-        // Review can land between the producer's last queue check and its status update.
+        // A review can be recorded before the producer is settled, including
+        // across a restart. An unrelated paused task must keep its hold without
+        // blocking reconciliation of this producer's already-recorded decision.
         let waiting: Vec<_> = dag.nodes().filter(|n| n.status == TaskStatus::AwaitingReview).collect();
         for n in &waiting {
             let (wt,_)=self.task_checkout(idea,n)?;
@@ -68,7 +70,9 @@ impl Studio {
                 return Ok(true);
             }
         }
-        if !waiting.is_empty() { return Ok(false); }
+        if !waiting.is_empty() || dag.nodes().any(|n| n.status == TaskStatus::Paused) {
+            return Ok(false);
+        }
 
         // A restart between recording failure and cancelling children used to disable Retry forever.
         let broken: Vec<_> = dag.nodes().filter(|n| matches!(n.status, TaskStatus::Failed | TaskStatus::Cancelled))
@@ -284,6 +288,50 @@ mod tests {
         let dag = s.load_dag(&id).unwrap();
         assert_eq!(dag.get("wire").unwrap().status, TaskStatus::Failed);
         assert!(dag.is_finished());
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn team_relay_never_provisions_an_unassigned_or_single_worker_checkout() {
+        let (_repo, s, id) = workflow().await;
+        let dag = s.load_dag(&id).unwrap();
+        let node = dag.get("core").unwrap().clone();
+        let role = s.worktrees.ensure(node.role, &id).unwrap();
+        let running = HashSet::from([node.id.clone()]);
+        let single = Dag::from_nodes(vec![node.clone()]).unwrap();
+        let dir = role.path.join("Library/MAGS-Team");
+        s.relay_team_notes(&id, &single, &running);
+        assert!(!dir.exists(), "Quick Edit has no team mailbox");
+
+        // The scheduler can see Running before the private task path is recorded.
+        s.relay_team_notes(&id, &dag, &running);
+        assert!(!dir.exists(), "the relay must not create a role mailbox");
+        std::fs::create_dir_all(&dir).unwrap();
+        let personal = dir.join("inbox.json");
+        let notes = dir.join("outbox.txt");
+        std::fs::write(&personal, b"user-owned").unwrap();
+        std::fs::write(&notes, b"preserve this").unwrap();
+        s.relay_team_notes(&id, &dag, &running);
+
+        let private = s.worktrees.ensure_task(node.role, &id, &node.id).unwrap();
+        s.db.meta_set(&format!("task-tree:{id}:{}", node.id), &private.name).unwrap();
+        assert!(s.team_instructions(&id, &node.id, &role.path).is_err());
+        s.team_instructions(&id, &node.id, &private.path).unwrap();
+        let inbox = private.path.join("Library/MAGS-Team/inbox.json");
+        assert_eq!(std::fs::read(&inbox).unwrap(), b"[]");
+        s.db.set_task_status(&id, "hook", TaskStatus::Running).unwrap();
+        s.db.publish_note(&id, "hook", "message for the verified checkout").unwrap();
+        let repo = git2::Repository::open(&private.path).unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap().id();
+        repo.set_head_detached(head).unwrap();
+        s.relay_team_notes(&id, &dag, &running);
+        assert_eq!(std::fs::read(&inbox).unwrap(), b"[]", "do not update a switched checkout");
+        repo.set_head(&format!("refs/heads/{}", private.branch)).unwrap();
+        std::fs::write(&inbox, b"external edit").unwrap();
+        s.relay_team_notes(&id, &dag, &running);
+        assert_eq!(std::fs::read(&inbox).unwrap(), b"external edit");
+        assert_eq!(std::fs::read(&personal).unwrap(), b"user-owned");
+        assert_eq!(std::fs::read(&notes).unwrap(), b"preserve this");
         s.shutdown().await;
     }
 

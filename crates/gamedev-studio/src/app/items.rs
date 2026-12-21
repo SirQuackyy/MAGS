@@ -9,12 +9,19 @@ use super::narrative::finding_row;
 use super::StudioApp;
 use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, SharedString};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Weak};
+use studio_core::engine::Studio;
 use studio_core::events::Level;
-use studio_core::items::{self, loot, validate, EntryKind, IconStatus, ItemsDb};
+use studio_core::items::{self, loot, validate, IconStatus, ItemsDb};
 use studio_core::narrative::graph::Severity;
 
 #[derive(Default)]
 pub struct ItemsUi {
+    owner: Option<Weak<Studio>>,
+    checking: bool,
+    weight_status: Option<(bool, String)>,
+    saved_sim: Option<loot::LootReport>,
     db: Option<ItemsDb>,
     report: Option<validate::ItemsReport>,
     icons: Vec<IconStatus>,
@@ -28,7 +35,7 @@ pub struct ItemsUi {
     sim_error: Option<String>,
     seed: u64,
     /// Edited weights of the selected table (entry index → weight) not saved yet.
-    pending: Vec<(usize, f64)>,
+    pending: BTreeMap<usize, f64>,
 }
 
 enum Loaded {
@@ -39,14 +46,14 @@ enum Loaded {
 
 /// Display weight after `pending` edits.
 fn weight_of(ui: &ItemsUi, table: &items::LootTable, i: usize) -> f64 {
-    ui.pending.iter().rev().find(|(j, _)| *j == i).map(|(_, w)| *w).unwrap_or(table.entries[i].weight)
+    ui.pending.get(&i).copied().unwrap_or(table.entries[i].weight)
 }
 
 /// `db` with the pending weight edits applied to `table`.
-fn with_pending(db: &ItemsDb, table: &str, pending: &[(usize, f64)]) -> ItemsDb {
+fn with_pending(db: &ItemsDb, table: &str, pending: &BTreeMap<usize, f64>) -> ItemsDb {
     let mut d = db.clone();
     if let Some(t) = d.loot.iter_mut().find(|t| t.id == table) {
-        for &(i, w) in pending {
+        for (&i, &w) in pending {
             if let Some(e) = t.entries.get_mut(i) {
                 e.weight = w;
             }
@@ -68,7 +75,12 @@ fn rarity_color(r: &str) -> u32 {
 impl StudioApp {
     fn items_reload(&mut self, cx: &mut Context<Self>) {
         let Some(s) = self.backend.studio() else { return };
+        if self.items_ui.checking || !self.items_ui.pending.is_empty() {
+            return;
+        }
+        self.items_ui.checking = true;
         let root = s.paths.root.clone();
+        let owner = Arc::downgrade(&s);
         self.run_bg(
             "items",
             async move {
@@ -84,9 +96,16 @@ impl StudioApp {
                 .await?)
             },
             cx,
-            |app, l: Loaded| {
+            move |app, l: Loaded| {
+                if !app.backend.studio().is_some_and(|studio| owner.ptr_eq(&Arc::downgrade(&studio))) {
+                    return;
+                }
                 let ui = &mut app.items_ui;
-                ui.pending.clear();
+                ui.checking = false;
+                ui.sim = None;
+                ui.sim_error = None;
+                ui.saved_sim = None;
+                ui.icons.clear();
                 match l {
                     Loaded::Missing => {
                         ui.db = None;
@@ -102,6 +121,9 @@ impl StudioApp {
                         let (db, r, icons) = *b;
                         if ui.table.as_ref().is_none_or(|t| db.table(t).is_none()) {
                             ui.table = db.loot.first().map(|t| t.id.clone());
+                        }
+                        if ui.selected.as_ref().is_some_and(|id| !r.graph.nodes.iter().any(|node| node.id == *id)) {
+                            ui.selected = None;
                         }
                         ui.db = Some(db);
                         ui.report = Some(r);
@@ -120,9 +142,15 @@ impl StudioApp {
             ui.sim = None;
             return;
         };
-        let d = with_pending(db, t, &ui.pending);
         let o = loot::LootOptions { table: t.clone(), kills: 100, players: 400, seed: ui.seed.max(1) };
-        match loot::simulate(&d, &o) {
+        let result = if ui.pending.is_empty() {
+            ui.saved_sim = None;
+            loot::simulate(db, &o)
+        } else {
+            ui.saved_sim = loot::simulate(db, &o).ok();
+            loot::simulate(&with_pending(db, t, &ui.pending), &o)
+        };
+        match result {
             Ok(r) => {
                 ui.sim = Some(r);
                 ui.sim_error = None;
@@ -136,22 +164,38 @@ impl StudioApp {
 
     /// Write the pending weight edits back into the table's design file.
     fn items_save_weights(&mut self, cx: &mut Context<Self>) {
-        let (Some(s), Some(db), Some(t)) = (self.backend.studio(), self.items_ui.db.clone(), self.items_ui.table.clone()) else { return };
-        let Some(file) = db.origin.get(&format!("table:{t}")).cloned() else { return };
-        let updated = with_pending(&db, &t, &self.items_ui.pending);
-        let Some(table) = updated.table(&t).cloned() else { return };
-        let path = s.paths.root.join(&file);
-        let res = (|| -> anyhow::Result<()> {
-            let text = std::fs::read_to_string(&path)?;
-            let new = items::upsert(Some(&text), EntryKind::Loot, &serde_json::to_value(&table)?)?;
-            std::fs::write(&path, new)?;
-            Ok(())
-        })();
-        match res {
-            Ok(()) => self.backend.log(Level::Info, "items", format!("saved the {t} weights to {file}")),
-            Err(e) => self.backend.log(Level::Error, "items", format!("{e:#}")),
+        let ui = &mut self.items_ui;
+        let (Some(s), Some(db), Some(t)) = (self.backend.studio(), ui.db.as_ref(), ui.table.as_ref()) else { return };
+        if ui.checking || !ui.owner.as_ref().is_some_and(|owner| owner.ptr_eq(&Arc::downgrade(&s))) {
+            return;
         }
-        self.items_reload(cx);
+        let (Some(file), Some(expected)) = (db.origin.get(&format!("table:{t}")), db.table(t)) else { return };
+        match items::save_loot_weights(&s.paths.root, file, expected, &ui.pending) {
+            Ok(()) => {
+                ui.weight_status = Some((true, format!("Saved weights for {t}")));
+                ui.pending.clear();
+                self.items_reload(cx);
+            }
+            Err(error) => ui.weight_status = Some((false, format!("{error:#}"))),
+        }
+        cx.notify();
+    }
+
+    fn items_adjust_weight(&mut self, index: usize, value: f64) {
+        let ui = &mut self.items_ui;
+        if ui.checking || !value.is_finite() {
+            return;
+        }
+        let Some(entry) = ui.db.as_ref().and_then(|db| db.table(ui.table.as_ref()?))
+            .and_then(|table| table.entries.get(index))
+        else { return };
+        if value == entry.weight {
+            ui.pending.remove(&index);
+        } else {
+            ui.pending.insert(index, value);
+        }
+        ui.weight_status = None;
+        self.items_simulate();
     }
 
     fn items_icon_task(&mut self) {
@@ -167,6 +211,15 @@ impl StudioApp {
 
     pub(super) fn items_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let desk = self.nav.sections.clone();
+        let owner = self.backend.studio().map(|studio| Arc::downgrade(&studio));
+        let same_project = match (&self.items_ui.owner, &owner) {
+            (None, None) => true,
+            (Some(old), Some(current)) => old.ptr_eq(current),
+            _ => false,
+        };
+        if !same_project {
+            self.items_ui = ItemsUi { owner, ..ItemsUi::default() };
+        }
         if !self.items_ui.loaded {
             self.items_ui.loaded = true;
             self.items_ui.seed = 1;
@@ -182,11 +235,15 @@ impl StudioApp {
                 "{}/*.toml — items, crafting recipes, loot tables and vendors. The check finds unobtainable recipe inputs, crafting loops that duplicate items, buy-craft-sell arbitrage and stack/weight mistakes; the simulator uses the same rules as the game's LootRoller. Build in Unity turns it into the inventory kit's assets. Agents use items_design, loot_simulate and items_build. See docs/items.md.",
                 items::ITEMS_DIR
             )));
-        let mut actions = div().flex().flex_wrap().gap_1().items_center().child(button("it-reload", "Re-check", MUTED).on_click(cx.listener(|this, _, _, cx| {
-            this.items_reload(cx);
+        let mut actions = div().flex().flex_wrap().gap_1().items_center().child(button("it-reload", if self.items_ui.checking { "Checking…" } else { "Re-check" }, MUTED).on_click(cx.listener(|this, _, _, cx| {
+            if this.items_ui.pending.is_empty() {
+                this.items_reload(cx);
+            } else {
+                this.items_ui.weight_status = Some((false, "Save or discard the weight draft before re-checking".into()));
+            }
             cx.notify();
         })));
-        if has_project && self.items_ui.db.is_none() && self.items_ui.error.is_none() {
+        if has_project && !self.items_ui.checking && self.items_ui.db.is_none() && self.items_ui.error.is_none() {
             actions = actions.child(primary("it-template", "Create example items", OK).on_click(cx.listener(|this, _, _, cx| {
                 if let Some(s) = this.backend.studio() {
                     match items::create_template(&s.paths.root) {
@@ -208,13 +265,24 @@ impl StudioApp {
                     this.backend.spawn("starter", async move { b.install_starter(&r, "inventory", None).await });
                 })));
             }
-            if self.items_ui.db.is_some() {
+            if self.items_ui.db.is_some() && !self.items_ui.checking {
                 let r = root_path.clone();
                 let errors = self.items_ui.report.as_ref().map(|r| r.errors).unwrap_or(0);
-                actions = actions.child(primary("it-build", if errors > 0 { "Build in Unity (fix errors first)" } else { "Build in Unity" }, if errors > 0 { MUTED } else { OK }).on_click(cx.listener(move |this, _, _, _| {
-                    let (b, r) = (this.backend.clone(), r.clone());
-                    this.backend.spawn("items", async move { b.items_build(&r).await });
-                })));
+                if errors > 0 || !self.items_ui.pending.is_empty() {
+                    let reason = if errors > 0 { "Fix findings before building" } else { "Save or discard weights before building" };
+                    actions = actions.child(chip(reason, MUTED));
+                } else {
+                    let owner = Arc::downgrade(&s);
+                    actions = actions.child(primary("it-build", "Build in Unity", OK).on_click(cx.listener(move |this, _, _, _| {
+                        if this.items_ui.pending.is_empty()
+                            && !this.items_ui.checking
+                            && this.backend.studio().is_some_and(|active| owner.ptr_eq(&Arc::downgrade(&active)))
+                        {
+                            let (b, r) = (this.backend.clone(), r.clone());
+                            this.backend.spawn("items", async move { b.items_build(&r).await });
+                        }
+                    })));
+                }
                 let missing = self.items_ui.icons.iter().filter(|i| i.path.is_none()).count();
                 if missing > 0 {
                     actions = actions.child(button("it-icons", format!("Draw {missing} missing icon(s) (2D/UI agent)"), ACCENT).on_click(cx.listener(|this, _, _, _| this.items_icon_task())));
@@ -229,6 +297,9 @@ impl StudioApp {
         root = root.child(actions);
         if !has_project {
             return root.child(div().text_xs().text_color(rgb(MUTED)).child("Open a project first."));
+        }
+        if self.items_ui.checking {
+            return root.child(div().text_xs().text_color(rgb(MUTED)).child("Checking the current item design…"));
         }
         if let Some(e) = &self.items_ui.error {
             return root.child(div().text_xs().text_color(rgb(ERR)).child(e.clone()));
@@ -355,8 +426,13 @@ impl StudioApp {
             let id = t.id.clone();
             let active = self.items_ui.table.as_deref() == Some(t.id.as_str());
             picker = picker.child(button(SharedString::from(format!("it-tb-{k}")), t.id.clone(), if active { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
+                if !this.items_ui.pending.is_empty() {
+                    this.items_ui.weight_status = Some((false, "Save or discard the weight draft before switching tables".into()));
+                    cx.notify();
+                    return;
+                }
                 this.items_ui.table = Some(id.clone());
-                this.items_ui.pending.clear();
+                this.items_ui.weight_status = None;
                 this.items_simulate();
                 cx.notify();
             })));
@@ -375,25 +451,23 @@ impl StudioApp {
                 let w = weight_of(&self.items_ui, &t, i);
                 let pct = if total > 0.0 { 100.0 * w.max(0.0) / total } else { 0.0 };
                 let what = e.item.clone().map(|x| format!("{x} ×{}–{}", e.min, e.max())).or_else(|| e.table.clone().map(|x| format!("table {x}"))).unwrap_or_default();
-                let bar = (pct * 2.4).clamp(1.0, 240.0) as f32;
+                let bar = (pct * 0.88).clamp(1.0, 88.0) as f32;
                 root = root.child(
                     div()
                         .flex()
                         .gap_2()
                         .items_center()
                         .text_xs()
-                        .child(div().w(px(200.)).truncate().text_color(rgb(TEXT)).child(what))
+                        .child(div().min_w_0().flex_1().truncate().text_color(rgb(TEXT)).child(what))
                         .child(div().w(px(70.)).text_color(rgb(MUTED)).child(format!("w {w:.1}")))
-                        .child(div().w(px(240.)).h(px(8.)).bg(rgb(PANEL2)).child(div().w(px(bar)).h(px(8.)).bg(rgb(ACCENT))))
+                        .child(div().w(px(88.)).flex_shrink_0().h(px(8.)).bg(rgb(PANEL2)).child(div().w(px(bar)).h(px(8.)).bg(rgb(ACCENT))))
                         .child(div().w(px(50.)).text_color(rgb(TEXT)).child(format!("{pct:.1}%")))
                         .child(button(SharedString::from(format!("it-w-dn-{i}")), "−", MUTED).on_click(cx.listener(move |this, _, _, cx| {
-                            this.items_ui.pending.push((i, (w * 0.8).max(0.1)));
-                            this.items_simulate();
+                            this.items_adjust_weight(i, (w * 0.8).max(0.1));
                             cx.notify();
                         })))
                         .child(button(SharedString::from(format!("it-w-up-{i}")), "+", MUTED).on_click(cx.listener(move |this, _, _, cx| {
-                            this.items_ui.pending.push((i, w * 1.25));
-                            this.items_simulate();
+                            this.items_adjust_weight(i, (w * 1.25).max(0.1));
                             cx.notify();
                         }))),
                 );
@@ -407,6 +481,7 @@ impl StudioApp {
                         d.child(primary("it-w-save", "Save weights to the TOML", OK).on_click(cx.listener(|this, _, _, cx| this.items_save_weights(cx))))
                             .child(button("it-w-reset", "Discard changes", MUTED).on_click(cx.listener(|this, _, _, cx| {
                                 this.items_ui.pending.clear();
+                                this.items_ui.weight_status = None;
                                 this.items_simulate();
                                 cx.notify();
                             })))
@@ -417,6 +492,28 @@ impl StudioApp {
                         cx.notify();
                     }))),
             );
+            if let Some((ok, message)) = &self.items_ui.weight_status {
+                root = root.child(div().text_xs().text_color(rgb(if *ok { OK } else { WARN })).child(message.clone()));
+            }
+            if let (Some(saved), Some(draft)) = (&self.items_ui.saved_sim, &self.items_ui.sim) {
+                let mut rates = BTreeMap::new();
+                for drop in &saved.items {
+                    rates.entry(&drop.item).or_insert((0., 0.)).0 = drop.chance_per_kill;
+                }
+                for drop in &draft.items {
+                    rates.entry(&drop.item).or_insert((0., 0.)).1 = drop.chance_per_kill;
+                }
+                root = root.child(desk.panel("Compare loot weights")
+                    .child(div().text_xs().text_color(rgb(MUTED)).child(format!("Saved → draft · same seed {}", self.items_ui.seed.max(1))))
+                    .child(div().text_xs().text_color(rgb(TEXT)).child(format!("Empty kills {:.1}% → {:.1}% · value per kill {:.2} → {:.2}",
+                        saved.empty_kills * 100., draft.empty_kills * 100., saved.value_per_kill, draft.value_per_kill)))
+                    .child(div().text_xs().text_color(rgb(MUTED)).child("Drop chance per kill"))
+                    .children(rates.into_iter().take(40).map(|(item, (before, after))| div()
+                        .flex().gap_2().text_xs()
+                        .child(div().flex_1().min_w_0().truncate().text_color(rgb(TEXT)).child(item.clone()))
+                        .child(div().flex_none().text_color(rgb(MUTED))
+                            .child(format!("{:.1}% → {:.1}%", before * 100., after * 100.))))));
+            }
             if let Some(e) = &self.items_ui.sim_error {
                 root = root.child(div().text_xs().text_color(rgb(ERR)).child(e.clone()));
             }
@@ -475,7 +572,9 @@ mod tests {
     #[test]
     fn pending_weights_override_the_file() {
         let db = ItemsDb::parse_files(&[("Design/items/t.toml".into(), items::TEMPLATE.into())]).unwrap();
-        let ui = ItemsUi { pending: vec![(0, 99.0), (0, 5.0)], ..Default::default() };
+        let mut ui = ItemsUi::default();
+        ui.pending.insert(0, 99.0);
+        ui.pending.insert(0, 5.0);
         let t = db.table("goblin").unwrap();
         assert_eq!(weight_of(&ui, t, 0), 5.0, "latest edit wins");
         assert_eq!(weight_of(&ui, t, 1), t.entries[1].weight);

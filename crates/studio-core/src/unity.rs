@@ -2,11 +2,14 @@
 //! (`docs/agentbridge-protocol.md`), with a batch-mode fallback and the
 //! one-click Windows player build.
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+mod timeline;
+use crate::editor_session::diagnostics::{self,receipt};
 
 pub const PROTOCOL: u32 = 1;
 pub const HEARTBEAT_FRESH_MS: i64 = 5_000;
@@ -33,6 +36,11 @@ pub struct Heartbeat {
     /// `com.studio.agentbridge` version running in the Editor (0.2.0+).
     #[serde(default)]
     pub bridge_version: Option<String>,
+    /// Version of the opt-in Timeline camera position curve contract.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_interpolation: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutscene_provenance: Option<u32>,
     pub utc_ms: i64,
 }
 
@@ -180,12 +188,23 @@ fn signed_editor(exe: &Path) -> bool {
 
 // Independent worktrees have separate project locks but compete for the same
 // physical memory. Share a kernel lock across the Studio and its MCP processes.
-async fn batch_slot(path: &Path, wait: Duration) -> Result<std::fs::File> {
+pub(crate) struct BatchSlot(std::fs::File);
+impl Drop for BatchSlot {
+    fn drop(&mut self) {
+        // A descriptor duplicated during a concurrent fork can outlive this
+        // scope. Release the lock when the owning verification finishes.
+        if let Err(error) = self.0.unlock() {
+            tracing::warn!("Could not release the Unity batch slot: {error}");
+        }
+    }
+}
+
+async fn batch_slot(path: &Path, wait: Duration) -> Result<BatchSlot> {
     let f = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(path)?;
     let start = Instant::now();
     loop {
         match f.try_lock() {
-            Ok(()) => return Ok(f),
+            Ok(()) => return Ok(BatchSlot(f)),
             Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < wait => {
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
@@ -195,7 +214,7 @@ async fn batch_slot(path: &Path, wait: Duration) -> Result<std::fs::File> {
     }
 }
 
-pub(crate) async fn verification_slot()->Result<std::fs::File>{
+pub(crate) async fn verification_slot() -> Result<BatchSlot> {
     let dir=crate::config::studio_data_dir().unwrap_or_else(std::env::temp_dir);
     std::fs::create_dir_all(&dir)?;
     batch_slot(&dir.join("unity-batch.lock"),Duration::MAX).await
@@ -263,6 +282,33 @@ impl UnityBridge {
         serde_json::from_str(&s).ok()
     }
 
+    pub(crate) fn require_camera_interpolation(&self) -> Result<()> {
+        let h = self.heartbeat().context("Open this project in Unity to build Linear or Hold camera keys.")?;
+        if h.camera_interpolation != Some(1) {
+            bail!("Linear and Hold need an updated AgentBridge with Timeline in Unity. Your saved keys are unchanged.");
+        }
+        self.require_ready_timeline(&h)
+    }
+
+    fn require_ready_timeline(&self, h: &Heartbeat) -> Result<()> {
+        if h.protocol != PROTOCOL || h.pid == 0 || !Path::new(&h.project_path).is_absolute()
+            || !(0..HEARTBEAT_FRESH_MS).contains(&now_ms().saturating_sub(h.utc_ms))
+            || h.is_compiling || h.is_updating || h.is_playing || h.busy_job_id.is_some()
+            || !self.project.canonicalize().is_ok_and(|expected|
+                Path::new(&h.project_path).canonicalize().is_ok_and(|actual| actual == expected))
+        {
+            bail!("Wait for this project's attached Unity Editor to be ready in Edit Mode before using this Timeline.");
+        }
+        Ok(())
+    }
+
+    fn custom_camera_curves(command: &str, args: &Value) -> bool {
+        command == "cutscene_build_curves" || (command == "cutscene_build"
+            && args.pointer("/plan/shots").and_then(Value::as_array).is_some_and(|shots| {
+                shots.iter().any(|s| s.get("cameraInterpolation").is_some_and(|mode| mode != "auto"))
+            }))
+    }
+
     pub fn is_online(&self) -> bool {
         self.heartbeat().is_some_and(|h| (-1_000..HEARTBEAT_FRESH_MS).contains(&now_ms().saturating_sub(h.utc_ms)))
     }
@@ -295,6 +341,10 @@ impl UnityBridge {
 
     /// Execute a `[CliCommand]` in the live Editor, falling back to batch mode.
     pub async fn call(&self, command: &str, args: Value, opts: &CallOptions) -> Result<BridgeResponse> {
+        if Self::custom_camera_curves(command, &args) {
+            self.require_camera_interpolation()?;
+            return self.call_live(command, args, opts).await;
+        }
         if self.is_online() {
             return self.call_live(command, args, opts).await;
         }
@@ -330,6 +380,24 @@ impl UnityBridge {
     }
 
     pub async fn call_live(&self, command: &str, args: Value, opts: &CallOptions) -> Result<BridgeResponse> {
+        self.call_live_checked(command, args, opts, || Ok(())).await
+    }
+
+    /// Run the final source check after any lease wait and before publication.
+    pub(crate) async fn call_live_checked<F: FnOnce() -> Result<()> + Send>(&self,
+        command: &str, args: Value, opts: &CallOptions, check: F) -> Result<BridgeResponse> {
+        self.send_live(command, args, opts, check, false).await
+    }
+
+    /// Send a desktop action to the attached Editor without a batch fallback.
+    /// Writes use the same receipt barrier across all desktop panels, even
+    /// when the caller has no connection-history subscriber.
+    pub async fn call_interactive(&self, command: &str, args: Value, opts: &CallOptions) -> Result<BridgeResponse> {
+        self.send_live(command, args, opts, || Ok(()), true).await
+    }
+
+    async fn send_live<F: FnOnce() -> Result<()> + Send>(&self,
+        command: &str, args: Value, opts: &CallOptions, check: F, interactive: bool) -> Result<BridgeResponse> {
         let lease=workers::WarmLease::reserve(self,command,opts.timeout).await?;
         let mb = self.mailbox();
         let inbox = mb.join("inbox");
@@ -337,24 +405,88 @@ impl UnityBridge {
         std::fs::create_dir_all(&inbox)?;
         std::fs::create_dir_all(&outbox)?;
         let id = uuid::Uuid::now_v7().to_string();
-        let req = Self::request_json(&id, command, &args, opts);
-        atomic_write(&inbox.join(format!("{id}.json")), req.to_string().as_bytes())?;
+        // Recheck after any lease wait. A downgraded Editor consuming a queued
+        // request cannot silently rebuild these keys as automatic tangents.
+        let command = if Self::custom_camera_curves(command, &args) {
+            self.require_camera_interpolation()?;
+            "cutscene_build_curves"
+        } else {
+            command
+        };
+        let command = timeline::command(command, &args)?;
+        if timeline::verified(command) {
+            self.require_timeline_proof()?;
+        }
+        let bytes = serde_json::to_vec(&Self::request_json(&id, command, &args, opts))?;
+        check()?;
+        let ticket = if interactive {
+            receipt::Ticket::begin(&mb, command, &args, &id)?
+        } else {
+            None
+        };
+        let pending=inbox.join(format!("{id}.json"));
+        if let Err(error)=atomic_write(&pending, &bytes) {
+            if let Some(ticket)=ticket { ticket.finish()?; }
+            return Err(error);
+        }
+        diagnostics::published(&id);
+        let mut claimed=false;
+        let taken=inbox.join(format!("{id}.json.taken"));
         let out = outbox.join(format!("{id}.json"));
         let start = Instant::now();
         let mut delay = Duration::from_millis(2);
         loop {
             if out.is_file() {
-                let s = std::fs::read_to_string(&out)?;
-                let _ = std::fs::remove_file(&out);
-                let response: BridgeResponse = serde_json::from_str(&s).context("bad live bridge response")?;
-                if response.id != id || response.protocol != PROTOCOL {
-                    bail!("Unity live response does not match this request or bridge protocol");
+                let result = (|| {
+                    let s = std::fs::read_to_string(&out)?;
+                    let response: BridgeResponse = serde_json::from_str(&s).context("bad live bridge response")?;
+                    ensure!(response.id == id && response.protocol == PROTOCOL,
+                        "Unity live response does not match this request or bridge protocol");
+                    if let Some(lease) = &lease {
+                        lease.validate_reply(self)?;
+                    }
+                    timeline::verify_reply(&self.project, command, &args, &response)?;
+                    Ok::<_, anyhow::Error>(response)
+                })();
+                let response = if ticket.is_some() {
+                    result.context(receipt::Unconfirmed::waiting())?
+                } else {
+                    result?
+                };
+                if let Some(ticket)=ticket {
+                    if receipt::interrupted(&response) {
+                        return Err(receipt::Unconfirmed(
+                            "Unity was interrupted. Check the original receipt before editing again.",
+                        ).into());
+                    }
+                    ticket.confirm(&response).map_err(|error| {
+                        let issue = if error.to_string() == receipt::CONFLICT {
+                            receipt::Unconfirmed(receipt::CONFLICT)
+                        } else {
+                            receipt::Unconfirmed::waiting()
+                        };
+                        error.context(issue)
+                    })?;
                 }
-                if let Some(lease)=&lease{lease.validate_reply(self)?;}
+                diagnostics::reply(response.duration_ms,response.ok);
+                let _ = std::fs::remove_file(&out);
                 return Ok(response);
             }
+            if !claimed && diagnostics::active() && taken.is_file() {
+                diagnostics::note("Claimed by Unity");
+                claimed=true;
+            }
             if start.elapsed() > opts.timeout {
-                let _ = std::fs::remove_file(inbox.join(format!("{id}.json")));
+                // Unity takes a request by atomic rename. Only a successful
+                // withdrawal proves it could not have been executed.
+                if std::fs::remove_file(&pending).is_ok() {
+                    diagnostics::note("Withdrawn before pickup");
+                    if let Some(ticket)=ticket { ticket.finish()?; }
+                } else if ticket.is_some() {
+                    return Err(receipt::Unconfirmed(
+                        "Unity timed out. Check the original receipt before editing again.",
+                    ).into());
+                }
                 bail!("unity bridge `{command}` timed out after {:?}", opts.timeout);
             }
             tokio::time::sleep(delay).await;
@@ -423,10 +555,22 @@ impl UnityBridge {
     /// Batch mode **with** a graphics device (no `-nographics`) — for commands that render
     /// (golden-image captures). Needs a desktop session / GPU on the machine.
     pub async fn call_batch_graphics(&self, command: &str, args: Value, opts: &CallOptions) -> Result<BridgeResponse> {
-        self.call_batch_impl(command, args, opts, &[], &[], false).await
+        self.call_batch_graphics_env(command, args, opts, &[], &[]).await
+    }
+
+    /// Graphics batch with process-local environment and arguments for an isolated project.
+    pub async fn call_batch_graphics_env(&self, command: &str, args: Value, opts: &CallOptions, env: &[(String, String)], extra_args: &[&str]) -> Result<BridgeResponse> {
+        self.call_batch_impl(command, args, opts, env, extra_args, false).await
     }
 
     async fn call_batch_impl(&self, command: &str, args: Value, opts: &CallOptions, env: &[(String, String)], extra_args: &[&str], nographics: bool) -> Result<BridgeResponse> {
+        if Self::custom_camera_curves(command, &args) {
+            bail!("Linear and Hold camera keys require the attached Unity Editor.");
+        }
+        let command = timeline::command(command, &args)?;
+        if timeline::verified(command) {
+            bail!("Reviewed Timeline requests require the attached Unity Editor.");
+        }
         let exe = self.launch_executable()?;
         let dir = self.project.join(".gamedev-studio").join("batch");
         std::fs::create_dir_all(&dir)?;
@@ -511,6 +655,7 @@ impl UnityBridge {
             if resp.ok && (!status.success() || resp.id != id || resp.protocol != PROTOCOL) {
                 bail!("Unity {command} verification incomplete ({status} or mismatched response). See {}", log_path.display());
             }
+            timeline::verify_reply(&self.project, command, &args, &resp)?;
             return Ok(resp);
         }
     }
@@ -605,6 +750,88 @@ fn which_exists(prog: &str) -> bool {
 pub(crate) mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn picked_up_terrain_build_holds_other_edits_until_original_receipt() -> Result<()> {
+        picked_up_write_holds_other_edits(
+            "terrain_build_new",
+            json!({"name":"Meadow"}),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn picked_up_level_build_holds_other_edits_until_original_receipt() -> Result<()> {
+        picked_up_write_holds_other_edits("level_build_new", json!({ "stem": "NorthPier" })).await
+    }
+
+    #[tokio::test]
+    async fn picked_up_import_fix_holds_other_edits_until_original_receipt() -> Result<()> {
+        picked_up_write_holds_other_edits(
+            "import_fix",
+            json!({"platform":"Android","fixes":[{"path":"Assets/Beacon.png","kind":"texture","settings":{"maxSize":1024}}]}),
+        )
+        .await
+    }
+
+    async fn picked_up_write_holds_other_edits(picked_up: &str, args: Value) -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let bridge = UnityBridge::new(project.path().canonicalize()?, None);
+        let mailbox = bridge.mailbox();
+        let inbox = mailbox.join("inbox");
+        let opts = CallOptions {
+            timeout: Duration::from_secs(1),
+            allow_batch: false,
+            role: "studio".into(),
+        };
+        let claim = async {
+            loop {
+                if let Some(entry) = std::fs::read_dir(&inbox)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .find(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+                {
+                    let pending = entry.path();
+                    let request: Value = serde_json::from_slice(&std::fs::read(&pending)?)?;
+                    assert_eq!(request["command"], picked_up);
+                    let id = request["id"].as_str().context("Missing request ID")?.to_owned();
+                    std::fs::rename(&pending, pending.with_extension("json.taken"))?;
+                    return Ok::<_, anyhow::Error>(id);
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let (result, id) = tokio::join!(
+            bridge.call_interactive(picked_up, args, &opts),
+            tokio::time::timeout(Duration::from_secs(2), claim),
+        );
+        let id = id??;
+        let timeout = result.unwrap_err();
+        assert!(timeout.to_string().contains("timed out"));
+        assert!(crate::editor_session::EditorSession::write_outcome_unconfirmed(&timeout));
+        let status = mailbox.join("studio-receipts").join(format!("{id}.json"));
+        let marker = status.with_extension("pending");
+        assert!(marker.is_file());
+        for (command, args) in [
+            ("terrain_build_new", json!({"name":"Other"})),
+            ("level_build_new", json!({"stem":"Other"})),
+            ("import_fix", json!({"platform":"Android","fixes":[{"path":"Assets/Beacon.png","kind":"texture","settings":{"maxSize":1024}}]})),
+            ("editor_objects", json!({"action":"commit"})),
+        ] {
+            let error = bridge.call_interactive(command, args, &opts).await.unwrap_err();
+            assert!(error.to_string().contains("original Unity receipt"));
+            assert!(crate::editor_session::EditorSession::write_outcome_unconfirmed(&error));
+        }
+        assert_eq!(std::fs::read_dir(&inbox)?.count(), 1);
+        assert!(receipt::reconcile(&mailbox).is_err());
+        let original = json!({"id":id,"protocol":PROTOCOL,"ok":true});
+        atomic_write(&status, original.to_string().as_bytes())?;
+        receipt::reconcile(&mailbox)?;
+        assert!(!marker.exists() && !status.exists());
+        assert_eq!(std::fs::read_dir(inbox)?.count(), 1);
+        Ok(())
+    }
+
     #[test]
     fn concurrent_signature_reads_never_cache_a_finished_verdict() {
         let dir=tempfile::tempdir().unwrap();
@@ -664,6 +891,55 @@ pub(crate) mod tests {
         assert_eq!(resolve(Some(bad.clone()), &|_| false), None);
         crate::upgrade::write_editor_override(d.path(), &bad, "6000.5.10f1").unwrap();
         assert_eq!(resolve(Some(bad), &|p| p == good), None);
+    }
+
+    #[tokio::test]
+    async fn timeline_curve_build_requires_current_worktree_and_version_and_never_starts_batch() {
+        let temp = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let b = UnityBridge::new(temp.path(), None);
+        let mailbox = b.mailbox();
+        std::fs::create_dir_all(&mailbox).unwrap();
+        let opts = CallOptions { allow_batch: true, timeout: Duration::from_secs(2), role: "studio".into() };
+        let args = json!({"plan":{"shots":[{},{"cameraInterpolation":"hold"}]}});
+        let auto = json!({"plan":{"shots":[{},{"cameraInterpolation":"auto"}]}});
+        assert!(!UnityBridge::custom_camera_curves("cutscene_build", &auto));
+        assert!(!UnityBridge::custom_camera_curves("other", &args));
+        assert!(b.call("cutscene_build", args.clone(), &opts).await.is_err());
+        assert!(b.call_batch("cutscene_build", args.clone(), &opts).await.unwrap_err().to_string().contains("attached"));
+        assert!(!temp.path().join(".gamedev-studio").exists());
+        let h = json!({"protocol":1,"pid":9,"projectPath":temp.path(),"utcMs":now_ms(),"cameraInterpolation":1});
+        for (key, value) in [
+            ("cameraInterpolation", Value::Null), ("cameraInterpolation", json!(2)), ("projectPath", json!(other.path())),
+            ("pid", json!(0)), ("utcMs", json!(now_ms()-HEARTBEAT_FRESH_MS)), ("protocol", json!(2)),
+            ("isPlaying", json!(true)), ("isUpdating", json!(true)), ("isCompiling", json!(true)),
+            ("busyJobId", json!("build")), ("utcMs", json!(now_ms()+10_000)),
+        ] {
+            let mut invalid = h.clone();
+            invalid[key] = value;
+            atomic_write(&mailbox.join("heartbeat.json"), invalid.to_string().as_bytes()).unwrap();
+            assert!(b.call("cutscene_build", args.clone(), &opts).await.is_err(), "{key}");
+            assert!(!mailbox.join("inbox").exists());
+        }
+        atomic_write(&mailbox.join("heartbeat.json"), h.to_string().as_bytes()).unwrap();
+        let reply = async {
+            for _ in 0..100 {
+                if let Some(file) = std::fs::read_dir(mailbox.join("inbox")).into_iter().flatten().flatten()
+                    .find(|file| file.path().extension().is_some_and(|e| e=="json")) {
+                    let req: Value = serde_json::from_slice(&std::fs::read(file.path()).unwrap()).unwrap();
+                    assert_eq!(req["command"], "cutscene_build_curves");
+                    assert_eq!(req["args"], args);
+                    assert_eq!(req["role"], "studio");
+                    let response = json!({"id":req["id"],"protocol":1,"ok":true});
+                    atomic_write(&mailbox.join("outbox").join(file.file_name()), response.to_string().as_bytes()).unwrap();
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            panic!("guarded Timeline job missing");
+        };
+        let (result, ()) = tokio::join!(b.call("cutscene_build", args.clone(), &opts), reply);
+        assert!(result.unwrap().ok);
     }
 
     /// A fake Editor: writes heartbeats and answers `ping`/`eval`.
@@ -773,8 +1049,15 @@ mod batch_recovery_tests {
         let temp = tempfile::tempdir().unwrap();
         let lock = temp.path().join("shared.lock");
         let owner = batch_slot(&lock, Duration::ZERO).await.unwrap();
+        #[cfg(unix)]
+        let sibling = owner.0.try_clone().unwrap();
         assert!(batch_slot(&lock, Duration::ZERO).await.is_err());
         drop(owner);
+        let next = batch_slot(&lock, Duration::ZERO).await.unwrap();
+        #[cfg(unix)]
+        drop(sibling);
+        assert!(batch_slot(&lock, Duration::ZERO).await.is_err());
+        drop(next);
         assert!(batch_slot(&lock, Duration::ZERO).await.is_ok());
     }
 

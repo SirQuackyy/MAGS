@@ -50,6 +50,23 @@ impl ModulePath {
             self.selected = Some(id);
         }
     }
+    pub(super) fn restore(&mut self, mut entry: Entry) -> bool {
+        if !available(entry.tab) || self.rows.len() >= 128
+            || self.rows.iter().any(|row| row.id == entry.id)
+        {
+            return false;
+        }
+        if handoff(entry.tab).is_some() {
+            entry.mode = Intent::ManualReview;
+        }
+        if entry.method >= tools(entry.tab).unwrap_or_default().len() {
+            entry.method = 0;
+        }
+        entry.after &= !self.rows.is_empty();
+        self.rows.push(entry);
+        self.selected = Some(entry.id);
+        true
+    }
     pub fn remove(&mut self, id: Uuid) {
         if let Some(i) = self.rows.iter().position(|t| t.id == id) {
             self.rows.remove(i);
@@ -105,7 +122,7 @@ impl ModulePath {
         }
     }
     #[cfg(test)]
-    fn earlier(&mut self, tab: Tab) {
+    pub(super) fn earlier(&mut self, tab: Tab) {
         if let Some(i) = self.focused(tab) {
             self.move_up(self.rows[i].id)
         }
@@ -115,7 +132,7 @@ impl ModulePath {
         self.with_notes(goal, |_| String::new())
     }
     #[cfg(test)]
-    fn with_notes(&self, goal: &str, note: impl Fn(Tab) -> String) -> String {
+    pub(super) fn with_notes(&self, goal: &str, note: impl Fn(Tab) -> String) -> String {
         self.draft(goal, |entry| note(entry.tab))
     }
     pub fn draft(&self, goal: &str, note: impl Fn(Entry) -> String) -> String {

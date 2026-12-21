@@ -10,6 +10,8 @@
 //!   `studio_proc`). If ffmpeg is unavailable the output falls back to WAV with
 //!   a warning.
 
+pub mod peaks;
+
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
@@ -21,7 +23,7 @@ use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, TrackType};
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 
 /// Decoded, interleaved f32 PCM.
@@ -164,6 +166,14 @@ impl MasterOptions {
         }
     }
 
+    /// Settings shared by sfx_generate and its file-free Inspector preview.
+    pub fn generated_wav(kind: AudioKind, out_dir: impl Into<PathBuf>) -> Self {
+        let mut options = Self::new(kind, out_dir);
+        options.output = OutputFormat::Wav;
+        options.pad_ms = 5;
+        options
+    }
+
     pub fn target(&self) -> f32 {
         self.target_lufs.unwrap_or_else(|| self.kind.default_target_lufs())
     }
@@ -193,8 +203,28 @@ pub struct MasterReport {
 
 /// Decode any supported file to interleaved f32.
 pub fn decode(path: &Path) -> Result<PcmBuffer> {
+    decode_with_limit(path, None, || true)
+}
+
+// Interactive review holds at most two decoded takes. Bound accumulation
+// before extending the vector, including for compressed or malformed inputs.
+pub(crate) fn decode_preview(path: &Path, active: impl Fn() -> bool) -> Result<PcmBuffer> {
+    decode_with_limit(path, Some(24 * 1024 * 1024), active)
+}
+
+fn decode_with_limit(path: &Path, limit: Option<usize>, active: impl Fn() -> bool) -> Result<PcmBuffer> {
     let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    decode_source(path, Box::new(file), limit, active)
+}
+
+pub(crate) fn decode_preview_bytes(path: &Path, bytes: Vec<u8>, active: impl Fn() -> bool) -> Result<PcmBuffer> {
+    decode_source(path, Box::new(std::io::Cursor::new(bytes)), Some(24 * 1024 * 1024), active)
+}
+
+fn decode_source(
+    path: &Path, source: Box<dyn MediaSource>, limit: Option<usize>, active: impl Fn() -> bool,
+) -> Result<PcmBuffer> {
+    let mss = MediaSourceStream::new(source, Default::default());
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);
@@ -222,6 +252,7 @@ pub fn decode(path: &Path) -> Result<PcmBuffer> {
     let mut channels: u16 = params.channels.as_ref().map(|c| c.count() as u16).unwrap_or(0);
 
     loop {
+        anyhow::ensure!(active(), "Audio selection changed");
         let packet = match format.next_packet() {
             Ok(Some(p)) => p,
             Ok(None) => break,
@@ -233,13 +264,20 @@ pub fn decode(path: &Path) -> Result<PcmBuffer> {
         }
         match decoder.decode(&packet) {
             Ok(buf) => {
+                if let Some(limit) = limit {
+                    anyhow::ensure!(buf.samples_interleaved() <= limit.saturating_sub(out.len()),
+                        "Audio exceeds the 96 MiB decoded preview limit");
+                    anyhow::ensure!(out.is_empty() || (rate == buf.spec().rate()
+                        && usize::from(channels) == buf.spec().channels().count() as usize),
+                        "Audio format changed during preview");
+                }
                 rate = buf.spec().rate();
                 channels = buf.spec().channels().count() as u16;
                 scratch.resize(buf.samples_interleaved(), 0.0);
                 buf.copy_to_slice_interleaved(&mut scratch);
                 out.extend_from_slice(&scratch);
             }
-            Err(SymError::DecodeError(_)) => continue,
+            Err(SymError::DecodeError(_)) if limit.is_none() => continue,
             Err(e) => return Err(anyhow!("decode: {e}")),
         }
     }
@@ -446,6 +484,44 @@ pub fn apply_gain(pcm: &mut PcmBuffer, gain_db: f64) {
 // Encoding
 // ---------------------------------------------------------------------------
 
+// Reading metadata while another encoder replaces the same path can observe
+// an unlinked inode on macOS. Serialize only destination inspection and
+// publication. Writing the private siblings can still run in parallel.
+static WAV_PUBLISH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn wav_permissions(path: &Path) -> Result<Option<std::fs::Permissions>> {
+    let meta = match path.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    if !meta.is_file() || meta.permissions().readonly() {
+        bail!("Expected a writable regular WAV destination");
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            bail!("Cannot replace a reparse point");
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if meta.nlink() != 1 {
+            bail!("Cannot replace a multiply linked WAV");
+        }
+        // Preserve access bits without transferring special bits to new content.
+        Ok(Some(std::fs::Permissions::from_mode(meta.mode() & 0o777)))
+    }
+    #[cfg(not(unix))]
+    Ok(Some(meta.permissions()))
+}
+
+fn integer_pcm(sample: f32, max: f32) -> i32 {
+    (sample.clamp(-1.0, 1.0) * max).round() as i32
+}
+
 /// Write integer PCM WAV with `bits` = 16 or 24.
 pub fn write_wav(pcm: &PcmBuffer, path: &Path, bits: u16) -> Result<()> {
     let spec = hound::WavSpec {
@@ -454,17 +530,42 @@ pub fn write_wav(pcm: &PcmBuffer, path: &Path, bits: u16) -> Result<()> {
         bits_per_sample: bits,
         sample_format: hound::SampleFormat::Int,
     };
-    let tmp = path.with_extension("wav.tmp");
+    // Each encoder owns a new sibling. Never open an existing scratch pathname,
+    // even when several jobs are finishing the same clip at once.
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let existing = {
+        let _guard = WAV_PUBLISH.lock().map_err(|_| anyhow!("WAV publication interrupted"))?;
+        wav_permissions(path)?
+    };
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".mags-wav-");
+    #[cfg(unix)]
+    if existing.is_none() {
+        use std::os::unix::fs::PermissionsExt;
+        // New WAVs retain File::create's usual creation mode, subject to umask.
+        builder.permissions(std::fs::Permissions::from_mode(0o666));
+    }
+    let mut pending = builder.tempfile_in(parent)?;
     {
-        let mut w = hound::WavWriter::create(&tmp, spec).with_context(|| format!("create {}", tmp.display()))?;
+        let writer = std::io::BufWriter::new(pending.as_file_mut());
+        let mut w = hound::WavWriter::new(writer, spec)?;
         let max = ((1i64 << (bits - 1)) - 1) as f32;
         for &s in &pcm.samples {
-            let v = (s.clamp(-1.0, 1.0) * max).round() as i32;
+            let v = integer_pcm(s, max);
             w.write_sample(v)?;
         }
         w.finalize()?;
     }
-    std::fs::rename(&tmp, path).with_context(|| format!("rename to {}", path.display()))?;
+    let _guard = WAV_PUBLISH.lock().map_err(|_| anyhow!("WAV publication interrupted"))?;
+    if let Some(permissions) = existing {
+        if wav_permissions(path)?.as_ref() != Some(&permissions) {
+            bail!("WAV destination changed while encoding");
+        }
+        pending.as_file().set_permissions(permissions)?;
+        pending.persist(path)?;
+    } else {
+        pending.persist_noclobber(path)?;
+    }
     Ok(())
 }
 
@@ -497,20 +598,24 @@ fn resolve_ffmpeg(opts: &MasterOptions) -> Option<PathBuf> {
 // Mastering
 // ---------------------------------------------------------------------------
 
-/// Trim → loop → normalise → encode one file.
-pub fn master(input: &Path, opts: &MasterOptions) -> Result<MasterReport> {
-    let mut warnings = Vec::new();
-    let mut pcm = decode(input)?;
-    let before = analyze_pcm(&pcm, opts.silence_threshold_dbfs)?;
+struct Adjustments {
+    gain_db: f64,
+    trimmed_start: f64,
+    trimmed_end: f64,
+    loop_applied: bool,
+    warnings: Vec<String>,
+}
 
+fn prepare_master(pcm: &mut PcmBuffer, opts: &MasterOptions) -> Result<Adjustments> {
+    let mut warnings = Vec::new();
     let (mut trimmed_start, mut trimmed_end) = (0.0, 0.0);
     if opts.trim_silence {
-        (trimmed_start, trimmed_end) = trim_silence(&mut pcm, opts.silence_threshold_dbfs, opts.pad_ms);
+        (trimmed_start, trimmed_end) = trim_silence(pcm, opts.silence_threshold_dbfs, opts.pad_ms);
     }
 
     let mut loop_applied = false;
     if opts.make_loop {
-        match make_loop(&mut pcm, opts.crossfade_ms) {
+        match make_loop(pcm, opts.crossfade_ms) {
             Ok(_) => loop_applied = true,
             Err(e) => warnings.push(format!("loop crossfade skipped: {e}")),
         }
@@ -518,7 +623,7 @@ pub fn master(input: &Path, opts: &MasterOptions) -> Result<MasterReport> {
 
     let target = opts.target() as f64;
     let ceiling = opts.peak_ceiling_dbtp as f64;
-    let (lufs, tp, _) = loudness(&pcm)?;
+    let (lufs, tp, _) = loudness(pcm)?;
     let mut gain_db = 0.0;
     match lufs {
         None => warnings.push("clip is digital silence; loudness normalisation skipped".into()),
@@ -535,9 +640,45 @@ pub fn master(input: &Path, opts: &MasterOptions) -> Result<MasterReport> {
                     gain_db = limited;
                 }
             }
-            apply_gain(&mut pcm, gain_db);
+            apply_gain(pcm, gain_db);
         }
     }
+
+    Ok(Adjustments { gain_db, trimmed_start, trimmed_end, loop_applied, warnings })
+}
+
+/// Match both 16-bit PCM boundaries of sfx_generate. The raw and mastered
+/// files are normally written by hound and read back as signed PCM by Symphonia.
+/// This path never creates a file, resolves ffmpeg or opens an audio device.
+pub fn preview_generated_wav(mut pcm: PcmBuffer, kind: AudioKind) -> Result<(PcmBuffer, f64)> {
+    anyhow::ensure!(
+        matches!(kind, AudioKind::Ui | AudioKind::Sfx)
+            && pcm.channels == 1
+            && pcm.sample_rate == crate::sfx::SAMPLE_RATE
+            && (441..=6 * pcm.sample_rate as usize).contains(&pcm.samples.len())
+            && pcm.samples.iter().all(|s| s.is_finite()),
+        "Expected one bounded synthesized effect"
+    );
+    fn wav16(pcm: &mut PcmBuffer) {
+        for sample in &mut pcm.samples {
+            *sample = integer_pcm(*sample, i16::MAX as f32) as f32 / 32768.;
+        }
+    }
+    wav16(&mut pcm);
+    let opts = MasterOptions::generated_wav(kind, PathBuf::new());
+    let change = prepare_master(&mut pcm, &opts)?;
+    wav16(&mut pcm);
+    Ok((pcm, change.gain_db))
+}
+
+/// Trim → loop → normalise → encode one file.
+pub fn master(input: &Path, opts: &MasterOptions) -> Result<MasterReport> {
+    let mut pcm = decode(input)?;
+    let before = analyze_pcm(&pcm, opts.silence_threshold_dbfs)?;
+    let target = opts.target() as f64;
+    let ceiling = opts.peak_ceiling_dbtp as f64;
+    let Adjustments { gain_db, trimmed_start, trimmed_end, loop_applied, mut warnings } =
+        prepare_master(&mut pcm, opts)?;
 
     let long = pcm.duration_s() >= 10.0;
     let want_ogg = match opts.output {
@@ -619,6 +760,75 @@ mod tests {
             }
         }
         PcmBuffer { sample_rate: rate, channels, samples: s }
+    }
+
+    #[test]
+    fn wav_failure_preserves_the_previous_take_and_unrelated_scratch_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("take.wav");
+        let old_scratch = target.with_extension("wav.tmp");
+        std::fs::write(&old_scratch, b"unrelated").unwrap();
+        let mut pcm = sine(24_000, 0.1, 240., 0.6, 2);
+        write_wav(&pcm, &target, 16).unwrap();
+        let original = std::fs::read(&target).unwrap();
+        pcm.samples.pop(); // hound rejects the unfinished stereo frame at finalize.
+        assert!(write_wav(&pcm, &target, 24).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), original);
+        assert_eq!(std::fs::read(&old_scratch).unwrap(), b"unrelated");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wav_replacement_preserves_access_and_rejects_aliases() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("take.wav");
+        let old_scratch = target.with_extension("wav.tmp");
+        let other = dir.path().join("unrelated");
+        std::fs::write(&other, b"keep").unwrap();
+        symlink(&other, &old_scratch).unwrap();
+        let pcm = sine(24_000, 0.1, 100., 0.2, 1);
+        write_wav(&pcm, &target, 16).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+        write_wav(&pcm, &target, 24).unwrap();
+        assert_eq!(target.metadata().unwrap().permissions().mode() & 0o777, 0o640);
+        assert_eq!(std::fs::read_link(&old_scratch).unwrap(), other);
+        assert!(write_wav(&pcm, &old_scratch, 16).is_err());
+        let alias = dir.path().join("alias.wav");
+        std::fs::hard_link(&other, &alias).unwrap();
+        assert!(write_wav(&pcm, &alias, 16).is_err());
+        assert_eq!(std::fs::read(&other).unwrap(), b"keep");
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o440)).unwrap();
+        assert!(write_wav(&pcm, &target, 16).is_err());
+        assert_eq!(hound::WavReader::open(target).unwrap().spec().bits_per_sample, 24);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_wav_publications_never_mix_two_encoders_samples() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.wav");
+        std::fs::write(&path, b"prior").unwrap();
+        let gate = std::sync::Barrier::new(3);
+        std::thread::scope(|scope| {
+            for level in [0.25, 0.5, 0.75] {
+                let (target, start) = (&path, &gate);
+                scope.spawn(move || {
+                    let pcm = PcmBuffer { sample_rate: 24_000, channels: 1, samples: vec![level; 24_000] };
+                    start.wait();
+                    for _ in 0..12 {
+                        write_wav(&pcm, target, 16).unwrap();
+                    }
+                });
+            }
+        });
+        let mut reader = hound::WavReader::open(path).unwrap();
+        let samples: Vec<i16> = reader.samples().collect::<Result<_, _>>().unwrap();
+        assert_eq!(samples.len(), 24_000);
+        assert!([8192, 16384, 24575].contains(&samples[0]));
+        assert!(samples.iter().all(|v| *v == samples[0]));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     fn write_f32_wav(pcm: &PcmBuffer, path: &Path) {

@@ -4,25 +4,39 @@
 //! tuning in Play Mode (with "Keep" to write a tuned value back). Agents have the same actions:
 //! camera_rig / camera_rig_build / camera_rig_live / camera_rig_preview.
 
-use super::StudioApp;
+use super::{
+    workspace::draft_owner::{Owner, ProjectAction},
+    StudioApp,
+};
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
 use gpui::{div, img, prelude::*, px, rgb, Context, Div, Entity, SharedString};
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use studio_core::engine::Studio;
 use studio_core::camera_rig::{self, CameraSet, RigKind, RigSpec, SetEntry};
 use studio_core::events::Level;
 
 #[derive(Default)]
 pub struct CamerasUi {
+    owner: Owner<Studio>,
+    selection_epoch: u64,
     list: Vec<SetEntry>,
     selected: Option<String>,
     editor: Option<Entity<TextInput>>,
     editor_for: Option<String>,
+    editor_base: Option<String>,
     loaded_ms: i64,
-    busy: Option<&'static str>,
+    pending: HashMap<PathBuf, &'static str>,
+    status: Option<(String, u32)>,
     last_build: Option<Value>,
     live: Option<Value>,
-    sheet: Option<PathBuf>,
+    capture: Option<CameraCapture>,
+    preview_frame: Option<usize>,
+}
+
+struct CameraCapture {
+    sheet: PathBuf,
+    frames: Vec<(String, PathBuf)>,
 }
 
 const DIAGRAM_W: f32 = 236.;
@@ -54,7 +68,7 @@ fn dotted(x0: f32, y0: f32, x1: f32, y1: f32, color: u32) -> Vec<Div> {
 fn diagram(set: &CameraSet, r: &RigSpec) -> Div {
     let s = camera_rig::resolve(r);
     let kind = r.kind.unwrap_or(RigKind::ThirdPerson);
-    let mut d = div().relative().w(px(DIAGRAM_W)).h(px(DIAGRAM_H)).rounded_sm().bg(rgb(BG)).border_1().border_color(rgb(BORDER)).overflow_hidden();
+    let mut d = div().relative().w(px(DIAGRAM_W)).max_w_full().flex_shrink_0().h(px(DIAGRAM_H)).rounded_sm().bg(rgb(BG)).border_1().border_color(rgb(BORDER)).overflow_hidden();
     match kind {
         RigKind::ThirdPerson | RigKind::Aim | RigKind::LockOn => {
             // seen from above: target at the top, camera behind it
@@ -128,7 +142,48 @@ fn live_value(live: &Value, rig: &str, field: &str) -> Option<f64> {
     live["rigs"].as_array()?.iter().find(|r| r["id"] == rig)?.get(field)?.as_f64()
 }
 
+#[derive(Clone)]
+struct CameraSelection {
+    project: ProjectAction,
+    epoch: u64,
+}
+
+impl CameraSelection {
+    fn resolve(&self, app: &StudioApp) -> Option<Arc<Studio>> {
+        (app.cameras_ui.selection_epoch == self.epoch)
+            .then(|| self.project.resolve(app))
+            .flatten()
+    }
+}
+
 impl StudioApp {
+    pub(super) fn camera_track_project(&mut self, active: Option<&Arc<Studio>>) {
+        let ui = &mut self.cameras_ui;
+        if ui.owner.owns(active) {
+            return;
+        }
+        ui.owner.bind(active);
+        self.camera_select(None);
+        self.cameras_ui.list.clear();
+        self.cameras_ui.loaded_ms = 0;
+    }
+
+    fn camera_select(&mut self, path: Option<String>) {
+        let ui = &mut self.cameras_ui;
+        ui.selection_epoch = ui.selection_epoch.wrapping_add(1);
+        ui.selected = path;
+        ui.editor = None;
+        ui.editor_for = None;
+        ui.editor_base = None;
+        ui.live = None;
+        ui.last_build = None;
+        ui.status = None;
+        ui.preview_frame = None;
+        if let Some(capture) = ui.capture.take() {
+            let _ = std::fs::remove_file(capture.sheet);
+        }
+    }
+
     fn refresh_cameras(&mut self, force: bool) {
         let now = studio_core::db::now_ms();
         if !force && now - self.cameras_ui.loaded_ms < 3000 {
@@ -137,15 +192,22 @@ impl StudioApp {
         self.cameras_ui.loaded_ms = now;
         if let Some(s) = self.backend.studio() {
             self.cameras_ui.list = s.camera_sets();
-            if self.cameras_ui.selected.is_none() {
-                self.cameras_ui.selected = self.cameras_ui.list.first().map(|e| e.name.clone());
+            if !self.cameras_ui.list.iter().any(|entry| {
+                self.cameras_ui.selected.as_deref() == Some(entry.path.as_str())
+            }) {
+                let path = self.cameras_ui.list.first().map(|entry| entry.path.clone());
+                if self.cameras_ui.selected != path {
+                    self.camera_select(path);
+                }
             }
         }
     }
 
     fn camera_editor(&mut self, entry: &SetEntry, cx: &mut Context<Self>) -> Entity<TextInput> {
         if self.cameras_ui.editor_for.as_deref() != Some(entry.path.as_str()) || self.cameras_ui.editor.is_none() {
-            let text = self.backend.studio().and_then(|s| std::fs::read_to_string(s.paths.root.join(&entry.path)).ok()).unwrap_or_default();
+            self.cameras_ui.editor_base = self.backend.studio()
+                .and_then(|studio| std::fs::read_to_string(studio.paths.root.join(&entry.path)).ok());
+            let text = self.cameras_ui.editor_base.clone().unwrap_or_default();
             self.cameras_ui.editor = Some(cx.new(|cx| {
                 let mut t = TextInput::new(cx, "TOML camera set (Shift+Enter for a new line)", true);
                 t.text = text;
@@ -156,85 +218,146 @@ impl StudioApp {
         self.cameras_ui.editor.clone().expect("editor")
     }
 
-    fn new_camera_set(&mut self, preset: &str) {
-        let Some(s) = self.backend.studio() else { return };
+    fn new_camera_set(&mut self, target: &CameraSelection, preset: &str) {
+        let Some(s) = target.resolve(self) else { return };
         let root = s.paths.root.clone();
         let base = camera_rig::preset_set(preset, "").map(|p| p.name).unwrap_or_else(|_| "cameras".into());
-        let name = std::iter::once(base.clone()).chain((2..100).map(|i| format!("{base}-{i}"))).find(|n| !root.join(camera_rig::set_rel(n)).exists()).unwrap_or(base);
+        let Some(name) = std::iter::once(base.clone())
+            .chain((2..100).map(|i| format!("{base}-{i}")))
+            .find(|name| !root.join(camera_rig::set_rel(name)).exists())
+        else {
+            self.cameras_ui.status = Some(("All preset names are in use.".into(), ERR));
+            return;
+        };
         match camera_rig::preset_set(preset, &name).and_then(|set| camera_rig::save(&root, &set)) {
             Ok(rel) => {
                 self.backend.log(Level::Info, "cameras", format!("created {rel} from the {preset} preset — set follow/targets to your hierarchy paths"));
-                self.cameras_ui.selected = Some(name);
-                self.cameras_ui.editor_for = None;
+                self.camera_select(Some(rel));
             }
             Err(e) => self.backend.log(Level::Error, "cameras", format!("{e:#}")),
         }
         self.refresh_cameras(true);
     }
 
-    fn save_camera_set(&mut self, entry: &SetEntry, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
+    fn save_camera_set(&mut self, target: &CameraSelection, entry: &SetEntry, cx: &mut Context<Self>) {
+        let Some(s) = target.resolve(self) else { return };
+        if self.cameras_ui.selected.as_deref() != Some(entry.path.as_str()) {
+            return;
+        }
+        let Some(expected) = self.cameras_ui.editor_base.as_deref() else { return };
         let Some(text) = self.cameras_ui.editor.as_ref().map(|e| e.read(cx).text.clone()) else { return };
-        match camera_rig::parse(&text) {
-            Ok(set) => {
-                let issues = camera_rig::validate(&set);
-                if camera_rig::has_errors(&issues) {
-                    self.backend.log(Level::Error, "cameras", format!("{} not saved — {}", entry.path, issues.iter().filter(|i| i.is_error()).map(|i| i.to_string()).collect::<Vec<_>>().join("; ")));
-                    return;
-                }
-                match std::fs::write(s.paths.root.join(&entry.path), &text) {
-                    Ok(()) => self.backend.log(Level::Info, "cameras", format!("saved {} ({} rig(s){})", entry.path, set.rigs.len(), if issues.is_empty() { String::new() } else { format!(", {} warning(s)", issues.len()) })),
-                    Err(e) => self.backend.log(Level::Error, "cameras", format!("{e:#}")),
-                }
+        match camera_rig::replace_selected(&s.paths.root, &entry.path, expected, &text) {
+            Ok(()) => {
+                self.camera_select(Some(entry.path.clone()));
+                self.cameras_ui.status = Some((format!("Saved {}", entry.path), OK));
+                self.backend.log(Level::Info, "cameras", format!("saved {}", entry.path));
             }
-            Err(e) => self.backend.log(Level::Error, "cameras", format!("{} not saved — {e:#}", entry.path)),
+            Err(error) => self.cameras_ui.status = Some((format!("{error:#}"), ERR)),
         }
         self.refresh_cameras(true);
     }
 
-    fn camera_job<T: Send + 'static>(&mut self, busy: &'static str, fut: impl std::future::Future<Output = anyhow::Result<T>> + Send + 'static, cx: &mut Context<Self>, done: impl FnOnce(&mut StudioApp, T) + 'static) {
-        self.cameras_ui.busy = Some(busy);
+    fn camera_snapshot(&mut self, target: &CameraSelection, cx: &Context<Self>) -> Option<(Arc<Studio>, CameraSet)> {
+        let studio = target.resolve(self)?;
+        let relative = self.cameras_ui.selected.as_ref()?;
+        let expected = self.cameras_ui.editor_base.as_ref()?;
+        if self.cameras_ui.editor.as_ref().is_some_and(|editor| &editor.read(cx).text != expected) {
+            self.cameras_ui.status = Some(("Save or reload the camera draft before using Unity.".into(), WARN));
+            return None;
+        }
+        if std::fs::read_to_string(studio.paths.root.join(relative)).as_ref().ok() != Some(expected) {
+            self.cameras_ui.status = Some(("The camera file changed on disk. Reload it before using Unity.".into(), ERR));
+            return None;
+        }
+        let set = camera_rig::parse(expected).ok()?;
+        if camera_rig::has_errors(&camera_rig::validate(&set)) {
+            self.cameras_ui.status = Some(("Fix the camera set validation errors before using Unity.".into(), ERR));
+            return None;
+        }
+        if studio.camera_sets().into_iter().any(|entry| &entry.path != relative && entry.name.eq_ignore_ascii_case(&set.name)) {
+            self.cameras_ui.status = Some(("Another camera file uses this set name. Give each set its own name before using Unity.".into(), ERR));
+            return None;
+        }
+        Some((studio, set))
+    }
+
+    fn camera_job<T: Send + 'static>(
+        &mut self,
+        target: CameraSelection,
+        busy: &'static str,
+        fut: impl std::future::Future<Output = anyhow::Result<T>> + Send + 'static,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(Option<&mut StudioApp>, T) + 'static,
+    ) {
+        let Some(studio) = target.resolve(self) else { return };
+        let root = studio.paths.root.clone();
+        let std::collections::hash_map::Entry::Vacant(pending) =
+            self.cameras_ui.pending.entry(root.clone())
+        else {
+            return;
+        };
+        pending.insert(busy);
+        self.cameras_ui.status = None;
         self.run_bg("cameras", async move { Ok(fut.await) }, cx, move |app, r: anyhow::Result<T>| {
-            app.cameras_ui.busy = None;
+            app.cameras_ui.pending.remove(&root);
+            let current = target.resolve(app).is_some();
             match r {
-                Ok(v) => done(app, v),
-                Err(e) => app.backend.log(Level::Error, "cameras", format!("{e:#}")),
+                Ok(value) => done(current.then_some(app), value),
+                Err(error) if current => {
+                    app.cameras_ui.status = Some((format!("{error:#}"), ERR));
+                    app.backend.log(Level::Error, "cameras", format!("{error:#}"));
+                }
+                Err(_) => {}
             }
         });
     }
 
-    fn camera_live(&mut self, name: String, action: &'static str, rig: Option<String>, field: Option<&'static str>, value: Option<Value>, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
-        self.camera_job("talking to Unity…", async move { s.camera_rig_live(&name, action, rig.as_deref(), field, value).await }, cx, |app, v| app.cameras_ui.live = Some(v));
+    fn camera_live(&mut self, target: CameraSelection, name: String, action: &'static str, rig: Option<String>, field: Option<&'static str>, value: Option<Value>, cx: &mut Context<Self>) {
+        let Some((s, set)) = self.camera_snapshot(&target, cx) else { return };
+        if set.name != name {
+            return;
+        }
+        self.camera_job(target, "talking to Unity…", async move { s.camera_rig_live(&name, action, rig.as_deref(), field, value).await }, cx, |app, value| {
+            if let Some(app) = app {
+                app.cameras_ui.live = Some(value);
+            }
+        });
     }
 
     /// Write the live value of `field` back into the TOML.
-    fn keep_live_camera(&mut self, name: &str, rig: &str, field: &str, value: Value) {
-        let Some(s) = self.backend.studio() else { return };
-        let r = camera_rig::find(&s.paths.root, name).and_then(|e| {
-            let mut set = e.set.ok_or_else(|| anyhow::anyhow!("the set does not parse"))?;
-            camera_rig::apply_live_value(&mut set, rig, field, &value)?;
-            camera_rig::save(&s.paths.root, &set)
-        });
-        match r {
-            Ok(rel) => self.backend.log(Level::Info, "cameras", format!("kept {rig}.{field} = {value} in {rel}")),
-            Err(e) => self.backend.log(Level::Error, "cameras", format!("{e:#}")),
+    fn keep_live_camera(&mut self, target: &CameraSelection, name: &str, rig: &str, field: &str, value: Value, cx: &mut Context<Self>) {
+        let Some((studio, mut set)) = self.camera_snapshot(target, cx) else { return };
+        if set.name != name {
+            return;
         }
-        self.cameras_ui.editor_for = None;
-        self.refresh_cameras(true);
+        let Some(relative) = self.cameras_ui.selected.clone() else { return };
+        let Some(expected) = self.cameras_ui.editor_base.as_deref() else { return };
+        let result = camera_rig::apply_live_value(&mut set, rig, field, &value)
+            .and_then(|()| camera_rig::to_toml(&set))
+            .and_then(|text| camera_rig::replace_selected(&studio.paths.root, &relative, expected, &text));
+        match result {
+            Ok(()) => {
+                self.cameras_ui.editor_for = None;
+                self.cameras_ui.status = Some((format!("Kept {rig}.{field} in {relative}"), OK));
+                self.refresh_cameras(true);
+            }
+            Err(error) => self.cameras_ui.status = Some((format!("{error:#}"), ERR)),
+        }
     }
 
-    fn rig_card(&mut self, set: &CameraSet, r: &RigSpec, ix: usize, cx: &mut Context<Self>) -> Div {
+    fn rig_card(&mut self, target: Option<&CameraSelection>, set: &CameraSet, r: &RigSpec, ix: usize, cx: &mut Context<Self>) -> Div {
         let st = camera_rig::resolve(r);
         let kind = r.kind.unwrap_or(RigKind::ThirdPerson);
         let is_start = set.start_state().as_deref() == Some(r.id.as_str());
         let live = self.cameras_ui.live.clone();
         let live_active = live.as_ref().and_then(|l| l["state"].as_str()).map(|s| s == r.id).unwrap_or(false);
-        let mut card = div().flex().gap_2().p_2().rounded_sm().bg(rgb(PANEL2)).child(diagram(set, r));
+        let mut card = div().flex().flex_wrap().gap_2().p_2().rounded_sm().bg(rgb(PANEL2)).child(diagram(set, r));
         let mut info = div()
             .flex()
             .flex_col()
-            .flex_1()
+            .flex_grow(1.)
+            .flex_basis(px(180.))
+            .min_w_0()
             .gap_1()
             .child(
                 div()
@@ -255,7 +378,10 @@ impl StudioApp {
                 if st.noise == camera_rig::NoiseProfile::None { String::new() } else { format!(" · noise {} ×{:.1}", st.noise.name(), st.noise_amplitude) },
                 if kind == RigKind::ThirdPerson && st.orbit { " · free orbit" } else { "" }
             )));
-        if let Some(l) = live.as_ref().filter(|l| l["playing"].as_bool() == Some(true)) {
+        if let Some((l, target)) = live.as_ref()
+            .filter(|l| l["playing"].as_bool() == Some(true))
+            .zip(target)
+        {
             let name = set.name.clone();
             let mut row = div().flex().flex_wrap().gap_1().items_center();
             for (field, step, unit) in [("fov", 5.0, "°"), ("distance", 0.5, " m")] {
@@ -266,25 +392,28 @@ impl StudioApp {
                 row = row.child(div().text_xs().text_color(rgb(TEXT)).child(format!("{field} {}{unit}", cur.map(|v| format!("{v:.1}")).unwrap_or_else(|| "?".into()))));
                 for (sign, tag) in [(-1.0, "−"), (1.0, "+")] {
                     let (n, rid) = (name.clone(), r.id.clone());
+                    let target = target.clone();
                     row = row.child(button(SharedString::from(format!("cam-{ix}-{field}-{tag}")), tag, MUTED).on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(c) = cur {
-                            this.camera_live(n.clone(), "set", Some(rid.clone()), Some(field), Some(json!(c + sign * step)), cx);
+                            this.camera_live(target.clone(), n.clone(), "set", Some(rid.clone()), Some(field), Some(json!(c + sign * step)), cx);
                         }
                         cx.notify();
                     })));
                 }
                 if let Some(c) = cur {
                     let (n, rid) = (name.clone(), r.id.clone());
+                    let target = target.clone();
                     row = row.child(button(SharedString::from(format!("cam-{ix}-{field}-keep")), "Keep", OK).on_click(cx.listener(move |this, _, _, cx| {
-                        this.keep_live_camera(&n, &rid, field, json!(c));
+                        this.keep_live_camera(&target, &n, &rid, field, json!(c), cx);
                         cx.notify();
                     })));
                 }
             }
             if !live_active {
                 let (n, rid) = (name.clone(), r.id.clone());
+                let target = target.clone();
                 row = row.child(button(SharedString::from(format!("cam-{ix}-live")), "Make live", WARN).on_click(cx.listener(move |this, _, _, cx| {
-                    this.camera_live(n.clone(), "state", Some(rid.clone()), None, None, cx);
+                    this.camera_live(target.clone(), n.clone(), "state", Some(rid.clone()), None, None, cx);
                     cx.notify();
                 })));
             }
@@ -296,42 +425,56 @@ impl StudioApp {
 
     pub(super) fn cameras_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = self.nav.sections.clone();
-        let wide = self.nav.window_width >= 1200.;
+        let active = self.backend.studio();
+        self.camera_track_project(active.as_ref());
         self.refresh_cameras(false);
-        let entry = self.cameras_ui.selected.as_ref().and_then(|n| self.cameras_ui.list.iter().find(|e| &e.name == n)).cloned();
+        let target = active.as_ref().map(|studio| CameraSelection {
+            project: ProjectAction::capture(self, studio),
+            epoch: self.cameras_ui.selection_epoch,
+        });
+        let entry = self.cameras_ui.selected.as_ref().and_then(|path| self.cameras_ui.list.iter().find(|entry| &entry.path == path)).cloned();
         let editor = entry.as_ref().map(|e| self.camera_editor(e, cx));
-        let busy = self.cameras_ui.busy;
+        let busy = active.as_ref().and_then(|studio| self.cameras_ui.pending.get(&studio.paths.root).copied());
 
         let mut presets = div().flex().flex_wrap().gap_1().child(div().text_xs().text_color(rgb(MUTED)).child("New from preset:"));
         for p in camera_rig::PRESETS {
             let id = p.id;
+            let target = target.clone();
             presets = presets.child(button(SharedString::from(format!("cam-preset-{id}")), p.title, ACCENT).on_click(cx.listener(move |this, _, _, cx| {
-                this.new_camera_set(id);
+                if let Some(target) = &target {
+                    this.new_camera_set(target, id);
+                }
                 cx.notify();
             })));
         }
 
         let mut list = vec![];
         for (ix, e) in self.cameras_ui.list.iter().enumerate() {
-            let sel = self.cameras_ui.selected.as_deref() == Some(e.name.as_str());
-            let n = e.name.clone();
+            let sel = self.cameras_ui.selected.as_deref() == Some(e.path.as_str());
+            let path = e.path.clone();
+            let target = target.clone();
             let errors = e.issues.iter().filter(|i| i.is_error()).count();
             list.push(
                 div()
                     .id(("cam-row", ix as u64))
                     .flex()
                     .gap_2()
+                    .flex_wrap()
                     .items_center()
                     .p_1()
                     .rounded_sm()
                     .bg(rgb(if sel { PANEL2 } else { PANEL }))
                     .cursor_pointer()
                     .child(div().text_sm().text_color(rgb(TEXT)).child(e.name.clone()))
+                    .child(div().text_xs().text_color(rgb(MUTED)).child(
+                        e.path.rsplit('/').next().unwrap_or(e.path.as_str()).to_owned()
+                    ))
                     .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} rig(s)", e.set.as_ref().map(|s| s.rigs.len()).unwrap_or(0))))
                     .child(chip(if errors > 0 { format!("{errors} error(s)") } else if e.issues.is_empty() { "ok".to_owned() } else { format!("{} warning(s)", e.issues.len()) }, if errors > 0 { ERR } else if e.issues.is_empty() { OK } else { WARN }))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.cameras_ui.selected = Some(n.clone());
-                        this.cameras_ui.live = None;
+                        if !sel && target.as_ref().and_then(|target| target.resolve(this)).is_some() {
+                            this.camera_select(Some(path.clone()));
+                        }
                         cx.notify();
                     })),
             );
@@ -343,42 +486,69 @@ impl StudioApp {
                 detail = detail.child(div().text_xs().text_color(rgb(if i.is_error() { ERR } else { WARN })).child(format!("• {i}")));
             }
             if let Some(set) = e.set.clone() {
-                let (nb, np, ns) = (set.name.clone(), set.name.clone(), set.name.clone());
+                let ns = set.name.clone();
                 let can_build = !camera_rig::has_errors(&e.issues);
+                let build_target = target.clone();
+                let preview_target = target.clone();
+                let live_target = target.clone();
                 detail = detail.child(
                     div()
                         .flex()
                         .flex_wrap()
                         .gap_2()
                         .child(primary("cam-build", if busy == Some("building…") { "Building…" } else { "▶ Build in Unity" }, if can_build { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
-                            if this.cameras_ui.busy.is_none() && can_build {
-                                let Some(s) = this.backend.studio() else { return };
-                                let n = nb.clone();
-                                this.camera_job("building…", async move { s.camera_rig_build(&n, None).await }, cx, |app, v| app.cameras_ui.last_build = Some(v));
-                            }
+                            let Some(target) = build_target.as_ref().filter(|_| can_build) else { return };
+                            let Some((s, set)) = this.camera_snapshot(target, cx) else {
+                                cx.notify();
+                                return;
+                            };
+                            this.camera_job(target.clone(), "building…", async move { s.build_camera_set(&set, None).await }, cx, |app, value| {
+                                if let Some(app) = app {
+                                    app.cameras_ui.last_build = Some(value);
+                                }
+                            });
                             cx.notify();
                         })))
                         .child(button("cam-preview", "Preview frames", MUTED).on_click(cx.listener(move |this, _, _, cx| {
-                            if this.cameras_ui.busy.is_none() {
-                                let Some(s) = this.backend.studio() else { return };
-                                let n = np.clone();
+                            if let Some(target) = &preview_target {
+                                let Some((s, set)) = this.camera_snapshot(target, cx) else {
+                                    cx.notify();
+                                    return;
+                                };
+                                let n = set.name;
                                 let out = s.paths.root.join(".gamedev-studio").join("cameras").join(format!("{n}-{}.png", studio_core::db::now_ms()));
                                 this.camera_job(
+                                    target.clone(),
                                     "rendering previews…",
                                     async move {
                                         let r = s.camera_rig_preview(&n, None, 480, 270).await?;
-                                        let frames: Vec<PathBuf> = r["frames"].as_array().map(|f| f.iter().filter_map(|x| x["path"].as_str().map(PathBuf::from)).collect()).unwrap_or_default();
+                                        let frames: Vec<(String, PathBuf)> = r["frames"].as_array()
+                                            .into_iter()
+                                            .flatten()
+                                            .filter_map(|frame| {
+                                                let id = frame["id"].as_str().or_else(|| frame["rig"].as_str())?;
+                                                Some((id.to_owned(), PathBuf::from(frame["path"].as_str()?)))
+                                            })
+                                            .collect();
                                         if frames.is_empty() {
                                             anyhow::bail!("no frames were rendered");
                                         }
+                                        let sheet_inputs: Vec<_> = frames.iter().map(|(_, path)| path.clone()).collect();
                                         let o = out.clone();
-                                        tokio::task::spawn_blocking(move || studio_media::contact_sheet::compose(&frames, 3, 1440, &o)).await??;
-                                        Ok(out)
+                                        tokio::task::spawn_blocking(move || studio_media::contact_sheet::compose(&sheet_inputs, 3, 1440, &o)).await??;
+                                        Ok(CameraCapture { sheet: out, frames })
                                     },
                                     cx,
-                                    |app, p: PathBuf| {
-                                        if let Some(old) = app.cameras_ui.sheet.replace(p) {
-                                            let _ = std::fs::remove_file(old);
+                                    |app, capture: CameraCapture| {
+                                        let discard = match app {
+                                            Some(app) => {
+                                                app.cameras_ui.preview_frame = None;
+                                                app.cameras_ui.capture.replace(capture)
+                                            }
+                                            None => Some(capture),
+                                        };
+                                        if let Some(capture) = discard {
+                                            let _ = std::fs::remove_file(capture.sheet);
                                         }
                                     },
                                 );
@@ -386,8 +556,8 @@ impl StudioApp {
                             cx.notify();
                         })))
                         .child(button("cam-status", "Live status (Play Mode)", WARN).on_click(cx.listener(move |this, _, _, cx| {
-                            if this.cameras_ui.busy.is_none() {
-                                this.camera_live(ns.clone(), "status", None, None, None, cx);
+                            if let Some(target) = &live_target {
+                                this.camera_live(target.clone(), ns.clone(), "status", None, None, None, cx);
                             }
                             cx.notify();
                         })))
@@ -410,9 +580,34 @@ impl StudioApp {
                         "Edit Mode — enter Play Mode in Unity to tune values live".to_owned()
                     }));
                 }
-                detail = detail.child(section("RIGS (one per camera state)"));
+                if let Some(capture) = &self.cameras_ui.capture {
+                    let selected = self.cameras_ui.preview_frame;
+                    let mut tabs = div().flex().flex_wrap().gap_1();
+                    for (index, label) in std::iter::once((None, "All frames")).chain(
+                        capture.frames.iter().enumerate().map(|(index, (id, _))| (Some(index), id.as_str()))
+                    ) {
+                        let target = target.clone();
+                        tabs = tabs.child(button(
+                            SharedString::from(format!("camera-frame-{index:?}")),
+                            label.to_owned(),
+                            if index == selected { ACCENT } else { MUTED },
+                        ).on_click(cx.listener(move |this, _, _, cx| {
+                            if target.as_ref().and_then(|target| target.resolve(this)).is_some() {
+                                this.cameras_ui.preview_frame = index;
+                                cx.notify();
+                            }
+                        })));
+                    }
+                    let frame = selected.and_then(|index| capture.frames.get(index))
+                        .map_or_else(|| capture.sheet.clone(), |(_, path)| path.clone());
+                    detail = detail.child(section("Unity camera frames"))
+                        .child(div().text_xs().text_color(rgb(MUTED)).child("Captured in Unity Edit Mode. Select a state to inspect its framing."))
+                        .child(tabs)
+                        .when(frame.is_file(), |panel| panel.child(img(frame).w(px(530.)).max_w_full()));
+                }
+                detail = detail.child(section("Camera states"));
                 for (ix, r) in set.rigs.iter().enumerate() {
-                    let card = self.rig_card(&set, r, ix, cx);
+                    let card = self.rig_card(target.as_ref(), &set, r, ix, cx);
                     detail = detail.child(card);
                 }
             }
@@ -430,16 +625,16 @@ impl StudioApp {
                 }
                 detail = detail.child(div().text_xs().text_color(rgb(MUTED)).child("In gameplay code: StudioCameraDirector.Main.SetState(\"combat\") (namespace Game.Starter.Cameras)"));
             }
-            if let Some(sheet) = self.cameras_ui.sheet.clone().filter(|p| p.is_file()) {
-                detail = detail.child(section("PREVIEW (main camera from each rig)")).child(img(sheet).w(px(530.)));
-            }
             if let Some(ed) = editor {
                 let ent = e.clone();
+                let target = target.clone();
                 detail = detail
                     .child(section(SharedString::from(format!("SET ({})", e.path))))
                     .child(div().min_h(px(160.)).child(ed))
                     .child(button("cam-save", "Validate & save", OK).on_click(cx.listener(move |this, _, _, cx| {
-                        this.save_camera_set(&ent, cx);
+                        if let Some(target) = &target {
+                            this.save_camera_set(target, &ent, cx);
+                        }
                         cx.notify();
                     })));
             }
@@ -454,18 +649,30 @@ impl StudioApp {
                 "Gameplay cameras live in Design/cameras/<name>.toml: one rig per camera state (explore, combat, aim, boss, a cutscene) plus the blends between them. \"Build in Unity\" creates Cinemachine cameras (or the cameras kit's own rig without Cinemachine); tune them live in Play Mode and Keep what feels right.",
             ))
                 .child(presets)
-                .child(div().flex().gap_2().child(button("cam-refresh", "Refresh", MUTED).on_click(cx.listener(|this, _, _, cx| {
-                this.refresh_cameras(true);
-                this.cameras_ui.editor_for = None;
-                cx.notify();
-            })))))
-            .child(crate::app::desk::pair(wide,
-                sections.panel("Camera sets")
+                .child(div().flex().flex_wrap().gap_2()
+                    .child(button("cam-refresh", "Refresh sets", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                        this.refresh_cameras(true);
+                        cx.notify();
+                    })))
+                    .when_some(target.clone().zip(self.cameras_ui.selected.clone()), |row, (target, path)| {
+                        row.child(button("cam-reload", "Reload selected file", MUTED).on_click(cx.listener(move |this, _, _, cx| {
+                            if target.resolve(this).is_some() {
+                                this.camera_select(Some(path.clone()));
+                                this.refresh_cameras(true);
+                            }
+                            cx.notify();
+                        })))
+                    })))
+            .when_some(self.cameras_ui.status.clone(), |d, (message, color)| {
+                d.child(div().text_xs().text_color(rgb(color)).child(message))
+            })
+            .child(div().flex().flex_wrap().gap_3()
+                .child(div().flex_grow(1.).flex_basis(px(235.)).min_w_0().child(sections.panel("Camera sets")
                 .child(section(SharedString::from(format!("CAMERA SETS ({})", self.cameras_ui.list.len()))))
                 .when(self.cameras_ui.list.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No camera sets yet — start from a preset above, or ask Unity Systems for camera_rig.")))
-                .children(list),
-                sections.panel("Rig inspector")
-                .child(detail)))
+                .children(list)))
+                .child(div().flex_grow(1.).flex_basis(px(425.)).min_w_0().child(sections.panel("Rig inspector")
+                .child(detail))))
     }
 }
 

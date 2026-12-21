@@ -1,0 +1,25 @@
+name = "MagsPierCues"
+title = "Pier cue readback"
+scene = "Assets/North Pier.unity"
+
+[[shot]]
+id = "approach"
+duration = 2.4
+camera = "wide"
+subject = "Player"
+
+[[shot]]
+id = "beacon"
+duration = 3.0
+camera = "close"
+subject = "Player"
+# Player pivots at the capsule centre. The close preset normally aims 1.55 m
+# above a foot pivot. Bell is a unique ground-level guide beyond the player.
+look_at = "Bell"
+offset = [0.0, 0.35, -3.2]
+fov = 36.0
+dialogue = [
+    { line = "beacon_lit", at = 0.117, audio = "Assets/MagsPierCues/Bell.wav" },
+    { line = "reply", at = 0.517, audio = "Assets/MagsPierCues/Reply.wav" },
+]
+signals = [{ name = "Light", at = 0.117 }]

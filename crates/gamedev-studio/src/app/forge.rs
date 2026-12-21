@@ -2,6 +2,8 @@
 //! with animation sets, environment kits, UI screens, sprites, SFX packs,
 //! music loops) so nobody has to remember budgets, folders or tool names.
 
+mod references;
+
 use super::{StudioApp, Tab};
 use crate::widgets::{button, primary, section, theme::*, TextInput};
 use gpui::{div, prelude::*, rgb, Context, Entity, SharedString};
@@ -46,6 +48,7 @@ pub struct ForgeState {
     pub kind: ForgeKind,
     pub clips: BTreeSet<&'static str>,
     pub hero: bool,
+    reference_save: references::SaveState,
 }
 
 impl ForgeState {
@@ -56,18 +59,25 @@ impl ForgeState {
             kind: ForgeKind::Prop,
             clips: ["Idle", "Walk", "Run"].into_iter().collect(),
             hero: false,
+            reference_save: references::SaveState::default(),
         }
     }
+}
+
+pub(super) fn prop_budget(hero: bool) -> studio_mesh::AuditBudget {
+    use studio_mesh::{AssetTier, AuditBudget};
+    AuditBudget::for_tier(if hero { AssetTier::Hero } else { AssetTier::Prop })
 }
 
 /// Build a fully specified request (prompt + routing labels) for a kind.
 pub fn build_prompt(kind: ForgeKind, name: &str, desc: &str, clips: &BTreeSet<&str>, hero: bool) -> (String, Vec<String>) {
     let name = if name.trim().is_empty() { "Untitled" } else { name.trim() };
     let common = "Follow the STYLE_BIBLE. Stage everything under _Staging/<idea-id>/<kind>/, run the automated checks, then call submit_for_review for every file.";
+    let budget = prop_budget(hero);
     let (body, labels) = match kind {
         ForgeKind::Prop => (
-            format!("Create a 3D model prop: **{name}**. {desc}\nBudget: {} tris, ≤ 2 materials (M_Body, M_Trim), textures ≤ {}², UVs unwrapped. Pivot bottom-center at (0,0,0), scale (1,1,1), 1 unit = 1 m, +Z forward. Export .fbx (or .glb). First try asset_library_search (free CC0 + your own packs) and adapt a match; use blender_batch (unity_fbx_export, decimate_lods) for Unity-ready FBX and LODs. Run mesh_budget_and_rig_auditor (tier {}) and style_bible_checker before submitting.",
-                if hero { "Hero < 50k" } else { "Prop < 3k" }, if hero { 4096 } else { 1024 }, if hero { "hero" } else { "prop" }),
+            format!("Create a 3D model prop: **{name}**. {desc}\nBudget: {} ≤ {} tris, ≤ {} materials, textures ≤ {}², UVs unwrapped. Pivot bottom-center at (0,0,0), scale (1,1,1), 1 unit = 1 m, +Z forward. Export .fbx (or .glb). First try asset_library_search (free CC0 + your own packs) and adapt a match; use blender_batch (unity_fbx_export, decimate_lods) for Unity-ready FBX and LODs. Run mesh_budget_and_rig_auditor (tier {}) and style_bible_checker before submitting.",
+                if hero { "Hero" } else { "Prop" }, budget.max_tris.unwrap(), budget.max_materials.unwrap(), budget.max_texture_px.unwrap(), if hero { "hero" } else { "prop" }),
             vec!["art".to_string()],
         ),
         ForgeKind::Character => {
@@ -117,11 +127,20 @@ pub fn build_prompt(kind: ForgeKind, name: &str, desc: &str, clips: &BTreeSet<&s
 }
 
 impl StudioApp {
-    pub(super) fn forge_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn forge_tab(&mut self, cx: &mut Context<Self>, short_pane: Option<f32>) -> impl IntoElement {
+        if self.editor_visible() {
+            if let Some(panel) = self.variant_panel(cx, short_pane) { return panel; }
+        }
         let sections = self.nav.sections.clone();
         let wide = self.nav.window_width >= 1200.;
         let kind = self.forge.kind;
-        let attachments = self.attachments.clone();
+        let has_references = !self.attachments.is_empty();
+        let reference_save = self.backend.studio().is_some_and(|studio| self.forge.reference_save.owns(&studio))
+            .then_some(&self.forge.reference_save);
+        let saving = reference_save.is_some_and(|state| state.pending);
+        let save_summary = reference_save.and_then(|state| state.summary.clone());
+        let references = self.request_references(!self.editor_visible(), super::studio::ReferenceUse::Forge, cx);
+        let add_references = self.request_image_button(super::studio::ReferenceUse::Forge, cx);
         let mut kinds = vec![];
         for (k, label) in KINDS.iter().copied() {
             kinds.push(button(SharedString::from(format!("fk-{label}")), label, if k == kind { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
@@ -148,8 +167,11 @@ impl StudioApp {
             .flex()
             .flex_col()
             .gap_3()
+            .when(self.editor_visible(), |d| d.child(self.variant_sources(cx)))
             .child(crate::app::desk::pair(wide,
                 sections.panel("Asset brief")
+                .when(self.editor_visible(), |d| d.child(button("forge-outputs", "Preview outputs and compare variants", ACCENT)
+                    .on_click(cx.listener(|s,_,_,cx| s.editor_command(super::editor::shortcuts::Command::Page(Tab::Review),cx)))))
                 .child(div().flex().flex_wrap().gap_1().children(kinds))
                 .child(crate::app::desk::caption("Asset name"))
                 .child(self.forge.name.clone())
@@ -164,31 +186,13 @@ impl StudioApp {
             })
                 .children(img3d_opts),
                 sections.panel("References")
-                .when(attachments.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Drop PNG or JPG references here.")))
-                .child(div().flex().flex_wrap().gap_1().children(attachments.iter().enumerate().map(|(i, p)| {
-                button(("att", i as u64), format!("✕ {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), MUTED).on_click(cx.listener(move |this, _, _, cx| {
-                    if i < this.attachments.len() {
-                        this.attachments.remove(i);
-                    }
-                    cx.notify();
-                }))
-            })))
-                .when(!attachments.is_empty(), |d| {
-                d.child(button("tostyle", "Add these to the Style Bible references", ACCENT).on_click(cx.listener(|this, _, _, cx| {
-                    let Some(s) = this.backend.studio() else { return };
-                    let dir = s.paths.root.join(".gamedev-agent/style-bible");
-                    let mut n = 0;
-                    for p in &this.attachments {
-                        if let Some(name) = p.file_name() {
-                            if std::fs::create_dir_all(&dir).is_ok() && std::fs::copy(p, dir.join(name)).is_ok() {
-                                n += 1;
-                            }
-                        }
-                    }
-                    this.backend.log(studio_core::events::Level::Info, "style", format!("added {n} reference image(s) to {} — commit the studio bundle so agents see them", dir.display()));
-                    this.scan_toolchain();
-                    cx.notify();
-                })))
+                .when(!has_references, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Choose or drop reference images for this asset.")))
+                .children(references)
+                .children(add_references)
+                .when(has_references, |d| {
+                d.child(button("tostyle", if saving { "Saving references…" } else { "Add these to the Style Bible references" }, if saving { MUTED } else { ACCENT })
+                    .on_click(cx.listener(|this, _, _, cx| this.save_style_references(cx))))
+                    .children(save_summary.map(|message| div().text_xs().text_color(rgb(MUTED)).child(message)))
             })))
             .child(sections.panel("Create asset")
                 .child(
@@ -225,6 +229,7 @@ impl StudioApp {
                         build_prompt(this.forge.kind, &name, &desc, &this.forge.clips, this.forge.hero)
                     };
                     let refs = std::mem::take(&mut this.attachments);
+                    this.retire_request_preview(cx);
                     match s.enqueue(&prompt, &labels, &refs, this.backlog_priority) {
                         Ok(id) => this.backend.log(studio_core::events::Level::Info, "backlog", format!("queued #{id} — the autopilot (Backlog tab) will run it")),
                         Err(e) => this.backend.log(studio_core::events::Level::Error, "backlog", format!("{e:#}")),
@@ -265,7 +270,9 @@ mod tests {
         let c = classify(&p, &l);
         assert!(c.roles.contains(&studio_core::Role::UnitySystems) && !c.roles.contains(&studio_core::Role::Modeling3d), "{c:?}");
         let (p, l) = build_prompt(ForgeKind::Prop, "Lantern", "", &clips, true);
-        assert!(p.contains("Hero < 50k"));
+        assert!(p.contains("Hero ≤ 50000 tris, ≤ 6 materials, textures ≤ 4096"));
+        let (prop, _) = build_prompt(ForgeKind::Prop, "Lamp", "", &clips, false);
+        assert!(prop.contains("Prop ≤ 3000 tris, ≤ 2 materials, textures ≤ 1024"));
         assert_eq!(classify(&p, &l).kind, TaskKind::AssetOnly);
     }
 }

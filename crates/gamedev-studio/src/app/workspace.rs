@@ -4,6 +4,14 @@
 //! shared kits / plugins. The top bar's project switcher lives here too.
 
 use super::{StudioApp, Tab};
+pub(super) mod sections;
+pub(in crate::app) mod draft_owner;
+mod drafts;
+pub(super) mod local_request;
+mod project_home;
+mod saved_scene;
+pub(super) mod request;
+use sections::Section;
 use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, SharedString};
 use std::path::PathBuf;
@@ -20,6 +28,11 @@ impl LibraryItem {
 
 #[derive(Default)]
 pub struct WorkspaceUi {
+    pub(super) section: Section,
+    request_focus: Option<request::Request>,
+    pub(super) request_image_picker: Option<std::sync::Arc<()>>,
+    pub(super) request_preview: Option<super::studio::request_preview::Preview>,
+    saved_local_request: Option<String>,
     share_key: Option<String>,
     share_epoch: u64,
     share_offer: Option<Offer>,
@@ -27,7 +40,7 @@ pub struct WorkspaceUi {
     sharing: bool,
     statuses: Vec<ProjectStatus>,
     supervisors: std::collections::HashMap<PathBuf,(bool,bool,Option<crate::worker::HostPulse>)>,
-    drafts: std::collections::BTreeMap<PathBuf, (String, Vec<PathBuf>, String, super::path::ModulePath, super::desk::Notes)>,
+    drafts: std::collections::BTreeMap<PathBuf,drafts::Saved<super::desk::Notes>>,
     totals: Totals,
     shared: Vec<SharedAsset>,
     kits: Vec<SharedKit>,
@@ -41,6 +54,15 @@ pub struct WorkspaceUi {
     confirm_remove: Option<PathBuf>,
     /// Active project root last rendered (the views are reset when it changes).
     seen_root: Option<PathBuf>,
+    last_scenes: std::collections::BTreeMap<PathBuf, String>,
+    draft_owner: draft_owner::Owner<studio_core::engine::Studio>,
+}
+
+impl WorkspaceUi {
+    pub(super) fn owns_draft(&self, studio: &std::sync::Arc<studio_core::engine::Studio>) -> bool {
+        self.draft_owner.owns(Some(studio)) && self.seen_root.as_ref() == Some(&studio.paths.root)
+    }
+    pub(super) fn previous_root(&self) -> Option<PathBuf> { self.seen_root.clone() }
 }
 
 fn input(cx: &mut Context<StudioApp>, placeholder: &str) -> Entity<TextInput> {
@@ -102,9 +124,33 @@ impl StudioApp {
     /// When the active project changed (from here, Setup or the tray), start the per-project
     /// views clean: lanes, feature cards and the stream are rebuilt from the new project's
     /// database and events.
-    fn workspace_track_switch(&mut self, cx: &mut Context<Self>) {
-        let cur = self.backend.studio().map(|s| s.paths.root.clone());
-        if cur != self.workspace_ui.seen_root {
+    pub(super) fn workspace_track_switch(&mut self, cx: &mut Context<Self>) {
+        let active = self.backend.studio();
+        self.env_track_project(active.as_ref(), cx);
+        self.feel_track_project(active.as_ref(), cx);
+        self.veh_track_project(active.as_ref(), cx);
+        self.camera_track_project(active.as_ref());
+        self.ai_track_project(active.as_ref(), cx);
+        if !self.workspace_ui.draft_owner.owns(active.as_ref()) {
+            let cur = active.as_ref().map(|s| s.paths.root.clone());
+            self.asset_index = Default::default();
+            self.workspace_ui.request_focus = None;
+            self.workspace_ui.request_image_picker = None;
+            self.retire_request_preview(cx);
+            self.workspace_ui.saved_local_request = None;
+            self.workspace_ui.open_repository();
+            self.reset_service_draft(cx);
+            self.retire_workflow_controls();
+            self.retire_save_review();
+            self.retire_project_publish(cx);
+            self.retire_output_browser(cx);
+            self.perf_fixer.retire();
+            self.size_ui.retire();
+            self.soak_ui = Default::default();
+            self.balance.retire(cx);
+            self.code_health.retire();
+            self.vfx_ui = Default::default();
+            self.workspace_ui.loaded_ms = 0;
             self.workspace_ui.share_epoch=self.workspace_ui.share_epoch.wrapping_add(1);
             self.workspace_ui.share_key=None;
             self.workspace_ui.share_offer=None;
@@ -112,17 +158,15 @@ impl StudioApp {
             self.workspace_ui.share_status.clear();
             if let Some(previous) = self.workspace_ui.seen_root.clone() {
                 // Never send another project's request or reference images by accident.
-                self.workspace_ui.drafts.insert(previous, (
-                    self.prompt.update(cx, |p, _| p.take()),
-                    std::mem::take(&mut self.attachments),
-                    self.backlog_input.update(cx, |p, _| p.take()),
-                    std::mem::take(&mut self.nav.modules),
-                    std::mem::take(&mut self.nav.notes),
-                ));
-                self.constraints.update(cx, |p, _| p.text.clear());
-                self.feedback.update(cx, |p, _| p.text.clear());
+                let saved = self.park_draft(cx);
+                self.workspace_ui.drafts.insert(previous, saved);
+                self.constraints.update(cx, |p, _| p.take());
+                self.feedback.update(cx, |p, _| p.take());
+                self.decisions = Default::default();
+                self.palette_open = false;
                 self.model = crate::state::Model { review_dirty: true, backlog_dirty: true, setup_dirty: true, ..Default::default() };
                 self.home = Default::default();
+                self.playtest_ui = Default::default();
                 self.issues.clear();
                 self.selected_review = None;
                 self.diff_review = None;
@@ -133,27 +177,50 @@ impl StudioApp {
                 self.nav.event_detail = None;
                 self.nav.page_key = None;
                 self.filtered_len_at = usize::MAX;
-                self.asset_index = (0, vec![]);
                 self.nav.filter = Default::default();
                 self.nav.show_graph = false;
                 self.tab = Tab::Home;
             }
-            if let Some((text, refs, backlog, modules, notes)) = cur.as_ref().and_then(|root| self.workspace_ui.drafts.remove(root)) {
-                self.prompt.update(cx, |p, _| p.text = text);
-                self.attachments = refs;
-                self.nav.modules = modules;
-                self.nav.notes = notes;
-                self.backlog_input.update(cx, |p, _| p.text = backlog);
-            }
+            // Drop any disconnected view before binding the newly active project.
+            self.knowledge_ui=Default::default();
+            let saved=cur.as_ref().and_then(|root|self.workspace_ui.drafts.remove(root));
             self.workspace_ui.loaded_ms = 0;
             self.workspace_ui.seen_root = cur;
+            self.workspace_ui.draft_owner.bind(active.as_ref());
+            if let Some(studio) = active.as_ref() {
+                let scenes = &mut self.workspace_ui.last_scenes;
+                scenes.remove(&studio.paths.root);
+                match saved_scene::restore(&studio.db, &studio.paths.root) {
+                    Ok(Some(path)) => { scenes.insert(studio.paths.root.clone(), path); }
+                    Ok(None) => {}
+                    Err(error) => tracing::warn!(%error, "Could not restore the last saved scene"),
+                }
+            }
             self.refresh_lists();
+            let restore_local = saved.is_none();
+            if let Some(saved)=saved { self.resume_draft(saved,cx); }
+            self.load_local_request(restore_local, cx);
+        }
+    }
+
+    pub(super) fn remember_editor_scene(&mut self) {
+        let Some(studio) = self.backend.studio().filter(|s| self.workspace_ui.owns_draft(s)) else {
+            return;
+        };
+        let Some(path) = self.editor.saved_scene_observation(&studio.paths.root) else {
+            return;
+        };
+        let root = &studio.paths.root;
+        let scenes = &mut self.workspace_ui.last_scenes;
+        match saved_scene::remember(&studio.db, root, scenes.get(root).map(String::as_str), &path) {
+            Ok(true) => { scenes.insert(root.clone(), path); }
+            Ok(false) => {}
+            Err(error) => tracing::warn!(%error, "Could not remember the last saved scene"),
         }
     }
 
     /// Top bar: active project + quick switch to recently used / open projects.
     pub(super) fn workspace_switcher(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        self.workspace_track_switch(cx);
         self.refresh_workspace(false, cx);
         let active = self.backend.studio().map(|s| s.paths.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).unwrap_or_else(|| "no project".into());
         let others = quick_switch(&self.workspace_ui.statuses, usize::from(self.nav.window_width >= 1360.));
@@ -264,6 +331,16 @@ impl StudioApp {
     pub(super) fn workspace_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let desk = self.nav.sections.clone();
         self.refresh_workspace(false, cx);
+        if !self.editor_visible() {
+            if let Some(panel)=self.save_panel(cx) {return panel}
+        }
+        if self.editor_visible() {
+            match self.workspace_ui.section {
+                Section::Repository => return self.repository_panel(cx),
+                Section::Sync | Section::Jobs => return self.cloud_panel(cx),
+                Section::Projects => {}
+            }
+        }
         let ui = &self.workspace_ui;
         let cfg = self.backend.config();
         let now = studio_core::db::now_ms();
@@ -271,9 +348,9 @@ impl StudioApp {
         let mut out = div()
             .flex()
             .flex_col()
-            .gap_3()
-            .child(self.cloud_panel(cx))
-            .child(div().text_sm().text_color(rgb(MUTED)).child("Local folders on this computer"))
+            .gap_1()
+            .when(self.editor_visible(), |d|d.child(self.recent_projects_dock(cx)))
+            .when(!self.editor_visible(), |d| d.child(self.cloud_panel(cx)).child(div().text_sm().text_color(rgb(MUTED)).child("Local folders on this computer")))
             .child(
                 div()
                     .flex()
@@ -339,7 +416,13 @@ impl StudioApp {
                         .when(!st.exists, |d| d.child(chip("folder missing", ERR)))
                         .child(div().flex_1())
                         .when(!st.active && st.exists, |d| {
-                            d.child(primary(("ws-open", i as u64), if host.is_some() {"Take control"}else{"Switch"}, ACCENT).on_click(cx.listener(move |this, _, _, cx| this.workspace_switch(r2.clone(), cx))))
+                            let editor = self.editor_visible();
+                            let title = if host.is_some() { "Take control" } else if editor && !st.loaded { "Open" } else { "Switch" };
+                            d.when_some(project_home::setup_blocker(st).filter(|_| editor), |d, blocker| {
+                                d.child(chip(blocker, WARN))
+                            })
+                            .child(primary(("ws-open", i as u64), title, ACCENT)
+                                .on_click(cx.listener(move |this, _, _, cx| this.workspace_switch(r2.clone(), cx))))
                         })
                         .when(st.loaded && !st.active, |d| {
                             d.child(button(("ws-close", i as u64), "Close", MUTED).on_click(cx.listener(move |this, _, _, cx| {
@@ -372,7 +455,7 @@ impl StudioApp {
                         .gap_1()
                         .child(chip(st.unity_version.clone().map(|v| format!("Unity {v}")).unwrap_or_else(|| "no Unity project".into()), MUTED))
                         .child(chip(if st.bridge_online { "Editor online" } else { "Editor closed" }, if st.bridge_online { OK } else { MUTED }))
-                        .when(!st.initialized && st.exists, |d| d.child(chip("not initialized", WARN)))
+                        .when(!st.initialized && st.exists && (!self.editor_visible() || st.active), |d| d.child(chip("not initialized", WARN)))
                         .when(st.running_agents > 0, |d| d.child(chip(format!("{} agent(s) running", st.running_agents), OK)))
                         .when(st.open_gates > 0, |d| d.child(chip(format!("{} blueprint(s) to approve", st.open_gates), WARN)))
                         .when(st.pending_reviews > 0, |d| d.child(chip(format!("{} asset(s) to review", st.pending_reviews), WARN)))

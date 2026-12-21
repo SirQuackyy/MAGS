@@ -5,7 +5,8 @@
 use crate::Ctx;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use studio_core::guard::{resolve_in_root, Verdict, WriteGuard};
@@ -32,9 +33,9 @@ const TOOLS: &[ToolDef] = &[
     ToolDef { name: "unity_input_replay", description: "Replay a deterministic JSON input sequence (Tests/Replays/*.json) in Play Mode and return sampled position/velocity curves for game-feel verification.", schema: || obj(json!({"replayPath": {"type":"string"}, "scenePath": {"type":"string"}, "probeObjectPath": {"type":"string"}, "timeScale": {"type":"number"}}), &["replayPath"]) },
     ToolDef { name: "unity_profiler_gate", description: "Run a headless Play Mode profiler capture (default 5 s) and gate frame time (< 16.6 ms p95), draw calls and GC allocations per frame.", schema: || obj(json!({"scenePath": {"type":"string"}, "seconds": {"type":"number"}, "maxFrameMsP95": {"type":"number"}, "maxDrawCalls": {"type":"number"}, "maxGcAllocBytesPerFrame": {"type":"number"}}), &[]) },
     ToolDef { name: "mesh_budget_and_rig_auditor", description: "Validate a .glb/.gltf/.fbx before import: triangles, UVs, materials, scale (1,1,1), bottom-center pivot, bones/humanoid map, clip durations and loop seams against a tier budget.", schema: || obj(json!({"path": {"type":"string"}, "tier": {"type":"string","enum":["prop","character","hero","environment","animation"]}, "budget": {"type":"object"}}), &["path"]) },
-    ToolDef { name: "animation_contact_sheet_renderer", description: "Render multi-angle keyframe contact sheets (0/25/50/75/100%) for every animation clip in a .glb/.fbx (headless wgpu with CPU fallback).", schema: || obj(json!({"path": {"type":"string"}, "clips": {"type":"array","items":{"type":"string"}}, "rootMotion": {"type":"boolean"}, "showSkeleton": {"type":"boolean"}}), &["path"]) },
+    ToolDef { name: "animation_contact_sheet_renderer", description: "Render multi-angle keyframe contact sheets (0/25/50/75/100%) for each selected clip in a GLB, glTF or FBX (headless wgpu with CPU fallback).", schema: || obj(json!({"path": {"type":"string"}, "clips": {"type":"array","items":{"type":"string"}}, "rootMotion": {"type":"boolean"}, "showSkeleton": {"type":"boolean"}}), &["path"]) },
     ToolDef { name: "style_bible_checker", description: "Heuristic style pre-check of an image or a rendered model preview against .gamedev-agent/style-bible (palette ΔE, value/saturation histograms, edge density). Not CLIP.", schema: || obj(json!({"path": {"type":"string"}, "threshold": {"type":"number"}}), &["path"]) },
-    ToolDef { name: "ui_resolution_matrix_renderer", description: "Lay out a UI Toolkit .uxml (+.uss) at 1080p, 4K, 21:9 ultrawide and 16:10; report overlapping VisualElements, offscreen/clipped elements, text overflow, safe-zone issues and hardcoded px, and write wireframe PNGs.", schema: || obj(json!({"uxmlPath": {"type":"string"}, "scaleMode": {"type":"string","enum":["scale-with-screen-size","constant-pixel-size"]}, "safeZonePct": {"type":"number"}}), &["uxmlPath"]) },
+    ToolDef { name: "ui_resolution_matrix_renderer", description: "Lay out a UI Toolkit .uxml (+.uss) at 1080p, 4K, 21:9 ultrawide and 16:10; report overlapping VisualElements, offscreen/clipped elements, text overflow, safe-zone issues and hardcoded px, and write wireframe PNGs.", schema: || obj(json!({"uxmlPath": {"type":"string"}, "scaleMode": {"type":"string","enum":["scale-with-screen-size","constant-pixel-size"]}, "safeZonePct": {"type":"number","minimum":0,"maximum":50}}), &["uxmlPath"]) },
     ToolDef { name: "audio_batch_master", description: "Master audio files: trim silence, normalize loudness (-14 LUFS music/ambience, -18 LUFS SFX/UI, -1 dBTP ceiling), optional seamless loop crossfade, export .wav (short SFX) / .ogg (long stems via ffmpeg) into a mastered/ folder next to the input.", schema: || obj(json!({"inputs": {"type":"array","items":{"type":"string"}}, "kind": {"type":"string","enum":["sfx","music","ui","ambience"]}, "targetLufs": {"type":"number"}, "loop": {"type":"boolean"}, "crossfadeMs": {"type":"integer"}, "output": {"type":"string","enum":["auto","wav","ogg"]}}), &["inputs", "kind"]) },
     ToolDef { name: "localization_string_extractor", description: "Find hardcoded user-facing strings in .uxml and C#; optionally merge them into Assets/_Project/Localization/<table>.csv and sync to Unity Localization tables via the bridge.", schema: || obj(json!({"paths": {"type":"array","items":{"type":"string"}}, "table": {"type":"string"}, "write": {"type":"boolean"}, "sync": {"type":"boolean"}}), &["paths"]) },
     ToolDef { name: "blender_queue_lock", description: "Serialized access to Blender (Blender MCP add-on on 127.0.0.1:9876 via the configured Blender MCP server). Use listTools first, then call a Blender MCP tool by name. Only one agent drives Blender at a time.", schema: || obj(json!({"listTools": {"type":"boolean"}, "tool": {"type":"string"}, "arguments": {"type":"object"}, "timeoutSec": {"type":"integer"}}), &[]) },
@@ -43,7 +44,7 @@ const TOOLS: &[ToolDef] = &[
     ToolDef { name: "sfx_generate", description: "Procedural sfxr-style sound effects with no API key: pickup, coin, laser, shoot, explosion, powerup, hit, hurt, jump, blip, select, click, footstep, whoosh, ui_confirm, ui_back. Writes N variations to _Staging/<idea>/audio/raw/ and masters them into _Staging/<idea>/audio/ (gate preview per take). Great for retro games, UI and placeholders.", schema: || obj(json!({"preset": {"type":"string","enum":["pickup","coin","laser","shoot","explosion","powerup","hit","hurt","jump","blip","select","click","footstep","whoosh","ui_confirm","ui_back"]}, "variations": {"type":"integer"}, "seed": {"type":"integer"}, "name": {"type":"string"}, "durationScale": {"type":"number"}, "params": {"type":"object","description":"sfxr overrides: wave (square|saw|sine|noise), baseFreq, freqRamp, envAttack, envSustain, envDecay, envPunch, lpfFreq, hpfFreq, vibStrength, arpMod, repeatSpeed …"}, "kind": {"type":"string","enum":["sfx","ui"]}, "master": {"type":"boolean"}}), &["preset"]) },
     ToolDef { name: "sprite_tool", description: "2D sprite operations on PNGs in your staging folder: pack_atlas (atlas PNG + TexturePacker-style JSON with Unity rects), slice_grid (sheet → frames), pixelate, quantize_palette (default: style-bible palette), outline, trim, pad (power-of-two), palette_swap. Outputs are oxipng-optimised.", schema: || obj(json!({"op": {"type":"string","enum":["pack_atlas","slice_grid","pixelate","quantize_palette","outline","trim","pad","palette_swap"]}, "inputs": {"type":"array","items":{"type":"string"}}, "input": {"type":"string"}, "output": {"type":"string"}, "params": {"type":"object","description":"pack_atlas: padding, powerOfTwo, maxSize, trim, extrude · slice_grid: cellWidth+cellHeight or columns+rows, margin, spacing, skipEmpty, outputDir · pixelate: factor, hardAlpha, upscale, palette · quantize_palette: palette ([hex] or \"style-bible\"), dither · outline: color, thickness · trim: alphaThreshold · pad: pixels, powerOfTwo · palette_swap: map {\"#from\":\"#to\"}, tolerance"}}), &["op"]) },
     ToolDef { name: "blender_batch", description: "Headless Blender recipes (no GUI/add-on needed, one at a time machine-wide): unity_fbx_export (apply transforms, bottom-center pivot, -Z fwd/Y up, FBX Units Scale, no leaf bones, textures copied as sidecars), glb_to_fbx, decimate_lods (<name>_LOD0.._LODn so Unity builds an LODGroup), auto_uv (smart UV0 + optional lightmap UV1), apply_transforms, render_thumbnail (512px PNG returned as an image). FBX outputs are audited automatically.", schema: || obj(json!({"recipe": {"type":"string","enum":["unity_fbx_export","glb_to_fbx","decimate_lods","auto_uv","apply_transforms","render_thumbnail"]}, "input": {"type":"string"}, "output": {"type":"string","description":"default: _Staging/<idea>/<kind>/SM_<Name>.fbx etc."}, "params": {"type":"object","description":"pivot (bottom-center|keep), copyTextures, bakeAnimation, ratios [1,0.5,0.25], angleLimitDeg, islandMargin, lightmapUv, onlyMissing, size, samples, yawDeg, pitchDeg"}, "tier": {"type":"string"}, "timeoutSec": {"type":"integer"}}), &["recipe", "input"]) },
-    ToolDef { name: "submit_for_review", description: "Submit a finished asset in _Staging/<idea-id>/<kind>/ to the human Tier-2 review queue. `assetId` must be the blueprint manifest id the file fulfils (wiring tasks wait for it). Runs the automated gate first (mesh audit, contact sheets, style check, UI matrix, loudness); failing assets are not queued.", schema: || obj(json!({"path": {"type":"string"}, "assetId": {"type":"string","description":"Blueprint asset manifest id (required when the idea has a blueprint)"}, "kind": {"type":"string","enum":["model","animation","sprite","ui","audio","vfx"]}, "tier": {"type":"string"}, "audioKind": {"type":"string","enum":["sfx","music","ui","ambience"]}, "notes": {"type":"string"}}), &["path", "assetId"]) },
+    ToolDef { name: "submit_for_review", description: "Submit a finished asset in _Staging/<idea-id>/<kind>/ to the human Tier-2 review queue. `assetId` must be the blueprint manifest id the file fulfils (wiring tasks wait for it). Runs the automated gate first (mesh audit, contact sheets, style check, UI matrix, loudness); failing assets are not queued.", schema: || obj(json!({"path": {"type":"string"}, "assetId": {"type":"string","description":"Blueprint asset manifest id (required when the idea has a blueprint)"}, "kind": {"type":"string","enum":["model","animation","sprite","ui","audio","vfx"]}, "tier": {"type":"string"}, "audioKind": {"type":"string","enum":["sfx","music","ui","ambience"]}, "spritePreview": {"type":"object","description":"Optional recorded sprite or animation sheet. Match the staged path and select its zero-based index.","additionalProperties":false,"required":["receipt","index"],"properties":{"receipt":{"type":"object","additionalProperties":false,"required":["kind","effect","capture","sha256"],"properties":{"kind":{"type":"string","enum":["sprite","animation_sheet"]},"effect":{"type":"string"},"capture":{"type":"string"},"sha256":{"type":"string"}}},"index":{"type":"integer","minimum":0,"maximum":63}}}, "notes": {"type":"string"}}), &["path", "assetId"]) },
     ToolDef { name: "unity_compile", description: "Refresh assets and compile scripts in Unity; returns every C# compiler error/warning with file:line. Run after every C# change and fix all errors before finishing.", schema: || obj(json!({"timeoutSec": {"type":"integer"}}), &[]) },
     ToolDef { name: "unity_console", description: "Recent Unity Console entries (logs, warnings, errors, exceptions with stack traces).", schema: || obj(json!({"sinceUtcMs": {"type":"integer"}, "limit": {"type":"integer"}, "minLevel": {"type":"string","enum":["log","warning","error"]}}), &[]) },
     ToolDef { name: "unity_screenshot", description: "Capture the Game view (play mode), a camera, or the Scene view as a PNG and return it as an image you can look at.", schema: || obj(json!({"view": {"type":"string","enum":["game","scene","camera"]}, "cameraPath": {"type":"string"}, "width": {"type":"integer"}, "height": {"type":"integer"}}), &[]) },
@@ -259,6 +260,48 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
     tokio::task::spawn_blocking(f).await?
 }
 
+pub(crate) fn render_ui_resolution_matrix(
+    ctx: &Ctx,
+    kind: studio_core::tool_preview::Kind,
+    source: &Path,
+    mut options: studio_media::uxml::MatrixOptions,
+) -> Result<Value> {
+    let scratch = tempfile::Builder::new().prefix("mags-ui-matrix-").tempdir()?;
+    options.out_dir = Some(scratch.path().to_owned());
+    let mut report = studio_media::uxml::render_matrix(source, &options)?;
+    let names = report.per_resolution.iter().map(|resolution| {
+        resolution.png_path.as_deref().and_then(Path::file_name).and_then(|name| name.to_str())
+            .context("Missing UI matrix wireframe")
+    }).collect::<Result<Vec<_>>>()?;
+    let idea = ctx.idea.as_deref().unwrap_or("adhoc");
+    let archived = studio_core::tool_preview::write_ui_wireframes(
+        kind, &ctx.project, &ctx.worktree, idea, ctx.role, scratch.path(), &names,
+    ).and_then(|receipt| {
+        let files = receipt.resolve(&ctx.project, &ctx.worktree, idea, ctx.role)?;
+        anyhow::ensure!(files.len() == report.per_resolution.len(), "Incomplete UI matrix preview");
+        Ok((receipt, files))
+    });
+    match archived {
+        Ok((receipt, files)) => {
+            for (resolution, file) in report.per_resolution.iter_mut().zip(files) {
+                resolution.png_path = Some(ctx.project.join(file.relative));
+            }
+            let mut result = serde_json::to_value(report)?;
+            if ctx.idea.is_some() {
+                result["previewReceipt"] = serde_json::to_value(receipt)?;
+            }
+            Ok(result)
+        }
+        Err(error) => {
+            tracing::warn!(%error, "Could not archive UI resolution matrix");
+            let mut result = serde_json::to_value(report)?;
+            let _ = scratch.keep();
+            result["previewStatus"] = json!("Wireframes were rendered locally. Workflow Review could not archive them.");
+            Ok(result)
+        }
+    }
+}
+
 async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
     match name {
         "game_context_snapshot" => {
@@ -360,8 +403,7 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
             .await
         }
         "animation_contact_sheet_renderer" => {
-            let (abs, _) = ctx.read_path(s(&a, "path").context("path is required")?)?;
-            let out = ctx.previews_dir("contact-sheets");
+            let (abs, source) = ctx.read_path(s(&a, "path").context("path is required")?)?;
             blocking(move || {
                 let mut opts = studio_mesh::contact_sheet::ContactSheetOptions::default();
                 if let Some(c) = a.get("clips").and_then(Value::as_array) {
@@ -373,7 +415,63 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
                 if let Some(b) = a.get("showSkeleton").and_then(Value::as_bool) {
                     opts.show_skeleton = b;
                 }
-                Ok(serde_json::to_value(studio_mesh::contact_sheet::render_contact_sheets(&abs, &out, &opts)?)?)
+                let scratch = tempfile::tempdir()?;
+                let (mut report, glb_sha256) = {
+                    let model_dir = tempfile::tempdir()?;
+                    let snapshot = motion_glb_snapshot(&abs, model_dir.path())?;
+                    let input = snapshot.as_ref().map_or(abs.as_path(), |(path, _)| path);
+                    let report = studio_mesh::contact_sheet::render_contact_sheets(input, scratch.path(), &opts)?;
+                    (report, snapshot.map(|(_, sha)| sha))
+                };
+                let names = report.sheets.iter().map(|sheet| {
+                    sheet.png_path.file_name().and_then(|name| name.to_str()).context("Invalid motion contact sheet filename")
+                }).collect::<Result<Vec<_>>>()?;
+                let layouts: Vec<_> = report.sheets.iter().map(|sheet| studio_core::tool_preview::MotionLayout {
+                    clip: sheet.clip.clone(),
+                    angles: sheet.angle_names.clone(),
+                    times_s: sheet.frame_times_s.clone(),
+                    cell_width: sheet.cell_width,
+                    cell_height: sheet.cell_height,
+                    header_height: studio_mesh::contact_sheet::HEADER_HEIGHT,
+                    root_displacements_m: sheet.root_displacements_m.clone(),
+                    loop_seam: sheet.loop_seam_error.as_ref().and_then(|seam| {
+                        studio_core::tool_preview::MotionSeam::measured(seam.position_m, seam.rotation_deg)
+                    }),
+                }).collect();
+                let motion = studio_core::tool_preview::RecordedMotion { layouts, glb_sha256 };
+                let idea = ctx.idea.as_deref().unwrap_or("adhoc");
+                let archived = studio_core::tool_preview::write_motion_contact_sheets(
+                    &ctx.project, &ctx.worktree, idea, ctx.role, scratch.path(), &names, &motion,
+                ).and_then(|receipt| {
+                    let files = receipt.resolve(&ctx.project, &ctx.worktree, idea, ctx.role)?;
+                    anyhow::ensure!(files.len() == report.sheets.len(), "Incomplete motion contact sheets");
+                    Ok((receipt, files))
+                });
+                let mut result = match archived {
+                    Ok((receipt, files)) => {
+                        for (sheet, file) in report.sheets.iter_mut().zip(files) {
+                            sheet.png_path = ctx.project.join(file.relative);
+                        }
+                        let mut result = serde_json::to_value(report)?;
+                        if ctx.idea.is_some() {
+                            result["previewReceipt"] = serde_json::to_value(receipt)?;
+                        }
+                        result
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "Could not archive the motion contact sheets");
+                        let mut result = serde_json::to_value(report)?;
+                        // Preserve this request's original images for the returned paths.
+                        let _ = scratch.keep();
+                        result["previewStatus"] = json!("Rendered locally. Workflow Review could not archive these contact sheets.");
+                        result
+                    }
+                };
+                result["source"] = json!(source);
+                if let Some(sha) = motion.glb_sha256 {
+                    result["sourceGlbSha256"] = json!(sha);
+                }
+                Ok(result)
             })
             .await
         }
@@ -386,19 +484,22 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
         }
         "ui_resolution_matrix_renderer" => {
             let (abs, _) = ctx.read_path(s(&a, "uxmlPath").context("uxmlPath is required")?)?;
-            let out = ctx.previews_dir("ui-matrix");
-            blocking(move || {
-                let mut opts = studio_media::uxml::MatrixOptions::default();
-                opts.out_dir = Some(out);
-                if let Some(z) = a.get("safeZonePct").and_then(Value::as_f64) {
-                    opts.safe_zone_pct = z as f32;
+            let mut options = studio_media::uxml::MatrixOptions::default();
+            if let Some(percent) = a.get("safeZonePct") {
+                let percent = percent.as_f64().filter(|percent| (0.0..=50.0).contains(percent))
+                    .context("safeZonePct must be between 0 and 50")?;
+                options.safe_zone_pct = percent as f32;
+            }
+            if let Some(mode) = a.get("scaleMode") {
+                match mode.as_str() {
+                    Some("scale-with-screen-size") => {}
+                    Some("constant-pixel-size") => {
+                        options.scale_mode = studio_media::uxml::ScaleMode::ConstantPixelSize { scale: 1.0 };
+                    }
+                    _ => bail!("Unknown UI scale mode"),
                 }
-                if s(&a, "scaleMode") == Some("constant-pixel-size") {
-                    opts.scale_mode = studio_media::uxml::ScaleMode::ConstantPixelSize { scale: 1.0 };
-                }
-                Ok(serde_json::to_value(studio_media::uxml::render_matrix(&abs, &opts)?)?)
-            })
-            .await
+            }
+            blocking(move || render_ui_resolution_matrix(&ctx, studio_core::tool_preview::Kind::UiResolutionMatrix, &abs, options)).await
         }
         "audio_batch_master" => {
             let kind = studio_media::audio::AudioKind::parse(s(&a, "kind").unwrap_or("sfx")).context("unknown audio kind")?;
@@ -606,6 +707,32 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
     }
 }
 
+/// Give the rendered bytes a revision only when the complete binary container
+/// fits the review bound and has no external resources. The renderer opens the
+/// private copy, so concurrent project edits cannot change the captured poses.
+fn motion_glb_snapshot(path: &Path, scratch: &Path) -> Result<Option<(PathBuf, String)>> {
+    use studio_core::review::{forge, resources};
+
+    if !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("glb")) {
+        return Ok(None);
+    }
+    let file = std::fs::File::open(path)?;
+    if file.metadata()?.len() > forge::LIMIT {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    file.take(forge::LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > forge::LIMIT || !bytes.starts_with(b"glTF") {
+        return Ok(None);
+    }
+    if !matches!(resources::gltf_review_resources_from_slice(&bytes), Ok(paths) if paths.is_empty()) {
+        return Ok(None);
+    }
+    let snapshot = scratch.join(path.file_name().context("Invalid motion model name")?);
+    std::fs::write(&snapshot, &bytes)?;
+    Ok(Some((snapshot, forge::digest(&bytes))))
+}
+
 /// Evaluate a profiler capture against budgets (defaults: p95 ≤ 16.6 ms).
 pub fn profiler_gate(r: &Value, a: &Value) -> Value {
     let max_ms = a.get("maxFrameMsP95").and_then(Value::as_f64).unwrap_or(16.6);
@@ -642,6 +769,43 @@ pub fn profiler_gate(r: &Value, a: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn motion_glb_receipt_matches_the_private_render_input() -> Result<()> {
+        fn binary_glb(json: &[u8]) -> Vec<u8> {
+            let len = json.len().next_multiple_of(4);
+            let mut bytes = b"glTF".to_vec();
+            bytes.extend(2u32.to_le_bytes());
+            bytes.extend(((20 + len) as u32).to_le_bytes());
+            bytes.extend((len as u32).to_le_bytes());
+            bytes.extend(b"JSON");
+            bytes.extend(json);
+            bytes.resize(20 + len, b' ');
+            bytes
+        }
+
+        let source = tempfile::tempdir()?;
+        let path = source.path().join("Beacon.GLB");
+        let model = binary_glb(br#"{"asset":{"version":"2.0"}}"#);
+        std::fs::write(&path, &model)?;
+        let scratch = tempfile::tempdir()?;
+        let (snapshot, sha) = motion_glb_snapshot(&path, scratch.path())?.unwrap();
+        assert_eq!(snapshot.file_name(), path.file_name());
+
+        let external = binary_glb(br#"{"asset":{"version":"2.0"},"images":[{"uri":"skin.png"}]}"#);
+        std::fs::write(&path, external)?;
+        assert!(motion_glb_snapshot(&path, scratch.path())?.is_none());
+        assert_eq!(std::fs::read(snapshot)?, model);
+        assert_eq!(sha, studio_core::review::forge::digest(&model));
+
+        let fbx = source.path().join("Beacon.fbx");
+        assert!(motion_glb_snapshot(&fbx, scratch.path())?.is_none());
+        let opaque = source.path().join("opaque.glb");
+        std::fs::write(&opaque, br#"{"asset":{"version":"2.0"}}"#)?;
+        assert!(motion_glb_snapshot(&opaque, scratch.path())?.is_none());
+        Ok(())
+    }
+
 
     /// Every tool the MCP server can serve (plugin tools are per-project and excluded).
     fn registry() -> Vec<&'static str> {

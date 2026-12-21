@@ -66,6 +66,197 @@ private func traceWire() {
 func check(_ condition:@autoclosure () throws -> Bool,_ message:String = #function) rethrows {
     if try !condition() {fatalError(message)}
 }
+private func checkpointReviewContract() throws {
+    typealias Source = AgentCheckpointSource
+    typealias Object = [String: Any]
+    let feed = UUID().uuidString.lowercased(), session = UUID().uuidString.lowercased()
+    let scope = try Workspace.scope(for: "pier"), account = Data("test-account".utf8).digest
+    let snapshot = String(repeating: "a", count: 40), head = String(repeating: "b", count: 40)
+    let base: Object = ["idea":"pier", "task":"light", "step":4, "state":"reviewed", "snapshot":snapshot,
+                        "head":head, "parent":String(repeating:"c",count:40), "files":2, "reset":3, "thread":true]
+    func bytes(_ rows: [Object]?, version: Int = 1, author: String? = nil, corrupt: Bool = false) throws -> Data {
+        var project: Object = ["initialized":true, "bundleCommitted":true, "bridgeOnline":false, "mergeChecks":[]]
+        if let rows { project["agentCheckpoints"] = ["v": version, "truncated":true, "items":rows] as Object }
+        let raw = try JSONSerialization.data(withJSONObject:["v":1, "project":project] as Object)
+        let digest = corrupt ? account : raw.digest
+        let prefix = "{\"v\":1,\"captured\":900,\"feed\":\"\(author ?? feed)\",\"digest\":\"\(digest)\",\"reports\":"
+        return Data(prefix.utf8) + raw + Data("}\n".utf8)
+    }
+    func device(_ id: String) throws -> DesktopDevice {
+        let raw: Object = ["feed":feed, "label":"Mac", "online":true, "session":id, "age":2]
+        return try JSONDecoder().decode(DesktopDevice.self,from:JSONSerialization.data(withJSONObject:raw))
+    }
+    let online = try device(session)
+    let task: Object = ["id":"light", "title":"Glow", "role":"unity-systems", "status":"done", "attempts":0, "retries":0]
+    func fixture(_ data: Data, duplicate: Bool = false, idea: String = "pier", neighbors: Bool = false) throws -> (Workspace, ReviewIndex) {
+        let run: Object = ["id":idea, "updated":1, "gate":"approved", "title":"North Pier", "tasks":duplicate ? [task,task] : [task]]
+        var runs = [run]
+        if neighbors {
+            var otherTask = task; otherTask["id"] = "other"
+            runs[0]["tasks"] = [task,otherTask]
+            var otherRun = run; otherRun["id"] = "other"
+            runs.append(otherRun)
+        }
+        let raw = try JSONSerialization.data(withJSONObject:["v":1, "feed":feed, "items":runs] as Object)
+        let activity = try JSONDecoder().decode(DesktopActivity.self, from:raw)
+        let entry = Entry(path:"Docs/Studio/Desktop/\(feed).json",blob:.init(h:raw.digest,size:raw.count,parts:[raw.digest]))
+        let report = Entry(path:"Docs/Studio/Reports/\(feed).json",blob:.init(h:data.digest,size:data.count,parts:[data.digest]))
+        let manifest = Manifest(v:1,revision:3,parent:"",files:[entry,report])
+        let pointer = Pointer(revision:3,digest:try JSONEncoder().encode(manifest).digest)
+        return (Workspace(scope:scope,head:pointer,manifest:manifest),
+                ReviewIndex(scope:scope,entries:[entry],cloud:[],desktop:[activity]))
+    }
+    func inspect(_ data: Data, duplicate: Bool = false) throws -> Source.Summary? {
+        let (space, index) = try fixture(data, duplicate:duplicate)
+        guard let source = Source(account:account,space:space,feed:feed,devices:[]) else { throw Issue.invalid }
+        return try source.review(data,current:source,index:index,space:space)
+    }
+    func changed(_ field: String, _ value: Any) -> Object {
+        var copy = base; copy[field] = value; return copy
+    }
+    // Use the producer's exact sample, including its original serialized bytes.
+    let path = URL(fileURLWithPath:#filePath).deletingLastPathComponent()
+        .appendingPathComponent("Fixtures/agent-checkpoints.json")
+    let golden = try Data(contentsOf:path)
+    let prefix = #"{"v":1,"project":{"initialized":true,"bundleCommitted":true,"bridgeOnline":false,"agentCheckpoints":"#
+    let body = Data(prefix.utf8) + golden + Data("}}".utf8)
+    let envelope = "{\"v\":1,\"captured\":900,\"feed\":\"\(feed)\",\"digest\":\"\(body.digest)\",\"reports\":"
+    let wrapped = Data(envelope.utf8) + body + Data("}\n".utf8)
+    let (goldenSpace, goldenIndex) = try fixture(wrapped,idea:"idea-0001-beacon")
+    let goldenSource = Source(account:account,space:goldenSpace,feed:feed,devices:[])!
+    let parsed = try goldenSource.review(wrapped,current:goldenSource,index:goldenIndex,space:goldenSpace)!
+    check(!parsed.truncated && parsed.rows.count == 1 && parsed.unmatched == 0)
+    let point = parsed.rows[0].point
+    check(point.idea == "idea-0001-beacon" && point.task == "light" && point.step == 1)
+    check(point.snapshot == String(repeating:"1",count:40) && point.state == .unavailable && point.head == nil)
+    let unavailable: Object = ["idea":"pier","task":"light","step":1,"state":"unavailable","snapshot":head]
+    var blocked = changed("state", "blocked"); blocked["step"] = 2
+    var pending = changed("state", "unconfirmed"); pending["step"] = 3
+    let data = try bytes([base, pending, blocked, unavailable, changed("task", "other"), changed("idea", "other")])
+    let (space, index) = try fixture(data)
+    let source = Source(account:account,space:space,feed:feed,devices:[online],idea:"pier",task:"light")!
+    let summary = try source.review(data,current:source,index:index,space:space)!
+    check(summary.rows.map(\.point.state) == [.reviewed,.unconfirmed,.blocked,.unavailable])
+    check(summary.truncated && summary.captured == 900 && summary.digest.isDigest && summary.unmatched == 0)
+    check(summary.rows[0].title == "Glow" && summary.rows[0].point.snapshot == snapshot && summary.rows[0].point.head == head)
+    check(summary.rows[0].point.files == 2 && summary.rows[0].point.reset == 3 && summary.rows[0].point.thread == true)
+    try check(inspect(data)?.unmatched == 2)
+    try check(inspect(data,duplicate:true)?.rows.isEmpty == true)
+    try check(inspect(bytes(nil)) == nil)
+    try check(inspect(bytes([]))?.rows.isEmpty == true)
+    let different = try device(UUID().uuidString.lowercased())
+    // Same title, step and saved commit in two workflows and two distinct
+    // tasks. Walk only this task, in step order, across a missing step.
+    let mixed = try bytes([base, unavailable, changed("task","other"), pending, changed("idea","other")])
+    let (browsing, available) = try fixture(mixed, neighbors:true)
+    let all = Source(account:account,space:browsing,feed:feed,devices:[online])!
+    let list = try all.review(mixed,current:all,index:available,space:browsing)!
+    check(list.rows.count == 5 && list.rows[2].title == list.rows[0].title)
+    let newest = list.selection(list.rows[0])
+    let latest = list.history(newest)!
+    check(latest.count == 3 && latest.later == nil)
+    let middle = list.history(latest.earlier!)!
+    check(middle.current.point.step == 3 && middle.later == newest)
+    let oldest = list.history(middle.earlier!)!
+    check(oldest.current.point.step == 1 && oldest.earlier == nil && oldest.later == latest.earlier)
+    check(list.rows[0].point.step == 4 && list.rows[1].point.step == 1)
+    check(list.history(list.selection(list.rows[2]))?.count == 1)
+    check(list.history(list.selection(list.rows[4]))?.count == 1)
+    let newSession = Source(account:account,space:browsing,feed:feed,devices:[different])!
+    let otherVisit = try newSession.review(mixed,current:newSession,index:available,space:browsing)!
+    check(otherVisit.digest == list.digest && otherVisit.history(newest) == nil)
+    check(list.history(.init(source:all,digest:account,id:newest.id)) == nil)
+    check(list.history(.init(source:all,digest:list.digest,id:"pier/light/4/"+head)) == nil)
+    print("PASS • task history navigation keeps the original desktop, exact snapshot, gaps and workflow boundary")
+    let other = Data("other-account".utf8).digest
+    let newSpace = Workspace(scope:try Workspace.scope(for:"other-project"),head:space.head,manifest:space.manifest)
+    let nextSpace = Workspace(scope:scope,head:.init(revision:3,digest:other),manifest:space.manifest)
+    let (newReport, _) = try fixture(bytes([changed("snapshot", head)]))
+    for current in [
+        Source(account:other,space:space,feed:feed,devices:[online],idea:"pier",task:"light"),
+        Source(account:account,space:newSpace,feed:feed,devices:[online],idea:"pier",task:"light"),
+        Source(account:account,space:nextSpace,feed:feed,devices:[online],idea:"pier",task:"light"),
+        Source(account:account,space:newReport,feed:feed,devices:[online],idea:"pier",task:"light"),
+        Source(account:account,space:space,feed:feed,devices:[different],idea:"pier",task:"light"),
+        Source(account:account,space:space,feed:feed,devices:[],idea:"pier",task:"light"),
+        Source(account:account,space:space,feed:feed,devices:[online],idea:"pier",task:"other"),
+        Source(account:account,space:space,feed:feed,devices:[online],idea:"other",task:"light"),
+        nil
+    ] {
+        rejects { _ = try source.review(data,current:current,index:index,space:space) }
+    }
+    check(Source(account:account,space:space,feed:session,devices:[online]) == nil)
+    check(Source(account:account,space:space,feed:feed,devices:[online,online]) == nil)
+    check(Source(account:account,space:space,feed:feed,devices:[],task:"light") == nil)
+    rejects { _ = try source.review(bytes([changed("snapshot",head)]),current:source,index:index,space:space) }
+    rejects { _ = try inspect(bytes([base],author:session)) }
+    rejects { _ = try inspect(bytes([base],corrupt:true)) }
+    rejects { _ = try inspect(bytes([base],version:2)) }
+    rejects { _ = try inspect(bytes([base,changed("snapshot",head)])) }
+    rejects { _ = try inspect(bytes((1...41).map{changed("step",$0)})) }
+    try check(inspect(bytes([changed("files",512)]))?.rows.first?.point.files == 512)
+    for key in ["snapshot","head","parent"] {
+        for oid in [String(repeating:"0",count:40),String(repeating:"F",count:40),String(repeating:"1",count:41)] {
+            rejects { _ = try inspect(bytes([changed(key,oid)])) }
+        }
+    }
+    for bad in [changed("files",513),changed("idea","../wrong"),changed("task","a/b"),changed("state","live"),changed("step",0),
+                changed("snapshot","short"),changed("files",-1),changed("reset",0),changed("head",""),
+                changed("parent",NSNull()),changed("thread",NSNull()),changed("state","unavailable")] {
+        rejects { _ = try inspect(bytes([bad])) }
+    }
+    // An independent merge report still decodes even when only this projection is unsupported.
+    try check(DesktopReport.decode(bytes([changed("step",0)]),feed:feed).reports.project?.mergeChecks?.isEmpty == true)
+    print("PASS • historical agent comparisons, exact task and report, session loss, ambiguous IDs and legacy fallback")
+}
+private func mergePreviewContract() throws {
+    // Canonical Git blob IDs computed independently with git hash-object --stdin.
+    let old = Data("icon".utf8), new = Data("Icon".utf8), bigger = Data("Glowing".utf8)
+    let before = "08cc841d2410caad3e19ec07085f839ed977e86d"
+    let after = "7e76bda4bf6ec041ef13aaf450f03782c45e6a16"
+    let version = "version https://git-lfs.github.com/spec/v1"
+    let added = "--- /dev/null\n+++ b/file1\n@@ -0,0 +1,3 @@\n+\(version)\n+oid sha256:\(new.digest)\n+size 4\n"
+    let context = "--- a/file0\n+++ b/file1\n@@ -1,3 +1,3 @@\n \(version)\n-oid sha256:\(old.digest)\n"
+    let modified = context + "+oid sha256:\(new.digest)\n size 4\n"
+    func file(_ patch:String, blob:String?=nil, count:Int=126, isNew:Bool=false) -> MacMerge.Change {
+        MacMerge.Change(path:"Assets/Icon.png",status:isNew ? "added":"modified",before:isNew ? nil:before,
+                        after:blob ?? after,bytes:count,insertions:isNew ? 3:1,deletions:isNew ? 0:1,patch:patch,binary:false)
+    }
+    for entry in [file(added,isNew:true),file(modified)] {
+        check(entry.valid && entry.previewSize==4 && entry.lfsPointer?.hash==new.digest)
+        check(entry.allowsPreview(hash:new.digest,size:4) && entry.matches(new))
+        check(entry.previewIssue(hash:new.digest,size:4)==nil)
+        check(entry.previewIssue(hash:old.digest,size:4) == .lfsHash)
+        check(entry.previewIssue(hash:new.digest,size:5) == .lfsSize)
+        check(entry.previewIssue(hash:"",size:4) == .unverified)
+        check(!entry.allowsPreview(hash:old.digest,size:4) && !entry.matches(old))
+        check(!entry.allowsPreview(hash:new.digest,size:5) && !entry.matches(new+Data([0])))
+    }
+    let replacement = file(context+"-size 4\n+oid sha256:\(bigger.digest)\n+size 7\n",
+                           blob:"1f249ffd747b04249b318e5ee2fcdab73d6f3fcf")
+    check(replacement.previewSize==7 && replacement.matches(bigger) && !replacement.matches(new))
+    let wrongSize=file(added.replacingOccurrences(of:"size 4",with:"size 5"),blob:"fbbe54abf591291b59216d6045b5555938f039ee")
+    check(wrongSize.previewSize==5 && !wrongSize.allowsPreview(hash:new.digest,size:4) && !wrongSize.matches(new))
+    let large=file(added.replacingOccurrences(of:"size 4",with:"size 268435457"),blob:"11218a6d606d22d897d5f871bb8439dc1b998201",count:134)
+    check(large.previewSize==268435457 && !large.allowsPreview(hash:new.digest,size:268435457))
+    // A real 126-byte regular document can contain +version and +oid.
+    // Its Git ID is correct for that document, which must stay text-only.
+    let example=file(added.replacingOccurrences(of:"size 4",with:"text 4"),
+                     blob:"699458b0d97e237d366ca4d537d2eed4099096f0",isNew:true)
+    check(example.valid && example.previewSize==nil && !example.matches(new))
+    for bad in [file(added,blob:before,isNew:true),file(added,count:127),file(added+"+another line\n"),
+                file(added+added),file(added+"\\ No newline at end of file\n"),
+                file(String(added.dropLast())),file(added.replacingOccurrences(of:"+1,3",with:"+7,3")),
+                file(added.replacingOccurrences(of:"size 4",with:"size 04")),
+                file(modified.replacingOccurrences(of:new.digest,with:old.digest)),
+                file(added.replacingOccurrences(of:"+"+version,with:"+example\n+"+version))] {
+        check(bad.previewIssue(hash:new.digest,size:4) == .unverified)
+        check(bad.previewSize==nil && !bad.allowsPreview(hash:new.digest,size:4) && !bad.matches(new))
+    }
+    let zero = String(repeating:"0",count:40)
+    check(!file(added,blob:zero,isNew:true).valid)
+    print("PASS • merge previews bind added and modified Git LFS pointers, object sizes and hashes to exact Git blobs")
+}
 func rejects(_ block:() throws -> Void) {
     do { try block(); fatalError("Accepted invalid data") } catch {}
 }
@@ -98,6 +289,7 @@ func rejects(_ block:() throws -> Void) {
         rejects {_ = try ActivityPage.verified(page,digest:page.digest,feed:"another",page:0,through:2)}
         rejects {_ = try ActivityPage.verified(page,digest:page.digest,feed:"f",page:0,through:3)}
         rejects {_ = try ActivityPage.verified(page,digest:"corrupt",feed:"f",page:0,through:2)}
+        try mergePreviewContract()
         var waitingRun=try JSONDecoder().decode(DesktopActivity.Run.self,from:Data(#"{"id":"a","title":"Test","gate":"drafting","updated":1,"usageRetryAt":1797455478427,"tasks":[]}"#.utf8))
         check(waitingRun.stateLabel=="Waiting for Codex" && waitingRun.queueExplanation?.contains("automatically")==true)
         waitingRun.manualPause=true
@@ -442,6 +634,7 @@ func rejects(_ block:() throws -> Void) {
             do {_=try DesktopReport.decode(corrupt,feed:feed,now:sample);fatalError()}catch Issue.invalid{}
             print("PASS • report integrity, source identity, daily and weekly token windows")
         }
+        try checkpointReviewContract()
         let screen=UUID().uuidString.lowercased(),session=UUID().uuidString.lowercased()
         let card: [String:Any]=["title":"Test","summary":"Plan","tasks":[["id":"qa","title":"Test","role":"qa-telemetry","detail":"Run","deps":[]] as [String:Any]]]
         let review=String(decoding:try JSONSerialization.data(withJSONObject:["idea":"idea-x","card":card]),as:UTF8.self)
@@ -641,6 +834,9 @@ func rejects(_ block:() throws -> Void) {
             rejects{_=try decode([invalid])}
             invalid=snapshot;invalid["head"]="fake"
             rejects{_=try decode([invalid])}
+            invalid["head"]=String(repeating:"0",count:40)
+            invalid["base"]=String(repeating:"a",count:40)
+            rejects{_=try decode([invalid])}
             let suite="mags-review-tests-"+UUID().uuidString
             let prefs=UserDefaults(suiteName:suite)!
             defer{prefs.removePersistentDomain(forName:suite)}
@@ -677,8 +873,68 @@ func rejects(_ block:() throws -> Void) {
             print("PASS • verified check details, blocked inbox, stale feeds, decision replay and revision isolation")
         }
         let proposal=try merge.verified(diff)
+        let zero=String(repeating:"0",count:40)
+        for field in ["head","base"] {
+            var invalid=changes
+            invalid[field]=zero
+            let body=try JSONSerialization.data(withJSONObject:invalid)
+            rejects { _=try MacMerge(id:merge.id,digest:body.digest).verified(body) }
+        }
+        var duplicate=devices[0]
+        duplicate.merges = .init(items:[merge,merge],local:0)
+        do { _=try await api.runOnDesktop(duplicate,in:space,id:UUID(),decision:.merge,merge:merge,reviewed:diff);fatalError() }
+        catch Issue.stale {}
+        print("PASS • merge approval rejects missing Git IDs and duplicate live offers before submission")
         check(proposal.files[0].matches(Data("icon".utf8)) && !proposal.files[0].matches(Data("Icon".utf8)))
         check(devices[0].pendingReviews==3)
+        do {
+            let suite="preflight-"+UUID().uuidString
+            let prefs=UserDefaults(suiteName:suite)!
+            defer{prefs.removePersistentDomain(forName:suite)}
+            let decision=DecisionIdentity(scope:space.scope,feed:screen,idea:merge.id,kind:"merge",digest:merge.digest,defaults:prefs)
+            let plan=DecisionIdentity(scope:space.scope,feed:screen,idea:idea.id,kind:"plan",digest:Data(review.utf8).digest,defaults:prefs)
+            let limited=try Profile(api:"https://mags-approval-limit.example.workers.dev",origin:profile.origin,clientId:profile.clientId,commit:commit).checked()
+            let quota=Transport(profile:limited,token:"fixture") {req in
+                check(req.httpMethod=="GET")
+                return (Data("<title>Error 1027</title>".utf8),HTTPURLResponse(url:req.url!,statusCode:429,httpVersion:nil,
+                    headerFields:["Content-Type":"text/html; charset=UTF-8"])!)
+            }
+            do{_=try await quota.events(after:0);fatalError()} catch Issue.dailyLimit {}
+            let ticket=UUID(),peer=devices[0]
+            do{_=try await quota.runOnDesktop(peer,in:space,id:ticket,decision:.merge,merge:merge,reviewed:diff) {
+                decision.reserve(ticket,action:.merge,on:peer)
+            };fatalError()} catch Issue.dailyLimit {}
+            do{_=try await quota.runOnDesktop(peer,in:space,id:ticket,approve:idea) {
+                plan.reserve(ticket,action:.approve,on:peer)
+            };fatalError()} catch Issue.dailyLimit {}
+            check(!decision.pending(on:nil) && !plan.pending(on:nil))
+            let forbidden=Transport(profile:profile,token:"fixture"){_ in fatalError("Unexpected desktop submission")}
+            do{_=try await forbidden.runOnDesktop(peer,in:space,id:ticket,approve:idea,decision:.revise,feedback:" ") {
+                fatalError("Invalid draft reached authorization")
+            };fatalError()} catch Issue.invalid {}
+            do{_=try await forbidden.runOnDesktop(peer,in:space,id:ticket,decision:.merge,merge:merge,reviewed:diff){false};fatalError()} catch Issue.stale {}
+            let cancel=Task { @MainActor in
+                withUnsafeCurrentTask{$0?.cancel()}
+                _=try await forbidden.runOnDesktop(peer,in:space,id:ticket,approve:idea) {fatalError("Cancelled input reserved")}
+            }
+            do{try await cancel.value;fatalError()} catch is CancellationError {}
+            check(!decision.pending(on:nil) && !plan.pending(on:nil))
+            var posts=0
+            let lost=Transport(profile:profile,token:"fixture"){ req in
+                check(req.httpMethod=="POST")
+                posts+=1
+                throw URLError(.networkConnectionLost)
+            }
+            do{_=try await lost.runOnDesktop(peer,in:space,id:ticket,decision:.merge,merge:merge,reviewed:diff){
+                decision.reserve(ticket,action:.merge,on:peer)
+            };fatalError()} catch let error as URLError {check(error.code == .networkConnectionLost)}
+            check(posts==1 && decision.pending(on:nil))
+            do{_=try await lost.runOnDesktop(peer,in:space,id:UUID(),decision:.merge,merge:merge,reviewed:diff){
+                decision.reserve(UUID(),action:.merge,on:peer)
+            };fatalError()} catch Issue.stale {}
+            check(posts==1)
+            print("PASS • no approval hold before dispatch, one persistent merge hold after an uncertain send")
+        }
         let confirmation=try await api.runOnDesktop(devices[0],in:space,id:UUID(),decision:.merge,merge:merge,reviewed:diff)
         check(confirmation.op=="merge" && confirmation.state=="queued")
         do { _=try await api.runOnDesktop(devices[0],in:space,id:UUID(),decision:.merge,merge:merge,reviewed:diff+Data([0]));fatalError() } catch Issue.stale {}

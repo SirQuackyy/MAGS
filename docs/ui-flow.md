@@ -22,10 +22,14 @@ check uses — among elements whose centre is in the pressed direction, the smal
 
 **Wireframes:** drag on the grid with a tool (button, label, slider, …) — a click drops the
 default size; click an element to edit its text, action (quick picks for every screen), binding,
-default focus, position and size. **Sketch → wireframe** hands an image of a mock-up to the 2D/UI
-agent, which proposes the elements (one-step revert).
+default focus, position and size. **Sketch → wireframe** sends the chosen mock-up to the 2D/UI
+agent and opens the original and proposed wireframes together. Select a control to inspect its
+action or binding. **Apply to draft** changes the draft. **Discard proposal** leaves it as it was.
+**Revert applied wireframe** restores the pre-proposal controls while the applied screen still
+matches. Use **Save flow** to persist the draft.
 
-**Build** writes, for every screen:
+**Build screens** generates offline from the saved draft. If there are unsaved edits, the button
+reads **Save and build screens**. A failed save stops the build. The build writes, for every screen:
 
 | file | regenerated? |
 |---|---|
@@ -40,10 +44,16 @@ The USS takes its colours from your project's USS custom properties (names conta
 hover/focus/active states and the transition. Every generated UXML goes through the
 resolution matrix (1080p, 4K, 21:9 ultrawide, 16:10); problems are listed under the graph.
 
-**Build + wire into Unity** also runs the bridge's `ui_flow_build`: imports everything and adds
-a "UI Flow" GameObject (UIDocument + `UIFlowRouter` with the config; the project's PanelSettings
-or a new 1920×1080 scale-with-screen-size one) to the open scene. If Unity is still compiling the
-kit it says so — click again when it's done.
+**Build + wire into Unity** requires the project's attached Editor. It also runs the bridge's
+`ui_flow_build` to import the files and add a "UI Flow" GameObject to the open scene. The object
+has a UIDocument and `UIFlowRouter` using the project's PanelSettings or a new 1920×1080
+scale-with-screen-size asset. If the bridge reports pending compilation, wait until compilation
+finishes before requesting the wiring step again.
+
+The 2D/UI and Unity Systems roles can call `ui_screen_generate` with one `screen` and
+`previewOnly: true`. It renders a proposed wireframe at the four standard resolutions using
+temporary files and attaches the verified images to Workflow for review beside Scene. A
+preview-only request leaves the saved flow and Unity Assets unchanged.
 
 If an assembly definition covers `Assets/_Project/Scripts/UI/Flow/`, add `Game.Starter.UIFlow`
 to its references (the build warns when this is needed).

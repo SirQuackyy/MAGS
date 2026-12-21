@@ -28,7 +28,9 @@ namespace Studio.AgentBridge
         }
 
         [CliCommand("sprite_slice", Description = "Slice a texture into sprites (grid or explicit rects) using the Sprite Editor data provider.")]
-        public static object Run(JObject args)
+        public static object Run(JObject args) => Slice(args, reviewedSheet: false);
+
+        internal static object Slice(JObject args, bool reviewedSheet)
         {
             string path = ProjectPaths.NormalizeAssetPath(CliArgs.RequireStr(args, "path"));
             string ext = Path.GetExtension(path).ToLowerInvariant();
@@ -37,6 +39,8 @@ namespace Studio.AgentBridge
             var ti = AssetImporter.GetAtPath(path) as TextureImporter;
             if (ti == null) throw new CliException("not an imported texture: " + path);
 
+            // Unity can initially classify a cross-shaped packed image as a cubemap.
+            if (reviewedSheet) ti.textureShape = TextureImporterShape.Texture2D;
             ti.textureType = TextureImporterType.Sprite;
             ti.spriteImportMode = SpriteImportMode.Multiple;
             float ppu = CliArgs.Float(args, "pixelsPerUnit", 0);

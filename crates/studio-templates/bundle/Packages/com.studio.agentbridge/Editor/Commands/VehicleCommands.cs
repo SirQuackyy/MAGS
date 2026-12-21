@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Reflection;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
@@ -35,20 +37,25 @@ namespace Studio.AgentBridge
             {
                 throw new CliException("VehicleProfile not found — install the vehicles starter kit (unity_starter_kit_install kit=vehicles) and let Unity compile first");
             }
-            bool created = false;
-            ScriptableObject asset = AssetDatabase.LoadAssetAtPath<ScriptableObject>(path);
-            if (asset != null && asset.GetType() != t) throw new CliException(path + " exists but is a " + asset.GetType().Name);
-            if (asset == null)
+            string target = CliArgs.Str(args, "assignTo", null);
+            MonoBehaviour controller = string.IsNullOrEmpty(target) ? null : ResolveAssignment(target, t);
+            var existing = AssetDatabase.LoadMainAssetAtPath(path);
+            var asset = existing as ScriptableObject;
+            if (existing != null && existing.GetType() != t)
+                throw new CliException(path + " exists but is a " + existing.GetType().Name);
+            bool created = asset == null;
+            if (created)
             {
                 AssetFieldWriter.EnsureParentFolder(path);
+                if (File.Exists(ProjectPaths.Full(path)) || Directory.Exists(ProjectPaths.Full(path)))
+                    throw new CliException(path + " already exists. Refresh Unity and review the destination.");
                 asset = ScriptableObject.CreateInstance(t);
                 AssetDatabase.CreateAsset(asset, path);
-                created = true;
             }
             Undo.RecordObject(asset, "Apply vehicle profile");
             JsonUtility.FromJsonOverwrite(profile.ToString(), asset);
             EditorUtility.SetDirty(asset);
-            AssetDatabase.SaveAssets();
+            AssetDatabase.SaveAssetIfDirty(asset);
 
             // report fields the asset doesn't know (kit older than the studio)
             JObject after = JObject.Parse(JsonUtility.ToJson(asset));
@@ -59,8 +66,14 @@ namespace Studio.AgentBridge
             }
 
             JObject assigned = null;
-            string target = CliArgs.Str(args, "assignTo", null);
-            if (!string.IsNullOrEmpty(target)) assigned = Assign(target, asset);
+            if (controller != null)
+            {
+                using var serialized = new SerializedObject(controller);
+                serialized.FindProperty("profile").objectReferenceValue = asset;
+                if (serialized.ApplyModifiedProperties())
+                    EditorSceneManager.MarkSceneDirty(controller.gameObject.scene);
+                assigned = new JObject { ["object"] = target, ["component"] = controller.GetType().Name };
+            }
             return new JObject
             {
                 ["path"] = path,
@@ -72,27 +85,41 @@ namespace Studio.AgentBridge
             };
         }
 
-        static JObject Assign(string objectPath, ScriptableObject profile)
+        static MonoBehaviour ResolveAssignment(string objectPath, Type profileType)
         {
-            GameObject go = null;
-            for (int i = 0; i < SceneManager.sceneCount && go == null; i++)
+            string[] parts = objectPath.Trim().Trim('/').Split('/');
+            var matches = new List<Transform>();
+            for (int i = 0; i < SceneManager.sceneCount; i++)
             {
-                Scene s = SceneManager.GetSceneAt(i);
-                if (s.isLoaded) go = SceneContainer.ForScene(s).FindOrNull(objectPath);
+                Scene scene = SceneManager.GetSceneAt(i);
+                if (!scene.isLoaded) continue;
+                foreach (GameObject root in scene.GetRootGameObjects())
+                    if (root.name == parts[0]) matches.Add(root.transform);
             }
-            if (go == null) throw new CliException("assignTo: no '" + objectPath + "' in the open scenes");
-            foreach (MonoBehaviour mb in go.GetComponents<MonoBehaviour>())
+            for (int i = 1; i < parts.Length; i++)
             {
-                if (mb == null) continue;
-                FieldInfo f = mb.GetType().GetField("profile", BindingFlags.Public | BindingFlags.Instance);
-                if (f == null || !f.FieldType.IsInstanceOfType(profile)) continue;
-                Undo.RecordObject(mb, "Assign vehicle profile");
-                f.SetValue(mb, profile);
-                EditorUtility.SetDirty(mb);
-                EditorSceneManager.MarkSceneDirty(go.scene);
-                return new JObject { ["object"] = objectPath, ["component"] = mb.GetType().Name };
+                var children = new List<Transform>();
+                foreach (Transform parent in matches)
+                    foreach (Transform child in parent)
+                        if (child.name == parts[i]) children.Add(child);
+                matches = children;
             }
-            throw new CliException(objectPath + " has no Car/Boat/Hover controller with a VehicleProfile field");
+            if (matches.Count == 0) throw new CliException("assignTo: no '" + objectPath + "' in the open scenes");
+            if (matches.Count > 1) throw new CliException("assignTo: '" + objectPath + "' matches multiple objects. Use a unique hierarchy path.");
+
+            MonoBehaviour controller = null;
+            foreach (MonoBehaviour component in matches[0].GetComponents<MonoBehaviour>())
+            {
+                if (component == null) continue;
+                FieldInfo field = component.GetType().GetField("profile", BindingFlags.Public | BindingFlags.Instance);
+                if (field == null || !field.FieldType.IsAssignableFrom(profileType)) continue;
+                using var serialized = new SerializedObject(component);
+                if (serialized.FindProperty("profile")?.propertyType != SerializedPropertyType.ObjectReference) continue;
+                if (controller != null)
+                    throw new CliException(objectPath + " has multiple controllers with a VehicleProfile field");
+                controller = component;
+            }
+            return controller ?? throw new CliException(objectPath + " has no Car/Boat/Hover controller with a VehicleProfile field");
         }
     }
 }

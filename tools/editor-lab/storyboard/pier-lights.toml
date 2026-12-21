@@ -1,0 +1,20 @@
+name = "pier-lights"
+title = "Pier lights"
+[[shot]]
+id = "approach"
+duration = 2.4
+camera = "wide"
+subject = "Pier Lantern"
+description = "Establish the pier and hold on the unlit beacon."
+[[shot]]
+id = "beacon"
+duration = 5.0
+camera = "close"
+subject = "Pier Lantern"
+description = "Hold on the warm light after the bell."
+[[shot]]
+id = "return"
+duration = 2.0
+camera = "tracking"
+subject = "Player"
+description = "Follow the player back to the pier."

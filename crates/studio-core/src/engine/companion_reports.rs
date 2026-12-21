@@ -1,6 +1,7 @@
 //! Project-scoped, read-only information for paired Studio tools. Never copy
 //! the SQLite file, credentials, raw crash logs, thread identifiers, absolute
 //! build paths or saved account settings into the workspace.
+pub(super) mod checkpoints;
 use super::*;
 use crate::db::Db;
 use crate::{crashes, jam, perf, release, usage};

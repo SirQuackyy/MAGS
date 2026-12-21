@@ -455,15 +455,9 @@ pub fn apply_request(d: &FeelDesign, path: Option<&str>) -> Value {
 impl crate::engine::Studio {
     /// Create or update the CharacterFeel asset for a design in the open Editor.
     pub async fn feel_profile_apply(&self, d: &FeelDesign, path: Option<&str>) -> Result<Value> {
-        let cfg = self.config();
-        let mut b = crate::unity::UnityBridge::new(&self.paths.root, cfg.unity.editor_path.clone());
-        b.eval_cli = cfg.unity.eval_cli.clone();
-        if !b.is_online() {
-            bail!("open the project in Unity to apply the feel profile");
-        }
-        let req = apply_request(d, path);
-        let opts = crate::unity::CallOptions { timeout: std::time::Duration::from_secs(30), role: "studio".into(), allow_batch: false };
-        b.call("feel_profile_apply", req, &opts).await?.into_result()
+        let session = crate::editor_session::EditorSession::attach(&self.paths.root).await?;
+        session.reconcile_pending_writes()?;
+        session.request("feel_profile_apply", apply_request(d, path)).await
     }
 }
 

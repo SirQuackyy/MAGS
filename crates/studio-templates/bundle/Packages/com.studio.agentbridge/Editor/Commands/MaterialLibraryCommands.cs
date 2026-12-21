@@ -188,7 +188,7 @@ namespace Studio.AgentBridge
         }
 
         /// <summary>Asset previews are not always CPU-readable: copy through a temporary RenderTexture.</summary>
-        static byte[] EncodeReadable(Texture2D src)
+        internal static byte[] EncodeReadable(Texture2D src)
         {
             RenderTexture rt = RenderTexture.GetTemporary(src.width, src.height, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
             RenderTexture previous = RenderTexture.active;

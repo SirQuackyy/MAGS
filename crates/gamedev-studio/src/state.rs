@@ -58,7 +58,17 @@ pub struct IdeaView {
     pub main_merge: Option<(bool, String)>,
     /// Merge commit in your branch (Undo merge reverts it).
     pub merged_commit: Option<String>,
+    pub merge_revert: Option<String>,
     pub discarded: bool,
+}
+
+impl IdeaView {
+    pub fn record_merge_revert(&mut self, commit: Option<String>) {
+        self.merged_commit = None;
+        self.merge_revert = commit;
+        self.merge = None;
+        self.diff = None;
+    }
 }
 
 #[derive(Default)]
@@ -70,7 +80,7 @@ pub struct Model {
     pub health: HealthSnapshot,
     pub paused_until_ms: Option<i64>,
     pub pause_reason: String,
-    pub ideation: Vec<(String, Vec<i64>)>,
+    pub latest_ideation_reply: Option<String>,
     pub review_dirty: bool,
     pub toasts: VecDeque<(String, String)>,
     pub build: Option<(bool, String)>,
@@ -195,10 +205,9 @@ impl Model {
                     l.state = LaneState::Thinking;
                 }
             }
-            StudioEvent::IdeationReply { text, pitch_ids, .. } => {
-                self.ideation.push((text, pitch_ids));
+            StudioEvent::IdeationReply { .. } | StudioEvent::ReviewQueueChanged => {
+                self.review_dirty = true;
             }
-            StudioEvent::ReviewQueueChanged => self.review_dirty = true,
             StudioEvent::RateLimit { paused_until_ms, reason } => {
                 self.paused_until_ms = paused_until_ms.filter(|t| *t > 0);
                 self.pause_reason = reason;
@@ -225,13 +234,16 @@ impl Model {
                 text: format!("{idea}/{task} #{step} — {label}"),
             }),
             StudioEvent::MergeQueue { idea, message, ok } => {
-                self.ideas.entry(idea).or_default().merge = Some((message, ok));
+                let v = self.ideas.entry(idea).or_default();
+                if v.merge_revert.is_none() {
+                    v.merge = Some((message, ok));
+                }
             }
             StudioEvent::PullRequest { idea, url } => self.ideas.entry(idea).or_default().pr = Some(url),
             StudioEvent::Build { ok, message, output } => {
-                if output.is_some() {
-                    self.build_output = output;
-                }
+                // A build can overwrite the same folder in place. Do not run
+                // a previous result while building or after an interrupted build.
+                self.build_output = if ok { output } else { None };
                 self.build = Some((ok, message.clone()));
                 self.push(StreamRow { ts: studio_core::db::now_ms(), kind: RowKind::Log(if ok { Level::Info } else { Level::Error }), source: "build".into(), text: message });
             }
@@ -241,12 +253,16 @@ impl Model {
             StudioEvent::DiffReady { idea, quick, diff } => {
                 let v = self.ideas.entry(idea).or_default();
                 v.quick |= quick;
-                v.diff = Some(diff);
+                if v.merge_revert.is_none() {
+                    v.diff = Some(diff);
+                }
             }
             StudioEvent::MainMerge { idea, ok, message, commit, undone } => {
                 let v = self.ideas.entry(idea).or_default();
-                if ok {
-                    v.merged_commit = if undone { None } else { commit.or(v.merged_commit.take()) };
+                if ok && undone {
+                    v.record_merge_revert(commit);
+                } else if ok {
+                    v.merged_commit = commit.or(v.merged_commit.take());
                 }
                 v.main_merge = Some((ok, message.clone()));
                 self.push(StreamRow { ts: studio_core::db::now_ms(), kind: RowKind::Log(if ok { Level::Info } else { Level::Warn }), source: "merge".into(), text: message });
@@ -280,6 +296,21 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_last_build_invalidates_on_start_and_failure() {
+        let mut model = Model::default();
+        let event = |ok, out: Option<&str>| StudioEvent::Build {
+            ok, message: String::new(), output: out.map(str::to_owned),
+        };
+        model.apply(event(true, Some("Builds/WebGL")));
+        assert_eq!(model.build_output.as_deref(), Some("Builds/WebGL"));
+        model.apply(event(true, None));
+        assert!(model.build_output.is_none());
+        model.apply(event(true, Some("Builds/WebGL")));
+        model.apply(event(false, Some("Builds/WebGL")));
+        assert!(model.build_output.is_none());
+    }
 
     #[test]
     fn background_plans_keep_the_open_workflow_selected() {

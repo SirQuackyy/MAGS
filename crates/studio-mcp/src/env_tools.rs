@@ -327,11 +327,7 @@ async fn probes(ctx: &Ctx, a: &Value) -> Result<Value> {
     }
     base["save"] = json!(b(a, "save", true));
     match s(a, "action").unwrap_or("place") {
-        "clear" => {
-            let mut args = base.clone();
-            args["action"] = json!("clear");
-            Ok(bridge.call("lighting_probes", args, &ctx.bridge_opts(120)).await?.into_result()?)
-        }
+        "clear" => lighting::clear_probes(&bridge, &ctx.bridge_opts(120), base).await,
         "place" => {
             let heights: Vec<f32> = a.get("heights").and_then(Value::as_array).map(|h| h.iter().filter_map(Value::as_f64).map(|v| v as f32).collect()).unwrap_or_default();
             let mut r = lighting::place_probes(
@@ -450,7 +446,21 @@ async fn terrain_generate(ctx: &Ctx, a: &Value) -> Result<Value> {
     use base64::Engine;
     let mut r = summary(&spec, &out);
     r["saved"] = json!(saved);
-    r["__image_inline"] = json!({"data": base64::engine::general_purpose::STANDARD.encode(png), "mimeType": "image/png"});
+    r["__image_inline"] = json!({"data": base64::engine::general_purpose::STANDARD.encode(&png), "mimeType": "image/png"});
+    if let Some(idea) = ctx.idea.clone() {
+        let project = ctx.project.clone();
+        let worktree = ctx.worktree.clone();
+        let role = ctx.role;
+        match crate::gen::blocking(move || {
+            studio_core::tool_preview::write_terrain_preview(&project, &worktree, &idea, role, &png)
+        }).await {
+            Ok(receipt) => r["previewReceipt"] = json!(receipt),
+            Err(error) => {
+                tracing::warn!(%error, "Could not save the terrain map");
+                r["previewStatus"] = json!("The terrain map was generated but could not be saved for Review.");
+            }
+        }
+    }
     r["next"] = json!(if ctx.role == Role::IdeationGeneralist {
         "Describe the terrain in the pitch (preset, seed, notable features); Unity Systems or 3D builds it with terrain_build."
     } else {

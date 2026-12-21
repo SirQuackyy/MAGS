@@ -15,6 +15,7 @@
 		289B2F190177DD4C6E149554 /* ToolLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15BC4422D48CE8F1814BF726 /* ToolLibrary.swift */; };
 		2CF26010E834424E2D8B91E3 /* AssetViewer in Resources */ = {isa = PBXBuildFile; fileRef = 785275536456E1742F4C2B79 /* AssetViewer */; };
 		33F4A48F1FCDE88F5C9336B0 /* Project.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40310AD0AFF98F62ADF05192 /* Project.swift */; };
+		566BF781F03DB262ECC56174 /* MergeSimulator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84A822DF7FA36A29A085C524 /* MergeSimulator.swift */; };
 		372B891BA00CCD382689722A /* WorkflowBoard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68E5AF2EBE76001F5F56E45B /* WorkflowBoard.swift */; };
 		3CA90E194AABE5B662446766 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = F95B7BC4E56055BEB3BA36CD /* App.swift */; };
 		46D14B0AAF078366952B6AFB /* AssetModel.html in Resources */ = {isa = PBXBuildFile; fileRef = 355026094FFE2F76C176CD0E /* AssetModel.html */; };
@@ -80,6 +81,7 @@
 		57E8343174567066B3288498 /* Course.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Course.swift; sourceTree = "<group>"; };
 		5DCDAB1595326E111697C491 /* Studio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Studio.swift; sourceTree = "<group>"; };
 		5EEDC2A5A674D04D983CAE14 /* AgentRequest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentRequest.swift; sourceTree = "<group>"; };
+		84A822DF7FA36A29A085C524 /* MergeSimulator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MergeSimulator.swift; sourceTree = "<group>"; };
 		68E5AF2EBE76001F5F56E45B /* WorkflowBoard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkflowBoard.swift; sourceTree = "<group>"; };
 		6E23F90FC42970EB0138D6A2 /* CompanionUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = CompanionUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		70730498A16AD0BD0D4B8B7B /* JobArtifacts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JobArtifacts.swift; sourceTree = "<group>"; };
@@ -141,6 +143,7 @@
 				15BC4422D48CE8F1814BF726 /* ToolLibrary.swift */,
 				2DB194B7E12EB2CDF9BFA220 /* ToolShelf.swift */,
 				7080A54D93F8B757192AC6B0 /* Transport.swift */,
+				84A822DF7FA36A29A085C524 /* MergeSimulator.swift */,
 				68E5AF2EBE76001F5F56E45B /* WorkflowBoard.swift */,
 				AC9F8CF4E977B6796FA3B2CE /* WorkspaceDesign.swift */,
 				254FE2F5C7B626992E61E5E0 /* WorkspaceHome.swift */,
@@ -335,6 +338,7 @@
 				289B2F190177DD4C6E149554 /* ToolLibrary.swift in Sources */,
 				4D273A3741536F5FB20DA3A7 /* ToolShelf.swift in Sources */,
 				ABD903E23840BE9D98D79AFD /* Transport.swift in Sources */,
+				566BF781F03DB262ECC56174 /* MergeSimulator.swift in Sources */,
 				372B891BA00CCD382689722A /* WorkflowBoard.swift in Sources */,
 				4C0636A0C99726B014B22B48 /* WorkspaceDesign.swift in Sources */,
 				1DF1589D49B72AAC0D68085B /* WorkspaceHome.swift in Sources */,
@@ -367,14 +371,14 @@
 				CODE_SIGN_ENTITLEMENTS = Companion.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 123;
+				CURRENT_PROJECT_VERSION = 124;
 				INFOPLIST_FILE = MAGS/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
 				MAGS_APNS_ENVIRONMENT = development;
-				MARKETING_VERSION = 0.6.0;
+				MARKETING_VERSION = 1.0.0;
 				OTHER_LDFLAGS = "$(inherited) \"$(DERIVED_FILE_DIR)/libmags_level.a\"";
 				PRODUCT_BUNDLE_IDENTIFIER = studio.mags.companion;
 				SDKROOT = iphoneos;
@@ -546,14 +550,14 @@
 				CODE_SIGN_ENTITLEMENTS = Companion.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 123;
+				CURRENT_PROJECT_VERSION = 124;
 				INFOPLIST_FILE = MAGS/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
 				MAGS_APNS_ENVIRONMENT = development;
-				MARKETING_VERSION = 0.6.0;
+				MARKETING_VERSION = 1.0.0;
 				OTHER_LDFLAGS = "$(inherited) \"$(DERIVED_FILE_DIR)/libmags_level.a\"";
 				PRODUCT_BUNDLE_IDENTIFIER = studio.mags.companion;
 				SDKROOT = iphoneos;

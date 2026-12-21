@@ -16,7 +16,7 @@
   <img alt="Platforms" src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-8b5cf6">
   <img alt="Unity" src="https://img.shields.io/badge/Unity-2022.3%20%7C%206000.3%20%7C%206000.7-222c37">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-1.100.1-b7410e">
-  <img alt="Status" src="https://img.shields.io/badge/status-early%20preview-ec4899">
+  <img alt="Status" src="https://img.shields.io/badge/editor-preview-ec4899">
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-10b981"></a>
 </p>
 
@@ -26,9 +26,12 @@
 
 <a id="what-is-mags"></a>
 
-## MAGS 0.6.0
+## MAGS 1.0
 
-On Mac or iPhone, [sign in and choose a project](docs/aws-accounts.md) to connect your devices through AWS. Projects use your own private GitHub repositories. Cloud Codex, image and material tools use the OpenAI API key you save on your account. Local model settings are independent. Legacy pairing instructions apply to earlier adapters.
+MAGS is a local-first game studio for Unity. The desktop app connects to your Unity Editor and local Codex session. The redesigned editor is a preview. Launch with `MAGS_EDITOR=1` to open Studio from Home. Unset the flag to return to the classic shell.
+
+> [!IMPORTANT]
+> The project's hosted MAGS AWS services are being retired. Account sign-in through those services, cross-device cloud sync, hosted workers and remote cloud review depend on a running deployment. Local desktop workflows, an attached Unity Editor and Companion's offline features can still be used with their own prerequisites. The cloud documentation describes the service architecture and its setup requirements.
 
 ## 👋 What is MAGS?
 
@@ -44,13 +47,21 @@ Unity Editor and hands it back for review. **Project changes go through verifica
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/stats-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/stats-light.svg">
-  <img alt="191 agent tools (MCP), 8 agent roles, 63 studio tabs, 29 starter kits, 3 platforms, 3 Unity versions tested in CI" src="docs/images/stats-dark.svg" width="100%">
+  <img alt="191 agent tools (MCP), 8 agent roles, a catalog of studio destinations and starter kits across three platforms" src="docs/images/stats-dark.svg" width="100%">
 </picture>
 
-> [!NOTE]
-> **Early preview.** CI builds and tests MAGS on Windows, macOS and Linux and compiles its Unity
-> C# against Unity 2022.3, 6000.3 and 6000.7 on every push. Hands-on testing with real projects
-> is under way — expect rough edges, and please [open an issue](https://github.com/SirQuackyy/MAGS/issues) when you hit one.
+## Redesigned desktop editor
+
+| Workspace | What you can do |
+|---|---|
+| **Scene and Playtest** | Open the Hierarchy and Inspector beside Scene, work with transforms in the attached Unity Editor, and open split Scene and Game for playtesting. Hold the right mouse button and use WASD to move while looking around. Choose a camera still or **Open in Unity** when live capture is unavailable. |
+| **Layouts and keyboard** | Keep a tool or preview alongside Scene. Use Studio, Playtest and Review layouts, and save and restore panel arrangements. The command palette opens with Ctrl/Cmd+K. In the redesigned profile, Ctrl/Cmd+Shift+P pauses and Ctrl/Cmd+Shift+S opens Save As. Scene edits use Unity's Undo stack. Text fields and captured Game input have their own focus rules. |
+| **Project, asset previews and Forge** | Browse project files and staged output. Compare variants and inspect supported images, meshes, audio and video before choosing what to stage or approve. Supported controls vary by format and platform. Approval is scoped to the reviewed revision. |
+| **Tools and Timeline** | Open tools in the workspace alongside Scene. Use contextual panels for tasks such as lighting, materials, animation, audio and Build Profiles. The Timeline tools work with supported Unity clips, tracks and signals. The animation-sheet preview lets you inspect frames alongside Scene. |
+| **Workflow and Merge** | Follow Blueprint, task worktrees, QA and the review gates. Use Quick Edit for a single Apply or Discard decision. Merge verification is tied to an integration commit and the current project policy. |
+| **Workspace and Companion** | Inspect Git, Git LFS, checkpoints, devices and jobs in Workspace. The Companion app can show supported check and approval actions when connected to a compatible deployment. See the feature-by-feature limits before relying on a phone workflow. |
+
+The [editor checklist](docs/editor/overhaul-checklist.md) and [test ledger](docs/editor/ledger.md) record the exact tested revisions and which checks used fixtures, native GPUI or a live Unity Editor. Some macOS Scene tests exceeded 30 changed paints per second during continuous input. Results vary by layout and test, and sustained 30 fps across platforms and split Playtest remains unverified. Full inspector, shortcut, cloud and physical-device parity also remain open.
 
 ## ✨ Why MAGS
 
@@ -74,7 +85,7 @@ Unity Editor and hands it back for review. **Project changes go through verifica
     <td width="25%" valign="top" align="center">
       <img src="docs/images/icons/private.svg" width="56" alt=""><br>
       <b>🔒 Private by default</b><br>
-      <sub>No network listeners, secrets in your OS keychain, local git only — and cheap tasks can run on local models.</sub>
+      <sub>Local project work, OS credential storage for supported integrations, and optional local models.</sub>
     </td>
   </tr>
 </table>
@@ -287,14 +298,13 @@ Maintainers: drop real captures here and they will show up below once referenced
   docs/images/screenshots/demo.gif              (30-second end-to-end demo)
 -->
 
-Screenshots and a demo GIF are coming with the first public release — the pictures above are
-illustrations of the workflow, not captures of the app.
+The illustrations above show the workflow. The [editor test ledger](docs/editor/ledger.md) records native UI and live Unity verification by build.
 
 <a id="quick-start"></a>
 
 ## 🚀 Quick start
 
-**Download** the latest build from [Releases](https://github.com/SirQuackyy/MAGS/releases)
+**Download** the desktop archives and their `SHA256SUMS` from [GitHub Releases](https://github.com/SirQuackyy/MAGS/releases)
 (`gamedev-studio-windows-x64.zip`, `gamedev-studio-macos-arm64.zip` with `MAGS.app` inside,
 `gamedev-studio-linux-x64.tar.gz`), or **build from source**:
 
@@ -311,7 +321,7 @@ bash tools/install-linux.sh    # Linux x86_64 (Wayland or X11)
 **You'll need**
 
 - A ChatGPT plan that includes Codex, and the Codex CLI (MAGS can install it and sign you in)
-- Unity Hub and a Unity Editor — 2022.3 LTS or Unity 6
+- Unity Hub and a compatible Unity Editor, such as 2022.3 LTS or Unity 6. Live editor-preview evidence uses Unity 6000.5.10f1 on Apple silicon with URP 17.5 and Input System 1.20.
 - Git + Git LFS
 - Optional: Blender (models, rigs, LODs), ElevenLabs / OpenAI / Tripo API keys for generation,
   Ollama or LM Studio for local models
@@ -332,13 +342,13 @@ The full guide — with every file location, and the few internal names that sti
 
 | | |
 |:-:|---|
-| 🔌 | **No network listeners.** The Unity bridge is a file mailbox inside your project's `Library/` folder, MCP runs over stdio, and Blender and local models are reached as loopback clients. The only exception is the WebGL preview, which listens on 127.0.0.1 while it is open. |
-| 🔑 | **Your keys stay in your OS keychain** (Windows Credential Manager / macOS Keychain) and are never written into project files or logs. |
+| 🔌 | **Local transport.** The Unity bridge uses a project-local command mailbox and a local binary frame transport for supported previews. MCP runs over stdio. WebGL preview binds to the loopback interface while open. |
+| 🔑 | **Your keys stay in your OS keychain** (Windows Credential Manager / macOS Keychain) for the desktop integrations that use the credential store. |
 | 🛂 | **Human-only actions:** publishing, GitHub writes, secret values, installs, trusting SSH hosts and destructive undo always need your click. Agents can only prepare or dry-run them. |
 | 🧱 | **Scoped agents:** every role has its own write and tool allowlists, and outputs are checked again before anything merges. |
 | 💸 | **Budgets:** token caps per feature, per day and per autopilot run pause agents with a banner. |
 | 📌 | **Consent per machine** before any third-party tool or skill is installed, with pinned versions and checksums. |
-| 🌿 | **Local git only:** merges never push. Pull requests open only when you click *Open PR*. |
+| 🌿 | **Git review:** a local merge and an explicit remote publish are separate actions. Review the destination and candidate before publishing. |
 
 <a id="docs"></a>
 
@@ -346,6 +356,8 @@ The full guide — with every file location, and the few internal names that sti
 
 | | |
 |---|---|
+| [Editor checklist](docs/editor/overhaul-checklist.md) · [Evidence ledger](docs/editor/ledger.md) | preview coverage, revisions and remaining checks |
+| [Tool workflows](docs/editor/tool-workflows.md) · [Shortcut evidence](docs/editor/shortcut-evidence.csv) · [Phone parity](docs/editor/phone-parity.md) | navigation, input and device support |
 | [Cloud and iPhone](docs/cloud-sync.md) | setup, routing diagrams, tool coverage and two-way verification |
 | [Blueprint scheduling](docs/blueprint-scheduling.md) | dependencies, approval and task readiness |
 | [Storage and recovery](docs/storage-management.md) | Unity scratch space, wait states and safe recovery |
@@ -366,20 +378,14 @@ The full guide — with every file location, and the few internal names that sti
 
 <a id="roadmap"></a>
 
-## 🗺️ Roadmap
+## Known limits
 
-- **Now:** hands-on testing with real Unity projects, live Codex sessions, Blender and the paid
-  APIs — and fixing what that turns up.
-- **Next:** real screenshots and a demo video, signed and notarized releases by default, and
-  polish from first-user feedback.
-- **Later:** more engines and platforms, based on what people ask for.
-
-Ideas and bug reports are welcome in [Issues](https://github.com/SirQuackyy/MAGS/issues).
+The [release checklist](docs/editor/overhaul-checklist.md#stop-conditions-for-rollout) tracks editor migration, cross-platform usability, cloud recovery, and device coverage. Unity remains the authority for scene storage and changes. Keep a saved project and use **Open in Unity** for actions the preview does not expose.
 
 ## 🛠️ Contributing
 
 ```sh
-cargo test --workspace            # the full Rust test suite
+cargo test --workspace --locked   # the full Rust test suite
 tools/win-check/check.sh --tests  # type-check every crate for Windows from Linux/macOS
 ```
 

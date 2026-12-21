@@ -6,11 +6,17 @@
 //! matrix; "Wire into Unity" runs the bridge's `ui_flow_build`. Agents have the same operations
 //! as the `ui_flow` / `ui_screen_generate` tools.
 
+mod focus_preview;
+mod preview;
+mod proposal;
+
 use super::graph_view::graph_view;
 use super::StudioApp;
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
-use gpui::{div, prelude::*, px, rgb, Context, Entity, MouseButton, MouseMoveEvent, PathPromptOptions, SharedString};
+use gpui::{div, prelude::*, px, rgb, Context, Entity, MouseButton, MouseMoveEvent, SharedString};
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 use studio_core::events::Level;
 use studio_core::narrative::graph::{Finding, Severity};
@@ -28,11 +34,12 @@ pub struct UiFlowUi {
     pub element: Option<usize>,
     pub tool: ElementKind,
     pub drag: Option<((u16, u16), (u16, u16))>,
-    pub busy: Option<&'static str>,
+    builds: HashMap<PathBuf, &'static str>,
     pub report: Option<String>,
     pub matrix: Vec<(String, bool, Vec<String>)>,
-    /// Elements before the last image proposal (one-step revert).
-    pub before_proposal: Option<(String, Vec<Element>)>,
+    preview: preview::Preview,
+    focus_preview: focus_preview::FocusPreview,
+    proposal: proposal::ProposalReview,
     pub new_screen: Entity<TextInput>,
     pub title: Entity<TextInput>,
     pub el_text: Entity<TextInput>,
@@ -55,10 +62,12 @@ impl UiFlowUi {
             element: None,
             tool: ElementKind::Button,
             drag: None,
-            busy: None,
+            builds: HashMap::new(),
             report: None,
             matrix: vec![],
-            before_proposal: None,
+            preview: preview::Preview::default(),
+            focus_preview: focus_preview::FocusPreview::new(cx),
+            proposal: proposal::ProposalReview::default(),
             new_screen: cx.new(|cx| TextInput::new(cx, "New screen name (e.g. Level Select)", false)),
             title: cx.new(|cx| TextInput::new(cx, "Screen title", false)),
             el_text: cx.new(|cx| TextInput::new(cx, "Text / label", false)),
@@ -74,6 +83,10 @@ impl UiFlowUi {
         self.findings = self.flow.as_ref().map(uf::check).unwrap_or_default();
     }
 
+    fn selected_screen(&self) -> Option<&Screen> {
+        self.flow.as_ref()?.screen(self.screen.as_deref()?)
+    }
+
     fn screen_mut(&mut self) -> Option<&mut Screen> {
         let id = self.screen.clone()?;
         self.flow.as_mut()?.screen_mut(&id)
@@ -81,6 +94,9 @@ impl UiFlowUi {
 
     fn touch(&mut self) {
         self.dirty = true;
+        self.report = None;
+        self.matrix.clear();
+        self.focus_preview.reset();
         self.recheck();
     }
 }
@@ -123,31 +139,56 @@ fn sev_color(s: Severity) -> u32 {
 }
 
 impl StudioApp {
-    fn ui_flow_load(&mut self) {
+    fn ui_flow_load(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.backend.studio().map(|s| s.paths.root.clone()) else { return };
         if self.ui_flow.root.as_ref() == Some(&root) && (self.ui_flow.flow.is_some() || self.ui_flow.dirty) {
             return;
         }
         self.ui_flow.root = Some(root.clone());
+        self.ui_flow.flow = None;
+        self.ui_flow.screen = None;
+        self.ui_flow.dirty = false;
+        self.ui_flow.report = None;
+        self.ui_flow.matrix.clear();
+        self.ui_flow.pending_select = None;
+        self.ui_flow.drag = None;
+        self.ui_flow.preview.clear();
+        self.ui_flow.focus_preview.reset();
+        self.ui_flow.proposal = proposal::ProposalReview::default();
         match uf::load(&root) {
             Ok(f) => {
-                self.ui_flow.screen = f.as_ref().map(|f| f.start.clone());
+                let start = f.as_ref().map(|f| f.start.clone());
                 self.ui_flow.flow = f;
-                self.ui_flow.dirty = false;
+                if let Some(start) = start {
+                    self.ui_flow_select_screen(start, cx);
+                }
             }
             Err(e) => self.backend.log(Level::Error, "ui-flow", format!("{e:#}")),
         }
         self.ui_flow.recheck();
     }
 
-    fn ui_flow_save(&mut self) {
-        let (Some(root), Some(flow)) = (self.ui_flow.root.clone(), self.ui_flow.flow.clone()) else { return };
-        match uf::save(&root, &flow) {
-            Ok(p) => {
+    fn ui_flow_save(&mut self) -> bool {
+        let (Some(root), Some(flow), Some(studio)) = (
+            self.ui_flow.root.as_ref(),
+            self.ui_flow.flow.as_ref(),
+            self.backend.studio(),
+        ) else {
+            return false;
+        };
+        if root != &studio.paths.root || self.ui_flow.builds.contains_key(root) {
+            return false;
+        }
+        match uf::save(root, flow) {
+            Ok(path) => {
                 self.ui_flow.dirty = false;
-                self.backend.log(Level::Info, "ui-flow", format!("saved {}", p.display()));
+                self.backend.log(Level::Info, "ui-flow", format!("saved {}", path.display()));
+                true
             }
-            Err(e) => self.backend.log(Level::Error, "ui-flow", format!("{e:#}")),
+            Err(error) => {
+                self.backend.log(Level::Error, "ui-flow", format!("{error:#}"));
+                false
+            }
         }
     }
 
@@ -161,6 +202,7 @@ impl StudioApp {
     }
 
     fn ui_flow_select_screen(&mut self, id: String, cx: &mut Context<Self>) {
+        self.ui_flow.focus_preview.reset();
         let title = self.ui_flow.flow.as_ref().and_then(|f| f.screen(&id)).map(|s| s.title.clone()).unwrap_or_default();
         self.ui_flow.title.update(cx, |x, _| x.text = title);
         self.ui_flow.screen = Some(id);
@@ -190,14 +232,33 @@ impl StudioApp {
     }
 
     fn ui_flow_build(&mut self, wire: bool, cx: &mut Context<Self>) {
-        let (Some(root), Some(flow)) = (self.ui_flow.root.clone(), self.ui_flow.flow.clone()) else { return };
+        let (Some(root), Some(flow), Some(studio)) = (
+            self.ui_flow.root.clone(),
+            self.ui_flow.flow.clone(),
+            self.backend.studio(),
+        ) else {
+            return;
+        };
+        if root != studio.paths.root || self.ui_flow.builds.contains_key(&root) {
+            return;
+        }
         if uf::has_errors(&self.ui_flow.findings) {
             self.backend.log(Level::Warn, "ui-flow", "fix the errors in the findings list first");
             return;
         }
-        self.ui_flow_save();
-        self.ui_flow.busy = Some(if wire { "building + wiring into Unity…" } else { "building screens…" });
-        let editor = self.backend.config().unity.editor_path.clone();
+        let bridge = wire.then(|| UnityBridge::new(&root, self.backend.config().unity.editor_path.clone()));
+        if bridge.as_ref().is_some_and(|bridge| !bridge.is_online()) {
+            self.backend.log(Level::Warn, "ui-flow", "Open the project in Unity before wiring. Use Build screens to generate files offline.");
+            return;
+        }
+        if !self.ui_flow_save() {
+            return;
+        }
+        self.ui_flow.builds.insert(root.clone(), if wire { "building + wiring into Unity…" } else { "building screens…" });
+        self.ui_flow.report = None;
+        self.ui_flow.matrix.clear();
+        let built_flow = flow.clone();
+        let build_root = root.clone();
         let fut = async move {
             let r2 = root.clone();
             let (report, matrix) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
@@ -218,8 +279,7 @@ impl StudioApp {
             })
             .await??;
             let mut scene = None;
-            if wire {
-                let bridge = UnityBridge::new(&root, editor);
+            if let Some(bridge) = bridge {
                 if !bridge.is_online() {
                     anyhow::bail!("Unity is not connected — open the project in the Editor, then Wire into Unity again (the files are written)");
                 }
@@ -233,7 +293,13 @@ impl StudioApp {
         cx.spawn(async move |this, cx| {
             let r = handle.await;
             let _ = this.update(cx, |app, cx| {
-                app.ui_flow.busy = None;
+                app.ui_flow.builds.remove(&build_root);
+                cx.notify();
+                if app.ui_flow.root.as_ref() != Some(&build_root)
+                    || !app.backend.studio().is_some_and(|active| Arc::ptr_eq(&active, &studio))
+                {
+                    return;
+                }
                 match r {
                     Ok(Ok((report, matrix, scene))) => {
                         let passed = matrix.iter().filter(|m| m.1).count();
@@ -255,48 +321,14 @@ impl StudioApp {
                             app.backend.log(Level::Warn, "ui-flow", w.clone());
                         }
                         app.backend.log(Level::Info, "ui-flow", msg.clone());
-                        app.ui_flow.report = Some(msg);
-                        app.ui_flow.matrix = matrix;
+                        if app.ui_flow.flow.as_ref() == Some(&built_flow) {
+                            app.ui_flow.report = Some(msg);
+                            app.ui_flow.matrix = matrix;
+                        }
                     }
                     Ok(Err(e)) => app.backend.log(Level::Error, "ui-flow", format!("{e:#}")),
                     Err(e) => app.backend.log(Level::Error, "ui-flow", format!("background task failed: {e}")),
                 }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn ui_flow_from_image(&mut self, cx: &mut Context<Self>) {
-        let (Some(flow), Some(screen)) = (self.ui_flow.flow.clone(), self.ui_flow.screen.clone()) else { return };
-        let Some(studio) = self.backend.studio() else { return };
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Pick a sketch / mock-up of this screen".into()) });
-        let rt = self.backend.rt.handle().clone();
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else { return };
-            let Some(img) = paths.into_iter().next() else { return };
-            let _ = this.update(cx, |app, cx| {
-                app.ui_flow.busy = Some("the 2D/UI agent is reading the sketch…");
-                cx.notify();
-            });
-            let s2 = studio.clone();
-            let (f2, sc2) = (flow.clone(), screen.clone());
-            let r = rt.spawn(async move { s2.ui_wireframe_from_image(&f2, &sc2, &img).await }).await;
-            let _ = this.update(cx, |app, cx| {
-                app.ui_flow.busy = None;
-                match r {
-                    Ok(Ok(els)) => {
-                        if let Some(s) = app.ui_flow.screen_mut() {
-                            let before = std::mem::replace(&mut s.elements, els);
-                            app.ui_flow.before_proposal = Some((screen.clone(), before));
-                        }
-                        app.ui_flow.touch();
-                        app.ui_flow_select_element(None, cx);
-                    }
-                    Ok(Err(e)) => app.backend.log(Level::Error, "ui-flow", format!("{e:#}")),
-                    Err(e) => app.backend.log(Level::Error, "ui-flow", format!("{e}")),
-                }
-                cx.notify();
             });
         })
         .detach();
@@ -304,7 +336,7 @@ impl StudioApp {
 
     pub(super) fn ui_flow_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = self.nav.sections.clone();
-        self.ui_flow_load();
+        self.ui_flow_load(cx);
         if let Some(id) = self.ui_flow.pending_select.take() {
             self.ui_flow_select_screen(id, cx);
         }
@@ -346,6 +378,9 @@ impl StudioApp {
                 .into_any_element();
         };
         let screen = self.ui_flow.screen.as_ref().and_then(|id| flow.screen(id)).cloned();
+        let proposal = self.ui_flow_proposal(screen.as_ref(), cx);
+        let preview = screen.as_ref().map(|s| self.ui_flow_preview(s, cx));
+        let focus_preview = screen.as_ref().map(|s| self.ui_flow_focus_preview(s, cx));
         let inspector = match screen {
             None => div().text_xs().text_color(rgb(MUTED)).child("Click a screen in the graph to edit it.").into_any_element(),
             Some(s) => self.ui_flow_inspector(&flow, &s, cx).into_any_element(),
@@ -355,21 +390,26 @@ impl StudioApp {
         let g = flow.graph(&ui.findings);
         let graph = graph_view("uf-graph", &g, 220.0, ui.screen.as_deref(), |app, id| app.ui_flow.pending_select = Some(id), cx);
 
+        let busy = ui.root.as_ref().and_then(|root| ui.builds.get(root)).copied();
         let actions = div()
             .flex()
             .flex_wrap()
             .gap_1()
             .items_center()
             .child(div().text_xs().text_color(rgb(TEXT)).child(summary))
-            .when(ui.dirty, |d| d.child(primary("uf-save", "💾 Save flow", OK).on_click(cx.listener(|this, _, _, cx| {
+            .when(ui.dirty && busy.is_none(), |d| d.child(primary("uf-save", "💾 Save flow", OK).on_click(cx.listener(|this, _, _, cx| {
                 this.ui_flow_save();
                 cx.notify();
             }))))
-            .when(ui.busy.is_none(), |d| {
-                d.child(primary("uf-build", "⚙ Build screens", ACCENT).on_click(cx.listener(|this, _, _, cx| this.ui_flow_build(false, cx))))
-                    .child(button("uf-wire", "⤴ Build + wire into Unity", ACCENT).on_click(cx.listener(|this, _, _, cx| this.ui_flow_build(true, cx))))
+            .when(busy.is_none(), |d| {
+                d.child(primary("uf-build", if ui.dirty { "Save and build screens" } else { "Build screens" }, ACCENT).on_click(cx.listener(|this, _, _, cx| this.ui_flow_build(false, cx))))
+                    .child(button("uf-wire", if ui.dirty { "Save, build and wire into Unity" } else { "Build + wire into Unity" }, ACCENT).on_click(cx.listener(|this, _, _, cx| this.ui_flow_build(true, cx))))
             })
-            .when_some(ui.busy, |d, b| d.child(chip(b, WARN)))
+            .when(ui.selected_screen().is_some() && ui.proposal.can_request(), |d| {
+                d.child(button("uf-img", "Sketch → wireframe", ACCENT)
+                    .on_click(cx.listener(|this, _, _, cx| this.ui_flow_from_image(cx))))
+            })
+            .when_some(busy, |d, b| d.child(chip(b, WARN)))
             .child(button("uf-reload", "↻ Reload from disk", MUTED).on_click(cx.listener(|this, _, _, cx| {
                 this.ui_flow.flow = None;
                 this.ui_flow.dirty = false;
@@ -425,10 +465,13 @@ impl StudioApp {
             .flex_col()
             .gap_3()
             .child(intro)
+            .children(proposal)
             .child(sections.panel("Screen flow")
                 .child(actions)
                 .when_some(ui.report.clone(), |d, r| d.child(div().text_xs().text_color(rgb(OK)).child(r)))
                 .child(graph))
+            .children(preview)
+            .children(focus_preview)
             .child(sections.panel("Edit screens")
                 .child(div().flex().flex_wrap().gap_1().child(chip("start", OK)).child(chip("screen", ACCENT)).child(chip("modal", 0xcba6f7)).child(chip("hud", WARN)).child(chip("overlay", MUTED)))
                 .child(new_screen)
@@ -527,19 +570,6 @@ impl StudioApp {
                 cx.notify();
             })));
         }
-        tools = tools
-            .child(button("uf-img", "🖼 Sketch → wireframe (2D/UI agent)", ACCENT).on_click(cx.listener(|this, _, _, cx| this.ui_flow_from_image(cx))))
-            .when(ui.before_proposal.as_ref().is_some_and(|(id, _)| *id == s.id), |d| {
-                d.child(button("uf-revert", "↶ Revert proposal", WARN).on_click(cx.listener(|this, _, _, cx| {
-                    if let Some((id, els)) = this.ui_flow.before_proposal.take() {
-                        if let Some(sc) = this.ui_flow.flow.as_mut().and_then(|f| f.screen_mut(&id)) {
-                            sc.elements = els;
-                        }
-                    }
-                    this.ui_flow.touch();
-                    cx.notify();
-                })))
-            });
         let preview = ui.drag.map(|(a, b)| place_rect(ui.tool, a, b));
         let mut grid = div().relative().w(px(GRID_W as f32 * CELL)).h(px(GRID_H as f32 * CELL)).bg(rgb(if s.kind == ScreenKind::Full { BG } else { PANEL2 })).border_1().border_color(rgb(BORDER));
         let mut cells = div().absolute().left_0().top_0().flex().flex_col();

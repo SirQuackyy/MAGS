@@ -16,9 +16,10 @@
 
 use crate::level_sketch::{self, Sketch};
 use crate::levelgen::Layout;
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use std::io::Read;
 use std::path::Path;
 
 pub const DESIGN_DIR: &str = "Design/vehicles";
@@ -439,8 +440,8 @@ pub fn estimate(p: &VehicleProfile) -> Estimate {
             let top = (p.thrust / p.water_drag.max(0.01)).sqrt();
             e.top_speed_kmh = round1(top * KMH);
             e.limited_by = "thrust";
-            e.time_to_90pct_top_s = simulate_force(p.mass, 0.9 * top, |v| p.thrust - p.water_drag * v * v);
-            e.zero_to_100_s = if top * KMH > 100.0 { simulate_force(p.mass, 100.0 / KMH, |v| p.thrust - p.water_drag * v * v) } else { None };
+            e.time_to_90pct_top_s = simulate_force(p, 0.9 * top);
+            e.zero_to_100_s = if top * KMH > 100.0 { simulate_force(p, 100.0 / KMH) } else { None };
             e.kw_per_tonne = round1(p.thrust * top / 1000.0 / (p.mass / 1000.0).max(0.01));
         }
         VehicleKind::Hover => {
@@ -448,8 +449,8 @@ pub fn estimate(p: &VehicleProfile) -> Estimate {
             let top = (p.hover_thrust / k).sqrt();
             e.top_speed_kmh = round1(top * KMH);
             e.limited_by = "thrust";
-            e.time_to_90pct_top_s = simulate_force(p.mass, 0.9 * top, |v| p.hover_thrust - k * v * v);
-            e.zero_to_100_s = if top * KMH > 100.0 { simulate_force(p.mass, 100.0 / KMH, |v| p.hover_thrust - k * v * v) } else { None };
+            e.time_to_90pct_top_s = simulate_force(p, 0.9 * top);
+            e.zero_to_100_s = if top * KMH > 100.0 { simulate_force(p, 100.0 / KMH) } else { None };
             e.kw_per_tonne = round1(p.hover_thrust * top / 1000.0 / (p.mass / 1000.0).max(0.01));
         }
     }
@@ -460,44 +461,120 @@ fn round1(v: f32) -> f32 {
     (v * 10.0).round() / 10.0
 }
 
+/// One point in the flat-ground full-throttle estimate.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DriveSample {
+    pub time_s: f32,
+    pub speed_kmh: f32,
+    pub gear: Option<usize>,
+    pub shifting: bool,
+}
+
+pub const DRIVE_PREVIEW_SECONDS: usize = 12;
+pub const DRIVE_PREVIEW_SAMPLES_PER_SECOND: usize = 4;
+
+/// Samples the same model as the performance estimates. No Unity state is used.
+pub fn drive_preview(profile: &VehicleProfile) -> Vec<DriveSample> {
+    let mut car = CarRun::default();
+    let mut speed = 0.0;
+    let mut samples = Vec::with_capacity(DRIVE_PREVIEW_SECONDS * DRIVE_PREVIEW_SAMPLES_PER_SECOND + 1);
+    let steps_per_sample = (1.0 / (CAR_STEP * DRIVE_PREVIEW_SAMPLES_PER_SECOND as f32)).round() as usize;
+    let steps = DRIVE_PREVIEW_SECONDS * DRIVE_PREVIEW_SAMPLES_PER_SECOND * steps_per_sample;
+    for index in 0..=steps {
+        if index % steps_per_sample == 0 {
+            let gear = (profile.kind == VehicleKind::Car && !profile.gears.is_empty()).then_some(car.gear + 1);
+            samples.push(DriveSample {
+                time_s: index as f32 * CAR_STEP,
+                speed_kmh: speed * KMH,
+                gear,
+                shifting: car.shifting > 0.0,
+            });
+        }
+        match profile.kind {
+            VehicleKind::Car => {
+                if !profile.gears.is_empty() {
+                    car.advance(profile);
+                    speed = car.speed;
+                }
+            }
+            _ => speed = force_step(profile.mass, speed, propulsion(profile, speed), CAR_STEP),
+        }
+    }
+    samples
+}
+
+const CAR_STEP: f32 = 0.005;
+
+#[derive(Default)]
+struct CarRun {
+    speed: f32,
+    gear: usize,
+    shifting: f32,
+}
+
+impl CarRun {
+    fn advance(&mut self, profile: &VehicleProfile) {
+        let ratio = profile.gears[self.gear];
+        let rpm = rpm_at(profile, self.speed, ratio);
+        let mut force = 0.0;
+        if self.shifting > 0.0 {
+            self.shifting -= CAR_STEP;
+        } else if rpm < profile.max_rpm {
+            force = wheel_force(profile, self.speed, ratio).min(traction(profile, self.speed));
+        }
+        if self.shifting <= 0.0 && rpm >= profile.shift_up_rpm && self.gear + 1 < profile.gears.len() {
+            self.gear += 1;
+            self.shifting = profile.shift_time;
+        }
+        self.speed = force_step(
+            profile.mass,
+            self.speed,
+            force - resistance(profile, self.speed),
+            CAR_STEP,
+        );
+    }
+}
+
 /// Seconds from standstill to `target` m/s with automatic upshifts (None: not within 60 s).
 pub fn simulate_car(p: &VehicleProfile, target: f32) -> Option<f32> {
     if p.gears.is_empty() {
         return None;
     }
-    let dt = 0.005f32;
-    let (mut v, mut t, mut gear, mut shifting) = (0.0f32, 0.0f32, 0usize, 0.0f32);
+    let mut run = CarRun::default();
+    let mut t = 0.0f32;
     while t < 60.0 {
-        if v >= target {
+        if run.speed >= target {
             return Some((t * 100.0).round() / 100.0);
         }
-        let ratio = p.gears[gear];
-        let rpm = rpm_at(p, v, ratio);
-        let mut force = 0.0;
-        if shifting > 0.0 {
-            shifting -= dt;
-        } else if rpm < p.max_rpm {
-            force = wheel_force(p, v, ratio).min(traction(p, v));
-        }
-        if shifting <= 0.0 && rpm >= p.shift_up_rpm && gear + 1 < p.gears.len() {
-            gear += 1;
-            shifting = p.shift_time;
-        }
-        let a = (force - resistance(p, v)) / p.mass.max(1.0);
-        v = (v + a * dt).max(0.0);
-        t += dt;
+        run.advance(p);
+        t += CAR_STEP;
     }
     None
 }
 
-fn simulate_force(mass: f32, target: f32, force: impl Fn(f32) -> f32) -> Option<f32> {
+fn propulsion(profile: &VehicleProfile, speed: f32) -> f32 {
+    match profile.kind {
+        VehicleKind::Boat => profile.thrust - profile.water_drag * speed * speed,
+        VehicleKind::Hover => {
+            let drag = 0.5 * AIR_DENSITY * profile.drag_area.max(0.01);
+            profile.hover_thrust - drag * speed * speed
+        }
+        VehicleKind::Car => 0.0,
+    }
+}
+
+fn force_step(mass: f32, speed: f32, force: f32, dt: f32) -> f32 {
+    (speed + (force / mass.max(1.0)) * dt).max(0.0)
+}
+
+fn simulate_force(profile: &VehicleProfile, target: f32) -> Option<f32> {
     let dt = 0.01f32;
     let (mut v, mut t) = (0.0f32, 0.0f32);
     while t < 120.0 {
         if v >= target {
             return Some((t * 100.0).round() / 100.0);
         }
-        v = (v + force(v) / mass.max(1.0) * dt).max(0.0);
+        v = force_step(profile.mass, v, propulsion(profile, v), dt);
         t += dt;
     }
     None
@@ -850,6 +927,19 @@ pub struct TestTrack {
     pub lap_cells: usize,
 }
 
+impl TestTrack {
+    fn destination_stem(&self, road_width: usize) -> String {
+        let kind = self.kind.as_str().replace('-', "_");
+        let road_width = road_width.clamp(2, 6);
+        format!("Track_{kind}_{}x{}_road{road_width}", self.sketch.width, self.sketch.height)
+    }
+
+    pub fn scene_path(&self, road_width: usize) -> String {
+        let stem = self.destination_stem(road_width);
+        format!("Assets/_Project/Scenes/Levels/{stem}.unity")
+    }
+}
+
 /// Draw a test track. `scale` 1..3 sizes the track (1 = compact), `width` is the road width in cells.
 pub fn test_track(kind: TrackKind, scale: usize, width: usize) -> Result<TestTrack> {
     let scale = scale.clamp(1, 3);
@@ -960,28 +1050,45 @@ fn ring(w: usize, h: usize, tw: usize, spans: &[(usize, usize)]) -> (Vec<String>
 }
 
 impl crate::engine::Studio {
-    fn vehicles_bridge(&self) -> Result<crate::unity::UnityBridge> {
-        let cfg = self.config();
-        let mut b = crate::unity::UnityBridge::new(&self.paths.root, cfg.unity.editor_path.clone());
-        b.eval_cli = cfg.unity.eval_cli.clone();
-        if !b.is_online() {
-            bail!("open the project in Unity first (vehicle profiles are written by the Editor bridge)");
-        }
-        Ok(b)
-    }
-
     /// Create or update the VehicleProfile asset (and optionally assign it to a controller).
     pub async fn vehicle_profile_apply(&self, p: &VehicleProfile, path: Option<&str>, assign_to: Option<&str>) -> Result<Value> {
-        let b = self.vehicles_bridge()?;
-        let opts = crate::unity::CallOptions { timeout: std::time::Duration::from_secs(30), role: "studio".into(), allow_batch: false };
-        b.call("vehicle_profile_apply", apply_request(p, path, assign_to), &opts).await?.into_result()
+        let session = crate::editor_session::EditorSession::attach(&self.paths.root).await?;
+        session.reconcile_pending_writes()?;
+        session.request("vehicle_profile_apply", apply_request(p, path, assign_to)).await
     }
 
-    /// Build a test track blockout in the open Editor (`level_build`).
-    pub async fn vehicle_test_track_build(&self, t: &TestTrack, scene_path: Option<&str>) -> Result<Value> {
-        let b = self.vehicles_bridge()?;
-        let opts = crate::unity::CallOptions { timeout: std::time::Duration::from_secs(120), role: "studio".into(), allow_batch: false };
-        b.call("level_build", track_build_request(t, scene_path), &opts).await?.into_result()
+    /// Save the reviewed track in a new test scene through the matching attached Editor.
+    pub async fn vehicle_test_track_build(&self, track: &TestTrack, road_width: usize) -> Result<String> {
+        let session = crate::editor_session::EditorSession::attach(&self.paths.root).await?;
+        session.reconcile_pending_writes()?;
+        const COMMAND: &str = "vehicle_track_build_new";
+        ensure!(session.supports(COMMAND), "Update AgentBridge in this project to build a separate test scene. The map preview is still available.");
+        let stem = track.destination_stem(road_width);
+        let scene = track.scene_path(road_width);
+        let map = format!("Assets/_Project/Levels/{stem}.level.json");
+        let layout = serde_json::to_value(&track.layout)?;
+        let result = session.request(COMMAND, json!({
+            "stem": stem,
+            "layout": layout,
+            "cellSize": track.cell_size,
+            "stepHeight": track.step_height,
+            "wallHeight": track.wall_height,
+        })).await?;
+        ensure!(result["scene"] == scene && result["saved"] == true,
+            "Unity did not confirm the reviewed test scene. Check {scene} before trying again.");
+        ensure!(result["layout"] == map, "{scene} was saved, but the map was not confirmed: {}",
+            result["layoutError"].as_str().unwrap_or("Unity returned no saved map"));
+        let file = self.paths.root.canonicalize()?.join(&map);
+        ensure!(file.canonicalize().is_ok_and(|resolved| resolved == file) && file.is_file(),
+            "{scene} was saved, but the map is missing from the expected project path");
+        const MAX_MAP_BYTES: u64 = 1024 * 1024;
+        let mut bytes = Vec::new();
+        std::fs::File::open(file)?.take(MAX_MAP_BYTES + 1).read_to_end(&mut bytes)
+            .with_context(|| format!("{scene} was saved, but the map could not be read"))?;
+        ensure!(bytes.len() as u64 <= MAX_MAP_BYTES && result["layoutSha256"] == crate::golden::sha256_hex(&bytes)
+            && serde_json::from_slice::<Layout>(&bytes).ok().as_ref() == Some(&track.layout),
+            "{scene} was saved, but the map differs from the reviewed track");
+        Ok(scene)
     }
 }
 
@@ -1005,6 +1112,22 @@ pub fn track_build_request(t: &TestTrack, scene_path: Option<&str>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_track_variant_has_a_distinct_scene_destination() -> Result<()> {
+        let mut paths = std::collections::BTreeSet::new();
+        for kind in TrackKind::ALL {
+            for scale in 1..=3 {
+                for width in 2..=6 {
+                    let path = test_track(kind, scale, width)?.scene_path(width);
+                    assert!(path.starts_with("Assets/_Project/Scenes/Levels/Track_"));
+                    assert!(path.ends_with(".unity"));
+                    assert!(paths.insert(path));
+                }
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn presets_are_valid_distinct_and_in_range() {
@@ -1038,6 +1161,28 @@ mod tests {
         let kart = estimate(&preset("Kart").unwrap());
         assert_eq!((kart.limited_by, kart.top_speed_gear), ("redline", Some(1)));
         assert!((kart.top_speed_kmh - kart.speed_per_gear_kmh[0]).abs() < 0.5);
+    }
+
+    #[test]
+    fn drive_preview_uses_the_estimated_acceleration_and_kind() {
+        let car = preset("Sim-lite").expect("built-in car");
+        let trace = drive_preview(&car);
+        assert_eq!(trace.len(), 49);
+        assert_eq!(trace[0].speed_kmh, 0.0);
+        assert_eq!(trace[0].gear, Some(1));
+        assert_eq!(trace.last().unwrap().time_s, 12.0);
+        assert!(trace.iter().any(|sample| sample.gear > Some(1)));
+        let crossing = trace.iter().find(|sample| sample.speed_kmh >= 100.0).unwrap();
+        let estimate = simulate_car(&car, 100.0 / KMH).unwrap();
+        assert!((crossing.time_s - estimate).abs() <= 0.26);
+
+        for name in ["Speedboat", "Hover racer"] {
+            let trace = drive_preview(&preset(name).unwrap());
+            assert!(trace.last().unwrap().speed_kmh > 0.0);
+            assert!(trace.iter().all(|sample| sample.gear.is_none() && !sample.shifting));
+        }
+        let empty = VehicleProfile { gears: vec![], ..car };
+        assert!(drive_preview(&empty).iter().all(|sample| sample.speed_kmh == 0.0 && sample.gear.is_none()));
     }
 
     #[test]

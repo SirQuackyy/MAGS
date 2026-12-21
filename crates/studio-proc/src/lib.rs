@@ -44,6 +44,7 @@ pub enum Tool {
     Glab,
     Ffmpeg,
     Git,
+    GitLfs,
 }
 
 impl Tool {
@@ -60,6 +61,7 @@ impl Tool {
                 Tool::Glab => "glab.exe",
                 Tool::Ffmpeg => "ffmpeg.exe",
                 Tool::Git => "git.exe",
+                Tool::GitLfs => "git-lfs.exe",
             }
         }
         #[cfg(not(windows))]
@@ -73,6 +75,7 @@ impl Tool {
                 Tool::Glab => "glab",
                 Tool::Ffmpeg => "ffmpeg",
                 Tool::Git => "git",
+                Tool::GitLfs => "git-lfs",
             }
         }
     }

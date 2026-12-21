@@ -58,6 +58,7 @@ namespace Game.Starter.AI
             StringBuilder sb = s_sb;
             sb.Clear();
             sb.Append("{\"frame\":").Append(Time.frameCount).Append(",\"time\":").Append(ctx.Time.ToString("0.###", CultureInfo.InvariantCulture));
+            AppendSource(sb, b);
             sb.Append(",\"path\":[");
             BTNode n = b.Root;
             bool first = true;
@@ -87,6 +88,12 @@ namespace Game.Starter.AI
             return sb.ToString();
         }
 
+        static void AppendSource(StringBuilder sb, EnemyBrain b)
+        {
+            sb.Append(",\"sourcePath\":\"").Append(Escape(b.BuiltSourcePath))
+                .Append("\",\"sourceHash\":\"").Append(Escape(b.BuiltSourceHash)).Append('"');
+        }
+
         static string Label(BTStatus s) => s == BTStatus.Success ? "success" : s == BTStatus.Failure ? "failure" : "running";
 
         /// <summary>{"playing":bool,"agents":[{id,name,tree,position,watching}]}.</summary>
@@ -105,7 +112,9 @@ namespace Game.Starter.AI
                     .Append(p.x.ToString("0.##", CultureInfo.InvariantCulture)).Append(',')
                     .Append(p.y.ToString("0.##", CultureInfo.InvariantCulture)).Append(',')
                     .Append(p.z.ToString("0.##", CultureInfo.InvariantCulture)).Append("],\"watching\":")
-                    .Append(s_watch.ContainsKey(b.DebugId ?? "") ? "true" : "false").Append('}');
+                    .Append(s_watch.ContainsKey(b.DebugId ?? "") ? "true" : "false");
+                AppendSource(sb, b);
+                sb.Append('}');
             }
             return sb.Append("]}").ToString();
         }

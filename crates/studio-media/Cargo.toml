@@ -13,7 +13,8 @@ serde.workspace = true
 symphonia.workspace = true
 ebur128.workspace = true
 hound.workspace = true
-image.workspace = true
+tempfile.workspace = true
+image = { workspace = true, features = ["gif"] }
 oxipng.workspace = true
 taffy.workspace = true
 quick-xml.workspace = true
@@ -36,6 +37,3 @@ ureq = { workspace = true, features = ["native-tls-no-default"] }
 [target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
 ureq = { workspace = true, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 rustls.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true

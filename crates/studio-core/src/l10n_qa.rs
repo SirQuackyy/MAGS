@@ -303,6 +303,8 @@ pub struct ElementMetric {
     /// Shown with an ellipsis (text-overflow: ellipsis / TMP Ellipsis) because it did not fit.
     pub elided: bool,
     pub font: String,
+    /// Line count reported by the Canvas text renderer at capture time.
+    pub rendered_lines: Option<u32>,
     /// Characters the element's font (and its fallbacks) cannot draw.
     pub missing: Vec<String>,
     /// `Some(true)` when the text component shapes right-to-left text (TMP isRightToLeftText).
@@ -493,10 +495,47 @@ pub struct QaRun {
     pub screens: Vec<Screen>,
     pub shots: Vec<Shot>,
     pub issues: Vec<Issue>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub canvas_text_layouts: Vec<CanvasTextLayout>,
     /// Locale → source strings without a translation (shown as source text on screen).
     #[serde(default)]
     pub untranslated: BTreeMap<String, usize>,
     pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CanvasTextLayout {
+    pub screen: String,
+    pub locale: String,
+    pub resolution: String,
+    pub element: String,
+    pub rect: [f32; 4],
+    pub font: String,
+    pub rendered_lines: u32,
+}
+
+fn captured_canvas_layouts(capture: &CaptureResult, screens: &[Screen]) -> Vec<CanvasTextLayout> {
+    let scenes: BTreeSet<_> = screens.iter().filter(|screen| screen.kind == ScreenKind::Scene)
+        .map(|screen| screen.path.as_str()).collect();
+    let frames: BTreeSet<_> = capture.shots.iter()
+        .map(|shot| (shot.screen.as_str(), shot.locale.as_str(), shot.resolution.as_str())).collect();
+    capture.elements.iter().filter_map(|element| {
+        let lines = element.rendered_lines.filter(|lines| *lines > 0)?;
+        let frame = (element.screen.as_str(), element.locale.as_str(), element.resolution.as_str());
+        if !scenes.contains(frame.0) || !frames.contains(&frame) {
+            return None;
+        }
+        Some(CanvasTextLayout {
+            screen: element.screen.clone(),
+            locale: element.locale.clone(),
+            resolution: element.resolution.clone(),
+            element: element.element.clone(),
+            rect: element.rect,
+            font: element.font.clone(),
+            rendered_lines: lines,
+        })
+    }).collect()
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -597,7 +636,16 @@ pub fn latest_run(root: &Path) -> Option<QaRun> {
 }
 
 pub fn shot_for<'a>(run: &'a QaRun, screen: &str, locale: &str, resolution: Option<&str>) -> Option<&'a Shot> {
-    run.shots.iter().find(|s| s.screen == screen && s.locale == locale && resolution.is_none_or(|r| s.resolution == r))
+    run.shots.iter().find(|s| {
+        s.screen == screen
+            && s.locale == locale
+            && resolution.is_none_or(|r| s.resolution == r)
+            // Older runs could point different cells at the same overwritten file.
+            && !run.shots.iter().any(|other| {
+                other.png.eq_ignore_ascii_case(&s.png)
+                    && (other.screen != s.screen || other.locale != s.locale || other.resolution != s.resolution)
+            })
+    })
 }
 
 pub fn report_markdown(run: &QaRun) -> String {
@@ -778,24 +826,32 @@ pub fn offline_capture(root: &Path, run_id: &str, screens: &[Screen], locales: &
         res.warnings.push(format!("offline: {scenes} scene(s) skipped — uGUI / TextMeshPro screens are only measured in Unity"));
     }
     let opts_res: Vec<studio_media::uxml::Resolution> = resolutions.iter().map(|(w, h)| studio_media::uxml::Resolution::new(resolution_label(*w, *h), *w, *h)).collect();
-    for sc in screens.iter().filter(|s| s.kind == ScreenKind::Uxml) {
+    for (screen_index, sc) in screens.iter().enumerate().filter(|(_, s)| s.kind == ScreenKind::Uxml) {
         let path = root.join(&sc.path);
         let Ok(doc) = std::fs::read_to_string(&path) else {
             res.warnings.push(format!("{}: unreadable", sc.path));
             continue;
         };
-        for (locale, texts) in locales {
+        for (locale_index, (locale, texts)) in locales.iter().enumerate() {
             let (subst, pairs) = substitute_uxml(&doc, texts);
-            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("screen");
-            // dot-prefixed copy next to the original so relative style sheets resolve; Unity ignores it
-            let tmp = path.with_file_name(format!(".{stem}.l10nqa-{}.uxml", locale.replace(|c: char| !c.is_ascii_alphanumeric(), "_")));
-            if std::fs::write(&tmp, &subst).is_err() {
+            // Keep the hidden copy beside the original for relative styles. Concurrent runs get
+            // separate temp files and Unity ignores their dot-prefixed names.
+            let parent = path.parent().unwrap_or(root);
+            let staged = tempfile::Builder::new().prefix(".l10nqa-").suffix(".uxml").tempfile_in(parent);
+            let tmp = match staged {
+                Ok(tmp) => tmp,
+                Err(e) => {
+                    res.warnings.push(format!("{} ({locale}): {e}", sc.path));
+                    continue;
+                }
+            };
+            if let Err(e) = std::fs::write(tmp.path(), &subst) {
+                res.warnings.push(format!("{} ({locale}): {e}", sc.path));
                 continue;
             }
-            let out_dir = shots_dir.join(format!("{}-{}", stem, locale.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "_")));
-            let opts = studio_media::uxml::MatrixOptions { resolutions: opts_res.clone(), out_dir: Some(out_dir.clone()), ..Default::default() };
-            let report = studio_media::uxml::render_matrix(&tmp, &opts);
-            let _ = std::fs::remove_file(&tmp);
+            let out_dir = shots_dir.join(format!("{screen_index}-{locale_index}"));
+            let opts = studio_media::uxml::MatrixOptions { resolutions: opts_res.clone(), out_dir: Some(out_dir), ..Default::default() };
+            let report = studio_media::uxml::render_matrix(tmp.path(), &opts);
             let report = match report {
                 Ok(r) => r,
                 Err(e) => {
@@ -925,6 +981,7 @@ pub async fn run(root: &Path, bridge: &UnityBridge, opts: &CallOptions, req: &Ru
         source_locale: l10n_st.source.clone(),
         locales,
         resolutions: resolutions.iter().map(|(w, h)| resolution_label(*w, *h)).collect(),
+        canvas_text_layouts: if mode == Mode::Unity { captured_canvas_layouts(&capture, &screens) } else { Vec::new() },
         screens,
         shots: capture.shots,
         issues,
@@ -1177,10 +1234,42 @@ mod tests {
                 Screen { path: "Assets/_Project/UI/Hud.uxml".into(), kind: ScreenKind::Uxml, title: "HUD".into() },
             ],
             shots: vec![],
+            canvas_text_layouts: vec![],
             issues,
             untranslated: BTreeMap::from([("ja".to_string(), 3)]),
             warnings: vec!["note".into()],
         }
+    }
+
+    #[test]
+    fn canvas_layouts_require_the_exact_saved_frame_and_support_old_reports() {
+        let element = ElementMetric {
+            screen: "Assets/Hud.unity".into(), locale: "en".into(), resolution: "1920x1080".into(),
+            element: "Text#Canvas/Subtitle".into(), font: "Test font".into(),
+            rect: [1.0, 2.0, 300.0, 40.0], rendered_lines: Some(2), ..Default::default()
+        };
+        let screens = vec![Screen { path: element.screen.clone(), kind: ScreenKind::Scene, title: "HUD".into() }];
+        let mut capture = CaptureResult {
+            shots: vec![Shot { screen: element.screen.clone(), locale: "en".into(), resolution: "1920x1080".into(), png: "capture.png".into() }],
+            elements: vec![
+                element.clone(),
+                ElementMetric { locale: "fr".into(), ..element.clone() },
+                ElementMetric { resolution: "900x600".into(), ..element.clone() },
+                ElementMetric { rendered_lines: None, ..element },
+            ],
+            ..Default::default()
+        };
+        let mut run = run_with(Vec::new());
+        let old = serde_json::to_value(&run).unwrap();
+        assert!(old.get("canvasTextLayouts").is_none());
+        assert!(serde_json::from_value::<QaRun>(old).unwrap().canvas_text_layouts.is_empty());
+        run.canvas_text_layouts = captured_canvas_layouts(&capture, &screens);
+        assert_eq!(run.canvas_text_layouts.len(), 1);
+        assert_eq!(run.canvas_text_layouts[0].rendered_lines, 2);
+        assert_eq!(run.canvas_text_layouts[0].font, "Test font");
+        assert_eq!(serde_json::from_value::<QaRun>(serde_json::to_value(&run).unwrap()).unwrap(), run);
+        capture.shots.clear();
+        assert!(captured_canvas_layouts(&capture, &screens).is_empty());
     }
 
     #[test]
@@ -1284,6 +1373,7 @@ mod tests {
         let ui = root.join("Assets/_Project/UI");
         std::fs::create_dir_all(ui.join("Sub")).unwrap();
         std::fs::write(ui.join("Menu.uxml"), "<ui:UXML xmlns:ui=\"UnityEngine.UIElements\">\n  <ui:Button name=\"play\" text=\"Play\" style=\"width: 120px; height: 40px; font-size: 20px; white-space: nowrap;\" />\n</ui:UXML>\n").unwrap();
+        std::fs::write(ui.join("Sub/Menu.uxml"), r#"<ui:UXML xmlns:ui="UnityEngine.UIElements"><ui:Label text="Different menu" style="width: 210px; height: 100px;" /></ui:UXML>"#).unwrap();
         std::fs::write(ui.join("Sub/Hud.uxml"), "<ui:UXML xmlns:ui=\"UnityEngine.UIElements\"><ui:Label text=\"HP\" /></ui:UXML>").unwrap();
         std::fs::write(ui.join(".Menu.l10n-check.uxml"), "x").unwrap();
         std::fs::create_dir_all(root.join("Assets/Fonts")).unwrap();
@@ -1291,7 +1381,7 @@ mod tests {
         let st = QaSettings { screens: vec!["Assets/Scenes/Main.unity".into(), "Assets/../x.uxml".into()], ..Default::default() };
         let screens = discover_screens(root, &st);
         let paths: Vec<&str> = screens.iter().map(|s| s.path.as_str()).collect();
-        assert_eq!(paths, ["Assets/Scenes/Main.unity", "Assets/_Project/UI/Menu.uxml", "Assets/_Project/UI/Sub/Hud.uxml"]);
+        assert_eq!(paths, ["Assets/Scenes/Main.unity", "Assets/_Project/UI/Menu.uxml", "Assets/_Project/UI/Sub/Hud.uxml", "Assets/_Project/UI/Sub/Menu.uxml"]);
         assert_eq!(screens[0].kind, ScreenKind::Scene);
         assert!(st.validate().is_ok());
         assert!(QaSettings { resolutions: vec!["big".into()], ..Default::default() }.validate().is_err());
@@ -1312,6 +1402,10 @@ mod tests {
         assert!(issues.iter().any(|i| i.kind == IssueKind::Overflow && i.locale == "de" && i.source_text.as_deref() == Some("Play")), "{issues:?}");
         assert!(issues.iter().any(|i| i.kind == IssueKind::MissingGlyphs && i.locale == "ru" && i.missing.len() == 6), "{issues:?}");
         assert!(!cap.shots.is_empty() && cap.shots.iter().all(|s| root.join(&s.png).is_file()));
+        let menus = cap.shots.iter().filter(|shot| shot.locale == "de" && shot.screen.ends_with("/Menu.uxml")).collect::<Vec<_>>();
+        assert_eq!(menus.len(), 2);
+        assert_ne!(menus[0].png, menus[1].png);
+        assert_ne!(std::fs::read(root.join(&menus[0].png)).unwrap(), std::fs::read(root.join(&menus[1].png)).unwrap());
         // temporary copies are gone
         let left: Vec<String> = std::fs::read_dir(&ui).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.contains("l10nqa")).collect();
         assert!(left.is_empty(), "{left:?}");

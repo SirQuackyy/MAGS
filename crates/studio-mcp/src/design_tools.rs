@@ -13,6 +13,7 @@
 use crate::Ctx;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
+use std::path::Path;
 use std::sync::Arc;
 use studio_core::levelgen::{self, DifficultyCurve, GenParams, LevelKind, Layout};
 use studio_core::shader::{self, Pipeline, Platform, PropSpec, ShaderKind, ShaderSpec};
@@ -148,7 +149,7 @@ pub async fn run(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
         "unity_level_build" => level_build(&ctx, &a).await,
         "shader_create" => shader_create(&ctx, &a).await,
         "shader_check" => shader_check(&ctx, &a).await,
-        "shader_preview" => shader_preview(&ctx, &a).await,
+        "shader_preview" => shader_preview(ctx, &a).await,
         other => bail!("unknown tool `{other}`"),
     }
 }
@@ -203,7 +204,7 @@ async fn level_generate(ctx: &Ctx, a: &Value) -> Result<Value> {
     } else {
         "Put the ASCII preview and seed in the pitch; Unity Systems builds it with unity_level_build."
     };
-    Ok(json!({
+    let mut result = json!({
         "summary": layout.summary(),
         "seed": layout.seed,
         "valid": layout.validation.ok,
@@ -212,7 +213,22 @@ async fn level_generate(ctx: &Ctx, a: &Value) -> Result<Value> {
         "layout": layout,
         "saved": saved,
         "next": next,
-    }))
+    });
+    if let Some(idea) = ctx.idea.clone() {
+        let project = ctx.project.clone();
+        let worktree = ctx.worktree.clone();
+        let role = ctx.role;
+        match crate::gen::blocking(move || {
+            studio_core::tool_preview::write_generated_level(&project, &worktree, &idea, role, &layout)
+        }).await {
+            Ok(receipt) => result["previewReceipt"] = json!(receipt),
+            Err(error) => {
+                tracing::warn!(%error, "Could not archive the generated level");
+                result["previewStatus"] = json!("The level was generated but could not be saved for Review.");
+            }
+        }
+    }
+    Ok(result)
 }
 
 /// Read + validate the layout argument of `unity_level_build`.
@@ -417,7 +433,7 @@ async fn shader_check(ctx: &Ctx, a: &Value) -> Result<Value> {
     Ok(json!({ "path": rel, "pass": pass, "lint": lint, "budget": budget, "compile": compile }))
 }
 
-async fn shader_preview(ctx: &Ctx, a: &Value) -> Result<Value> {
+async fn shader_preview(ctx: Arc<Ctx>, a: &Value) -> Result<Value> {
     let mut args = json!({});
     if let Some(m) = s(a, "material") {
         let (_, rel) = ctx.read_path(m)?;
@@ -456,9 +472,23 @@ async fn shader_preview(ctx: &Ctx, a: &Value) -> Result<Value> {
             args[k] = v.clone();
         }
     }
-    let mut r = ctx.bridge().call("shader_preview", args, &ctx.bridge_opts(120)).await?.into_result()?;
+    let reply = ctx.bridge().call("shader_preview", args, &ctx.bridge_opts(120)).await?;
+    let request = reply.id.clone();
+    let mut r = reply.into_result()?;
     if let Some(p) = r.get("path").and_then(Value::as_str).map(String::from) {
         r["__image"] = json!(p);
+        if let Some(idea) = ctx.idea.clone() {
+            let result = crate::gen::blocking(move || studio_core::tool_preview::write_shader_preview(
+                &ctx.project, &ctx.worktree, &idea, ctx.role, &request, Path::new(&p),
+            )).await;
+            match result {
+                Ok(receipt) => r["previewReceipt"] = json!(receipt),
+                Err(error) => {
+                    tracing::warn!(%error, "Could not save the shader render");
+                    r["previewStatus"] = json!("Unity rendered the shader, but the capture could not be saved for Review.");
+                }
+            }
+        }
     }
     Ok(r)
 }

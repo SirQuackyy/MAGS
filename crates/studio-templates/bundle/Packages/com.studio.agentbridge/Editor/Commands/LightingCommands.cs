@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
@@ -19,7 +20,7 @@ namespace Studio.AgentBridge
     /// <c>lighting_snapshot</c> (main camera + orbit renders, light list). The studio computes the
     /// plans (studio-core <c>lighting.rs</c>); these commands only execute them.
     /// </summary>
-    internal static class LightingCommands
+    internal static partial class LightingCommands
     {
         internal const string ProbesName = "Studio Light Probes";
         internal const string ReflectionRootName = "Studio Reflection Probes";
@@ -122,18 +123,19 @@ namespace Studio.AgentBridge
 
         static JObject BoundsJson(Bounds b) => new JObject { ["min"] = V3(b.min), ["max"] = V3(b.max) };
 
-        static JObject CaptureRenderSettings()
+        static JObject CaptureRenderSettings(bool exact = false)
         {
+            JArray ColorValue(Color c) => exact ? new JArray(c.r, c.g, c.b, c.a) : Arr(c);
             return new JObject
             {
                 ["ambientMode"] = RenderSettings.ambientMode.ToString(),
-                ["ambientSky"] = Arr(RenderSettings.ambientSkyColor),
-                ["ambientEquator"] = Arr(RenderSettings.ambientEquatorColor),
-                ["ambientGround"] = Arr(RenderSettings.ambientGroundColor),
+                ["ambientSky"] = ColorValue(RenderSettings.ambientSkyColor),
+                ["ambientEquator"] = ColorValue(RenderSettings.ambientEquatorColor),
+                ["ambientGround"] = ColorValue(RenderSettings.ambientGroundColor),
                 ["ambientIntensity"] = RenderSettings.ambientIntensity,
                 ["fog"] = RenderSettings.fog,
                 ["fogMode"] = RenderSettings.fogMode.ToString(),
-                ["fogColor"] = Arr(RenderSettings.fogColor),
+                ["fogColor"] = ColorValue(RenderSettings.fogColor),
                 ["fogDensity"] = RenderSettings.fogDensity,
                 ["fogStart"] = RenderSettings.fogStartDistance,
                 ["fogEnd"] = RenderSettings.fogEndDistance,
@@ -187,6 +189,9 @@ namespace Studio.AgentBridge
                 return new JObject { ["scene"] = scene.path, ["restored"] = true, ["previous"] = previous, ["saved"] = savedR, ["assets"] = assets };
             }
 
+            var volumeSpec = args["volume"] as JObject;
+            var volumeRoot = OwnedVolume(scene, volumeSpec);
+            var isolatedProfile = PrepareProfile(scene, volumeSpec);
             JObject sunResult = null;
             if (args["sun"] is JObject sun) sunResult = ApplySun(scene, sun);
 
@@ -234,9 +239,20 @@ namespace Studio.AgentBridge
                 RenderSettings.reflectionBounces = Math.Max(1, Math.Min(5, JUtil.Int(refl["bounces"], 1)));
             }
 
-            JObject volume = ApplyVolume(scene, args["volume"] as JObject, assets, warnings);
+            JObject volume = ApplyVolume(scene, volumeSpec, assets, warnings, isolatedProfile, volumeRoot, out var verifyVolume);
             DynamicGI.UpdateEnvironment();
+            // RecordObject normally flushes at end of frame. The Camera's
+            // URP post switch is the last edit, after the profile save. Let
+            // its diff land before the one scene save or the next update
+            // marks the just-saved scene dirty and blocks guarded restore.
+            Undo.FlushUndoRecordObjects();
+#if STUDIO_HAS_URP
+            if (verifyVolume != null) verifyVolume(VolumeNodes(scene));
+#endif
             bool saved = SaveScene(scene, args, assets);
+#if STUDIO_HAS_URP
+            if (saved && verifyVolume != null) ConfirmVolume(scene, verifyVolume);
+#endif
             return new JObject
             {
                 ["scene"] = scene.path,
@@ -290,28 +306,23 @@ namespace Studio.AgentBridge
             return new JObject { ["object"] = JsonValue.HierarchyPath(light.transform), ["created"] = created };
         }
 
-        static JObject ApplyVolume(Scene scene, JObject spec, JArray assets, JArray warnings)
+        static JObject ApplyVolume(Scene scene, JObject spec, JArray assets, JArray warnings, UnityEngine.Object isolatedProfile,
+            GameObject expectedRoot, out Action<GameObject[]> verify)
         {
+            verify = null;
             if (spec == null) return null;
 #if STUDIO_HAS_URP
-            string name = (string)spec["name"] ?? "Studio Lighting Volume";
-            GameObject go = FindRoot(scene, name);
+            string name = LightingVolumeName;
+            GameObject go = OwnedVolume(scene, spec);
+            if (!ReferenceEquals(expectedRoot, go)) throw new CliException(VolumeConflict);
             if (!JUtil.Bool(spec["enabled"], true))
             {
                 if (go != null) Undo.DestroyObjectImmediate(go);
                 return new JObject { ["enabled"] = false };
             }
-            string profilePath = ProjectPaths.NormalizeAssetPath((string)spec["profilePath"] ?? (ProfileDir + "/Studio_Volume.asset"));
-            if (!profilePath.StartsWith("Assets/", StringComparison.Ordinal) || !profilePath.EndsWith(".asset", StringComparison.OrdinalIgnoreCase))
-                throw new CliException("volume.profilePath must be an Assets/… .asset");
-            var profile = AssetDatabase.LoadAssetAtPath<VolumeProfile>(profilePath);
-            if (profile == null)
-            {
-                string dir = Path.GetDirectoryName(profilePath)?.Replace('\\', '/');
-                if (!string.IsNullOrEmpty(dir)) AssetFolders.Ensure(dir);
-                profile = ScriptableObject.CreateInstance<VolumeProfile>();
-                AssetDatabase.CreateAsset(profile, profilePath);
-            }
+            var profile = isolatedProfile as VolumeProfile;
+            if (!profile) throw new CliException("The new lighting profile is missing.");
+            string profilePath = AssetDatabase.GetAssetPath(profile);
             if (go == null)
             {
                 go = new GameObject(name);
@@ -325,6 +336,7 @@ namespace Studio.AgentBridge
             vol.priority = 10f;
             vol.weight = 1f;
             vol.sharedProfile = profile;
+            verify = CaptureLightingWrite(new[] { go });
             Undo.RecordObject(profile, "Studio lighting volume");
             var applied = new JArray();
             if (spec["components"] is JArray comps)
@@ -360,7 +372,10 @@ namespace Studio.AgentBridge
                 }
             }
             EditorUtility.SetDirty(profile);
-            AssetDatabase.SaveAssets();
+            // Keep the profile and override diffs on the saved side of
+            // the boundary too. Never save other dirty assets here.
+            Undo.FlushUndoRecordObjects();
+            AssetDatabase.SaveAssetIfDirty(profile);
             assets.Add(profilePath);
             bool cameraPost = false;
             Camera main = MainCamera(scene);
@@ -381,7 +396,13 @@ namespace Studio.AgentBridge
             {
                 warnings.Add("no camera in the scene: enable Post Processing on your camera to see the volume");
             }
-            return new JObject { ["object"] = name, ["profile"] = profilePath, ["overrides"] = applied, ["cameraPostProcessing"] = cameraPost };
+            string rendererPost = RendererPostData(main);
+            if (rendererPost == "missing")
+                warnings.Add("The main camera's URP renderer has no Post Process Data. Assign it in Unity to see post effects.");
+            else if (rendererPost == "tileOnly")
+                warnings.Add("The main camera uses a Tile-Only renderer. Check built-in post-processing support in Unity.");
+            return new JObject { ["object"] = name, ["profile"] = profilePath, ["overrides"] = applied,
+                ["cameraPostProcessing"] = cameraPost, ["rendererPostData"] = rendererPost };
 #else
             warnings.Add("built-in render pipeline: the post-processing volume was skipped (install URP to use the post settings)");
             return new JObject { ["skipped"] = "built-in render pipeline" };
@@ -479,59 +500,39 @@ namespace Studio.AgentBridge
         public static object Probes(JObject args)
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode) throw new CliException("exit Play Mode before placing probes");
-            Scene scene = ResolveScene(args);
             string action = CliArgs.Str(args, "action", "bounds");
-            var assets = new JArray();
-            switch (action)
+            if (action != "bounds") return ManageProbes(args, action);
+            Scene scene = ResolveScene(args);
+            if (!SceneBounds(scene, out Bounds b, out int cols, out int rends)) throw new CliException("the scene has no colliders or renderers to place probes on");
+            var rooms = new JArray();
+            foreach (Transform t in SceneComponents<Transform>(scene))
             {
-                case "bounds":
+                if (rooms.Count >= 64) break;
+                string n = t.name;
+                bool isRoom = n.StartsWith("Room", StringComparison.OrdinalIgnoreCase) || n.StartsWith("Area", StringComparison.OrdinalIgnoreCase) || t.tag == "Room";
+                if (!isRoom) continue;
+                bool any = false;
+                var rb = new Bounds();
+                foreach (Renderer r in t.GetComponentsInChildren<Renderer>(false))
                 {
-                    if (!SceneBounds(scene, out Bounds b, out int cols, out int rends)) throw new CliException("the scene has no colliders or renderers to place probes on");
-                    var rooms = new JArray();
-                    foreach (Transform t in SceneComponents<Transform>(scene))
-                    {
-                        if (rooms.Count >= 64) break;
-                        string n = t.name;
-                        bool isRoom = n.StartsWith("Room", StringComparison.OrdinalIgnoreCase) || n.StartsWith("Area", StringComparison.OrdinalIgnoreCase) || t.tag == "Room";
-                        if (!isRoom) continue;
-                        bool any = false;
-                        var rb = new Bounds();
-                        foreach (Renderer r in t.GetComponentsInChildren<Renderer>(false))
-                        {
-                            if (SkipRenderer(r)) continue;
-                            if (!any) { rb = r.bounds; any = true; }
-                            else rb.Encapsulate(r.bounds);
-                        }
-                        foreach (Collider c in t.GetComponentsInChildren<Collider>(false))
-                        {
-                            if (!any) { rb = c.bounds; any = true; }
-                            else rb.Encapsulate(c.bounds);
-                        }
-                        if (any) rooms.Add(BoundsJson(rb));
-                    }
-                    return new JObject { ["bounds"] = BoundsJson(b), ["rooms"] = rooms, ["colliders"] = cols, ["renderers"] = rends, ["scene"] = scene.path };
+                    if (SkipRenderer(r)) continue;
+                    if (!any) { rb = r.bounds; any = true; }
+                    else rb.Encapsulate(r.bounds);
                 }
-                case "clear":
+                foreach (Collider c in t.GetComponentsInChildren<Collider>(false))
                 {
-                    int removed = 0;
-                    foreach (string n in new[] { ProbesName, ReflectionRootName })
-                    {
-                        GameObject go = FindRoot(scene, n);
-                        if (go != null) { Undo.DestroyObjectImmediate(go); removed++; }
-                    }
-                    bool savedC = SaveScene(scene, args, assets);
-                    return new JObject { ["removed"] = removed, ["saved"] = savedC, ["assets"] = assets };
+                    if (!any) { rb = c.bounds; any = true; }
+                    else rb.Encapsulate(c.bounds);
                 }
-                case "place":
-                    return Place(scene, args, assets);
-                default:
-                    throw new CliException("action must be bounds, place or clear");
+                if (any) rooms.Add(BoundsJson(rb));
             }
+            return new JObject { ["bounds"] = BoundsJson(b), ["rooms"] = rooms, ["colliders"] = cols, ["renderers"] = rends, ["scene"] = scene.path };
         }
 
         static JObject Place(Scene scene, JObject args, JArray assets)
         {
             if (!(args["plan"] is JObject plan)) throw new CliException("plan is required (from the studio's probe planner)");
+            CheckProbeGrid(plan);
             if (!SceneBounds(scene, out Bounds b, out int colliders, out _)) throw new CliException("the scene has no colliders or renderers to place probes on");
             var heights = new List<float>();
             if (plan["heights"] is JArray hs) foreach (JToken h in hs) heights.Add(Mathf.Clamp((float)JUtil.Double(h, 1), 0f, 50f));
@@ -603,26 +604,32 @@ namespace Studio.AgentBridge
                     }
                 }
             }
+            if (positions.Count == 0) throw new CliException("No safe probe positions were found.");
+            MatchProbeReview(ProbeReview(scene, false, args), args["review"]);
+            pendingProbes = null;
             GameObject old = FindRoot(scene, ProbesName);
+            GameObject oldR = FindRoot(scene, ReflectionRootName);
             if (old != null) Undo.DestroyObjectImmediate(old);
+            if (oldR != null) Undo.DestroyObjectImmediate(oldR);
             var go = new GameObject(ProbesName);
             SceneManager.MoveGameObjectToScene(go, scene);
             var group = go.AddComponent<LightProbeGroup>();
             group.probePositions = positions.ToArray();
             Undo.RegisterCreatedObjectUndo(go, "Studio light probes");
 
-            GameObject oldR = FindRoot(scene, ReflectionRootName);
-            if (oldR != null) Undo.DestroyObjectImmediate(oldR);
+            var created = new List<GameObject> { go };
             int reflections = 0;
             if (plan["reflection"] is JArray rs && rs.Count > 0)
             {
                 var root = new GameObject(ReflectionRootName);
+                created.Add(root);
                 SceneManager.MoveGameObjectToScene(root, scene);
                 foreach (JToken r in rs)
                 {
                     if (reflections >= 64) break;
                     if (!(r is JObject box) || !(box["center"] is JArray c) || !(box["size"] is JArray s) || c.Count < 3 || s.Count < 3) continue;
                     var p = new GameObject("Reflection Probe " + (reflections + 1));
+                    created.Add(p);
                     p.transform.SetParent(root.transform, false);
                     p.transform.position = new Vector3((float)JUtil.Double(c[0], 0), (float)JUtil.Double(c[1], 0), (float)JUtil.Double(c[2], 0));
                     var probe = p.AddComponent<ReflectionProbe>();
@@ -635,8 +642,18 @@ namespace Studio.AgentBridge
                 }
                 Undo.RegisterCreatedObjectUndo(root, "Studio reflection probes");
             }
-            bool saved = SaveScene(scene, args, assets);
+            if (!ProbeNodes(scene).SequenceEqual(created)) throw new CliException(ProbeConflict);
+            var verify = CliArgs.Bool(args, "save", true) ? CaptureLightingWrite(created.ToArray()) : null;
+            bool saved = SaveProbes(scene, args, assets);
+            if (saved)
+            {
+                if (scene != SceneManager.GetActiveScene() || scene.isDirty || verify == null)
+                    throw new CliException("Probe ownership after save is unconfirmed. Inspect the scene in Unity.");
+                verify(ProbeNodes(scene));
+                ProbeOwnership(scene, register: true);
+            }
             var warnings = new JArray();
+            if (!saved) warnings.Add("Unsaved probes have no ownership receipt. Manage them in Unity.");
             if (fallback) warnings.Add("no collider was hit: probes were placed on a flat grid at the bottom of the scene — add colliders to floors for floor-following probes");
             else if (missed > 0) warnings.Add(missed + " of " + columns + " columns hit no collider (outside the level or holes)");
             if (positions.Count >= maxProbes) warnings.Add("probe cap (" + maxProbes + ") reached");
@@ -736,13 +753,38 @@ namespace Studio.AgentBridge
             });
         }
 
-        [CliCommand("lighting_bake_status", Description = "Whether a lighting bake is running and its progress (0..1).")]
+        [CliCommand("lighting_bake_status", AllowWhilePlaying = true, Description = "Whether a lighting bake is running and its progress (0..1).")]
         public static object BakeStatus(JObject args)
         {
+#if UNITY_6000_0_OR_NEWER
+            if (args["ticket"] != null) return ReviewedProgress((string)args["ticket"]);
+#else
+            if (args["ticket"] != null) throw new CliException("Update Unity to review this bake.");
+#endif
             return new JObject { ["running"] = Lightmapping.isRunning, ["progress"] = Math.Round(Lightmapping.buildProgress, 4) };
         }
 
         // ------------------------------------------------------------------ snapshot
+
+        static JArray LightingList(Scene scene)
+        {
+            var lights = new JArray();
+            foreach (Light l in SceneComponents<Light>(scene))
+            {
+                if (!l.enabled || !l.gameObject.activeInHierarchy) continue;
+                lights.Add(new JObject
+                {
+                    ["name"] = JsonValue.HierarchyPath(l.transform),
+                    ["kind"] = l.type.ToString(),
+                    ["mode"] = l.lightmapBakeType.ToString(),
+                    ["shadows"] = l.shadows.ToString(),
+                    ["position"] = V3(l.transform.position),
+                    ["range"] = l.type == LightType.Directional ? 0f : l.range,
+                    ["intensity"] = l.intensity,
+                });
+            }
+            return lights;
+        }
 
         [CliCommand("lighting_snapshot",
             Description = "Render the main camera and up to 4 orbit viewpoints of the active scene to PNGs and list every light (type, bake mode, shadows, range).")]
@@ -750,6 +792,8 @@ namespace Studio.AgentBridge
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode) throw new CliException("exit Play Mode before taking lighting snapshots");
             Scene scene = SceneManager.GetActiveScene();
+            if (args["reviewFrame"] != null) return ReviewFrame(scene, args);
+            if (args["reviewPlan"] != null) return StageLighting(scene, args);
             int views = Math.Max(0, Math.Min(4, CliArgs.Int(args, "views", 2)));
             int width = Math.Max(256, Math.Min(1920, CliArgs.Int(args, "size", 960)));
             int height = Math.Max(144, width * 9 / 16);
@@ -803,26 +847,11 @@ namespace Studio.AgentBridge
                 }
             }
             if (shots.Count == 0) throw new CliException("nothing to render: add a camera or some geometry");
-            var lights = new JArray();
-            foreach (Light l in SceneComponents<Light>(scene))
-            {
-                if (!l.enabled || !l.gameObject.activeInHierarchy) continue;
-                lights.Add(new JObject
-                {
-                    ["name"] = JsonValue.HierarchyPath(l.transform),
-                    ["kind"] = l.type.ToString(),
-                    ["mode"] = l.lightmapBakeType.ToString(),
-                    ["shadows"] = l.shadows.ToString(),
-                    ["position"] = V3(l.transform.position),
-                    ["range"] = l.type == LightType.Directional ? 0f : l.range,
-                    ["intensity"] = l.intensity,
-                });
-            }
             return new JObject
             {
                 ["scene"] = scene.path,
                 ["shots"] = shots,
-                ["lights"] = lights,
+                ["lights"] = LightingList(scene),
                 ["renderSettings"] = CaptureRenderSettings(),
                 ["bounds"] = hasBounds ? BoundsJson(b) : null,
                 ["probes"] = new JObject { ["lightProbeGroups"] = SceneComponents<LightProbeGroup>(scene).Count, ["reflectionProbes"] = SceneComponents<ReflectionProbe>(scene).Count },

@@ -5,25 +5,30 @@
 //! Secret values never pass through the studio: "Set in terminal…" opens a terminal window that
 //! runs `gh secret set NAME --repo owner/name`, so the value is typed into gh's own prompt.
 
-use super::StudioApp;
+use super::editor::PreviewScope;
+use super::{StudioApp, Tab};
 use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, SharedString};
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::sync::{Arc, Weak};
+use studio_core::engine::Studio;
 use studio_core::build_targets::BuildTarget;
 use studio_core::events::Level;
-use studio_core::game_ci::{self, Badge, ButlerPin, GameCiSettings, Generated, HostOs, JobInfo, LicenseKind, ProjectFacts, RunInfo, TestMode};
+use studio_core::game_ci::{self, Badge, ButlerPin, GameCiSettings, HostOs, JobInfo, LicenseKind, ProjectFacts, RunInfo, WorkflowReview, TestMode};
 
 type RunsResult = Result<(Vec<RunInfo>, Vec<JobInfo>), String>;
 
 pub(super) struct GameCiUi {
-    loaded_for: Option<PathBuf>,
+    loaded_for: Option<Weak<Studio>>,
+    saved: GameCiSettings,
     settings: GameCiSettings,
     facts: Option<ProjectFacts>,
     branches: Entity<TextInput>,
     project_path: Entity<TextInput>,
     license_server: Entity<TextInput>,
-    preview: Option<Generated>,
+    preview: Option<(GameCiSettings, Arc<WorkflowReview>)>,
+    show_current: bool,
+    receipt: Option<String>,
     preview_file: usize,
     error: Option<String>,
     confirm_write: bool,
@@ -34,21 +39,28 @@ pub(super) struct GameCiUi {
 
 impl GameCiUi {
     pub fn new(cx: &mut Context<StudioApp>) -> Self {
-        Self {
+        let ui = Self {
             loaded_for: None,
+            saved: GameCiSettings::default(),
             settings: GameCiSettings::default(),
             facts: None,
             branches: cx.new(|cx| TextInput::new(cx, "Branches that run CI on push (comma-separated, e.g. main, release/*)", false)),
             project_path: cx.new(|cx| TextInput::new(cx, "Unity project folder inside the repo (empty = repository root)", false)),
             license_server: cx.new(|cx| TextInput::new(cx, "License server URL (https://…)", false)),
             preview: None,
+            show_current: false,
+            receipt: None,
             preview_file: 0,
             error: None,
             confirm_write: false,
             secrets: None,
             runs: None,
             busy: "",
+        };
+        for field in [&ui.branches, &ui.project_path, &ui.license_server] {
+            cx.observe(field, |_, _, cx| cx.notify()).detach();
         }
+        ui
     }
 }
 
@@ -68,14 +80,16 @@ fn toggle(on: bool, label: &str) -> String {
 impl StudioApp {
     fn game_ci_load(&mut self, cx: &mut Context<Self>) {
         let Some(s) = self.backend.studio() else { return };
-        if self.game_ci.loaded_for.as_ref() == Some(&s.paths.root) {
+        let owner = Arc::downgrade(&s);
+        if self.game_ci.loaded_for.as_ref().is_some_and(|loaded| loaded.ptr_eq(&owner)) {
             return;
         }
         let mut st = s.game_ci_settings();
+        self.game_ci.saved = st.clone();
         if st.targets.is_empty() {
             st.targets = vec![s.last_build_target().id().to_owned()];
         }
-        self.game_ci.loaded_for = Some(s.paths.root.clone());
+        self.game_ci.loaded_for = Some(owner);
         self.game_ci.facts = Some(s.game_ci_facts());
         let branches = st.branches.join(", ");
         let project = st.project_path.clone();
@@ -85,6 +99,12 @@ impl StudioApp {
         self.game_ci.project_path.update(cx, |t, _| t.text = project);
         self.game_ci.license_server.update(cx, |t, _| t.text = server);
         self.game_ci.preview = None;
+        self.game_ci.preview_file = 0;
+        self.game_ci.receipt = None;
+        self.game_ci.error = None;
+        self.game_ci.confirm_write = false;
+        self.game_ci.busy = "";
+        self.game_ci.show_current = false;
         self.game_ci.secrets = None;
         self.game_ci.runs = None;
     }
@@ -101,33 +121,171 @@ impl StudioApp {
         toolchain_manager::butler_archive_sha256("linux-amd64").map(|sha| ButlerPin { version: toolchain_manager::BUTLER_VERSION.to_owned(), sha256: sha.to_owned() })
     }
 
-    /// Save the form and rebuild the preview (nothing is written to the repo).
+    /// Rebuild the preview from the draft, without changing project configuration.
     fn game_ci_refresh(&mut self, cx: &mut Context<Self>) {
         let Some(s) = self.backend.studio() else { return };
         let st = self.game_ci_form(cx);
         self.game_ci.confirm_write = false;
-        match st.save(&s.paths.root).and_then(|_| s.game_ci_generate(&st, Self::game_ci_butler())) {
-            Ok(g) => {
-                self.game_ci.preview_file = self.game_ci.preview_file.min(g.files.len().saturating_sub(1));
-                self.game_ci.preview = Some(g);
+        self.game_ci.receipt = None;
+        match s.game_ci_generate(&st, Self::game_ci_butler()).and_then(|g| WorkflowReview::read(&s.paths.root, g)) {
+            Ok(review) => {
+                self.game_ci.facts = Some(game_ci::detect(&s.paths.root, &st.project_path));
+                self.game_ci.preview_file = self.game_ci.preview_file.min(review.generated.files.len().saturating_sub(1));
+                self.game_ci.preview = Some((st, Arc::new(review)));
                 self.game_ci.error = None;
-                self.game_ci.settings = st;
             }
             Err(e) => {
                 self.game_ci.preview = None;
                 self.game_ci.error = Some(format!("{e:#}"));
-                self.game_ci.settings = st;
             }
         }
         cx.notify();
     }
 
-    fn game_ci_write(&mut self, cx: &mut Context<Self>) {
-        let (Some(s), Some(g)) = (self.backend.studio(), self.game_ci.preview.clone()) else { return };
+    pub(in crate::app) fn game_ci_dock_preview(&self, scope: &PreviewScope, cx: &Context<Self>) -> gpui::Div {
+        let owns_project = self.game_ci_owns_project();
+        let scope_for_refresh = scope.clone();
+        let review = self.game_ci.preview.as_ref().filter(|_| owns_project);
+        let refresh = button("gci-dock-review", if review.is_some() { "Update preview" } else { "Preview workflows" }, ACCENT)
+            .on_click(cx.listener(move |app, _, window, cx| {
+                if scope_for_refresh.current(app, window, cx) && app.backend.studio().is_some() {
+                    app.game_ci_load(cx);
+                    app.game_ci_refresh(cx);
+                }
+            }));
+        let panel = div().flex().flex_col().gap_2().text_xs().child(div().child(refresh));
+        if let Some((settings, review)) = review {
+            return panel.child(self.game_ci_comparison(settings, review, Some(scope), cx));
+        }
+        panel.child(div().text_color(rgb(MUTED)).child("Preview the local workflow files for this project."))
+            .when_some(self.game_ci.error.as_ref().filter(|_| owns_project), |panel, error| {
+                panel.child(div().text_color(rgb(ERR)).child(error.clone()))
+            })
+    }
+
+    fn game_ci_owns_project(&self) -> bool {
+        self.backend.studio().is_some_and(|studio| {
+            self.game_ci.loaded_for.as_ref().is_some_and(|owner| owner.ptr_eq(&Arc::downgrade(&studio)))
+        })
+    }
+
+    fn game_ci_comparison(
+        &self, settings: &GameCiSettings, review: &Arc<WorkflowReview>,
+        dock: Option<&PreviewScope>, cx: &Context<Self>,
+    ) -> gpui::Div {
+        let change = |change: fn(&mut GameCiUi, usize), value| {
+            let dock = dock.cloned();
+            let review = Arc::downgrade(review);
+            let owner = self.game_ci.loaded_for.clone();
+            cx.listener(move |app, _, window, cx| {
+                let visible = match &dock {
+                    Some(scope) => scope.current(app, window, cx),
+                    None => app.tab == Tab::GameCi && window.is_window_active(),
+                };
+                if visible
+                    && owner.as_ref().is_some_and(|owner| app.backend.studio().is_some_and(|studio| owner.ptr_eq(&Arc::downgrade(&studio))))
+                    && app.game_ci.preview.as_ref().is_some_and(|(_, active)| review.ptr_eq(&Arc::downgrade(active)))
+                {
+                    change(&mut app.game_ci, value);
+                    cx.notify();
+                }
+            })
+        };
+        let ui = &self.game_ci;
+        let g = &review.generated;
+        let changed = review.changed_paths();
+        let mut files = div().flex().flex_wrap().gap_1();
+        for (index, file) in g.files.iter().enumerate() {
+            let status = if changed.contains(&file.path) { "Changed" } else { "Matches" };
+            let label = file.path.rsplit('/').next().unwrap_or(&file.path);
+            files = files.child(button(SharedString::from(format!("gci-file-{index}")), format!("{label} · {status}"),
+                if index == ui.preview_file { ACCENT } else { MUTED })
+                .on_click(change(|ui, index| ui.preview_file = index, index)));
+        }
+        let jobs = g.targets.iter().map(|target| target.label()).collect::<Vec<_>>().join(", ");
+        let trigger = if settings.tests {
+            match settings.test_mode {
+                TestMode::All => "EditMode + PlayMode",
+                TestMode::EditMode => "EditMode",
+                TestMode::PlayMode => "PlayMode",
+            }
+        } else {
+            "Push or pull request"
+        };
+        let mut panel = div().flex().flex_col().gap_2().text_xs()
+            .child(div().text_color(rgb(TEXT)).child(match &review.revision {
+                Some((branch, sha)) => format!("Reviewing {branch} at {}", sha.get(..12).unwrap_or(sha)),
+                None => "Review only · Create an initial commit to apply these files.".into(),
+            }))
+            .child(div().text_color(rgb(MUTED)).child(format!("{trigger} → Build {jobs}{}",
+                if settings.release { " · Separate tag release workflow" } else { "" })))
+            .child(files)
+            .children(g.warnings.iter().map(|warning| div().text_color(rgb(WARN)).child(warning.clone())));
+        if let Some(file) = g.files.get(ui.preview_file) {
+            let current = review.current.get(ui.preview_file).and_then(|old| old.as_deref());
+            let contents = if ui.show_current {
+                current.unwrap_or("This workflow file does not exist yet.")
+            } else {
+                &file.content
+            };
+            panel = panel
+                .child(div().font_family(MONO).text_color(rgb(MUTED)).child(file.path.clone()))
+                .child(div().flex().flex_wrap().gap_1()
+                    .child(button("gci-current", "Current file", if ui.show_current { ACCENT } else { MUTED })
+                        .on_click(change(|ui, _| ui.show_current = true, 0)))
+                    .child(button("gci-proposed", "Proposed file", if ui.show_current { MUTED } else { ACCENT })
+                        .on_click(change(|ui, _| ui.show_current = false, 0))))
+                .child(div().id("gci-yaml").max_h(px(if dock.is_some() { 238. } else { 420. }))
+                    .overflow_y_scroll().p_2().rounded_md().bg(rgb(PANEL2)).font_family(MONO).text_color(rgb(TEXT))
+                    .children(contents.lines().map(|line| div().child(if line.is_empty() { " ".into() } else { line.to_owned() }))));
+        }
+        panel.when(*settings != self.game_ci_form(cx), |panel| {
+            panel.child(div().text_color(rgb(WARN)).child("Draft settings changed. Update the preview to review the current inputs."))
+        })
+    }
+
+    fn game_ci_save_configuration(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = self.backend.studio() else { return };
+        if !self.game_ci.loaded_for.as_ref().is_some_and(|owner| owner.ptr_eq(&Arc::downgrade(&s))) { return; }
+        let form = self.game_ci_form(cx);
         self.game_ci.confirm_write = false;
-        match s.game_ci_write(&g) {
-            Ok((files, _)) if files.is_empty() => self.backend.log(Level::Info, "game-ci", "workflow files are already up to date"),
-            Ok(_) => {}
+        self.game_ci.receipt = None;
+        if s.game_ci_settings() != self.game_ci.saved {
+            self.game_ci.error = Some("Saved CI settings changed outside this panel. Reopen the project to reload them.".into());
+        } else if let Err(error) = s.game_ci_save(&form) {
+            self.game_ci.error = Some(format!("{error:#}"));
+        } else {
+            self.game_ci.saved = form;
+            self.game_ci.error = None;
+            self.game_ci.receipt = Some("CI configuration saved locally.".into());
+        }
+        cx.notify();
+    }
+
+    fn game_ci_write(&mut self, cx: &mut Context<Self>) {
+        let (Some(s), Some((settings, review))) = (self.backend.studio(), self.game_ci.preview.as_ref()) else { return };
+        if !self.game_ci.confirm_write
+            || !self.game_ci.loaded_for.as_ref().is_some_and(|owner| owner.ptr_eq(&Arc::downgrade(&s)))
+        {
+            return;
+        }
+        self.game_ci.confirm_write = false;
+        let result = (|| {
+            anyhow::ensure!(
+                self.game_ci_form(cx) == *settings && s.game_ci_generate(settings, Self::game_ci_butler())? == review.generated,
+                "The CI inputs changed. Update the preview before committing."
+            );
+            s.game_ci_write(review)
+        })();
+        match result {
+            Ok((_, commit)) => {
+                self.game_ci.preview = None;
+                self.game_ci.error = None;
+                self.game_ci.receipt = Some(commit.map_or_else(
+                    || "Workflow files already match the reviewed result.".into(),
+                    |sha| format!("Committed the reviewed workflows locally at {sha}"),
+                ));
+            }
             Err(e) => self.game_ci.error = Some(format!("{e:#}")),
         }
         cx.notify();
@@ -135,10 +293,13 @@ impl StudioApp {
 
     fn game_ci_check_secrets(&mut self, cx: &mut Context<Self>) {
         let Some(s) = self.backend.studio() else { return };
+        if !self.game_ci.busy.is_empty() { return; }
         self.game_ci.busy = "secrets";
+        let owner = Arc::downgrade(&s);
         cx.spawn(async move |this, cx| {
             let r = cx.background_executor().spawn(async move { s.game_ci_secrets().map_err(|e| format!("{e:#}")) }).await;
             let _ = this.update(cx, |app, cx| {
+                if !app.backend.studio().is_some_and(|s| owner.ptr_eq(&Arc::downgrade(&s))) { return; }
                 app.game_ci.secrets = Some(r);
                 app.game_ci.busy = "";
                 cx.notify();
@@ -150,10 +311,13 @@ impl StudioApp {
 
     fn game_ci_refresh_runs(&mut self, cx: &mut Context<Self>) {
         let Some(s) = self.backend.studio() else { return };
+        if !self.game_ci.busy.is_empty() { return; }
         self.game_ci.busy = "runs";
+        let owner = Arc::downgrade(&s);
         cx.spawn(async move |this, cx| {
             let r = cx.background_executor().spawn(async move { s.game_ci_runs().map_err(|e| format!("{e:#}")) }).await;
             let _ = this.update(cx, |app, cx| {
+                if !app.backend.studio().is_some_and(|s| owner.ptr_eq(&Arc::downgrade(&s))) { return; }
                 app.game_ci.runs = Some(r);
                 app.game_ci.busy = "";
                 cx.notify();
@@ -188,6 +352,7 @@ impl StudioApp {
         let itch_ready = studio.ship_settings().publish.itch.configured();
         let ui = &self.game_ci;
         let st = &ui.settings;
+        let form = self.game_ci_form(cx);
         let facts = ui.facts.clone().unwrap_or_default();
 
         let mut col = div().flex().flex_col().gap_2();
@@ -291,7 +456,13 @@ impl StudioApp {
             .child(div().flex().gap_1().items_center().child(div().text_xs().text_color(rgb(MUTED)).child("Tests:")).child(modes))
             .child(opts)
             .child(div().flex().gap_1().child(div().flex_1().child(ui.branches.clone())).child(div().w(px(320.)).child(ui.project_path.clone())))
-            .child(div().flex().gap_1().child(primary("gci-gen", "Update preview", ACCENT).on_click(cx.listener(|this, _, _, cx| this.game_ci_refresh(cx)))));
+            .child(div().flex().flex_wrap().gap_1()
+                .child(primary("gci-gen", "Update preview", ACCENT).on_click(cx.listener(|this, _, _, cx| this.game_ci_refresh(cx))))
+                .child(button("gci-save-config", "Save CI settings", if form != ui.saved { ACCENT } else { MUTED })
+                    .on_click(cx.listener(|this, _, _, cx| this.game_ci_save_configuration(cx)))));
+        if let Some(receipt) = &ui.receipt {
+            col = col.child(div().text_xs().text_color(rgb(OK)).child(receipt.clone()));
+        }
         if let Some(e) = &ui.error {
             col = col.child(div().text_xs().text_color(rgb(ERR)).child(format!("⚠ {e}")));
         }
@@ -300,38 +471,15 @@ impl StudioApp {
         col = col.child(desk.heading("Preview", "Preview"));
         match &ui.preview {
             None => col = col.child(div().text_xs().text_color(rgb(MUTED)).child("Pick at least one target, then Update preview.")),
-            Some(g) => {
-                let changed = game_ci::changed_files(&studio.paths.root, g);
-                let mut tabs = div().flex().gap_1().items_center();
-                for (i, f) in g.files.iter().enumerate() {
-                    let on = i == ui.preview_file;
-                    let mark = if changed.contains(&f.path) { " •" } else { " ✓" };
-                    tabs = tabs.child(button(SharedString::from(format!("gci-f{i}")), format!("{}{mark}", f.path), if on { ACCENT } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
-                        this.game_ci.preview_file = i;
-                        cx.notify();
-                    })));
-                }
-                col = col.child(tabs).child(div().text_xs().text_color(rgb(MUTED)).child("• = new or different from the file in your repo, ✓ = already up to date"));
-                for w in &g.warnings {
-                    col = col.child(div().text_xs().text_color(rgb(WARN)).child(format!("⚠ {w}")));
-                }
-                if let Some(f) = g.files.get(ui.preview_file) {
-                    col = col.child(
-                        div()
-                            .id("gci-yaml")
-                            .max_h(px(420.))
-                            .overflow_y_scroll()
-                            .p_2()
-                            .rounded_md()
-                            .bg(rgb(PANEL2))
-                            .font_family(MONO)
-                            .text_xs()
-                            .text_color(rgb(TEXT))
-                            .children(f.content.lines().map(|l| div().child(if l.is_empty() { " ".to_owned() } else { l.to_owned() }))),
-                    );
-                }
-                if changed.is_empty() {
+            Some((settings, review)) => {
+                let changed = review.changed_paths();
+                col = col.child(self.game_ci_comparison(settings, review, None, cx));
+                if *settings != form {
+                    // The comparison reports draft changes and apply stays disabled.
+                } else if changed.is_empty() {
                     col = col.child(div().text_xs().text_color(rgb(OK)).child("Your repository already has these exact workflow files."));
+                } else if review.revision.is_none() {
+                    // The preview is still useful with no local branch.
                 } else if !ui.confirm_write {
                     col = col.child(primary("gci-write", format!("Write & commit {} file(s)…", changed.len()), OK).on_click(cx.listener(|this, _, _, cx| {
                         this.game_ci.confirm_write = true;
@@ -340,7 +488,7 @@ impl StudioApp {
                 } else {
                     col = col
                         .child(div().text_xs().text_color(rgb(WARN)).child(format!(
-                            "Writes {} and commits only these file(s) on your current branch. Nothing is pushed — push when you're ready and GitHub starts the workflow.",
+                            "Creates a local commit for {} on the reviewed branch.",
                             changed.join(", ")
                         )))
                         .child(div().flex().gap_1().child(primary("gci-write-ok", "Write & commit", OK).on_click(cx.listener(|this, _, _, cx| this.game_ci_write(cx)))).child(button("gci-write-no", "Cancel", MUTED).on_click(cx.listener(|this, _, _, cx| {
@@ -352,7 +500,7 @@ impl StudioApp {
         }
 
         // ---------------------------------------------------------------- 3. secrets
-        let reqs = game_ci::secrets_for(st, &st.build_targets());
+        let reqs = game_ci::secrets_for(&form, &form.build_targets());
         col = col.child(desk.heading("Secrets", "3 · GITHUB SECRETS")).child(div().text_xs().text_color(rgb(MUTED)).child(
             "CI reads these from your repository's Actions secrets. Set secret… opens a terminal running `gh secret set` — you type or paste the value at gh's prompt; the studio never sees it. GitHub withholds secrets from pull requests opened from forks, so their Unity jobs are skipped.",
         ));

@@ -22,6 +22,7 @@ extension String {
     }
     var isDigest: Bool { matches("[a-f0-9]{64}") }
     var isRef: Bool { matches("[a-f0-9]{40}") }
+    fileprivate var isGitObjectID: Bool { isRef && contains(where: { $0 != "0" }) }
     var isLabel: Bool { matches("[a-zA-Z0-9_-]{1,96}") }
 }
 
@@ -855,6 +856,13 @@ struct ReviewIndex {
         space.visible.filter { $0.path.hasPrefix("Docs/Studio/Events/") || $0.path.hasPrefix("Docs/Studio/Removed/") || DesktopActivity.feedID(from:$0.path) != nil || WorkflowRecord.job(from:$0.path) != nil }
     }
     func matches(_ space:Workspace) -> Bool { scope==space.scope && entries==Self.sources(space) }
+    func allowsRepair(_ offer:RepairOffer,on host:DesktopDevice)->Bool {
+        // An absent synced feed can lag a live offer. A present record that
+        // withdrew the workflow or moved past its block must take precedence.
+        guard let source=desktop.first(where:{$0.feed==host.feed}) else{return true}
+        let runs=source.items.filter{$0.id==offer.id}
+        return runs.count==1 && runs[0].canRepair(on:host,feed:host.feed)
+    }
     func containsPlan(_ run:DesktopActivity.Run,feed:String,scope currentScope:String)->Bool {
         guard scope==currentScope,run.plan != nil else {return false}
         return desktop.first(where:{$0.feed==feed})?.items.contains {
@@ -1875,7 +1883,7 @@ struct MergeSnapshot:Decodable,Identifiable {
     }
     func valid(at captured:Int64)->Bool {
         guard id.matches("[a-zA-Z0-9_-]{1,128}"),MergeCheck.valid(rows,ready:state == .ready),
-              (base==nil && head==nil) || (base?.isRef==true && head?.isRef==true),
+              (base==nil && head==nil) || (base?.isGitObjectID==true && head?.isGitObjectID==true),
               checked.map({$0>0 && $0<=captured+300000}) ?? true else{return false}
         switch state {
         case .ready,.stale:return checked != nil && base != nil
@@ -1936,27 +1944,80 @@ struct MacMerge: Decodable,Identifiable,Equatable {
                   (0...1099511627776).contains(bytes),(0...1500000).contains(insertions),(0...1500000).contains(deletions),
                   binary ? patch==nil : patch?.isEmpty==false else {return false}
             switch status {
-            case "added": return before==nil && after?.isRef==true
-            case "deleted": return before?.isRef==true && after==nil
-            case "modified": return before?.isRef==true && after?.isRef==true && before != after
+            case "added": return before==nil && after?.isGitObjectID==true
+            case "deleted": return before?.isGitObjectID==true && after==nil
+            case "modified": return before?.isGitObjectID==true && after?.isGitObjectID==true && before != after
             default:return false
             }
         }
-        var lfsHash:String? {
-            guard let patch,patch.contains("+version https://git-lfs.github.com/spec/v1") else{return nil}
-            let marker="+oid sha256:"
-            guard let line=patch.split(separator:"\n").last(where:{$0.hasPrefix(marker)}) else{return nil}
-            let value=String(line.dropFirst(marker.count))
-            return value.isDigest ? value:nil
+        struct LFSPointer {
+            let hash: String
+            let size: Int
         }
-        func matches(_ data:Data)->Bool {
-            guard let after else {return false}
-            if let h=lfsHash{return data.digest==h}
-            guard data.count==bytes else{return false}
+
+        // A diff can contain pointer examples in ordinary text, and the version
+        // and size of a modified LFS file often appear as unchanged context.
+        // Only a complete postimage with the exact reviewed blob ID can name media.
+        var lfsPointer: LFSPointer? {
+            guard !binary, let after, let patch, (126...144).contains(bytes),
+                  let marker = patch.range(of: "\n@@ ") else { return nil }
+            var hunk = patch[marker.lowerBound...].dropFirst()
+            guard let end = hunk.firstIndex(of: "\n"),
+                  String(hunk[..<end]).matches(#"@@ -[0-9]+(,[0-9]+)? \+1,3 @@.*"#) else { return nil }
+            hunk = hunk[hunk.index(after: end)...]
+            // Bound the reconstructed data even if the removed text was large.
+            var postimage = [Substring]()
+            while !hunk.isEmpty {
+                guard let end = hunk.firstIndex(of: "\n") else { return nil }
+                let line = hunk[..<end]
+                hunk = hunk[hunk.index(after: end)...]
+                switch line.first {
+                case "-": continue
+                case " ", "+":
+                    guard postimage.count < 3, line.utf8.count <= bytes else { return nil }
+                    postimage.append(line.dropFirst())
+                default: return nil
+                }
+            }
+            guard postimage.count == 3, postimage[0] == "version https://git-lfs.github.com/spec/v1",
+                  postimage[1].hasPrefix("oid sha256:"), postimage[2].hasPrefix("size "),
+                  let size = Int(postimage[2].dropFirst(5)), size >= 0, postimage[2] == "size \(size)" else { return nil }
+            let hash = String(postimage[1].dropFirst("oid sha256:".count))
+            let pointer = Data((postimage.joined(separator: "\n") + "\n").utf8)
+            guard hash.isDigest, pointer.count == bytes, Self.gitBlobID(pointer) == after else { return nil }
+            return LFSPointer(hash: hash, size: size)
+        }
+        static let previewLimit = 256 * 1024 * 1024
+        var previewSize: Int? {
+            guard after != nil else { return nil }
+            return binary ? bytes : lfsPointer?.size
+        }
+        enum PreviewIssue: String {
+            case unverified = "No verified copy is available. Refresh the integration branch on the Mac."
+            case fileSize = "The synced file size differs from the proposed file. Sync the branch again on the Mac."
+            case lfsSize = "The synced file size differs from the proposed Git LFS object. Sync it again on the Mac."
+            case lfsHash = "The synced file does not match the proposed Git LFS SHA-256. Sync it again on the Mac."
+        }
+        func previewIssue(hash:String,size:Int) -> PreviewIssue? {
+            guard hash.isDigest, (0...Self.previewLimit).contains(size), after != nil else {return .unverified}
+            if binary {return size==bytes ? nil:.fileSize}
+            guard let pointer=lfsPointer else {return .unverified}
+            guard size==pointer.size else {return .lfsSize}
+            return hash==pointer.hash ? nil:.lfsHash
+        }
+        func allowsPreview(hash: String, size: Int) -> Bool {
+            previewIssue(hash:hash,size:size)==nil
+        }
+        private static func gitBlobID(_ data:Data)->String {
             var hash=Insecure.SHA1()
             hash.update(data:Data("blob \(data.count)\0".utf8))
             hash.update(data:data)
-            return hash.finalize().map {String(format:"%02x",$0)}.joined()==after
+            return hash.finalize().map {String(format:"%02x",$0)}.joined()
+        }
+        func matches(_ data:Data)->Bool {
+            guard let after else {return false}
+            if let pointer=lfsPointer {return data.count==pointer.size && data.digest==pointer.hash}
+            return data.count==bytes && Self.gitBlobID(data)==after
         }
     }
     struct Detail:Decodable {
@@ -1976,7 +2037,7 @@ struct MacMerge: Decodable,Identifiable,Equatable {
         guard data.count<=1500000,data.digest==digest,id.matches("[a-zA-Z0-9_-]{1,128}") else{throw Issue.stale}
         let d=try JSONDecoder().decode(Detail.self,from:data)
         guard d.checks.map({MergeCheck.valid($0,ready:true)}) ?? true,
-              d.id==id,d.source=="studio/"+id+"/integration",d.base.isRef,d.head.isRef,d.base != d.head,
+              d.id==id,d.source=="studio/"+id+"/integration",d.base.isGitObjectID,d.head.isGitObjectID,d.base != d.head,
               !d.branch.isEmpty,d.branch.utf8.count<=180,!d.branch.hasPrefix("studio/"),!d.title.isEmpty,d.title.utf8.count<=400,
               d.checked>0,d.checked<32503680000000,d.tasks>0,d.qa.count<=d.tasks,
               (1...600).contains(d.files.count),Set(d.files.map{$0.path.lowercased()}).count==d.files.count,d.files.allSatisfy(\.valid)
@@ -2215,8 +2276,11 @@ struct DesktopDevice: Decodable, Identifiable {
                 default: return "Mac started planning"
                 }
             case "failed": return "Couldn’t start. Check Activity on the Mac."
-            case "expired": return "No confirmation received. Check Runs before resending."
+            case "expired":
+                if op=="repair-apply" {return "No confirmation received. Refresh this workflow and check Recent requests."}
+                return "No confirmation received. Check workflows before resending."
             default:
+                if RepairOffer.ops.contains(op) {return "The recovery proposal changed. Refresh this workflow and review the latest files."}
                 if op=="merge" {return "The branch or checks changed. Review the latest version on the Mac."}
                 if DesktopDevice.workflowOps.contains(op) {return "The run changed. Refresh before trying again."}
                 if op.hasPrefix("asset-") {return "The asset or branch changed. Review the latest version."}
@@ -2606,6 +2670,153 @@ struct DesktopReport:Decodable,Identifiable {
     }
 }
 
+// A synced report describes a past comparison. It cannot serve as a live
+// restore ticket. Keep this optional projection separate so a newer or broken
+// checkpoint schema cannot suppress an independent merge or usage report.
+struct AgentCheckpointSource: Equatable {
+    let account, scope, feed: String
+    let session, idea, task: String?
+    let head: Pointer
+    let activity, report: Entry
+
+    init?(account: String, space: Workspace, feed: String, devices: [DesktopDevice],
+          idea: String? = nil, task: String? = nil) {
+        guard account.isDigest, space.scope.isRef, space.head.digest.isDigest,
+              space.head.revision > 0, space.head.revision == space.manifest.revision,
+              UUID(uuidString: feed)?.uuidString.lowercased() == feed,
+              idea?.matches("[a-zA-Z0-9_-]{1,128}") != false,
+              task?.matches("[a-zA-Z0-9_-]{1,128}") != false, task == nil || idea != nil
+        else { return nil }
+        let owners = devices.filter { $0.feed == feed }
+        guard owners.count <= 1 else { return nil }
+        if let live = owners.first, live.online {
+            guard let value = live.session, UUID(uuidString: value) != nil else { return nil }
+            session = value
+        } else { session = nil }
+        let files = space.visible
+        let reports = files.filter { $0.path == "Docs/Studio/Reports/" + feed + ".json" }
+        let feeds = files.filter { $0.path == "Docs/Studio/Desktop/" + feed + ".json" }
+        guard reports.count == 1, feeds.count == 1,
+              let blob = reports[0].blob, (1...1_500_000).contains(blob.size), blob.h.isDigest,
+              feeds[0].blob?.h.isDigest == true else { return nil }
+        self.account = account
+        self.scope = space.scope
+        self.feed = feed
+        self.head = space.head
+        self.idea = idea
+        self.task = task
+        activity = feeds[0]
+        report = reports[0]
+    }
+
+    struct Point: Decodable, Identifiable {
+        enum State: String, Decodable { case reviewed, blocked, unconfirmed, unavailable }
+        let idea, task, snapshot: String
+        let step: Int
+        let state: State
+        let head, parent: String?
+        let files, reset: Int?
+        let thread: Bool?
+        var slot: String { "\(idea)/\(task)/\(step)" }
+        var id: String { slot + "/" + snapshot }
+        private func commit(_ oid: String?) -> Bool {
+            guard let oid else { return false }
+            return oid.isGitObjectID
+        }
+        var valid: Bool {
+            guard idea.matches("[a-zA-Z0-9_-]{1,128}"), task.matches("[a-zA-Z0-9_-]{1,128}"),
+                  step > 0, commit(snapshot) else { return false }
+            let empty = head == nil && parent == nil && files == nil && reset == nil && thread == nil
+            if empty { return state != .reviewed }
+            guard state != .unavailable, commit(head), commit(parent),
+                  let files, (0...512).contains(files), let reset, reset >= 1, thread != nil else { return false }
+            return true
+        }
+    }
+
+    struct Summary {
+        struct Row: Identifiable {
+            let point: Point
+            let workflow, title, role: String
+            var id: String { point.id }
+        }
+        let source: AgentCheckpointSource
+        let captured: Int64
+        let digest: String
+        let truncated: Bool
+        let unmatched: Int
+        let rows: [Row]
+
+        // The same task name and even the same Git commit can occur on other
+        // desktops. A history cursor belongs to one exact report and slot.
+        struct Selection: Equatable {
+            let source: AgentCheckpointSource
+            let digest, id: String
+        }
+        struct History {
+            let current: Row
+            let earlier, later: Selection?
+            let count: Int
+        }
+        func selection(_ row: Row) -> Selection {
+            Selection(source: source, digest: digest, id: row.id)
+        }
+        func history(_ selected: Selection) -> History? {
+            guard selected.source == source, selected.digest == digest,
+                  let current = rows.first(where: { $0.id == selected.id }) else { return nil }
+            let matching = rows.filter {
+                $0.point.idea == current.point.idea && $0.point.task == current.point.task
+            }.sorted { $0.point.step < $1.point.step }
+            guard let index = matching.firstIndex(where: { $0.id == current.id }) else { return nil }
+            return History(current: current,
+                earlier: index > 0 ? selection(matching[index - 1]) : nil,
+                later: index + 1 < matching.count ? selection(matching[index + 1]) : nil,
+                count: matching.count)
+        }
+    }
+
+    private struct Envelope: Decodable {
+        struct Reports: Decodable {
+            struct Project: Decodable {
+                struct Batch: Decodable {
+                    let v: Int
+                    let truncated: Bool
+                    let items: [Point]
+                }
+                let agentCheckpoints: Batch?
+            }
+            let project: Project?
+        }
+        let reports: Reports
+    }
+
+    func review(_ bytes: Data, current: Self?, index: ReviewIndex, space: Workspace) throws -> Summary? {
+        guard current == self, space.scope == scope, space.head == head,
+              index.matches(space), index.entries.contains(activity),
+              report.blob?.size == bytes.count, report.blob?.h == bytes.digest else { throw Issue.stale }
+        let owners = index.desktop.filter { $0.feed == feed }
+        guard owners.count == 1, let owner = owners.first else { throw Issue.stale }
+        let verified = try DesktopReport.decode(bytes, feed: feed)
+        guard let batch = try JSONDecoder().decode(Envelope.self, from: bytes).reports.project?.agentCheckpoints
+        else { return nil }
+        guard batch.v == 1, batch.items.count <= 40, batch.items.allSatisfy(\.valid),
+              Set(batch.items.map(\.slot)).count == batch.items.count else { throw Issue.invalid }
+        var rows = [Summary.Row]()
+        var unmatched = 0
+        for point in batch.items where (idea == nil || idea == point.idea) && (task == nil || task == point.task) {
+            let runs = owner.items.filter { $0.id == point.idea }
+            let tasks = runs.first?.tasks.filter { $0.id == point.task } ?? []
+            guard runs.count == 1, tasks.count == 1 else {
+                unmatched += 1
+                continue
+            }
+            rows.append(.init(point: point, workflow: runs[0].displayTitle, title: tasks[0].title, role: tasks[0].role))
+        }
+        return Summary(source: self, captured: verified.captured, digest: verified.digest,
+                       truncated: batch.truncated, unmatched: unmatched, rows: rows)
+    }
+}
+
 // Portable library items contain only assets the owner chose to share with this
 // repository. A fetched descriptor must agree with this exact workspace revision.
 struct WorkspaceLibraryItem:Identifiable {
@@ -2740,8 +2951,11 @@ struct WorkspaceLibraryItem:Identifiable {
 struct DecisionIdentity {
     let scope,feed,idea,kind,digest:String
     var defaults:UserDefaults = .standard
+    var account:String? = nil
     private var key:String {
-        "decision."+Data([scope,feed,idea,kind,digest].joined(separator:"\u{0}").utf8).digest
+        // Keep existing plan and merge keys readable across upgrades.
+        let parts = [scope,feed,idea,kind,digest] + (account.map { [$0] } ?? [])
+        return "decision."+Data(parts.joined(separator:"\u{0}").utf8).digest
     }
     func receipt(in device:DesktopDevice?)->DesktopDevice.Receipt? {
         guard let device,device.sourceValid,device.feed==feed,device.validHistory,let stored=defaults.string(forKey:key) else{return nil}
@@ -2751,6 +2965,18 @@ struct DecisionIdentity {
         guard defaults.string(forKey:key) != nil else{return false}
         if let result=receipt(in:device),result.state=="stale" {return false}
         return true
+    }
+    @MainActor func reserveRepair(_ id:UUID,offer:RepairOffer,on device:DesktopDevice)->Bool {
+        guard kind=="repair-apply",scope.isRef,device.feed==feed,device.ready,device.validHistory,
+              offer.valid,offer.stage=="review",offer.digest==digest,offer.id==idea,
+              device.repairs?.filter({$0.id==idea}) == [offer],!pending(on:device) else {return false}
+        defaults.set(id.uuidString.lowercased()+"/repair-apply",forKey:key)
+        return true
+    }
+    @MainActor func rejectedRepair(_ receipt:DesktopDevice.Receipt) {
+        guard kind=="repair-apply",receipt.valid,receipt.op==kind,receipt.state=="stale",
+              defaults.string(forKey:key)==receipt.id+"/"+kind else {return}
+        defaults.removeObject(forKey:key)
     }
     @MainActor func reserve(_ id:UUID,action:DesktopDecision,on device:DesktopDevice)->Bool {
         guard scope.isRef,digest.isDigest,device.feed==feed,device.ready,
@@ -2913,6 +3139,25 @@ struct StudioPanel:Identifiable {
 
 // A repair is independent of the final merge. Its receipt can never satisfy
 // DesktopDecision.merge, even after recovery produces a new merge offer.
+// A repair may target a whole role or the project base. A task name alone
+// cannot identify the reviewed operation. Bind the exact offer to its owner,
+// workspace head and the workflow revision available when the dialog opened.
+struct RepairConfirmation:Equatable {
+    let offer:RepairOffer
+    private let scope,feed,session:String
+    private let head:Pointer
+    private let controlRevision:String?
+    private let updated:Int64?
+    init?(_ offer:RepairOffer,on host:DesktopDevice,in base:Workspace,index:ReviewIndex?) {
+        guard offer.valid,offer.stage=="review",host.ready,let session=host.session,
+              host.repairs?.filter({$0.id==offer.id})==[offer],
+              index?.matches(base) != false,index?.allowsRepair(offer,on:host) != false else {return nil}
+        let run=index?.desktop.first(where:{$0.feed==host.feed})?.items.first(where:{$0.id==offer.id})
+        self.offer=offer;scope=base.scope;head=base.head;feed=host.feed;self.session=session
+        controlRevision=run?.controlRevision
+        updated=run?.updated
+    }
+}
 struct RepairOffer:Decodable,Equatable,Identifiable {
     let id,digest,stage:String
     static let ops=["repair-inspect","repair-prepare","repair-plan","repair-choose","repair-apply","repair-recheck","repair-dismiss","repair-consult"]

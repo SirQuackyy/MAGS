@@ -116,6 +116,38 @@ pub(super) struct Preview {
     block: Option<usize>,
 }
 impl Preview {
+    #[cfg(debug_assertions)]
+    pub(super) fn sample(patch: &str) -> Option<Self> {
+        let hunks = parse(patch)?;
+        let count = |kind| {
+            hunks
+                .iter()
+                .flat_map(|h| &h.lines)
+                .filter(|l| l.kind == kind)
+                .count()
+        };
+        Some(Self {
+            idea: String::new(),
+            digest: "offline-example".into(),
+            baseline: "Offline example".into(),
+            files: vec![File {
+                path: "Assets/Lighting/PierLight.cs".into(),
+                why: "Read-only sample".into(),
+                raw: patch.into(),
+                added: count(LineKind::Added),
+                removed: count(LineKind::Removed),
+                hunks: Some(hunks),
+            }],
+            index: 0,
+            split: false,
+            block: None,
+        })
+    }
+
+    #[cfg(debug_assertions)]
+    pub(super) fn split_view(&self) -> bool {
+        self.split
+    }
     pub(super) fn new(plan: &RepairView, index: usize, split: bool) -> Option<Self> {
         let draft = plan.draft.as_ref()?;
         if plan.agent != "patch" || plan.stage != "review" {
@@ -148,7 +180,9 @@ impl Preview {
                 hunks,
             });
         }
-        let baseline = if plan.reason=="edits" && plan.batch.is_some() {"Task group".into()} else if plan.reason == "edits" {
+        let baseline = if plan.reason == "edits" && plan.batch.is_some() {
+            "Task group".into()
+        } else if plan.reason == "edits" {
             format!("Task · {:.8}", draft.incoming)
         } else {
             format!("Current · {:.8}", draft.parent)
@@ -172,6 +206,12 @@ impl StudioApp {
             .studio()
             .and_then(|s| s.repair_view(&p.idea).ok())
             .is_some_and(|v| v.digest() == p.digest);
+        #[cfg(debug_assertions)]
+        let valid = valid
+            || (self.editor.patch_sample
+                && self.backend.studio().is_none()
+                && p.idea.is_empty()
+                && p.digest == "offline-example");
         let f = &p.files[p.index];
         let wide = self.nav.window_width >= 930.;
         let split = p.split;
@@ -227,7 +267,8 @@ impl StudioApp {
                     cx.notify()
                 })),
             )
-            .child(
+            .child(super::studio::patch::measure(
+                self,
                 button(
                     "proposal-layout",
                     if split { "Unified" } else { "Side by side" },
@@ -239,7 +280,8 @@ impl StudioApp {
                     }
                     cx.notify()
                 })),
-            );
+                "Swap comparison",
+            ));
         shell = shell.child(actions);
         let mut body = div().flex_1().min_h_0().flex().gap_2();
         if wide {

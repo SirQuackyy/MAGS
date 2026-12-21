@@ -5,30 +5,51 @@
 //! latest level layout. Agents have the same actions: surface_audio_map / surface_audio_build /
 //! reverb_zones_build.
 
-use super::StudioApp;
+use super::{editor::PreviewScope, StudioApp};
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
-use gpui::{div, prelude::*, px, rgb, Context, Entity, SharedString};
+use gpui::{div, prelude::*, px, rgb, App, ClickEvent, Context, Entity, SharedString, Window};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
+use studio_core::engine::Studio;
 use studio_core::events::Level;
 use studio_core::surface_audio::{self as sa, Cell, CellStatus, SurfaceAudioMap, SurfaceEvent, ALL_EVENTS};
 
 #[derive(Default)]
 pub struct SurfaceAudioUi {
+    owner: Option<Weak<Studio>>,
+    visit: Arc<()>,
     map: Option<SurfaceAudioMap>,
     exists: bool,
     cells: Vec<Cell>,
     selected: Option<(String, SurfaceEvent)>,
     loaded_ms: i64,
-    busy: Option<&'static str>,
+    pending: Vec<SurfaceJob>,
     last: Option<Value>,
     zones: Option<(PathBuf, Vec<sa::ReverbZone>)>,
     player: Option<studio_media::player::AudioPlayer>,
     status: Option<String>,
     /// Paid-takes budget waiting for confirmation.
-    confirm_ai: Option<usize>,
+    confirm_ai: Option<(usize, Arc<()>)>,
     editor: Option<Entity<TextInput>>,
     editor_open: bool,
+}
+
+struct SurfaceJob {
+    root: PathBuf,
+    receipt: Arc<()>,
+    label: &'static str,
+}
+
+impl SurfaceAudioUi {
+    fn busy(&self, root: &Path) -> Option<&'static str> {
+        self.pending.iter().find(|job| job.root == root).map(|job| job.label)
+    }
+
+    fn take_approval(&mut self, approval: &Arc<()>) -> Option<usize> {
+        self.confirm_ai.as_ref().filter(|(_, token)| Arc::ptr_eq(token, approval))?;
+        self.confirm_ai.take().map(|(limit, _)| limit)
+    }
 }
 
 /// Matrix cell text: "4+1/6" (imported + staged / target).
@@ -68,6 +89,113 @@ pub fn latest_layout(root: &Path) -> Option<PathBuf> {
     best.map(|(_, p)| p)
 }
 
+fn same_project<T>(owner: Option<&Weak<T>>, active: Option<&Arc<T>>) -> bool {
+    match (owner, active) {
+        (Some(owner), Some(active)) => owner.ptr_eq(&Arc::downgrade(active)),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+impl StudioApp {
+    pub(super) fn sync_surface_audio(&mut self) {
+        let studio = self.backend.studio();
+        if !same_project(self.surface_ui.owner.as_ref(), studio.as_ref()) {
+            self.stop_surface_playback();
+            self.surface_ui = SurfaceAudioUi {
+                owner: studio.as_ref().map(Arc::downgrade),
+                pending: std::mem::take(&mut self.surface_ui.pending),
+                ..Default::default()
+            };
+        } else if self.tab != super::Tab::SurfaceAudio {
+            self.stop_surface_playback();
+            self.surface_ui.confirm_ai = None;
+        }
+    }
+
+    fn stop_surface_playback(&mut self) {
+        if let Some(mut player) = self.surface_ui.player.take() {
+            player.stop();
+        }
+    }
+
+    fn surface_session(&self) -> Option<Arc<Studio>> {
+        let studio = self.backend.studio()?;
+        same_project(self.surface_ui.owner.as_ref(), Some(&studio)).then_some(studio)
+    }
+
+    fn surface_busy(&self) -> Option<&'static str> {
+        self.surface_session().and_then(|studio| self.surface_ui.busy(&studio.paths.root))
+    }
+
+    fn surface_click(
+        &self,
+        cx: &Context<Self>,
+        action: impl Fn(&mut Self, &ClickEvent, &mut Window, &mut Context<Self>) + 'static,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        let owner = self.surface_ui.owner.clone();
+        let visit = Arc::downgrade(&self.surface_ui.visit);
+        let view = cx.weak_entity();
+        move |event, window, cx| {
+            let _ = view.update(cx, |app, cx| {
+                if app.tab == super::Tab::SurfaceAudio
+                    && !app.palette_open
+                    && visit.ptr_eq(&Arc::downgrade(&app.surface_ui.visit))
+                    && (!app.editor_visible() || app.editor_unobstructed())
+                    && owner.as_ref().is_some_and(|owner| {
+                        same_project(Some(owner), app.surface_session().as_ref())
+                    })
+                {
+                    action(app, event, window, cx);
+                }
+            });
+        }
+    }
+
+    fn surface_job<T: Send + 'static>(
+        &mut self,
+        status: &'static str,
+        job: impl std::future::Future<Output = anyhow::Result<T>> + Send + 'static,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, T) + 'static,
+    ) {
+        let Some(studio) = self.surface_session() else { return };
+        let root = studio.paths.root.clone();
+        if self.surface_ui.busy(&root).is_some() {
+            return;
+        }
+        let owner = Arc::downgrade(&studio);
+        let visit = Arc::downgrade(&self.surface_ui.visit);
+        let receipt = Arc::new(());
+        self.surface_ui.pending.push(SurfaceJob { root, receipt: receipt.clone(), label: status });
+        let handle = self.backend.rt.spawn(job);
+        cx.spawn(async move |this, cx| {
+            let result = handle.await;
+            let _ = this.update(cx, |app, cx| {
+                app.surface_ui.pending.retain(|job| !Arc::ptr_eq(&job.receipt, &receipt));
+                if !same_project(Some(&owner), app.surface_session().as_ref())
+                    || !visit.ptr_eq(&Arc::downgrade(&app.surface_ui.visit))
+                {
+                    cx.notify();
+                    return;
+                }
+                match result {
+                    Ok(Ok(value)) => done(app, value),
+                    Ok(Err(error)) => {
+                        app.backend.log(Level::Error, "surface-audio", format!("{error:#}"));
+                        app.surface_ui.status = Some(format!("Surface Audio operation failed · {error}"));
+                    }
+                    Err(error) => {
+                        app.backend.log(Level::Error, "surface-audio", format!("Background task failed: {error}"));
+                        app.surface_ui.status = Some("Surface Audio operation failed.".into());
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+}
+
 impl StudioApp {
     fn refresh_surface_audio(&mut self, force: bool) {
         let now = studio_core::db::now_ms();
@@ -75,7 +203,7 @@ impl StudioApp {
             return;
         }
         self.surface_ui.loaded_ms = now;
-        let Some(s) = self.backend.studio() else { return };
+        let Some(s) = self.surface_session() else { return };
         let (map, exists, cells) = s.surface_audio_state();
         self.surface_ui.map = Some(map);
         self.surface_ui.exists = exists;
@@ -83,7 +211,10 @@ impl StudioApp {
     }
 
     fn surface_default(&mut self) {
-        let Some(s) = self.backend.studio() else { return };
+        if self.surface_busy().is_some() {
+            return;
+        }
+        let Some(s) = self.surface_session() else { return };
         match sa::save(&s.paths.root, &sa::default_map()) {
             Ok(rel) => self.backend.log(Level::Info, "surface-audio", format!("created {rel} (8 surfaces)")),
             Err(e) => self.backend.log(Level::Error, "surface-audio", format!("{e:#}")),
@@ -93,16 +224,15 @@ impl StudioApp {
 
     /// Free procedural takes for every missing variation, written into the map's clips folder.
     fn surface_generate_procedural(&mut self, cx: &mut Context<Self>) {
-        let (Some(s), Some(map)) = (self.backend.studio(), self.surface_ui.map.clone()) else { return };
+        let (Some(s), Some(map)) = (self.surface_session(), self.surface_ui.map.clone()) else { return };
         let jobs = sa::generation_jobs(&self.surface_ui.cells, &[], &[], None);
         if jobs.is_empty() {
             self.surface_ui.status = Some("nothing missing".into());
             return;
         }
         let root = s.paths.root.clone();
-        self.surface_ui.busy = Some("synthesizing…");
-        self.run_bg(
-            "surface-audio",
+        self.surface_job(
+            "Synthesizing takes…",
             async move {
                 tokio::task::spawn_blocking(move || {
                     let (assets, staged) = sa::scan(&root);
@@ -123,34 +253,39 @@ impl StudioApp {
             },
             cx,
             |app, n: usize| {
-                app.surface_ui.busy = None;
                 app.surface_ui.status = Some(format!("{n} procedural take(s) written — Build in Unity to use them"));
                 app.refresh_surface_audio(true);
             },
         );
     }
 
-    fn surface_ask_agent(&mut self, budget: usize) {
-        let Some(s) = self.backend.studio() else { return };
+    fn surface_ask_agent(&mut self, budget: usize, cx: &mut Context<Self>) {
+        let Some(s) = self.surface_session() else { return };
         let Some((prompt, bp)) = sa::agent_task(&self.surface_ui.cells, budget) else {
             self.surface_ui.status = Some("nothing missing".into());
             return;
         };
-        self.surface_ui.status = Some(format!("asked the audio agent for up to {budget} ElevenLabs take(s) — they arrive in review"));
-        self.backend.spawn("surface-audio", async move { s.start_quick_task(bp, &prompt, Some("surface-audio:takes".into())).map(|_| ()) });
+        self.surface_job(
+            "Starting audio workflow…",
+            async move { s.start_quick_task(bp, &prompt, Some("surface-audio:takes".into())).map(|_| ()) },
+            cx,
+            move |app, ()| {
+                app.surface_ui.status = Some(format!(
+                    "Audio workflow started with a limit of {budget} ElevenLabs takes. Outputs appear in Review."
+                ));
+            },
+        );
     }
 
     fn surface_build(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
-        self.surface_ui.busy = Some("building…");
-        self.run_bg("surface-audio", async move { s.surface_audio_build().await }, cx, |app, v: Value| {
-            app.surface_ui.busy = None;
+        let Some(s) = self.surface_session() else { return };
+        self.surface_job("Building the surface map…", async move { s.surface_audio_build().await }, cx, |app, v: Value| {
             app.surface_ui.last = Some(v);
         });
     }
 
     fn surface_plan_zones(&mut self) {
-        let Some(s) = self.backend.studio() else { return };
+        let Some(s) = self.surface_session() else { return };
         let Some(path) = latest_layout(&s.paths.root) else {
             self.surface_ui.status = Some(format!("no built level yet ({LAYOUT_DIR}/*.level.json — Build a level from the Level generator or Sketch tab)"));
             return;
@@ -166,10 +301,9 @@ impl StudioApp {
     }
 
     fn surface_place_zones(&mut self, cx: &mut Context<Self>) {
-        let (Some(s), Some((path, _))) = (self.backend.studio(), self.surface_ui.zones.clone()) else { return };
-        self.surface_ui.busy = Some("placing zones…");
-        self.run_bg(
-            "surface-audio",
+        let (Some(s), Some((path, _))) = (self.surface_session(), self.surface_ui.zones.clone()) else { return };
+        self.surface_job(
+            "Placing reverb zones…",
             async move {
                 let layout: studio_core::levelgen::Layout = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
                 let rooms = sa::rooms_from_layout(&layout, 2.0, 3.0, "stone");
@@ -177,14 +311,13 @@ impl StudioApp {
             },
             cx,
             |app, v: Value| {
-                app.surface_ui.busy = None;
                 app.surface_ui.last = Some(v);
             },
         );
     }
 
     fn surface_play(&mut self, rel: &str) {
-        let Some(s) = self.backend.studio() else { return };
+        let Some(s) = self.surface_session() else { return };
         if self.surface_ui.player.is_none() {
             match studio_media::player::AudioPlayer::new() {
                 Ok(p) => self.surface_ui.player = Some(p),
@@ -214,7 +347,10 @@ impl StudioApp {
     }
 
     fn surface_save_toml(&mut self, cx: &mut Context<Self>) {
-        let (Some(s), Some(ed)) = (self.backend.studio(), self.surface_ui.editor.clone()) else { return };
+        if self.surface_busy().is_some() {
+            return;
+        }
+        let (Some(s), Some(ed)) = (self.surface_session(), self.surface_ui.editor.clone()) else { return };
         let text = ed.read(cx).text.clone();
         match sa::parse(&text).and_then(|m| sa::save(&s.paths.root, &m)) {
             Ok(rel) => {
@@ -226,9 +362,63 @@ impl StudioApp {
         }
     }
 
+    fn selected_surface(&self) -> Option<&Cell> {
+        let (surface, event) = self.surface_ui.selected.as_ref()?;
+        self.surface_ui.cells.iter().find(|cell| &cell.surface == surface && cell.event == *event)
+    }
+
+    fn inspect_surface_take(&mut self, expected: &Cell, selected: usize, cx: &mut Context<Self>) {
+        let Some(studio) = self.surface_session() else { return };
+        if self.output_root().as_ref() != Some(&studio.paths.root) || self.selected_surface() != Some(expected) {
+            return;
+        }
+        let mut files: Vec<PathBuf> = expected.imported.iter().chain(&expected.staged).map(PathBuf::from).collect();
+        if selected >= files.len() {
+            return;
+        }
+        // Keep the requested file within the Review viewer's bounded list.
+        let focus = selected.min(511);
+        files.swap(focus, selected);
+        self.stop_surface_playback();
+        self.inspect_tool_files_at(files, Some(focus), "Surface Audio takes", cx);
+    }
+
+    pub(in crate::app) fn surface_dock_preview(&self, scope: &PreviewScope, cx: &Context<Self>) -> gpui::Div {
+        let Some(cell) = self.selected_surface().filter(|_| self.surface_session().is_some()) else {
+            return div().text_xs().text_color(rgb(MUTED)).child("Open Surface audio controls to choose a surface and event.");
+        };
+        let expected = Arc::new(cell.clone());
+        let mut takes = div().flex().flex_col().gap_1().min_w_0();
+        for (index, rel) in cell.imported.iter().chain(&cell.staged).take(512).enumerate() {
+            let source = Path::new(rel).file_name().and_then(|name| name.to_str()).unwrap_or(rel);
+            let staged = index >= cell.imported.len();
+            let scope = scope.clone();
+            let expected = expected.clone();
+            takes = takes.child(div().flex().items_center().min_w_0().gap_1()
+                .child(div().flex_1().truncate().child(source.to_owned()))
+                .child(chip(if staged { "Staged" } else { "Imported" }, if staged { WARN } else { MUTED }))
+                .child(button(("surface-dock-take", index), "Inspect", ACCENT)
+                    .on_click(cx.listener(move |app, _, w, cx| {
+                        if scope.current(app, w, cx) {
+                            app.inspect_surface_take(&expected, index, cx);
+                        }
+                    }))));
+        }
+        div().flex().flex_col().gap_1().min_w_0().text_xs()
+            .child(div().truncate().text_color(rgb(TEXT)).child(format!("{} · {}", cell.surface, cell.event.label())))
+            .child(div().text_color(rgb(MUTED)).child(format!(
+                "{} imported · {} staged · {} target", cell.imported.len(), cell.staged.len(), cell.target,
+            )))
+            .when(cell.imported.is_empty() && cell.staged.is_empty(), |d| {
+                d.child(div().text_color(rgb(MUTED)).child("No takes for this surface and event."))
+            })
+            .child(takes)
+    }
+
     pub(super) fn surface_audio_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_surface_audio();
         self.refresh_surface_audio(false);
-        let busy = self.surface_ui.busy;
+        let busy = self.surface_busy();
         let summary = sa::summarize(&self.surface_ui.cells);
         let map = self.surface_ui.map.clone();
 
@@ -260,7 +450,7 @@ impl StudioApp {
                             .text_xs()
                             .text_color(rgb(status_color(c.status)))
                             .child(cell_label(c))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(self.surface_click(cx, move |this, _, _, cx| {
                                 this.surface_ui.selected = Some(key.clone());
                                 cx.notify();
                             })),
@@ -274,18 +464,27 @@ impl StudioApp {
         if let Some((sid, ev)) = self.surface_ui.selected.clone() {
             if let Some(c) = self.surface_ui.cells.iter().find(|c| c.surface == sid && c.event == ev).cloned() {
                 detail = detail.child(section(SharedString::from(format!("{} · {} — files named {}_NN", sid, ev.label(), c.stem))));
+                let expected = Arc::new(c.clone());
                 for (i, p) in c.imported.iter().chain(c.staged.iter()).enumerate() {
                     let staged = i >= c.imported.len();
                     let rel = p.clone();
+                    let expected = expected.clone();
+                    let auditioned = expected.clone();
                     detail = detail.child(
                         div()
                             .flex()
                             .gap_2()
                             .items_center()
-                            .child(button(SharedString::from(format!("sa-play-{i}")), "▶", ACCENT).on_click(cx.listener(move |this, _, _, cx| {
-                                this.surface_play(&rel);
-                                cx.notify();
+                            .child(button(SharedString::from(format!("sa-play-{i}")), "▶", ACCENT).on_click(self.surface_click(cx, move |this, _, _, cx| {
+                                if this.selected_surface() == Some(auditioned.as_ref()) {
+                                    this.surface_play(&rel);
+                                    cx.notify();
+                                }
                             })))
+                            .when(self.editor_visible(), |d| d.child(button(("surface-inspect-take", i), "Inspect", MUTED)
+                                .on_click(self.surface_click(cx, move |app, _, _, cx| {
+                                    app.inspect_surface_take(&expected, i, cx);
+                                }))))
                             .child(div().text_xs().text_color(rgb(if staged { WARN } else { TEXT })).child(p.clone()))
                             .when(staged, |d| d.child(chip("staged — accept in review", WARN))),
                     );
@@ -298,33 +497,35 @@ impl StudioApp {
 
         let mut actions = div().flex().flex_wrap().gap_2();
         if !self.surface_ui.exists {
-            actions = actions.child(primary("sa-default", "Create the 8-surface map", ACCENT).on_click(cx.listener(|this, _, _, cx| {
+            actions = actions.child(primary("sa-default", "Create the 8-surface map", ACCENT).on_click(self.surface_click(cx, |this, _, _, cx| {
                 this.surface_default();
                 cx.notify();
             })));
         }
         actions = actions
-            .child(button("sa-gen", SharedString::from(format!("Generate missing — free ({} take(s))", summary.clips_needed)), OK).on_click(cx.listener(|this, _, _, cx| {
+            .child(button("sa-gen", SharedString::from(format!("Generate missing — free ({} take(s))", summary.clips_needed)), OK).on_click(self.surface_click(cx, |this, _, _, cx| {
                 this.surface_generate_procedural(cx);
                 cx.notify();
             })))
-            .child(button("sa-ai", "Ask the audio agent (ElevenLabs)…", WARN).on_click(cx.listener(move |this, _, _, cx| {
-                this.surface_ui.confirm_ai = Some(summary.clips_needed.min(24));
+            .child(button("sa-ai", "Ask the audio agent (ElevenLabs)…", WARN).on_click(self.surface_click(cx, move |this, _, _, cx| {
+                if this.surface_busy().is_none() && summary.clips_needed > 0 {
+                    this.surface_ui.confirm_ai = Some((summary.clips_needed.min(24), Arc::new(())));
+                }
                 cx.notify();
             })))
-            .child(button("sa-build", "Build in Unity", ACCENT).on_click(cx.listener(|this, _, _, cx| {
+            .child(button("sa-build", "Build in Unity", ACCENT).on_click(self.surface_click(cx, |this, _, _, cx| {
                 this.surface_build(cx);
                 cx.notify();
             })))
-            .child(button("sa-zones", "Reverb zones from latest level…", MUTED).on_click(cx.listener(|this, _, _, cx| {
+            .child(button("sa-zones", "Reverb zones from latest level…", MUTED).on_click(self.surface_click(cx, |this, _, _, cx| {
                 this.surface_plan_zones();
                 cx.notify();
             })))
-            .child(button("sa-refresh", "Refresh", MUTED).on_click(cx.listener(|this, _, _, cx| {
+            .child(button("sa-refresh", "Refresh", MUTED).on_click(self.surface_click(cx, |this, _, _, cx| {
                 this.refresh_surface_audio(true);
                 cx.notify();
             })))
-            .child(button("sa-edit", if self.surface_ui.editor_open { "Hide TOML" } else { "Edit TOML" }, MUTED).on_click(cx.listener(|this, _, _, cx| {
+            .child(button("sa-edit", if self.surface_ui.editor_open { "Hide TOML" } else { "Edit TOML" }, MUTED).on_click(self.surface_click(cx, |this, _, _, cx| {
                 this.surface_ui.editor_open = !this.surface_ui.editor_open;
                 this.surface_ui.editor = None;
                 cx.notify();
@@ -339,7 +540,7 @@ impl StudioApp {
             ))
             .child(actions)
             .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} ok · {} thin · {} missing · {} take(s) needed{}", summary.ok, summary.thin, summary.missing, summary.clips_needed, busy.map(|b| format!(" · {b}")).unwrap_or_default())));
-        if let Some(n) = self.surface_ui.confirm_ai {
+        if let Some((n, confirmation)) = self.surface_ui.confirm_ai.clone() {
             root = root.child(
                 div()
                     .flex()
@@ -349,24 +550,29 @@ impl StudioApp {
                     .rounded_sm()
                     .bg(rgb(PANEL2))
                     .child(div().text_xs().text_color(rgb(WARN)).child(format!("Up to {n} paid ElevenLabs sound-effect call(s) (credits per call). The takes arrive in review.")))
-                    .child(button("sa-ai-less", "−", MUTED).on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(n) = this.surface_ui.confirm_ai.as_mut() {
+                    .child(button("sa-ai-less", "−", MUTED).on_click(self.surface_click(cx, |this, _, _, cx| {
+                        if let Some((n, token)) = this.surface_ui.confirm_ai.as_mut() {
                             *n = n.saturating_sub(6).max(1);
+                            *token = Arc::new(());
                         }
                         cx.notify();
                     })))
-                    .child(button("sa-ai-more", "+", MUTED).on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(n) = this.surface_ui.confirm_ai.as_mut() {
+                    .child(button("sa-ai-more", "+", MUTED).on_click(self.surface_click(cx, |this, _, _, cx| {
+                        if let Some((n, token)) = this.surface_ui.confirm_ai.as_mut() {
                             *n = (*n + 6).min(64);
+                            *token = Arc::new(());
                         }
                         cx.notify();
                     })))
-                    .child(primary("sa-ai-go", "Confirm", WARN).on_click(cx.listener(move |this, _, _, cx| {
-                        this.surface_ui.confirm_ai = None;
-                        this.surface_ask_agent(n);
-                        cx.notify();
+                    .child(primary("sa-ai-go", "Confirm", WARN).on_click(self.surface_click(cx, move |this, _, _, cx| {
+                        if this.surface_busy().is_none() {
+                            if let Some(limit) = this.surface_ui.take_approval(&confirmation) {
+                                this.surface_ask_agent(limit, cx);
+                                cx.notify();
+                            }
+                        }
                     })))
-                    .child(button("sa-ai-cancel", "Cancel", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                    .child(button("sa-ai-cancel", "Cancel", MUTED).on_click(self.surface_click(cx, |this, _, _, cx| {
                         this.surface_ui.confirm_ai = None;
                         cx.notify();
                     }))),
@@ -381,7 +587,7 @@ impl StudioApp {
             for r in zones.iter().take(24) {
                 z = z.child(div().text_xs().text_color(rgb(TEXT)).child(format!("{} — {} · min {:.1} m · max {:.1} m", r.name, r.preset, r.min_distance, r.max_distance)));
             }
-            z = z.child(button("sa-zones-go", "Place in the open scene", ACCENT).on_click(cx.listener(|this, _, _, cx| {
+            z = z.child(button("sa-zones-go", "Place in the open scene", ACCENT).on_click(self.surface_click(cx, |this, _, _, cx| {
                 this.surface_place_zones(cx);
                 cx.notify();
             })));
@@ -395,7 +601,7 @@ impl StudioApp {
                 root = root
                     .child(section(SharedString::from(sa::MAP_REL)))
                     .child(div().min_h(px(180.)).child(ed))
-                    .child(button("sa-save", "Validate & save", OK).on_click(cx.listener(|this, _, _, cx| {
+                    .child(button("sa-save", "Validate & save", OK).on_click(self.surface_click(cx, |this, _, _, cx| {
                         this.surface_save_toml(cx);
                         cx.notify();
                     })));
@@ -408,6 +614,22 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owner_changes_and_replaced_approvals_invalidate_old_controls() {
+        let original = Arc::new(());
+        let replacement = Arc::new(());
+        let owner = Arc::downgrade(&original);
+        assert!(same_project(Some(&owner), Some(&original)));
+        assert!(!same_project(Some(&owner), Some(&replacement)));
+        assert!(!same_project(Some(&owner), None));
+        let old = Arc::new(());
+        let accepted = Arc::new(());
+        let mut ui = SurfaceAudioUi { confirm_ai: Some((6, accepted.clone())), ..Default::default() };
+        assert_eq!(ui.take_approval(&old), None);
+        assert_eq!(ui.take_approval(&accepted), Some(6));
+        assert_eq!(ui.take_approval(&accepted), None);
+    }
 
     #[test]
     fn labels_colors_and_layout_pick() {

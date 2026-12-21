@@ -333,6 +333,22 @@ namespace Studio.AgentBridge
             if (File.Exists(cscDll) && File.Exists(dotnet))
                 return s_compiler = new Compiler { FileName = dotnet, ArgumentPrefix = Quote(cscDll), Label = "csc (DotNetSdkRoslyn)" };
 
+            // Unity 6.5 on macOS ships the SDK inside the app bundle.
+            // Resolve only the installed Editor's SDK, never a project compiler or PATH.
+            foreach (string resources in new[] { contents, Path.Combine(contents, "Resources") })
+            {
+                string sdk = Path.Combine(resources, "Scripting", "DotNetSdk");
+                string host = Path.Combine(sdk, windows ? "dotnet.exe" : "dotnet");
+                string versions = Path.Combine(sdk, "sdk");
+                if (!File.Exists(host) || !Directory.Exists(versions)) continue;
+                foreach (string version in Directory.GetDirectories(versions).OrderByDescending(v => v, StringComparer.Ordinal))
+                {
+                    string compiler = Path.Combine(version, "Roslyn", "bincore", "csc.dll");
+                    if (File.Exists(compiler))
+                        return s_compiler = new Compiler { FileName = host, ArgumentPrefix = Quote(compiler), Label = "csc (Editor SDK)" };
+                }
+            }
+
             // Older Editors: Tools/Roslyn/csc.exe (a .NET Framework executable).
             string toolsCsc = Path.Combine(contents, "Tools", "Roslyn", "csc.exe");
             if (File.Exists(toolsCsc))

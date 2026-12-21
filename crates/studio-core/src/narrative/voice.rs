@@ -16,6 +16,8 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+pub mod preview;
+
 /// Where the studio's own "Generate voices" writes clips (agents write to their staging folder).
 pub const VOICE_DIR: &str = "Assets/_Project/Audio/Voice";
 /// Folders searched for existing clips.
@@ -40,6 +42,19 @@ pub struct ExistingClip {
 /// sidecar has no hash and is regenerated only when `regenerate_unknown`).
 pub fn index_clips(root: &Path) -> BTreeMap<String, ExistingClip> {
     let mut out: BTreeMap<String, ExistingClip> = BTreeMap::new();
+    visit_clips(root, |id, clip, has_provenance| {
+        if !has_provenance {
+            out.entry(id.to_owned()).or_insert(clip);
+        } else if !(clip.path.starts_with("_Staging/")
+            && out.get(id).is_some_and(|old| !old.path.starts_with("_Staging/")))
+        {
+            out.insert(id.to_owned(), clip);
+        }
+    });
+    out
+}
+
+fn visit_clips(root: &Path, mut visit: impl FnMut(&str, ExistingClip, bool)) {
     for r in CLIP_ROOTS {
         let dir = root.join(r);
         if !dir.is_dir() {
@@ -50,6 +65,7 @@ pub fn index_clips(root: &Path) -> BTreeMap<String, ExistingClip> {
             let Some(name) = p.file_name().and_then(|n| n.to_str()) else { continue };
             let rel = p.strip_prefix(root).unwrap_or(p).to_string_lossy().replace('\\', "/");
             if let Some(stem) = name.strip_suffix(".provenance.json") {
+                if !e.file_type().is_file() { continue; }
                 let Ok(text) = std::fs::read_to_string(p) else { continue };
                 let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
                 // localized dubs (studio-core `dubbing`) have their own index
@@ -60,22 +76,16 @@ pub fn index_clips(root: &Path) -> BTreeMap<String, ExistingClip> {
                 let clip = ["wav", "ogg", "mp3"].iter().map(|x| p.with_file_name(format!("{stem}.{x}"))).find(|c| c.is_file());
                 let Some(clip) = clip else { continue };
                 let crel = clip.strip_prefix(root).unwrap_or(&clip).to_string_lossy().replace('\\', "/");
-                // prefer accepted clips over staged ones
-                let staged = crel.starts_with("_Staging/");
-                if out.get(id).is_some_and(|c| !c.path.starts_with("_Staging/") && staged) {
-                    continue;
-                }
-                out.insert(id.to_owned(), ExistingClip { path: crel, hash: v["textHash"].as_str().map(str::to_owned) });
+                visit(id, ExistingClip { path: crel, hash: v["textHash"].as_str().map(str::to_owned) }, true);
             } else if let Some(stem) = name.strip_suffix(".wav").or_else(|| name.strip_suffix(".ogg")) {
                 // `Voice/<locale>/<id>.wav` is a dub, not the source line
                 let in_locale_dir = p.parent().and_then(|d| d.file_name()).and_then(|n| n.to_str()).is_some_and(|n| n != "voice" && n != "Voice" && crate::l10n::valid_locale(n));
                 if (rel.contains("/Voice/") || rel.contains("/voice/")) && !in_locale_dir {
-                    out.entry(stem.to_owned()).or_insert(ExistingClip { path: rel, hash: None });
+                    visit(stem, ExistingClip { path: rel, hash: None }, false);
                 }
             }
         }
     }
-    out
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

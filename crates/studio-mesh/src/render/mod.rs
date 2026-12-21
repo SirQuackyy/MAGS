@@ -8,6 +8,7 @@
 
 mod cpu;
 mod gpu;
+mod grid;
 
 use std::collections::HashMap;
 
@@ -18,6 +19,8 @@ use serde::{Deserialize, Serialize};
 use crate::anim;
 use crate::font;
 use crate::scene::Scene;
+mod levels;
+pub use levels::NamedLevels;
 
 /// Viewport parameters.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -32,8 +35,11 @@ pub struct RenderParams {
     /// Zoom factor (1 = auto-framed, 2 = twice as close).
     pub zoom: f32,
     pub wireframe: bool,
+    /// Show material and vertex factors without their embedded image.
+    pub hide_maps: bool,
     pub show_skeleton: bool,
-    /// 1 m ground grid on y = 0 plus a 1 m ruler bar.
+    /// 1 m ground grid on y = 0 plus a 1 m ruler bar. Oversized frames
+    /// keep just the ruler. Imprecise or invalid bounds omit both guides.
     pub show_grid: bool,
     pub clip: Option<usize>,
     pub time_s: f32,
@@ -52,6 +58,7 @@ impl Default for RenderParams {
             pitch_deg: 15.0,
             zoom: 1.0,
             wireframe: false,
+            hide_maps: false,
             show_skeleton: false,
             show_grid: true,
             clip: None,
@@ -69,14 +76,17 @@ impl Default for RenderParams {
 pub(crate) struct ClipVertex {
     pub pos: [f32; 4],
     pub color: [f32; 4],
+    pub uv: [f32; 2],
 }
 
 /// Everything a backend has to rasterize for one frame.
 #[derive(Debug, Default)]
 pub(crate) struct FrameGeometry {
-    /// Filled triangles, 3 vertices each, depth-tested + depth-written.
+    /// Filled triangles, 3 vertices each, opaque and masked geometry write depth.
     pub triangles: Vec<ClipVertex>,
-    /// Depth-tested lines (grid, ruler), 2 vertices each, no depth write.
+    /// Back-to-front primitive indices. Avoid one GPU draw per triangle.
+    pub translucent: Vec<usize>,
+    /// Depth-tested lines (grid, ruler), 2 vertices each, occlude transparent geometry.
     pub depth_lines: Vec<ClipVertex>,
     /// Always-on-top lines (wireframe edges), 2 vertices each.
     pub top_lines: Vec<ClipVertex>,
@@ -139,23 +149,37 @@ impl Previewer {
 
     /// Render one frame.
     pub fn render(&mut self, scene: &Scene, p: &RenderParams) -> anyhow::Result<RgbaImage> {
+        self.render_level(scene, p, None)
+    }
+
+    /// Preserve the all-geometry rest bound so a detail switch never reframes
+    /// the orbit or changes the apparent size of a simplified mesh.
+    pub fn render_level(&mut self, scene: &Scene, p: &RenderParams, level: Option<usize>) -> anyhow::Result<RgbaImage> {
+        let levels = if let Some(i) = level {
+            let set = NamedLevels::detect(scene).ok_or_else(|| anyhow::anyhow!("Missing named detail levels"))?;
+            anyhow::ensure!(i < set.triangles.len(), "Detail level unavailable");
+            Some((set, i))
+        } else {
+            None
+        };
         anyhow::ensure!(p.width > 0 && p.height > 0, "render size must be non-zero");
         let bounds = match p.frame_bounds {
             Some((a, b)) => (Vec3::from(a), Vec3::from(b)),
             None => self.rest_bounds(scene),
         };
-        let (geom, overlay) = build_frame(scene, p, bounds);
+        let (geom, overlay) = build_frame(scene, p, bounds, levels.as_ref());
+        let maps = if p.hide_maps { &[][..] } else { &scene.maps[..] };
         let mut img = match self.gpu.as_mut() {
-            Some(g) => match g.render(&geom, p) {
+            Some(g) => match g.render(&geom, p, scene) {
                 Ok(img) => img,
                 Err(e) => {
                     tracing::warn!("wgpu render failed, switching to CPU rasterizer: {e:#}");
                     self.gpu = None;
                     self.backend = "cpu".to_string();
-                    cpu::render(&geom, p)
+                    cpu::render(&geom, p, maps)
                 }
             },
-            None => cpu::render(&geom, p),
+            None => cpu::render(&geom, p, maps),
         };
         draw_overlay(&mut img, &overlay);
         Ok(img)
@@ -193,6 +217,13 @@ pub(crate) fn camera(p: &RenderParams, bounds: (Vec3, Vec3)) -> Camera {
     Camera { view_proj: proj * view, eye, forward, right, up }
 }
 
+// The render targets contain display-ready bytes. glTF vertex and material
+// colors arrive in linear space, unlike the existing display-space palette.
+fn display_channel(linear: f32) -> f32 {
+    let x = linear.clamp(0.0, 1.0);
+    if x <= 0.0031308 { 12.92 * x } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 }
+}
+
 fn material_color(name: &str, slot: usize) -> Vec3 {
     // Muted, distinguishable palette keyed by material name.
     const PALETTE: [[f32; 3]; 8] = [
@@ -227,15 +258,25 @@ pub(crate) fn project_screen(cam: &Camera, p: Vec3, w: u32, h: u32) -> Option<[f
 }
 
 /// CPU skinning + shading → clip-space geometry and overlay.
-pub(crate) fn build_frame(scene: &Scene, p: &RenderParams, bounds: (Vec3, Vec3)) -> (FrameGeometry, Overlay) {
+fn build_frame(scene: &Scene, p: &RenderParams, bounds: (Vec3, Vec3), levels: Option<&(NamedLevels, usize)>) -> (FrameGeometry, Overlay) {
     let cam = camera(p, bounds);
     let pose = anim::sample_pose(scene, p.clip, p.time_s, p.root_motion);
     let mut geom = FrameGeometry::default();
     let light = (-cam.forward + cam.up * 0.6 + cam.right * 0.35).normalize();
     let to_clip = |v: Vec3| -> [f32; 4] { (cam.view_proj * v.extend(1.0)).to_array() };
 
+    let mut maps = scene.maps.iter().take(if p.hide_maps { 0 } else { scene.maps.len() }).peekable();
     let wire_color = rgba([150, 200, 255, 255]);
     for (mi, mesh) in scene.meshes.iter().enumerate() {
+        if levels.is_some_and(|(set, level)| !set.visible(mi, *level)) {
+            if !p.wireframe {
+                // Both backends address texture slices with offsets in the
+                // original stream. Preserve slots, clipped before rasterization.
+                let offscreen = ClipVertex { pos: [2., 2., 0., 1.], color: [0.; 4], uv: [0.; 2] };
+                geom.triangles.resize(geom.triangles.len() + mesh.triangle_count() * 3, offscreen);
+            }
+            continue;
+        }
         let world = anim::skin_positions(scene, &pose, mi);
         let tri_count = mesh.indices.len() / 3;
         if p.wireframe {
@@ -250,8 +291,8 @@ pub(crate) fn build_frame(scene: &Scene, p: &RenderParams, bounds: (Vec3, Vec3))
             let (a, b, c) = (get(t[0]), get(t[1]), get(t[2]));
             if p.wireframe {
                 for (u, v) in [(a, b), (b, c), (c, a)] {
-                    geom.top_lines.push(ClipVertex { pos: to_clip(u), color: wire_color });
-                    geom.top_lines.push(ClipVertex { pos: to_clip(v), color: wire_color });
+                    geom.top_lines.push(ClipVertex { uv: [0.; 2], pos: to_clip(u), color: wire_color });
+                    geom.top_lines.push(ClipVertex { uv: [0.; 2], pos: to_clip(v), color: wire_color });
                 }
                 continue;
             }
@@ -260,58 +301,53 @@ pub(crate) fn build_frame(scene: &Scene, p: &RenderParams, bounds: (Vec3, Vec3))
             let base = colors.get(slot).copied().unwrap_or(Vec3::splat(0.75));
             let facing = n.dot(cam.eye - a) >= 0.0;
             let lambert = n.dot(light).abs();
-            let mut shade = base * (0.28 + 0.72 * lambert);
+            let mut light_level = 0.28 + 0.72 * lambert;
             if !facing {
                 // Visible back-faces (flipped normals / open meshes) render darker.
-                shade *= 0.55;
+                light_level *= 0.55;
             }
-            let col = shade.min(Vec3::ONE).extend(1.0).to_array();
-            for v in [a, b, c] {
-                geom.triangles.push(ClipVertex { pos: to_clip(v), color: col });
+            let fallback = (base * light_level).min(Vec3::ONE);
+            let start = geom.triangles.len();
+            while maps.peek().is_some_and(|map| map.range.end <= start) { maps.next(); }
+            let map = maps.peek().filter(|m| m.range.contains(&start));
+            for (&index, v) in t.iter().zip([a, b, c]) {
+                let i = index as usize;
+                let linear = mesh.preview_colors.get(i).copied().flatten();
+                let (rgb, uv, alpha) = if let Some(map) = map {
+                    let local = i.checked_sub(map.base);
+                    let uv = local.and_then(|j| map.coords.get(j)).copied().unwrap_or_default();
+                    let alpha = local.and_then(|j| map.vertex_alpha.get(j)).copied().unwrap_or(1.);
+                    (Vec3::from(linear.unwrap_or([1.0; 3])) * light_level, uv, alpha * map.factor)
+                } else {
+                    (linear.map(|c| Vec3::from(c.map(|value| display_channel(value * light_level))))
+                        .unwrap_or(fallback), [0.; 2], 1.)
+                };
+                geom.triangles.push(ClipVertex { pos: to_clip(v), color: rgb.extend(alpha).to_array(), uv });
             }
         }
     }
 
+    // Clip w is positive eye-space distance for our perspective camera.
+    // Sort only the transparent slices, leaving opaque/masked depth and UV ranges
+    // intact. Intersecting primitives still need inspection in the target engine.
+    if !p.wireframe && !p.hide_maps {
+        let mut order = Vec::new();
+        for (index, map) in scene.maps.iter().enumerate().filter(|(_, m)| m.blend) {
+            let Some(vertices) = geom.triangles.get_mut(map.range.clone()) else { continue };
+            let triangles = vertices.as_chunks_mut::<3>().0;
+            let depth = |tri: &[ClipVertex; 3]| tri[0].pos[3] + tri[1].pos[3] + tri[2].pos[3];
+            triangles.sort_unstable_by(|a, b| depth(b).total_cmp(&depth(a)));
+            if let (Some(first), Some(last)) = (triangles.first(), triangles.last()) {
+                order.push((index, depth(first) + depth(last)));
+            }
+        }
+        order.sort_by(|a, b| b.1.total_cmp(&a.1));
+        geom.translucent = order.into_iter().map(|(index, _)| index).collect();
+    }
+
     let mut overlay = Overlay::default();
     if p.show_grid {
-        let (bmin, bmax) = bounds;
-        let ext_min = (bmin.min(Vec3::splat(-2.0)) - Vec3::ONE).floor();
-        let ext_max = (bmax.max(Vec3::splat(2.0)) + Vec3::ONE).ceil();
-        let grid = rgba([90, 94, 104, 255]);
-        let x_axis = rgba([170, 80, 80, 255]);
-        let z_axis = rgba([80, 110, 190, 255]);
-        let mut x = ext_min.x;
-        while x <= ext_max.x + 1e-3 {
-            let col = if x.abs() < 1e-3 { z_axis } else { grid };
-            geom.depth_lines.push(ClipVertex { pos: to_clip(Vec3::new(x, 0.0, ext_min.z)), color: col });
-            geom.depth_lines.push(ClipVertex { pos: to_clip(Vec3::new(x, 0.0, ext_max.z)), color: col });
-            x += 1.0;
-        }
-        let mut z = ext_min.z;
-        while z <= ext_max.z + 1e-3 {
-            let col = if z.abs() < 1e-3 { x_axis } else { grid };
-            geom.depth_lines.push(ClipVertex { pos: to_clip(Vec3::new(ext_min.x, 0.0, z)), color: col });
-            geom.depth_lines.push(ClipVertex { pos: to_clip(Vec3::new(ext_max.x, 0.0, z)), color: col });
-            z += 1.0;
-        }
-        // 1 m ruler beside the asset with 10 cm ticks.
-        let size = (bmax - bmin).max_element().max(0.1);
-        let rx = bmax.x + (0.15 * size).max(0.1);
-        let rz = (bmin.z + bmax.z) * 0.5;
-        let ruler = rgba([235, 200, 80, 255]);
-        let push = |g: &mut FrameGeometry, a: Vec3, b: Vec3| {
-            g.depth_lines.push(ClipVertex { pos: to_clip(a), color: ruler });
-            g.depth_lines.push(ClipVertex { pos: to_clip(b), color: ruler });
-        };
-        push(&mut geom, Vec3::new(rx, 0.0, rz), Vec3::new(rx, 1.0, rz));
-        for i in 0..=10 {
-            let y = i as f32 * 0.1;
-            let half = if i % 5 == 0 { 0.06 } else { 0.03 };
-            push(&mut geom, Vec3::new(rx - half, y, rz), Vec3::new(rx + half, y, rz));
-        }
-        if let Some(s) = project_screen(&cam, Vec3::new(rx, 1.0, rz), p.width, p.height) {
-            overlay.labels.push(([s[0] + 4.0, s[1] - 4.0], "1M".to_string(), [235, 200, 80, 255]));
-        }
+        grid::append(&mut geom, &mut overlay, &cam, p, bounds);
     }
 
     if p.show_skeleton {

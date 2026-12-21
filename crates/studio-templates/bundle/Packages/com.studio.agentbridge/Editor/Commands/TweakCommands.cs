@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Studio.Tweaks;
@@ -132,6 +134,7 @@ namespace Studio.AgentBridge
             return new JObject
             {
                 ["playing"] = playing,
+                ["editScope"] = EditorApplication.isPlayingOrWillChangePlaymode == playing ? Bridge.Epoch : null,
                 ["targets"] = targets,
                 ["truncated"] = truncated,
                 ["prefabsScanned"] = prefabsScanned,
@@ -188,6 +191,12 @@ namespace Studio.AgentBridge
             Description = "Set [Tweakable] fields: {target, field, value} or {changes:[...]}. Play Mode: live, captured for the keep/discard prompt when play ends. Edit Mode: Undo + dirty.")]
         public static object Set(JObject args)
         {
+            if (args.TryGetValue("expectedScope", out JToken scope) &&
+                (scope.Type != JTokenType.String ||
+                 !String.Equals((string)scope, Bridge.Epoch, StringComparison.Ordinal) ||
+                 EditorApplication.isPlayingOrWillChangePlaymode != EditorApplication.isPlaying))
+                throw new CliException("The Tweak session changed. Refresh the fields before editing.");
+
             JArray changes = Changes(args);
             bool playing = EditorApplication.isPlaying;
             bool save = CliArgs.Bool(args, "save", false) && !playing;
@@ -225,10 +234,13 @@ namespace Studio.AgentBridge
             Description = "Changes captured when Play Mode ended (value now vs original), waiting for the studio's keep/discard decision.")]
         public static object Pending(JObject args)
         {
+            string reviewToken = TweakSession.ReviewToken;
             return new JObject
             {
                 ["playing"] = EditorApplication.isPlaying,
-                ["pending"] = TweakSession.Pending,
+                ["pending"] = TweakSession.DescribePending(),
+                ["reviewScope"] = reviewToken != null ? Bridge.Epoch : null,
+                ["reviewToken"] = reviewToken,
                 ["touched"] = TweakSession.TouchedCount,
                 ["capturedUtcMs"] = TweakSession.CapturedUtcMs,
             };
@@ -240,6 +252,18 @@ namespace Studio.AgentBridge
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode)
                 throw new CliException("tweak_persist runs in Edit Mode only — exit Play Mode first");
+            if (args.ContainsKey("reviewToken") || args.ContainsKey("reviewScope"))
+            {
+                string token = TweakSession.ReviewToken;
+                if (PrefabStageUtility.GetCurrentPrefabStage() != null ||
+                    (string)args["reviewScope"] != Bridge.Epoch ||
+                    token == null || (string)args["reviewToken"] != token)
+                    throw new CliException("The Play Mode review changed. Inspect the current capture.");
+                if (!args.ContainsKey("discard"))
+                    return ApplyReview(args);
+                if (args.Properties().Any(p => p.Name != "reviewScope" && p.Name != "reviewToken" && p.Name != "discard"))
+                    throw new CliException("Discard needs only the exact reviewed changes.");
+            }
             var keep = new HashSet<string>(CliArgs.StrArray(args, "keep") ?? new string[0], StringComparer.Ordinal);
             var discard = new HashSet<string>(CliArgs.StrArray(args, "discard") ?? new string[0], StringComparer.Ordinal);
             bool discardRest = CliArgs.Bool(args, "discardRest", false);
@@ -315,6 +339,76 @@ namespace Studio.AgentBridge
             }
         }
 
+        static JObject ApplyReview(JObject args)
+        {
+            if (args.Properties().Any(p => p.Name != "reviewScope" && p.Name != "reviewToken" && p.Name != "keep"))
+                throw new CliException("Choose only entries from the reviewed scene capture.");
+            string[] ids = CliArgs.StrArray(args, "keep") ?? Array.Empty<string>();
+            var selection = new HashSet<string>(ids, StringComparer.Ordinal);
+            if (ids.Length == 0 || ids.Length > MaxChanges || selection.Count != ids.Length)
+                throw new CliException("Choose between 1 and 200 distinct changes to keep.");
+
+            var prepared = new List<(JObject row, Component component)>();
+            foreach (JObject row in TweakSession.Pending.OfType<JObject>())
+            {
+                if (!selection.Remove((string)row["id"])) continue;
+                if (!TweakSession.CanReview(row))
+                    throw new CliException("This field has no saved target in the current Play capture.");
+                TweakTarget target = TweakTarget.From(row["target"]);
+                var component = TweakSession.ReviewTarget(row, target);
+                if (!component || (component.gameObject.hideFlags & HideFlags.NotEditable) != 0 ||
+                    (component.hideFlags & HideFlags.NotEditable) != 0)
+                    throw new CliException("The reviewed component moved, was removed or is read-only.");
+
+                var field = TweakIndex.Find(component.GetType(), (string)row["field"]);
+                using (var serialized = new SerializedObject(component))
+                {
+                    var property = field != null ? serialized.FindProperty(field.Field.Name) : null;
+                    string kind = property != null ? TweakValues.KindOf(property) : null;
+                    if (kind != (string)row["kind"] || kind == null ||
+                        !JToken.DeepEquals(TweakValues.Read(property, kind), row["reviewOriginal"]) ||
+                        !JToken.DeepEquals(TweakValues.Clamp(row["value"], kind, field.Attr, property), row["value"]))
+                        throw new CliException("A reviewed field or its original value changed. No fields were applied.");
+                }
+                prepared.Add((row, component));
+            }
+            if (selection.Count != 0)
+                throw new CliException("One or more selected changes are no longer in the capture.");
+
+            Undo.FlushUndoRecordObjects();
+            Undo.IncrementCurrentGroup();
+            int group = Undo.GetCurrentGroup();
+            Undo.SetCurrentGroupName("Keep Play Mode Tweaks");
+            try
+            {
+                using (var context = new PersistContext(openScenes: false))
+                {
+                    foreach (var change in prepared)
+                    {
+                        JObject row = change.row;
+                        if (!change.component)
+                            throw new CliException("The reviewed component became unavailable.");
+                        Apply(new JObject { ["target"] = row["target"], ["field"] = row["field"], ["value"] = row["value"] },
+                            false, context, change.component);
+                    }
+                }
+                Undo.FlushUndoRecordObjects();
+                Undo.CollapseUndoOperations(group);
+                TweakSession.Remove(ids);
+            }
+            catch
+            {
+                Undo.RevertAllDownToGroup(group);
+                throw;
+            }
+            return new JObject
+            {
+                ["kept"] = new JArray(ids),
+                ["pending"] = TweakSession.PendingCount,
+                ["saved"] = false,
+            };
+        }
+
         static JArray Changes(JObject args)
         {
             JArray changes = args["changes"] as JArray;
@@ -340,13 +434,13 @@ namespace Studio.AgentBridge
         }
 
         /// <summary>Apply one {target, field, value}; returns {key, field, value} with the value read back.</summary>
-        static JObject Apply(JObject change, bool playing, PersistContext ctx)
+        static JObject Apply(JObject change, bool playing, PersistContext ctx, UnityEngine.Object reviewed = null)
         {
             if (change == null) throw new CliException("each change must be an object {target, field, value}");
             TweakTarget target = TweakTarget.From(change["target"]);
             string field = CliArgs.RequireStr(change, "field");
             if (!change.ContainsKey("value")) throw new CliException("change for '" + field + "' has no value");
-            UnityEngine.Object obj = ctx.Resolve(target, playing);
+            UnityEngine.Object obj = reviewed ?? ctx.Resolve(target, playing);
             TweakFieldInfo fi = TweakIndex.Find(obj.GetType(), field);
             if (fi == null)
             {
@@ -363,7 +457,7 @@ namespace Studio.AgentBridge
                 SerializedValueUtil.Assign(p, value, NoReferences);
                 if (playing)
                 {
-                    TweakSession.Touch(target, fi, kind, TweakTargets.Label(target, obj), before);
+                    TweakSession.Touch(target, fi, kind, TweakTargets.Label(target, obj), before, obj);
                     so.ApplyModifiedPropertiesWithoutUndo();
                 }
                 else
@@ -1011,7 +1105,7 @@ namespace Studio.AgentBridge
         static string Id(TweakTarget t, string field) => t.Key + "#" + field;
 
         /// <summary>First change of a field while playing: remember where it came from.</summary>
-        public static void Touch(TweakTarget t, TweakFieldInfo fi, string kind, string label, JToken original)
+        public static void Touch(TweakTarget t, TweakFieldInfo fi, string kind, string label, JToken original, UnityEngine.Object obj)
         {
             string id = Id(t, fi.Field.Name);
             if (Touched.OfType<JObject>().Any(o => (string)o["id"] == id)) return;
@@ -1023,12 +1117,67 @@ namespace Studio.AgentBridge
                 ["label"] = label + " · " + (string.IsNullOrEmpty(fi.Attr.Label) ? ObjectNames.NicifyVariableName(fi.Field.Name) : fi.Attr.Label),
                 ["kind"] = kind,
                 ["original"] = original,
+                ["reviewObject"] = t.Kind == "scene" && NotPersistableReason(t) == null ? PerfCommands.ObjectId(obj) : null,
             });
             Save();
         }
 
+        static string ReviewCapture => (string)State["reviewCapture"];
+
+        public static string ReviewToken
+        {
+            get
+            {
+                if (EditorApplication.isPlaying || EditorApplication.isPlayingOrWillChangePlaymode ||
+                    ReviewCapture == null || Pending.Count == 0) return null;
+                using (var hash = SHA256.Create())
+                    return Convert.ToBase64String(hash.ComputeHash(Encoding.UTF8.GetBytes(
+                        ReviewCapture + "\n" + Pending.ToString(Formatting.None))));
+            }
+        }
+
+        public static bool CanReview(JObject entry) =>
+            ReviewCapture != null && (string)entry["reviewCapture"] == ReviewCapture &&
+            entry["reviewObject"]?.Type == JTokenType.String && JUtil.Bool(entry["persistable"], false) &&
+            !JUtil.IsNull(entry["value"]) && !JUtil.IsNull(entry["reviewOriginal"]) &&
+            !JToken.DeepEquals(entry["reviewOriginal"], entry["value"]);
+
+        public static JArray DescribePending()
+        {
+            var rows = (JArray)Pending.DeepClone();
+            foreach (JObject row in rows.OfType<JObject>())
+            {
+                bool reviewable = CanReview(row);
+                if (reviewable && !ReviewTarget(row, TweakTarget.From(row["target"])))
+                {
+                    row["reviewReason"] = "The saved scene component is unavailable.";
+                    reviewable = false;
+                }
+                row["reviewable"] = reviewable;
+            }
+            return rows;
+        }
+
+        public static Component ReviewTarget(JObject entry, TweakTarget target)
+        {
+            if (target.Kind != "scene" || NotPersistableReason(target) != null ||
+                !GlobalObjectId.TryParse((string)entry["reviewObject"], out var id) ||
+                id.identifierType != 2 || id.targetObjectId == 0 ||
+                AssetDatabase.AssetPathToGUID(target.Path) != id.assetGUID.ToString())
+                return null;
+            var component = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(id) as Component;
+            return component && component.gameObject.scene.path == target.Path &&
+                component.GetType().FullName == target.Component && GlobalObjectId.GetGlobalObjectIdSlow(component).Equals(id)
+                ? component : null;
+        }
+
         static void OnPlayModeChanged(PlayModeStateChange change)
         {
+            if (change == PlayModeStateChange.ExitingEditMode && ReviewCapture != null)
+            {
+                State.Remove("reviewCapture");
+                Save();
+            }
             if (change == PlayModeStateChange.ExitingPlayMode) Capture();
         }
 
@@ -1036,6 +1185,7 @@ namespace Studio.AgentBridge
         static void Capture()
         {
             if (Touched.Count == 0) return;
+            string capture = Guid.NewGuid().ToString("N");
             using (var ctx = new PersistContext(openScenes: false))
             {
                 foreach (JObject touched in Touched.OfType<JObject>().ToList())
@@ -1045,7 +1195,9 @@ namespace Studio.AgentBridge
                     try
                     {
                         TweakTarget t = TweakTarget.From(touched["target"]);
-                        UnityEngine.Object obj = ctx.Resolve(t, playing: true);
+                        UnityEngine.Object obj = entry["reviewObject"]?.Type == JTokenType.String
+                            ? ReviewTarget(entry, t) ?? throw new CliException("The original component is unavailable.")
+                            : ctx.Resolve(t, playing: true);
                         using (var so = new SerializedObject(obj))
                         {
                             SerializedProperty p = so.FindProperty((string)touched["field"]);
@@ -1061,7 +1213,9 @@ namespace Studio.AgentBridge
                         entry["persistable"] = false;
                         entry["reason"] = "could not read the value at the end of Play Mode: " + e.Message;
                     }
-                    // a newer capture of the same field replaces the old one but keeps the first original
+                    entry["reviewCapture"] = capture;
+                    entry["reviewOriginal"] = entry["original"]?.DeepClone();
+                    // Legacy keep/discard retains its earliest original across runs.
                     JObject old = Pending.OfType<JObject>().FirstOrDefault(o => (string)o["id"] == id);
                     if (old != null)
                     {
@@ -1073,6 +1227,7 @@ namespace Studio.AgentBridge
             }
             Touched.Clear();
             State["capturedUtcMs"] = Bridge.UtcNowMs();
+            State["reviewCapture"] = capture;
             Save();
         }
 

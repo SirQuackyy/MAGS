@@ -281,7 +281,7 @@ pub fn guide(t: Tab) -> Guide {
         Tab::Review => Steps(&[
             "Assets the agents made wait here (the Tier-2 gate) with previews and automated checks.",
             "Accept imports them into the project; Reject or Send back with feedback.",
-            "Accept all passing approves everything that passed the checks.",
+            "Bulk acceptance covers passing submissions awaiting their first decision.",
         ]),
         Tab::Forge => Steps(&[
             "Pick what to make (character, prop, sprite, sound…) and describe it.",

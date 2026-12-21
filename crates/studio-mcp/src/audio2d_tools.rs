@@ -16,7 +16,8 @@
 use crate::Ctx;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
+use studio_core::tool_preview;
 use studio_core::anim2d::{self, Anim2dSpec};
 use studio_core::surface_audio::{self as sa, GenSource, SurfaceEvent};
 use studio_core::Role;
@@ -402,6 +403,16 @@ async fn sprite_frames_generate(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
                 ctx.write_path(&format!("{}/.probe", anim2d::frames_dir_rel(&spec.name, act)))?;
             }
             ctx.write_path(&anim2d::raw_rel(&spec.name, "probe", 0))?;
+            let frame_count: usize = spec.actions.iter().filter(|action| actions.contains(&action.name))
+                .map(|action| action.frames as usize).sum();
+            let snapshot = (frame_count <= tool_preview::MAX_ANIMATION_PREVIEW_FRAMES && ctx.idea.is_some())
+                .then(|| tempfile::Builder::new().prefix("mags-animation-frames-").tempdir())
+                .transpose()
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, "Could not prepare the animation frame preview");
+                    None
+                });
+            let snapshot_path = snapshot.as_ref().map(|dir| dir.path().to_owned());
             let mut reports = vec![];
             if action == "run" {
                 let max = a.get("maxImages").and_then(Value::as_u64).context("run spends money: call plan, report the image count, then pass maxImages ≥ plan.images")? as usize;
@@ -414,15 +425,50 @@ async fn sprite_frames_generate(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
                 let quality = s(&a, "quality").unwrap_or("medium").to_owned();
                 for act in &actions {
                     let (root, sp, act2, k, m, q, h) = (ctx.worktree.clone(), spec.clone(), act.clone(), key.clone(), model.clone(), quality.clone(), hints.clone());
-                    reports.push(blocking(move || anim2d::generate_action(&root, &sp, &act2, &k, &m, &q, h.as_ref())).await?);
+                    let snapshot = snapshot_path.clone();
+                    reports.push(blocking(move || {
+                        anim2d::generate_action(&root, &sp, &act2, &k, &m, &q, h.as_ref(), snapshot.as_deref())
+                    }).await?);
                 }
             } else {
                 for act in &actions {
                     let (root, sp, act2) = (ctx.worktree.clone(), spec.clone(), act.clone());
-                    reports.push(blocking(move || anim2d::reprocess(&root, &sp, &act2)).await?);
+                    let snapshot = snapshot_path.clone();
+                    reports.push(blocking(move || {
+                        anim2d::reprocess(&root, &sp, &act2, snapshot.as_deref())
+                    }).await?);
                 }
             }
-            let mut out = json!({"reports": reports, "next": "check the onion skin; then spritesheet_pack {name} and submit the sheet for review"});
+            let preview = match (snapshot, ctx.idea.as_deref()) {
+                (Some(snapshot), Some(idea)) if reports.iter().all(|report| report.snapshot_ready) => {
+                    let idea = idea.to_owned();
+                    let project = ctx.project.clone();
+                    let worktree = ctx.worktree.clone();
+                    let role = ctx.role;
+                    let paths: Vec<String> = reports.iter().flat_map(|report| &report.frames)
+                        .filter_map(|frame| Path::new(frame).file_name()?.to_str().map(str::to_owned)).collect();
+                    blocking(move || {
+                        let paths: Vec<_> = paths.iter().map(String::as_str).collect();
+                        tool_preview::write_animation_frames(&project, &worktree, &idea, role, snapshot.path(), &paths)
+                    }).await.map_err(|error| {
+                        tracing::warn!(%error, "Could not save the animation frame preview");
+                    }).ok()
+                }
+                _ => None,
+            };
+            let mut out = json!({"reports": reports, "next": "Inspect the processed frames, then pack a sheet for review."});
+            if let Some(preview) = preview {
+                out["previewReceipt"] = json!(preview);
+            } else {
+                let reason = if ctx.idea.is_none() {
+                    "Open a managed workflow to save an interactive preview."
+                } else if frame_count > tool_preview::MAX_ANIMATION_PREVIEW_FRAMES {
+                    "A saved preview supports up to 64 frames. Select fewer actions to inspect."
+                } else {
+                    "The interactive preview could not be saved."
+                };
+                out["previewStatus"] = json!(format!("Processed frames are on disk. {reason}"));
+            }
             if let Some(p) = actions.first().and_then(|act| onion_preview(&ctx, &spec, act)) {
                 out["__image"] = json!(p);
             }
@@ -434,10 +480,36 @@ async fn sprite_frames_generate(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
 
 async fn spritesheet_pack(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
     let spec = spec_entry(&ctx, s(&a, "name").context("name is required")?)?;
-    let (_, rel) = ctx.staging_dir("")?;
-    let root = ctx.worktree.clone();
-    let (rep, doc) = blocking(move || anim2d::pack_sheet(&root, &spec, &rel)).await?;
-    Ok(json!({"report": rep, "animations": doc.animations.iter().map(|x| json!({"name": x.name, "frames": x.frames.len(), "fps": x.fps, "loop": x.looping})).collect::<Vec<_>>(), "next": "submit_for_review the sheet PNG (keep the .json next to it); after acceptance run spritesheet_import"}))
+    anyhow::ensure!(anim2d::valid_name(&spec.name), "Invalid animation sheet name");
+    let (staging, rel) = ctx.staging_dir("")?;
+    blocking(move || {
+        let (sheet, _) = ctx.write_path(&format!("{rel}/{}_sheet.png", spec.name))?;
+        let (manifest, _) = ctx.write_path(&format!("{rel}/{}_sheet.json", spec.name))?;
+        std::fs::create_dir_all(&staging)?;
+        let scratch = tempfile::Builder::new().prefix(".pack-").tempdir_in(staging)?;
+        let (rep, doc) = anim2d::pack_sheet_to(&ctx.worktree, &spec, scratch.path(), &rel)?;
+        let receipt = studio_core::tool_preview::write_animation_sheet(
+            &ctx.project, &ctx.worktree, ctx.idea.as_deref().context("Missing workflow")?,
+            ctx.role, scratch.path(), &rep.sheet,
+        );
+        std::fs::rename(scratch.path().join(&rep.sheet), &sheet)?;
+        std::fs::rename(scratch.path().join(&rep.json), &manifest)?;
+        let mut result = json!({
+            "report": rep,
+            "animations": doc.animations.iter().map(|clip| json!({
+                "name": clip.name, "frames": clip.frames.len(), "fps": clip.fps, "loop": clip.looping,
+            })).collect::<Vec<_>>(),
+            "next": "Review the packed animation. Submit the sheet PNG with its JSON beside it, then use spritesheet_import after approval.",
+        });
+        match receipt {
+            Ok(receipt) => result["previewReceipt"] = json!(receipt),
+            Err(error) => {
+                tracing::warn!(%error, "Could not record animation sheet preview");
+                result["previewStatus"] = json!("Exact saved preview unavailable. The sheet was packed.");
+            }
+        }
+        Ok(result)
+    }).await
 }
 
 async fn spritesheet_import(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
@@ -584,6 +656,11 @@ mod tests {
     async fn anim2d_set_flow_without_network() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
+        let git = |args: &[&str]| studio_core::worktree::git(root, args).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "commit", "--allow-empty", "-qm", "Baseline"]);
+        let baseline = git(&["rev-parse", "HEAD"]);
         std::fs::create_dir_all(root.join("_Staging/i1/sprites")).unwrap();
         let mut base = image::RgbaImage::new(16, 16);
         for y in 3..13 {
@@ -612,9 +689,112 @@ mod tests {
         let rep = sprite_frames_generate(ui.clone(), json!({"action": "reprocess", "name": "Fox"})).await.unwrap();
         assert_eq!(rep["reports"][0]["frames"].as_array().unwrap().len(), 8);
         assert!(rep.get("__image").is_some(), "onion-skin preview attached");
+        let preview = tool_preview::Reference::parse(rep["previewReceipt"].clone()).unwrap();
+        assert_eq!(preview.kind(), tool_preview::Kind::AnimationFrames);
+        assert_eq!(preview.kind().submission_kind(Role::UiDesign2d), None);
+        let assets = preview.resolve(root, root, "i1", Role::UiDesign2d).unwrap();
+        let frames = rep["reports"][0]["frames"].as_array().unwrap();
+        assert_eq!(assets.len(), frames.len());
+        for (asset, path) in assets.iter().zip(frames) {
+            let source = root.join(path.as_str().unwrap());
+            let saved = root.join(&asset.relative);
+            assert_eq!(std::fs::read(&saved).unwrap(), std::fs::read(&source).unwrap());
+            assert_eq!(studio_core::review::sha256_file(&saved).unwrap(), asset.sha256);
+        }
+        assert!(preview.resolve(root, root, "i1", Role::AnimationRigging).is_err());
+        let first = root.join(frames[0].as_str().unwrap());
+        let bytes = std::fs::read(&first).unwrap();
+        std::fs::write(&first, b"replaced working image").unwrap();
+        assert_eq!(std::fs::read(root.join(&assets[0].relative)).unwrap(), bytes);
+        std::fs::write(&first, bytes).unwrap();
         let packed = spritesheet_pack(ui.clone(), json!({"name": "Fox"})).await.unwrap();
         assert_eq!(packed["report"]["sheet"], "_Staging/i1/sprites/Fox_sheet.png");
-        assert!(root.join("_Staging/i1/sprites/Fox_sheet.json").is_file());
+        let staged = std::fs::read(root.join("_Staging/i1/sprites/Fox_sheet.json")).unwrap();
+        let receipt: studio_core::tool_preview::Reference =
+            serde_json::from_value(packed["previewReceipt"].clone()).unwrap();
+        let capture = packed["previewReceipt"]["capture"].as_str().unwrap();
+        let cached = root.join(".gamedev-studio/previews/i1/animation-sheets/pack")
+            .join(capture).join("atlas-layout.json");
+        let verified = receipt.atlas_layout(root, root, "i1", Role::UiDesign2d)
+            .unwrap().unwrap().animation_sheet.unwrap();
+        assert_eq!(verified.frames.len(), 8);
+        assert_eq!(verified.animations[0].fps, 12.0);
+        assert_eq!(std::fs::read(&cached).unwrap(), staged);
+        assert!(receipt.atlas_layout(root, root, "i1", Role::AnimationRigging).is_err());
+        let mut changed = staged.clone();
+        changed[0] = b' ';
+        std::fs::write(&cached, changed).unwrap();
+        assert!(receipt.atlas_layout(root, root, "i1", Role::UiDesign2d).is_err());
+        assert_eq!(std::fs::read(root.join("_Staging/i1/sprites/Fox_sheet.json")).unwrap(), staged);
+        let idea = ui.db.create_idea("Review Fox", "Fixture", "feature", None).unwrap();
+        let roles = [
+            (Role::UiDesign2d, "sprite", "fox-sprite"),
+            (Role::AnimationRigging, "animation", "fox-animation"),
+        ];
+        let assets = roles.map(|(_, kind, id)| json!({
+            "id":id, "kind":kind, "name":id, "description":"Fox", "budget":"", "clips":["walk"],
+        }));
+        let tasks = roles.map(|(role, _, id)| json!({
+            "id":id, "role":role, "title":id, "detail":"Pack sheet", "deps":[],
+            "consumesAssets":[], "producesAssets":[id],
+        }));
+        let bp = serde_json::from_value(json!({
+            "title":"Review Fox", "summary":"Fixture", "activatedAgents":[Role::UiDesign2d, Role::AnimationRigging],
+            "architecture":{"modules":[],"eventChannels":[],"saveDataImpact":"","integrationPoints":[]},
+            "assets":assets, "tasks":tasks, "testPlan":[], "risks":[],
+            "scope":{"scripts":0,"models":0,"animations":1,"uiScreens":0,"sfx":0},
+        })).unwrap();
+        ui.db.set_blueprint(&idea, &bp).unwrap();
+        ui.db.set_gate(&idea, studio_core::blueprint::GateState::Approved).unwrap();
+        for (role, kind, asset) in roles {
+            let producer = ctx(root, role, Some(&idea));
+            let output = spritesheet_pack(producer.clone(), json!({"name":"Fox"})).await.unwrap();
+            let sheet_path = output["report"]["sheet"].as_str().unwrap();
+            let staged_json = root.join(sheet_path).with_extension("json");
+            let original = std::fs::read(&staged_json).unwrap();
+            let args = json!({"path":sheet_path,"kind":kind,"assetId":asset,
+                "spritePreview":{"receipt":output["previewReceipt"],"index":0}});
+            let mut stale = original.clone();
+            stale[0] = b' ';
+            std::fs::write(&staged_json, stale).unwrap();
+            assert!(crate::gate::submit(producer.clone(), args.clone()).await.unwrap_err()
+                .to_string().contains("Recorded atlas manifest changed"));
+            std::fs::write(&staged_json, original).unwrap();
+            let submitted = crate::gate::submit(producer.clone(), args.clone()).await.unwrap();
+            assert_eq!(submitted["queued"], true, "{submitted}");
+            let id = submitted["reviewItemId"].as_i64().unwrap();
+            let row = producer.db.review_item(id).unwrap().unwrap();
+            assert_eq!(row.status, studio_core::db::ReviewStatus::Pending);
+            assert_eq!(row.role, role);
+            assert_eq!(studio_core::review::included_files(&row).unwrap()[0].name, "Fox_sheet.json");
+            let layout = studio_core::tool_preview::review_atlas(root, &row).unwrap().unwrap();
+            assert_eq!(layout.animation_sheet.unwrap().animations[0].frames.len(), 8);
+            let retry = crate::gate::submit(producer.clone(), args).await.unwrap();
+            assert_eq!(retry["reviewItemId"], id);
+            let inputs = |revision, controller| {
+                studio_core::review::forge::reviewed_role_sheet_inputs(root, &producer.db, id, revision, controller)
+            };
+            assert!(inputs(row.revision, false).unwrap_err().to_string().contains("Accept the sheet"));
+            let (approved, destination) = studio_core::review::accept(&producer.db, id).unwrap();
+            assert!(inputs(approved.revision + 1, false).is_err());
+            let plan = inputs(approved.revision, true).unwrap();
+            assert_eq!(plan["sheet"], destination);
+            assert_eq!(plan["sheetSha256"], approved.sha256);
+            assert_eq!(plan["controller"], true);
+            let manifest = root.join(plan["manifest"].as_str().unwrap());
+            let exact = std::fs::read(&manifest).unwrap();
+            assert_eq!(plan["manifestSha256"], studio_core::review::forge::digest(&exact));
+            let mut changed = exact.clone();
+            changed[0] = b' ';
+            std::fs::write(&manifest, changed).unwrap();
+            assert!(inputs(approved.revision, false).unwrap_err().to_string().contains("sheet files changed"));
+            std::fs::write(&manifest, exact).unwrap();
+            git(&["switch", "-qc", &format!("split-{id}"), baseline.trim()]);
+            assert!(inputs(approved.revision, false).unwrap_err().to_string().contains("Integrate the exact role approval commit"));
+            git(&["switch", "-q", "main"]);
+            assert!(inputs(approved.revision, false).is_ok());
+        }
+        assert_eq!(ui.db.review_items(None).unwrap().len(), 2);
         // other roles only read
         let orch = ctx(root, Role::Orchestrator, None);
         assert!(sprite_frames_generate(orch.clone(), json!({"action": "list"})).await.is_ok());

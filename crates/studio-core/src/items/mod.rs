@@ -614,6 +614,107 @@ pub fn upsert(file_text: Option<&str>, kind: EntryKind, entry: &serde_json::Valu
     f.to_toml()
 }
 
+/// Apply reviewed loot weights only if the table still matches the designer's preview.
+pub fn save_loot_weights(
+    project: &Path,
+    file: &str,
+    expected: &LootTable,
+    weights: &BTreeMap<usize, f64>,
+) -> Result<()> {
+    use anyhow::ensure;
+    use std::io::Write;
+
+    ensure!(!weights.is_empty(), "No loot weights have changed");
+    let (path, relative) = crate::guard::resolve_in_root(project, file)?;
+    let design_dir = crate::guard::dunce_canonical(project).join(ITEMS_DIR);
+    ensure!(
+        relative == file
+            && path.parent() == Some(design_dir.as_path())
+            && path.symlink_metadata()?.is_file()
+            && crate::guard::normalize_canonical_path(path.canonicalize()?) == path,
+        "Loot table must live in a regular Design/items file"
+    );
+
+    let verify_table = || -> Result<()> {
+        let current = ItemsDb::load(project)?.context("The item design no longer exists")?;
+        let mut matches = current.loot.iter().filter(|table| table.id == expected.id);
+        ensure!(
+            matches.next() == Some(expected)
+                && matches.next().is_none()
+                && current.origin.get(&format!("table:{}", expected.id)).map(String::as_str) == Some(file),
+            "The loot table changed or moved. Discard the draft and re-check the design before editing."
+        );
+        Ok(())
+    };
+
+    let before = std::fs::read_to_string(&path)?;
+    verify_table()?;
+    let after = edit_loot_weight_fields(&before, expected, weights)?;
+    let mut temp = tempfile::NamedTempFile::new_in(path.parent().context("Missing design folder")?)?;
+    temp.as_file().set_permissions(path.metadata()?.permissions())?;
+    temp.write_all(after.as_bytes())?;
+    temp.as_file().sync_all()?;
+    verify_table()?;
+    ensure!(
+        path.symlink_metadata()?.is_file()
+            && crate::guard::normalize_canonical_path(path.canonicalize()?) == path
+            && std::fs::read_to_string(&path)? == before,
+        "The design file changed while saving. Retry after re-checking the design."
+    );
+    temp.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
+/// Patch the numeric tokens in place, preserving comments and unrelated presentation.
+fn edit_loot_weight_fields(
+    source: &str,
+    expected: &LootTable,
+    weights: &BTreeMap<usize, f64>,
+) -> Result<String> {
+    use anyhow::ensure;
+    use toml::Spanned;
+
+    #[derive(Deserialize)]
+    struct WeightEntry {
+        weight: Spanned<f64>,
+    }
+    #[derive(Deserialize)]
+    struct WeightTable {
+        id: String,
+        #[serde(default)]
+        entries: Vec<WeightEntry>,
+    }
+    #[derive(Deserialize)]
+    struct WeightFile {
+        loot: Vec<WeightTable>,
+    }
+
+    let source_tables = ItemsFile::parse(source)?.loot;
+    let mut exact_tables = source_tables.iter().filter(|table| table.id == expected.id);
+    ensure!(
+        exact_tables.next() == Some(expected) && exact_tables.next().is_none(),
+        "The reviewed loot table changed."
+    );
+    let parsed: WeightFile = toml::from_str(source)?;
+    let table = parsed.loot.iter().find(|t| t.id == expected.id).context("Loot table no longer exists")?;
+    let mut edits = Vec::with_capacity(weights.len());
+    for (&index, &weight) in weights {
+        ensure!(weight.is_finite() && weight >= 0., "Loot weights must be finite and nonnegative");
+        let span = table.entries.get(index).context("Loot entry no longer exists")?.weight.span();
+        ensure!(
+            !span.is_empty() && source.get(span.clone()).is_some(),
+            "The loot weight could not be located in the design file."
+        );
+        edits.push((span, weight.to_string()));
+    }
+    edits.sort_unstable_by_key(|(span, _)| std::cmp::Reverse(span.start));
+    let mut after = source.to_owned();
+    for (span, value) in edits {
+        after.replace_range(span, &value);
+    }
+    Ok(after)
+}
+
 // ----------------------------------------------------------------------------- icons
 
 /// Icon state of one item.
@@ -867,6 +968,66 @@ mod tests {
         assert_eq!(db.table("goblin").unwrap().rolls.bounds(), (1, 2));
         assert_eq!(db.item("iron_sword").unwrap().display_name(), "Iron Sword");
         assert_eq!(db.item("iron_bar").unwrap().display_name(), "Iron Bar");
+    }
+
+    #[test]
+    fn loot_save_refuses_stale_or_ambiguous_tables_and_preserves_other_entries() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        create_template(root).unwrap();
+        let file = "Design/items/items.toml";
+        let path = root.join(file);
+        let db = ItemsDb::load(root).unwrap().unwrap();
+        let expected = db.loot.first().unwrap();
+        let weights = BTreeMap::from([(0, 13.)]);
+        let before = std::fs::read_to_string(&path).unwrap();
+
+        let mut reordered = expected.clone();
+        reordered.entries.reverse();
+        let stale = upsert(Some(&before), EntryKind::Loot, &serde_json::to_value(reordered).unwrap()).unwrap();
+        std::fs::write(&path, &stale).unwrap();
+        assert!(save_loot_weights(root, file, expected, &weights).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), stale);
+
+        std::fs::write(&path, &before).unwrap();
+        let duplicate = root.join("Design/items/duplicate.toml");
+        std::fs::write(&duplicate, &before).unwrap();
+        assert!(save_loot_weights(root, file, expected, &weights).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        std::fs::remove_file(duplicate).unwrap();
+
+        assert!(save_loot_weights(root, file, expected, &BTreeMap::from([(0, f64::NAN)])).is_err());
+        save_loot_weights(root, file, expected, &weights).unwrap();
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(after, before.replacen("weight = 40, min = 1", "weight = 13, min = 1", 1));
+        let saved = ItemsDb::load(root).unwrap().unwrap();
+        let mut edited = expected.clone();
+        edited.entries[0].weight = 13.;
+        assert_eq!(saved.table(&expected.id), Some(&edited));
+        assert_eq!(saved.items, db.items);
+        assert_eq!(saved.recipes, db.recipes);
+        assert_eq!(saved.vendors, db.vendors);
+        assert!(save_loot_weights(root, file, expected, &weights).is_err());
+    }
+
+    #[test]
+    fn weight_patch_preserves_dotted_and_array_of_tables_entries() {
+        let source = r#"[[loot]]
+id = "seed"
+[[loot.entries]]
+item = "wood"
+weight = 1e0 # first weight
+[[loot.entries]]
+item = "ore"
+weight = 2
+[[loot]]
+id = "other"
+entries = [{ item = "wood", weight = 1 }]
+"#;
+        let db = ItemsFile::parse(source).unwrap();
+        let weights = BTreeMap::from([(0, 0.25), (1, 123.)]);
+        let expected = source.replace("weight = 1e0", "weight = 0.25").replace("weight = 2", "weight = 123");
+        assert_eq!(edit_loot_weight_fields(source, &db.loot[0], &weights).unwrap(), expected);
     }
 
     #[test]

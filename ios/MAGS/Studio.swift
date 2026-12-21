@@ -227,10 +227,12 @@ struct BoardTiming {
             return (device.feed,session)
         },uniquingKeysWith:{first,_ in first})
     }
+    #if !COMPANION_TEST
     var hasMacUpdates:Bool {workflowSources.hasDesktopUpdates}
     func hasUpdate(for item:DesktopProgress)->Bool {
         workflowSources.visibility(item.row) == .current
     }
+    #endif
 
     var confirmedDesktopCount:Int? {
         guard !liveDelayed,!deviceError,let liveChecked,let deviceCheck,let liveIndex else{return nil}
@@ -359,7 +361,17 @@ struct BoardTiming {
             await readDesktops(.hint)
         }
     }
+    // A switch away and back to the same scope must also retire an in-flight review.
+    private(set) var desktopReviewVisit=UUID()
+    func reviewHost(_ selected:DesktopDevice,base:Workspace,visit:UUID)->DesktopDevice? {
+        guard !Task.isCancelled,visit==desktopReviewVisit,!deviceError,
+              space?.scope==base.scope,space?.head==base.head,selected.ready else{return nil}
+        let hosts=devices.filter{$0.feed==selected.feed}
+        guard hosts.count==1,let host=hosts.first,host.ready,host.session==selected.session else{return nil}
+        return host
+    }
     func suspendDesktops() {
+        desktopReviewVisit=UUID()
         repairLoads.values.forEach { $0.task.cancel() }
         repairLoads.removeAll()
         repairCache.removeAll()
@@ -449,12 +461,22 @@ struct BoardTiming {
     // Immutable, verified previews can be reused while the same session still offers them.
     private var repairCache:[String:RepairDetail]=[:]
     private var repairLoads:[String:(id:UUID,task:Task<RepairDetail,Error>)]=[:]
+    private func repairKey(_ offer:RepairOffer,feed:String,scope:String,session:String)->String {
+        [scope,feed,session,offer.id,offer.stage,offer.digest].joined(separator:"/")
+    }
+    func repairDecision(_ offer:RepairOffer,feed:String,scope:String)->DecisionIdentity {
+        var identity=DecisionIdentity(scope:scope,feed:feed,idea:offer.id,kind:"repair-apply",digest:offer.digest,account:settingsKey)
+        #if COMPANION_TEST || (DEBUG && targetEnvironment(simulator) && MAGS_MERGE_FIXTURE)
+        if let testRepairDefaults {identity.defaults=testRepairDefaults}
+        #endif
+        return identity
+    }
     func repairDetail(_ offer:RepairOffer,feed:String,scope:String,session:String) async throws->RepairDetail {
         func live()->Bool {
             space?.scope==scope && devices.contains{$0.feed==feed && $0.connected && $0.session==session && $0.repairs?.contains(offer)==true}
         }
         guard live(),offer.valid else {throw Issue.stale}
-        let key=[scope,feed,session,offer.id,offer.stage,offer.digest].joined(separator:"/")
+        let key=repairKey(offer,feed:feed,scope:scope,session:session)
         if let value=repairCache[key]{return value}
         if repairLoads[key]==nil {
             repairLoads[key]=(UUID(),Task {
@@ -503,20 +525,44 @@ struct BoardTiming {
     }
     func sendRepair(_ op:String,offer:RepairOffer,owner:DesktopDevice,target:DesktopDevice,base:Workspace,feedback:String=""){
         let key=owner.feed+"/"+offer.id
-        guard space?.scope==base.scope,let session=owner.session,repairRequests[key]?.pending != true else{return}
+        let approval=repairDecision(offer,feed:owner.feed,scope:base.scope)
+        let account=generation
+        let review=RepairConfirmation(offer,on:owner,in:base,index:verifiedReviews)
+        guard space?.scope==base.scope,space?.head==base.head,let session=owner.session,
+              repairRequests[key]?.pending != true,!approval.pending(on:owner) else{return}
         let id=UUID()
         repairRequests[key]=RepairRequest(id:id,op:op,session:session,original:offer.digest,target:target.feed)
         // Keep monitoring if the user navigates away. Never replay an uncertain command.
         Task {
-            @MainActor func active()->Bool {space?.scope==base.scope && repairRequests[key]?.id==id}
+            @MainActor func active()->Bool {generation==account && space?.scope==base.scope && repairRequests[key]?.id==id}
             do{
+                guard active() else{return}
                 let api=try await client()
-                guard active(),let host=devices.first(where:{$0.feed==owner.feed && $0.session==session}),
-                      let dest=devices.first(where:{$0.feed==target.feed && $0.session==target.session}),
-                      host.repairs?.contains(offer)==true else{throw Issue.stale}
-                let reply=try await api.requestRepair(op,offer:offer,owner:host,target:dest,in:base,ticket:id,feedback:feedback)
+                guard active() else{return}
+                let reply=try await api.requestRepair(op,offer:offer,owner:owner,target:target,in:base,ticket:id,feedback:feedback) { [self] in
+                    // Token renewal and local quota checks can outlive this review.
+                    // Revalidate both endpoints and the displayed revision at dispatch.
+                    guard active(),!Task.isCancelled,!deviceError,space?.head==base.head,
+                          let host=devices.first(where:{$0.feed==owner.feed}),host.ready,host.session==session,
+                          host.repairs?.filter({$0.id==offer.id})==[offer],
+                          let dest=devices.first(where:{$0.feed==target.feed}),dest.ready,dest.session==target.session,
+                          dest.repairs != nil,!approval.pending(on:host) else{return false}
+                    if let index=verifiedReviews, !index.allowsRepair(offer,on:host) {return false}
+                    if op=="repair-apply" {
+                        let source=repairKey(offer,feed:owner.feed,scope:base.scope,session:session)
+                        guard let review,review==RepairConfirmation(offer,on:host,in:base,index:verifiedReviews),
+                              repairCache[source]?.stage=="review" else{return false}
+                        return approval.reserveRepair(id,offer:offer,on:host)
+                    }
+                    return true
+                }
                 guard active() else{return}
                 repairRequests[key]?.receipt=reply
+                guard ["queued","started"].contains(reply.state) else {
+                    approval.rejectedRepair(reply)
+                    repairRequests[key]?.error=reply.message
+                    return
+                }
                 for pass in 0..<110 {
                     guard active() else{return}
                     await pollDesktops()
@@ -527,6 +573,7 @@ struct BoardTiming {
                         else {throw Issue.stale}
                         let ack=dest.confirmed(repairRequests[key]?.receipt ?? reply)
                         if !["queued","started"].contains(ack.state) {
+                            approval.rejectedRepair(ack)
                             repairRequests[key]?.error=ack.message
                             return
                         }
@@ -534,7 +581,7 @@ struct BoardTiming {
                         let next=host.repairs?.first{$0.id==offer.id && $0.stage != "advice"}
                         let consulted=dest.repairs?.contains{$0.id==offer.id && $0.stage=="advice" && target.repairs?.contains($0) != true}==true
                         let completed=next.map{$0.digest != offer.digest && !$0.busy} ?? false
-                        if (op=="repair-consult" ? consulted:completed) || (ack.state=="started" && next==nil && ["repair-apply","repair-recheck"].contains(op)) {
+                        if ack.state=="started" && ((op=="repair-consult" ? consulted:completed) || (next==nil && ["repair-apply","repair-recheck"].contains(op))) {
                             repairRequests[key]=nil
                             if op=="repair-apply" || op=="repair-recheck" {await sync();await refreshReviewIndex()}
                             return
@@ -542,7 +589,9 @@ struct BoardTiming {
                     }
                     try await Task.sleep(for:.milliseconds(pass<6 ? 850:pass<15 ? 1700:3500))
                 }
-                if active(){repairRequests[key]?.error="Still waiting for a result. Refresh before trying again."}
+                if active(){repairRequests[key]?.error="Still waiting for a result. Check Recent requests on the owning Mac."}
+            }catch Issue.stale{
+                if active(){repairRequests[key]?.error="This review or its desktop changed. Refresh before continuing."}
             }catch{
                 guard active() else{return}
                 switch error {
@@ -861,8 +910,17 @@ struct BoardTiming {
     private var intents=CompanionIntents()
 
 
-    #if COMPANION_TEST
+    #if COMPANION_TEST || (DEBUG && targetEnvironment(simulator) && MAGS_MERGE_FIXTURE)
     var testTransport:Transport?
+    var testRepairDefaults:UserDefaults?
+    #endif
+    #if DEBUG && targetEnvironment(simulator) && MAGS_MERGE_FIXTURE
+    init(mergeSimulator:Transport,defaults:UserDefaults) {
+        testTransport=mergeSimulator
+        testRepairDefaults=defaults
+    }
+    #endif
+    #if COMPANION_TEST
     init(journal:Journal,workspaceName:String) throws {
         self.journal=journal
         snapshot=try journal.load()
@@ -1025,6 +1083,10 @@ struct BoardTiming {
     }
 
     func client() async throws -> Transport {
+        #if DEBUG && targetEnvironment(simulator) && MAGS_MERGE_FIXTURE
+        guard let testTransport else{throw Issue.account}
+        return testTransport
+        #else
         #if DEBUG && targetEnvironment(simulator)
         if SimulatorStudy.enabled {return SimulatorStudy.transport()}
         #endif
@@ -1036,6 +1098,7 @@ struct BoardTiming {
         let token=try await accountToken()
         guard paired,id==generation else { throw Issue.account }
         return Transport(profile:p,token:token,intents:intents)
+        #endif
     }
     @Published private(set) var preferences=PreferenceCache()
     @Published private(set) var settingsDelayed=false

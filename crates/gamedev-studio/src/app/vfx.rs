@@ -1,16 +1,21 @@
 //! VFX tab: a preset gallery (offline sketch thumbnails), effects in `Design/vfx/*.toml` with
 //! sliders for the main knobs (amount, size, lifetime, speed, gravity, noise), tint / texture /
 //! blend / loop choices, a live sketch, a per-platform budget meter, "Build in Unity"
-//! (Shuriken prefab) and "Preview in Unity" (contact sheet, optional GIF).
+//! (Shuriken prefab) and "Preview Built Prefab" (selectable Unity frames, optional GIF).
 
-use super::StudioApp;
+use super::{editor::{OutputScope, PreviewScope}, StudioApp, Tab};
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
-use gpui::{div, img, prelude::*, px, rgb, Context, Entity, SharedString};
+use gpui::{div, img, prelude::*, px, rgb, Context, Div, Entity, ObjectFit, SharedString, Task};
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::{path::{Path, PathBuf}, sync::{Arc, Weak}, time::Instant};
 use studio_core::events::Level;
 use studio_core::vfx::{self, Platform, Status, VfxPlan, VfxSpec};
 use studio_media::vfx_textures::{self, SketchSprite};
+
+mod preset;
+pub(super) mod preview;
+#[cfg(debug_assertions)]
+mod replay;
 
 #[derive(Default)]
 pub struct VfxUi {
@@ -20,15 +25,63 @@ pub struct VfxUi {
     spec: Option<VfxSpec>,
     dirty: bool,
     sketch: Option<PathBuf>,
-    sheet: Option<PathBuf>,
-    gif: Option<PathBuf>,
+    preview: Option<Arc<preview::Preview>>,
+    preview_sample: usize,
+    player: preview::Player,
+    playback: Option<Task<()>>,
+    draft_revision: Arc<()>,
     thumbs_ready: bool,
+    preset_preview: preset::State,
+    desk_view: Option<DeskView>,
     loaded_ms: i64,
     busy: Option<&'static str>,
     last_build: Option<Value>,
     show_editor: bool,
     editor: Option<Entity<TextInput>>,
     editor_for: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeskView {
+    Presets,
+    Effects,
+}
+
+impl DeskView {
+    fn restored(explicit: Option<Self>, effects: usize) -> Self {
+        explicit.unwrap_or(if effects == 0 { Self::Presets } else { Self::Effects })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CaptureAction {
+    Select(usize),
+    Toggle,
+    Rate(f64),
+}
+
+#[derive(Clone)]
+struct CaptureScope {
+    output: OutputScope,
+    dock: Option<PreviewScope>,
+    capture: Weak<preview::Preview>,
+}
+
+impl CaptureScope {
+    fn visible(&self, app: &StudioApp) -> bool {
+        self.output.current(app)
+            && app.vfx_ui.preview.as_ref().is_some_and(|current| self.capture.ptr_eq(&Arc::downgrade(current)))
+            && self.dock.as_ref().map_or(app.tab == Tab::Vfx, |dock| dock.visible(app))
+    }
+}
+
+impl VfxUi {
+    fn replace_capture(&mut self, capture: Option<Arc<preview::Preview>>) {
+        self.playback = None;
+        self.player = preview::Player::default();
+        self.preview_sample = 0;
+        self.preview = capture;
+    }
 }
 
 const TINTS: &[(&str, &str, &str)] = &[
@@ -40,6 +93,23 @@ const TINTS: &[(&str, &str, &str)] = &[
     ("Gold", "#fff3b0", "#e0a030"),
     ("Mono", "#ffffff", "#c8c8c8"),
 ];
+
+fn vfx_sample_image(capture: &preview::Preview, sample: usize) -> gpui::Div {
+    let frame = sample.checked_sub(1).and_then(|index| capture.frames.get(index));
+    let image = frame.map_or_else(|| capture.sheet.clone(), |frame| frame.path.clone());
+    let label = frame.map_or_else(
+        || format!("{} · Contact sheet", capture.source),
+        |frame| format!("{} · Sample {sample} of {} · {:.3} s · {} particles",
+            capture.source, capture.frames.len(), frame.seconds, frame.particles.unwrap_or_default()),
+    );
+    div().flex().flex_col().gap_1()
+        .child(div().text_xs().text_color(rgb(MUTED)).child(label))
+        .child(img(image).w_full().h(px(192.)).object_fit(ObjectFit::Contain))
+}
+
+fn vfx_framing(framing: &preview::Framing) -> gpui::Div {
+    div().text_xs().text_color(rgb(MUTED)).child(framing.caption())
+}
 
 fn studio_dir(root: &Path) -> PathBuf {
     root.join(".gamedev-studio").join("vfx")
@@ -171,6 +241,12 @@ fn status_color(s: Status) -> u32 {
     }
 }
 
+impl VfxUi {
+    pub(super) fn preview_files(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.preview.iter().flat_map(|preview| preview.files())
+    }
+}
+
 impl StudioApp {
     fn refresh_vfx(&mut self, force: bool) {
         let now = studio_core::db::now_ms();
@@ -208,40 +284,24 @@ impl StudioApp {
         self.vfx_ui.selected = Some(name);
         self.vfx_ui.spec = spec;
         self.vfx_ui.dirty = false;
-        self.vfx_ui.sheet = None;
-        self.vfx_ui.gif = None;
-        self.vfx_ui.last_build = None;
         self.vfx_ui.editor_for = None;
         self.update_vfx_sketch();
     }
 
     fn update_vfx_sketch(&mut self) {
+        self.vfx_ui.draft_revision = Arc::new(());
+        self.vfx_ui.replace_capture(None);
+        self.vfx_ui.last_build = None;
+        if let Some(old) = self.vfx_ui.sketch.take() {
+            let _ = std::fs::remove_file(old);
+        }
         let Some(s) = self.backend.studio() else { return };
         let Some(plan) = self.vfx_ui.spec.as_ref().and_then(|sp| vfx::plan(sp).ok()) else { return };
         // a new file per render: images are cached by path
         let out = studio_dir(&s.paths.root).join(format!("sketch-{}-{}.png", plan.name, studio_core::db::now_ms()));
         match render_sketch(&plan, 280, &out) {
-            Ok(p) => {
-                if let Some(old) = self.vfx_ui.sketch.replace(p) {
-                    let _ = std::fs::remove_file(old);
-                }
-            }
+            Ok(p) => self.vfx_ui.sketch = Some(p),
             Err(e) => self.backend.log(Level::Warn, "vfx", format!("sketch: {e:#}")),
-        }
-    }
-
-    fn new_vfx(&mut self, preset: &str) {
-        let Some(s) = self.backend.studio() else { return };
-        let root = s.paths.root.clone();
-        let stem: String = preset.split('_').map(|w| w[..1].to_uppercase() + &w[1..]).collect();
-        let name = (1..1000).map(|i| if i == 1 { stem.clone() } else { format!("{stem}{i}") }).find(|n| !root.join(vfx::spec_rel(n)).exists()).unwrap_or(stem);
-        match vfx::save(&root, &vfx::spec_from_preset(&name, preset)) {
-            Ok(rel) => {
-                self.backend.log(Level::Info, "vfx", format!("created {rel} from the {preset} preset"));
-                self.refresh_vfx(true);
-                self.select_vfx(name);
-            }
-            Err(e) => self.backend.log(Level::Error, "vfx", format!("{e:#}")),
         }
     }
 
@@ -304,9 +364,21 @@ impl StudioApp {
         cx: &mut Context<Self>,
         done: impl FnOnce(&mut StudioApp, T) + 'static,
     ) {
+        let Some(studio) = self.backend.studio() else { return };
+        if self.vfx_ui.busy.is_some() {
+            return;
+        }
+        let owner = Arc::downgrade(&studio);
+        let revision = Arc::downgrade(&self.vfx_ui.draft_revision);
         self.vfx_ui.busy = Some(busy);
         self.run_bg("vfx", async move { Ok(fut.await) }, cx, move |app, r: anyhow::Result<T>| {
+            if !app.backend.studio().is_some_and(|studio| owner.ptr_eq(&Arc::downgrade(&studio))) {
+                return;
+            }
             app.vfx_ui.busy = None;
+            if !revision.ptr_eq(&Arc::downgrade(&app.vfx_ui.draft_revision)) {
+                return;
+            }
             match r {
                 Ok(v) => done(app, v),
                 Err(e) => app.backend.log(Level::Error, "vfx", format!("{e:#}")),
@@ -324,6 +396,8 @@ impl StudioApp {
             Err(e) => return self.backend.log(Level::Error, "vfx", format!("{e:#}")),
         };
         let root = s.paths.root.clone();
+        self.vfx_ui.replace_capture(None);
+        self.vfx_ui.last_build = None;
         self.run_vfx_job(
             "building…",
             async move {
@@ -339,43 +413,202 @@ impl StudioApp {
     fn preview_vfx(&mut self, gif: bool, cx: &mut Context<Self>) {
         let (Some(s), Some(spec)) = (self.backend.studio(), self.vfx_ui.spec.clone()) else { return };
         let Ok(plan) = vfx::plan(&spec) else { return };
-        let dir = studio_dir(&s.paths.root).join(format!("{}-{}", plan.name, studio_core::db::now_ms()));
+        let root = s.paths.root.clone();
         self.run_vfx_job(
             "rendering in Unity…",
             async move {
-                let r = s.vfx_preview(&plan, 8, 256).await?;
-                let frames: Vec<PathBuf> = r["frames"].as_array().map(|f| f.iter().filter_map(|x| x["path"].as_str().map(PathBuf::from)).collect()).unwrap_or_default();
-                if frames.is_empty() {
-                    anyhow::bail!("no frames were rendered: {}", r["frames"]);
-                }
-                let sheet = dir.join("contact-sheet.png");
-                let (f2, s2) = (frames.clone(), sheet.clone());
-                tokio::task::spawn_blocking(move || studio_media::contact_sheet::compose(&f2, 4, 1200, &s2)).await??;
-                let gif_path = if gif {
-                    let ff = studio_media::trailer::Ffmpeg::resolve(None)?;
-                    let seq = dir.join("frames");
-                    std::fs::create_dir_all(&seq)?;
-                    for (i, f) in frames.iter().enumerate() {
-                        std::fs::copy(f, seq.join(format!("frame_{i:03}.png")))?;
-                    }
-                    let out = dir.join("preview.gif");
-                    let args = vfx_textures::gif_from_frames_args(&seq, 10, &out);
-                    tokio::task::spawn_blocking(move || ff.run(&args, std::time::Duration::from_secs(60))).await??;
-                    Some(out)
-                } else {
-                    None
-                };
-                Ok((sheet, gif_path))
+                let reply = s.vfx_preview(&plan, preview::SAMPLES, preview::SIZE).await?;
+                let times = vfx::preview_times(&plan, preview::SAMPLES);
+                tokio::task::spawn_blocking(move || {
+                    preview::Preview::compose(&root, plan.prefab_path, &times, reply, gif)
+                }).await?
             },
             cx,
-            |app, (sheet, gif): (PathBuf, Option<PathBuf>)| {
-                app.vfx_ui.sheet = Some(sheet);
-                if let Some(g) = gif {
-                    app.backend.log(Level::Info, "vfx", format!("GIF: {}", g.display()));
-                    app.vfx_ui.gif = Some(g);
-                }
+            |app, capture| {
+                app.vfx_ui.replace_capture(Some(Arc::new(capture)));
             },
         );
+    }
+
+    fn inspect_vfx_frame(
+        &self,
+        capture: &Arc<preview::Preview>,
+        index: usize,
+    ) -> impl Fn(&mut Self, &gpui::ClickEvent, &mut gpui::Window, &mut Context<Self>) + use<> {
+        let capture = Arc::downgrade(capture);
+        let scope = super::editor::OutputScope::capture(self);
+        move |app, _, _, cx| {
+            if scope.as_ref().is_some_and(|scope| scope.current(app)) {
+                if let Some(current) = app.vfx_ui.preview.clone().filter(|current| {
+                    capture.ptr_eq(&Arc::downgrade(current))
+                }) {
+                    app.apply_capture_sample(index, current.timeline.as_ref());
+                    app.inspect_tool_files_at(current.files().collect(), Some(index), current.source, cx);
+                }
+            }
+        }
+    }
+
+    fn apply_capture_sample(&mut self, sample: usize, timeline: Option<&preview::Timeline>) {
+        self.vfx_ui.playback = None;
+        self.vfx_ui.preview_sample = sample;
+        self.vfx_ui.player.seek(timeline.map_or(0., |timing| timing.start(sample)));
+    }
+
+    fn capture_action(
+        &mut self, scope: &CaptureScope, action: CaptureAction, cx: &mut Context<Self>,
+    ) {
+        let Some(capture) = scope.capture.upgrade() else { return };
+        let timing = capture.timeline.as_ref();
+        if let CaptureAction::Select(sample) = action {
+            self.apply_capture_sample(sample, timing);
+            cx.notify();
+            return;
+        }
+        let Some(timing) = timing else { return };
+        let player = &mut self.vfx_ui.player;
+        let now = Instant::now();
+        match action {
+            CaptureAction::Toggle if player.playing() => player.pause(now),
+            CaptureAction::Toggle => player.start(now),
+            CaptureAction::Rate(rate) => player.set_rate(rate, now),
+            CaptureAction::Select(_) => return,
+        }
+        self.vfx_ui.playback = None;
+        if let Some((sample, delay)) = player.tick(timing, now) {
+            self.vfx_ui.preview_sample = sample;
+            let scope = scope.clone();
+            self.vfx_ui.playback = Some(cx.spawn(async move |app, cx| {
+                let mut delay = delay;
+                loop {
+                    cx.background_executor().timer(delay).await;
+                    let result = app.update(cx, |app, cx| {
+                        let timing = capture.timeline.as_ref()?;
+                        let visible = scope.visible(app);
+                        let ui = &mut app.vfx_ui;
+                        if !visible {
+                            ui.player.seek(timing.start(ui.preview_sample));
+                            cx.notify();
+                            return None;
+                        }
+                        let (sample, next) = ui.player.tick(timing, Instant::now())?;
+                        if ui.preview_sample != sample {
+                            ui.preview_sample = sample;
+                            cx.notify();
+                        }
+                        Some(next)
+                    });
+                    let Ok(Some(next)) = result else { break };
+                    delay = next;
+                }
+            }));
+        }
+        cx.notify();
+    }
+
+    fn vfx_transport(
+        &self, capture: &Arc<preview::Preview>, dock: Option<&PreviewScope>, cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let Some(output) = OutputScope::capture(self) else { return div() };
+        let scope = CaptureScope { output, dock: dock.cloned(), capture: Arc::downgrade(capture) };
+        let control = |name, label: String, color, action, cx: &mut Context<Self>| {
+            let scope = scope.clone();
+            let row = button(name, label, color).on_click(cx.listener(move |app, _, w, cx| {
+                if w.is_window_active() && cx.active_window() == Some(w.window_handle())
+                    && scope.visible(app)
+                    && scope.dock.as_ref().is_none_or(|dock| dock.current(app, w, cx))
+                {
+                    app.capture_action(&scope, action, cx);
+                }
+            }));
+            super::editor::routes::measure_tool(name, true, row, cx)
+        };
+        let playing = self.vfx_ui.player.playing();
+        let mut transport = div().flex().items_center().flex_wrap().gap_1();
+        if capture.timeline.is_some() {
+            transport = transport.child(control(
+                "vfx-playback", if playing { "Pause" } else { "Play samples" }.to_owned(),
+                ACCENT, CaptureAction::Toggle, cx,
+            ));
+            for (name, rate, label) in [
+                ("vfx-half-speed", 0.5, "0.5×"), ("vfx-normal-speed", 1., "1×"),
+                ("vfx-double-speed", 2., "2×"),
+            ] {
+                let color = if self.vfx_ui.player.rate() == rate { ACCENT } else { MUTED };
+                transport = transport.child(control(name, label.to_owned(), color, CaptureAction::Rate(rate), cx));
+            }
+        }
+        let mut samples = div().flex().flex_wrap().gap_1();
+        for sample in 0..=capture.frames.len() {
+            let scope = scope.clone();
+            let label = if sample == 0 { "Sheet".to_owned() } else { sample.to_string() };
+            let color = if sample == self.vfx_ui.preview_sample { ACCENT } else { MUTED };
+            let row = button(("vfx-sample", sample), label, color)
+                .on_click(cx.listener(move |app, _, w, cx| {
+                    if w.is_window_active() && cx.active_window() == Some(w.window_handle())
+                        && scope.visible(app)
+                        && scope.dock.as_ref().is_none_or(|dock| dock.current(app, w, cx))
+                    {
+                        app.capture_action(&scope, CaptureAction::Select(sample), cx);
+                    }
+                }));
+            samples = samples.child(super::editor::routes::measure_tool("vfx-sample", sample == 3, row, cx));
+        }
+        div().flex().flex_col().gap_1().child(transport).child(samples)
+    }
+
+    pub(in crate::app) fn vfx_dock_preview(
+        &self, scope: &PreviewScope, cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let root = self.output_root();
+        if let Some(preset) = self.vfx_preset_panel(Some(scope), cx) {
+            return preset;
+        }
+        let Some(capture) = self.vfx_ui.preview.as_ref().filter(|capture| root.as_ref() == Some(&capture.root)) else {
+            if let Some(sketch) = self.vfx_ui.sketch.as_ref().filter(|path| {
+                root.as_ref().is_some_and(|root| path.starts_with(studio_dir(root)))
+            }) {
+                return div().flex().flex_col().gap_1()
+                    .child(div().text_xs().text_color(rgb(MUTED)).child("Draft sketch"))
+                    .child(img(sketch.clone()).w_full().h(px(192.)).object_fit(ObjectFit::Contain));
+            }
+            return div().text_xs().text_color(rgb(MUTED)).child("Open VFX to preview a built effect.");
+        };
+        div().flex().flex_col().gap_1()
+            .child(div().text_xs().text_color(rgb(MUTED)).truncate().child(capture.prefab.clone()))
+            .when_some(capture.framing.as_ref(), |panel, framing| panel.child(vfx_framing(framing)))
+            .child(self.vfx_transport(capture, Some(scope), cx))
+            .child(vfx_sample_image(capture, self.vfx_ui.preview_sample))
+    }
+
+    fn vfx_capture_panel(&self, capture: &Arc<preview::Preview>, cx: &mut Context<Self>) -> gpui::Div {
+        let mut panel = self.nav.sections.panel("Built prefab preview");
+        panel = panel
+            .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+                "{} · {} samples", capture.prefab, capture.frames.len()
+            )))
+            .when_some(capture.framing.as_ref(), |panel, framing| panel.child(vfx_framing(framing)))
+            .child(self.vfx_transport(capture, None, cx))
+            .when(self.editor_visible(), |panel| {
+                let overview = button("inspect-vfx", "Inspect all frames", ACCENT)
+                    .on_click(cx.listener(self.inspect_vfx_frame(capture, 0)));
+                let samples = capture.frames.iter().enumerate().map(|(index, frame)| {
+                    let sample = button(("inspect-vfx-frame", index as u64), format!(
+                        "{:.3} s · {} particles", frame.seconds, frame.particles.unwrap_or_default()
+                    ), MUTED).on_click(cx.listener(self.inspect_vfx_frame(capture, index + 1)));
+                    super::editor::routes::measure_tool("vfx-frame", index == 2, sample, cx)
+                });
+                panel.child(overview).child(div().flex().flex_wrap().gap_1().children(samples))
+            })
+            .child(if self.vfx_ui.preview_sample == 0 {
+                div().child(img(capture.sheet.clone()).w_full().max_w(px(600.)))
+            } else {
+                vfx_sample_image(capture, self.vfx_ui.preview_sample.min(capture.frames.len()))
+            })
+            .when_some(capture.gif_error.as_ref(), |panel, error| {
+                panel.child(div().text_xs().text_color(rgb(WARN)).child(format!("GIF unavailable · {error}")))
+            });
+        panel
     }
 
     fn knob_row(&self, ix: usize, knob: Knob, cur: &VfxPlan, base: &VfxPlan, cx: &mut Context<Self>) -> impl IntoElement {
@@ -469,11 +702,48 @@ impl StudioApp {
         col
     }
 
+    fn show_vfx_desk_view(&mut self, view: DeskView) {
+        self.vfx_ui.desk_view = Some(view);
+        self.nav.sections.scroll.set_offset(Default::default());
+    }
+
+    pub(super) fn vfx_desk_switcher(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if self.tab != Tab::Vfx || !self.editor_visible() {
+            return None;
+        }
+        let scope = OutputScope::capture(self)?;
+        let n = self.vfx_ui.list.len();
+        let view = DeskView::restored(self.vfx_ui.desk_view, n);
+        let mut switcher = div().flex().flex_wrap().flex_none().gap_2();
+        for (id, label, target) in [
+            ("vfx-desk-presets", "Presets".into(), DeskView::Presets),
+            ("vfx-desk-effects", format!("Saved effects ({n})"), DeskView::Effects),
+        ] {
+            let scope = scope.clone();
+            switcher = switcher.child(
+                button(id, label, if view == target { ACCENT } else { MUTED })
+                    .tab_index(0)
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if app.tab == Tab::Vfx && app.editor_visible() && scope.current(app) {
+                            app.show_vfx_desk_view(target);
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        Some(switcher)
+    }
+
     pub(super) fn vfx_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = self.nav.sections.clone();
-        let wide = self.nav.window_width >= 1200.;
+        let docked = self.editor_visible();
+        let wide = !docked && self.nav.window_width >= 1200.;
         self.refresh_vfx(false);
-        let editor = if self.vfx_ui.show_editor { self.vfx_editor(cx) } else { None };
+        let n = self.vfx_ui.list.len();
+        let view = DeskView::restored(self.vfx_ui.desk_view, n);
+        let show_presets = !docked || view == DeskView::Presets;
+        let show_effects = !docked || view == DeskView::Effects;
+        let editor = if show_effects && self.vfx_ui.show_editor { self.vfx_editor(cx) } else { None };
         let root = self.backend.studio().map(|s| s.paths.root.clone());
         let busy = self.vfx_ui.busy;
 
@@ -481,7 +751,7 @@ impl StudioApp {
         let mut gallery = div().flex().flex_wrap().gap_2();
         for (ix, (k, d)) in vfx::PRESETS.iter().enumerate() {
             let thumb = root.as_ref().map(|r| studio_dir(r).join("thumbs").join(format!("{k}.png"))).filter(|p| p.is_file());
-            let key = k.to_string();
+            let key = *k;
             gallery = gallery.child(
                 div()
                     .id(("vfx-preset", ix as u64))
@@ -502,32 +772,48 @@ impl StudioApp {
                     .child(div().text_xs().text_color(rgb(TEXT)).child(k.replace('_', " ")))
                     .child(div().text_xs().text_color(rgb(MUTED)).line_clamp(2).child(*d))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.new_vfx(&key);
-                        cx.notify();
+                        this.preview_vfx_preset(key, cx);
                     })),
             );
         }
 
-        // effects list
+        let selection_locked = self.vfx_ui.dirty || busy.is_some();
         let mut list = div().flex().flex_wrap().gap_1();
         for (ix, e) in self.vfx_ui.list.iter().enumerate() {
             let sel = self.vfx_ui.selected.as_deref() == Some(e.name.as_str());
             let n = e.name.clone();
+            let label = if e.problems.is_empty() {
+                e.name.clone()
+            } else {
+                format!("{} ({} problem(s))", e.name, e.problems.len())
+            };
+            let color = if sel { ACCENT } else if e.problems.is_empty() { MUTED } else { ERR };
+            let scope = OutputScope::capture(self);
             list = list.child(
-                button(("vfx-row", ix as u64), format!("{}{}", e.name, if e.problems.is_empty() { String::new() } else { format!(" ({} problem(s))", e.problems.len()) }), if sel { ACCENT } else if e.problems.is_empty() { MUTED } else { ERR }).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        if this.vfx_ui.dirty {
-                            this.backend.log(Level::Warn, "vfx", "unsaved changes to the previous effect were dropped");
-                        }
-                        this.select_vfx(n.clone());
-                        cx.notify();
+                button(("vfx-row", ix as u64), label, color)
+                    .when(sel || selection_locked, |row| row.cursor_default())
+                    .when(!sel && selection_locked, |row| row.opacity(0.6))
+                    .when(!sel && !selection_locked, |row| {
+                        row.on_click(cx.listener(move |app, _, _, cx| {
+                            if !scope.as_ref().is_some_and(|scope| scope.current(app))
+                                || app.tab != Tab::Vfx
+                                || app.vfx_ui.dirty
+                                || app.vfx_ui.busy.is_some()
+                                || app.vfx_ui.selected.as_ref() == Some(&n)
+                                || !app.vfx_ui.list.iter().any(|entry| entry.name == n)
+                            {
+                                return;
+                            }
+                            app.vfx_ui.preset_preview.clear();
+                            app.select_vfx(n.clone());
+                            cx.notify();
+                        }))
                     }),
-                ),
             );
         }
 
         let mut detail = div().flex().flex_col().gap_1();
-        if let Some(spec) = self.vfx_ui.spec.clone() {
+        if let Some(spec) = self.vfx_ui.spec.clone().filter(|_| show_effects) {
             match vfx::plan(&spec) {
                 Ok(plan) => {
                     let base = base_plan(&spec).unwrap_or_else(|| plan.clone());
@@ -584,6 +870,7 @@ impl StudioApp {
                     let looping = plan.main.looping;
                     let toggles = div()
                         .flex()
+                        .flex_wrap()
                         .gap_1()
                         .child(button("vfx-blend", if additive { "Blend: additive (glow)" } else { "Blend: alpha (smoke, dust)" }, ACCENT).on_click(cx.listener(move |this, _, _, cx| {
                             let v = toml::Value::String(if additive { "alpha" } else { "additive" }.into());
@@ -597,6 +884,7 @@ impl StudioApp {
 
                     let sketch = self.vfx_ui.sketch.clone().filter(|p| p.is_file());
                     let tex_px: Option<u32> = None;
+                    let sketch_size = px(if docked { 156. } else { 280. });
                     let dirty = self.vfx_ui.dirty;
                     detail = detail
                         .child(
@@ -610,13 +898,13 @@ impl StudioApp {
                                     }
                                     cx.notify();
                                 })))
-                                .child(button("vfx-preview", if busy == Some("rendering in Unity…") { "Rendering…" } else { "Preview in Unity" }, MUTED).on_click(cx.listener(|this, _, _, cx| {
+                                .child(button("vfx-preview", if busy == Some("rendering in Unity…") { "Rendering…" } else { "Preview Built Prefab" }, MUTED).on_click(cx.listener(|this, _, _, cx| {
                                     if this.vfx_ui.busy.is_none() {
                                         this.preview_vfx(false, cx);
                                     }
                                     cx.notify();
                                 })))
-                                .child(button("vfx-gif", "Preview + GIF (ffmpeg)", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                                .child(button("vfx-gif", "Preview + GIF", MUTED).on_click(cx.listener(|this, _, _, cx| {
                                     if this.vfx_ui.busy.is_none() {
                                         this.preview_vfx(true, cx);
                                     }
@@ -652,23 +940,29 @@ impl StudioApp {
                         .child(
                             div()
                                 .flex()
+                                .when(docked, |row| row.flex_wrap())
                                 .gap_3()
                                 .child(
                                     div()
                                         .flex()
                                         .flex_col()
+                                        .w(sketch_size)
+                                        .max_w_full()
                                         .gap_1()
                                         .child(match sketch {
-                                            Some(p) => div().w(px(280.)).h(px(280.)).rounded_md().overflow_hidden().child(img(p).w(px(280.)).h(px(280.))),
-                                            None => div().w(px(280.)).h(px(280.)).rounded_md().bg(rgb(BG)),
+                                            Some(p) => div().w_full().h(sketch_size).rounded_md().overflow_hidden()
+                                                .child(img(p).size_full().object_fit(ObjectFit::Contain)),
+                                            None => div().w_full().h(sketch_size).rounded_md().bg(rgb(BG)),
                                         })
-                                        .child(div().text_xs().text_color(rgb(MUTED)).child("Sketch (side view, approximate) — Preview in Unity renders the real effect.")),
+                                        .child(div().text_xs().text_color(rgb(MUTED)).child("Offline sketch")),
                                 )
                                 .child(
                                     div()
                                         .flex()
                                         .flex_col()
-                                        .flex_1()
+                                        .when(docked, |controls| controls.w(px(232.)).min_w_0().flex_grow_1())
+                                        .when(!docked, |controls| controls.min_w_0().flex_1())
+                                        .max_w_full()
                                         .gap_1()
                                         .child(section("SHAPE OF THE EFFECT"))
                                         .child(knobs)
@@ -699,9 +993,6 @@ impl StudioApp {
                     detail = detail.child(div().text_xs().text_color(rgb(WARN)).child(format!("⚠ {}", w.as_str().unwrap_or(""))));
                 }
             }
-            if let Some(sheet) = self.vfx_ui.sheet.clone().filter(|p| p.is_file()) {
-                detail = detail.child(section("UNITY PREVIEW (8 frames)")).child(img(sheet).w(px(600.)));
-            }
             if let Some(ed) = editor {
                 detail = detail
                     .child(section(SharedString::from(format!("SPEC ({})", vfx::spec_rel(&spec.name)))))
@@ -713,14 +1004,16 @@ impl StudioApp {
             }
         }
 
-        let n = self.vfx_ui.list.len();
         div()
             .flex()
             .flex_col()
             .gap_3()
-            .child(sections.panel("Effect presets")
+            .when_some(self.vfx_ui.preview.as_ref().filter(|capture| show_effects && self.output_root().as_ref() == Some(&capture.root)), |pane, capture| {
+                pane.child(self.vfx_capture_panel(capture, cx))
+            })
+            .when(show_presets, |pane| pane.child(sections.panel("Effect presets")
                 .child(div().text_xs().text_color(rgb(MUTED)).child(
-                "Particle effects (Shuriken) from presets: pick one below to start, shape it with the sliders, check the budget, then Build in Unity (a prefab under Assets/_Project/VFX/). Specs live in Design/vfx/<name>.toml; agents use vfx_presets / vfx_build / vfx_preview.",
+                "Preview a particle preset, then create an effect to edit its settings and build a Unity prefab.",
             ))
                 .child(
                 div().flex().gap_2().child(section("START FROM A PRESET")).child(button("vfx-refresh", "Refresh", MUTED).on_click(cx.listener(|this, _, _, cx| {
@@ -728,14 +1021,17 @@ impl StudioApp {
                     cx.notify();
                 }))).when_some(busy, |d, b| d.child(div().text_xs().text_color(rgb(WARN)).child(b))),
             )
-                .child(gallery))
-            .child(crate::app::desk::pair(wide,
+                .children(self.vfx_preset_panel(None, cx))
+                .child(gallery)))
+            .when(show_effects, |pane| pane.child(crate::app::desk::pair(wide,
                 sections.panel("Effects")
                 .child(section(SharedString::from(format!("EFFECTS ({n})"))))
-                .when(n == 0, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No effects under Design/vfx/ yet — click a preset above.")))
-                .child(list),
+                .when(n == 0, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No effects saved yet.")))
+                .child(list)
+                .when(self.vfx_ui.dirty && n > 1, |d| d.child(div().text_xs().text_color(rgb(WARN))
+                    .child("Save or revert your changes before opening another effect."))),
                 sections.panel("Effect inspector")
-                .child(detail)))
+                .child(detail))))
     }
 }
 

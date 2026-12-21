@@ -5,14 +5,16 @@
 //! Two numbers are always labelled apart: *static reference coverage* (a test references it) and
 //! *measured line coverage* (lines actually executed in a measured run).
 
+use super::editor::PreviewScope;
 use super::perf::{tip, when};
 use super::StudioApp;
 use crate::widgets::{button, chip, primary, theme::*};
 use gpui::{div, prelude::*, px, rgb, Context, SharedString};
 use std::collections::{BTreeSet, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use studio_core::coverage::opencover::Platform;
 use studio_core::coverage::{self, CoverageConfig, CoverageReport, Node, TypeCov};
+use studio_core::engine::Studio;
 use studio_core::events::Level;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -25,6 +27,8 @@ pub enum View {
 
 #[derive(Default)]
 pub(super) struct CoverageUi {
+    project: Weak<Studio>,
+    dock_pick: Option<usize>,
     report: Option<Arc<CoverageReport>>,
     running: bool,
     measuring: bool,
@@ -34,6 +38,12 @@ pub(super) struct CoverageUi {
     picked: BTreeSet<String>,
     view: View,
     gate: Option<String>,
+}
+
+impl CoverageUi {
+    fn current(&self, owner: &Arc<Studio>) -> bool {
+        self.project.ptr_eq(&Arc::downgrade(owner))
+    }
 }
 
 /// Heat colour for a percentage (words accompany it, so colour is never the only cue).
@@ -70,11 +80,136 @@ fn bar(pct: f64, w: f32) -> gpui::Div {
 }
 
 impl StudioApp {
+    fn cov_bind_project(&mut self, owner: &Arc<Studio>) {
+        if !self.cov.current(owner) {
+            self.cov = CoverageUi {
+                project: Arc::downgrade(owner),
+                ..CoverageUi::default()
+            };
+        }
+    }
+
+    fn cov_owner(&self) -> Option<Arc<Studio>> {
+        self.backend
+            .studio()
+            .filter(|studio| self.cov.current(studio))
+    }
+
+    pub(in crate::app) fn coverage_dock_preview(
+        &self,
+        scope: &PreviewScope,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
+        let label = |text: String| div().text_xs().text_color(rgb(MUTED)).child(text);
+        let mut panel = div().flex().flex_col().gap_2();
+        if self.cov_owner().is_none() {
+            return panel.child(label(
+                "Open Coverage controls to analyze this project.".into(),
+            ));
+        }
+        let Some(report) = &self.cov.report else {
+            let status = match &self.cov.error {
+                Some(error) => error.clone(),
+                None if self.cov.running => "Analyzing this project…".into(),
+                None => "Open Coverage controls to analyze this project.".into(),
+            };
+            return panel.child(label(status));
+        };
+
+        let stats = &report.summary;
+        panel = panel
+            .child(label("Last completed analysis · Static references".into()))
+            .child(label(format!(
+                "{} of {} types · {} of {} public methods named by tests",
+                stats.tested_types, stats.types, stats.tested_methods, stats.public_methods
+            )))
+            .child(label(match &report.measured {
+                Some(result) => format!(
+                    "Measured line coverage: {:.0}% · {}",
+                    result.pct(),
+                    when(result.generated_ms)
+                ),
+                None => "Measured line coverage: Unavailable".into(),
+            }))
+            .child(label(format!(
+                "{} EditMode · {} PlayMode test definitions",
+                stats.edit_mode, stats.play_mode
+            )));
+        if let Some(error) = &self.cov.error {
+            panel = panel.child(label(format!("Latest refresh failed: {error}")));
+        } else if self.cov.running || self.cov.measuring {
+            panel = panel.child(label("Refreshing coverage…".into()));
+        }
+
+        let rows = report
+            .types
+            .iter()
+            .enumerate()
+            .filter(|(_, ty)| !ty.tested() || ty.untested_methods().next().is_some())
+            .take(8);
+        let mut picks = div().flex().flex_wrap().gap_1();
+        let mut has_gaps = false;
+        for (index, ty) in rows {
+            has_gaps = true;
+            let selected = self.cov.dock_pick == Some(index);
+            let scope = scope.clone();
+            let snapshot = Arc::downgrade(report);
+            let name = if ty.namespace.is_empty() {
+                ty.name.clone()
+            } else {
+                format!("{}.{}", ty.namespace, ty.name)
+            };
+            picks = picks.child(
+                button(
+                    ("coverage-dock-type", index),
+                    name,
+                    if selected { ACCENT } else { MUTED },
+                )
+                .max_w_full()
+                .truncate()
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    if scope.current(app, window, cx)
+                        && app.cov_owner().is_some()
+                        && app
+                            .cov
+                            .report
+                            .as_ref()
+                            .is_some_and(|report| snapshot.ptr_eq(&Arc::downgrade(report)))
+                    {
+                        app.cov.dock_pick = (!selected).then_some(index);
+                        cx.notify();
+                    }
+                })),
+            );
+        }
+        if !has_gaps {
+            return panel.child(label(if report.types.is_empty() {
+                "No public types found in Assets.".into()
+            } else {
+                "No static gaps found.".into()
+            }));
+        }
+        panel = panel
+            .child(label("Highest-risk reference gaps".into()))
+            .child(picks);
+        if let Some(ty) = self.cov.dock_pick.and_then(|index| report.types.get(index)) {
+            panel = panel
+                .child(label(format!("{}:{}", ty.file, ty.line)))
+                .child(label(ty.risk_reason(report.churn_days)));
+            for method in ty.untested_methods().take(8) {
+                panel = panel.child(label(format!("{} · line {}", method.name, method.line)));
+            }
+        }
+        panel
+    }
+
     fn cov_run(&mut self, cx: &mut Context<Self>) {
         let Some(s) = self.backend.studio() else { return };
+        self.cov_bind_project(&s);
         if self.cov.running {
             return;
         }
+        let owner = Arc::downgrade(&s);
         self.cov.running = true;
         self.cov.error = None;
         let root = s.paths.root.clone();
@@ -82,6 +217,9 @@ impl StudioApp {
         cx.spawn(async move |this, cx| {
             let r = cx.background_executor().spawn(async move { coverage::analyze(&root) }).await;
             let _ = this.update(cx, |app, cx| {
+                if !app.cov_owner().is_some_and(|current| owner.ptr_eq(&Arc::downgrade(&current))) {
+                    return;
+                }
                 app.cov.running = false;
                 match r {
                     Ok(rep) => {
@@ -93,6 +231,7 @@ impl StudioApp {
                         let names: HashSet<&str> = rep.types.iter().map(|t| t.name.as_str()).collect();
                         app.cov.picked.retain(|p| names.contains(p.as_str()));
                         app.cov.report = Some(Arc::new(rep));
+                        app.cov.dock_pick = None;
                     }
                     Err(e) => app.cov.error = Some(format!("{e:#}")),
                 }
@@ -104,7 +243,7 @@ impl StudioApp {
     }
 
     fn cov_generate(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
+        let Some(s) = self.cov_owner() else { return };
         let types: Vec<String> = self.cov.picked.iter().cloned().collect();
         if types.is_empty() {
             return;
@@ -121,16 +260,20 @@ impl StudioApp {
     }
 
     fn cov_measure(&mut self, platforms: Vec<Platform>, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
+        let Some(s) = self.cov_owner() else { return };
         if self.cov.measuring {
             return;
         }
+        let owner = Arc::downgrade(&s);
         self.cov.measuring = true;
         self.cov.error = None;
         let h = self.backend.rt.spawn(async move { s.measure_coverage(&platforms).await });
         cx.spawn(async move |this, cx| {
             let r = h.await.map_err(|e| anyhow::anyhow!("worker failed: {e}")).and_then(|r| r);
             let _ = this.update(cx, |app, cx| {
+                if !app.cov_owner().is_some_and(|current| owner.ptr_eq(&Arc::downgrade(&current))) {
+                    return;
+                }
                 app.cov.measuring = false;
                 match r {
                     Ok(_) => app.cov_run(cx),
@@ -144,7 +287,7 @@ impl StudioApp {
     }
 
     fn cov_set_gate(&mut self, gate: &str, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
+        let Some(s) = self.cov_owner() else { return };
         let mut c = CoverageConfig::load(&s.paths.root);
         c.gate = gate.to_owned();
         match c.save(&s.paths.root) {
@@ -165,6 +308,7 @@ impl StudioApp {
         let Some(studio) = self.backend.studio() else {
             return div().text_xs().text_color(rgb(MUTED)).child("Open a Unity project to map its test coverage.").into_any_element();
         };
+        self.cov_bind_project(&studio);
         let root = studio.paths.root.clone();
         let mut col = div().flex().flex_col().gap_1();
         col = col.child(div().text_xs().text_color(rgb(MUTED)).child(

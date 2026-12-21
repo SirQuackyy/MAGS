@@ -561,7 +561,10 @@ pub fn command() -> Result<bool> {
             if !announced && started.elapsed() > Duration::from_secs(120) && b.studio().is_none() {
                 break;
             }
-            while b.rx.try_recv().is_ok() {}
+            b.rx.discard_pending();
+            if let Some(owner) = b.studio() {
+                b.engines.desktop_events(&owner);
+            }
             if let Some(s) = b.studio() {
                 let status = (s.running_count(), b.sessions.connected(&root), s.draining());
                 if !announced && !publication_failed {
@@ -612,7 +615,10 @@ pub fn command() -> Result<bool> {
                 let offline = pinned.is_some() && verified.elapsed() >= Duration::from_secs(120);
                 if retiring || transfer() || offline {
                     let waiting = Drain::wait_while(&b, || {
-                        while b.rx.try_recv().is_ok() {}
+                        b.rx.discard_pending();
+            if let Some(owner) = b.studio() {
+                b.engines.desktop_events(&owner);
+            }
                         if announced && last_pulse.elapsed() >= Duration::from_secs(5) {
                             let _ = lifecycle::write_pulse(
                                 &f,
@@ -681,7 +687,10 @@ pub(crate) fn finish_ui(backend: &Arc<Backend>) {
     if manual.is_some() {
         backend.rt.block_on(async {
             while FOREGROUND.pending() {
-                while backend.rx.try_recv().is_ok() {}
+                backend.rx.discard_pending();
+            if let Some(owner) = backend.studio() {
+                backend.engines.desktop_events(&owner);
+            }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         });
@@ -708,7 +717,10 @@ pub(crate) fn finish_ui(backend: &Arc<Backend>) {
     backend.rt.block_on(async {
         let mut quiet = 0;
         while quiet < 3 {
-            while backend.rx.try_recv().is_ok() {}
+            backend.rx.discard_pending();
+            if let Some(owner) = backend.studio() {
+                backend.engines.desktop_events(&owner);
+            }
             let mut ready = true;
             for s in &selected {
                 if !s.draining() && s.start_drain().is_err() {

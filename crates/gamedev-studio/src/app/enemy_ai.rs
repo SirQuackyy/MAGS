@@ -7,21 +7,26 @@
 //!   free-form editing).
 //! * "Build in Unity" compiles the tree and writes its BehaviourTreeAsset (`ai_tree_build`).
 //! * Live debugger: in Play Mode, "Find enemies" lists running EnemyBrains; Watch polls
-//!   `ai_debug` every 250 ms while this tab is open and colours nodes by their last result
+//!   `ai_debug` every 250 ms while the user watches an agent in this project and colours nodes by their last result
 //!   (running / success / failure), shows the running path and the live blackboard.
 
 use super::graph_view::graph_view;
 use super::narrative::finding_row;
-use super::{StudioApp, Tab};
+use super::workspace::draft_owner::{Owner, ProjectAction};
+use super::StudioApp;
 use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, SharedString};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use studio_core::ai_tree::bridge::{AgentInfo, Snapshot};
 use studio_core::ai_tree::catalog::{self, LeafKind};
 use studio_core::ai_tree::validate::{self, TreeReport};
 use studio_core::ai_tree::{self, NodeType, TreeDef, TreeFile};
+use studio_core::engine::Studio;
 use studio_core::events::Level;
+use tokio::task::JoinHandle;
 use studio_core::narrative::graph::Severity;
 
 const ADD_TYPES: [NodeType; 10] = [
@@ -38,7 +43,12 @@ const ADD_TYPES: [NodeType; 10] = [
 ];
 
 pub struct EnemyAiUi {
+    owner: Owner<Studio>,
     loaded: bool,
+    selection_epoch: u64,
+    source: Option<String>,
+    source_hash: String,
+    show_templates: bool,
     files: Vec<TreeFile>,
     selected: Option<String>,
     tree: Option<TreeDef>,
@@ -52,11 +62,14 @@ pub struct EnemyAiUi {
     arg: Entity<TextInput>,
     key: Entity<TextInput>,
     status: Option<(String, u32)>,
-    building: bool,
+    building: BTreeSet<PathBuf>,
     // live debugger
     agents: Vec<AgentInfo>,
     playing: bool,
-    watching: Option<String>,
+    watching: Option<(Weak<Studio>, String)>,
+    watch_epoch: u64,
+    discovery_epoch: u64,
+    watch_tail: Option<JoinHandle<()>>,
     cursor: u64,
     last: Option<Snapshot>,
     in_flight: bool,
@@ -68,7 +81,12 @@ pub struct EnemyAiUi {
 impl EnemyAiUi {
     pub fn new(cx: &mut Context<StudioApp>) -> Self {
         Self {
+            owner: Owner::default(),
             loaded: false,
+            selection_epoch: 0,
+            source: None,
+            source_hash: String::new(),
+            show_templates: false,
             files: vec![],
             selected: None,
             tree: None,
@@ -82,10 +100,13 @@ impl EnemyAiUi {
             arg: cx.new(|cx| TextInput::new(cx, "argument=value (e.g. range=2.5; empty value removes)", false)),
             key: cx.new(|cx| TextInput::new(cx, "key=type (e.g. alerted=bool; empty type removes)", false)),
             status: None,
-            building: false,
+            building: BTreeSet::new(),
             agents: vec![],
             playing: false,
             watching: None,
+            watch_epoch: 0,
+            discovery_epoch: 0,
+            watch_tail: None,
             cursor: 0,
             last: None,
             in_flight: false,
@@ -101,6 +122,20 @@ fn sid(parts: &[&dyn std::fmt::Display]) -> SharedString {
 }
 
 impl StudioApp {
+    pub(super) fn ai_track_project(&mut self, active: Option<&Arc<Studio>>, cx: &mut Context<Self>) {
+        if self.enemy_ai_ui.owner.owns(active) {
+            return;
+        }
+        self.ai_stop_watch();
+        let old = &mut self.enemy_ai_ui;
+        let mut fresh = EnemyAiUi::new(cx);
+        fresh.owner.bind(active);
+        fresh.ticking = old.ticking;
+        fresh.watch_tail = old.watch_tail.take();
+        fresh.building = std::mem::take(&mut old.building);
+        self.enemy_ai_ui = fresh;
+    }
+
     fn ai_reload_list(&mut self) {
         let Some(s) = self.backend.studio() else { return };
         self.enemy_ai_ui.files = ai_tree::list(&s.paths.root);
@@ -114,11 +149,17 @@ impl StudioApp {
     fn ai_open(&mut self, rel: &str) {
         let Some(s) = self.backend.studio() else { return };
         let ui = &mut self.enemy_ai_ui;
+        ui.selection_epoch = ui.selection_epoch.wrapping_add(1);
         ui.selected = Some(rel.to_owned());
+        ui.status = None;
+        ui.source = None;
+        ui.source_hash.clear();
         ui.node = None;
         ui.dirty = false;
         match ai_tree::load(&s.paths.root, rel) {
-            Ok((t, _)) => {
+            Ok((t, source)) => {
+                ui.source_hash = ai_tree::source_hash(&source);
+                ui.source = Some(source);
                 ui.report = Some(validate::validate(&t));
                 ui.tree = Some(t);
                 ui.error = None;
@@ -145,38 +186,58 @@ impl StudioApp {
     }
 
     fn ai_save(&mut self) {
-        let Some(s) = self.backend.studio() else { return };
+        let Some(studio) = self.backend.studio() else { return };
         let ui = &mut self.enemy_ai_ui;
-        let (Some(rel), Some(t)) = (ui.selected.clone(), ui.tree.as_ref()) else { return };
-        match ai_tree::save(&s.paths.root, &rel, t) {
-            Ok(()) => {
+        if !ui.owner.owns(Some(&studio)) {
+            return;
+        }
+        let (Some(rel), Some(tree), Some(before)) = (ui.selected.as_deref(), ui.tree.as_ref(), ui.source.as_deref()) else { return };
+        match ai_tree::save_selected(&studio.paths.root, rel, before, tree) {
+            Ok(saved) => {
+                ui.source_hash = ai_tree::source_hash(&saved);
+                ui.source = Some(saved);
                 ui.dirty = false;
-                ui.status = Some((format!("saved {rel}"), OK));
+                ui.status = Some((format!("Saved {rel}"), OK));
             }
-            Err(e) => ui.status = Some((format!("{e:#}"), ERR)),
+            Err(error) => ui.status = Some((format!("{error:#}"), ERR)),
         }
     }
 
     fn ai_build(&mut self, cx: &mut Context<Self>) {
-        if self.enemy_ai_ui.dirty {
-            self.ai_save();
+        let Some(studio) = self.backend.studio() else { return };
+        let project = ProjectAction::capture(self, &studio);
+        let ui = &mut self.enemy_ai_ui;
+        if !ui.owner.owns(Some(&studio)) {
+            return;
         }
-        let (Some(s), Some(rel)) = (self.backend.studio(), self.enemy_ai_ui.selected.clone()) else { return };
-        self.enemy_ai_ui.building = true;
-        self.enemy_ai_ui.status = Some(("building in Unity…".into(), MUTED));
-        let r2 = rel.clone();
-        let handle = self.backend.rt.spawn(async move { s.ai_tree_build(&r2, None).await });
+        if ui.dirty {
+            ui.status = Some(("Save the draft before building in Unity.".into(), WARN));
+            return;
+        }
+        let (Some(rel), Some(source)) = (ui.selected.clone(), ui.source.clone()) else { return };
+        let root = studio.paths.root.clone();
+        if !ui.building.insert(root.clone()) {
+            return;
+        }
+        let selection = ui.selection_epoch;
+        ui.status = Some(("Building saved tree in Unity…".into(), MUTED));
+        let for_build = rel.clone();
+        let handle = self.backend.rt.spawn(async move { studio.ai_tree_build_selected(&for_build, &source).await });
         cx.spawn(async move |this, cx| {
-            let r = handle.await.unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
+            let result = handle.await.unwrap_or_else(|error| Err(anyhow::anyhow!("{error}")));
             let _ = this.update(cx, |app, cx| {
-                app.enemy_ai_ui.building = false;
-                match r {
-                    Ok(v) => {
-                        let path = v["path"].as_str().unwrap_or_default().to_owned();
-                        app.enemy_ai_ui.status = Some((format!("built {path} — add an EnemyBrain (Game/AI/Enemy Brain) to the enemy and assign it"), OK));
-                        app.backend.log(Level::Info, "enemy-ai", format!("{rel} → {path}"));
+                let current_project = project.resolve(app).is_some();
+                let ui = &mut app.enemy_ai_ui;
+                ui.building.remove(&root);
+                if current_project && ui.selection_epoch == selection {
+                    match result {
+                        Ok(value) => {
+                            let path = value["path"].as_str().unwrap_or_default();
+                            ui.status = Some((format!("Built {path}. Assign it to the enemy’s EnemyBrain in Unity."), OK));
+                            app.backend.log(Level::Info, "enemy-ai", format!("{rel} → {path}"));
+                        }
+                        Err(error) => ui.status = Some((format!("Build failed: {error:#}"), ERR)),
                     }
-                    Err(e) => app.enemy_ai_ui.status = Some((format!("build failed: {e:#}"), ERR)),
                 }
                 cx.notify();
             });
@@ -186,11 +247,18 @@ impl StudioApp {
 
     fn ai_find_agents(&mut self, cx: &mut Context<Self>) {
         let Some(s) = self.backend.studio() else { return };
-        self.enemy_ai_ui.debug_error = None;
+        let project = ProjectAction::capture(self, &s);
+        let ui = &mut self.enemy_ai_ui;
+        ui.debug_error = None;
+        ui.discovery_epoch = ui.discovery_epoch.wrapping_add(1);
+        let discovery = ui.discovery_epoch;
         let handle = self.backend.rt.spawn(async move { s.ai_debug_list().await });
         cx.spawn(async move |this, cx| {
             let r = handle.await.unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
             let _ = this.update(cx, |app, cx| {
+                if project.resolve(app).is_none() || app.enemy_ai_ui.discovery_epoch != discovery {
+                    return;
+                }
                 match r {
                     Ok((playing, agents)) => {
                         app.enemy_ai_ui.playing = playing;
@@ -207,30 +275,44 @@ impl StudioApp {
         .detach();
     }
 
-    fn ai_watch(&mut self, agent: Option<String>, cx: &mut Context<Self>) {
-        if let (Some(old), Some(s)) = (self.enemy_ai_ui.watching.clone(), self.backend.studio()) {
-            if agent.as_deref() != Some(old.as_str()) {
-                self.backend.rt.spawn(async move {
-                    let _ = s.ai_debug_stop(&old).await;
-                });
-            }
-        }
+    // Stop is queued after any in-flight poll so an old watch cannot revive after Stop.
+    fn ai_stop_watch(&mut self) {
         let ui = &mut self.enemy_ai_ui;
-        ui.watching = agent;
+        ui.watch_epoch = ui.watch_epoch.wrapping_add(1);
         ui.cursor = 0;
         ui.last = None;
-        if ui.watching.is_some() {
-            // show the tree the agent runs when it matches a source file
-            if let Some(a) = ui.agents.iter().find(|a| Some(&a.id) == ui.watching.as_ref()) {
-                let want = a.tree.to_ascii_lowercase();
-                if let Some(f) = ui.files.iter().find(|f| ai_tree::slug(&f.name) == ai_tree::slug(&want) || f.name.eq_ignore_ascii_case(&want)).map(|f| f.path.clone()) {
-                    if ui.selected.as_deref() != Some(f.as_str()) && !ui.dirty {
-                        self.ai_open(&f);
+        ui.last_poll = None;
+        ui.in_flight = false;
+        ui.debug_error = None;
+        if let Some((studio, agent)) = ui.watching.take() {
+            if let Some(studio) = studio.upgrade() {
+                let previous = ui.watch_tail.take();
+                ui.watch_tail = Some(self.backend.rt.spawn(async move {
+                    if let Some(previous) = previous {
+                        let _ = previous.await;
                     }
-                }
+                    let _ = studio.ai_debug_stop(&agent).await;
+                }));
             }
-            self.ai_ensure_ticker(cx);
         }
+    }
+
+    fn ai_watch(&mut self, agent: Option<String>, cx: &mut Context<Self>) {
+        self.ai_stop_watch();
+        let (Some(studio), Some(agent)) = (self.backend.studio(), agent) else { return };
+        let ui = &mut self.enemy_ai_ui;
+        if !ui.owner.owns(Some(&studio)) {
+            return;
+        }
+        let source = ui.agents.iter().find(|running| running.id == agent)
+            .filter(|running| !running.source_hash.is_empty())
+            .and_then(|running| ui.files.iter().find(|file| file.path == running.source_path))
+            .map(|file| file.path.clone());
+        ui.watching = Some((Arc::downgrade(&studio), agent));
+        if let Some(path) = source.filter(|path| !ui.dirty && ui.selected.as_ref() != Some(path)) {
+            self.ai_open(&path);
+        }
+        self.ai_ensure_ticker(cx);
     }
 
     fn ai_ensure_ticker(&mut self, cx: &mut Context<Self>) {
@@ -242,7 +324,8 @@ impl StudioApp {
             cx.background_executor().timer(Duration::from_millis(250)).await;
             let alive = this
                 .update(cx, |app, cx| {
-                    if app.tab != Tab::EnemyAi || app.enemy_ai_ui.watching.is_none() {
+                    if app.enemy_ai_ui.watching.is_none() {
+                        app.ai_stop_watch();
                         app.enemy_ai_ui.ticking = false;
                         return false;
                     }
@@ -263,26 +346,52 @@ impl StudioApp {
         if ui.in_flight || ui.last_poll.is_some_and(|t| t.elapsed() < Duration::from_millis(every)) {
             return;
         }
-        let (Some(s), Some(agent)) = (self.backend.studio(), ui.watching.clone()) else { return };
-        let since = ui.cursor;
-        self.enemy_ai_ui.in_flight = true;
-        self.enemy_ai_ui.last_poll = Some(Instant::now());
-        let handle = self.backend.rt.spawn(async move { s.ai_debug_watch(&agent, since).await });
+        let Some((studio, agent)) = ui.watching.as_ref() else { return };
+        let Some(studio) = studio.upgrade() else {
+            self.ai_stop_watch();
+            return;
+        };
+        let project = ProjectAction::capture(self, &studio);
+        if project.resolve(self).is_none() {
+            self.ai_stop_watch();
+            return;
+        }
+        let (since, epoch, agent) = (ui.cursor, ui.watch_epoch, agent.clone());
+        let ui = &mut self.enemy_ai_ui;
+        ui.in_flight = true;
+        ui.last_poll = Some(Instant::now());
+        let previous = ui.watch_tail.take();
+        let (reply, receipt) = tokio::sync::oneshot::channel();
+        ui.watch_tail = Some(self.backend.rt.spawn(async move {
+            if let Some(previous) = previous {
+                let _ = previous.await;
+            }
+            let _ = reply.send(studio.ai_debug_watch(&agent, since).await);
+        }));
         cx.spawn(async move |this, cx| {
-            let r = handle.await.unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
+            let r = receipt.await.unwrap_or_else(|error| Err(anyhow::anyhow!("{error}")));
             let _ = this.update(cx, |app, cx| {
+                if project.resolve(app).is_none() || app.enemy_ai_ui.watch_epoch != epoch {
+                    return;
+                }
                 let ui = &mut app.enemy_ai_ui;
                 ui.in_flight = false;
                 match r {
                     Ok(w) => {
                         ui.playing = w.playing;
+                        if w.cursor < ui.cursor || !w.playing || w.error.is_some() {
+                            ui.last = None;
+                        }
                         ui.cursor = w.cursor;
                         if let Some(last) = w.snapshots.into_iter().last() {
                             ui.last = Some(last);
                         }
-                        ui.debug_error = (!w.playing).then(|| "Play Mode ended".to_owned());
+                        ui.debug_error = w.error.or_else(|| (!w.playing).then(|| "Play Mode ended".to_owned()));
                     }
-                    Err(e) => ui.debug_error = Some(format!("{e:#}")),
+                    Err(e) => {
+                        ui.last = None;
+                        ui.debug_error = Some(format!("{e:#}"));
+                    }
                 }
                 cx.notify();
             });
@@ -291,21 +400,21 @@ impl StudioApp {
     }
 
     pub(super) fn enemy_ai_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let active = self.backend.studio();
+        self.ai_track_project(active.as_ref(), cx);
         if !self.enemy_ai_ui.loaded {
             self.enemy_ai_ui.loaded = true;
             self.ai_reload_list();
         }
-        let has_project = self.backend.studio().is_some();
-        let mut root = div().flex().flex_col().gap_1().child(div().text_xs().text_color(rgb(MUTED)).child(
-            "Enemy behaviour trees for the ai-behaviour starter kit (Setup → Starter kits). Trees live in Design/ai/*.toml; Build writes a BehaviourTreeAsset to assign to an EnemyBrain. In Play Mode, watch an enemy live. Agents use ai_tree_check / ai_tree_build / ai_debug. See docs/enemy-ai.md.",
-        ));
-        if !has_project {
-            return root.child(div().text_xs().text_color(rgb(MUTED)).child("Open a project first."));
-        }
+        let root = div().flex().flex_col().gap_1();
+        let Some(studio) = self.backend.studio() else {
+            return root.child(div().text_xs().text_color(rgb(MUTED)).child("Open a project to edit behaviour trees."));
+        };
+        let project = ProjectAction::capture(self, &studio);
+        let mut root = root;
 
         // ------------------------------------------------------------ files + templates
-        let mut files = div().flex().flex_wrap().gap_1().items_center().child(button("ai-reload", "↻ Reload", MUTED).on_click(cx.listener(|this, _, _, cx| {
-            this.enemy_ai_ui.selected = None;
+        let mut files = div().flex().flex_wrap().gap_1().items_center().child(button("ai-reload", "Refresh files", MUTED).on_click(cx.listener(|this, _, _, cx| {
             this.ai_reload_list();
             cx.notify();
         })));
@@ -321,11 +430,26 @@ impl StudioApp {
                 cx.notify();
             })));
         }
+        let files_empty = self.enemy_ai_ui.files.is_empty();
+        let show_templates = files_empty || self.enemy_ai_ui.show_templates;
+        if !files_empty {
+            files = files.child(button("ai-create", if show_templates { "Close templates" } else { "Create tree" }, ACCENT)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.enemy_ai_ui.show_templates = !this.enemy_ai_ui.show_templates;
+                    cx.notify();
+                })));
+        }
         root = root.child(files);
-        let mut tpl = div().flex().gap_1().items_center().child(div().w(px(260.)).child(self.enemy_ai_ui.new_name.clone()));
+        let mut tpl = div().flex().flex_wrap().gap_1().items_center().child(div().w_full().child(self.enemy_ai_ui.new_name.clone()));
         for (id, title, _) in ai_tree::TEMPLATES {
+            let project = project.clone();
             tpl = tpl.child(button(sid(&[&"ai-tpl", id]), format!("+ {title}"), OK).on_click(cx.listener(move |this, _, _, cx| {
-                let Some(s) = this.backend.studio() else { return };
+                let Some(s) = project.resolve(this) else { return };
+                if this.enemy_ai_ui.dirty {
+                    this.enemy_ai_ui.status = Some(("Save or discard edits before creating another tree.".into(), WARN));
+                    cx.notify();
+                    return;
+                }
                 let name = this.enemy_ai_ui.new_name.read(cx).text.trim().to_owned();
                 let name = if name.is_empty() { id.to_string() } else { name };
                 match ai_tree::create_from_template(&s.paths.root, id, &name) {
@@ -333,6 +457,7 @@ impl StudioApp {
                         this.enemy_ai_ui.new_name.update(cx, |t, _| t.text.clear());
                         this.enemy_ai_ui.files = ai_tree::list(&s.paths.root);
                         this.ai_open(&rel);
+                        this.enemy_ai_ui.show_templates = false;
                         this.enemy_ai_ui.status = Some((format!("created {rel}"), OK));
                     }
                     Err(e) => this.enemy_ai_ui.status = Some((format!("{e:#}"), ERR)),
@@ -340,7 +465,7 @@ impl StudioApp {
                 cx.notify();
             })));
         }
-        root = root.child(tpl);
+        root = root.when(show_templates, |root| root.child(tpl));
         if let Some((msg, color)) = &self.enemy_ai_ui.status {
             root = root.child(div().text_xs().text_color(rgb(*color)).child(msg.clone()));
         }
@@ -357,7 +482,7 @@ impl StudioApp {
         // ------------------------------------------------------------ summary + actions
         let rel = self.enemy_ai_ui.selected.clone().unwrap_or_default();
         let dirty = self.enemy_ai_ui.dirty;
-        let building = self.enemy_ai_ui.building;
+        let building = self.enemy_ai_ui.building.contains(&studio.paths.root);
         let abs = self.backend.studio().map(|s| s.paths.root.join(&rel));
         root = root.child(
             div()
@@ -380,13 +505,20 @@ impl StudioApp {
                         cx.notify();
                     })))
                 })
+                .when(!dirty, |d| d.child(button("ai-reload-source", "Reload selected file", MUTED)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(path) = this.enemy_ai_ui.selected.clone() {
+                            this.ai_open(&path);
+                        }
+                        cx.notify();
+                    }))))
                 .when_some(abs, |d, p| d.child(button("ai-open", "Open in editor", MUTED).on_click(cx.listener(move |_, _, _, cx| cx.open_with_system(&p)))))
                 .child(
-                    primary("ai-build", if building { "Building…" } else { "Build in Unity" }, if report.errors() == 0 { ACCENT } else { MUTED }).on_click(cx.listener(|this, _, _, cx| {
+                    primary("ai-build", if building { "Building…" } else { "Build in Unity" }, if report.errors() == 0 && !dirty && !building { ACCENT } else { MUTED }).on_click(cx.listener(|this, _, _, cx| {
                         let errs = this.enemy_ai_ui.report.as_ref().map(|r| r.errors()).unwrap_or(1);
                         if errs > 0 {
                             this.enemy_ai_ui.status = Some(("fix the errors first — Build refuses trees with errors".into(), ERR));
-                        } else if !this.enemy_ai_ui.building {
+                        } else {
                             this.ai_build(cx);
                         }
                         cx.notify();
@@ -395,7 +527,9 @@ impl StudioApp {
         );
 
         // ------------------------------------------------------------ graph
-        let live: Option<BTreeMap<String, ai_tree::Status>> = self.enemy_ai_ui.last.as_ref().map(|s| s.status_map());
+        let matching_snapshot = self.enemy_ai_ui.last.as_ref()
+            .filter(|snap| !dirty && snap.matches_source(&rel, &self.enemy_ai_ui.source_hash));
+        let live: Option<BTreeMap<String, ai_tree::Status>> = matching_snapshot.map(Snapshot::status_map);
         let g = ai_tree::to_graph(&tree, &report.findings, live.as_ref());
         let selected = self.enemy_ai_ui.node.clone();
         root = root
@@ -411,12 +545,12 @@ impl StudioApp {
 
         // ------------------------------------------------------------ blackboard
         let keys = tree.keys();
-        let live_bb = self.enemy_ai_ui.last.as_ref().map(|s| s.blackboard.clone()).unwrap_or_default();
+        let live_bb = matching_snapshot.map(|s| &s.blackboard);
         let mut bb = div().flex().flex_col().gap_0p5();
         for (k, t) in &keys {
             let reserved = catalog::reserved(k).is_some();
             let used = report.keys_used.contains_key(k);
-            let val = live_bb.get(k).map(|v| v.to_string()).unwrap_or_default();
+            let val = live_bb.and_then(|board| board.get(k)).map(ToString::to_string).unwrap_or_default();
             bb = bb.child(
                 div()
                     .flex()
@@ -435,7 +569,7 @@ impl StudioApp {
                     .flex()
                     .gap_1()
                     .items_center()
-                    .child(div().w(px(320.)).child(self.enemy_ai_ui.key.clone()))
+                    .child(div().flex_1().min_w_0().child(self.enemy_ai_ui.key.clone()))
                     .child(button("ai-key", "Set key", ACCENT).on_click(cx.listener(|this, _, _, cx| {
                         let raw = this.enemy_ai_ui.key.read(cx).text.clone();
                         let (k, v) = raw.split_once('=').map(|(a, b)| (a.trim().to_owned(), b.trim().to_owned())).unwrap_or((raw.trim().to_owned(), String::new()));
@@ -492,7 +626,7 @@ impl StudioApp {
                     .flex()
                     .gap_1()
                     .items_center()
-                    .child(div().w(px(320.)).child(ui.arg.clone()))
+                    .child(div().flex_1().min_w_0().child(ui.arg.clone()))
                     .child(button("ai-arg", "Set argument", ACCENT).on_click(cx.listener(move |this, _, _, cx| {
                         let raw = this.enemy_ai_ui.arg.read(cx).text.clone();
                         let (k, v) = raw.split_once('=').map(|(a, b)| (a.trim().to_owned(), b.trim().to_owned())).unwrap_or((raw.trim().to_owned(), String::new()));
@@ -563,7 +697,7 @@ impl StudioApp {
                     .flex()
                     .gap_1()
                     .items_center()
-                    .child(div().w(px(320.)).child(ui.leaf_name.clone()))
+                    .child(div().flex_1().min_w_0().child(ui.leaf_name.clone()))
                     .child(primary("ai-add", format!("+ Add {}", ui.add_type.label()), OK).on_click(cx.listener(move |this, _, _, cx| {
                         let name = this.enemy_ai_ui.leaf_name.read(cx).text.trim().to_owned();
                         let ty = this.enemy_ai_ui.add_type;
@@ -598,10 +732,10 @@ impl StudioApp {
             cx.notify();
         })));
         for (i, a) in ui.agents.iter().enumerate() {
-            let watching = ui.watching.as_deref() == Some(a.id.as_str());
+            let watching = ui.watching.as_ref().is_some_and(|(_, id)| id == &a.id);
             let id = a.id.clone();
             row = row.child(button(sid(&[&"ai-ag", &i]), format!("{} · {}", a.name, if a.tree.is_empty() { "no tree" } else { a.tree.as_str() }), if watching { WARN } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
-                let next = if this.enemy_ai_ui.watching.as_deref() == Some(id.as_str()) { None } else { Some(id.clone()) };
+                let next = if this.enemy_ai_ui.watching.as_ref().is_some_and(|(_, active)| active == &id) { None } else { Some(id.clone()) };
                 this.ai_watch(next, cx);
                 cx.notify();
             })));
@@ -619,8 +753,21 @@ impl StudioApp {
         if ui.agents.is_empty() && ui.debug_error.is_none() {
             col = col.child(div().text_xs().text_color(rgb(MUTED)).child("Press Play in Unity, then Find enemies. Click an enemy to watch it; click again to stop."));
         }
-        if let (Some(agent), Some(snap)) = (&ui.watching, &ui.last) {
-            let path: Vec<String> = snap.path.iter().map(|id| tree.node(id).map(|n| n.label()).unwrap_or_else(|| id.clone())).collect();
+        if let (Some((_, agent)), Some(snap)) = (&ui.watching, &ui.last) {
+            let matches = !ui.dirty && ui.selected.as_deref()
+                .is_some_and(|path| snap.matches_source(path, &ui.source_hash));
+            let path: Vec<String> = snap.path.iter().map(|id| {
+                if matches {
+                    if let Some(node) = tree.node(id) {
+                        return node.label();
+                    }
+                }
+                id.clone()
+            }).collect();
+            if !matches {
+                col = col.child(div().text_xs().text_color(rgb(MUTED))
+                    .child("The watched enemy does not match this saved tree. Showing runtime node IDs."));
+            }
             col = col
                 .child(div().text_xs().text_color(rgb(TEXT)).child(format!("{agent} · frame {} · t {:.2}s", snap.frame, snap.time)))
                 .child(div().text_xs().text_color(rgb(WARN)).child(if path.is_empty() { "running: — (the root finished this tick)".to_owned() } else { format!("running: {}", path.join(" → ")) }));

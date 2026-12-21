@@ -66,9 +66,14 @@ pub fn report_has_warnings(v: &Value) -> bool {
     }
 }
 
-/// Accept & Import without a human only when the gate passed with zero warnings.
+/// Automatically import only a passing, warning-free submission awaiting its first decision.
 pub fn should_auto_accept(item: &ReviewItem, p: &AutopilotConfig) -> bool {
-    p.enabled && p.auto_accept_passing_assets && item.status == ReviewStatus::Pending && item.auto_pass && !report_has_warnings(&item.auto_report)
+    p.enabled
+        && p.auto_accept_passing_assets
+        && item.status == ReviewStatus::Pending
+        && item.feedback.is_none()
+        && item.auto_pass
+        && !report_has_warnings(&item.auto_report)
 }
 
 /// Merge into the developer's branch only when every task is done, at least one

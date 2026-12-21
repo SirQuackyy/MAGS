@@ -1,6 +1,10 @@
 //! Ship: multi-target player builds (desktop / Android / iOS / WebGL), publishing to itch.io
 //! and Steam, and GitHub Issues/Projects sync — the [`Studio`] side of the app's Ship tab.
 
+pub mod build_profile;
+pub mod build_log;
+mod run;
+
 use super::Studio;
 use crate::build_targets::BuildTarget;
 use crate::events::{Level, StudioEvent};
@@ -22,6 +26,48 @@ const LAST_PUBLISH: &str = "publish-last";
 pub struct AndroidSigning {
     pub keystore_pass: publish::Secret,
     pub keyalias_pass: publish::Secret,
+}
+
+fn nonempty_file(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
+}
+
+fn has_build_file(folder: &Path, predicate: impl Fn(&Path) -> bool) -> bool {
+    folder.read_dir().is_ok_and(|entries| entries.flatten().any(|entry| predicate(&entry.path())))
+}
+
+fn verified_build_output(report: &Value, target: BuildTarget, development: bool, out: &Path) -> Result<()> {
+    if report["result"].as_str() != Some("Succeeded") {
+        let result = report["result"].as_str().unwrap_or("has no result");
+        let errs: Vec<&str> = report["errors"].as_array()
+            .map(|list| list.iter().filter_map(Value::as_str).take(5).collect())
+            .unwrap_or_default();
+        bail!("{target} build {result}: {}", if errs.is_empty() { "see the Editor log".to_owned() } else { errs.join(" | ") });
+    }
+    // Older desktop builds return just the result and outputPath. Validate the
+    // additional fields whenever the attached or batch bridge supplies them.
+    let matches_output = report["outputPath"].as_str().is_some_and(|path| Path::new(path) == out);
+    let matches_target = report.get("target").is_none_or(|value| value.as_str() == Some(target.id()));
+    let matches_mode = report.get("development").is_none_or(|value| value.as_bool() == Some(development));
+    let no_errors = report.get("totalErrors").is_none_or(|value| value.as_u64() == Some(0))
+        && report.get("errors").is_none_or(|value| value.as_array().is_some_and(Vec::is_empty));
+    if !(matches_output && matches_target && matches_mode && no_errors) {
+        bail!("{target} build report does not confirm the requested player. See the Editor log.");
+    }
+    let playable = !out.is_symlink() && match target {
+        BuildTarget::Macos => nonempty_file(&out.join("Contents/Info.plist"))
+            && has_build_file(&out.join("Contents/MacOS"), nonempty_file),
+        BuildTarget::Webgl => nonempty_file(&out.join("index.html")),
+        BuildTarget::Ios => has_build_file(out, |project| {
+            !project.is_symlink() && project.extension().is_some_and(|ext| ext == "xcodeproj")
+                && nonempty_file(&project.join("project.pbxproj"))
+        }),
+        _ => nonempty_file(out),
+    };
+    if !playable {
+        bail!("{target} build report is missing the expected player files.");
+    }
+    Ok(())
 }
 
 impl Studio {
@@ -64,11 +110,26 @@ impl Studio {
     /// Build a player for `target` from an idea's integration worktree (or the main project).
     /// Android signing passwords (when a keystore is configured) go only to a batch-mode Unity.
     pub async fn build_for_target(self: Arc<Self>, idea: Option<String>, target: BuildTarget, development: bool, signing: Option<AndroidSigning>) -> Result<PathBuf> {
-        if let Some(r) = self.build_runner() {
-            if target == BuildTarget::Android && !self.ship_settings().build.android.keystore.trim().is_empty() {
-                bail!("signed Android builds run on this machine only (keystore passwords never leave it) — clear Settings → Runners → builds, or build unsigned");
-            }
+        let runner = self.build_runner();
+        let mut attempt = build_log::Attempt::start(&self.db, target, development, runner.is_some(), idea.is_some());
+        let result = self.clone().dispatch_profile(idea, target, development, signing, runner, &mut attempt).await;
+        let output = result.as_ref().ok().cloned();
+        // Filesystem evidence is best effort and advisory. It may never rerun or
+        // convert the actual build result, even if inspection fails or is interrupted.
+        let _ = tokio::task::spawn_blocking(move || attempt.finish(&self, output.as_deref())).await;
+        result
+    }
+
+    async fn dispatch_profile(self: Arc<Self>, idea: Option<String>, target: BuildTarget, development: bool, signing: Option<AndroidSigning>, runner: Option<String>, attempt: &mut build_log::Attempt) -> Result<PathBuf> {
+        let android = (target == BuildTarget::Android)
+            .then(|| build_profile::android_for_build(&self.paths.root, runner.is_some()))
+            .transpose()
+            .inspect_err(|e| self.emit(StudioEvent::Build {
+                ok: false, message: e.to_string(), output: None,
+            }))?;
+        if let Some(r) = runner {
             self.set_last_build_target(target);
+            attempt.dispatched(None);
             return self.remote_build(r, idea, target, development).await;
         }
         if let Some(why) = target.host_restriction(cfg!(target_os = "macos")) {
@@ -80,18 +141,18 @@ impl Studio {
             Some(i) => self.worktrees.ensure_integration(i)?.path,
             None => self.paths.root.clone(),
         };
-        let ship = self.ship_settings();
         let name = self.paths.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Game".into());
-        let out = target.output_path(&self.build_root(&project), &name, ship.build.android.app_bundle);
+        let out = target.output_path(&self.build_root(&project), &name, android.as_ref().is_some_and(|a| a.app_bundle));
         let mut extra = json!({});
         let mut env = vec![];
-        if target == BuildTarget::Android {
-            let a = &ship.build.android;
+        if let Some(a) = android.as_ref() {
             extra = json!({ "android": { "appBundle": a.app_bundle } });
             if !a.keystore.trim().is_empty() {
                 let s = signing.unwrap_or_default();
                 if s.keystore_pass.is_empty() || s.keyalias_pass.is_empty() {
-                    bail!("signed Android builds need ANDROID_KEYSTORE_PASS and ANDROID_KEYALIAS_PASS in Toolchain → Secrets vault (or clear [build.android] keystore for a debug-signed build)");
+                    let message = "Signed Android builds need ANDROID_KEYSTORE_PASS and ANDROID_KEYALIAS_PASS in Toolchain → Secrets vault.";
+                    self.emit(StudioEvent::Build { ok: false, message: message.into(), output: None });
+                    bail!(message);
                 }
                 extra["android"]["keystore"] = json!(a.keystore.trim());
                 extra["android"]["keyAlias"] = json!(a.key_alias.trim());
@@ -102,14 +163,13 @@ impl Studio {
         let mut bridge = UnityBridge::new(&project, cfg.unity.editor_path.clone());
         bridge.eval_cli = cfg.unity.eval_cli.clone();
         self.emit(StudioEvent::Build { ok: true, message: format!("building {target} → {}…", out.display()), output: None });
+        attempt.dispatched(Some(&project));
         match bridge.build_player_with(target.id(), &out, development, extra, &env, Duration::from_secs(3600)).await {
             Ok(v) => {
-                let result = v["result"].as_str().unwrap_or("Succeeded");
-                if result != "Succeeded" {
-                    let errs: Vec<&str> = v["errors"].as_array().map(|a| a.iter().filter_map(Value::as_str).take(5).collect()).unwrap_or_default();
-                    let msg = format!("{target} build {result}: {}", if errs.is_empty() { "see the Editor log".to_owned() } else { errs.join(" | ") });
-                    self.emit(StudioEvent::Build { ok: false, message: msg.clone(), output: None });
-                    bail!(msg);
+                attempt.unity_report(&v, &out);
+                if let Err(error) = verified_build_output(&v, target, development, &out) {
+                    self.emit(StudioEvent::Build { ok: false, message: error.to_string(), output: None });
+                    return Err(error);
                 }
                 let _ = self.db.meta_set(&format!("build-out:{}", target.id()), &out.display().to_string());
                 let hint = match target {
@@ -365,4 +425,45 @@ mod tests {
         studio.shutdown().await;
     }
 
+}
+
+
+#[cfg(test)]
+mod player_receipt_tests {
+    use super::*;
+
+    #[test]
+    fn requires_explicit_matching_success_and_real_player_files() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let app = project.path().join("Lab.app");
+        let contents = app.join("Contents");
+        let binary = contents.join("MacOS/Player");
+        std::fs::create_dir_all(binary.parent().unwrap())?;
+        std::fs::write(contents.join("Info.plist"), b"plist")?;
+        let target = BuildTarget::Macos;
+        let report = json!({
+            "result": "Succeeded", "outputPath": app, "target": target.id(),
+            "development": true, "totalErrors": 0, "errors": [],
+        });
+        assert!(verified_build_output(&report, target, true, &app).is_err());
+        std::fs::write(binary, b"player")?;
+        verified_build_output(&report, target, true, &app)?;
+
+        for (key, value) in [
+            ("result", json!(null)),
+            ("target", json!("ios")),
+            ("development", json!(false)),
+            ("outputPath", json!(project.path().join("Foreign.app"))),
+            ("totalErrors", json!(1)),
+            ("errors", json!(["build failed"])),
+        ] {
+            let mut incorrect = report.clone();
+            incorrect[key] = value;
+            assert!(verified_build_output(&incorrect, target, true, &app).is_err(), "{key}");
+        }
+
+        let legacy = json!({"result": "Succeeded", "outputPath": app});
+        verified_build_output(&legacy, target, false, &app)?;
+        Ok(())
+    }
 }

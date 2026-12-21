@@ -631,7 +631,7 @@ pub fn bug_drafts(r: &AiReport, m: &RunMeta, root: &Path, playtest: Option<&Play
     let shot_near = |t: f64| -> Vec<PathBuf> {
         let Some(p) = playtest else { return vec![] };
         let shot = if t >= 0.0 { p.nearest_shot(t) } else { p.shots().last() };
-        shot.map(|s| root.join(p.shot_rel(s))).filter(|x| x.is_file()).into_iter().collect()
+        shot.and_then(|s| p.shot_path(root, s)).into_iter().collect()
     };
     let already = |marker: &str| open.iter().any(|i| matches!(i.status, BacklogStatus::Queued | BacklogStatus::Running) && i.prompt.contains(marker));
     let repro_tail = |t: f64| match &replay {
@@ -736,6 +736,8 @@ pub struct AiPlaytestOpts {
 #[serde(rename_all = "camelCase")]
 pub struct AiPlaytestOutcome {
     pub report_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_sha256: Option<String>,
     pub report: AiReport,
     pub meta: RunMeta,
     /// Backlog item ids filed for bugs / soft-locks.
@@ -848,7 +850,9 @@ impl Studio {
 
         let dir = report_dir(&root, finished);
         std::fs::create_dir_all(&dir)?;
-        std::fs::write(dir.join("report.md"), report_markdown(&report, &meta))?;
+        let markdown = report_markdown(&report, &meta);
+        std::fs::write(dir.join("report.md"), &markdown)?;
+        let report_sha256 = Some(crate::golden::sha256_hex(markdown.as_bytes()));
         std::fs::write(dir.join("report.json"), serde_json::to_string_pretty(&json!({ "meta": meta, "report": report }))?)?;
         let rel = dir.strip_prefix(&root).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| dir.display().to_string());
 
@@ -871,7 +875,7 @@ impl Studio {
         );
         self.log(if turn.is_ok() { Level::Info } else { Level::Warn }, "ai-playtest", format!("{name}: {headline}"));
         self.toast("AI playtest finished", &headline);
-        Ok(AiPlaytestOutcome { report_path: format!("{rel}/report.md"), report, meta, bugs: ids })
+        Ok(AiPlaytestOutcome { report_path: format!("{rel}/report.md"), report_sha256, report, meta, bugs: ids })
     }
 }
 

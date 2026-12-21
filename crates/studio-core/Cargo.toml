@@ -6,15 +6,23 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+# Explicit, local desktop validation only. No effect in release builds.
+quick-compile-lab = []
+
 [dependencies]
 sysinfo = { version = "=0.31.4", default-features = false, features = ["system", "disk"] }
 tempfile.workspace = true
+# Match an open index lock to its pathname on Unix and Windows. Already used by walkdir.
+same-file = "1.0"
 studio-proc.workspace = true
 studio-templates.workspace = true
 # golden-image comparison (`golden` merge gate) — studio-media has no studio-core dependency.
 studio-media.workspace = true
 # 2D animation frame processing (`anim2d`), same version studio-media uses.
 image.workspace = true
+# Review reads glTF manifests without a renderer or an image/buffer loader.
+gltf = { version = "1.4.1", default-features = false }
 anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true

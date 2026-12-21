@@ -1,8 +1,8 @@
 //! An offer is an exact, transient description of a pending task or role asset.
 //! The adapter relays it, but only the engine can re-check and import it.
 use crate::db::{Db, ReviewItem, ReviewStatus};
-use crate::review::{destination_for, sha256_file, sidecars};
-use crate::worktree::{git, role_branch};
+use crate::review::{destination_for, sha256_file, verify_included_files};
+use crate::worktree::role_branch;
 use anyhow::{ensure, Context, Result};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -151,6 +151,7 @@ fn checked<'a>(root: &Path, item: &'a ReviewItem) -> Result<Offer<'a>> {
             && repo.head()?.shorthand()? == branch,
         "Wrong worktree or branch"
     );
+    crate::review::require_clear(item)?;
     let head = repo.head()?.peel_to_commit()?.id().to_string();
     let mut files = vec![];
     let mut total = 0;
@@ -158,8 +159,12 @@ fn checked<'a>(root: &Path, item: &'a ReviewItem) -> Result<Offer<'a>> {
     ensure!(item.path.split('/').all(portable), "Unsafe staged path");
     destination_for(item.kind, idea, &item.path)?;
     regular(&src)?;
-    let mut companions = sidecars(&src);
-    companions.sort();
+    // The original submission fixes the group before either client sees it.
+    // A fresh offer cannot retroactively approve new or changed neighbors.
+    let companions: Vec<_> = verify_included_files(item)?
+        .into_iter()
+        .map(|file| src.with_file_name(file.name))
+        .collect();
     ensure!(companions.len() < 32, "Review this group on the Mac");
     let mut seen = std::collections::HashSet::new();
     for path in std::iter::once(src).chain(companions) {
@@ -322,7 +327,9 @@ pub fn pending(root: &Path, db: &Db) -> serde_json::Value {
     let mut offered = vec![];
     let mut local = 0usize;
     for item in &items {
-        if offered.len() < 12 && db.with(|c| assigned(c, item)).unwrap_or(false) {
+        if offered.len() < 12
+            && db.with(|c| Ok(!crate::db::worktree_has_revision(c, &item.worktree)? && assigned(c, item)?))
+                .unwrap_or(false) {
             if let Ok(body) = offer(root, item) {
                 let size = serde_json::to_vec(&body).unwrap_or_default().len() + 100;
                 if size <= remaining {
@@ -344,152 +351,44 @@ pub(crate) fn digest(body: &str) -> String {
         .collect()
 }
 
-// Import exactly the advertised files, plus deterministic Unity metadata.
-// No directory-wide git add, implicit sidecar rediscovery, or destination overwrite.
-pub(crate) fn import(root: &Path, item: &ReviewItem, expected: &str) -> Result<String> {
-    use std::io::Write;
-    let plan = checked(root, item)?;
+// Keep the smaller, add-only Companion offer as the authority. Match it to
+// the complete local plan before entering the same journal used by desktop.
+pub(crate) fn import(
+    root: &Path,
+    item: &ReviewItem,
+    expected: &str,
+) -> Result<(
+    crate::review::ImportReceipt,
+    std::path::PathBuf,
+    Vec<crate::review::IncludedFile>,
+)> {
+    let shown = checked(root, item)?;
     ensure!(
-        digest(&serde_json::to_string(&plan)?) == expected,
+        digest(&serde_json::to_string(&shown)?) == expected,
         "Asset changed during review"
     );
-    let wt = item.worktree.canonicalize()?;
-    let mut created: Vec<(String, String)> = vec![];
-    let mut staged = false;
-    let write = |rel: &str, data: &[u8], created: &mut Vec<(String, String)>| -> Result<()> {
-        let p = wt.join(rel);
-        let dir = p.parent().context("Missing import folder")?;
-        ensure!(dir.canonicalize()? == dir, "Unsafe import folder");
-        let mut file = std::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&p)?;
-        if let Err(e) = file.write_all(data).and_then(|_| file.sync_all()) {
-            drop(file);
-            let _ = std::fs::remove_file(&p);
-            return Err(e.into());
-        }
-        let hash = Sha256::digest(data)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>();
-        created.push((rel.to_owned(), hash));
-        Ok(())
-    };
-    let result = (|| -> Result<()> {
-        for f in &plan.files {
-            let src = wt.join(&f.path);
-            ensure!(regular(&src)? == f.size, "File changed after approval");
-            let data = std::fs::read(&src)?;
-            ensure!(
-                Sha256::digest(&data)
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect::<String>()
-                    == f.hash,
-                "File changed after approval"
-            );
-            let mut folder = wt.clone();
-            for part in Path::new(&f.destination).parent().unwrap().components() {
-                folder.push(part);
-                if !folder.exists() {
-                    std::fs::create_dir(&folder)?;
-                }
-                ensure!(
-                    folder.is_dir() && folder.canonicalize()? == folder,
-                    "Unsafe asset folder"
-                );
-                let rel = folder
-                    .strip_prefix(&wt)?
-                    .to_str()
-                    .context("Invalid folder")?
-                    .replace('\\', "/");
-                if rel != "Assets" {
-                    let meta = format!("{rel}.meta");
-                    if !wt.join(&meta).exists() {
-                        let guid = crate::unity_meta::deterministic_guid(&rel);
-                        write(
-                            &meta,
-                            crate::unity_meta::meta_for_folder(&guid).as_bytes(),
-                            &mut created,
-                        )?;
-                    }
-                }
-            }
-            write(&f.destination, &data, &mut created)?;
-            let guid = crate::unity_meta::deterministic_guid(&f.destination);
-            write(
-                &format!("{}.meta", f.destination),
-                crate::unity_meta::meta_for_file(&guid).as_bytes(),
-                &mut created,
-            )?;
-        }
-        let names = created.iter().map(|v| v.0.as_str()).collect::<Vec<_>>();
-        let verify = || -> Result<()> {
-            ensure!(
-                git(&wt, &["rev-parse", "HEAD"])?.trim() == plan.head
-                    && git(&wt, &["symbolic-ref", "--short", "HEAD"])?.trim() == plan.branch,
-                "The role branch changed"
-            );
-            for (name, hash) in &created {
-                let path = wt.join(name);
-                regular(&path)?;
-                ensure!(sha256_file(&path)? == *hash, "Changed during import");
-            }
-            Ok(())
-        };
-        verify()?;
-        let mut add = vec!["--literal-pathspecs", "add", "--"];
-        add.extend_from_slice(&names);
-        git(&wt, &add)?;
-        staged = true;
-        verify()?;
-        let message = format!(
-            "Import reviewed {} for {} (review #{})",
-            plan.files[0].destination, item.idea_id, item.id
-        );
-        let mut commit = vec![
-            "--literal-pathspecs",
-            "-c",
-            "user.name=MAGS",
-            "-c",
-            "user.email=studio@localhost",
-            "commit",
-            "--only",
-            "-q",
-            "-m",
-            &message,
-            "--",
-        ];
-        commit.extend_from_slice(&names);
-        git(&wt, &commit)?;
-        Ok(())
-    })();
-    if let Err(e) = result {
-        if git(&wt, &["rev-parse", "HEAD"]).is_ok_and(|v| v.trim() == plan.head) {
-            if staged {
-                let mut reset = vec!["--literal-pathspecs", "reset", "-q", "HEAD", "--"];
-                reset.extend(created.iter().map(|v| v.0.as_str()));
-                let _ = git(&wt, &reset);
-            }
-            for (name, hash) in created.iter().rev() {
-                let path = wt.join(name);
-                if regular(&path).is_ok() && sha256_file(&path).as_ref().ok() == Some(hash) {
-                    let _ = std::fs::remove_file(path);
-                }
-            }
-        }
-        return Err(e);
-    }
-    for f in &plan.files {
-        let path = wt.join(&f.path);
-        if regular(&path).is_ok() && sha256_file(&path).as_ref().ok() == Some(&f.hash) {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-    Ok(plan.files[0].destination.clone())
+    let plan = crate::review::import_plan(item)?;
+    ensure!(
+        plan.recovery.is_none()
+            && plan.base() == Some((shown.branch.as_str(), shown.head.as_str()))
+            && plan.files.len() == shown.files.len()
+            && plan.files.iter().zip(&shown.files).all(|(local, remote)| {
+                local.current.is_none()
+                    && local.destination == remote.destination
+                    && local.proposed.sha256 == remote.hash
+                    && local.proposed.bytes == remote.size
+                    && Path::new(&item.path).with_file_name(&local.proposed.name)
+                        == Path::new(&remote.path)
+            }),
+        "The reviewed files, role branch or import destination changed"
+    );
+    let included = verify_included_files(item)?;
+    let (receipt, dir) = crate::review::commit_new(item, &plan)?;
+    Ok((receipt, dir, included))
 }
 
+#[cfg(test)]
+mod receipt_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -497,14 +396,14 @@ mod tests {
     use crate::{
         blueprint::AssetKind,
         roles::Role,
-        worktree::{tests::init_repo, WorktreeManager},
+        worktree::{git, tests::init_repo, WorktreeManager},
     };
     use std::path::PathBuf;
     const IDEA: &str = "idea-0031-basket";
-    const STAGED: &str = "_Staging/idea-0031-basket/models/props/Basket.glb";
-    const TEXTURE: &str = "_Staging/idea-0031-basket/models/props/Basket_Base.png";
-    const DEST: &str = "Assets/_Project/Art/Models/idea-0031-basket/props/Basket.glb";
-    fn fixture() -> (tempfile::TempDir, PathBuf, Db, i64, String) {
+    pub(super) const STAGED: &str = "_Staging/idea-0031-basket/models/props/Basket.glb";
+    pub(super) const TEXTURE: &str = "_Staging/idea-0031-basket/models/props/Basket_Base.png";
+    pub(super) const DEST: &str = "Assets/_Project/Art/Models/idea-0031-basket/props/Basket.glb";
+    pub(super) fn fixture() -> (tempfile::TempDir, PathBuf, Db, i64, String) {
         let dir = init_repo();
         let manager = WorktreeManager::new(dir.path());
         manager.ensure_integration_branch(IDEA).unwrap();
@@ -533,6 +432,21 @@ mod tests {
         (dir, wt, db, id, digest(&raw))
     }
     #[test]
+    fn a_refreshed_offer_cannot_add_or_replace_unsubmitted_bytes() {
+        let (dir, wt, db, id, _) = fixture();
+        let item = db.review_item(id).unwrap().unwrap();
+        std::fs::write(wt.join(TEXTURE), b"not submitted").unwrap();
+        assert!(offer(dir.path(), &item).is_err());
+        std::fs::write(wt.join(TEXTURE), b"texture").unwrap();
+        assert!(offer(dir.path(), &item).is_ok());
+        let extra = wt.join(STAGED.replace(".glb", "_extra.png"));
+        std::fs::write(extra, b"new map").unwrap();
+        assert!(offer(dir.path(), &item).is_err());
+        assert!(crate::review::accept(&db, id).is_err());
+        assert!(!wt.join(DEST).exists());
+    }
+
+    #[test]
     fn phone_uses_only_the_assigned_task_and_rechecks_the_producer() -> Result<()> {
         let (dir, _, db, id, _) = fixture();
         let manager = WorktreeManager::new(dir.path());
@@ -541,6 +455,7 @@ mod tests {
         let wt = info.path;
         std::fs::create_dir_all(wt.join(STAGED).parent().unwrap())?;
         std::fs::write(wt.join(STAGED), b"model")?;
+        std::fs::write(wt.join(TEXTURE), b"texture")?;
         db.with(|c|{
             c.execute("UPDATE review_items SET worktree=?1 WHERE id=?2",rusqlite::params![wt.to_str().unwrap(),id])?;
             c.execute("INSERT INTO tasks(idea_id,task_id,role,title,detail,deps,consumes,status,updated_ms) VALUES (?1,'build',?2,'','','[]','[]','awaiting-review',1)",rusqlite::params![IDEA,role.dir()])?;
@@ -575,6 +490,8 @@ mod tests {
         assert!(db
             .phone_asset_decision(dir.path(), id, &hash, "wrong", &ReviewDecision::Accept)?
             .is_none());
+        assert!(!wt.join(DEST).exists());
+        assert!(crate::review::accept(&db,id).is_err());
         assert!(!wt.join(DEST).exists());
         write("basket")?;
         assert!(db

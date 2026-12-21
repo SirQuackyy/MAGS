@@ -16,6 +16,10 @@ The in-app updater (Settings → Updates) depends on exactly these names: it rea
 downloads the archive for its platform and refuses it unless it matches `SHA256SUMS`. Don't
 rename the assets and don't publish a release without `SHA256SUMS`.
 
+## Optional Windows and Linux Companion adapter
+
+The release packages the local editor if neither the adapter URL nor its digest is configured for the platform. Provide both values to include a verified adapter. Partial or invalid configuration fails the release build.
+
 ## Stable v0.4.0
 
 Verify all three platform jobs, the managed Editor matrix, the licensed Editor workflow and staging before promoting the build. Use `Release MAGS v0.4.0` as the exact merge title. Never publish staging credentials, account identifiers or private service configuration. Verify the companion against the published MCP binary digests before enabling it for an upgrade.

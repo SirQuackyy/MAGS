@@ -283,13 +283,8 @@ pub async fn sfx_generate(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
     let variations = a.get("variations").and_then(Value::as_u64).unwrap_or(4).clamp(1, 32) as u32;
     let name = s(&a, "name").unwrap_or(preset.name()).to_owned();
     // default seed: stable per (idea, name) so re-running reproduces the same takes
-    let seed = a.get("seed").and_then(Value::as_u64).unwrap_or_else(|| {
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        for b in name.bytes().chain(ctx.idea.as_deref().unwrap_or("").bytes()) {
-            h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
-        }
-        h & 0xFFFF_FFFF
-    });
+    let seed = a.get("seed").and_then(Value::as_u64)
+        .unwrap_or_else(|| sfx::default_seed(&name, ctx.idea.as_deref()));
     let opts = sfx::GenerateOptions {
         preset,
         variations,
@@ -303,49 +298,78 @@ pub async fn sfx_generate(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
     let master = a.get("master").and_then(Value::as_bool).unwrap_or(true);
     let (raw_dir, _) = ctx.staging_dir("raw")?;
     let (out_dir, _) = ctx.staging_dir("")?;
-    let generated = blocking(move || {
-        let files = sfx::generate_batch(&opts, &raw_dir)?;
+    let idea = ctx.idea.clone().context("This tool needs an idea context")?;
+    blocking(move || {
+        std::fs::create_dir_all(&raw_dir)?;
+        // Master and archive this invocation's WAVs before publishing to the
+        // existing staged filenames, which another invocation can overwrite.
+        let scratch = tempfile::Builder::new().prefix(".sfx-").tempdir_in(&out_dir)?;
+        let files = sfx::generate_batch(&opts, &scratch.path().join("raw"))?;
         let mastered = if master {
-            let mut mo = studio_media::audio::MasterOptions::new(kind, &out_dir);
-            mo.output = studio_media::audio::OutputFormat::Wav;
-            mo.pad_ms = 5;
+            let mo = studio_media::audio::MasterOptions::generated_wav(kind, scratch.path().join("mastered"));
             let inputs: Vec<PathBuf> = files.iter().map(|f| f.path.clone()).collect();
             studio_media::audio::master_batch(&inputs, &mo)
         } else {
-            vec![]
+            Vec::new()
         };
-        Ok((files, mastered))
-    })
-    .await?;
-    let (files, mastered) = generated;
-    let mut takes = vec![];
-    for (i, f) in files.iter().enumerate() {
-        let mut t = json!({ "raw": ctx.rel(&f.path), "durationS": f.duration_s, "variation": f.variation, "params": f.params });
-        if let Some(m) = mastered.get(i) {
-            match m {
-                Ok(rep) => {
-                    let rel = ctx.rel(&rep.output);
-                    let _ = ctx.db.meta_set(&format!("master-kind:{rel}"), &kind_name);
-                    let (pass, problems) = crate::gate::audio_gate(&rep.after, kind);
-                    t["mastered"] = json!(rel);
-                    t["lufs"] = json!(rep.after.integrated_lufs);
-                    t["truePeakDbtp"] = json!(rep.after.true_peak_dbtp);
-                    t["gateWillPass"] = json!(pass);
-                    t["gateProblems"] = json!(problems);
-                    t["warnings"] = json!(rep.warnings);
+        let mut takes = Vec::with_capacity(files.len());
+        let mut preview_paths = Vec::with_capacity(files.len());
+        let mut publish = Vec::with_capacity(files.len() + mastered.len());
+        for (i, f) in files.iter().enumerate() {
+            let raw = raw_dir.join(f.path.file_name().context("Missing raw sound name")?);
+            let (raw, raw_rel) = ctx.write_path(&ctx.rel(&raw))?;
+            publish.push((&f.path, raw));
+            let mut preview_path = (ctx.rel(&f.path), false);
+            let mut take = json!({ "raw": raw_rel, "durationS": f.duration_s, "variation": f.variation, "params": f.params });
+            if let Some(report) = mastered.get(i) {
+                match report {
+                    Ok(rep) => {
+                        let destination = out_dir.join(rep.output.file_name().context("Missing mastered sound name")?);
+                        let (destination, rel) = ctx.write_path(&ctx.rel(&destination))?;
+                        publish.push((&rep.output, destination));
+                        let (pass, problems) = crate::gate::audio_gate(&rep.after, kind);
+                        take["mastered"] = json!(rel);
+                        preview_path = (ctx.rel(&rep.output), true);
+                        take["lufs"] = json!(rep.after.integrated_lufs);
+                        take["truePeakDbtp"] = json!(rep.after.true_peak_dbtp);
+                        take["gateWillPass"] = json!(pass);
+                        take["gateProblems"] = json!(problems);
+                        take["warnings"] = json!(rep.warnings);
+                    }
+                    Err(error) => take["masterError"] = json!(error.replace(&scratch.path().display().to_string(), &out_dir.display().to_string())),
                 }
-                Err(e) => t["masterError"] = json!(e),
+            }
+            preview_paths.push(preview_path);
+            takes.push(take);
+        }
+        let previews: Vec<_> = preview_paths.iter().map(|(path, mastered)| (path.as_str(), *mastered)).collect();
+        let preview = studio_core::tool_preview::write_sfx_takes(&ctx.project, &ctx.worktree, &idea, ctx.role, &previews);
+        for (source, destination) in publish {
+            std::fs::rename(source, &destination)
+                .with_context(|| format!("Stage generated sound {}", ctx.rel(&destination)))?;
+        }
+        for take in &takes {
+            if let Some(rel) = take.get("mastered").and_then(Value::as_str) {
+                let _ = ctx.db.meta_set(&format!("master-kind:{rel}"), &kind_name);
             }
         }
-        takes.push(t);
-    }
-    Ok(json!({
-        "preset": preset,
-        "seed": seed,
-        "kind": kind_name,
-        "takes": takes,
-        "note": "Listen-free picking: prefer takes with gateWillPass=true; regenerate with another seed or tweak `params` (sfxr knobs, e.g. {\"baseFreq\":0.4,\"envDecay\":0.3}). Submit the mastered file with its assetId.",
-    }))
+        let mut result = json!({
+            "preset": preset,
+            "seed": seed,
+            "kind": kind_name,
+            "takes": takes,
+            "note": "Audition the takes. Use gateWillPass to check eligibility before submitting a mastered file with its assetId.",
+        });
+        match preview {
+            Ok(receipt) => result["previewReceipt"] = json!(receipt),
+            Err(error) => {
+                tracing::warn!(%error, "Could not archive generated sound previews");
+                result["previewStatus"] = json!("Exact saved preview unavailable. The sound takes were generated.");
+            }
+        }
+        Ok(result)
+    })
+    .await
 }
 
 // ---------------------------------------------------------------------------
@@ -411,11 +435,28 @@ pub async fn sprite_tool(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
     let palette = palette_arg(&ctx, &p)?;
     let u = |k: &str, d: u64| p.get(k).and_then(Value::as_u64).unwrap_or(d);
     let b = |k: &str, d: bool| p.get(k).and_then(Value::as_bool).unwrap_or(d);
-    match op.as_str() {
+    let mut result = match op.as_str() {
         "pack_atlas" => {
             let out = output.context("pack_atlas needs `output` (…/Name.png; Name.json is written next to it)")?;
             let (out_abs, out_rel) = png_out(&ctx, Some(&out), "", "")?;
-            ctx.write_path(&out_rel.replace(".png", ".json"))?;
+            let sidecar = Path::new(&out_rel).with_extension("json");
+            let (allowed, rel) = ctx.write_path(sidecar.to_str().context("Invalid atlas manifest path")?)?;
+            anyhow::ensure!(
+                Path::new(&rel) == sidecar && allowed == out_abs.with_extension("json"),
+                "Invalid atlas manifest path"
+            );
+            for path in [&out_abs, &allowed] {
+                match path.symlink_metadata() {
+                    Ok(meta) => anyhow::ensure!(meta.is_file(), "Atlas output is redirected"),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+                let parent = path.parent().context("Invalid atlas output directory")?;
+                anyhow::ensure!(
+                    studio_core::guard::dunce_canonical(parent) == parent,
+                    "Atlas output directory is redirected"
+                );
+            }
             let opts = ops::AtlasOptions {
                 padding: u("padding", 2) as u32,
                 power_of_two: b("powerOfTwo", true),
@@ -425,8 +466,8 @@ pub async fn sprite_tool(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
             };
             let files: Vec<PathBuf> = inputs.iter().map(|i| i.0.clone()).collect();
             let rep = blocking(move || ops::pack_files(&files, &out_abs, &opts)).await?;
-            Ok(json!({ "op": op, "atlas": ctx.rel(&rep.atlas), "json": ctx.rel(&rep.json), "width": rep.width, "height": rep.height, "occupancy": rep.occupancy, "frames": rep.frames,
-                       "note": "frames[].unityRect is bottom-left origin for Unity sprite slicing." }))
+            json!({ "op": op, "atlas": ctx.rel(&rep.atlas), "json": ctx.rel(&rep.json), "width": rep.width, "height": rep.height, "occupancy": rep.occupancy, "frames": rep.frames,
+                       "note": "frames[].unityRect is bottom-left origin for Unity sprite slicing." })
         }
         "slice_grid" => {
             let mut results = vec![];
@@ -453,7 +494,7 @@ pub async fn sprite_tool(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
                 .await?;
                 results.push(json!({ "input": rel, "frames": cells.iter().map(|(c, p)| json!({"path": ctx.rel(p), "cell": c})).collect::<Vec<_>>() }));
             }
-            Ok(json!({ "op": op, "results": results }))
+            json!({ "op": op, "results": results })
         }
         "pixelate" | "quantize_palette" | "outline" | "trim" | "pad" | "palette_swap" => {
             let mut results = vec![];
@@ -514,9 +555,43 @@ pub async fn sprite_tool(ctx: Arc<Ctx>, a: Value) -> Result<Value> {
                 .await?;
                 results.push(json!({ "input": rel, "output": out_rel, "result": extra }));
             }
-            Ok(json!({ "op": op, "results": results }))
+            json!({ "op": op, "results": results })
         }
         other => bail!("unknown op `{other}` (pack_atlas, slice_grid, pixelate, quantize_palette, outline, trim, pad, palette_swap)"),
+    };
+    if ctx.idea.is_some() {
+        let publication = blocking(move || {
+            publish_sprite_preview(&ctx, &mut result);
+            Ok(result)
+        })
+        .await?;
+        return Ok(publication);
+    }
+    Ok(result)
+}
+
+fn publish_sprite_preview(ctx: &Ctx, result: &mut Value) {
+    let Some(idea) = ctx.idea.as_deref() else { return };
+    let Some(operation) = s(result, "op") else { return };
+    let outputs = match operation {
+        "pack_atlas" => s(result, "atlas").into_iter().collect(),
+        "slice_grid" => result["results"].as_array().into_iter().flatten()
+            .flat_map(|entry| entry["frames"].as_array().into_iter().flatten())
+            .filter_map(|frame| s(frame, "path")).collect::<Vec<_>>(),
+        _ => result["results"].as_array().into_iter().flatten()
+            .filter_map(|entry| s(entry, "output")).collect(),
+    };
+    if outputs.is_empty() {
+        return;
+    }
+    match studio_core::tool_preview::write_sprites(
+        &ctx.project, &ctx.worktree, idea, ctx.role, operation, &outputs,
+    ) {
+        Ok(receipt) => result["previewReceipt"] = json!(receipt),
+        Err(error) => {
+            tracing::warn!(%error, "Could not record sprite preview");
+            result["previewStatus"] = json!("Exact saved preview unavailable. The sprite operation finished.");
+        }
     }
 }
 

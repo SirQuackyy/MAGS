@@ -4,6 +4,7 @@
 
 use anyhow::{bail, Context, Result};
 use serde_json::json;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use studio_core::music::{self, Layer, MusicProject};
 use studio_media::audio::{self, PcmBuffer};
@@ -12,7 +13,7 @@ use studio_media::music as media;
 
 /// Waveform peaks of a project-relative file.
 pub fn peaks(root: &Path, rel: &str) -> Result<Vec<(f32, f32)>> {
-    media::peaks_file(&root.join(rel))
+    media::peaks_file(&music::audio_path(root, rel, false)?)
 }
 
 pub struct CueAnalysis {
@@ -28,7 +29,7 @@ pub fn analyze_cue(root: &Path, p: &MusicProject, cue_id: &str) -> Result<CueAna
     let mut stems = vec![];
     let mut unreadable = vec![];
     for l in c.layers.iter().filter(|l| !l.file.is_empty()) {
-        match media::analyze_file(&root.join(&l.file)) {
+        match music::audio_path(root, &l.file, false).and_then(|path| media::analyze_file(&path)) {
             Ok(a) => stems.push((l.id.clone(), a)),
             Err(e) => unreadable.push((l.id.clone(), format!("{e:#}"))),
         }
@@ -41,14 +42,17 @@ pub fn analyze_cue(root: &Path, p: &MusicProject, cue_id: &str) -> Result<CueAna
 
 fn write_provenance(path: &Path, prompt: &str, model: &str, kind: &str) {
     let side = path.with_extension("provenance.json");
-    let _ = std::fs::write(
-        side,
-        serde_json::to_string_pretty(&json!({
-            "generator": "elevenlabs", "kind": kind, "model": model, "prompt": prompt,
-            "date": jiff::Timestamp::now().to_string(), "tool": "MAGS · Music tab",
-        }))
-        .unwrap_or_default(),
-    );
+    // Publish a complete sidecar without opening an existing link for writing.
+    let Some(parent) = side.parent() else { return };
+    if side.symlink_metadata().is_ok_and(|m| !m.is_file()) { return; }
+    let Ok(mut file) = tempfile::NamedTempFile::new_in(parent) else { return };
+    let value = json!({
+        "generator": "elevenlabs", "kind": kind, "model": model, "prompt": prompt,
+        "date": jiff::Timestamp::now().to_string(), "tool": "MAGS · Music tab",
+    });
+    if serde_json::to_writer_pretty(&mut file, &value).is_ok() {
+        let _ = file.persist(&side);
+    }
 }
 
 /// Generate one stem with ElevenLabs music (instrumental), fit it to the exact cue length and
@@ -59,10 +63,11 @@ pub fn generate_layer(root: &Path, p: &MusicProject, cue_id: &str, layer_id: &st
     let prompt = music::layer_prompt(c, l, extra);
     let len = c.length_s();
     let req = AudioRequest { text: prompt.clone(), duration_s: Some(len.max(3.0)), instrumental: true, looped: c.looped, ..Default::default() };
-    let g = audiogen::generate(GenKind::Music, &req, key)?;
     let rel = if l.file.is_empty() || !l.file.to_ascii_lowercase().ends_with(".wav") { p.stem_path(cue_id, layer_id, "wav") } else { l.file.clone() };
-    save_generated(root, &rel, &g.bytes, Some(len))?;
-    write_provenance(&root.join(&rel), &prompt, audiogen::DEFAULT_MUSIC_MODEL, "music stem");
+    music::audio_path(root, &rel, true)?;
+    let g = audiogen::generate(GenKind::Music, &req, key)?;
+    let output = save_generated(root, &rel, &g.bytes, Some(len))?;
+    write_provenance(&output, &prompt, audiogen::DEFAULT_MUSIC_MODEL, "music stem");
     Ok(rel)
 }
 
@@ -71,25 +76,29 @@ pub fn generate_stinger(root: &Path, p: &MusicProject, id: &str, extra: &str, ke
     let s = p.stinger(id).with_context(|| format!("no stinger {id}"))?;
     let prompt = music::stinger_prompt(s, extra);
     let req = AudioRequest { text: prompt.clone(), duration_s: Some(3.0), ..Default::default() };
-    let g = audiogen::generate(GenKind::Sfx, &req, key)?;
     let rel = format!("{}/stinger_{}.wav", p.audio_dir(), id);
-    save_generated(root, &rel, &g.bytes, None)?;
-    write_provenance(&root.join(&rel), &prompt, audiogen::DEFAULT_SFX_MODEL, "stinger");
+    music::audio_path(root, &rel, true)?;
+    let g = audiogen::generate(GenKind::Sfx, &req, key)?;
+    let output = save_generated(root, &rel, &g.bytes, None)?;
+    write_provenance(&output, &prompt, audiogen::DEFAULT_SFX_MODEL, "stinger");
     Ok(rel)
 }
 
-fn save_generated(root: &Path, rel: &str, mp3: &[u8], fit: Option<f64>) -> Result<()> {
-    let out = root.join(rel);
-    std::fs::create_dir_all(out.parent().unwrap())?;
-    let tmp = out.with_extension("download.mp3");
-    std::fs::write(&tmp, mp3)?;
-    let decoded = audio::decode(&tmp);
-    let _ = std::fs::remove_file(&tmp);
-    let mut pcm = decoded.context("decoding the generated audio")?;
+fn save_generated(root: &Path, rel: &str, mp3: &[u8], fit: Option<f64>) -> Result<PathBuf> {
+    let mut tmp = tempfile::Builder::new().suffix(".mp3").tempfile()?;
+    tmp.write_all(mp3)?;
+    tmp.flush()?;
+    let mut pcm = audio::decode(tmp.path()).context("decoding the generated audio")?;
     if let Some(len) = fit {
         media::fit_to_length(&mut pcm, len, 15);
     }
-    audio::write_wav(&pcm, &out, 24)
+    let out = music::audio_path(root, rel, true)?;
+    let folder = out.parent().context("missing music folder")?;
+    std::fs::create_dir_all(folder)?;
+    let pending = tempfile::Builder::new().suffix(".wav").tempfile_in(folder)?;
+    audio::write_wav(&pcm, pending.path(), 24)?;
+    pending.persist(music::audio_path(root, rel, true)?)?;
+    Ok(out)
 }
 
 /// Guess an instrument role from a file name ("Combat_Drums_120bpm.wav" → drums).
@@ -107,8 +116,10 @@ pub fn guess_role(file_name: &str) -> &'static str {
 /// Returns the ids of the new layers.
 pub fn import_files(root: &Path, p: &mut MusicProject, cue_id: &str, files: &[PathBuf]) -> Result<Vec<String>> {
     let dir_rel = p.audio_dir();
-    let dir = root.join(&dir_rel);
-    std::fs::create_dir_all(&dir)?;
+    p.cue(cue_id).with_context(|| format!("no cue {cue_id}"))?;
+    music::sanitize_name(&p.name)?;
+    let dir = music::audio_path(root, &format!("{dir_rel}/import.wav"), true)?
+        .parent().context("missing music folder")?.to_owned();
     let mut added = vec![];
     for f in files {
         let name = f.file_name().and_then(|n| n.to_str()).context("file without a name")?;
@@ -117,18 +128,30 @@ pub fn import_files(root: &Path, p: &mut MusicProject, cue_id: &str, files: &[Pa
         }
         let inside = f.canonicalize().ok().zip(root.canonicalize().ok()).and_then(|(a, b)| a.strip_prefix(&b).ok().map(|r| r.to_string_lossy().replace('\\', "/")));
         let rel = match inside.filter(|r| r.starts_with("Assets/")) {
-            Some(r) => r, // already in the project: reference it in place
+            Some(r) => {
+                music::audio_path(root, &r, false)?;
+                r // already in the project: reference it in place
+            }
             None => {
-                let mut target = dir.join(name);
-                let mut n = 2;
-                while target.exists() {
-                    let stem = Path::new(name).file_stem().and_then(|s| s.to_str()).unwrap_or("stem");
-                    let ext = Path::new(name).extension().and_then(|s| s.to_str()).unwrap_or("wav");
-                    target = dir.join(format!("{stem}_{n}.{ext}"));
-                    n += 1;
+                if !f.is_file() { bail!("Choose a regular audio file"); }
+                let stem = Path::new(name).file_stem().and_then(|s| s.to_str()).unwrap_or("stem");
+                let ext = Path::new(name).extension().and_then(|s| s.to_str()).unwrap_or("wav");
+                std::fs::create_dir_all(&dir)?;
+                let mut pending = tempfile::NamedTempFile::new_in(&dir)?;
+                std::io::copy(&mut std::fs::File::open(f)?, &mut pending)?;
+                let mut n = 1;
+                loop {
+                    let rel = if n == 1 { format!("{dir_rel}/{name}") } else { format!("{dir_rel}/{stem}_{n}.{ext}") };
+                    let target = music::audio_path(root, &rel, true)?;
+                    match pending.persist_noclobber(target) {
+                        Ok(_) => break rel,
+                        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                            pending = e.file;
+                            n += 1;
+                        }
+                        Err(e) => return Err(e.into()),
+                    }
                 }
-                std::fs::copy(f, &target).with_context(|| format!("copying {}", f.display()))?;
-                format!("{dir_rel}/{}", target.file_name().unwrap().to_string_lossy())
             }
         };
         let cue = p.cue_mut(cue_id).with_context(|| format!("no cue {cue_id}"))?;
@@ -146,7 +169,7 @@ pub fn import_files(root: &Path, p: &mut MusicProject, cue_id: &str, files: &[Pa
 /// Master a cue's stems in place (bar-exact WAV) so the full mix lands near −14 LUFS.
 pub fn master_cue(root: &Path, p: &MusicProject, cue_id: &str) -> Result<Vec<String>> {
     let c = p.cue(cue_id).with_context(|| format!("no cue {cue_id}"))?;
-    let files: Vec<PathBuf> = c.layers.iter().filter(|l| l.file.to_ascii_lowercase().ends_with(".wav")).map(|l| root.join(&l.file)).collect();
+    let files: Vec<PathBuf> = c.layers.iter().filter(|l| l.file.to_ascii_lowercase().ends_with(".wav")).map(|l| music::audio_path(root, &l.file, true)).collect::<Result<_>>()?;
     if files.is_empty() {
         bail!("no WAV stems to master in {} (generated stems are WAV; convert imports with Fit length first)", c.display());
     }
@@ -165,7 +188,7 @@ pub fn fix_layer(root: &Path, p: &MusicProject, cue_id: &str, layer_id: &str, fi
     let c = p.cue(cue_id).with_context(|| format!("no cue {cue_id}"))?;
     let l = c.layers.iter().find(|l| l.id == layer_id).with_context(|| format!("no layer {layer_id}"))?;
     let out_rel = if l.file.to_ascii_lowercase().ends_with(".wav") { l.file.clone() } else { format!("{}.wav", l.file.rsplit_once('.').map(|x| x.0).unwrap_or(&l.file)) };
-    media::apply_fix(&root.join(&l.file), &root.join(&out_rel), fix)?;
+    media::apply_fix(&music::audio_path(root, &l.file, false)?, &music::audio_path(root, &out_rel, true)?, fix)?;
     Ok(out_rel)
 }
 
@@ -175,7 +198,7 @@ pub fn load_mix(root: &Path, p: &MusicProject, cue_id: &str) -> Result<media::Mi
     let mut pcms: Vec<PcmBuffer> = vec![];
     let mut any = false;
     for l in &c.layers {
-        let pcm = if l.file.is_empty() { None } else { audio::decode(&root.join(&l.file)).ok() };
+        let pcm = if l.file.is_empty() { None } else { music::audio_path(root, &l.file, false).and_then(|file| audio::decode(&file)).ok() };
         any |= pcm.is_some();
         pcms.push(pcm.unwrap_or(PcmBuffer { sample_rate: 44_100, channels: 2, samples: vec![] }));
     }
@@ -205,6 +228,37 @@ mod tests {
         assert_eq!(l.file, "Assets/_Project/Audio/Music/Main/Combat_Drums_2.wav");
         assert!(t.path().join(&l.file).is_file());
         assert!(import_files(t.path(), &mut p, "combat", &[src.path().join("notes.txt")]).is_err());
+    }
+
+    #[test]
+    fn music_rejects_unsafe_sources_and_destinations_before_decoding_or_rewriting() {
+        let t = tempfile::tempdir().unwrap();
+        let mut p = template(Template::Action, "Main");
+        p.cue_mut("combat").unwrap().layers[0].file = "Assets/../outside.wav".into();
+        let original = t.path().join("outside.wav");
+        audio::write_wav(&media::click_track(120.0, 4, 22_050, 4), &original, 16).unwrap();
+        std::fs::create_dir(t.path().join("Assets")).unwrap();
+        let before = std::fs::read(&original).unwrap();
+        assert!(peaks(t.path(), "Assets/../outside.wav").is_err());
+        assert!(load_mix(t.path(), &p, "combat").is_err());
+        assert_eq!(analyze_cue(t.path(), &p, "combat").unwrap().unreadable.len(), 1);
+        assert!(master_cue(t.path(), &p, "combat").is_err());
+        assert!(fix_layer(t.path(), &p, "combat", "bass", &media::Fix::FitLength { target_s: 3. }).is_err());
+        assert_eq!(std::fs::read(&original).unwrap(), before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn import_refuses_a_linked_destination_without_writing_outside_the_project() {
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let src = other.path().join("new.wav");
+        std::fs::write(&src, b"original").unwrap();
+        std::os::unix::fs::symlink(other.path(), root.path().join("Assets")).unwrap();
+        let mut p = template(Template::Action, "Main");
+        assert!(import_files(root.path(), &mut p, "combat", &[src]).is_err());
+        assert_eq!(std::fs::read_dir(other.path()).unwrap().count(), 1);
+        assert_eq!(p.cue("combat").unwrap().layers.len(), 3);
     }
 
     #[test]

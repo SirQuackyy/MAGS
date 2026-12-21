@@ -1,0 +1,191 @@
+game_context_snapshot	Match the project and revision, then check when the source links were last refreshed.
+backlog	Check changed priorities, owners and milestones before updating the work list.
+jam_status	Compare time remaining with unfinished scope and the next milestone.
+dressing_apply	Match the placement plan to the current scene and check which objects will change.
+dressing_plan	Check density, exclusions and random seed against the scene boundaries.
+dressing_probe	Check ground clearance and why each rejected placement failed.
+prop_scatter	Compare spacing, overlap and rotation at the same seed.
+level_generate	Trace a walkable route from each spawn to the goal and record the seed.
+unity_blockout	Check primitive scale, doorway clearance and the footprint in Scene.
+unity_level_build	Compare generated geometry and route connectivity with the original layout.
+unity_scene_graph	Verify the scene, object identity and parent before editing a selection.
+level_sketch	Compare sketch scale and landmarks with the blockout.
+terrain_build	Check terrain bounds and where the new heightfield cuts or fills land.
+terrain_generate	Compare height, slope and biome boundaries at the same seed.
+lighting_apply	Compare lighting with the camera and exposure held fixed.
+lighting_bake	Check lightmap coverage, texture size and estimated bake cost.
+lighting_presets	Compare shadow detail and highlights under the same camera.
+lighting_probes	Check probe positions, gaps and invalid cells near moving objects.
+lighting_snapshot	Check the scene, light sources and render settings behind this reference.
+environment_build	Check the generated Environment Profile, weather particles, water shader and scene object.
+environment_live	Check the attached Unity scene’s reported time, weather blend and frozen state.
+environment_spec	Check sun, sky and fog across a full day, weather timing and missing lighting presets.
+asset_library_fetch	Match downloaded files to the selected source and check license terms.
+asset_library_search	Check source, license and permitted uses before choosing an asset.
+blender_batch	Match every Blender input to its output and check failed or missing exports.
+blender_queue_lock	Check the lock owner, queue wait and expiry before trying again.
+extmodels_import	Compare scale, orientation and missing materials with the source model.
+extmodels_search	Check model format, attribution and license against the intended use.
+image_generate	Compare variants at full size and check transparency and source details.
+import_fix	Compare importer changes with the original values and verify the Editor receipt.
+mesh_budget_and_rig_auditor	Check triangle count, UV seams, joint weights and the target budget.
+model_from_image	Compare the silhouette from several angles with the reference image.
+model_postprocess	Compare topology, UV distortion and triangle counts before and after.
+style_bible_checker	Check flagged features against the reference palette and style rules.
+texture_tileable	Check the tile seam across repeats and inspect individual channels.
+unity_create_asset	Verify the asset type, name and destination folder before creation.
+unity_import_settings	Check the asset GUID and platform overrides for each changed property.
+unity_import_unitypackage	Check package contents, file collisions and license terms before import.
+unity_prefab_wire	Check hierarchy changes, assigned references and existing prefab overrides.
+material_from_textures	Check texture channel assignments and missing maps on the material.
+material_generate	Compare maps and surface response under the same light and camera.
+material_library	Check the surface, license and compatibility with the render pipeline.
+shader_check	Check shader diagnostics at their source lines for each target platform.
+shader_create	Verify the target path, render pipeline and shader source changes.
+shader_preview	Compare renders with mesh, lighting, rotation and background held fixed.
+texture_upscale	Compare source and result at native size, especially edges and alpha.
+unity_create_material	Check shader properties and exact texture bindings before creating the material.
+vfx_build	Check the effect bounds at spawn and fade-out, plus prefab dependencies.
+vfx_presets	Compare particle counts and timing before choosing a preset for Unity.
+vfx_preview	Check the first frame, peak density and loop seam at the intended speed.
+animation_contact_sheet_renderer	Compare the same pose across camera angles and check foot contact and the loop seam.
+animator_build	Review renamed states, transition timing and changed conditions.
+animator_inspect	Verify the controller, default state and missing motion references.
+animator_spec	Trace entry, exit and interrupt conditions for each state transition.
+auto_rig	Check the bone hierarchy and weight deformation at the joints.
+retarget	Compare source and target rigs for foot sliding and hand contact.
+rig_setup	Check constraint targets and compare the pose before and after.
+unity_create_animator	Verify the controller path, default state and assigned clips.
+rig2d_setup	Check sprite layers, joint pivots and deformation across poses.
+sprite_frames_generate	Check frame order, transparent edges and consistent character scale.
+sprite_tool	Check crop bounds, pixel alignment and transparency at native size.
+spritesheet_import	Compare atlas rectangles, pivots and pixels per unit with the source.
+spritesheet_pack	Check atlas padding, frame order and animation manifest entries.
+unity_sprite_animation	Check the loop seam, pivot drift and animation event timing.
+unity_sprite_slice	Check pixel boundaries, transparent margins and pivots before slicing.
+cutscene_build	Check shot order, missing media and camera track bindings.
+cutscene_preview	Check camera cuts, audio cues and subtitle timing at the playhead.
+cutscene_script	Check the shot list, speakers and caption durations.
+lipsync_bake	Compare mouth curves with the waveform and check the final keyframe.
+lipsync_generate	Check phoneme timing against pauses and stressed syllables.
+lipsync_map	Check viseme assignments and unmapped mouth shapes.
+audio_batch_master	Compare loudness and peak levels at the same cue as the original.
+audio_generate	Listen for clicks at the loop seam and check the cue and source.
+music_analyze	Check section boundaries, tempo and measured signal levels.
+music_build	Check stem alignment and timing across section changes.
+music_fix	Compare the repaired clip with the original for timing and level changes.
+music_hooks	Check cue names and their playback positions in the track.
+music_project	Verify track sources, arrangement order and missing stems.
+reverb_zones_build	Check attenuation and the change in sound across the trigger boundary.
+sfx_generate	Compare variations at the same cue and listen for abrupt tails.
+surface_audio_build	Check material assignments and footstep clips for each surface.
+surface_audio_map	Check each surface against its assigned clips and missing cues.
+tweak_list	Check the selected target, value types and current settings.
+tweak_set	Compare the property value with its original and verify the reset value.
+feel_apply	Check the effect target, event hooks and intensity for hits, jumps, landings, pickups and death.
+feel_profile	Compare the full jump and shortest hop with a preset. Check apex, landing time and distance.
+cloth_setup	Check pinned vertices and cloth clipping across the animation.
+destructible_build	Compare intact and fractured shapes, collider counts and debris limits.
+fracture_mesh	Check shard count and size against the destruction budget.
+ragdoll_build	Check collider overlap, joint limits and the starting pose.
+vehicle_apply	Compare handling with identical steering and braking inputs.
+vehicle_profile	Check the torque and relative power curves, the shift point and the estimated performance.
+vehicle_test_track	Review the generated road, ramps, barriers, start and finish before building the test track.
+camera_rig	Check subject framing, lens settings and safe areas.
+camera_rig_build	Verify the camera target and new scene objects before applying changes.
+camera_rig_live	Check the attached camera and follow behavior while the subject moves.
+camera_rig_preview	Check shot framing and safe margins at the target aspect ratio.
+ai_debug	Trace the active state and path back to the triggering event.
+ai_tree_build	Check changed nodes and dependencies on blackboard variables.
+ai_tree_check	Check for cycles, missing bindings and unreachable branches.
+gdd_and_symbol_indexer	Match indexed symbols to the current revision and check unresolved links.
+gdd_sections	Compare changed design sections and their references.
+knowledge_remember	Check the source, scope and duplicate entries before saving.
+knowledge_search	Check result sources and relevance to the current project.
+memory_append	Check the exact text change and intended project scope.
+dialogue_check	Check flagged lines in their branch and speaker context.
+dialogue_lines	Verify line IDs, branching choices and placeholder cues.
+voice_dub	Compare the original with the dub and confirm rights and language.
+voice_dub_status	Check the existing job and returned files before retrying.
+voice_lines_generate	Check take length, waveform and caption timing against the script.
+voice_list	Verify language, provider and permitted use of the selected voice.
+progression_check	Check unlock conditions and the milestone curve for blocked progression.
+input_rebind_ui_create	Check keyboard focus and conflicting bindings for each action.
+ui_flow	Trace forward, back and exit routes across screens.
+ui_resolution_matrix_renderer	Check safe areas, masks and clipped controls at each resolution.
+ui_screen_generate	Check layout, spacing and control sizes across target screens.
+tutorial_mechanics	Verify the completion trigger and recovery path for each step.
+balance_simulate	Compare outcome distributions with the same scenario and seed.
+data_table	Check changed cells, column ranges and outliers before saving.
+items_build	Check item definitions, prefab changes and missing references.
+items_design	Check stats and how each item can be acquired.
+items_icons	Inspect icons at target sizes against light and dark backgrounds.
+loot_simulate	Compare measured drop rates and sample size with the intended odds.
+ability_balance	Check damage inputs and time to kill across scenarios.
+ability_build	Check affected definitions and behavior changes against the current files.
+ability_design	Check timing, resource costs and balance examples.
+difficulty_fit	Check where the fitted curve diverges from observed results.
+difficulty_profile	Check checkpoints and outliers on the difficulty curve.
+difficulty_simulate	Compare completion rates, failed runs and sample sizes.
+code_health	Check flagged lines and changes from the baseline revision.
+unity_compile	Match compiler errors to the current Editor, project and source line.
+unity_console	Check the first error, its stack trace and the source line in this project.
+unity_live_eval	Check the target Editor, code and side effects before execution.
+architecture_check	Trace each dependency violation to the rule and source file.
+architecture_rules	Check rule changes, examples and the modules in scope.
+netcode_check	Check replication risks against the authority of each peer.
+coverage_gaps	Trace missing assertions and failing paths to source lines.
+coverage_map	Check module coverage and the exact revision under test.
+tests_generate	Review the test source changes and verify test discovery.
+unity_run_tests	Check EditMode and PlayMode separately against their XML and failure stacks.
+save_migration_scaffold	Check schema changes, migration fixtures and rollback steps.
+save_schema_snapshot	Compare saved fields and compatibility with older versions.
+unity_package_add	Check resolved versions, transitive dependencies and manifest changes.
+playtest_list	Match the session to its build, seed and recorded results.
+unity_input_record	Check the input device, capture interval and key releases.
+unity_input_replay	Check the first playback mismatch against recorded input timing.
+unity_multiplayer_scene	Verify scene authority and which peers actually joined.
+unity_play_mode	Check the attached Editor and current Game view state.
+unity_play_session	Match the session source and target to the recorded Game frames.
+unity_play_step	Compare consecutive frames and verify the change in simulation time.
+playtest_heatmap	Check thresholds, sample counts and capture bounds for each hotspot.
+golden_accept	Verify the exact capture digest and the baseline it would replace.
+golden_capture	Check camera framing, build identity and capture resolution.
+golden_compare	Check changed pixels and compare the difference against the threshold.
+unity_screenshot	Check the source camera, capture time and expected HUD.
+soak_report	Compare memory and frame time trends around each incident.
+crash_list	Match the stack trace to the exact build and logs.
+build_size_report	Compare size changes with a build for the same target.
+perf_audit	Identify frames over budget and trace the most expensive work.
+perf_fix	Review the audited scene, affected files and proposed changes.
+perf_history	Compare runs with matching hardware, build and scene.
+perf_verify	Check the new capture against the baseline before keeping a change.
+unity_profiler_gate	Check sample counts and which frames exceeded the threshold.
+accessibility_audit	Check focus order, contrast and issue severity on each screen.
+studio_job	Check job order, proposed writes, required access and cost.
+report_progress	Verify the job, role and scope of the progress update.
+studio_status	Check the last update, blocked dependencies and available results.
+submit_for_review	Match staged assets, changed files and QA results to the candidate commit.
+agent_stats	Check the reporting period and any jobs missing from role totals.
+scene_merge_status	Compare base, local and incoming revisions for each conflict.
+shared_kit_install	Check kit contents, dependencies and paths that would change.
+shared_kits_list	Check version, provider and access to the selected kit.
+shared_library_import	Verify the source, file hashes and license before import.
+shared_library_search	Check asset provenance and access before choosing a shared file.
+workspace_projects	Match the workspace to its host, project and branch.
+release_prepare	Check the target, proposed artifacts and outstanding release checks.
+release_status	Match signing and build receipts to the source commit.
+publish_plan	Check the target, artifact and account readiness before publishing.
+steam_achievements	Check achievement IDs, trigger conditions and proposed changes.
+game_ci_preview	Review the build matrix, dependencies and generated workflow diff.
+license_audit	Check attribution, source evidence and assets with unresolved rights.
+l10n_visual_qa	Check clipped subtitles and translated text at matching resolutions.
+localization_string_extractor	Check source references for duplicate and missing strings.
+unity_localization_tables	Compare keys and missing translations across locales.
+usage_report	Check the period, currency and source of each measured cost.
+doctor_quick	Check unavailable capabilities and the first failing diagnostic.
+system_kits_list	Check supported versions and dependencies against the project.
+unity_setup_project	Verify the Unity version, output path and project creation plan.
+unity_starter_kit_install	Check the starter kit manifest for collisions with existing files.
+unity_starter_scene	Check the proposed hierarchy and references before creating the scene.
+unity_system_kit_hookup	Review each package change and the assets it affects.

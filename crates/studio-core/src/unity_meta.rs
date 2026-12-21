@@ -20,6 +20,12 @@ pub(crate) fn meta_for_file(guid: &str) -> String {
     format!("fileFormatVersion: 2\nguid: {guid}\n")
 }
 
+pub(crate) fn is_generated_file_meta(rel: &str, bytes: &[u8]) -> bool {
+    let expected = meta_for_file(&deterministic_guid(rel));
+    bytes == expected.as_bytes()
+        || (bytes.len() == expected.len() + 2 && bytes == expected.replace('\n', "\r\n").as_bytes())
+}
+
 pub(crate) fn meta_for_folder(guid: &str) -> String {
     format!(
         "fileFormatVersion: 2\nguid: {guid}\nfolderAsset: yes\nDefaultImporter:\n  externalObjects: {{}}\n  userData: \n  assetBundleName: \n  assetBundleVariant: \n"
@@ -30,6 +36,11 @@ pub(crate) fn meta_for_folder(guid: &str) -> String {
 /// `Assets/` that lacks one. Unity fills in importer settings on import and
 /// keeps the GUID. Returns the created meta paths (worktree-relative).
 pub fn ensure_meta_files(worktree: &Path) -> Result<Vec<String>> {
+    ensure_selected_meta_files(worktree, None)
+}
+
+/// Keep review imports scoped to the files being accepted and their ancestor folders.
+pub(crate) fn ensure_selected_meta_files(worktree: &Path, files: Option<&[PathBuf]>) -> Result<Vec<String>> {
     let assets = worktree.join("Assets");
     let mut created = vec![];
     if !assets.is_dir() {
@@ -38,6 +49,7 @@ pub fn ensure_meta_files(worktree: &Path) -> Result<Vec<String>> {
     for e in walkdir::WalkDir::new(&assets).min_depth(1).into_iter().filter_entry(|e| {
         let n = e.file_name().to_string_lossy();
         !(n.starts_with('.') || n.ends_with('~'))
+            && files.is_none_or(|paths| paths.iter().any(|p| p.starts_with(e.path())))
     }) {
         let e = e?;
         let p = e.path();
@@ -259,6 +271,26 @@ pub fn update_bridge_package(project: &Path) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bridge_update_installs_generated_model_texture_defaults() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let bridge = project.path().join("Packages/com.studio.agentbridge");
+        let original = project.path().join("Assets/Original.png");
+        std::fs::create_dir_all(&bridge)?;
+        std::fs::create_dir_all(original.parent().unwrap())?;
+        std::fs::write(bridge.join("package.json"), br#"{"version":"0.0.0"}"#)?;
+        std::fs::write(&original, b"artist texture")?;
+
+        assert!(update_bridge_package(project.path())? > 0);
+        let bundled = bundled_bridge_version().context("missing bundled package version")?;
+        assert_eq!(installed_bridge_version(project.path()).as_deref(), Some(bundled.as_str()));
+        let runtime = std::fs::read_to_string(bridge.join("Editor/Core/Bridge.cs"))?;
+        assert!(runtime.contains(&format!(r#"public const string Version = "{bundled}";"#)));
+        assert!(bridge.join("Editor/Core/GeneratedModelTextureDefaults.cs").is_file());
+        assert_eq!(std::fs::read(original)?, b"artist texture");
+        Ok(())
+    }
 
     #[test]
     fn deterministic_metas_match_across_worktrees() {

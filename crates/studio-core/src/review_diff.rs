@@ -380,6 +380,10 @@ fn trim_eol(b: &[u8]) -> String {
     s
 }
 
+mod media;
+mod rotation;
+pub use media::{revision_media, REVIEW_MEDIA_LIMIT};
+
 const LFS_PREFIX: &[u8] = b"version https://git-lfs.github.com/spec/";
 
 fn is_lfs_pointer(b: &[u8]) -> bool {
@@ -391,20 +395,7 @@ fn is_lfs_pointer(b: &[u8]) -> bool {
 /// downloaded.
 pub fn blob_bytes(root: &Path, oid: &str) -> Result<Option<Vec<u8>>> {
     let repo = Repository::open(root).with_context(|| format!("opening git repo {}", root.display()))?;
-    let blob = repo.find_blob(Oid::from_str(oid)?)?;
-    let content = blob.content();
-    if !is_lfs_pointer(content) {
-        return Ok(Some(content.to_vec()));
-    }
-    let text = String::from_utf8_lossy(content);
-    let Some(sha) = text.lines().find_map(|l| l.strip_prefix("oid sha256:")).map(str::trim) else {
-        return Ok(None);
-    };
-    if sha.len() < 5 || !sha.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return Ok(None);
-    }
-    let p = repo.commondir().join("lfs").join("objects").join(&sha[0..2]).join(&sha[2..4]).join(sha);
-    Ok(std::fs::read(p).ok())
+    media::read_blob(&repo, Oid::from_str(oid)?, REVIEW_MEDIA_LIMIT, None)
 }
 
 /// Text of a blob split into lines (lossy UTF-8).
@@ -950,6 +941,13 @@ fn flatten(n: &Node, prefix: &str, out: &mut BTreeMap<String, String>) {
             let mut seen: HashMap<String, usize> = HashMap::new();
             for (i, item) in items.iter().enumerate() {
                 let id = match (map_get(item, "propertyPath").and_then(scalar), map_get(item, "target").and_then(scalar)) {
+                    // A rotation may span several overrides. A short GUID could combine
+                    // axes from unrelated child transforms into a plausible orientation.
+                    (Some(p), Some(t)) if p.starts_with("m_LocalRotation.") => {
+                        let id = field(t, "fileID").unwrap_or_default();
+                        let guid = field(t, "guid").map(|g| format!("@{g}")).unwrap_or_default();
+                        Some(format!("{id}{guid}:{p}"))
+                    }
                     (Some(p), Some(t)) => Some(format!("{}:{p}", short_ref(t))),
                     (Some(p), None) => Some(p.to_owned()),
                     _ => None,
@@ -976,7 +974,7 @@ fn flatten(n: &Node, prefix: &str, out: &mut BTreeMap<String, String>) {
 fn short_ref(t: &str) -> String {
     let f = field(t, "fileID").unwrap_or_default();
     match field(t, "guid") {
-        Some(g) => format!("{f}@{}", &g[..g.len().min(8)]),
+        Some(g) => format!("{f}@{}", g.chars().take(8).collect::<String>()),
         None => f,
     }
 }
@@ -1143,6 +1141,11 @@ pub struct YamlSummary {
     pub added: Vec<String>,
     pub removed: Vec<String>,
     pub changed: Vec<YamlChange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rotations: Vec<YamlChange>,
+    /// Original numeric values for interactive comparisons in rotations order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rotation_pairs: Vec<[[f64; 4]; 2]>,
     pub truncated: bool,
 }
 
@@ -1160,11 +1163,18 @@ impl YamlSummary {
 struct Labeler<'a> {
     objects: HashMap<&'a str, &'a UnityObject>,
     guids: &'a GuidIndex,
+    prefab_names: HashMap<String, usize>,
 }
 
 impl<'a> Labeler<'a> {
     fn new(objs: &'a [UnityObject], guids: &'a GuidIndex) -> Self {
-        Self { objects: objs.iter().map(|o| (o.file_id.as_str(), o)).collect(), guids }
+        let mut labels = Self { objects: objs.iter().map(|o| (o.file_id.as_str(), o)).collect(), guids, prefab_names: HashMap::new() };
+        for obj in objs.iter().filter(|o| o.class == "PrefabInstance") {
+            if let Some(name) = labels.prefab_name(obj) {
+                *labels.prefab_names.entry(name).or_default() += 1;
+            }
+        }
+        labels
     }
 
     fn component_name(&self, o: &UnityObject) -> String {
@@ -1199,7 +1209,14 @@ impl<'a> Labeler<'a> {
     fn label(&self, o: &UnityObject) -> String {
         match o.class.as_str() {
             "GameObject" => format!("{} (GameObject)", self.go_name(&o.file_id).unwrap_or_else(|| format!("#{}", o.file_id))),
-            "PrefabInstance" => format!("{} (prefab instance)", self.prefab_name(o).unwrap_or_else(|| format!("#{}", o.file_id))),
+            "PrefabInstance" => {
+                let name = self.prefab_name(o).unwrap_or_else(|| format!("#{}", o.file_id));
+                if self.prefab_names.get(&name).copied().unwrap_or(0) > 1 {
+                    format!("{name} (prefab instance #{})", o.file_id)
+                } else {
+                    format!("{name} (prefab instance)")
+                }
+            }
             _ => {
                 let comp = self.component_name(o);
                 match o.get("m_GameObject").and_then(|g| field(g, "fileID")).filter(|g| g != "0") {
@@ -1270,6 +1287,7 @@ pub fn summarize_unity_yaml(old: &str, new: &str, guids: &GuidIndex) -> YamlSumm
     'objects: for nb in &b {
         let Some(na) = la.objects.get(nb.file_id.as_str()) else { continue };
         let object = lb.label(nb);
+        rotation::describe(na, nb, &object, &mut s);
         let keys: BTreeSet<&String> = na.props.keys().chain(nb.props.keys()).collect();
         for k in keys {
             let (ov, nv) = (na.props.get(k), nb.props.get(k));
@@ -1299,20 +1317,36 @@ pub fn revert_paths(worktree: &Path, base: &str, files: &[&FileReview], message:
     if !dirty.trim().is_empty() {
         bail!("the integration worktree has uncommitted changes ({}) — commit or discard them first", dirty.lines().next().unwrap_or("").trim());
     }
+    // A deleted or renamed path could now be occupied by untracked local
+    // work. Preflight every partner before touching the first file.
+    for f in files {
+        let restore = match f.status.as_str() {
+            "deleted" => Some(f.path.as_str()),
+            "renamed" => f.old_path.as_deref(),
+            _ => None,
+        };
+        if let Some(path) = restore {
+            match worktree.join(path).symlink_metadata() {
+                Ok(_) => bail!("A local file already exists at {path}. Move it before reverting."),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
     let mut touched = vec![];
     for f in files {
         match f.status.as_str() {
             "added" => {
-                git(worktree, &["rm", "-q", "--", &f.path])?;
+                git(worktree, &["--literal-pathspecs", "rm", "-q", "--", &f.path])?;
             }
             "renamed" => {
-                git(worktree, &["rm", "-q", "--", &f.path])?;
+                git(worktree, &["--literal-pathspecs", "rm", "-q", "--", &f.path])?;
                 if let Some(o) = &f.old_path {
-                    git(worktree, &["checkout", base, "--", o])?;
+                    git(worktree, &["--literal-pathspecs", "checkout", base, "--", o])?;
                 }
             }
             _ => {
-                git(worktree, &["checkout", base, "--", &f.path])?;
+                git(worktree, &["--literal-pathspecs", "checkout", base, "--", &f.path])?;
             }
         }
         touched.push(f.path.clone());
@@ -1339,7 +1373,8 @@ impl crate::engine::Studio {
     /// Review of an idea's integration branch against your current HEAD.
     pub fn review_diff(&self, idea: &str) -> Result<ReviewDiff> {
         let guids = GuidIndex::lazy(&self.paths.root);
-        review_diff(&self.paths.root, "HEAD", &worktree::integration_branch(idea), &guids)
+        let head = self.pending_revert_head(idea)?.unwrap_or_else(|| worktree::integration_branch(idea));
+        review_diff(&self.paths.root, "HEAD", &head, &guids)
     }
 
     /// Integration worktree folder of an idea (for "Open in editor").
@@ -1348,24 +1383,32 @@ impl crate::engine::Studio {
         Ok(wt.path.join(path))
     }
 
-    /// Revert one file (and its `.meta` partner) on the idea's integration branch so
+    /// Revert one file (and its `.meta` partner) on a private candidate so
     /// "Merge into my project" leaves it out. Returns the new commit and diff summary.
     pub fn review_revert_file(&self, idea: &str, path: &str) -> Result<(String, DiffSummary)> {
-        if self.db.meta_get(&format!("main-merge:{idea}"))?.is_some() {
-            bail!("{idea} is already merged into your project — use Undo merge first");
-        }
-        if self.db.meta_get(&format!("merge-done:{idea}"))?.is_none() {
-            bail!("{idea} is still running — revert files after its merge queue finishes");
+        let target = self.checked_merge_target(idea)?;
+        self.review_revert_checked_file(idea, path, &target)
+    }
+
+    /// Confirm exactly the file and asset metadata from the reviewed revision.
+    pub fn review_revert_checked_file(
+        &self,
+        idea: &str,
+        path: &str,
+        shown: &crate::engine::CheckedMerge,
+    ) -> Result<(String, DiffSummary)> {
+        if &self.checked_merge_target(idea)? != shown {
+            bail!("This review changed. Refresh before reverting a file.");
         }
         let review = self.review_diff(idea)?;
+        if review.head != shown.head || review.base != shown.base {
+            bail!("The integration no longer matches the displayed project. Recheck before reverting.");
+        }
         let set = revert_set(&review, path);
         if set.is_empty() {
             bail!("{path} is not part of {idea}'s changes");
         }
-        let wt = self.worktrees.ensure_integration(idea)?;
-        let names: Vec<&str> = set.iter().map(|f| f.path.as_str()).collect();
-        let commit = revert_paths(&wt.path, &review.base, &set, &format!("Review: revert {}", names.join(", ")))?;
-        Ok((commit, self.feature_diff(idea)?))
+        self.stage_review_revert(idea, shown, &set)
     }
 }
 
@@ -1483,6 +1526,11 @@ mod tests {
         assert_eq!(set.len(), 1);
         revert_paths(&wt.path, &r.base, &set, "Review: revert New.cs").unwrap();
         let set = revert_set(&r, "Assets/_Project/Scripts/Gone.cs");
+        let occupied = wt.path.join("Assets/_Project/Scripts/Gone.cs");
+        std::fs::write(&occupied, "local unsaved work").unwrap();
+        assert!(revert_paths(&wt.path, &r.base, &set, "Review: revert Gone.cs").is_err());
+        assert_eq!(std::fs::read_to_string(&occupied).unwrap(), "local unsaved work");
+        std::fs::remove_file(occupied).unwrap();
         revert_paths(&wt.path, &r.base, &set, "Review: revert Gone.cs").unwrap();
         let after = review_diff(root, "HEAD", "studio/idea-1/integration", &GuidIndex::default()).unwrap();
         assert_eq!(after.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), vec!["Assets/_Project/Scripts/Long.cs"]);
@@ -1493,14 +1541,15 @@ mod tests {
     fn lfs_pointer_resolves_from_object_store() {
         let repo = init_repo();
         let root = repo.path();
-        let sha = "a".repeat(64);
+        use sha2::{Digest, Sha256};
+        let sha = Sha256::digest(b"PNG").iter().map(|b|format!("{b:02x}")).collect::<String>();
         let pointer = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{sha}\nsize 3\n");
         std::fs::write(root.join("Assets/hero.png"), &pointer).unwrap();
         commit_all(root, "lfs").unwrap();
         let r = Repository::open(root).unwrap();
         let oid = r.head().unwrap().peel_to_tree().unwrap().get_path(Path::new("Assets/hero.png")).unwrap().id().to_string();
         assert_eq!(blob_bytes(root, &oid).unwrap(), None);
-        let store = root.join(".git/lfs/objects/aa/aa");
+        let store = root.join(".git/lfs/objects").join(&sha[..2]).join(&sha[2..4]);
         std::fs::create_dir_all(&store).unwrap();
         std::fs::write(store.join(&sha), b"PNG").unwrap();
         assert_eq!(blob_bytes(root, &oid).unwrap().as_deref(), Some(&b"PNG"[..]));

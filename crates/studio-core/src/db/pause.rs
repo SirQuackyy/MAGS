@@ -1113,6 +1113,256 @@ mod tests {
         assert_eq!(db.with(|c|c.query_row("SELECT count(*) FROM tasks WHERE status='running'",[],|r|r.get::<_,i64>(0))).unwrap(),0);
     }
     #[test]
+    fn concurrent_submissions_serialize_revisions_per_role_and_worktree() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("reviews.db");
+        let first = Db::open(&file).unwrap();
+        let second = Db::open(&file).unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let submit = |conn: &Db, role: Role| {
+            conn.insert_review_item(
+                "pier",
+                None,
+                AssetKind::Model,
+                role,
+                folder.path(),
+                "same.glb",
+                &serde_json::json!({}),
+                true,
+                "",
+                &[],
+                "digest",
+            )
+            .unwrap()
+        };
+        let other = submit(&first, Role::AnimationRigging);
+        std::thread::scope(|scope| {
+            for db in [&first, &second] {
+                let start = &barrier;
+                let add = &submit;
+                scope.spawn(move || {
+                    start.wait();
+                    add(db, Role::Modeling3d)
+                });
+            }
+        });
+        let rows = first.review_items(None).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].id, other);
+        assert_eq!(rows[0].status, ReviewStatus::Pending);
+        assert_eq!(rows[1].revision, 1);
+        assert_eq!(rows[1].status, ReviewStatus::Superseded);
+        assert_eq!(rows[2].revision, 2);
+        assert_eq!(rows[2].status, ReviewStatus::Pending);
+    }
+
+    #[test]
+    fn parallel_reviews_of_the_same_path_keep_independent_revisions_and_gates() {
+        use crate::{
+            review,
+            worktree::{git, WorktreeManager},
+        };
+        let (dir, db, id) = fixture();
+        let role = Role::Modeling3d;
+        let repo = crate::worktree::tests::init_repo();
+        let manager = WorktreeManager::new(repo.path());
+        let left = manager.ensure_task(role, &id, "t0").unwrap();
+        let right = manager.ensure_task(role, &id, "t2").unwrap();
+        let mut tasks: Vec<_> = db
+            .tasks(&id)
+            .unwrap()
+            .into_iter()
+            .map(|(n, _, _)| n)
+            .collect();
+        for task in &mut tasks {
+            if task.id == "t1" {
+                task.consumes_assets = vec!["lamp".into()];
+            } else {
+                task.deps.clear();
+                task.role = role;
+                task.status = TaskStatus::AwaitingReview;
+            }
+        }
+        db.upsert_tasks(&id, &tasks).unwrap();
+        let ready = || {
+            let tasks = db
+                .tasks(&id)
+                .unwrap()
+                .into_iter()
+                .map(|(n, _, _)| n)
+                .collect();
+            let dag = Dag::from_nodes(tasks).unwrap();
+            assert!(dag.parallel_role(role));
+            dag.ready(&db.accepted_assets(&id).unwrap())
+        };
+        let rel = format!("_Staging/{id}/models/lamp.glb");
+        let submit = |conn: &Db, tree: &Path, asset: &str, bytes: &[u8]| {
+            let file = tree.join(&rel);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, bytes).unwrap();
+            conn.insert_review_item(
+                &id,
+                Some(asset),
+                AssetKind::Model,
+                role,
+                tree,
+                &rel,
+                &serde_json::json!({}),
+                true,
+                "",
+                &[],
+                &review::sha256_file(&file).unwrap(),
+            )
+            .unwrap()
+        };
+        let peer = Db::open(&dir.path().join("studio.db")).unwrap();
+        let first = submit(&db, &left.path, "lamp", b"draft");
+        let stale = review::import_plan(&db.review_item(first).unwrap().unwrap()).unwrap();
+        review::send_back(&db, first, "soften glass").unwrap();
+        let sibling = submit(&peer, &right.path, "beacon", b"other lamp");
+        assert_eq!(
+            db.review_item(first).unwrap().unwrap().status,
+            ReviewStatus::SentBack
+        );
+        assert_eq!(db.review_item(sibling).unwrap().unwrap().revision, 1);
+        assert!(!db
+            .finish_reviewed_task(&id, "t0", role, Some(&left.path))
+            .unwrap());
+        let revised = submit(&db, &left.path, "lamp", b"corrected");
+        drop(peer);
+        let peer = Db::open(&dir.path().join("studio.db")).unwrap();
+        assert_eq!(
+            peer.review_item(first).unwrap().unwrap().status,
+            ReviewStatus::Superseded
+        );
+        let next = peer.review_item(revised).unwrap().unwrap();
+        assert_eq!(next.revision, 2);
+        assert!(review::accept_compared(&peer, revised, &stale).is_err());
+        assert!(ready().is_empty());
+        let plan = review::import_plan(&next).unwrap();
+        let (approved, dest) = review::accept_compared(&peer, revised, &plan).unwrap();
+        assert!(review::accept_compared(&db, revised, &plan).is_err());
+        let receipt = review::ImportReceipt::read(&db, &approved)
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.branch, left.branch);
+        assert_eq!(
+            receipt.commit,
+            git(&left.path, &["rev-parse", "HEAD"]).unwrap().trim()
+        );
+        assert_eq!(
+            receipt.parent,
+            git(&right.path, &["rev-parse", "HEAD"]).unwrap().trim()
+        );
+        assert_eq!(std::fs::read(left.path.join(&dest)).unwrap(), b"corrected");
+        assert_eq!(std::fs::read(right.path.join(&rel)).unwrap(), b"other lamp");
+        assert!(!right.path.join(dest).exists());
+        assert_eq!(
+            db.review_item(sibling).unwrap().unwrap().status,
+            ReviewStatus::Pending
+        );
+        assert!(!peer
+            .finish_reviewed_task(&id, "t2", role, Some(&right.path))
+            .unwrap());
+        assert!(ready().is_empty());
+        assert!(db
+            .finish_reviewed_task(&id, "t0", role, Some(&left.path))
+            .unwrap());
+        assert_eq!(ready(), ["t1"]);
+        assert!(peer.reserve_task(&id, "t1").unwrap());
+        assert!(!db.reserve_task(&id, "t1").unwrap());
+        assert!(ready().is_empty());
+    }
+
+    #[test]
+    fn review_completion_is_scoped_once_and_keeps_manual_holds() {
+        let (dir, db, id) = fixture();
+        let role = db
+            .tasks(&id)
+            .unwrap()
+            .into_iter()
+            .find(|(n, _, _)| n.id == "t0")
+            .unwrap()
+            .0
+            .role;
+        db.set_task_status(&id, "t0", TaskStatus::AwaitingReview)
+            .unwrap();
+        let peer = Db::open(&dir.path().join("studio.db")).unwrap();
+        let other = dir.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        let add = |root: &Path, name: &str| {
+            peer.insert_review_item(
+                &id,
+                None,
+                AssetKind::Model,
+                role,
+                root,
+                name,
+                &serde_json::json!({}),
+                true,
+                "",
+                &[],
+                "digest",
+            )
+            .unwrap()
+        };
+        let own = add(dir.path(), "a.glb");
+        add(&other, "b.glb");
+        let finish = || {
+            db.finish_reviewed_delivery(&id, "t0", role, Some(dir.path()), Some("proof"))
+                .unwrap()
+        };
+        assert!(!finish());
+        assert_eq!(peer.meta_get(&format!("output-v1:{id}:t0")).unwrap(), None);
+        peer.decide_review(own, ReviewStatus::SentBack, Some("change"), None)
+            .unwrap();
+        assert!(!finish());
+        assert_eq!(peer.meta_get(&format!("output-v1:{id}:t0")).unwrap(), None);
+        peer.decide_review(own, ReviewStatus::Pending, None, None)
+            .unwrap();
+        peer.decide_review(own, ReviewStatus::Imported, None, Some("Assets/a.glb"))
+            .unwrap();
+        assert!(!db.finish_reviewed_task(&id, "t0", role, None).unwrap());
+        db.change_pause(&id, None, true, None).unwrap().unwrap();
+        assert!(finish());
+        assert!(!peer
+            .finish_reviewed_delivery(&id, "t0", role, Some(dir.path()), Some("late"))
+            .unwrap());
+        assert_eq!(db.meta_get(&format!("output-v1:{id}:t0")).unwrap().as_deref(), Some("proof"));
+        assert_eq!(status(&peer, &id, "t0"), TaskStatus::Done);
+        assert!(!peer.reserve_task(&id, "t1").unwrap());
+        db.change_pause(&id, None, false, None).unwrap().unwrap();
+        let dag = Dag::from_nodes(
+            peer.tasks(&id)
+                .unwrap()
+                .into_iter()
+                .map(|(n, _, _)| n)
+                .collect(),
+        )
+        .unwrap();
+        assert!(dag.ready(&Default::default()).contains(&"t1".to_owned()));
+        assert!(peer.reserve_task(&id, "t1").unwrap());
+    }
+
+    #[test]
+    fn old_decision_cannot_finish_a_cancelled_workflow() {
+        let (_dir, db, id) = fixture();
+        let role = db
+            .tasks(&id)
+            .unwrap()
+            .into_iter()
+            .find(|(n, _, _)| n.id == "t0")
+            .unwrap()
+            .0
+            .role;
+        db.set_task_status(&id, "t0", TaskStatus::AwaitingReview)
+            .unwrap();
+        db.end_workflow(&id, false, None).unwrap().unwrap();
+        assert!(!db.finish_reviewed_task(&id, "t0", role, None).unwrap());
+        assert_eq!(status(&db, &id, "t0"), TaskStatus::Cancelled);
+    }
+
+    #[test]
     fn upgrade_reloads_graph_and_resumes_independent_tasks_only() {
         let (dir, db, id) = fixture();
         assert!(db.reserve_task(&id, "t1").unwrap());

@@ -712,6 +712,16 @@ pub struct GenerateOptions {
     pub overrides: Option<serde_json::Value>,
 }
 
+/// Stable seed for an unpinned batch. An editor preview has no selected
+/// workflow idea, so it can only promise parity when the seed is explicit.
+pub fn default_seed(name: &str, idea: Option<&str>) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in name.bytes().chain(idea.unwrap_or("").bytes()) {
+        hash = (hash ^ b as u64).wrapping_mul(0x0100_0000_01b3);
+    }
+    hash & 0xFFFF_FFFF
+}
+
 /// Stable per-(preset, seed, variation) seed.
 pub fn variation_seed(preset: Preset, seed: u64, variation: u32) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -803,6 +813,41 @@ mod tests {
 
     fn zcr(s: &[f32]) -> f32 {
         s.windows(2).filter(|w| (w[0] >= 0.0) != (w[1] >= 0.0)).count() as f32 / s.len().max(1) as f32
+    }
+
+    #[test]
+    fn local_master_matches_both_disk_encodes_for_every_preset() {
+        use crate::audio::{decode, master, preview_generated_wav, AudioKind, MasterOptions};
+        let dir = tempfile::tempdir().unwrap();
+        for preset in ALL_PRESETS {
+            let mut plan = opts(preset);
+            plan.variations = 2;
+            plan.seed = 426496268;
+            let kind = AudioKind::parse(preset.audio_kind()).unwrap();
+            let files = generate_batch(&plan, &dir.path().join("raw")).unwrap();
+            for (i, file) in files.iter().enumerate() {
+                let (samples, _, _) = render(&plan, i as u32).unwrap();
+                let pcm = PcmBuffer { sample_rate: SAMPLE_RATE, channels: 1, samples };
+                let (preview, gain) = preview_generated_wav(pcm, kind).unwrap();
+                let opts = MasterOptions::generated_wav(kind, dir.path().join("master"));
+                let report = master(&file.path, &opts).unwrap();
+                assert_eq!(gain, report.gain_db, "{preset:?} #{i}");
+                let actual = decode(&report.output).unwrap();
+                assert_eq!((actual.sample_rate, actual.channels), (SAMPLE_RATE, 1));
+                assert_eq!(actual.samples.len(), preview.samples.len(), "{preset:?} #{i}");
+                assert!(actual.samples == preview.samples, "{preset:?} #{i}");
+            }
+        }
+    }
+
+    #[test]
+    fn mastering_preview_rejects_incompatible_buffers_and_long_form_audio() {
+        use crate::audio::{preview_generated_wav, AudioKind};
+        let pcm = PcmBuffer { sample_rate: SAMPLE_RATE, channels: 1, samples: vec![0.; 441] };
+        assert!(preview_generated_wav(pcm.clone(), AudioKind::Music).is_err());
+        for samples in [vec![f32::NAN; 441], vec![0.; 440], vec![0.; 6 * SAMPLE_RATE as usize + 1]] {
+            assert!(preview_generated_wav(PcmBuffer { samples, ..pcm.clone() }, AudioKind::Sfx).is_err());
+        }
     }
 
     #[test]

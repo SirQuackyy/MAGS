@@ -2,14 +2,18 @@
 //! each layer (Entry, Any State, states, blend trees, Exit; transitions labelled with their
 //! conditions), the parameter list, a state/transition inspector, findings (unreachable
 //! states, bad conditions …), "Build in Unity", "Set up rig" (Animation Rigging) and
-//! "Import controller" (an existing `.controller` → spec).
+//! read-only review and explicit import of a Unity controller.
 
 use super::graph_view::graph_view;
 use super::StudioApp;
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, SharedString};
 use serde_json::Value;
+use std::io::Write;
+use std::path::Path;
+use std::sync::{Arc, Weak};
 use studio_core::animator::{self, AnimatorSpec, SpecEntry};
+use studio_core::engine::Studio;
 use studio_core::events::Level;
 use studio_core::narrative::graph::Severity;
 
@@ -23,9 +27,53 @@ pub struct AnimatorUi {
     editor_for: Option<String>,
     show_editor: bool,
     import: Option<Entity<TextInput>>,
+    import_review: Option<ControllerReview>,
+    import_error: Option<String>,
     loaded_ms: i64,
     busy: Option<&'static str>,
     last: Option<Value>,
+}
+
+struct ControllerReview {
+    owner: Weak<Studio>,
+    source: String,
+    spec: AnimatorSpec,
+}
+
+fn controller_source(path: &str) -> bool {
+    path.starts_with("Assets/")
+        && path.ends_with(".controller")
+        && !path.contains(['\\', ':'])
+        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
+fn next_import_name(root: &Path, source: &str) -> anyhow::Result<String> {
+    let stem = Path::new(source).file_stem().and_then(|stem| stem.to_str()).unwrap_or_default();
+    let stem: String = stem.chars().take(59).map(|ch| {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' { ch } else { '_' }
+    }).collect();
+    let stem = if stem.is_empty() { "Imported" } else { &stem };
+    for index in 1..1000 {
+        let name = if index == 1 { stem.to_owned() } else { format!("{stem}_{index}") };
+        match std::fs::symlink_metadata(root.join(animator::spec_rel(&name))) {
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(name),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    anyhow::bail!("No available spec name for this controller")
+}
+
+fn save_reviewed_controller(root: &Path, spec: &AnimatorSpec) -> anyhow::Result<()> {
+    anyhow::ensure!(animator::valid_name(&spec.name), "Invalid Animator spec name");
+    let text = animator::to_toml(spec)?;
+    let dest = root.join(animator::spec_rel(&spec.name));
+    let dir = dest.parent().expect("Animator spec directory");
+    std::fs::create_dir_all(dir)?;
+    let mut draft = tempfile::NamedTempFile::new_in(dir)?;
+    draft.write_all(text.as_bytes())?;
+    draft.persist_noclobber(dest)?;
+    Ok(())
 }
 
 fn sev_color(s: Severity) -> u32 {
@@ -126,60 +174,105 @@ impl StudioApp {
         });
     }
 
-    fn import_controller(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
-        let path = self.animator_ui.import.as_ref().map(|e| e.read(cx).text.trim().to_owned()).unwrap_or_default();
-        if !path.starts_with("Assets/") || !path.ends_with(".controller") {
-            self.backend.log(Level::Warn, "animator", "type the controller's Assets/….controller path first");
+    fn review_controller(&mut self, cx: &mut Context<Self>) {
+        self.animator_ui.import_error = None;
+        self.animator_ui.import_review = None;
+        let Some(studio) = self.backend.studio() else {
+            self.animator_ui.import_error = Some("Open a project before reviewing a controller.".into());
+            return;
+        };
+        let source = self.animator_ui.import.as_ref().map(|e| e.read(cx).text.trim().to_owned()).unwrap_or_default();
+        if !controller_source(&source) {
+            self.animator_ui.import_error = Some("Enter a controller path under Assets ending in .controller.".into());
             return;
         }
-        let stem = std::path::Path::new(&path).file_stem().map(|x| x.to_string_lossy().replace([' ', '.'], "_")).unwrap_or_else(|| "Imported".into());
-        let root = s.paths.root.clone();
-        self.run_animator_job(
-            "importing…",
-            async move {
-                let mut spec = s.animator_inspect(&path, &stem).await?;
-                let mut name = spec.name.clone();
-                let mut i = 2;
-                while root.join(animator::spec_rel(&name)).exists() {
-                    name = format!("{}_{i}", spec.name);
-                    i += 1;
-                }
+
+        let owner = Arc::downgrade(&studio);
+        self.animator_ui.busy = Some("Reading controller…");
+        self.run_bg("animator", async move {
+            let result = async {
+                let name = next_import_name(&studio.paths.root, &source)?;
+                let mut spec = studio.animator_inspect(&source, &name).await?;
                 spec.name = name;
-                let rel = animator::spec_rel(&spec.name);
-                let p = root.join(&rel);
-                if let Some(d) = p.parent() {
-                    std::fs::create_dir_all(d)?;
+                anyhow::Ok(spec)
+            }.await;
+            Ok((owner, source, result))
+        }, cx, |app, (owner, source, result)| {
+            app.animator_ui.busy = None;
+            if !app.backend.studio().is_some_and(|s| Weak::ptr_eq(&owner, &Arc::downgrade(&s))) {
+                return;
+            }
+            match result {
+                Ok(spec) => {
+                    app.animator_ui.layer = 0;
+                    app.animator_ui.node = None;
+                    app.animator_ui.import_review = Some(ControllerReview { owner, source, spec });
                 }
-                std::fs::write(&p, animator::to_toml(&spec)?)?;
-                Ok(spec)
-            },
-            cx,
-            |app, spec: AnimatorSpec| {
-                app.backend.log(Level::Info, "animator", format!("imported as {}", animator::spec_rel(&spec.name)));
-                app.animator_ui.selected = Some(spec.name);
-                app.animator_ui.editor_for = None;
-                app.refresh_animator(true);
-            },
-        );
+                Err(error) => {
+                    let message = format!("Could not read the controller. {error:#}");
+                    app.backend.log(Level::Error, "animator", message.clone());
+                    app.animator_ui.import_error = Some(message);
+                }
+            }
+        });
+    }
+
+    fn save_controller_review(&mut self, cx: &mut Context<Self>) {
+        let Some(studio) = self.backend.studio() else { return };
+        let Some(review) = &self.animator_ui.import_review else { return };
+        if !Weak::ptr_eq(&review.owner, &Arc::downgrade(&studio))
+            || !self.animator_ui.import.as_ref().is_some_and(|field| field.read(cx).text.trim() == review.source)
+        {
+            return;
+        }
+        match save_reviewed_controller(&studio.paths.root, &review.spec) {
+            Ok(()) => {
+                self.backend.log(Level::Info, "animator", format!("Saved {}", animator::spec_rel(&review.spec.name)));
+                self.animator_ui.import_error = None;
+                self.animator_ui.selected = Some(review.spec.name.clone());
+                self.animator_ui.import_review = None;
+                self.animator_ui.editor_for = None;
+                self.refresh_animator(true);
+            }
+            Err(error) => {
+                let message = format!("Could not save the reviewed spec. Review again if its destination is taken. {error}");
+                self.backend.log(Level::Error, "animator", message.clone());
+                self.animator_ui.import_error = Some(message);
+            }
+        }
     }
 
     pub(super) fn animator_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = self.nav.sections.clone();
         let wide = self.nav.window_width >= 1200.;
         self.refresh_animator(false);
+        if self.animator_ui.import_review.as_ref().is_some_and(|review| {
+            !self.backend.studio().is_some_and(|s| Weak::ptr_eq(&review.owner, &Arc::downgrade(&s)))
+        }) {
+            self.animator_ui.import_review = None;
+        }
+        let import = self.import_input(cx);
+        let reviewed = self.animator_ui.import_review.as_ref().filter(|review| import.read(cx).text.trim() == review.source);
+        let reviewing = reviewed.is_some();
+        let preview_entry = reviewed.map(|review| SpecEntry {
+            name: review.spec.name.clone(),
+            path: animator::spec_rel(&review.spec.name),
+            spec: Some(review.spec.clone()),
+            problems: Vec::new(),
+            errors: 0,
+            warnings: 0,
+        });
         let entry = self.animator_ui.selected.as_ref().and_then(|n| self.animator_ui.list.iter().find(|e| &e.name == n)).cloned();
-        let editor = match (&entry, self.animator_ui.show_editor) {
+        let editor = match (&entry, self.animator_ui.show_editor && !reviewing) {
             (Some(e), true) => Some(self.animator_editor(e, cx)),
             _ => None,
         };
-        let import = self.import_input(cx);
         let ui = &self.animator_ui;
         let busy = ui.busy;
 
         let mut list = vec![];
         for (ix, e) in ui.list.iter().enumerate() {
-            let sel = ui.selected.as_deref() == Some(e.name.as_str());
+            let sel = !reviewing && ui.selected.as_deref() == Some(e.name.as_str());
             let n = e.name.clone();
             let (label, color) = if e.errors > 0 {
                 (format!("{} error(s)", e.errors), ERR)
@@ -202,6 +295,7 @@ impl StudioApp {
                     .child(div().text_xs().text_color(rgb(MUTED)).child(e.spec.as_ref().map(|s| format!("{} layer(s) · {} parameter(s)", s.layers.len(), s.parameters.len())).unwrap_or_default()))
                     .child(chip(label, color))
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        this.animator_ui.import_review = None;
                         this.animator_ui.selected = Some(n.clone());
                         this.animator_ui.layer = 0;
                         this.animator_ui.node = None;
@@ -211,7 +305,7 @@ impl StudioApp {
         }
 
         let mut detail = div().flex().flex_col().gap_1();
-        if let Some(e) = entry.clone() {
+        if let Some(e) = preview_entry.or(entry) {
             match e.spec.clone() {
                 None => {
                     for p in &e.problems {
@@ -263,10 +357,11 @@ impl StudioApp {
 
                     // inspector for the clicked node
                     let mut inspector = div().flex().flex_col().gap_1().p_2().rounded_md().bg(rgb(PANEL2));
-                    let l = &spec.layers[layer];
                     match selected_node.as_deref().and_then(|id| id.strip_prefix("s:")) {
                         Some(state_name) => {
-                            if let Some(st) = l.states.iter().find(|s| s.name == state_name) {
+                            if let Some((l, st)) = spec.layers.get(layer).and_then(|layer| {
+                                layer.states.iter().find(|state| state.name == state_name).map(|state| (layer, state))
+                            }) {
                                 let motion = match (&st.clip, &st.blend) {
                                     (Some(c), _) => format!("clip {c}"),
                                     (None, Some(b)) => format!(
@@ -315,7 +410,26 @@ impl StudioApp {
                     let rig = spec.rig.clone();
                     let plan = animator::plan(&spec).ok();
                     detail = detail
-                        .child(
+                        .when(reviewing, |detail| {
+                            let source = &ui.import_review.as_ref().expect("active review").source;
+                            detail
+                                .child(section("CONTROLLER REVIEW"))
+                                .child(div().text_xs().text_color(rgb(TEXT)).child(source.clone()))
+                                .child(div().text_xs().text_color(rgb(MUTED)).child(format!("Save a new MAGS spec at {}", e.path)))
+                                .child(div().flex().flex_wrap().gap_2()
+                                    .child(primary("an-save-reviewed", "Save as MAGS spec", ACCENT).on_click(cx.listener(|this, _, _, cx| {
+                                        this.save_controller_review(cx);
+                                        cx.notify();
+                                    })))
+                                    .child(button("an-dismiss-review", "Close review", MUTED).on_click(cx.listener(|this, _, _, cx| {
+                                        this.animator_ui.import_review = None;
+                                        this.animator_ui.import_error = None;
+                                        this.animator_ui.layer = 0;
+                                        this.animator_ui.node = None;
+                                        cx.notify();
+                                    }))))
+                        })
+                        .when(!reviewing, |detail| detail.child(
                             div()
                                 .flex()
                                 .flex_wrap()
@@ -350,7 +464,7 @@ impl StudioApp {
                                     this.animator_ui.show_editor = !this.animator_ui.show_editor;
                                     cx.notify();
                                 }))),
-                        )
+                        ))
                         .when_some(plan.as_ref(), |d, p| {
                             d.child(div().text_xs().text_color(rgb(MUTED)).child(format!(
                                 "→ {} · {} state(s) · {} transition(s) · {} clip file(s){}",
@@ -363,13 +477,13 @@ impl StudioApp {
                         })
                         .child(section("LAYERS"))
                         .child(layers)
-                        .child(div().flex().gap_2().child(div().flex_1().child(graph)).child(div().w(px(300.)).child(inspector)))
+                        .child(div().flex().gap_2().when(reviewing, |d| d.flex_col()).child(div().flex_1().child(graph)).child(div().when(!reviewing, |d| d.w(px(300.))).child(inspector)))
                         .child(section("PARAMETERS"))
                         .child(params)
                         .when(findings.iter().any(|f| f.severity != Severity::Info), |d| d.child(section("FINDINGS")).child(fl));
                 }
             }
-            if let Some(v) = &ui.last {
+            if let Some(v) = ui.last.as_ref().filter(|_| !reviewing) {
                 let missing = v["missingClips"].as_array().map(|a| a.len()).unwrap_or(0);
                 let msg = if v.get("rig").is_some() {
                     format!("rig {} on {} — {} object(s) created", v["rig"].as_str().unwrap_or("?"), v["animator"].as_str().unwrap_or("?"), v["created"].as_array().map(|a| a.len()).unwrap_or(0))
@@ -414,6 +528,7 @@ impl StudioApp {
                 .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap_2()
                     .items_center()
                     .child(button("an-new", "+ New animator", ACCENT).on_click(cx.listener(|this, _, _, cx| {
@@ -421,9 +536,9 @@ impl StudioApp {
                         cx.notify();
                     })))
                     .child(div().w(px(260.)).child(import))
-                    .child(button("an-import", if busy == Some("importing…") { "Importing…" } else { "Import controller" }, MUTED).on_click(cx.listener(|this, _, _, cx| {
+                    .child(button("an-import", if busy == Some("Reading controller…") { "Reading…" } else { "Review controller" }, MUTED).on_click(cx.listener(|this, _, _, cx| {
                         if this.animator_ui.busy.is_none() {
-                            this.import_controller(cx);
+                            this.review_controller(cx);
                         }
                         cx.notify();
                     })))
@@ -433,13 +548,60 @@ impl StudioApp {
                         cx.notify();
                     })))
                     .when_some(busy, |d, b| d.child(div().text_xs().text_color(rgb(WARN)).child(b))),
-            ))
-            .child(crate::app::desk::pair(wide,
+                )
+                .when_some(ui.import_error.as_ref(), |panel, error| {
+                    panel.child(div().text_xs().text_color(rgb(ERR)).child(error.clone()))
+                }))
+
+            .child(if reviewing {
+                sections.panel("Layers and parameters").child(detail)
+            } else {
+                crate::app::desk::pair(wide,
                 sections.panel("Animators")
                 .child(section(SharedString::from(format!("ANIMATORS ({})", ui.list.len()))))
-                .when(ui.list.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No specs under Design/animation/ yet — click New animator for a humanoid starter, or import an existing controller.")))
+                .when(ui.list.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No specs under Design/animation/ yet — click New animator for a humanoid starter, or review an existing controller.")))
                 .children(list),
-                sections.panel("Layers and parameters")
-                .child(detail)))
+                sections.panel("Layers and parameters").child(detail))
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn controller_review_names_a_new_spec_and_preserves_a_concurrent_write() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let source = "Assets/Characters/Robot Walk.controller";
+        assert!(controller_source(source));
+        for unsafe_path in [
+            "Assets/../Shared.controller",
+            "Assets//Robot.controller",
+            "Assets/Characters\\Robot.controller",
+            "/Assets/Robot.controller",
+            "ProjectSettings/Robot.controller",
+        ] {
+            assert!(!controller_source(unsafe_path));
+        }
+
+        let name = next_import_name(root, source).unwrap();
+        assert_eq!(name, "Robot_Walk");
+        assert!(!root.join("Design").exists());
+
+        let existing = root.join(animator::spec_rel(&name));
+        std::fs::create_dir_all(existing.parent().unwrap()).unwrap();
+        std::fs::write(&existing, "concurrent edit").unwrap();
+        assert!(save_reviewed_controller(root, &animator::template(&name)).is_err());
+        assert_eq!(std::fs::read_to_string(&existing).unwrap(), "concurrent edit");
+
+        let name = next_import_name(root, source).unwrap();
+        assert_eq!(name, "Robot_Walk_2");
+        let spec = animator::template(&name);
+        save_reviewed_controller(root, &spec).unwrap();
+        let text = std::fs::read_to_string(root.join(animator::spec_rel(&name))).unwrap();
+        assert_eq!(text, animator::to_toml(&spec).unwrap());
+        assert_eq!(std::fs::read_dir(existing.parent().unwrap()).unwrap().count(), 2);
     }
 }

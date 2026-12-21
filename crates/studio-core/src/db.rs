@@ -13,6 +13,11 @@ pub use phone_intake::{
     PhoneWorkflowIdentity,
 };
 pub(crate) mod scheduler;
+mod retry;
+pub use retry::RetryReview;
+mod phone_receipt;
+mod review_revision;
+pub(crate) use review_revision::worktree_has_revision;
 mod resource_wait;
 mod reconcile;
 pub use reconcile::Reconciliation;
@@ -20,12 +25,16 @@ mod planning;
 use crate::blueprint::{AssetKind, FeatureBlueprint, GateState};
 use crate::dag::{TaskNode, TaskStatus};
 use crate::roles::Role;
+use crate::router::Classification;
 use anyhow::{Context, Result};
 use parking_lot::Mutex;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, ErrorCode, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const STUDIO_DB_BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn now_ms() -> i64 {
     jiff::Timestamp::now().as_millisecond()
@@ -130,9 +139,18 @@ CREATE TABLE IF NOT EXISTS review_items (
     revision INTEGER NOT NULL DEFAULT 1, created_ms INTEGER NOT NULL, decided_ms INTEGER
 );
 CREATE INDEX IF NOT EXISTS review_status ON review_items(status);
+CREATE INDEX IF NOT EXISTS review_series ON review_items(idea_id,role,worktree,path,revision);
+CREATE TABLE IF NOT EXISTS review_revision_turns (
+    worktree TEXT PRIMARY KEY,
+    review_id INTEGER NOT NULL UNIQUE
+);
 CREATE TABLE IF NOT EXISTS pitches (
     id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, body TEXT NOT NULL, cost TEXT NOT NULL,
     status TEXT NOT NULL, reason TEXT, promoted_idea TEXT, created_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ideation_replies (
+    id INTEGER PRIMARY KEY, thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, reply TEXT NOT NULL,
+    pitch_ids TEXT NOT NULL DEFAULT '[]', created_ms INTEGER NOT NULL, UNIQUE(thread_id,turn_id)
 );
 CREATE TABLE IF NOT EXISTS telemetry (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ts_ms INTEGER NOT NULL, idea_id TEXT, task_id TEXT, role TEXT,
@@ -363,6 +381,30 @@ fn task_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskNode> {
     })
 }
 
+fn enable_wal(conn: &Connection) -> Result<()> {
+    // A journal mode change can return SQLITE_BUSY without invoking SQLite's
+    // busy handler when two fresh connections try to upgrade at once.
+    conn.busy_timeout(Duration::ZERO)?;
+    let start = Instant::now();
+    loop {
+        match conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get::<_, String>(0)) {
+            Ok(mode) => {
+                anyhow::ensure!(mode.eq_ignore_ascii_case("wal"), "Unexpected journal mode: {mode}");
+                conn.busy_timeout(STUDIO_DB_BUSY_TIMEOUT)?;
+                return Ok(());
+            }
+            Err(error) if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => {
+                let remaining = STUDIO_DB_BUSY_TIMEOUT.saturating_sub(start.elapsed());
+                if remaining.is_zero() {
+                    return Err(error.into());
+                }
+                std::thread::sleep(remaining.min(Duration::from_millis(20)));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
 impl Db {
     /// Open (or create) `<project>/.gamedev-studio/studio.db` in WAL mode.
     pub fn open(path: &Path) -> Result<Self> {
@@ -370,7 +412,7 @@ impl Db {
             std::fs::create_dir_all(dir)?;
         }
         let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        enable_wal(&conn).context("enabling Studio database WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
@@ -488,6 +530,18 @@ impl Db {
         })
     }
 
+    pub(crate) fn record_merge_revert(&self, merge_key: &str, revert_key: &str, revision: &str) -> Result<()> {
+        self.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            tx.execute(
+                "INSERT INTO meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![revert_key, revision],
+            )?;
+            tx.execute("DELETE FROM meta WHERE key=?1", [merge_key])?;
+            tx.commit()
+        })
+    }
+
     /// Publish both halves of the checked merge receipt in one SQLite statement.
     pub(crate) fn record_merge_checks(&self, idea: &str, checked: &str, pin: &str, proof: &str) -> Result<()> {
         self.with(|c| {
@@ -511,17 +565,25 @@ impl Db {
     // must never launch a second orchestrator, including after an app restart.
     pub(crate) fn create_idea_once(&self, title: &str, prompt: &str, kind: &str,
                                   source: Option<&str>, ticket: Option<&str>) -> Result<Option<String>> {
-        self.create_linked_idea(title, prompt, kind, source, ticket, None)
+        self.create_linked_idea(title, prompt, kind, source, ticket, None, None)
     }
 
     pub(crate) fn create_linked_idea(&self, title: &str, prompt: &str, kind: &str,
-            source: Option<&str>, ticket: Option<&str>, backlog: Option<i64>) -> Result<Option<String>> {
-        self.create_intake_idea(title, prompt, kind, source, ticket, backlog, "legacy")
+            source: Option<&str>, ticket: Option<&str>, backlog: Option<i64>,
+            route: Option<&Classification>) -> Result<Option<String>> {
+        self.create_routed_intake_idea(title, prompt, kind, source, ticket, backlog, "legacy", route)
     }
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn create_intake_idea(&self, title: &str, prompt: &str, kind: &str,
             source: Option<&str>, ticket: Option<&str>, backlog: Option<i64>, class: &str) -> Result<Option<String>> {
+        self.create_routed_intake_idea(title, prompt, kind, source, ticket, backlog, class, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_routed_intake_idea(&self, title: &str, prompt: &str, kind: &str,
+        source: Option<&str>, ticket: Option<&str>, backlog: Option<i64>, class: &str,
+        route: Option<&Classification>) -> Result<Option<String>> {
         let slug = slugify(title, 32);
         let mut conn = self.conn.lock();
         durable::sync_writes(&conn)?;
@@ -543,8 +605,21 @@ impl Db {
         if let Some(n) = backlog {
             anyhow::ensure!(tx.execute("UPDATE backlog SET idea_id=?2,note='Preparing blueprint' WHERE id=?1 AND status='running' AND idea_id IS NULL",params![n,id])?==1,"Planning request changed");
         }
+        if let Some(route) = route.filter(|_| !existing) {
+            tx.execute(
+                "INSERT INTO meta(key,value) VALUES(?1,?2)",
+                params![format!("workflow-route:{id}"), serde_json::to_string(route)?],
+            )?;
+        }
         tx.commit()?;
         Ok(Some(id))
+    }
+
+    pub(crate) fn workflow_route(&self, row: &IdeaRow) -> Result<Classification> {
+        match self.meta_get(&format!("workflow-route:{}", row.id))? {
+            Some(route) => Ok(serde_json::from_str(&route)?),
+            None => Ok(crate::router::classify_saved_workflow(&row.prompt, &row.kind)),
+        }
     }
 
     pub fn set_gate(&self, idea: &str, gate: GateState) -> Result<()> {
@@ -806,10 +881,18 @@ impl Db {
     }
 
     pub fn retry_failed_revision(&self, idea: &str, request: Option<(&str, &str)>) -> Result<usize> {
+        self.retry_checked(idea, request, None)
+    }
+
+    pub(crate) fn retry_checked(&self, idea: &str, request: Option<(&str, &str)>, review: Option<&RetryReview>) -> Result<usize> {
         use sha2::{Digest, Sha256};
         let mut conn = self.conn.lock();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if tx.query_row("SELECT EXISTS(SELECT 1 FROM meta WHERE key='mags-deleted:'||?1 OR key='mags-cancelled:'||?1)",[idea],|r|r.get::<_,bool>(0))? {return Ok(0);}
+        if let Some(proof) = review {
+            anyhow::ensure!(request.is_none() && self.review_matches(&tx, idea, proof)?,
+                "Retry review changed or is blocked. Review the workflow again.");
+        }
         if let Some((id, expected)) = request {
             let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM meta WHERE key=?)",
                 [format!("mags-desktop-retry:{id}")], |r| r.get(0))?;
@@ -819,18 +902,16 @@ impl Db {
             if exists || Sha256::digest(state.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>() != expected { return Ok(0); }
         }
         let changed = tx.execute(
-            "WITH RECURSIVE retry(id) AS (
-                SELECT task_id FROM tasks WHERE idea_id=?1 AND status='failed'
-                UNION
-                SELECT t.task_id FROM tasks t, json_each(t.deps) d JOIN retry ON retry.id=d.value
-                WHERE t.idea_id=?1 AND t.status='cancelled'
-             )
+            &format!("{}
              UPDATE tasks SET status='pending', retries=0, updated_ms=?2
              WHERE idea_id=?1 AND task_id IN (SELECT id FROM retry)
                AND EXISTS(SELECT 1 FROM ideas WHERE id=?1 AND gate=?3)
-               AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status NOT IN ('done','failed','cancelled'))",
+               AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status NOT IN ('done','failed','cancelled'))", retry::ELIGIBLE),
             params![idea, now_ms(), enum_str(&GateState::Approved)],
         )?;
+        if let Some(proof) = review {
+            proof.record(&tx, changed)?;
+        }
         if changed > 0 {
             tx.execute("UPDATE backlog SET status='running',finished_ms=NULL,note='Retrying unfinished tasks' WHERE idea_id=? AND status='failed'",[idea])?;
         }
@@ -861,6 +942,40 @@ impl Db {
         Ok(())
     }
 
+    /// Only the decision that actually releases the last review may announce
+    /// completion. Account for another desktop/phone decision or cancellation
+    /// between reading the DAG and trying to wake its dependents.
+    pub(crate) fn finish_reviewed_task(&self, idea: &str, task: &str, role: Role, isolated: Option<&Path>) -> Result<bool> {
+        self.finish_reviewed_delivery(idea, task, role, isolated, None)
+    }
+
+    /// Scope the final pending check and the verified output receipt to one
+    /// transaction. A concurrent review must never leave an orphan receipt.
+    pub(crate) fn finish_reviewed_delivery(&self, idea: &str, task: &str, role: Role,
+        isolated: Option<&Path>, proof: Option<&str>) -> Result<bool> {
+        self.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            let changed = tx.execute(
+                "UPDATE tasks SET status='done', updated_ms=?4
+             WHERE idea_id=?1 AND task_id=?2 AND role=?3 AND status='awaiting-review'
+               AND NOT EXISTS (SELECT 1 FROM meta WHERE key IN ('mags-cancelled:'||?1,'mags-deleted:'||?1))
+               AND NOT EXISTS (SELECT 1 FROM review_items
+                   WHERE idea_id=?1 AND role=?3 AND (?5 IS NULL OR worktree=?5)
+                     AND status IN ('pending','sent-back'))
+               AND NOT EXISTS (SELECT 1 FROM review_revision_turns hold
+                   JOIN review_items owner ON owner.id=hold.review_id
+                   WHERE owner.idea_id=?1 AND owner.role=?3 AND (?5 IS NULL OR hold.worktree=?5))",
+            params![idea, task, role.dir(), now_ms(), isolated.map(|path| path.to_string_lossy())],
+            )?;
+            if let (1, Some(proof)) = (changed, proof) {
+                tx.execute("INSERT INTO meta(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    params![format!("output-v1:{idea}:{task}"), proof])?;
+            }
+            tx.commit()?;
+            Ok(changed == 1)
+        })
+    }
+
     pub fn set_task_thread(&self, idea: &str, task: &str, thread: &str, turn: Option<&str>) -> Result<()> {
         pause::record_thread(&mut self.conn.lock(), idea, task, |c| {
             c.execute(
@@ -868,6 +983,20 @@ impl Db {
                 params![idea, task, thread, turn, now_ms()],
             )
             .map(|_| ())
+        })
+    }
+
+    /// Current task thread and last recorded turn. The task list also exposes a
+    /// worker summary, which is free-form text and cannot identify a turn.
+    pub fn task_turn(&self, idea: &str, task: &str) -> Result<Option<(String, String)>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT thread_id,last_turn_id FROM tasks
+                 WHERE idea_id=?1 AND task_id=?2 AND thread_id<>'' AND last_turn_id<>''",
+                params![idea, task],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
         })
     }
 
@@ -940,19 +1069,21 @@ impl Db {
     }
 
     pub fn tasks(&self, idea: &str) -> Result<Vec<(TaskNode, Option<String>, Option<String>)>> {
-        self.with(|c| {
-            let mut st = c.prepare(
-                "SELECT task_id,role,title,detail,deps,consumes,status,attempts,thread_id,summary FROM tasks WHERE idea_id=?1 ORDER BY rowid",
-            )?;
-            let rows = st.query_map([idea], |r| {
-                Ok((
-                    task_from_row(r)?,
-                    r.get(8)?,
-                    r.get(9)?,
-                ))
-            })?;
-            rows.collect()
-        })
+        self.with(|c| Self::task_rows(c, idea))
+    }
+
+    fn task_rows(c: &Connection, idea: &str) -> rusqlite::Result<Vec<(TaskNode, Option<String>, Option<String>)>> {
+        let mut st = c.prepare(
+            "SELECT task_id,role,title,detail,deps,consumes,status,attempts,thread_id,summary FROM tasks WHERE idea_id=?1 ORDER BY rowid",
+        )?;
+        let rows = st.query_map([idea], |r| {
+            Ok((
+                task_from_row(r)?,
+                r.get(8)?,
+                r.get(9)?,
+            ))
+        })?;
+        rows.collect()
     }
 
     // -------------------------------------------------------------- threads
@@ -1045,18 +1176,55 @@ impl Db {
 
     #[allow(clippy::too_many_arguments)]
     pub fn insert_review_item(&self, idea: &str, asset_id: Option<&str>, kind: AssetKind, role: Role, worktree: &Path, rel_path: &str, auto_report: &serde_json::Value, auto_pass: bool, notes: &str, previews: &[PathBuf], sha256: &str) -> Result<i64> {
-        self.with(|c| {
-            // A resubmission of the same path supersedes the previous pending/sent-back item.
+        let auto_report = crate::review::submission_report(worktree, rel_path, auto_report)?;
+        {
+            let conn = self.conn.lock();
+            // Two parallel tasks may submit the same relative path. Reserve a
+            // writer before reading the previous revision, even across MCP processes.
+            let c = rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
+            let series = params![idea, role.dir(), worktree.to_string_lossy(), rel_path];
             let prev_rev: i64 = c
                 .query_row(
-                    "SELECT COALESCE(MAX(revision),0) FROM review_items WHERE idea_id=?1 AND path=?2",
-                    params![idea, rel_path],
+                    "SELECT COALESCE(MAX(revision),0) FROM review_items
+                     WHERE idea_id=?1 AND role=?2 AND worktree=?3 AND path=?4",
+                    series,
                     |r| r.get(0),
-                )
-                .unwrap_or(0);
+                )?;
+            // A recorded tool result is a single submitted selection. Recover
+            // its row on a retry before applying the ordinary revision rules.
+            if let Some(selection) = auto_report.get("recordedSprite") {
+                let existing: Option<(i64, Option<String>, String, String)> = c.query_row(
+                    "SELECT id,asset_id,status,sha256 FROM review_items
+                     WHERE idea_id=?1 AND role=?2 AND worktree=?3 AND path=?4
+                     AND json_extract(auto_report,'$.recordedSprite')=json(?5)
+                     ORDER BY revision DESC LIMIT 1",
+                    params![idea, role.dir(), worktree.to_string_lossy(), rel_path, selection.to_string()],
+                    |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
+                ).optional()?;
+                if let Some((id, recorded_asset, status, recorded_sha)) = existing {
+                    anyhow::ensure!(recorded_asset.as_deref() == asset_id && recorded_sha == sha256,
+                        "This recorded sprite was already submitted with another asset binding");
+                    anyhow::ensure!(matches!(status.as_str(), "pending" | "imported"),
+                        "This recorded sprite already has a decision. Submit a new output for review.");
+                    return Ok(id);
+                }
+            }
+            // A new submission must not orphan a committed import whose
+            // confirmation is still recoverable against the pending row.
+            if prev_rev > 0 {
+                crate::review::require_clear_root(worktree)?;
+                let previous: Option<i64> = c.query_row(
+                    "SELECT id FROM review_items WHERE idea_id=?1 AND role=?2 AND worktree=?3 AND path=?4
+                     AND status IN ('pending','sent-back') ORDER BY revision DESC LIMIT 1",
+                    series, |r| r.get(0)).optional()?;
+                if let Some(id) = previous {
+                    phone_receipt::reconcile(&c, id, None)?;
+                }
+            }
             c.execute(
-                "UPDATE review_items SET status='superseded' WHERE idea_id=?1 AND path=?2 AND status IN ('pending','sent-back')",
-                params![idea, rel_path],
+                "UPDATE review_items SET status='superseded'
+                 WHERE idea_id=?1 AND role=?2 AND worktree=?3 AND path=?4 AND status IN ('pending','sent-back')",
+                series,
             )?;
             c.execute(
                 "INSERT INTO review_items(idea_id,asset_id,kind,role,worktree,path,status,auto_report,auto_pass,notes,previews,sha256,revision,created_ms)
@@ -1077,8 +1245,10 @@ impl Db {
                     now_ms()
                 ],
             )?;
-            Ok(c.last_insert_rowid())
-        })
+            let id = c.last_insert_rowid();
+            c.commit()?;
+            Ok(id)
+        }
     }
 
     pub fn review_items(&self, status: Option<ReviewStatus>) -> Result<Vec<ReviewItem>> {
@@ -1097,6 +1267,31 @@ impl Db {
         })
     }
 
+    pub fn latest_asset_review(&self, idea: &str, asset: &str) -> Result<Option<ReviewItem>> {
+        self.with(|c| {
+            Ok(c.query_row(
+                "SELECT id,idea_id,asset_id,kind,role,worktree,path,status,auto_report,auto_pass,notes,feedback,previews,sha256,destination,revision,created_ms
+                   FROM review_items
+                  WHERE idea_id=?1 AND asset_id=?2 AND status<>?3
+                  ORDER BY id DESC LIMIT 1",
+                params![idea, asset, enum_str(&ReviewStatus::Superseded)],
+                row_to_review,
+            ).optional()?)
+        })
+    }
+
+    /// A Forge catalog entry is scoped to a checkout and original source.
+    /// Rejected or pending replacements do not supersede an approval.
+    pub(crate) fn latest_forge_import_id(&self, idea: &str, worktree: &Path, source: &str) -> Result<Option<i64>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT MAX(id) FROM review_items WHERE idea_id=?1 AND worktree=?2 AND json_extract(auto_report, '$.manualVariant.source') = ?3 AND status=?4",
+                params![idea, worktree.to_string_lossy(), source, enum_str(&ReviewStatus::Imported)],
+                |row| row.get(0),
+            )
+        })
+    }
+
     pub fn review_item(&self, id: i64) -> Result<Option<ReviewItem>> {
         self.with(|c| {
             c.query_row(
@@ -1108,6 +1303,42 @@ impl Db {
         })
     }
 
+    /// Use the same lock as desktop and phone review decisions. A run that is
+    /// re-opened or superseded while a phone is reviewing it cannot be merged.
+    pub(crate) fn commit_phone_merge(&self, idea:&str, title:&str, checked:i64, ticket:&str,
+                                    proof:&str, pin:&str, apply:impl FnOnce()->Result<String>) -> Result<Option<String>> {
+        let mut conn=self.conn.lock();
+        let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let exists=|key:&str| tx.query_row("SELECT value FROM meta WHERE key=?1",[key],|r|r.get::<_,String>(0)).optional();
+        if exists(ticket)?.is_some(){return Ok(None)}
+        let current=exists(&format!("merge-done:{idea}"))?==Some(checked.to_string()) &&
+            exists(&format!("verified-v1:{idea}"))?.as_deref()==Some(proof) &&
+            exists(&format!("phone-merge-pin:{idea}"))?.as_deref()==Some(pin) &&
+            exists(&format!("merge-blocked:{idea}"))?.is_none() &&
+            exists(&format!("mags-pause:{idea}"))?.is_none() &&
+            exists(&format!("mags-cancelled:{idea}"))?.is_none() &&
+            exists(&format!("mags-deleted:{idea}"))?.is_none() &&
+            exists(&format!("main-merge:{idea}"))?.is_none() &&
+            exists(&format!("main-merge-undone:{idea}"))?.is_none() &&
+            exists(&format!("discarded:{idea}"))?.is_none() &&
+            tx.query_row("SELECT EXISTS(SELECT 1 FROM ideas WHERE id=?1 AND gate='approved')
+              AND EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1)
+              AND NOT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND status!='done')
+              AND NOT EXISTS(SELECT 1 FROM review_items WHERE idea_id=?1 AND status IN ('pending','sent-back'))",
+              [idea],|r|r.get::<_,bool>(0))?;
+        if !current {
+            tx.execute("INSERT INTO meta(key,value) VALUES(?1,'stale')",[ticket])?;
+            tx.commit()?;
+            return Ok(None)
+        }
+        let commit=apply()?;
+        let info=serde_json::json!({"commit":commit,"title":title,"at":now_ms()}).to_string();
+        tx.execute("INSERT INTO meta(key,value) VALUES(?1,?2),(?3,'started')",params![format!("main-merge:{idea}"),info,ticket])?;
+        tx.commit()?;
+        Ok(Some(commit))
+    }
+
+
     /// Reserve a live phone ticket and re-read the complete offer while the
     /// pending row is protected from replacement by a second MCP process.
     pub(crate) fn phone_asset_decision(&self, root: &Path, id: i64, expected: &str, ticket: &str,
@@ -1117,50 +1348,122 @@ impl Db {
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if tx.query_row("SELECT 1 FROM meta WHERE key=?1",[ticket],|_|Ok(())).optional()?.is_some(){return Ok(None)}
         let row=tx.query_row("SELECT id,idea_id,asset_id,kind,role,worktree,path,status,auto_report,auto_pass,notes,feedback,previews,sha256,destination,revision,created_ms FROM review_items WHERE id=?1 AND status='pending'",[id],row_to_review).optional()?;
-        let Some(mut item)=row.filter(|i|crate::phone_assets::assigned(&tx,i).unwrap_or(false) && crate::phone_assets::offer(root,i).is_ok_and(|s|crate::phone_assets::digest(&s)==expected)) else {
+        let parked = phone_receipt::pending(&tx, id)?;
+        let Some(mut item)=row.filter(|i|!parked && worktree_has_revision(&tx, &i.worktree).is_ok_and(|busy| !busy)
+            && crate::phone_assets::assigned(&tx,i).unwrap_or(false) && crate::phone_assets::offer(root,i).is_ok_and(|s|crate::phone_assets::digest(&s)==expected)) else {
             tx.execute("INSERT INTO meta(key,value) VALUES(?1,'stale')",[ticket])?;
             tx.commit()?;
             return Ok(None)
         };
-        let (status,note,destination)=match decision {
-            ReviewDecision::Accept=>(ReviewStatus::Imported,None,Some(crate::phone_assets::import(root,&item,expected)?)),
-            ReviewDecision::Reject{reason}=>(ReviewStatus::Rejected,Some(reason),None),
-            ReviewDecision::SendBack{feedback}=>(ReviewStatus::SentBack,Some(feedback),None),
+        if matches!(decision, ReviewDecision::Accept) {
+            // File publication and SQL cannot commit atomically. The exact
+            // bytes, private index and recovery record stay on disk until the
+            // review, receipt and idempotency key have all committed together.
+            let (receipt, dir, included) = match crate::phone_assets::import(root, &item, expected) {
+                Ok(result) => result,
+                Err(e) => {
+                    let outcome = if matches!(e.downcast_ref::<crate::review::ImportFailure>(),
+                        Some(crate::review::ImportFailure::Inspect))
+                    { "uncertain" } else { "failed" };
+                    tx.execute("INSERT INTO meta(key,value) VALUES(?1,?2)", params![ticket,outcome])?;
+                    tx.commit()?;
+                    return Err(e);
+                }
+            };
+            item.status = ReviewStatus::Imported;
+            item.destination = Some(receipt.destination.clone());
+            let persist = (|| -> Result<()> {
+                anyhow::ensure!(receipt.matches(&item), "Unexpected import receipt");
+                let changed = tx.execute(
+                    "UPDATE review_items SET status='imported',destination=?2,decided_ms=?3
+                     WHERE id=?1 AND status='pending' AND revision=?4 AND sha256=?5",
+                    params![id, receipt.destination, now_ms(), item.revision, item.sha256],
+                )?;
+                anyhow::ensure!(changed == 1, "Review changed during import");
+                tx.execute("INSERT INTO meta(key,value) VALUES(?1,?2),(?3,'started')",
+                    params![crate::review::ImportReceipt::key(id), serde_json::to_string(&receipt)?, ticket])?;
+                tx.commit()?;
+                Ok(())
+            })();
+            if persist.is_err() {
+                // A failed COMMIT can have an unknown outcome. Never overwrite
+                // a confirmed ticket. The worktree journal independently prevents
+                // replay if SQLite remains unavailable.
+                let _ = phone_receipt::park(&conn, ticket, &receipt);
+                return Err(crate::review::ImportFailure::Inspect.into());
+            }
+            crate::review::cleanup_import(&item, &included, &dir);
+            return Ok(Some(item));
+        }
+        let (status,note)=match decision {
+            ReviewDecision::Accept=>unreachable!(),
+            ReviewDecision::Reject{reason}=>(ReviewStatus::Rejected,reason),
+            ReviewDecision::SendBack{feedback}=>(ReviewStatus::SentBack,feedback),
         };
-        if let Some(note)=note {anyhow::ensure!(!note.trim().is_empty()&&note.len()<=4000&&!note.contains('\0'),"Include feedback")}
+        anyhow::ensure!(!note.trim().is_empty()&&note.len()<=4000&&!note.contains('\0'),"Include feedback");
         tx.execute("INSERT INTO meta(key,value) VALUES(?1,'started')",[ticket])?;
-        tx.execute("UPDATE review_items SET status=?2,feedback=COALESCE(?3,feedback),destination=?4,decided_ms=?5 WHERE id=?1 AND status='pending'",
-            params![id,enum_str(&status),note,destination,now_ms()])?;
+        tx.execute("UPDATE review_items SET status=?2,feedback=?3,destination=NULL,decided_ms=?4 WHERE id=?1 AND status='pending'",
+            params![id,enum_str(&status),note,now_ms()])?;
         tx.commit()?;
         item.status=status;
-        item.destination=destination;
-        if let Some(note)=note {item.feedback=Some(note.clone());}
+        item.destination=None;
+        item.feedback=Some(note.clone());
         Ok(Some(item))
     }
 
-    /// Serialize local imports with phone decisions, including the filesystem changes.
-    pub(crate) fn import_pending(&self, id:i64, apply:impl FnOnce(&ReviewItem) -> Result<String>) -> Result<(ReviewItem, String)> {
-        let mut conn=self.conn.lock();
-        let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let mut item=tx.query_row(
-            "SELECT id,idea_id,asset_id,kind,role,worktree,path,status,auto_report,auto_pass,notes,feedback,previews,sha256,destination,revision,created_ms FROM review_items WHERE id=?1 AND status='pending'",
-            [id],row_to_review
-        ).optional()?.context("Review no longer pending")?;
-        let dest=apply(&item)?;
-        tx.execute("UPDATE review_items SET status='imported',destination=?2,decided_ms=?3 WHERE id=?1 AND status='pending'",params![id,dest,now_ms()])?;
+    pub fn decide_review(&self, id: i64, status: ReviewStatus, feedback: Option<&str>, destination: Option<&str>) -> Result<()> {
+        let expected = if status == ReviewStatus::Pending { "sent-back" } else { "pending" };
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let root: String = tx.query_row("SELECT worktree FROM review_items WHERE id=?1",
+            [id], |r| r.get(0))?;
+        if expected == "pending" {
+            // A concurrent import may have parked a journal since the UI's preflight.
+            review_revision::require_idle(&tx, Path::new(&root))?;
+            crate::review::require_clear_root(Path::new(&root))?;
+            phone_receipt::reconcile(&tx, id, None)?;
+        }
+        let changed = tx.execute(
+            "UPDATE review_items SET status=?2, feedback=COALESCE(?3,feedback), destination=COALESCE(?4,destination), decided_ms=?5 WHERE id=?1 AND status=?6",
+            params![id, enum_str(&status), feedback, destination, now_ms(),expected],
+        )?;
+        anyhow::ensure!(changed == 1, "review changed, refresh before deciding");
         tx.commit()?;
-        item.status=ReviewStatus::Imported;
-        item.destination=Some(dest.clone());
-        Ok((item,dest))
+        Ok(())
     }
 
-    pub fn decide_review(&self, id: i64, status: ReviewStatus, feedback: Option<&str>, destination: Option<&str>) -> Result<()> {
-        let previous = if status==ReviewStatus::Pending {"sent-back"} else {"pending"};
-        let count=self.with(|c| c.execute(
-            "UPDATE review_items SET status=?2, feedback=COALESCE(?3,feedback), destination=COALESCE(?4,destination), decided_ms=?5 WHERE id=?1 AND status=?6",
-            params![id, enum_str(&status), feedback, destination, now_ms(), previous],
-        ))?;
-        anyhow::ensure!(count==1,"This review has already been answered");
+    // Reserve the exact pending revision before touching files. No competing decision or
+    // resubmission can interleave with the move. A failed Git operation may still require
+    // manual worktree recovery and must never be retried automatically.
+    pub(crate) fn import_pending(&self, item: &ReviewItem, dest: &str, recovery: Option<&crate::review::ImportReceipt>, apply: impl FnOnce() -> Result<(crate::review::ImportReceipt, PathBuf)>, cleanup: impl FnOnce(&Path)) -> Result<()> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        review_revision::require_idle(&tx, &item.worktree)?;
+        let bound: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM meta WHERE key='plan-v1:'||?1)",
+            [&item.idea_id], |row| row.get(0))?;
+        anyhow::ensure!(!bound || crate::phone_assets::assigned(&tx, item)?,
+            "This task no longer owns the submitted artifact. Refresh the review.");
+        let changed = tx.execute(
+            "UPDATE review_items SET status='imported', destination=?2, decided_ms=?3
+             WHERE id=?1 AND status='pending' AND revision=?4 AND sha256=?5",
+            params![item.id, dest, now_ms(), item.revision, item.sha256],
+        )?;
+        anyhow::ensure!(changed == 1, "review changed, refresh before importing");
+        // Consume only the exact parked receipt. An error below rolls back
+        // the ticket transition along with the rest of the review.
+        phone_receipt::reconcile(&tx, item.id, recovery)?;
+        let (receipt, dir) = apply()?;
+        // Once Git has committed, an unconfirmed SQLite receipt must never
+        // turn into a replay. Keep the worktree journal for reconciliation.
+        let persist = (|| -> Result<()> {
+            tx.execute("INSERT INTO meta(key,value) VALUES(?1,?2)",
+                params![crate::review::ImportReceipt::key(item.id),serde_json::to_string(&receipt)?])?;
+            tx.commit()?;
+            Ok(())
+        })();
+        persist.map_err(|_| crate::review::ImportFailure::Inspect)?;
+        // Keep the connection reserved until matching staged inputs are gone.
+        cleanup(&dir);
         Ok(())
     }
 
@@ -1182,13 +1485,49 @@ impl Db {
     // -------------------------------------------------------------- pitches
 
     pub fn insert_pitch(&self, title: &str, body: &str, cost: &serde_json::Value) -> Result<i64> {
-        self.with(|c| {
-            c.execute(
-                "INSERT INTO pitches(title,body,cost,status,created_ms) VALUES(?1,?2,?3,'new',?4)",
-                params![title, body, cost.to_string(), now_ms()],
-            )?;
-            Ok(c.last_insert_rowid())
-        })
+        self.with(|c| Self::insert_pitch_row(c, title, body, cost, now_ms()))
+    }
+
+    fn insert_pitch_row(
+        conn: &Connection, title: &str, body: &str, cost: &serde_json::Value, created_ms: i64,
+    ) -> rusqlite::Result<i64> {
+        conn.execute(
+            "INSERT INTO pitches(title,body,cost,status,created_ms) VALUES(?1,?2,?3,'new',?4)",
+            params![title, body, cost.to_string(), created_ms],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    /// A completed turn and its pitches must become visible together.
+    pub(crate) fn record_ideation_reply(
+        &self, thread: &str, turn: &str, reply: &str,
+        pitches: &[(String, String, serde_json::Value)],
+    ) -> Result<Option<Vec<i64>>> {
+        anyhow::ensure!(!thread.is_empty() && !turn.is_empty(), "Ideation turn identity is missing");
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let created_ms = now_ms();
+        if tx.execute(
+            "INSERT INTO ideation_replies(thread_id,turn_id,reply,created_ms) VALUES(?1,?2,?3,?4)
+             ON CONFLICT(thread_id,turn_id) DO NOTHING",
+            params![thread, turn, reply, created_ms],
+        )? == 0 {
+            return Ok(None);
+        }
+        let reply_id = tx.last_insert_rowid();
+        let ids = pitches.iter()
+            .map(|(title, body, cost)| Self::insert_pitch_row(&tx, title, body, cost, created_ms))
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        tx.execute(
+            "UPDATE ideation_replies SET pitch_ids=?2 WHERE id=?1",
+            params![reply_id, serde_json::to_string(&ids)?],
+        )?;
+        tx.commit()?;
+        Ok(Some(ids))
+    }
+
+    pub fn latest_ideation_reply(&self) -> Result<Option<String>> {
+        self.with(|c| c.query_row("SELECT reply FROM ideation_replies ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).optional())
     }
 
     pub fn pitches(&self) -> Result<Vec<PitchRow>> {
@@ -1269,15 +1608,19 @@ impl Db {
         let mut conn = self.conn.lock();
         if intake { durable::sync_writes(&conn)?; }
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let pos: i64 = tx.query_row("SELECT COALESCE(MAX(position),0)+1 FROM backlog", [], |r| r.get(0))?;
-        tx.execute(
-                "INSERT INTO backlog(position,prompt,labels,refs,priority,status,created_ms) VALUES(?1,?2,?3,?4,?5,'queued',?6)",
-                params![pos, prompt, serde_json::to_string(labels)?, serde_json::to_string(refs)?, priority.clamp(1, 5), now_ms()],
-            )?;
-        let id = tx.last_insert_rowid();
+        let id = Self::backlog_insert(&tx, prompt, labels, refs, priority)?;
         if intake { registration::queue(&tx, "backlog", id)?; }
         tx.commit()?;
         Ok(id)
+    }
+
+    pub(crate) fn backlog_insert(c: &Connection, prompt: &str, labels: &[String], refs: &[PathBuf], priority: i64) -> rusqlite::Result<i64> {
+        let pos: i64 = c.query_row("SELECT COALESCE(MAX(position),0)+1 FROM backlog", [], |r| r.get(0))?;
+        c.execute(
+            "INSERT INTO backlog(position,prompt,labels,refs,priority,status,created_ms) VALUES(?1,?2,?3,?4,?5,'queued',?6)",
+            params![pos, prompt, serde_json::to_string(labels).unwrap(), serde_json::to_string(refs).unwrap(), priority.clamp(1, 5), now_ms()],
+        )?;
+        Ok(c.last_insert_rowid())
     }
 
     /// Every backlog item in queue order.
@@ -1349,6 +1692,14 @@ impl Db {
 
     pub fn meta_delete(&self, key: &str) -> Result<()> {
         self.with(|c| c.execute("DELETE FROM meta WHERE key=?1", [key]).map(|_| ()))
+    }
+
+    /// Remove a meta value only when it still holds the supplied snapshot.
+    pub fn meta_delete_matching(&self, key: &str, expected: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute("DELETE FROM meta WHERE key=?1 AND value=?2", params![key, expected])
+                .map(|_| ())
+        })
     }
 
     /// Progress rows newer than `after_id`: (id, ts, role, idea, message, percent).
@@ -1452,6 +1803,76 @@ mod tests {
     use super::*;
 
     #[test]
+    fn simultaneous_open_of_fresh_studio_database() {
+        const CLIENTS: usize = 6;
+        let root = tempfile::tempdir().unwrap();
+        for attempt in 0..4 {
+            let path = root.path().join(format!("attempt-{attempt}")).join("studio.db");
+            let start = std::sync::Barrier::new(CLIENTS);
+            std::thread::scope(|scope| {
+                for client in 0..CLIENTS {
+                    let path = &path;
+                    let start = &start;
+                    scope.spawn(move || {
+                        start.wait();
+                        let db = Db::open(path).unwrap();
+                        assert_eq!(db.journal_mode().unwrap(), "wal");
+                        db.meta_set(&format!("test-client-{client}"), "ready").unwrap();
+                    });
+                }
+            });
+            let reopened = Db::open(&path).unwrap();
+            assert_eq!(reopened.meta_get("orchestration-v1").unwrap().as_deref(), Some("1"));
+            for client in 0..CLIENTS {
+                assert_eq!(reopened.meta_get(&format!("test-client-{client}")).unwrap().as_deref(), Some("ready"));
+            }
+        }
+    }
+
+    #[test]
+    fn ideation_reply_and_pitches_are_atomic_and_idempotent() {
+        let db = Db::open_in_memory().unwrap();
+        let pitches = [
+            ("Pier".into(), "Use the beacon.".into(), serde_json::json!({"scripts": 1})),
+            ("Harbor".into(), "Use the old gate.".into(), serde_json::json!({"models": 1})),
+        ];
+        db.with(|c| c.execute_batch(
+            "CREATE TRIGGER interrupt_pitch BEFORE INSERT ON pitches WHEN NEW.title='Harbor'
+             BEGIN SELECT RAISE(ABORT, 'write interrupted'); END;"
+        )).unwrap();
+        assert!(db.record_ideation_reply("thread", "turn", "Two ideas", &pitches).is_err());
+        assert!(db.pitches().unwrap().is_empty());
+        assert!(db.latest_ideation_reply().unwrap().is_none());
+        db.with(|c| c.execute_batch("DROP TRIGGER interrupt_pitch")).unwrap();
+
+        let ids = db.record_ideation_reply("thread", "turn", "Two ideas", &pitches).unwrap().unwrap();
+        assert_eq!(ids.len(), 2);
+        assert_eq!(db.record_ideation_reply("thread", "turn", "Duplicate", &pitches).unwrap(), None);
+        assert_eq!(db.latest_ideation_reply().unwrap().as_deref(), Some("Two ideas"));
+        assert_eq!(db.pitches().unwrap().len(), 2);
+        assert_eq!(db.record_ideation_reply("thread", "later", "No new pitch this time", &[]).unwrap(), Some(vec![]));
+        assert_eq!(db.latest_ideation_reply().unwrap().as_deref(), Some("No new pitch this time"));
+    }
+
+    #[test]
+    fn checked_merge_pin_timestamp_and_proof_are_atomic() {
+        let db = Db::open_in_memory().unwrap();
+        db.record_merge_checks("a", "1", "before", "first-proof").unwrap();
+        db.with(|c| c.execute_batch(
+            "CREATE TRIGGER interrupted BEFORE UPDATE ON meta WHEN NEW.key='merge-done:a'
+             BEGIN SELECT RAISE(ABORT, 'write interrupted'); END;"
+        )).unwrap();
+        assert!(db.record_merge_checks("a", "2", "after", "lost-proof").is_err());
+        assert_eq!(db.meta_get("phone-merge-pin:a").unwrap().as_deref(), Some("1:before"));
+        assert_eq!(db.meta_get("merge-done:a").unwrap().as_deref(), Some("1"));
+        assert_eq!(db.meta_get("verified-v1:a").unwrap().as_deref(), Some("first-proof"));
+        db.record_merge_checks("b", "3", "other", "other-proof").unwrap();
+        assert_eq!(db.meta_get("phone-merge-pin:b").unwrap().as_deref(), Some("3:other"));
+        assert_eq!(db.meta_get("verified-v1:b").unwrap().as_deref(), Some("other-proof"));
+        assert_eq!(db.meta_get("merge-done:b").unwrap().as_deref(), Some("3"));
+    }
+
+    #[test]
     fn phone_requests_changes_or_rejects_only_the_plan_that_was_reviewed() {
         use sha2::{Digest, Sha256};
         let db = Db::open_in_memory().unwrap();
@@ -1551,6 +1972,16 @@ mod tests {
         assert_eq!(tasks.len(), 4);
         assert_eq!(tasks[0].0.status, TaskStatus::Done);
 
+        assert_eq!(db.task_turn(&id, "core").unwrap(), None);
+        db.set_task_thread(&id, "core", "thread-1", None).unwrap();
+        assert_eq!(db.task_turn(&id, "core").unwrap(), None);
+        db.set_task_thread(&id, "core", "thread-1", Some("turn-2")).unwrap();
+        db.set_task_summary(&id, "core", "STATUS: DONE").unwrap();
+        let core = db.tasks(&id).unwrap().into_iter().find(|(node, _, _)| node.id == "core").unwrap();
+        assert_eq!(core.2.as_deref(), Some("STATUS: DONE"));
+        assert_eq!(db.task_turn(&id, "core").unwrap(), Some(("thread-1".into(), "turn-2".into())));
+        assert_eq!(db.task_turn("other-workflow", "core").unwrap(), None);
+
         let r1 = db
             .insert_review_item(&id, Some("hook-model"), AssetKind::Model, Role::Modeling3d, dir.path(), "_Staging/x/models/hook.glb", &serde_json::json!({}), true, "", &[], "abc")
             .unwrap();
@@ -1559,9 +1990,13 @@ mod tests {
             .unwrap();
         assert_eq!(db.review_item(r1).unwrap().unwrap().status, ReviewStatus::Superseded);
         assert_eq!(db.review_item(r2).unwrap().unwrap().revision, 2);
+        assert_eq!(db.latest_asset_review(&id, "hook-model").unwrap().unwrap().id, r2);
+        assert!(db.latest_asset_review("unrelated-idea", "hook-model").unwrap().is_none());
+        assert!(db.latest_asset_review(&id, "unsubmitted").unwrap().is_none());
         assert!(db.accepted_assets(&id).unwrap().is_empty());
         db.decide_review(r2, ReviewStatus::Accepted, None, Some("Assets/_Project/Art/Models/x/hook.glb")).unwrap();
         assert!(db.accepted_assets(&id).unwrap().contains("hook-model"));
+        assert_eq!(db.latest_asset_review(&id, "hook-model").unwrap().unwrap().status, ReviewStatus::Accepted);
         assert_eq!(db.review_items(Some(ReviewStatus::Pending)).unwrap().len(), 0);
     }
 

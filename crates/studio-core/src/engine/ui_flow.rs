@@ -14,28 +14,39 @@ use crate::level_sketch::{self, Sketch};
 use crate::roles::Role;
 use crate::ui_flow::{self, Element, Flow};
 use anyhow::{bail, Context, Result};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Copy an image the user picked into the project's studio refs folder (so the agent's
-/// sandbox can read it) and return the absolute path.
-fn stage_image(root: &Path, src: &Path, sub: &str) -> Result<PathBuf> {
-    let ext = src.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
+/// Hold a private copy for the lifetime of an image-to-wireframe turn.
+fn stage_image(root: &Path, src: &Path) -> Result<(tempfile::TempDir, PathBuf)> {
+    const MAX_BYTES: u64 = 20 * 1024 * 1024;
+    let ext = src.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
     if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp") {
         bail!("pick a PNG, JPEG, WebP, GIF or BMP image");
     }
-    let len = std::fs::metadata(src).with_context(|| format!("{} not found", src.display()))?.len();
-    if len > 20 * 1024 * 1024 {
+    let metadata = src.metadata().context("reading the selected sketch metadata")?;
+    if !metadata.is_file() {
+        bail!("pick an image file");
+    }
+    if metadata.len() > MAX_BYTES {
         bail!("the image is larger than 20 MB");
     }
-    let dir = root.join(".gamedev-studio").join("refs").join(sub);
-    std::fs::create_dir_all(&dir)?;
-    let stem = src.file_stem().and_then(|s| s.to_str()).map(crate::shader::file_stem).filter(|s| !s.is_empty()).unwrap_or_else(|| "sketch".into());
-    let dest = dir.join(format!("{stem}.{ext}"));
-    if src != dest {
-        std::fs::copy(src, &dest).with_context(|| format!("copying {}", src.display()))?;
+
+    let refs = root.join(".gamedev-studio").join("refs").join("ui");
+    std::fs::create_dir_all(&refs)?;
+    let stage = tempfile::Builder::new().prefix("wireframe-").tempdir_in(refs)?;
+    let stem = src.file_stem().and_then(|s| s.to_str()).map(crate::shader::file_stem)
+        .filter(|s| !s.is_empty()).unwrap_or_else(|| "sketch".into());
+    let dest = stage.path().join(format!("{stem}.{ext}"));
+    let source = std::fs::File::open(src).context("opening the selected sketch")?;
+    let mut saved = std::fs::File::create(&dest)?;
+    let copied = std::io::copy(&mut source.take(MAX_BYTES + 1), &mut saved)
+        .context("copying the selected sketch")?;
+    if copied > MAX_BYTES {
+        bail!("the image is larger than 20 MB");
     }
-    Ok(dest)
+    Ok((stage, dest))
 }
 
 impl Studio {
@@ -43,7 +54,7 @@ impl Studio {
     /// `screen` (elements on the 32 × 18 grid). Nothing is saved: the panel shows the proposal.
     pub async fn ui_wireframe_from_image(&self, flow: &Flow, screen: &str, image: &Path) -> Result<Vec<Element>> {
         let s = flow.screen(screen).with_context(|| format!("no screen `{screen}`"))?;
-        let img = stage_image(&self.paths.root, image, "ui")?;
+        let (_stage, img) = stage_image(&self.paths.root, image)?;
         let spec = self.spec(Role::UiDesign2d, None, Some("ui-wireframe"), &self.paths.root, SandboxMode::ReadOnly, None);
         let mut session = self.new_session(spec).await?;
         session.attach_images(vec![img]);
@@ -105,12 +116,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn staged_images_land_in_refs_with_a_safe_name() {
+    fn wireframe_turns_keep_separate_image_snapshots() {
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("My Sketch!.png");
-        std::fs::write(&src, b"\x89PNG").unwrap();
-        let p = stage_image(tmp.path(), &src, "ui").unwrap();
-        assert!(p.ends_with(".gamedev-studio/refs/ui/MySketch.png"), "{}", p.display());
-        assert!(stage_image(tmp.path(), &tmp.path().join("notes.txt"), "ui").is_err());
+        std::fs::write(&src, b"first sketch").unwrap();
+        let (first, first_path) = stage_image(tmp.path(), &src).unwrap();
+        std::fs::write(&src, b"second sketch").unwrap();
+        let (second, second_path) = stage_image(tmp.path(), &src).unwrap();
+        let refs = tmp.path().join(".gamedev-studio/refs/ui");
+        assert!(first_path.starts_with(&refs));
+        assert!(second_path.starts_with(&refs));
+        assert!(first_path.ends_with("MySketch.png"));
+        assert!(second_path.ends_with("MySketch.png"));
+        assert_ne!(first_path, second_path);
+        assert_eq!(std::fs::read(&first_path).unwrap(), b"first sketch");
+        assert_eq!(std::fs::read(&second_path).unwrap(), b"second sketch");
+        drop(first);
+        assert!(!first_path.exists());
+        assert!(second_path.is_file());
+        drop(second);
+        assert!(!second_path.exists());
+
+        assert!(stage_image(tmp.path(), &tmp.path().join("notes.txt")).is_err());
+        let oversized = tmp.path().join("large.png");
+        std::fs::File::create(&oversized).unwrap().set_len(20 * 1024 * 1024 + 1).unwrap();
+        assert!(stage_image(tmp.path(), &oversized).is_err());
     }
 }

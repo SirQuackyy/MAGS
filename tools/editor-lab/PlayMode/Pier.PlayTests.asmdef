@@ -1,0 +1,5 @@
+{
+  "name": "Pier.PlayTests",
+  "references": ["Unity.InputSystem"],
+  "optionalUnityReferences": ["TestAssemblies"]
+}

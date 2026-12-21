@@ -64,11 +64,28 @@ pub fn bundle_committed(root: &Path) -> bool {
 
 /// Commit only the studio bundle paths (never the user's other changes).
 pub fn commit_bundle(root: &Path) -> Result<Option<String>> {
+    commit_bundle_paths(root, true)
+}
+
+/// Initialization leaves a customized package and its existing staging alone.
+pub fn commit_initialized_bundle(root: &Path, report: &InitReport) -> Result<Option<String>> {
+    commit_bundle_paths(root, !report.kept_existing_bridge)
+}
+
+fn commit_bundle_paths(root: &Path, include_bridge: bool) -> Result<Option<String>> {
+    let present: Vec<&str> = BUNDLE_PATHS.iter().copied()
+        .filter(|path| include_bridge || *path != "Packages/com.studio.agentbridge")
+        .filter(|path| root.join(path).exists())
+        .collect();
+    if present.is_empty() {
+        return Ok(None);
+    }
     let mut add = vec!["add", "--"];
-    let present: Vec<&str> = BUNDLE_PATHS.iter().copied().filter(|p| root.join(p).exists()).collect();
     add.extend(present.iter().copied());
     crate::worktree::git(root, &add)?;
-    let staged = crate::worktree::git(root, &["diff", "--cached", "--name-only"])?;
+    let mut inspect = vec!["diff", "--cached", "--name-only", "--"];
+    inspect.extend(present.iter().copied());
+    let staged = crate::worktree::git(root, &inspect)?;
     if staged.trim().is_empty() {
         return Ok(None);
     }
@@ -113,6 +130,29 @@ pub fn enable_lfs(root: &Path) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn committing_initialization_preserves_a_custom_bridge_index() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        crate::worktree::git(root, &["init", "-q", "-b", "main"]).unwrap();
+        let bridge = "Packages/com.studio.agentbridge/package.json";
+        std::fs::create_dir_all(root.join(bridge).parent().unwrap()).unwrap();
+        std::fs::write(root.join(bridge), b"custom package in index").unwrap();
+        crate::worktree::git(root, &["add", "--", bridge]).unwrap();
+        std::fs::write(root.join(bridge), b"uncommitted package changes").unwrap();
+
+        let report = initialize(root, &StudioConfig::default(), OverwritePolicy::SkipExisting).unwrap();
+        assert!(report.kept_existing_bridge);
+        assert!(commit_initialized_bundle(root, &report).unwrap().is_some());
+        let tracked = crate::worktree::git(root, &["ls-tree", "-r", "--name-only", "HEAD"]).unwrap();
+        assert!(tracked.contains(".gamedev-agent/GLOBAL_RULES.md"));
+        assert!(!tracked.contains(bridge));
+        let indexed = crate::worktree::git(root, &["show", &format!(":{bridge}")]).unwrap();
+        assert_eq!(indexed.trim(), "custom package in index");
+        assert_eq!(std::fs::read(root.join(bridge)).unwrap(), b"uncommitted package changes");
+        assert!(commit_initialized_bundle(root, &report).unwrap().is_none());
+    }
 
     #[test]
     fn initialize_and_commit_bundle_only() {

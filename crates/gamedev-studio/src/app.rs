@@ -1,7 +1,10 @@
 //! Project-aware studio with a single workspace and global approval banners.
 
 mod studio;
+mod decisions;
+mod checkpoints;
 mod render_check;
+pub(crate) mod editor;
 mod workflow;
 pub(crate) mod cloud_records;
 mod ai_playtest;
@@ -58,6 +61,7 @@ mod sketch;
 mod ui_flow;
 pub mod palette;
 mod perf;
+pub(crate) use perf::tip as tooltip;
 mod playtest;
 mod plugins;
 mod narrative;
@@ -107,7 +111,7 @@ use crate::state::{Model, RowKind};
 use crate::widgets::{button, chip, dot, fmt_tokens, primary, section, theme::*, ts_label, InputEvent, TextInput};
 use gpui::{
     canvas, div, point, prelude::*, px, rgb, uniform_list, Bounds, Context, Entity, FocusHandle, PathBuilder, Pixels,
-    ScrollStrategy, SharedString, Task, UniformListScrollHandle, Window,
+    ScrollHandle, ScrollStrategy, SharedString, Task, UniformListScrollHandle, Window,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -131,9 +135,11 @@ enum Filter {
 pub use nav::Tab;
 
 pub struct StudioApp {
+    editor: editor::Editor,
     backend: Arc<Backend>,
     model: Model,
     prompt: Entity<TextInput>,
+    decisions: decisions::State,
     constraints: Entity<TextInput>,
     feedback: Entity<TextInput>,
     project_path: Entity<TextInput>,
@@ -146,10 +152,12 @@ pub struct StudioApp {
     filtered_len_at: usize,
     tab: Tab,
     review: Vec<ReviewItem>,
+    revising_checkouts: std::collections::BTreeSet<PathBuf>,
     selected_review: Option<i64>,
     preview: Entity<AssetPreview>,
     pitches: Vec<PitchRow>,
     checkpoints: Vec<CheckpointRow>,
+    checkpoint_review: checkpoints::State,
     toolchain: Option<toolchain_manager::ToolchainStatus>,
     confirm_install: Option<String>,
     issues: Vec<studio_core::forge::Issue>,
@@ -261,7 +269,9 @@ pub struct StudioApp {
     /// UI flow tab (screen graph, wireframes, generated UI Toolkit screens).
     ui_flow: ui_flow::UiFlowUi,
     palette_input: Entity<TextInput>,
-    palette_sel: usize,
+    palette_query: String,
+    palette_scroll: ScrollHandle,
+    palette_sel: Option<usize>,
     /// Return focus to the root after the palette closes from a keyboard event.
     palette_pending_blur: bool,
     backlog: Vec<BacklogItem>,
@@ -279,7 +289,7 @@ pub struct StudioApp {
     /// First-run wizard, tab guides, What's new.
     onboarding: onboarding::OnboardingUi,
     /// Asset file names for global search (refreshed when the palette opens).
-    asset_index: (i64, Vec<String>),
+    asset_index: search::AssetIndex,
     render_check: Option<render_check::Probe>,
     _tasks: Vec<Task<()>>,
 }
@@ -358,10 +368,7 @@ impl StudioApp {
         .detach();
         cx.subscribe(&constraints, |this: &mut Self, input, ev: &InputEvent, cx| {
             if let InputEvent::Submit(c) = ev {
-                if !c.is_empty() {
-                    this.gate(GateDecision::EditConstraints { constraints: vec![c.clone()] }, cx);
-                    input.update(cx, |i, _| i.text.clear());
-                }
+                this.submit_constraint(&input, c, cx);
             }
         })
         .detach();
@@ -381,20 +388,36 @@ impl StudioApp {
             _ => {}
         })
         .detach();
+        cx.observe(&palette_input, |this: &mut Self, input, cx| {
+            let query = &input.read(cx).text;
+            if this.palette_query != *query {
+                this.palette_query.clone_from(query);
+                this.reset_palette_selection();
+                cx.notify();
+            }
+        })
+        .detach();
         cx.subscribe(&palette_input, |this: &mut Self, _, ev: &InputEvent, cx| {
             match ev {
                 InputEvent::Submit(_) => {
+                    if !this.palette_open {return}
                     let m = this.palette_matches(cx);
-                    if let Some(e) = m.get(this.palette_sel.min(m.len().saturating_sub(1))).cloned() {
+                    if let Some(e) = this.palette_sel.and_then(|index| m.get(index)).cloned() {
                         this.palette_open = false;
                         this.palette_pending_blur = true;
                         this.run_cmd(e.item.cmd, cx);
                     }
                 }
                 InputEvent::Nav(d) => {
+                    if !this.palette_open { return }
                     let n = this.palette_matches(cx).len();
                     if n > 0 {
-                        this.palette_sel = (this.palette_sel as i64 + *d as i64).rem_euclid(n as i64) as usize;
+                        let index = this.palette_sel.map_or_else(
+                            || if *d < 0 { n - 1 } else { 0 },
+                            |index| (index as i64 + i64::from(*d)).rem_euclid(n as i64) as usize,
+                        );
+                        this.palette_sel = Some(index);
+                        this.palette_scroll.scroll_to_item(index);
                     }
                 }
                 InputEvent::Cancel => {
@@ -410,16 +433,15 @@ impl StudioApp {
         // Event pump: drain the engine channel in batches, one re-render per batch.
         let rx = backend.rx.clone();
         let pump = cx.spawn(async move |this, cx| {
-            while let Ok(first) = rx.recv().await {
-                let mut batch = vec![first];
-                while let Ok(e) = rx.try_recv() {
-                    batch.push(e);
-                    if batch.len() >= 4096 {
-                        break;
-                    }
-                }
+            while let Some(mut batch) = rx.next_batch().await {
                 if this
                     .update(cx, |app, cx| {
+                        // Resolve the actual slot here, not when the background receiver woke.
+                        app.workspace_track_switch(cx);
+                        let owner = app.backend.studio().filter(|s| app.workspace_ui.owns_draft(s));
+                        if let Some(s) = &owner {
+                            batch.extend(app.backend.engines.desktop_events(s));
+                        }
                         let mut merged = false;
                         let mut scene = false;
                         for e in batch {
@@ -427,12 +449,10 @@ impl StudioApp {
                             scene |= scene_merge::is_merge_event(&e);
                             app.model.apply(e);
                         }
-
-                        if merged {
-                            app.playtests_after_merge(cx);
-                        }
-                        if scene {
-                            app.refresh_scene_sessions(true);
+                        app.resume_paired_folder();
+                        if let Some(s) = owner.filter(|owner| app.backend.studio().is_some_and(|s| Arc::ptr_eq(&s, owner))) {
+                            if merged { app.playtests_after_merge(s, cx); }
+                            if scene { app.refresh_scene_sessions(true); }
                         }
                         if app.model.review_dirty {
                             app.model.review_dirty = false;
@@ -464,7 +484,8 @@ impl StudioApp {
             if this.update(cx, |app, cx| {
                 // A network transition or wake need not produce an engine event.
                 app.account_tick(cx);
-                if app.model.paused_until_ms.is_some() || app.tab==Tab::Workspace { cx.notify() }
+                app.resume_paired_folder();
+                if app.model.paused_until_ms.is_some() || app.workspace_ages_visible() { cx.notify() }
             }).is_err() {
                 break;
             }
@@ -473,7 +494,7 @@ impl StudioApp {
         let first_run = backend.config().projects.is_empty();
         let ui_prefs = backend.config().ui;
         let mut monitoring=false;
-        if !check {
+        if !check && editor::lab().is_none() {
             let cfg=backend.config();
             if cfg.projects.iter().any(|project|crate::worker::background_enabled(&project.path)) {
                 if let Err(e)=crate::worker::start_supervisor(){ backend.log(studio_core::events::Level::Warn,"background",e.to_string()); }
@@ -485,9 +506,11 @@ impl StudioApp {
             backend.refresh_codex();
         }
         let mut app = Self {
+            editor: editor::Editor::new(),
             backend,
             model: Model::default(),
             prompt,
+            decisions: Default::default(),
             constraints,
             feedback,
             project_path,
@@ -500,10 +523,12 @@ impl StudioApp {
             filtered_len_at: usize::MAX,
             tab: if monitoring { Tab::Workspace } else {Tab::Home},
             review: vec![],
+            revising_checkouts: Default::default(),
             selected_review: None,
             preview,
             pitches: vec![],
             checkpoints: vec![],
+            checkpoint_review: Default::default(),
             toolchain: None,
             confirm_install: None,
             issues: vec![],
@@ -569,7 +594,7 @@ impl StudioApp {
             devlog: Default::default(),
             scene_merge: Default::default(),
             setup_steps: vec![],
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(editor::enabled()),
             palette_open: false,
             diff_review: None,
             models_ui,
@@ -594,7 +619,9 @@ impl StudioApp {
             ui_flow: ui_flow::UiFlowUi::new(cx),
             palette_pending_blur: false,
             palette_input,
-            palette_sel: 0,
+            palette_query: String::new(),
+            palette_scroll: ScrollHandle::new(),
+            palette_sel: Some(0),
             backlog: vec![],
             backlog_input,
             backlog_priority: 3,
@@ -607,12 +634,17 @@ impl StudioApp {
                 whats_new: onboarding::show_whats_new(&ui_prefs.last_seen_version, env!("CARGO_PKG_VERSION")),
                 ..Default::default()
             },
-            asset_index: (0, vec![]),
+            asset_index: Default::default(),
             render_check: None,
             _tasks: vec![pump, tick],
         };
         if check {
             app.start_render_check(cx);
+            return app;
+        }
+        app.start_editor(cx);
+        if editor::lab().is_some() {
+            app.onboarding.whats_new = false;
             return app;
         }
         app.refresh_backlog();
@@ -632,8 +664,12 @@ impl StudioApp {
     fn refresh_lists(&mut self) {
         self.refresh_crashes();
         let Some(s) = self.backend.studio() else { return };
+        self.revising_checkouts = s.db.review_revision_checkouts().unwrap_or_default();
         self.review = s.db.review_items(None).unwrap_or_default().into_iter().filter(|i| !matches!(i.status, ReviewStatus::Superseded)).rev().collect();
         self.pitches = s.db.pitches().unwrap_or_default();
+        if let Ok(reply) = s.db.latest_ideation_reply() {
+            self.model.latest_ideation_reply = reply;
+        }
         if let Some(idea) = &self.model.selected_idea {
             self.checkpoints = s.db.checkpoints(idea).unwrap_or_default();
         }
@@ -669,6 +705,10 @@ impl StudioApp {
             v.quick = idea.kind == studio_core::router::TaskKind::QuickEdit.label();
             v.merged_commit = s.main_merge_commit(&idea.id);
             v.discarded |= s.db.meta_get(&format!("discarded:{}", idea.id)).ok().flatten().is_some();
+            if let Ok(Some(revert)) = s.main_merge_revert(&idea.id) {
+                v.record_merge_revert(Some(revert));
+                continue;
+            }
             // MergeQueue is a live event. Its durable marker keeps completed work
             // actionable even if the app was closed before the user reviewed it.
             if s.rechecking_integration(&idea.id) {
@@ -707,7 +747,15 @@ impl StudioApp {
             self.tab = Tab::Setup;
             return;
         };
-        self.backend.spawn("quick-edit", async move { studio.quick_edit(text).await.map(|_| ()) });
+        self.quick_edit_owned(studio, text, None, cx);
+    }
+
+    fn quick_edit_owned(&mut self, studio: Arc<studio_core::engine::Studio>, text: String, saved_draft: Option<String>, cx: &mut Context<Self>) {
+        self.backend.spawn("quick-edit", async move {
+            studio.clone().quick_edit(text).await?;
+            workspace::local_request::retire(&studio.db, saved_draft.as_deref());
+            Ok(())
+        });
         self.nav.filter = workflow::Filter::All;
         self.tab = Tab::Workflows;
         cx.notify();
@@ -715,49 +763,27 @@ impl StudioApp {
 
     fn run_game(&mut self) {
         match self.model.build_output.clone() {
-            Some(exe) if self.ship_run_output(&exe) => {}
-            Some(exe) => {
-                if let Err(e) = studio_core::unity_meta::launch_player(std::path::Path::new(&exe)) {
-                    self.backend.log(Level::Error, "run", format!("{e:#}"));
-                }
-            }
+            Some(output) => self.ship_run_output(&output),
             None => self.backend.log(Level::Warn, "run", format!("no build yet — {} first ({}+B)", crate::app::BUILD_LABEL, palette::MOD_LABEL)),
         }
     }
 
-    fn build_dev(&mut self) {
+    fn build_dev(&mut self, cx: &mut Context<Self>) {
         if self.backend.studio().is_some() {
             let idea = self.model.selected_idea.clone().filter(|_| self.tab == Tab::Blueprint).filter(|i| {
                 let v = self.model.ideas.get(i);
-                v.and_then(|v| v.merge.as_ref()).map(|m| m.1).unwrap_or(false) && v.is_some_and(|v| v.merged_commit.is_none())
+                v.and_then(|v| v.merge.as_ref()).map(|m| m.1).unwrap_or(false) && v.is_some_and(|v| v.merged_commit.is_none() && v.merge_revert.is_none())
             });
-            self.ship_build(idea, true);
-        }
-    }
-
-    fn save_point(&mut self) {
-        if let Some(s) = self.backend.studio() {
-            if let Err(e) = s.save_point(None) {
-                self.backend.log(Level::Error, "git", format!("{e:#}"));
-            }
-            self.uncommitted = studio_core::bootstrap::uncommitted_changes(&s.paths.root);
-        }
-    }
-
-    fn merge_feature(&mut self, idea: String) {
-        if let Some(s) = self.backend.studio() {
-            if let Ok(c) = s.merge_to_main(&idea).map(|_| s.main_merge_commit(&idea)) {
-                self.model.ideas.entry(idea).or_default().merged_commit = c;
-            }
-            self.uncommitted = studio_core::bootstrap::uncommitted_changes(&s.paths.root);
+            self.ship_build(idea, true, cx);
         }
     }
 
     fn undo_merge(&mut self, idea: String) {
         if let Some(s) = self.backend.studio() {
-            if s.undo_merge(&idea).is_ok() {
-                self.model.ideas.entry(idea).or_default().merged_commit = None;
-            }
+            self.backend.spawn("undo-merge", async move {
+                tokio::task::spawn_blocking(move || s.undo_merge(&idea)).await??;
+                Ok(())
+            });
         }
     }
 
@@ -785,12 +811,21 @@ impl StudioApp {
             self.tab = Tab::Setup;
             return;
         };
+        self.submit_owned(studio, text, labels, None, cx);
+    }
+
+    fn submit_owned(&mut self, studio: Arc<studio_core::engine::Studio>, text: String, labels: Vec<String>, saved_draft: Option<String>, cx: &mut Context<Self>) {
+        if !self.backend.studio().is_some_and(|current| Arc::ptr_eq(&current, &studio)) {
+            self.backend.log(Level::Warn, "runner", "Project changed. Review the request in the current project.");
+            return;
+        }
         if self.launch_check.is_some() {
             self.backend.log(Level::Warn, "runner", "Finish reviewing the pending request first.");
             return;
         }
         let refs = std::mem::take(&mut self.attachments);
-        self.review_launch(studio.paths.root.clone(), runner_prompt::Action::Submit(text, labels, refs), cx);
+        self.retire_request_preview(cx);
+        self.review_launch(studio.paths.root.clone(), runner_prompt::Action::Submit(text, labels, refs, saved_draft), cx);
         cx.notify();
     }
 
@@ -896,12 +931,13 @@ impl StudioApp {
             }))
     }
 
-    fn dag_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn dag_view(&self, view: Option<&studio::tasks::View>, cx: &mut Context<Self>) -> impl IntoElement {
         const W: f32 = 168.0;
         const H: f32 = 46.0;
         const GX: f32 = 56.0;
         const GY: f32 = 12.0;
-        let nodes = self.model.selected_idea.as_ref().and_then(|i| self.model.ideas.get(i)).map(|v| v.nodes.clone()).unwrap_or_default();
+        let nodes = view.map(studio::tasks::View::nodes).or_else(||
+            self.model.selected_idea.as_ref().and_then(|i| self.model.ideas.get(i)).map(|v| v.nodes.clone())).unwrap_or_default();
         let dag = Dag::from_nodes(nodes.clone()).ok();
         let mut pos = std::collections::BTreeMap::new();
         if let Some(d) = &dag {
@@ -922,7 +958,8 @@ impl StudioApp {
             let Some(to) = pos.get(&n.id).copied() else { continue };
             for d in visible.get(&n.id).unwrap_or(&n.deps) {
                 if let Some(from) = pos.get(d).copied() {
-                    edges.push((from, to, n.status == TaskStatus::Done));
+                    let done = dag.as_ref().and_then(|g|g.get(d)).is_some_and(|p|p.status == TaskStatus::Done);
+                    edges.push((from, to, done));
                 }
             }
         }
@@ -963,7 +1000,8 @@ impl StudioApp {
                         let (x, y) = pos.get(&n.id).copied().unwrap_or((0.0, 0.0));
                         let role = n.role;
                         let task = n.id.clone();
-                        div()
+                        let selected = view.is_some_and(|v| v.active(self, &task));
+                        let tile = div()
                             .id(SharedString::from(format!("node-{}", n.id)))
                             .absolute()
                             .left(px(x))
@@ -972,18 +1010,13 @@ impl StudioApp {
                             .h(px(H))
                             .p_1()
                             .rounded_md()
-                            .bg(rgb(PANEL2))
+                            .bg(rgb(if selected {tint(ACCENT)} else {PANEL2}))
                             .border_1()
-                            .border_color(rgb(status_color(n.status)))
+                            .border_color(rgb(if selected {ACCENT} else {status_color(n.status)}))
                             .cursor_pointer()
                             .child(div().flex().gap_1().items_center().child(chip(role.badge(), role.color())).child(div().text_xs().text_color(rgb(status_color(n.status))).child(format!("{:?}", n.status))))
-                            .child(div().text_xs().text_color(rgb(TEXT)).truncate().child(n.title.clone()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(id)=this.model.selected_idea.clone() {
-                                    this.nav.task_detail=Some((id,task.clone()));
-                                }
-                                cx.notify();
-                            }))
+                            .child(div().text_xs().text_color(rgb(TEXT)).truncate().child(n.title.clone()));
+                        if let Some(view) = view { view.graph_node(tile, task, cx) } else { tile }
                     })),
             )
     }
@@ -1104,14 +1137,32 @@ impl StudioApp {
             )
     }
 
-    fn workspace_content(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let header = self.tab_header(cx);
-        let connections = self.connections(cx);
+    fn workspace_content(&mut self, cx: &mut Context<Self>, pane_height: Option<f32>) -> impl IntoElement {
+        let short_forge = pane_height.filter(|&height| height < 460. && self.forge_has_preview());
+        let compact = short_forge.is_some();
         let key = if self.tab == Tab::Blueprint { self.model.selected_idea.as_deref().unwrap_or_default() } else { "" };
-        let id = SharedString::from(format!("content-{}-{key}", nav::meta(self.tab).id));
-        let changed = self.nav.page_key.as_ref() != Some(&id);
+        let key = if self.tab == Tab::Workspace { self.workspace_section_key() } else { key };
+        let tab_id = nav::meta(self.tab).id;
+        let id = SharedString::from(format!("content-{tab_id}-{key}"));
+        let studio = self.backend.studio();
+        let project_changed = !self.nav.section_project.owns(studio.as_ref());
+        if project_changed {
+            self.nav.section_project.bind(studio.as_ref());
+            self.nav.section_scrolls.clear();
+            self.nav.related_tools.clear();
+        }
+        self.nav.related_tools.retain_at(self.tab);
+        let connections = self.connections(cx);
+        let remember_scroll = self.editor_visible()
+            && !matches!(self.tab, Tab::Blueprint | Tab::Workspace | Tab::Lane(_));
+        let changed = project_changed || self.nav.page_key.as_ref() != Some(&id)
+            || self.nav.section_tracks_tool != remember_scroll;
         self.nav.page_key = Some(id.clone());
-        self.nav.sections.begin(changed);
+        self.nav.section_tracks_tool = remember_scroll;
+        if remember_scroll {
+            self.nav.sections.scroll = self.nav.section_scrolls.entry(tab_id).or_default().clone();
+        }
+        self.nav.sections.begin(changed && !remember_scroll);
         let guide = self.guide_panel(cx);
         let body = match self.tab {
             Tab::Home => self.home_tab(cx).into_any_element(),
@@ -1128,7 +1179,7 @@ impl StudioApp {
             Tab::Workspace => self.workspace_tab(cx).into_any_element(),
             Tab::Settings => self.settings_tab(cx).into_any_element(),
             Tab::Balance => self.balance_tab(cx).into_any_element(),
-            Tab::Forge => self.forge_tab(cx).into_any_element(),
+            Tab::Forge => self.forge_tab(cx, short_forge).into_any_element(),
             Tab::Levels => self.levels_tab(cx).into_any_element(),
             Tab::Lighting => self.lighting_tab(cx).into_any_element(),
             Tab::Terrain => self.terrain_tab(cx).into_any_element(),
@@ -1182,14 +1233,22 @@ impl StudioApp {
             Tab::Devlog => self.devlog_tab(cx).into_any_element(),
             Tab::Lane(r) => self.lane_tab(r, cx).into_any_element(),
         };
+        let header = self.tab_header(cx, compact);
         let page = div().relative().flex_1().min_w_0().h_full().flex().flex_col()
-            .children(self.paint_marker()).child(header).children(connections).children(guide);
+            .children(self.paint_marker()).child(header);
+        let (connections_above, connections_below) = if compact { (None, connections) } else { (connections, None) };
+        let page = page.children(connections_above).children(guide);
         if self.tab == Tab::Activity {
             return page.child(body);
         }
-        page.children(self.nav.sections.links(cx))
+        page.children(self.workspace_rail(cx))
+            .children(self.nav.sections.links(cx))
+            .children(self.forge_decision_bar(cx, compact))
+            .children(self.recorded_result_bar(cx))
             .child(div().id(id).flex_1().min_h_0().overflow_scroll().track_scroll(&self.nav.sections.scroll)
-                .child(div().w_full().min_w(px(320.)).p_3().child(body)))
+                .child(div().w_full().min_w(px(320.))
+                    .p(px(if compact { 8. } else { 12. }))
+                    .child(body).children(connections_below)))
     }
 
     fn blueprint_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1200,7 +1259,7 @@ impl StudioApp {
         let timeline = (!self.model.ideas.get(&idea).is_some_and(|v| v.quick)).then(|| self.timeline_section(&idea, cx));
         let v = self.model.ideas.get(&idea);
         let gate = v.and_then(|v| v.gate);
-        let merge = v.filter(|v| !v.discarded).and_then(|v| v.merge.clone());
+        let merge = v.filter(|v| !v.discarded && v.merge_revert.is_none()).and_then(|v| v.merge.clone());
         let pr = v.and_then(|v| v.pr.clone());
         if v.is_some_and(|v| v.quick) {
             return self.quick_card(idea, cx);
@@ -1208,6 +1267,7 @@ impl StudioApp {
         let diff = v.and_then(|v| v.diff.clone());
         let main_merge = v.and_then(|v| v.main_merge.clone());
         let merged_commit = v.and_then(|v| v.merged_commit.clone());
+        let merge_revert = v.and_then(|v| v.merge_revert.clone());
         let plugin_gates = self.backend.studio().map(|s| s.plugin_gate_results(&idea)).unwrap_or_default();
         let uncommitted = self.uncommitted;
         let Some(bp) = v.and_then(|v| v.blueprint.clone()) else {
@@ -1225,6 +1285,7 @@ impl StudioApp {
                 .children(timeline);
         };
         let awaiting = gate == Some(GateState::AwaitingApproval);
+        self.bind_plan(&idea, &bp, awaiting, cx);
         let estimate = if awaiting { self.budget_estimate_line(&idea) } else { None };
         let sev = |s: &str| match s { "blocker" => ERR, "major" => WARN, _ => MUTED };
         div()
@@ -1233,6 +1294,19 @@ impl StudioApp {
             .gap_3()
             .child(sections.panel("Plan")
                 .child(div().text_sm().text_color(rgb(TEXT)).child(bp.summary.clone()))
+                .when(matches!(gate, Some(GateState::Revising | GateState::Critiquing)), |d| {
+                    d.child(div().text_xs().text_color(rgb(WARN)).child("Review in progress. This is the last published plan."))
+                })
+                .when(!bp.constraints.is_empty(), |d| {
+                    let heading = if gate == Some(GateState::Approved) {
+                        "APPROVED CONSTRAINTS"
+                    } else {
+                        "CONSTRAINTS IN THIS PLAN"
+                    };
+                    d.child(section(heading)).children(bp.constraints.iter().map(|constraint| {
+                        div().text_sm().text_color(rgb(TEXT)).child(format!("• {constraint}"))
+                    }))
+                })
                 .when(!bp.risks.is_empty(), |d| d.child(section("RISKS")).children(bp.risks.iter().map(|r| div().text_sm().text_color(rgb(WARN)).child(format!("• {r}")))))
                 .when(awaiting && uncommitted > 0, |d| {
                 d.child(div().text_xs().text_color(rgb(WARN)).child(format!("{uncommitted} uncommitted change(s) in your project are invisible to agents (they start from your last commit). Use “Save point & approve” to include them.")))
@@ -1245,19 +1319,12 @@ impl StudioApp {
                         div()
                             .flex().flex_wrap()
                             .gap_2()
-                            .child(primary("approve", "Approve plan", OK).on_click(cx.listener(|this, _, _, cx| this.gate(GateDecision::Approve, cx))))
+                            .child(primary("approve", "Approve plan", OK).on_click(self.plan_click(decisions::PlanAction::Approve,cx)))
                             .when(uncommitted > 0, |d| {
-                                d.child(primary("sp-approve", format!("💾 Save point & approve ({uncommitted} changes)"), WARN).on_click(cx.listener(|this, _, _, cx| {
-                                    let (Some(studio), Some(idea)) = (this.backend.studio(), this.model.selected_idea.clone()) else { return };
-                                    this.backend.spawn("gate", async move { studio.save_point_and_approve(idea).await });
-                                    this.uncommitted = 0;
-                                    cx.notify();
-                                })))
+                                d.child(primary("sp-approve", format!("Review save point & approve… ({uncommitted} changes)"), WARN)
+                                    .on_click(self.plan_click(decisions::PlanAction::SaveAndApprove,cx)))
                             })
-                            .child(button("reject", "Reject", ERR).on_click(cx.listener(|this, _, _, cx| {
-                                let reason = this.feedback.update(cx, |f, _| f.take());
-                                this.gate(GateDecision::Reject { reason }, cx);
-                            }))),
+                            .child(button("reject", "Reject", ERR).on_click(self.plan_click(decisions::PlanAction::Reject,cx))),
                     )
                     .child(self.constraints.clone())
                     .child(div().text_xs().text_color(rgb(MUTED)).child("Enter adds the constraint and re-drafts the blueprint (with a fresh critique pass)."))
@@ -1270,12 +1337,12 @@ impl StudioApp {
                                 .flex()
                                 .flex_wrap()
                                 .gap_2()
-                                .when(diff.is_some(), |d| d.child(diff_view::review_button(cx)))
+                                .when(diff.is_some() && merged_commit.is_some(), |d| d.child(diff_view::review_button(cx)))
                                 .when(merged_commit.is_some(), |d| d.child(ai_playtest::feature_button(cx)))
                                 .when(merged_commit.is_none(), |d| {
-                                    d.child(primary("merge-main", "⤵ Merge into my project", OK).on_click(cx.listener(|this, _, _, cx| {
+                                    d.child(primary("merge-main", "Review and merge…", ACCENT).on_click(cx.listener(|this, _, _, cx| {
                                         if let Some(idea) = this.model.selected_idea.clone() {
-                                            this.merge_feature(idea);
+                                            this.open_diff_review(idea, cx);
                                         }
                                         cx.notify();
                                     })))
@@ -1297,6 +1364,7 @@ impl StudioApp {
                         .when_some(main_merge.clone(), |d, (ok, m)| d.child(div().text_xs().text_color(rgb(if ok { OK } else { ERR })).child(m)))
                 })
             })
+                .when_some(merge_revert, |d, rev| d.child(chip(format!("Merge reverted · {rev:.8}"), MUTED)))
                 .when_some(pr, |d, url| d.child(div().text_xs().text_color(rgb(ACCENT)).child(url))))
             .child(sections.panel("Agents")
                 .child(div().flex().flex_wrap().gap_1().children(bp.activated_agents.iter().map(|r| chip(r.display_name(), r.color())))))
@@ -1336,7 +1404,6 @@ impl StudioApp {
                         .child(div().text_xs().text_color(rgb(TEXT)).child(format!("{} → {}", c.detail, c.suggestion)))
                 }))
             })
-                .when(!bp.constraints.is_empty(), |d| d.child(section("HUMAN CONSTRAINTS")).children(bp.constraints.iter().map(|r| div().text_xs().text_color(rgb(WARN)).child(format!("• {r}")))))
                 .child(self.team_panel(&idea, cx))
                 .when(gate == Some(GateState::Approved), |d| {
                 d.child(button("open-feature", "Open this feature in Unity (integration worktree)", ACCENT).on_click(cx.listener(|this, _, _, _| {
@@ -1358,6 +1425,7 @@ impl StudioApp {
         let merged = v.and_then(|v| v.merged_commit.clone());
         let main_merge = v.and_then(|v| v.main_merge.clone());
         let discarded = v.is_some_and(|v| v.discarded);
+        let merge_revert = v.and_then(|v| v.merge_revert.clone());
         let failed = node.as_ref().is_some_and(|n| matches!(n.status, TaskStatus::Failed | TaskStatus::Cancelled));
         let lane = self.model.lanes.get(&Role::UnitySystems).filter(|l| l.idea.as_deref() == Some(idea.as_str())).map(|l| l.detail.clone());
         let summary = if diff.is_some() || failed {
@@ -1365,7 +1433,9 @@ impl StudioApp {
         } else {
             None
         };
-        let status = if discarded {
+        let status = if let Some(rev) = &merge_revert {
+            (format!("Apply reverted · {rev:.8}"), MUTED)
+        } else if discarded {
             ("discarded".to_owned(), MUTED)
         } else if merged.is_some() {
             ("applied to your project".to_owned(), OK)
@@ -1387,17 +1457,17 @@ impl StudioApp {
             .child(div().text_xs().text_color(rgb(status.1)).child(status.0))
             .when_some(summary, |d, s| d.child(section("AGENT SUMMARY")).child(div().p_1().rounded_md().bg(rgb(BG)).text_xs().text_color(rgb(TEXT)).child(s)))
             .when_some(diff, |d, diff| d.child(section("DIFF")).child(diff_view(&diff)))
-            .when(!discarded, |d| {
+            .when(!discarded && merge_revert.is_none(), |d| {
                 d.child(
                     div()
                         .flex()
                         .flex_wrap()
                         .gap_2()
-                        .when(v.is_some_and(|v| v.diff.is_some()), |d| d.child(diff_view::review_button(cx)))
+                        .when(merged.is_some() && v.is_some_and(|v| v.diff.is_some()), |d| d.child(diff_view::review_button(cx)))
                         .when(merged.is_none() && v.is_some_and(|v| v.diff.is_some()), |d| {
-                            d.child(primary("qe-apply", "✔ Apply to my project", OK).on_click(cx.listener(|this, _, _, cx| {
+                            d.child(primary("qe-apply", "Review and apply…", ACCENT).on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(i) = this.model.selected_idea.clone() {
-                                    this.merge_feature(i);
+                                    this.open_diff_review(i, cx);
                                 }
                                 cx.notify();
                             })))
@@ -1408,9 +1478,9 @@ impl StudioApp {
                             })))
                         })
                         .when(merged.is_none(), |d| {
-                            d.child(button("qe-discard", "✖ Discard", ERR).on_click(cx.listener(|this, _, _, cx| {
+                            d.child(button("qe-discard", "Discard…", ERR).on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(i) = this.model.selected_idea.clone() {
-                                    this.discard(i);
+                                    this.review_quick_discard(i, cx);
                                 }
                                 cx.notify();
                             })))
@@ -1440,13 +1510,8 @@ impl StudioApp {
             .flex_col()
             .gap_3()
             .child(sections.panel("Review queue")
-                .when(self.review.iter().any(|i| i.status == ReviewStatus::Pending && i.auto_pass), |d| {
-                d.child(button("accept-all", "✔ Accept all items that passed the automated checks", OK).on_click(cx.listener(|this, _, _, cx| {
-                    let ids: Vec<i64> = this.review.iter().filter(|i| i.status == ReviewStatus::Pending && i.auto_pass && Some(&i.idea_id) == this.model.selected_idea.as_ref().or(Some(&i.idea_id))).map(|i| i.id).collect();
-                    for id in ids {
-                        this.review_decide(id, ReviewDecision::Accept, cx);
-                    }
-                })))
+                .when(!decisions::passing(&self.review, self.model.selected_idea.as_deref(), &self.revising_checkouts).is_empty(), |d| {
+                d.child(button("accept-all", "✔ Accept passing submissions awaiting their first decision", OK).on_click(self.passing_click(cx)))
             })
                 .children(items.into_iter().take(80).map(|it| {
                 let id = it.id;
@@ -1471,9 +1536,10 @@ impl StudioApp {
                     .child(div().flex_1().min_w_0().text_xs().text_color(rgb(TEXT)).truncate().child(it.path.rsplit('/').next().unwrap_or(&it.path).to_owned()))
                     .child(div().text_xs().text_color(rgb(MUTED)).child(format!("r{}", it.revision)))
                     .child(chip(format!("{:?}", it.status), c))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected_review = Some(id);
-                        if let Some(it) = this.review.iter().find(|i| i.id == id).cloned() {
+                    .on_click(self.workflow_click(cx,move |this, studio, cx| {
+                        if this.tab!=Tab::Review || !studio.db.review_item(id).ok().flatten().is_some_and(|now|decisions::same_row(&it,&now)){return}
+                        if let Some(it) = this.review.iter().find(|r| decisions::same_row(r,&it)).cloned() {
+                            this.selected_review = Some(id);
                             let abs = it.worktree.join(&it.path);
                             let abs = if abs.exists() { abs } else { it.destination.as_ref().map(|d| it.worktree.join(d)).unwrap_or(abs) };
                             this.preview.update(cx, |p, cx| p.load(abs, it.kind, it.previews.clone(), it.auto_report.clone(), cx));
@@ -1483,30 +1549,26 @@ impl StudioApp {
             })))
             .child(sections.panel("Selection")
                 .when_some(sel_item, |d, it| {
+                let waiting = self.revising_checkouts.contains(&it.worktree);
                 let pending = it.status == ReviewStatus::Pending;
-                let id = it.id;
                 d.child(section("INSPECTOR"))
+                    .when(waiting && pending, |d| d.child(div().text_xs().text_color(rgb(WARN))
+                        .child(decisions::REVISION_WAITING)))
+                    .when_some(it.feedback.clone(), |d, note| {
+                        d.child(section("PREVIOUS REVIEW FEEDBACK"))
+                            .child(div().text_xs().text_color(rgb(TEXT)).child(note))
+                    })
                     .child(self.preview.clone())
                     .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} · {} · asset id {}", it.idea_id, it.role.display_name(), it.asset_id.clone().unwrap_or("-".into()))))
                     .when(!it.notes.is_empty(), |d| d.child(div().text_xs().text_color(rgb(TEXT)).child(format!("Agent notes: {}", it.notes))))
-                    .when(pending, |d| {
+                    .when(pending && !waiting, |d| {
                         d.child(self.feedback.clone()).child(
                             div()
                                 .flex()
                                 .gap_2()
-                                .child(primary("accept", "✔ Accept & Import to Unity", OK).on_click(cx.listener(move |this, _, _, cx| this.review_decide(id, ReviewDecision::Accept, cx))))
-                                .child(button("sendback", "↺ Send Back for Improvement", ACCENT).on_click(cx.listener(move |this, _, _, cx| {
-                                    let feedback = this.feedback.update(cx, |f, _| f.take());
-                                    if feedback.trim().is_empty() {
-                                        this.backend.log(Level::Warn, "review", "write feedback for the agent first");
-                                        return;
-                                    }
-                                    this.review_decide(id, ReviewDecision::SendBack { feedback }, cx)
-                                })))
-                                .child(button("rjct", "✖ Reject", ERR).on_click(cx.listener(move |this, _, _, cx| {
-                                    let reason = this.feedback.update(cx, |f, _| f.take());
-                                    this.review_decide(id, ReviewDecision::Reject { reason: if reason.is_empty() { "rejected".into() } else { reason } }, cx)
-                                }))),
+                                .child(primary("accept", "✔ Accept & Import to Unity", OK).on_click(self.review_click(&it,decisions::ItemAction::Accept,cx)))
+                                .child(button("sendback", "↺ Send Back for Improvement", ACCENT).on_click(self.review_click(&it,decisions::ItemAction::SendBack,cx)))
+                                .child(button("rjct", "✖ Reject", ERR).on_click(self.review_click(&it,decisions::ItemAction::Reject,cx))),
                         )
                     })
             }))
@@ -1514,7 +1576,7 @@ impl StudioApp {
 
     fn pitches_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = self.nav.sections.clone();
-        let latest = self.model.ideation.last().map(|(t, _)| t.clone());
+        let latest = self.model.latest_ideation_reply.clone();
         let issues = self.issues.clone();
         div()
             .flex()
@@ -1602,30 +1664,6 @@ impl StudioApp {
                         })))
                 }))
             }))
-    }
-
-    fn checkpoints_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let sections = self.nav.sections.clone();
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(sections.panel("Restore points")
-                .child(div().text_xs().text_color(rgb(MUTED)).child("Git snapshot + agent thread state before/after every step. Rewind restores files and reverts the Codex thread (thread/revert)."))
-                .children(self.checkpoints.iter().rev().take(100).map(|c| {
-                let id = c.id;
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(div().w(px(60.)).text_xs().text_color(rgb(MUTED)).child(ts_label(c.created_ms)))
-                    .child(div().flex_1().text_xs().text_color(rgb(TEXT)).truncate().child(format!("{} #{} — {}", c.task_id, c.step, c.label)))
-                    .child(button(("rw", id as u64), "⟲ Rewind to here", WARN).on_click(cx.listener(move |this, _, _, _| {
-                        if let Some(s) = this.backend.studio() {
-                            this.backend.spawn("rewind", async move { s.rewind(id).await });
-                        }
-                    })))
-            })))
     }
 
     fn toolchain_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1775,6 +1813,7 @@ impl StudioApp {
     }
 
     fn toasts(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let show_queue_notice = self.tab != Tab::Review;
         div()
             .id("toasts")
             .on_click(cx.listener(|this, _, _, cx| {
@@ -1787,7 +1826,9 @@ impl StudioApp {
             .flex()
             .flex_col()
             .gap_1()
-            .children(self.model.toasts.iter().rev().take(2).map(|(t, b)| {
+            .children(self.model.toasts.iter().rev()
+                .filter(|(title, _)| show_queue_notice || title != studio_core::review::QUEUE_TOAST_TITLE)
+                .take(2).map(|(t, b)| {
                 div()
                     .w(px(300.))
                     .p_2()
@@ -1833,16 +1874,25 @@ impl Render for StudioApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.nav.window_width = f32::from(window.viewport_size().width);
         self.nav.window_height = f32::from(window.viewport_size().height);
+        self.workspace_track_switch(cx);
+        self.sync_surface_audio();
+        self.stop_stale_preview();
         self.track_tab_change();
         if self.palette_pending_blur {
             self.palette_pending_blur = false;
             window.focus(&self.focus, cx);
         }
-        let top = self.top_bar(cx);
-        let sidebar = self.sidebar(cx);
-        let content = self.workspace_content(cx);
+        self.focus_pending_request(window, cx);
+        let show = self.editor_visible();
+        let top = (!show).then(|| self.top_bar(cx));
+        let workspace = if show {
+            self.editor_shell(window, cx).into_any_element()
+        } else {
+            div().flex_1().min_h_0().flex().child(self.sidebar(cx)).child(self.workspace_content(cx, None)).into_any_element()
+        };
         let palette = self.palette_open.then(|| self.palette_overlay(cx));
-        let review = self.diff_review.is_some().then(|| self.diff_review_overlay(cx));
+        let keyboard = self.keyboard_overlay(window, cx);
+        let review = self.diff_review.as_ref().is_some_and(|r| !show || r.full_width).then(|| self.diff_review_overlay(false, cx));
         let tool_banner = self.backend.studio().and_then(|studio| studio.pending_tool().map(|request| (studio, request))).map(|(studio, request)| {
             let decline = request.clone();
             div().flex().flex_col().gap_1().p_2().bg(rgb(PANEL2))
@@ -1864,7 +1914,7 @@ impl Render for StudioApp {
                     }))))
         });
         let budget_banner = self.budget_banner(cx);
-        let sheet = self.balance.sheet.is_some().then(|| self.balance_sheet_overlay(cx));
+        let sheet = self.balance_sheet_modal_open().then(|| self.balance_sheet(false, cx));
         let jam_banner = self.jam_banner(cx);
         let scene_banner = self.scene_merge_banner(cx);
         let scene_overlay = self.scene_merge.open.is_some().then(|| self.scene_merge_overlay(cx));
@@ -1873,6 +1923,34 @@ impl Render for StudioApp {
         div()
             .id("root")
             .track_focus(&self.focus)
+            .on_action(cx.listener(Self::editor_action))
+            .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _window, cx| {
+                if this.keyboard_open() {
+                    if this.keyboard_search_key(ev, _window, cx) { return; }
+                    this.keyboard_input(ev, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.layout_picker_open() || this.rename_open() { return; }
+                if ev.keystroke.key == "escape" && !this.palette_open && this.diff_review.is_some()
+                    && this.scene_merge.open.is_none() && !this.onboarding.open && !this.balance_sheet_modal_open()
+                    && this.focus.is_focused(_window) {
+                    this.cancel_diff_review(cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if ev.keystroke.key == "escape" && !this.palette_open && this.diff_review.is_none()
+                    && this.scene_merge.open.is_none() && !this.onboarding.open && !this.balance_sheet_modal_open()
+                    && this.nav.repair_preview.take().is_some() {
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+                this.review_key(ev, _window, cx);
+            }))
+            .on_key_down(cx.listener(Self::editor_key))
+            .on_key_up(cx.listener(Self::game_key_up))
+            .on_modifiers_changed(cx.listener(Self::scene_drag_modifiers))
             .on_action(cx.listener(|this, _: &palette::TogglePalette, window, cx| this.open_palette(window, cx)))
             .on_action(cx.listener(|this, _: &palette::RunGame, _, cx| this.run_cmd(palette::Cmd::RunGame, cx)))
             .on_action(cx.listener(|this, _: &palette::BuildDev, _, cx| this.run_cmd(palette::Cmd::Build, cx)))
@@ -1880,7 +1958,9 @@ impl Render for StudioApp {
             .on_action(cx.listener(|this, _: &palette::SavePoint, _, cx| this.run_cmd(palette::Cmd::SavePoint, cx)))
             .on_action(cx.listener(|this, _: &palette::ToggleAutopilot, _, cx| this.run_cmd(palette::Cmd::Autopilot, cx)))
             // push-to-talk works whichever input has focus
-            .capture_key_down(cx.listener(Self::voice_key_down))
+            .capture_key_down(cx.listener(|this, ev, w, cx| {
+                if !this.keyboard_open() && !this.layout_picker_open() && !this.rename_open() { this.voice_key_down(ev, w, cx); }
+            }))
             .capture_key_up(cx.listener(Self::voice_key_up))
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
                 if this.tab == Tab::Crashes && this.crashes_drop(paths.paths(), cx) {
@@ -1892,11 +1972,12 @@ impl Render for StudioApp {
                     return;
                 }
                 for p in paths.paths() {
-                    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-                    if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "tga" | "psd" | "gif" | "bmp") {
+                    if studio::request_image_path(p) {
                         if !this.attachments.contains(p) {
                             this.attachments.push(p.clone());
-                            this.tab = Tab::Home;
+                            if this.tab != Tab::Forge {
+                                this.tab = Tab::Home;
+                            }
                         }
                     } else if p.is_dir() && p.join("Assets").is_dir() {
                         this.backend.open_project(p);
@@ -1913,21 +1994,22 @@ impl Render for StudioApp {
             .bg(rgb(BG))
             .text_color(rgb(TEXT))
             .font_family(UI)
-            .child(top)
+            .children(top)
             .children(self.launch_banner(cx))
             .children(tool_banner)
             .children(budget_banner)
             .children(jam_banner)
             .children(scene_banner)
-            .child(div().flex_1().min_h_0().flex().child(sidebar).child(content))
+            .child(workspace)
             .child(self.toasts(cx))
             .children(review)
-            .children(self.repair_lens(cx))
+            .when(!show, |root| root.children(self.repair_lens(cx)))
             .children(scene_overlay)
             .children(sheet)
             .children(whats_new)
             .children(wizard)
             .children(palette)
+            .children(keyboard)
     }
 }
 

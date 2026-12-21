@@ -265,6 +265,10 @@ pub struct NavUi {
     pub(super) notes: super::desk::Notes,
     pub(super) page_key: Option<SharedString>,
     pub(super) sections: super::desk::Sections,
+    pub(super) section_project: super::workspace::draft_owner::Owner<studio_core::engine::Studio>,
+    pub(super) section_tracks_tool: bool,
+    pub(super) related_tools: super::desk::RelatedTools,
+    pub(super) section_scrolls: std::collections::HashMap<&'static str, gpui::ScrollHandle>,
     pub(super) modules: super::path::ModulePath,
     pub prefs: UiPrefs,
     /// The user expanded the sidebar on a narrow window.
@@ -274,6 +278,7 @@ pub struct NavUi {
     pub filter: super::workflow::Filter,
     pub show_graph: bool,
     pub task_detail: Option<(String,String)>,
+    pub(super) workflow_inspector: super::studio::tasks::Inspector,
     pub film_anchor:String,
     pub film_length:usize,
     pub film_style:usize,
@@ -282,6 +287,7 @@ pub struct NavUi {
     pub film_without_media:bool,
     pub film_sources:std::collections::BTreeMap<String,std::collections::BTreeSet<String>>,
     pub film_focus:String,
+    pub patch_pages: super::studio::PatchPages,
     pub(super) repair_preview: Option<super::repair_diff::Preview>,
     pub repair_open: Option<(String, String)>,
     pub repair_more: Option<String>,
@@ -289,7 +295,8 @@ pub struct NavUi {
     pub repair_confirm: Option<(String, String)>,
     pub(super) repair_selection: super::repair_selection::Selection,
     pub repair_pending: std::collections::HashMap<String, (&'static str, std::sync::Weak<()>)>,
-    pub confirm_workflow: Option<(String,bool)>,
+    pub(super) workflow_controls: std::sync::Arc<()>,
+    pub(super) confirm_workflow: Option<std::sync::Arc<super::studio::Confirmation>>,
     pub event_detail: Option<String>,
     /// Tab seen at the last render (to record recents however the tab changed).
     pub last_tab: Option<Tab>,
@@ -388,6 +395,10 @@ impl StudioApp {
         if self.render_check.is_some() { return; }
         if self.nav.last_tab != Some(self.tab) {
             if self.tab != Tab::Blueprint { self.nav.show_graph = false; }
+            self.nav.repair_preview = None;
+            self.nav.confirm_workflow = None;
+            self.nav.repair_confirm = None;
+            self.nav.workflow_controls = std::sync::Arc::new(());
             self.nav.last_tab = Some(self.tab);
             self.nav.guide_open = false;
             if push_recent(&mut self.nav.prefs.recent_tabs, self.tab) && self.nav.dirty_since_ms.is_none() {
@@ -402,6 +413,9 @@ impl StudioApp {
     }
 
     pub(super) fn go_tab(&mut self, t: Tab) {
+        if self.tab != t {
+            self.nav.related_tools.clear();
+        }
         self.tab = t;
         if t == Tab::Setup {
             self.scan_toolchain();
@@ -573,11 +587,13 @@ impl StudioApp {
     }
 
     /// Persistent title, return path, pins and contextual help.
-    pub(super) fn tab_header(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn tab_header(&mut self, cx: &mut Context<Self>, compact: bool) -> impl IntoElement {
         let t = self.tab;
         let m = meta(t);
         let label = match t {
             Tab::Lane(r) => format!("{} — transcript", r.display_name()),
+            Tab::Workspace if self.editor_visible() => "Workspace".to_owned(),
+            Tab::Ship if self.editor_visible() => super::editor::routes::title(t).to_owned(),
             _ => m.label.to_owned(),
         };
         let pinned = is_pinned(&self.nav.prefs.pinned_tabs, t);
@@ -586,7 +602,8 @@ impl StudioApp {
             .flex()
             .items_center()
             .gap_2()
-            .p_4().flex_none().flex_wrap()
+            .px(px(if compact { 8. } else { 16. })).py(px(if compact { 4. } else { 16. }))
+            .flex_none().flex_wrap()
             .border_b_1()
             .border_color(rgb(BORDER))
             .when(!is_primary(t), |d| d.child(crate::widgets::button("back", match t {
@@ -595,8 +612,22 @@ impl StudioApp {
                 this.go_tab(match t { Tab::Blueprint => Tab::Workflows, Tab::Lane(_) => Tab::Activity, _ => Tab::Tools });
                 cx.notify();
             }))))
-            .child(symbol(t).0.draw(symbol(t).1, 19.))
-            .child(div().text_xl().font_weight(gpui::FontWeight::BOLD).text_color(rgb(TEXT)).child(label))
+            .when(!compact, |d| d.child(symbol(t).0.draw(symbol(t).1, 19.))
+                .child(div().text_xl().font_weight(gpui::FontWeight::BOLD).text_color(rgb(TEXT)).child(label)))
+            .children(self.vfx_desk_switcher(cx))
+            .when_some(self.nav.sections.anchor("Preview controls").filter(|_| compact), |d, controls| {
+                let scroll = self.nav.sections.scroll.clone();
+                d.child(crate::widgets::button("forge-short-preview", "Preview", MUTED)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        scroll.set_offset(Default::default());
+                        cx.notify();
+                    })))
+                    .child(crate::widgets::button("forge-short-controls", "Preview controls", MUTED)
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            controls.scroll_to(window, cx);
+                            cx.notify();
+                        })))
+            })
             .child(div().flex_1())
             .when(super::path::available(t), |d| d.child(self.module_toggle(t, cx)))
             .when(t != Tab::Home && !self.nav.modules.steps().is_empty(), |d|

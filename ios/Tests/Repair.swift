@@ -29,6 +29,21 @@ import Foundation
         })
         let receipt=try await api.requestRepair("repair-apply",offer:offer,owner:host,target:host,in:space,ticket:ticket)
         precondition(receipt.state=="queued")
+        let blocked=Transport(profile:profile,token:"offline",send:{ _ in fatalError("A refused request escaped") })
+        var restarted=DesktopDevice(reviewVersion:2,tool:nil,feed:feed,label:"Fixture",
+            session:UUID().uuidString.lowercased(),online:true,age:1,last:nil)
+        restarted.repairs=[offer]
+        var duplicate=host;duplicate.repairs=[offer,offer]
+        for dest in [restarted,duplicate] {
+            do{_=try await blocked.requestRepair("repair-apply",offer:offer,owner:host,target:dest,in:space,ticket:ticket);fatalError()}
+            catch Issue.stale {}
+        }
+        do{_=try await blocked.requestRepair("repair-apply",offer:offer,owner:host,target:host,in:space,ticket:ticket){false};fatalError()}
+        catch Issue.stale {}
+        do{_=try await blocked.requestRepair("repair-apply",offer:offer,owner:host,target:host,in:space,ticket:ticket,feedback:"invalid"){
+            fatalError("Invalid feedback reserved a ticket")
+        };fatalError()}catch Issue.invalid {}
+        print("PASS refusal before transport on changed desktop, duplicate offer, lost authority or invalid payload")
         host.repairs=[]
         do { _=try await api.requestRepair("repair-apply",offer:offer,owner:host,target:host,in:space,ticket:ticket);fatalError() }
         catch Issue.stale {}

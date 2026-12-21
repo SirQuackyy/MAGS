@@ -45,20 +45,21 @@ actions: get (flow + checks), check (unreachable screens, dead ends, missing bac
     },
     FlowTool {
         name: "ui_screen_generate",
-        description: "Generate UI Toolkit screens from the flow's wireframes: per screen Assets/_Project/UI/Flow/Screens/<Name>.uxml + .uss (absolute %-positioned elements, colours from the project's USS variables or the style bible, hover/focus states, transitions), a C# controller Assets/_Project/Scripts/UI/Flow/<Name>Screen.cs written once (never overwritten), flow.json and UIFlowConfig.asset for the ui-flow starter kit's UIFlowRouter (push/pop, Esc/B back, button actions, d-pad focus). Every UXML is checked with the resolution matrix (1080p, 4K, 21:9, 16:10). Pass `wireframe` to replace a screen's elements first; pass `image` (a sketch/mock-up path) to see it as an image and get instructions — then call again with the wireframe you read from it. Files your role may not write are skipped and listed (2D/UI: no controllers/config; Unity Systems: everything). wireScene (Unity Systems, Unity connected) imports the assets and adds the UIFlowRouter + UIDocument to the open scene.",
+        description: "Generate UI Toolkit screens from the flow's wireframes: per screen Assets/_Project/UI/Flow/Screens/<Name>.uxml + .uss (absolute %-positioned elements, colours from the project's USS variables or the style bible, hover/focus states, transitions), a C# controller Assets/_Project/Scripts/UI/Flow/<Name>Screen.cs written once (never overwritten), flow.json and UIFlowConfig.asset for the ui-flow starter kit's UIFlowRouter (push/pop, Esc/B back, button actions, d-pad focus). Every UXML is checked with the resolution matrix (1080p, 4K, 21:9, 16:10) by default. Set previewOnly:true with a single screen id to review its four wireframes before writing any flow or Unity assets. Pass `wireframe` to replace a screen's elements first; pass `image` (a sketch/mock-up path) to see it as an image and get instructions — then call again with the wireframe you read from it. Files your role may not write are skipped and listed (2D/UI: no controllers/config; Unity Systems: everything). wireScene (Unity Systems, Unity connected) imports the assets and adds the UIFlowRouter + UIDocument to the open scene.",
         schema: || obj(json!({
             "screens": {"type":"array","items":{"type":"string"},"description":"screen ids (default: all)"},
             "screen": {"type":"string","description":"one screen id (with wireframe/image)"},
             "wireframe": {"type":"array","items":{"type":"object"},"description":"[{kind, text, x, y, w, h, action?, focus?, bind?, id?}] replaces that screen's elements (saved to flow.toml)"},
             "image": {"type":"string","description":"a sketch / mock-up image in the worktree to look at"},
             "wireScene": {"type":"boolean"},
-            "matrix": {"type":"boolean","description":"run the resolution matrix (default true)"}
+            "matrix": {"type":"boolean","description":"run the resolution matrix (default true)"},
+            "previewOnly": {"type":"boolean","description":"review a single screen at four sizes without saving or wiring it"}
         }), &[]),
     },
     FlowTool {
         name: "level_sketch",
         description: "Hand-drawn level sketches in Design/levels/<Name>.sketch.json (the studio's Sketch level tab). Glyphs: ' ' empty # wall . floor D door ~ water O pit / ramp (paint at its LOW level; it rises toward the neighbour one level higher) S spawn G goal E enemy P pickup ^ hazard; optional per-cell floor levels 0-9. \
-actions: list, get (sketch + ASCII + validation + pacing), new {name,width,height} (walled room), set {name, rows, heights?, brief?}, paint {name, ops:[{op: paint|erase|rect|line|fill|height, x, y, x2?, y2?, tile?, size?, filled?, level?}]}, import_image {name, image, width, height?, colors?, mapping?} (k-means colours of a drawing/photo → tiles; without mapping you get the palette + a suggested mapping + the image to look at; marker blobs collapse to one marker), export {name, save?: Assets/_Project/Levels/<Name>.level.json, minPath?, maxPath?} → the levelgen layout for unity_level_build (layoutPath) with the reachability check. Writes need Design/levels/** access.",
+actions: list, get (sketch + ASCII + validation + pacing), new {name,width,height} (walled room), set {name, rows, heights?, brief?}, paint {name, ops:[{op: paint|erase|rect|line|fill|height, x, y, x2?, y2?, tile?, size?, filled?, level?}]}, import_image {name, image, width, height?, colors?, mapping?} (k-means colours of a drawing/photo → tiles; without mapping you get the palette + a suggested mapping + a source and tile comparison; marker blobs collapse to one marker), export {name, save?: Assets/_Project/Levels/<Name>.level.json, minPath?, maxPath?} → the levelgen layout for unity_level_build (layoutPath) with the reachability check. Writes need Design/levels/** access.",
         schema: || obj(json!({
             "action": {"type":"string","enum":["list","get","new","set","paint","import_image","export"]},
             "name": {"type":"string"},
@@ -235,7 +236,31 @@ fn matrix(root: &std::path::Path, rels: &[String]) -> Vec<Value> {
         .collect()
 }
 
-async fn screen_generate(ctx: &Ctx, a: &Value) -> Result<Value> {
+fn render_screen_proposal(ctx: &Ctx, screen: &Screen) -> Result<Value> {
+    let scratch = tempfile::tempdir()?;
+    let source = gen::write_preview_source(&ctx.worktree, screen, scratch.path())?;
+    let mut preview = crate::tools::render_ui_resolution_matrix(
+        ctx, studio_core::tool_preview::Kind::UiScreenPreview, &source, Default::default(),
+    )?;
+    preview["uxml"] = json!(gen::uxml_rel(screen));
+    preview["stylesheets"] = json!([gen::uss_rel(screen)]);
+    preview["previewOnly"] = json!(true);
+    preview["screen"] = json!(screen.id);
+    Ok(preview)
+}
+
+async fn screen_generate(ctx: &Arc<Ctx>, a: &Value) -> Result<Value> {
+    let preview_only = a["previewOnly"].as_bool().unwrap_or(false);
+    if preview_only {
+        anyhow::ensure!(
+            a.get("screens").is_none() && a.get("image").is_none() && s(a, "screen").is_some(),
+            "Preview requires one screen id and accepts an optional wireframe"
+        );
+        anyhow::ensure!(
+            a["wireScene"].as_bool() != Some(true) && a["matrix"].as_bool() != Some(false),
+            "Preview runs the matrix and cannot wire a Unity scene"
+        );
+    }
     if let Some(img) = s(a, "image") {
         let (abs, rel) = ctx.read_path(img)?;
         let png = tokio::task::spawn_blocking(move || studio_media::color_cluster::preview_png(&abs, 1024)).await??;
@@ -243,7 +268,7 @@ async fn screen_generate(ctx: &Ctx, a: &Value) -> Result<Value> {
         let screen = s(a, "screen").unwrap_or("<screen id>");
         return Ok(json!({
             "image": rel,
-            "next": format!("Read the attached sketch and call ui_screen_generate {{screen: \"{screen}\", wireframe: [{{kind, text, x, y, w, h, action?, focus?}}…]}} on the {}×{} grid (x right, y down). Buttons get navigate:/open:/back/quit/event: actions using the flow's screen ids.", ui_flow::GRID_W, ui_flow::GRID_H),
+            "next": format!("Read the attached sketch and call ui_screen_generate {{screen: \"{screen}\", previewOnly: true, wireframe: [{{kind, text, x, y, w, h, action?, focus?}}…]}} on the {}×{} grid (x right, y down). Buttons get navigate:/open:/back/quit/event: actions using the flow's screen ids.", ui_flow::GRID_W, ui_flow::GRID_H),
             "__image_inline": {"data": base64::engine::general_purpose::STANDARD.encode(png), "mimeType": "image/png"},
         }));
     }
@@ -254,8 +279,15 @@ async fn screen_generate(ctx: &Ctx, a: &Value) -> Result<Value> {
         if let Some(w) = a.get("wireframe") {
             let els = ui_flow::parse_elements(&json!({"elements": w}))?;
             flow.screen_mut(id).with_context(|| format!("no screen `{id}` — add it with ui_flow set_screen first"))?.elements = els;
-            ctx.write_path(ui_flow::FLOW_PATH)?;
-            ui_flow::save(&ctx.worktree, &flow)?;
+            if !preview_only {
+                ctx.write_path(ui_flow::FLOW_PATH)?;
+                ui_flow::save(&ctx.worktree, &flow)?;
+            }
+        }
+        if preview_only {
+            let screen = flow.screen(id).with_context(|| format!("no screen `{id}`"))?.clone();
+            let ctx = ctx.clone();
+            return tokio::task::spawn_blocking(move || render_screen_proposal(&ctx, &screen)).await?;
         }
     }
     if let Some(o) = &only {
@@ -271,7 +303,8 @@ async fn screen_generate(ctx: &Ctx, a: &Value) -> Result<Value> {
     if let Some(idea) = ctx.idea.as_deref() {
         studio_core::forge::record_bridge_paths(&ctx.db, idea, ctx.role, &report.written)?;
     }
-    let checks = if a["matrix"].as_bool().unwrap_or(true) {
+    let matrix_enabled = a["matrix"].as_bool().unwrap_or(true);
+    let checks = if matrix_enabled {
         let r = root.clone();
         let ux = report.uxml.clone();
         tokio::task::spawn_blocking(move || matrix(&r, &ux)).await?
@@ -287,15 +320,17 @@ async fn screen_generate(ctx: &Ctx, a: &Value) -> Result<Value> {
             scene = json!({"skipped": "only Unity Systems wires the router into a scene"});
         }
     }
-    let all_pass = checks.iter().all(|c| c["pass"].as_bool().unwrap_or(false));
+    let matrix_pass = (!checks.is_empty()).then(|| checks.iter().all(|c| c["pass"] == true));
     Ok(json!({
         "report": report,
         "resolutionMatrix": checks,
         "scene": scene,
-        "next": if all_pass {
-            "Screens pass the resolution matrix. Unity Systems: wireScene:true (or the studio's Build in Unity) adds the UIFlowRouter; gameplay code calls UIFlowRouter.Instance.TriggerAction(\"Pause\") / TriggerEvent(\"PlayerDied\") for the flow's edges."
-        } else {
-            "Fix the reported overlaps / text overflows in the wireframe (bigger rects, shorter text) and generate again."
+        "resolutionMatrixPass": matrix_pass,
+        "next": match matrix_pass {
+            Some(true) => "Screens pass the resolution matrix. Unity Systems can use wireScene:true or Build in Unity to add the UIFlowRouter.",
+            Some(false) => "Review the reported layout or rendering problems and generate again.",
+            None if !matrix_enabled => "The resolution matrix was turned off for this generation.",
+            None => "No generated screens were available for the resolution matrix.",
         },
     }))
 }
@@ -365,6 +400,35 @@ pub fn parse_mapping(m: &Value, palette: &[studio_media::color_cluster::Cluster]
     Ok(out)
 }
 
+/// Compare the source and final tile interpretation on the same grid. Sampling
+/// the sketch after marker reduction also shows which markers will survive export.
+fn sketch_comparison(source: &image::RgbaImage, sketch: &Sketch) -> Result<Vec<u8>> {
+    use image::{imageops, Rgba, RgbaImage};
+
+    let cells = sketch.cells()?;
+    let columns = sketch.width as u32;
+    let rows = sketch.height as u32;
+    let cell_size = 480 / columns.max(rows);
+    let (width, height) = (columns * cell_size, rows * cell_size);
+    const DIVIDER: u32 = 8;
+    let mut comparison = RgbaImage::from_pixel(width * 2 + DIVIDER, height, Rgba([24, 28, 36, 255]));
+    let mut source_panel = RgbaImage::from_pixel(width, height, Rgba([20, 22, 27, 255]));
+    let reference = imageops::resize(source, width, height, imageops::FilterType::Triangle);
+    imageops::overlay(&mut source_panel, &reference, 0, 0);
+    imageops::replace(&mut comparison, &source_panel, 0, 0);
+
+    let mapped = RgbaImage::from_fn(width, height, |x, y| {
+        let cx = x / cell_size;
+        let cy = y / cell_size;
+        let tile = cells[(cy * columns + cx) as usize];
+        let [_, r, g, b] = tile.color().to_be_bytes();
+        Rgba([r, g, b, 255])
+    });
+    imageops::replace(&mut comparison, &mapped, i64::from(width + DIVIDER), 0);
+    let (width, height) = comparison.dimensions();
+    studio_media::exposure::encode_png(width, height, comparison.into_raw())
+}
+
 async fn sketch_tool(ctx: &Ctx, a: &Value) -> Result<Value> {
     let name = || s(a, "name").context("name is required");
     match s(a, "action").unwrap_or("list") {
@@ -408,23 +472,51 @@ async fn sketch_tool(ctx: &Ctx, a: &Value) -> Result<Value> {
             let w = a["width"].as_u64().unwrap_or(32).clamp(level_sketch::MIN_SIZE as u64, level_sketch::MAX_W as u64) as usize;
             let h = a["height"].as_u64().unwrap_or(0) as usize;
             let k = a["colors"].as_u64().unwrap_or(5).clamp(2, studio_media::color_cluster::MAX_K as u64) as usize;
-            let abs2 = abs.clone();
-            let c = tokio::task::spawn_blocking(move || studio_media::color_cluster::cluster_file(&abs2, w, h, k)).await??;
-            if c.height > level_sketch::MAX_H || c.height < level_sketch::MIN_SIZE {
-                bail!("the image gives a {}×{} grid — pass height ({}..={})", c.width, c.height, level_sketch::MIN_SIZE, level_sketch::MAX_H);
-            }
-            let mapping = parse_mapping(a.get("mapping").unwrap_or(&Value::Null), &c.palette)?;
-            let sk = level_sketch::from_clusters(&n, c.width, c.height, &c.cells, &mapping)?;
-            let palette: Vec<Value> = c.palette.iter().zip(&mapping).enumerate().map(|(i, (p, t))| json!({"index": i, "color": p.hex, "share": p.share, "tile": t.as_str()})).collect();
-            let save = a["save"].as_bool().unwrap_or(false) || a.get("mapping").is_some_and(|m| !m.is_null());
+            let request_mapping = a.get("mapping").cloned().unwrap_or(Value::Null);
+            let save = a["save"].as_bool().unwrap_or(false) || !request_mapping.is_null();
+            let (sk, palette, png) = tokio::task::spawn_blocking(move || -> Result<_> {
+                use studio_media::color_cluster;
+                let source = color_cluster::load(&abs)?;
+                let h = if h == 0 {
+                    ((w as f32) * source.height() as f32 / source.width().max(1) as f32)
+                        .round().max(level_sketch::MIN_SIZE as f32) as usize
+                } else {
+                    h
+                };
+                if !(level_sketch::MIN_SIZE..=level_sketch::MAX_H).contains(&h) {
+                    bail!("the image gives a {w}×{h} grid — pass height ({}..={})", level_sketch::MIN_SIZE, level_sketch::MAX_H);
+                }
+                let c = color_cluster::cluster(&source, w, h, k)?;
+                let mapping = parse_mapping(&request_mapping, &c.palette)?;
+                let sk = level_sketch::from_clusters(&n, c.width, c.height, &c.cells, &mapping)?;
+                let palette: Vec<_> = c.palette.iter().zip(&mapping).enumerate().map(|(i, (p, t))| {
+                    json!({"index": i, "color": p.hex, "share": p.share, "tile": t.as_str()})
+                }).collect();
+                let png = sketch_comparison(&source, &sk)?;
+                Ok((sk, palette, png))
+            }).await??;
             let mut v = if save { save_sketch(ctx, &sk)? } else { sketch_json(&sk) };
             v["palette"] = json!(palette);
             v["image"] = json!(rel);
+            v["comparison"] = json!({"left": "Source on sketch grid", "right": "Mapped tiles"});
+            use base64::Engine;
+            v["__image_inline"] = json!({"data": base64::engine::general_purpose::STANDARD.encode(&png), "mimeType": "image/png"});
+            if let Some(idea) = ctx.idea.clone() {
+                let project = ctx.project.clone();
+                let worktree = ctx.worktree.clone();
+                let role = ctx.role;
+                match crate::gen::blocking(move || {
+                    studio_core::tool_preview::write_level_sketch_preview(&project, &worktree, &idea, role, &png)
+                }).await {
+                    Ok(receipt) => v["previewReceipt"] = json!(receipt),
+                    Err(error) => {
+                        tracing::warn!(%error, "Could not save the level sketch comparison");
+                        v["previewStatus"] = json!("The comparison was generated but could not be saved for Review.");
+                    }
+                }
+            }
             if !save {
-                use base64::Engine;
-                let png = tokio::task::spawn_blocking(move || studio_media::color_cluster::preview_png(&abs, 768)).await??;
-                v["__image_inline"] = json!({"data": base64::engine::general_purpose::STANDARD.encode(png), "mimeType": "image/png"});
-                v["next"] = json!("Check the suggested colour → tile mapping against the image, then call again with mapping (and save) — e.g. mapping: {\"0\":\"floor\",\"1\":\"wall\"}.");
+                v["next"] = json!(r#"Compare the source (left) with the mapped tiles (right). To save, call import_image again with a mapping such as {"0":"floor","1":"wall"}, or pass save:true to use the suggested mapping."#);
             }
             Ok(v)
         }
@@ -458,6 +550,21 @@ async fn sketch_tool(ctx: &Ctx, a: &Value) -> Result<Value> {
 mod tests {
     use super::*;
     use studio_core::ui_flow::Flow;
+
+    #[test]
+    fn sketch_comparison_renders_the_actual_map_beside_the_source() -> Result<()> {
+        let source = image::RgbaImage::from_pixel(8, 6, image::Rgba([200, 40, 10, 255]));
+        let mut sketch = SketchEditor::new(&Sketch::new("sample", 8, 6)?)?;
+        sketch.paint(1, 1, Tile::Water, 1);
+        let bytes = sketch_comparison(&source, &sketch.to_sketch())?;
+        let frame = image::load_from_memory(&bytes)?.into_rgba8();
+        assert_eq!(frame.dimensions(), (968, 360));
+        assert_eq!(frame.get_pixel(90, 90).0, [200, 40, 10, 255]);
+        assert_eq!(frame.get_pixel(484, 90).0, [24, 28, 36, 255]);
+        assert_eq!(frame.get_pixel(578, 90).0, [59, 125, 216, 255]);
+        assert_eq!(frame.get_pixel(500, 90).0, [90, 98, 112, 255]);
+        Ok(())
+    }
 
     #[test]
     fn starter_screens_pass_the_resolution_matrix() {

@@ -11,8 +11,15 @@ use studio_core::engine::docs::docs_jobs;
 use studio_core::events::Level;
 use studio_core::knowledge::{line_diff, Answer, Hit, KbDoc, Kind, KnowledgeSettings, Proposal, RefreshStats};
 
+mod session;
+pub(super) use session::Draft;
+use session::Lane;
+use std::sync::Arc;
+
 #[derive(Default)]
 pub struct KnowledgeUi {
+    resume: Draft,
+    pending: [Arc<()>; 3],
     query: Option<Entity<TextInput>>,
     remember: Option<Entity<TextInput>>,
     kinds: BTreeSet<Kind>,
@@ -47,16 +54,22 @@ impl StudioApp {
         self.knowledge_ui.loaded_ms = now;
         if self.knowledge_ui.query.is_none() {
             let q = cx.new(|cx| TextInput::new(cx, "Search: why is X like this? naming? save format?", false));
-            cx.subscribe(&q, |this: &mut Self, _, ev: &InputEvent, cx| {
+            cx.subscribe(&q, |this: &mut Self, input, ev: &InputEvent, cx| {
+                if this.tab != super::Tab::Knowledge || this.kb_owner(Some(input.entity_id())).is_none() {return;}
                 if let InputEvent::Submit(t) = ev {
                     this.kb_run_search(t.clone(), cx);
                 }
             })
             .detach();
+            let resume=std::mem::take(&mut self.knowledge_ui.resume);
+            q.update(cx,|field,_|field.text=resume.query);
             self.knowledge_ui.query = Some(q);
             self.knowledge_ui.remember = Some(cx.new(|cx| TextInput::new(cx, "Remember this: a decision or rule agents should follow (or type `remember: …` in the prompt box)", true)));
+            if let Some(note)=&self.knowledge_ui.remember {
+                note.update(cx, |field,_|field.text=resume.note);
+            }
         }
-        let Some(s) = self.backend.studio() else { return };
+        let Some(s) = self.kb_owner(self.knowledge_ui.query.as_ref().map(|q|q.entity_id())) else { return };
         self.knowledge_ui.settings = s.knowledge_settings();
         self.knowledge_ui.recent = s.kb_recent_decisions(8);
         self.knowledge_ui.proposals = s.kb_proposals();
@@ -67,13 +80,18 @@ impl StudioApp {
     }
 
     fn kb_run_search(&mut self, q: String, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
+        let Some(s) = self.kb_owner(self.knowledge_ui.query.as_ref().map(|q|q.entity_id())) else { return };
+        self.knowledge_ui.pending[Lane::Search as usize] = Arc::new(());
         if q.trim().is_empty() {
+            self.knowledge_ui.hits.clear();
+            self.knowledge_ui.open=None;
+            self.knowledge_ui.searched=None;
             return;
         }
         let kinds: Vec<Kind> = self.knowledge_ui.kinds.iter().copied().collect();
         let q2 = q.clone();
-        self.run_bg("knowledge", async move { s.kb_search(&q2, 20, if kinds.is_empty() { None } else { Some(&kinds) }) }, cx, move |app, hits: Vec<Hit>| {
+        let owner=s.clone();
+        self.kb_background(&owner,Lane::Search,async move { s.kb_search(&q2, 20, if kinds.is_empty() { None } else { Some(&kinds) }) }, cx, move |app, hits: Vec<Hit>| {
             app.knowledge_ui.hits = hits;
             app.knowledge_ui.searched = Some(q);
             app.knowledge_ui.open = None;
@@ -81,7 +99,7 @@ impl StudioApp {
     }
 
     fn kb_save_settings(&mut self, f: impl FnOnce(&mut KnowledgeSettings), cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
+        let Some(s) = self.kb_owner(self.knowledge_ui.query.as_ref().map(|q|q.entity_id())) else { return };
         let mut st = s.knowledge_settings();
         f(&mut st);
         if let Err(e) = s.save_knowledge_settings(&st) {
@@ -95,9 +113,10 @@ impl StudioApp {
         self.refresh_knowledge(false, cx);
         let (_, distilling, asking) = docs_jobs();
         let ui = &self.knowledge_ui;
+        let origin=ui.query.as_ref().map(|q|q.entity_id());
         let st = ui.settings.clone();
         let mut out = div().flex().flex_col().gap_1().child(div().text_xs().text_color(rgb(MUTED)).child(
-            "Local knowledge base (nothing leaves this machine): decision records in Docs/decisions (captured on blueprint approval, rejection, merge and “Remember this”), Docs/CONVENTIONS.md, the design doc, agent memories, commits, Tier-2 feedback and C# comments. Agents get the most relevant decisions/conventions in their instructions and can call knowledge_search.",
+            "Search this project’s decisions, conventions, design notes, commits and code locally. Ask sends the question and matching context to the configured agent.",
         ));
 
         // search + ask
@@ -106,6 +125,7 @@ impl StudioApp {
         for (ix, k) in Kind::ALL.into_iter().enumerate() {
             let on = kinds.contains(&k);
             filters = filters.child(button(("kb-kind", ix as u64), k.label(), if on { kind_color(k) } else { MUTED }).on_click(cx.listener(move |this, _, _, cx| {
+                    if this.tab != super::Tab::Knowledge || this.kb_owner(origin).is_none(){return;}
                 if !this.knowledge_ui.kinds.remove(&k) {
                     this.knowledge_ui.kinds.insert(k);
                 }
@@ -119,20 +139,23 @@ impl StudioApp {
                 .flex()
                 .flex_wrap()
                 .gap_1()
-                .child(button("kb-search", "Search", ACCENT).on_click(cx.listener(|this, _, _, cx| {
+                .child(button("kb-search", "Search", ACCENT).on_click(cx.listener(move |this, _, _, cx| {
+                    if this.tab != super::Tab::Knowledge || this.kb_owner(origin).is_none(){return;}
                     let q = this.kb_query_text(cx);
                     this.kb_run_search(q, cx);
                     cx.notify();
                 })))
-                .child(primary("kb-ask", if asking { "Asking…" } else { "Ask (agent, read-only)" }, if asking { MUTED } else { OK }).on_click(cx.listener(|this, _, _, cx| {
+                .child(primary("kb-ask", if asking { "Asking…" } else { "Ask (agent, read-only)" }, if asking { MUTED } else { OK }).on_click(cx.listener(move |this, _, _, cx| {
+                    if this.tab != super::Tab::Knowledge || this.kb_owner(origin).is_none(){return;}
                     let q = this.kb_query_text(cx);
-                    if let (Some(s), false, false) = (this.backend.studio(), q.is_empty(), docs_jobs().2) {
-                        this.run_bg("knowledge", s.kb_ask(q), cx, |app, a: Answer| app.knowledge_ui.answer = Some(a));
+                    if let (Some(s), false, false) = (this.kb_owner(origin), q.is_empty(), docs_jobs().2) {
+                        this.kb_background(&s,Lane::Ask,s.clone().kb_ask(q), cx, |app, a: Answer| app.knowledge_ui.answer = Some(a));
                     }
                     cx.notify();
                 })))
-                .child(button("kb-reindex", "Refresh index", MUTED).on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(s) = this.backend.studio() {
+                .child(button("kb-reindex", "Refresh index", MUTED).on_click(cx.listener(move |this, _, _, cx| {
+                    if this.tab != super::Tab::Knowledge || this.kb_owner(origin).is_none(){return;}
+                    if let Some(s) = this.kb_owner(origin) {
                         match s.kb_refresh() {
                             Ok(st) => this.knowledge_ui.stats = Some(st),
                             Err(e) => this.backend.log(Level::Error, "knowledge", format!("{e:#}")),
@@ -155,7 +178,9 @@ impl StudioApp {
             if !a.unknown_citations.is_empty() {
                 out = out.child(div().text_xs().text_color(rgb(WARN)).child(format!("⚠ cited ids not in the retrieved items: {}", a.unknown_citations.join(", "))));
             }
-            out = out.child(button("kb-ans-close", "Clear answer", MUTED).on_click(cx.listener(|this, _, _, cx| {
+            out = out.child(button("kb-ans-close", "Clear answer", MUTED).on_click(cx.listener(move |this, _, _, cx| {
+                    if this.tab != super::Tab::Knowledge || this.kb_owner(origin).is_none(){return;}
+                this.knowledge_ui.pending[Lane::Ask as usize]=Arc::new(());
                 this.knowledge_ui.answer = None;
                 cx.notify();
             })));
@@ -189,14 +214,16 @@ impl StudioApp {
                     )
                     .child(div().text_xs().text_color(rgb(MUTED)).child(h.snippet.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let doc = if this.knowledge_ui.open.as_ref().is_some_and(|d| d.key == key) { None } else { this.backend.studio().and_then(|s| s.kb_get(&key)) };
+                    if this.tab != super::Tab::Knowledge || this.kb_owner(origin).is_none(){return;}
+                        let doc = if this.knowledge_ui.open.as_ref().is_some_and(|d| d.key == key) { None } else { this.kb_owner(origin).and_then(|s| s.kb_get(&key)) };
                         this.knowledge_ui.open = doc;
                         cx.notify();
                     }));
                 if let (true, Some(d)) = (open, ui.open.as_ref()) {
                     card = card.child(div().p_1().rounded_sm().bg(rgb(BG)).child(markdown(&d.body)));
-                    if let (Some(p), Some(root)) = (d.path.clone(), self.backend.studio().map(|s| s.paths.root.clone())) {
-                        card = card.child(button(("kb-open", ix as u64), format!("Open {p}"), MUTED).on_click(cx.listener(move |_this, _, _, cx| {
+                    if let (Some(p), Some(root)) = (d.path.clone(), self.kb_owner(origin).map(|s| s.paths.root.clone())) {
+                        card = card.child(button(("kb-open", ix as u64), format!("Open {p}"), MUTED).on_click(cx.listener(move |this, _, _, cx| {
+                    if this.tab != super::Tab::Knowledge || this.kb_owner(origin).is_none(){return;}
                             cx.open_with_system(&root.join(&p));
                         })));
                     }
@@ -206,14 +233,16 @@ impl StudioApp {
         }
 
         // remember
-        out = out.child(desk.heading("New entry", "New entry")).when_some(ui.remember.clone(), |d, r| d.child(r)).child(button("kb-remember", "Save as a decision record", ACCENT).on_click(cx.listener(|this, _, _, cx| {
+        out = out.child(desk.heading("New entry", "New entry")).when_some(ui.remember.clone(), |d, r| d.child(r)).child(button("kb-remember", "Save as a decision record", ACCENT).on_click(cx.listener(move |this, _, _, cx| {
+                    if this.tab != super::Tab::Knowledge || this.kb_owner(origin).is_none(){return;}
+            if this.knowledge_ui.remember.as_ref().is_some_and(|e|e.read(cx).composition_pending()) {return;}
             let text = this.knowledge_ui.remember.as_ref().map(|e| e.read(cx).text.clone()).unwrap_or_default();
-            if let Some(s) = this.backend.studio() {
+            if let Some(s) = this.kb_owner(origin) {
                 match s.kb_remember(&text, "knowledge-tab") {
                     Ok(id) => {
                         this.backend.log(Level::Info, "knowledge", format!("remembered as {id}"));
                         if let Some(e) = this.knowledge_ui.remember.as_ref() {
-                            e.update(cx, |t, _| t.text.clear());
+                            e.update(cx, |t, cx| {t.take(); cx.notify();});
                         }
                     }
                     Err(e) => this.backend.log(Level::Error, "knowledge", format!("{e:#}")),
@@ -230,9 +259,10 @@ impl StudioApp {
                 .flex_wrap()
                 .items_center()
                 .gap_1()
-                .child(button("kb-distill", if distilling { "Distilling…" } else { "Distill from recent merges" }, if distilling { MUTED } else { ACCENT }).on_click(cx.listener(|this, _, _, cx| {
-                    if let (Some(s), false) = (this.backend.studio(), docs_jobs().1) {
-                        this.run_bg("knowledge", s.kb_distill_conventions(), cx, |app, id: Option<i64>| {
+                .child(button("kb-distill", if distilling { "Distilling…" } else { "Distill from recent merges" }, if distilling { MUTED } else { ACCENT }).on_click(cx.listener(move |this, _, _, cx| {
+                    if this.tab != super::Tab::Knowledge || this.kb_owner(origin).is_none(){return;}
+                    if let (Some(s), false) = (this.kb_owner(origin), docs_jobs().1) {
+                        this.kb_background(&s,Lane::Distill,s.clone().kb_distill_conventions(), cx, |app, id: Option<i64>| {
                             if id.is_none() {
                                 app.backend.log(Level::Info, "knowledge", "conventions are up to date");
                             }
@@ -262,11 +292,13 @@ impl StudioApp {
                         .flex()
                         .gap_1()
                         .child(button(("kb-pdiff", ix as u64), if open { "Hide diff" } else { "Show diff" }, MUTED).on_click(cx.listener(move |this, _, _, cx| {
+                    if this.tab != super::Tab::Knowledge || this.kb_owner(origin).is_none(){return;}
                             this.knowledge_ui.diff_open = if this.knowledge_ui.diff_open == Some(t) { None } else { Some(t) };
                             cx.notify();
                         })))
                         .child(button(("kb-pacc", ix as u64), "Accept", OK).on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(s) = this.backend.studio() {
+                    if this.tab != super::Tab::Knowledge || this.kb_owner(origin).is_none(){return;}
+                            if let Some(s) = this.kb_owner(origin) {
                                 match s.kb_decide_proposal(a, true) {
                                     Ok(()) => this.backend.log(Level::Info, "knowledge", "updated Docs/CONVENTIONS.md"),
                                     Err(e) => this.backend.log(Level::Error, "knowledge", format!("{e:#}")),
@@ -276,7 +308,8 @@ impl StudioApp {
                             cx.notify();
                         })))
                         .child(button(("kb-prej", ix as u64), "Reject", ERR).on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(s) = this.backend.studio() {
+                    if this.tab != super::Tab::Knowledge || this.kb_owner(origin).is_none(){return;}
+                            if let Some(s) = this.kb_owner(origin) {
                                 if let Err(e) = s.kb_decide_proposal(r, false) {
                                     this.backend.log(Level::Error, "knowledge", format!("{e:#}"));
                                 }
@@ -316,6 +349,8 @@ impl StudioApp {
                     .child(div().text_xs().font_family(MONO).text_color(rgb(ACCENT)).child(d.key.clone()))
                     .child(div().flex_1().min_w_0().truncate().text_xs().text_color(rgb(TEXT)).child(d.title.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.tab != super::Tab::Knowledge || this.kb_owner(origin).is_none(){return;}
+                        this.knowledge_ui.pending[Lane::Search as usize]=Arc::new(());
                         this.knowledge_ui.searched = Some(doc.key.clone());
                         this.knowledge_ui.hits = vec![Hit { key: doc.key.clone(), kind: doc.kind, title: doc.title.clone(), snippet: String::new(), path: doc.path.clone(), line: doc.line, score: 0.0 }];
                         this.knowledge_ui.open = Some(doc.clone());
@@ -331,23 +366,28 @@ impl StudioApp {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(toggle("kb-s-inj", &format!("Inject the top {} decisions/conventions into agent instructions (≤ {} chars)", st.inject_k, st.inject_max_chars), st.enabled).on_click(cx.listener(|this, _, _, cx| {
+                .child(toggle("kb-s-inj", &format!("Inject the top {} decisions/conventions into agent instructions (≤ {} chars)", st.inject_k, st.inject_max_chars), st.enabled).on_click(cx.listener(move |this, _, _, cx| {
+                    if this.tab != super::Tab::Knowledge || this.kb_owner(origin).is_none(){return;}
                     this.kb_save_settings(|s| s.enabled = !s.enabled, cx);
                     cx.notify();
                 })))
-                .child(toggle("kb-s-cap", "Record decisions automatically (approvals, rejections, merges)", st.capture_decisions).on_click(cx.listener(|this, _, _, cx| {
+                .child(toggle("kb-s-cap", "Record decisions automatically (approvals, rejections, merges)", st.capture_decisions).on_click(cx.listener(move |this, _, _, cx| {
+                    if this.tab != super::Tab::Knowledge || this.kb_owner(origin).is_none(){return;}
                     this.kb_save_settings(|s| s.capture_decisions = !s.capture_decisions, cx);
                     cx.notify();
                 })))
-                .child(toggle("kb-s-com", "Commit studio-written docs right away (only those files)", st.commit_docs).on_click(cx.listener(|this, _, _, cx| {
+                .child(toggle("kb-s-com", "Commit studio-written docs right away (only those files)", st.commit_docs).on_click(cx.listener(move |this, _, _, cx| {
+                    if this.tab != super::Tab::Knowledge || this.kb_owner(origin).is_none(){return;}
                     this.kb_save_settings(|s| s.commit_docs = !s.commit_docs, cx);
                     cx.notify();
                 })))
-                .child(toggle("kb-s-code", "Index C# comments under Assets/", st.index_code_comments).on_click(cx.listener(|this, _, _, cx| {
+                .child(toggle("kb-s-code", "Index C# comments under Assets/", st.index_code_comments).on_click(cx.listener(move |this, _, _, cx| {
+                    if this.tab != super::Tab::Knowledge || this.kb_owner(origin).is_none(){return;}
                     this.kb_save_settings(|s| s.index_code_comments = !s.index_code_comments, cx);
                     cx.notify();
                 })))
-                .child(toggle("kb-s-dist", &format!("Propose a conventions update every {} merge(s)", if st.distill_every_merges == 0 { 5 } else { st.distill_every_merges }), st.distill_every_merges > 0).on_click(cx.listener(|this, _, _, cx| {
+                .child(toggle("kb-s-dist", &format!("Propose a conventions update every {} merge(s)", if st.distill_every_merges == 0 { 5 } else { st.distill_every_merges }), st.distill_every_merges > 0).on_click(cx.listener(move |this, _, _, cx| {
+                    if this.tab != super::Tab::Knowledge || this.kb_owner(origin).is_none(){return;}
                     this.kb_save_settings(|s| s.distill_every_merges = if s.distill_every_merges > 0 { 0 } else { 5 }, cx);
                     cx.notify();
                 }))),

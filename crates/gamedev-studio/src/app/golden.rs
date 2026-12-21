@@ -2,11 +2,12 @@
 //! a baseline | capture | diff viewer per view, Accept new baseline / Reject (each confirmed),
 //! runs from the merge gate and from "Run golden tests", and baseline management.
 
-use super::StudioApp;
+use super::{editor::{OutputScope, PreviewScope}, StudioApp};
 use crate::widgets::{button, chip, primary, section, theme::*};
 use gpui::{div, img, prelude::*, px, rgb, Context, Div, SharedString};
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::{Arc, Weak}};
+use studio_core::engine::Studio;
 use studio_core::events::Level;
 use studio_core::golden::{self, GoldenConfig, GoldenRun, ViewResult, ViewStatus};
 
@@ -21,7 +22,16 @@ pub struct GoldenUi {
     confirm: Option<(&'static str, Vec<String>)>,
     busy: Option<&'static str>,
     loaded_ms: i64,
+    owner: Option<(Weak<Studio>, u64)>,
     message: Option<(u32, String)>,
+}
+
+impl GoldenUi {
+    fn owns(&self, studio: &Arc<Studio>, generation: u64) -> bool {
+        self.owner.as_ref().is_some_and(|(owner, current)| {
+            *current == generation && owner.ptr_eq(&Arc::downgrade(studio))
+        })
+    }
 }
 
 fn status_color(s: ViewStatus) -> u32 {
@@ -47,12 +57,19 @@ fn status_icon(s: ViewStatus) -> &'static str {
 
 impl StudioApp {
     fn refresh_golden(&mut self, force: bool) {
+        let Some(s) = self.backend.studio() else {
+            self.golden_ui = GoldenUi::default();
+            return;
+        };
+        let generation = self.backend.project_generation();
+        if !self.golden_ui.owns(&s, generation) {
+            self.golden_ui = GoldenUi { owner: Some((Arc::downgrade(&s), generation)), ..GoldenUi::default() };
+        }
         let now = studio_core::db::now_ms();
         if !force && now - self.golden_ui.loaded_ms < 3000 {
             return;
         }
         self.golden_ui.loaded_ms = now;
-        let Some(s) = self.backend.studio() else { return };
         self.golden_ui.runs = s.golden_runs();
         self.golden_ui.config = Some(s.golden_config().map_err(|e| format!("{e:#}")).and_then(|c| c.ok_or_else(String::new)));
         let ui = &mut self.golden_ui;
@@ -67,11 +84,25 @@ impl StudioApp {
         self.golden_ui.runs.iter().find(|r| &r.id == id)
     }
 
+    fn golden_selected_view<'a>(&self, run: &'a GoldenRun) -> Option<&'a ViewResult> {
+        if let Some(key) = &self.golden_ui.selected_view {
+            return run.views.iter().find(|view| &view.key == key);
+        }
+        run.views.iter().find(|view| view.status.blocks(false) || view.status == ViewStatus::New)
+    }
+
     fn golden_run_now(&mut self, cx: &mut Context<Self>) {
         let Some(s) = self.backend.studio() else { return };
+        let generation = self.backend.project_generation();
+        let owner = Arc::downgrade(&s);
         self.golden_ui.busy = Some("capturing in Unity…");
         self.golden_ui.message = None;
-        self.run_bg("golden", async move { Ok(s.golden_run_project().await) }, cx, |app, r: anyhow::Result<GoldenRun>| {
+        self.run_bg("golden", async move { Ok(s.golden_run_project().await) }, cx, move |app, r: anyhow::Result<GoldenRun>| {
+            if app.backend.project_generation() != generation
+                || app.backend.studio().is_none_or(|current| !owner.ptr_eq(&Arc::downgrade(&current)))
+            {
+                return;
+            }
             app.golden_ui.busy = None;
             match r {
                 Ok(run) => {
@@ -84,6 +115,45 @@ impl StudioApp {
             }
             app.refresh_golden(true);
         });
+    }
+
+    pub(in crate::app) fn golden_dock_preview(
+        &self,
+        scope: &PreviewScope,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let panel = div().flex().flex_col().gap_1().text_xs();
+        let run = self.backend.studio()
+            .filter(|studio| self.golden_ui.owns(studio, self.backend.project_generation()))
+            .and_then(|_| self.golden_selected());
+        let Some(run) = run else {
+            return panel.text_color(rgb(MUTED)).child("Open Golden tests to choose a recorded run.");
+        };
+
+        let mut panel = panel
+            .child(div().text_color(rgb(TEXT)).child("Recorded captures"))
+            .child(div().text_color(rgb(MUTED)).child(run.summary()));
+        for (index, view) in run.views.iter().enumerate() {
+            let mut row = div().flex().items_center().min_w_0().gap_1()
+                .child(div().flex_1().min_w_0().truncate().child(view.key.clone()))
+                .child(chip(view.status.label(), status_color(view.status)));
+            if view.capture.is_some() {
+                let view = view.clone();
+                let run_id = run.id.clone();
+                let scope = scope.clone();
+                row = row.child(button(("golden-dock-inspect", index), "Inspect", ACCENT)
+                    .on_click(cx.listener(move |app, _, w, cx| {
+                        if scope.current(app, w, cx)
+                            && app.golden_selected().is_some_and(|run| run.id == run_id
+                                && run.views.iter().any(|current| current == &view))
+                        {
+                            app.inspect_golden_view(&run_id, &view, cx);
+                        }
+                    })));
+            }
+            panel = panel.child(row);
+        }
+        panel
     }
 
     fn golden_decide(&mut self, action: &'static str, keys: Vec<String>) {
@@ -205,10 +275,16 @@ impl StudioApp {
                     .child(pane("DIFF (red = changed · teal = edge jitter forgiven · blue = ignored)", v.heatmap.as_ref().map(|h| run.file(&root, h)), "—")),
             )
             .when_some(v.diff.as_ref(), |d, diff| {
-                d.child(div().text_xs().text_color(rgb(TEXT)).child(diff.describe())).child(div().text_xs().text_color(rgb(MUTED)).child(format!(
-                    "{} of {} px differ · max ΔE {:.1} · {} px masked",
-                    diff.changed_pixels, diff.compared_pixels, diff.max_delta_e, diff.masked_pixels
-                )))
+                d.child(div().text_xs().text_color(rgb(TEXT)).child(diff.describe()))
+                    .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+                        "{} of {} px differ · max ΔE {:.1} · {} px masked",
+                        diff.changed_pixels, diff.compared_pixels, diff.max_delta_e, diff.masked_pixels
+                    )))
+                    .when_some(diff.bbox, |d, (x, y, width, height)| {
+                        d.child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+                            "Changed region {width} × {height} px at ({x}, {y})"
+                        )))
+                    })
             })
             .when_some(v.note.clone(), |d, n| d.child(div().text_xs().text_color(rgb(if v.status.blocks(false) { WARN } else { MUTED })).child(n)))
             .when(can_decide, |d| match confirm.as_ref().filter(|(_, k)| *k == keys) {
@@ -350,14 +426,32 @@ impl StudioApp {
 
         let mut grid = vec![];
         let mut detail = None;
+        let mut review_action = None;
         let mut bulk = None;
         if let Some(r) = &run {
             for (i, v) in r.views.iter().enumerate() {
                 grid.push(self.golden_view_card(r, i, v, cx).into_any_element());
             }
-            let sel = self.golden_ui.selected_view.clone().or_else(|| r.views.iter().find(|v| v.status.blocks(false) || v.status == ViewStatus::New).map(|v| v.key.clone()));
-            if let Some(v) = sel.and_then(|k| r.views.iter().find(|v| v.key == k)) {
+            if let Some(v) = self.golden_selected_view(r) {
                 detail = Some(self.golden_detail(r, v, cx));
+                if let Some(scope) = OutputScope::capture(self)
+                    .filter(|_| self.editor_visible() && v.capture.is_some())
+                {
+                    let run_id = r.id.clone();
+                    let view = v.clone();
+                    review_action = Some(
+                        div().flex().flex_wrap().items_center().gap_2()
+                            .child(button("gd-review", "Open in Review beside Scene", ACCENT)
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    if scope.current(app) && app.golden_selected().is_some_and(|run| {
+                                        run.id == run_id && app.golden_selected_view(run) == Some(&view)
+                                    }) {
+                                        app.inspect_golden_view(&run_id, &view, cx);
+                                    }
+                                })))
+                            .child(div().text_xs().text_color(rgb(MUTED)).child(v.key.clone())),
+                    );
+                }
             }
             let changed: Vec<String> = r.views.iter().filter(|v| v.capture.is_some() && matches!(v.status, ViewStatus::Fail | ViewStatus::New | ViewStatus::NeedsApproval)).map(|v| v.key.clone()).collect();
             let picked: Vec<String> = self.golden_ui.picked.iter().cloned().collect();
@@ -446,6 +540,7 @@ impl StudioApp {
                 .when(run_rows.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("No runs yet — Run golden tests, or merge a feature that changes visuals.")))
                 .children(run_rows))
             .child(sections.panel("Compare")
+                .children(review_action)
                 .when_some(run.as_ref(), |d, r| {
                 d.child(section(SharedString::from(format!(
                     "VIEWS — {}{}",

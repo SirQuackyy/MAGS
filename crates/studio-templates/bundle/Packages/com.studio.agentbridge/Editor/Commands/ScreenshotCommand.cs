@@ -128,10 +128,14 @@ namespace Studio.AgentBridge
         {
             try
             {
-                if (!Directory.Exists(BridgePaths.Shots)) return;
-                foreach (string f in Directory.GetFiles(BridgePaths.Shots))
+                var cutoff = DateTime.UtcNow.AddDays(-1);
+                foreach (string directory in new[] { BridgePaths.Shots, BridgePaths.ShaderPreviews })
                 {
-                    if (DateTime.UtcNow - File.GetLastWriteTimeUtc(f) > TimeSpan.FromDays(1)) AtomicFile.TryDelete(f);
+                    if (!Directory.Exists(directory)) continue;
+                    foreach (string file in Directory.EnumerateFiles(directory))
+                    {
+                        if (File.GetLastWriteTimeUtc(file) < cutoff) AtomicFile.TryDelete(file);
+                    }
                 }
             }
             catch (Exception)

@@ -217,6 +217,21 @@ fn mcp_result_text(r: &Value) -> String {
     r.get("structuredContent").map(pretty).unwrap_or_default()
 }
 
+// Some managed tools attach a thumbnail alongside one JSON text block.
+fn mcp_json_result(result: &Value) -> Option<Value> {
+    if let Some(structured) = result.get("structuredContent").filter(|value| !value.is_null()) {
+        return Some(structured.clone());
+    }
+    let mut text = result.get("content")?.as_array()?.iter().filter_map(|part| {
+        (part.get("type")?.as_str()? == "text").then(|| s(part, "text"))
+    });
+    let payload = text.next()?;
+    if text.next().is_some() {
+        return None;
+    }
+    serde_json::from_str(payload).ok()
+}
+
 /// Timeline row for a finished (`item/completed`) `ThreadItem`.
 pub fn describe_item(item: &Value) -> (EventKind, String, String, Option<String>, Option<i64>) {
     let dur = item.get("durationMs").and_then(Value::as_i64);
@@ -288,7 +303,33 @@ pub fn describe_item(item: &Value) -> (EventKind, String, String, Option<String>
                 body.push_str(&format!("\nerror: {}\n", s(e, "message")));
             }
             if let Some(r) = item.get("result").filter(|r| !r.is_null()) {
-                body.push_str(&format!("\nresult:\n{}\n", mcp_result_text(r)));
+                let mut result = mcp_result_text(r);
+                if s(item, "server") == crate::codex::agent::STUDIO_MCP_SERVER
+                    && st.as_deref() == Some("completed")
+                    && item.get("error").is_none_or(Value::is_null)
+                    && r.get("isError").and_then(Value::as_bool) != Some(true)
+                {
+                    let tool = s(item, "tool");
+                    let preview_kind = crate::tool_preview::Kind::for_tool(tool);
+                    if preview_kind.is_some() || matches!(tool, "submit_for_review" | "model_from_image" | "extmodels_import") {
+                        if let Some(payload) = mcp_json_result(r) {
+                            let line = if let Some(kind) = preview_kind {
+                                payload.get("previewReceipt").cloned()
+                                    .and_then(crate::tool_preview::Reference::parse)
+                                    .filter(|r| r.kind() == kind)
+                                    .and_then(|r| r.event_line())
+                            } else {
+                                crate::review::submission::SubmissionLink::from_result(tool, &payload)
+                                    .and_then(|link| link.event_line())
+                            };
+                            if let Some(receipt) = line {
+                                body.insert_str(0, &receipt);
+                                result = pretty(&payload);
+                            }
+                        }
+                    }
+                }
+                body.push_str(&format!("\nresult:\n{result}\n"));
             }
             (EventKind::ToolCall, format!("⚙ {}.{}", s(item, "server"), s(item, "tool")), body, st, dur)
         }
@@ -632,6 +673,30 @@ pub fn turn_diff_range(db: &Db, events: &[TimelineEvent], turn_id: &str) -> Resu
     Ok(Some((parent, head)))
 }
 
+/// Review a finished turn only when its thread and snapshot belong to the selected task.
+pub fn task_turn_diff_range(
+    db: &Db, idea: &str, task: &str, thread: &str, turn: &str,
+) -> Result<Option<(String, String)>> {
+    let bound = db.with(|conn| {
+        conn.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM threads th JOIN turn_commits tc ON tc.thread_id=th.thread_id
+                WHERE th.idea_id=?1 AND th.task_id=?2 AND th.thread_id=?3 AND tc.turn_id=?4
+            )",
+            params![idea, task, thread, turn],
+            |row| row.get::<_, bool>(0),
+        )
+    })?;
+    if !bound {
+        return Ok(None);
+    }
+    let history = events(db, thread)?;
+    if !history.iter().any(|event| event.turn_id.as_deref() == Some(turn) && event.is_turn_end()) {
+        return Ok(None);
+    }
+    turn_diff_range(db, &history, turn)
+}
+
 /// Short transcript of a thread through `through_turn`, newest kept when it must be cut — seeds
 /// a fresh thread when `thread/fork` is unavailable.
 pub fn seed_summary(events: &[TimelineEvent], through_turn: &str, max_chars: usize) -> String {
@@ -814,8 +879,101 @@ impl crate::engine::Studio {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn submission_receipt_is_bound_to_successful_managed_tools_and_survives_truncation() {
+        use crate::review::submission::SubmissionLink;
+        let report = serde_json::json!({
+            "queued": true, "reviewItemId": 29,
+            "submissionReceipt": {"id": 29, "revision": 2, "sha256": "a".repeat(64)},
+            "report": "fixture ".repeat(4000)
+        });
+        let tool = |name: &str, payload: serde_json::Value| serde_json::json!({
+            "type":"mcpToolCall", "status":"completed",
+            "server":crate::codex::agent::STUDIO_MCP_SERVER, "tool":name,
+            "arguments":{"private":"example"}, "result":{"structuredContent":payload}
+        });
+        for mut item in [
+            tool("submit_for_review", report.clone()),
+            tool("model_from_image", serde_json::json!({"review":report})),
+            tool("extmodels_import", serde_json::json!({"review":report})),
+        ] {
+            let (body, truncated) = cap_body(&describe_item(&item).2, BODY_CAP);
+            assert!(truncated && SubmissionLink::in_event(&body).is_some());
+            item["result"]["isError"] = serde_json::json!(true);
+            assert!(SubmissionLink::in_event(&describe_item(&item).2).is_none());
+        }
+        for item in [
+            tool("unity_console", report.clone()),
+            tool("model_from_image", report.clone()),
+            tool("submit_for_review", serde_json::json!({"queued":true,"reviewItemId":29})),
+        ] {
+            assert!(SubmissionLink::in_event(&describe_item(&item).2).is_none());
+        }
+    }
+
+    #[test]
+    fn model_receipt_and_report_survive_a_thumbnail_in_the_same_response() {
+        let report = json!({"review": {
+            "queued": true, "reviewItemId": 29,
+            "submissionReceipt": {"id": 29, "revision": 2, "sha256": "a".repeat(64)}
+        }});
+        let mut item = json!({
+            "type": "mcpToolCall", "status": "completed",
+            "server": crate::codex::agent::STUDIO_MCP_SERVER, "tool": "extmodels_import",
+            "result": {"content": [
+                {"type": "text", "text": report.to_string()},
+                {"type": "image", "mimeType": "image/png", "data": "fixture_image_bytes"}
+            ], "isError": false}
+        });
+        let body = describe_item(&item).2;
+        assert!(crate::review::submission::SubmissionLink::in_event(&body).is_some());
+        assert_eq!(serde_json::from_str::<Value>(body.split_once("\nresult:\n").unwrap().1).unwrap(), report);
+        assert!(!body.contains("fixture_image_bytes"));
+        item["result"]["content"].as_array_mut().unwrap().push(
+            json!({"type": "text", "text": "a second and ambiguous text block"})
+        );
+        assert!(crate::review::submission::SubmissionLink::in_event(&describe_item(&item).2).is_none());
+    }
+
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn generated_image_receipt_survives_thumbnail_and_only_accepts_successful_image_calls() {
+        use crate::tool_preview::{Kind, Reference};
+        let receipt = json!({
+            "kind": Kind::ImageGenerate,
+            "effect": "generated-images",
+            "capture": "capture-1",
+            "sha256": "a".repeat(64)
+        });
+        let output = json!({"previewReceipt": receipt, "description": "fixture ".repeat(4000)});
+        let item = json!({
+            "type": "mcpToolCall", "status": "completed",
+            "server": crate::codex::agent::STUDIO_MCP_SERVER, "tool": "image_generate",
+            "result": {"content": [
+                {"type": "text", "text": output.to_string()},
+                {"type": "image", "mimeType": "image/png", "data": "fixture_thumbnail"}
+            ]}
+        });
+        let body = describe_item(&item).2;
+        assert!(!body.contains("fixture_thumbnail"));
+        let (body, truncated) = cap_body(&body, BODY_CAP);
+        assert!(truncated);
+        assert_eq!(Reference::in_event(&body).unwrap(), Reference::parse(receipt).unwrap());
+        for (path, value) in [
+            ("/tool", json!("level_generate")),
+            ("/server", json!("other-server")),
+            ("/status", json!("failed")),
+        ] {
+            let mut rejected = item.clone();
+            *rejected.pointer_mut(path).unwrap() = value;
+            assert!(Reference::in_event(&describe_item(&rejected).2).is_none());
+        }
+        let mut failed = item;
+        failed["result"]["isError"] = json!(true);
+        assert!(Reference::in_event(&describe_item(&failed).2).is_none());
+    }
 
     fn note(rec: &mut Recorder, m: &str, p: Value) {
         rec.on_notification(m, &p);
@@ -952,6 +1110,16 @@ mod tests {
         assert_eq!(turn_diff_range(&db, &ev, "u2").unwrap(), Some((c1.clone(), c2)));
         assert_eq!(turn_diff_range(&db, &ev, "u1").unwrap(), Some((head0, c1)));
         assert_eq!(turn_diff_range(&db, &ev, "nope").unwrap(), None);
+        db.record_thread("t1", Some("idea"), Some("task"), Role::UnitySystems, root, None).unwrap();
+        assert_eq!(task_turn_diff_range(&db, "idea", "task", "t1", "u2").unwrap(),
+            Some((turn_commit(&db, "u1").unwrap().unwrap().0, turn_commit(&db, "u2").unwrap().unwrap().0)));
+        assert!(task_turn_diff_range(&db, "idea", "sibling", "t1", "u2").unwrap().is_none());
+        assert!(task_turn_diff_range(&db, "other-idea", "task", "t1", "u2").unwrap().is_none());
+        assert!(task_turn_diff_range(&db, "idea", "task", "other-thread", "u2").unwrap().is_none());
+        snapshot_turn(&db, root, Some("t1"), "unfinished").unwrap();
+        assert!(task_turn_diff_range(&db, "idea", "task", "t1", "unfinished").unwrap().is_none());
+        record_turn_commit(&db, "u2", Some("other-thread"), root, &turn_commit(&db, "u2").unwrap().unwrap().0).unwrap();
+        assert!(task_turn_diff_range(&db, "idea", "task", "t1", "u2").unwrap().is_none());
         assert_eq!(turn_ref("a/b:c"), "refs/studio-turns/a_b_c");
     }
 

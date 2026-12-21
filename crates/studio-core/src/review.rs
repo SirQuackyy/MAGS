@@ -1,12 +1,28 @@
 //! Tier-2 per-asset review gate: accept & import, reject, send back.
 
+pub mod forge;
+pub mod unity_comparison;
+pub mod submission;
+pub mod resources;
+pub(crate) mod blobs;
+mod import;
+pub use import::{ImportFailure, ImportReceipt};
+pub(crate) use import::{cleanup as cleanup_import, commit_new};
+pub use import::recovery::{recover_receipt, Recovery};
+pub(crate) use import::recovery::{require_clear, require_clear_root};
+mod plan;
+pub use plan::{import_plan, ImportChange, ImportPlan, ImporterPlan};
+
 use crate::blueprint::AssetKind;
 use crate::db::{Db, ReviewItem, ReviewStatus};
 use crate::guard::resolve_in_root;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+
+pub const QUEUE_TOAST_TITLE: &str = "Assets awaiting review";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "kebab-case")]
@@ -17,23 +33,155 @@ pub enum ReviewDecision {
 }
 
 pub fn sha256_file(p: &Path) -> Result<String> {
-    let mut file=std::fs::File::open(p).with_context(||format!("reading {}",p.display()))?;
-    let mut hasher=sha2::Sha256::new();
-    let mut buf=[0u8;64*1024];
+    let mut file = std::fs::File::open(p).with_context(|| format!("opening {}", p.display()))?;
+    let mut hash = sha2::Sha256::new();
+    let mut buf = [0; 65536];
     loop {
-        let n=std::io::Read::read(&mut file,&mut buf)?;
-        if n==0{break;}
-        hasher.update(&buf[..n]);
+        let n = std::io::Read::read(&mut file, &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
     }
-    Ok(hasher.finalize().iter().map(|b|format!("{b:02x}")).collect())
+    Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Files moved alongside the primary output. Paths are single filenames in its directory.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IncludedFile {
+    pub name: String,
+    pub sha256: String,
+    pub bytes: u64,
+}
+
+pub const IMPORT_FILES: &str = "studioImportFilesV1";
+const EXCLUDE_ALTERNATE_MODELS: &str = "studioExcludeAlternateModelFormats";
+
+fn mesh_file(path: &str) -> bool {
+    matches!(AssetKind::from_path(path), Some(AssetKind::Model | AssetKind::Animation))
+}
+
+fn adjacent(src: &Path, exclude_alternate_models: bool, declared: &[String]) -> Result<Vec<IncludedFile>> {
+    let stem = src.file_stem().and_then(|s| s.to_str()).context("invalid submission name")?;
+    let primary = src.file_name().and_then(|name| name.to_str()).context("invalid submission name")?;
+    let dir = src.parent().context("missing staging directory")?;
+    let linked_importers: BTreeSet<_> = declared.iter().map(|name| format!("{name}.meta")).collect();
+    let mut required: BTreeSet<_> = declared.iter().map(String::as_str).collect();
+    let mut names = BTreeSet::from([primary.to_lowercase()]);
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path == src {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let required_link = required.remove(name);
+        let linked_importer = linked_importers.contains(name);
+        if !required_link && !linked_importer {
+            if entry.file_type()?.is_dir()
+                || !(name.starts_with(&format!("{stem}.")) || name.starts_with(&format!("{stem}_")))
+            {
+                continue;
+            }
+            if exclude_alternate_models && path.file_stem() == src.file_stem() && mesh_file(name) {
+                continue;
+            }
+            if matches!(path.extension().and_then(|e| e.to_str()), Some("json" | "png"))
+                && name.contains(".preview")
+            {
+                continue;
+            }
+        }
+        if !entry.file_type()?.is_file() || name.contains(['/', '\\']) || !names.insert(name.to_lowercase()) {
+            bail!("invalid or ambiguous included asset: {name}");
+        }
+        files.push(IncludedFile { name: name.into(), bytes: entry.metadata()?.len(), sha256: sha256_file(&path)? });
+    }
+    if let Some(name) = required.first() {
+        bail!("missing glTF resource: {name}");
+    }
+    files.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(files)
+}
+
+// Derive the list in the trusted submission path. Never accept a caller's list.
+pub(crate) fn submission_report(root: &Path, rel: &str, report: &serde_json::Value) -> Result<serde_json::Value> {
+    let mut report = report.clone();
+    if let Some(obj) = report.as_object_mut() {
+        obj.remove(IMPORT_FILES);
+        obj.remove(EXCLUDE_ALTERNATE_MODELS);
+    }
+    let atlas: Option<IncludedFile> = report.get("recordedSpriteAtlas")
+        .cloned().map(serde_json::from_value).transpose()?;
+    let (src, _) = resolve_in_root(root, rel)?;
+    // Some history-only records have no local source. They cannot be imported without verification.
+    if src.try_exists()? {
+        if !src.symlink_metadata()?.is_file() {
+            bail!("invalid staged asset");
+        }
+        let exclude_alternate_models = mesh_file(rel);
+        let files = adjacent(&src, exclude_alternate_models, &resources::submission_siblings(&src)?)?;
+        if atlas.as_ref().is_some_and(|atlas| !files.contains(atlas)) {
+            bail!("Recorded atlas manifest changed before review");
+        }
+        if exclude_alternate_models || !files.is_empty() {
+            let report = report.as_object_mut().context("missing review report")?;
+            if exclude_alternate_models {
+                report.insert(EXCLUDE_ALTERNATE_MODELS.to_owned(), serde_json::Value::Bool(true));
+            }
+            if !files.is_empty() {
+                report.insert(IMPORT_FILES.to_owned(), serde_json::to_value(files)?);
+            }
+        }
+    } else if atlas.is_some() {
+        bail!("Recorded atlas is missing");
+    }
+    Ok(report)
+}
+
+pub fn included_files(item: &ReviewItem) -> Result<Vec<IncludedFile>> {
+    let Some(value) = item.auto_report.get(IMPORT_FILES) else {
+        return Ok(Vec::new());
+    };
+    let files: Vec<IncludedFile> = serde_json::from_value(value.clone())?;
+    for f in &files {
+        if f.name.contains(['/', '\\']) || !matches!(Path::new(&f.name).components().next(), Some(std::path::Component::Normal(_))) {
+            bail!("invalid included file name");
+        }
+    }
+    Ok(files)
+}
+
+pub fn verify_included_files(item: &ReviewItem) -> Result<Vec<IncludedFile>> {
+    let (src, _) = resolve_in_root(&item.worktree, &item.path)?;
+    let expected = included_files(item)?;
+    let exclude_alternate_models =
+        item.auto_report.get(EXCLUDE_ALTERNATE_MODELS) == Some(&serde_json::Value::Bool(true));
+    if adjacent(&src, exclude_alternate_models, &resources::submission_siblings(&src)?)? != expected {
+        bail!("included files changed or lack review hashes, request a new submission");
+    }
+    Ok(expected)
+}
+
+fn verified_pending(db: &Db, id: i64) -> Result<(ReviewItem, PathBuf, Vec<IncludedFile>)> {
+    let item = db.review_item(id)?.context("review item not found")?;
+    if item.status != ReviewStatus::Pending {
+        bail!("review is no longer pending");
+    }
+    let (src, _) = resolve_in_root(&item.worktree, &item.path)?;
+    if !src.symlink_metadata()?.is_file() || sha256_file(&src)? != item.sha256 {
+        bail!("staged file changed after submission, request a new submission");
+    }
+    let files = verify_included_files(&item)?;
+    Ok((item, src, files))
 }
 
 /// Destination under `Assets/_Project/<kind>/<idea>/…` for a staged path.
 pub fn destination_for(kind: AssetKind, idea: &str, staged_rel: &str) -> Result<String> {
     let prefix = format!("_Staging/{idea}/{}/", kind.staging_dir());
-    let tail = staged_rel
-        .strip_prefix(&prefix)
-        .with_context(|| format!("`{staged_rel}` is not under `{prefix}`"))?;
+    let tail = staged_rel.strip_prefix(&prefix).with_context(|| format!("`{staged_rel}` is not under `{prefix}`"))?;
     if tail.split('/').any(|c| c == ".." || c.is_empty()) {
         bail!("invalid staged path `{staged_rel}`");
     }
@@ -44,64 +192,32 @@ pub fn destination_for(kind: AssetKind, idea: &str, staged_rel: &str) -> Result<
 /// commit it on the role branch. Unity imports it on its next refresh (the
 /// engine also asks a live Editor to `asset_refresh`).
 pub fn accept(db: &Db, id: i64) -> Result<(ReviewItem, String)> {
-    db.import_pending(id, |item| import(item, id))
+    accept_inner(db, id, None)
 }
 
-fn import(item: &ReviewItem, id:i64) -> Result<String> {
-    let (src, _) = resolve_in_root(&item.worktree, &item.path)?;
-    if !src.is_file() {
-        bail!("staged file {} is missing", src.display());
-    }
-    if sha256_file(&src)? != item.sha256 {
-        bail!("staged file changed after submission; ask the agent to resubmit");
-    }
+/// Bind the desktop decision to the role worktree contents shown in Review.
+pub fn accept_compared(db: &Db, id: i64, expected: &ImportPlan) -> Result<(ReviewItem, String)> {
+    accept_inner(db, id, Some(expected))
+}
+
+fn accept_inner(db: &Db, id: i64, expected: Option<&ImportPlan>) -> Result<(ReviewItem, String)> {
+    let (item, _, files) = verified_pending(db, id)?;
     let dest_rel = destination_for(item.kind, &item.idea_id, &item.path)?;
-    let (dest, _) = resolve_in_root(&item.worktree, &dest_rel)?;
-    std::fs::create_dir_all(dest.parent().unwrap())?;
-    move_file(&src, &dest)?;
-    // sidecar files staged next to the asset (e.g. .uss for .uxml, textures for .fbx) travel with it
-    for sidecar in sidecars(&src) {
-        if let Some(name) = sidecar.file_name() {
-            let _ = move_file(&sidecar, &dest.parent().unwrap().join(name));
-        }
-    }
-    // Deterministic GUIDs: every worktree that later imports this asset agrees on its ID.
-    crate::unity_meta::ensure_meta_files(&item.worktree)?;
-    crate::worktree::commit_all(&item.worktree, &format!("Accept {} for {} (review #{id})", dest_rel, item.idea_id))?;
-    Ok(dest_rel)
-}
-
-pub(crate) fn sidecars(src: &Path) -> Vec<PathBuf> {
-    let Some(stem) = src.file_stem().and_then(|s| s.to_str()) else { return vec![] };
-    let Some(dir) = src.parent() else { return vec![] };
-    std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p != src && p.is_file())
-        .filter(|p| {
-            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            name.starts_with(&format!("{stem}.")) || name.starts_with(&format!("{stem}_"))
-        })
-        .filter(|p| !matches!(p.extension().and_then(|e| e.to_str()), Some("json") | Some("png") if p.to_string_lossy().contains(".preview")))
-        .collect()
-}
-
-fn move_file(src: &Path, dst: &Path) -> Result<()> {
-    if std::fs::rename(src, dst).is_err() {
-        std::fs::copy(src, dst)?;
-        std::fs::remove_file(src)?;
-    }
-    Ok(())
+    db.import_pending(&item, &dest_rel, None,
+        || import::commit(&item, expected),
+        |dir| import::cleanup(&item, &files, dir),
+    )?;
+    Ok((db.review_item(id)?.context("review item not found")?, dest_rel))
 }
 
 pub fn reject(db: &Db, id: i64, reason: &str) -> Result<ReviewItem> {
+    require_clear(&verified_pending(db, id)?.0)?;
     db.decide_review(id, ReviewStatus::Rejected, Some(reason), None)?;
     db.review_item(id)?.context("review item not found")
 }
 
 pub fn send_back(db: &Db, id: i64, feedback: &str) -> Result<ReviewItem> {
+    require_clear(&verified_pending(db, id)?.0)?;
     db.decide_review(id, ReviewStatus::SentBack, Some(feedback), None)?;
     db.review_item(id)?.context("review item not found")
 }
@@ -150,7 +266,19 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         let sha = sha256_file(&wt.join(&staged)).unwrap();
         let id = db
-            .insert_review_item(idea, Some("crate"), AssetKind::Model, Role::Modeling3d, wt, &staged, &serde_json::json!({"triangles": 900}), true, "", &[], &sha)
+            .insert_review_item(
+                idea,
+                Some("crate"),
+                AssetKind::Model,
+                Role::Modeling3d,
+                wt,
+                &staged,
+                &serde_json::json!({"triangles": 900}),
+                true,
+                "",
+                &[],
+                &sha,
+            )
             .unwrap();
         let (item, dest) = accept(&db, id).unwrap();
         assert_eq!(dest, "Assets/_Project/Art/Models/idea-0003-crate/props/crate.glb");
@@ -163,6 +291,193 @@ mod tests {
         assert!(db.accepted_assets(idea).unwrap().contains("crate"));
         assert!(accept(&db, id).is_err(), "double accept rejected");
         assert!(feedback_prompt(&item, "less shiny").contains("less shiny"));
+    }
+
+    #[test]
+    fn review_set_survives_restart_and_only_the_corrected_revision_can_be_imported() {
+        let repo = crate::worktree::tests::init_repo();
+        let wt = repo.path();
+        let data = tempfile::tempdir().unwrap();
+        let db_path = data.path().join("review.sqlite");
+        let staged = "_Staging/pier/models/lamp.glb";
+        let main = wt.join(staged);
+        let side = main.with_file_name("lamp_emission.png");
+        let extra = main.with_file_name("lamp_glass.png");
+        let dest = wt.join("Assets/_Project/Art/Models/pier/lamp.glb");
+        std::fs::create_dir_all(main.parent().unwrap()).unwrap();
+        std::fs::write(&main, b"draft").unwrap();
+        std::fs::write(&side, b"orange").unwrap();
+        let submit = |db: &Db| {
+            db.insert_review_item(
+                "pier",
+                Some("lamp"),
+                AssetKind::Model,
+                Role::Modeling3d,
+                wt,
+                staged,
+                &serde_json::json!({"studioImportFilesV1":[]}),
+                true,
+                "",
+                &[],
+                &sha256_file(&main).unwrap(),
+            )
+            .unwrap()
+        };
+        let db = Db::open(&db_path).unwrap();
+        let first = submit(&db);
+        assert_eq!(send_back(&db, first, "soften the glass").unwrap().status, ReviewStatus::SentBack);
+        std::fs::write(&main, b"corrected").unwrap();
+        let id = submit(&db);
+        drop(db);
+        let db = Db::open(&db_path).unwrap();
+        let row = db.review_item(id).unwrap().unwrap();
+        assert_eq!(row.revision, 2);
+        assert_eq!(included_files(&row).unwrap()[0].name, "lamp_emission.png");
+        assert!(accept(&db, first).is_err());
+        assert!(db.decide_review(first, ReviewStatus::Pending, None, None).is_err());
+        assert!(reject(&db, first, "old").is_err());
+        std::fs::write(&side, b"violet").unwrap();
+        assert!(accept(&db, id).is_err());
+        assert!(reject(&db, id, "wrong revision").is_err());
+        std::fs::remove_file(&side).unwrap();
+        assert!(accept(&db, id).is_err());
+        std::fs::write(&side, b"orange").unwrap();
+        std::fs::write(&extra, b"unreviewed").unwrap();
+        assert!(accept(&db, id).is_err());
+        std::fs::remove_file(&extra).unwrap();
+        std::fs::write(&main, b"new main").unwrap();
+        assert!(accept(&db, id).is_err());
+        assert!(main.exists() && side.exists() && !dest.exists());
+        assert!(db.accepted_assets("pier").unwrap().is_empty());
+        std::fs::write(&main, b"corrected").unwrap();
+        std::fs::write(wt.join("other.txt"), b"another change").unwrap();
+        crate::worktree::git(wt, &["add", "other.txt"]).unwrap();
+        let mut legacy = row.clone();
+        legacy.auto_report = serde_json::json!({});
+        assert!(verify_included_files(&legacy).is_err());
+        let mut malformed = row.clone();
+        malformed.auto_report[IMPORT_FILES][0]["name"] = serde_json::json!("../outside.png");
+        assert!(included_files(&malformed).is_err());
+        let mut handles = vec![];
+        for _ in 0..2 {
+            let peer = Db::open(&db_path).unwrap();
+            handles.push(std::thread::spawn(move || accept(&peer, id).is_ok()));
+        }
+        assert_eq!(handles.into_iter().map(|h| h.join().unwrap()).filter(|b| *b).count(), 1);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"corrected");
+        assert_eq!(std::fs::read(dest.with_file_name("lamp_emission.png")).unwrap(), b"orange");
+        assert_eq!(db.review_item(id).unwrap().unwrap().status, ReviewStatus::Imported);
+        assert!(db.accepted_assets("pier").unwrap().contains("lamp"));
+        assert!(accept(&db, id).is_err());
+        assert_eq!(crate::worktree::git(wt, &["diff", "--cached", "--name-only"]).unwrap().trim(), "other.txt");
+        let committed = crate::worktree::git(wt, &["show", "--pretty=", "--name-only", "HEAD"]).unwrap();
+        assert!(committed.contains("lamp.glb") && committed.contains("lamp_emission.png") && !committed.contains("other.txt"));
+    }
+
+    #[test]
+    fn alternate_model_exports_stay_staged_while_companions_import() {
+        let repo = crate::worktree::tests::init_repo();
+        let root = repo.path();
+        let rel = "_Staging/pier/models/lamp.fbx";
+        let primary = root.join(rel);
+        let parent = primary.parent().unwrap();
+        std::fs::create_dir_all(parent).unwrap();
+        for name in ["lamp.fbx", "lamp.glb", "lamp.license.json", "lamp_lod1.fbx"] {
+            std::fs::write(parent.join(name), name.as_bytes()).unwrap();
+        }
+        let db = Db::open(&root.join("review.sqlite")).unwrap();
+        let id = db.insert_review_item(
+            "pier", None, AssetKind::Model, Role::Modeling3d, root, rel,
+            &serde_json::json!({(EXCLUDE_ALTERNATE_MODELS): false}), true, "", &[],
+            &sha256_file(&primary).unwrap(),
+        ).unwrap();
+        let pending = db.review_item(id).unwrap().unwrap();
+        let names = |item: &ReviewItem| -> Vec<String> {
+            verify_included_files(item).unwrap().into_iter().map(|f| f.name).collect()
+        };
+        assert_eq!(names(&pending), ["lamp.license.json", "lamp_lod1.fbx"]);
+
+        let mut legacy = pending.clone();
+        legacy.auto_report = serde_json::json!({(IMPORT_FILES): adjacent(&primary, false, &[]).unwrap()});
+        assert_eq!(names(&legacy), ["lamp.glb", "lamp.license.json", "lamp_lod1.fbx"]);
+
+        std::fs::write(parent.join("lamp.glb"), b"changed alternate export").unwrap();
+        assert!(verify_included_files(&legacy).is_err());
+        let (accepted, _) = accept(&db, id).unwrap();
+        let destination = root.join(accepted.destination.unwrap());
+        let destination = destination.parent().unwrap();
+        assert!(!destination.join("lamp.glb").exists());
+        assert_eq!(std::fs::read(parent.join("lamp.glb")).unwrap(), b"changed alternate export");
+        assert!(destination.join("lamp.license.json").is_file());
+        assert!(destination.join("lamp_lod1.fbx").is_file());
+    }
+
+    #[test]
+    fn gltf_review_commits_declared_siblings_with_unrelated_names() -> Result<()> {
+        let repo = crate::worktree::tests::init_repo();
+        let root = repo.path();
+        let relative = "_Staging/pier/models/Crate.gltf";
+        let model = root.join(relative);
+        let buffer = model.with_file_name("Geometry Data.bin");
+        let image = model.with_file_name("Paint.png");
+        let meta = model.with_file_name("Paint.png.meta");
+        let unrelated = model.with_file_name("Unused.png");
+        std::fs::create_dir_all(model.parent().unwrap())?;
+        std::fs::write(&model, br#"{"asset":{"version":"2.0"},"buffers":[{"uri":"Geometry%20Data.bin","byteLength":4}],"images":[{"uri":"Paint.png"}]}"#)?;
+        std::fs::write(&buffer, b"mesh")?;
+        std::fs::write(&image, b"skin")?;
+        std::fs::write(&meta, b"importer")?;
+        std::fs::write(&unrelated, b"unused")?;
+        let db = Db::open_in_memory()?;
+        let id = db.insert_review_item(
+            "pier", None, AssetKind::Model, Role::Modeling3d, root, relative,
+            &serde_json::json!({(IMPORT_FILES): []}), true, "", &[],
+            &sha256_file(&model)?,
+        )?;
+        let row = db.review_item(id)?.unwrap();
+        let names: Vec<_> = verify_included_files(&row)?.into_iter().map(|f| f.name).collect();
+        assert_eq!(names, ["Geometry Data.bin", "Paint.png", "Paint.png.meta"]);
+        let mut prior_manifest = row.clone();
+        prior_manifest.auto_report.as_object_mut().unwrap().remove(IMPORT_FILES);
+        assert!(verify_included_files(&prior_manifest).is_err());
+
+        std::fs::write(&buffer, b"swap")?;
+        assert!(accept(&db, id).is_err());
+        std::fs::write(&buffer, b"mesh")?;
+        std::fs::remove_file(&image)?;
+        assert!(accept(&db, id).is_err());
+        std::fs::write(&image, b"skin")?;
+        let plan = import_plan(&row)?;
+        let (imported, destination) = accept_compared(&db, id, &plan)?;
+        assert_eq!(imported.status, ReviewStatus::Imported);
+        let imported_dir = root.join(destination);
+        for (name, expected) in [("Geometry Data.bin", b"mesh".as_slice()), ("Paint.png", b"skin"), ("Paint.png.meta", b"importer")] {
+            assert_eq!(std::fs::read(imported_dir.with_file_name(name))?, expected);
+        }
+        let changed = crate::worktree::git(root, &["show", "--format=", "--name-only", "HEAD"])?;
+        assert!(changed.contains("Geometry Data.bin") && changed.contains("Paint.png"));
+        assert!(!changed.contains("Unused.png"));
+        assert!(unrelated.is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn gltf_submission_refuses_missing_nested_and_aliased_resources() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let model = project.path().join("Crate.gltf");
+        for uri in ["Missing.bin", "Nested/Geometry.bin", "Crate.gltf", "crate.gltf", "../Geometry.bin"] {
+            std::fs::write(&model, serde_json::to_vec(&serde_json::json!({
+                "asset":{"version":"2.0"},"buffers":[{"uri":uri,"byteLength":4}]
+            }))?)?;
+            assert!(resources::submission_siblings(&model).is_err(), "{uri}");
+        }
+        #[cfg(unix)]
+        {
+            std::fs::write(&model, br#"{"asset":{"version":"2.0"},"buffers":[{"uri":"Linked.bin","byteLength":4}]}"#)?;
+            std::os::unix::fs::symlink("Crate.gltf", model.with_file_name("Linked.bin"))?;
+            assert!(resources::submission_siblings(&model).is_err());
+        }
+        Ok(())
     }
 
     #[test]

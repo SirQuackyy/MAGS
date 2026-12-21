@@ -195,9 +195,13 @@ struct Transport {
         Bundle.main.object(forInfoDictionaryKey:"MAGSAPNSEnvironment") as? String
     }
     #endif
+    #if DEBUG && targetEnvironment(simulator) && MAGS_MERGE_FIXTURE
+    var send:(URLRequest) async throws -> (Data,URLResponse) = { _ in throw Issue.account }
+    #else
     var send:(URLRequest) async throws -> (Data,URLResponse) = { try await NoRedirect.session.data(for:$0) }
-    private func request(_ path:String, body:Data? = nil, method:String = "GET", binary:Bool = false,
-                         isDecision:Bool = false,trace:CompanionTrace=CompanionTrace()) async throws -> Data {
+    #endif
+    private func request(_ path:String, body:Data? = nil, method:String = "GET", binary:Bool = false,isDecision:Bool = false,
+                         trace:CompanionTrace=CompanionTrace(),authorize:(@MainActor () -> Bool)? = nil) async throws -> Data {
         _ = try profile.checked()
         guard !token.isEmpty, let url=URL(string:profile.api+"/v1/projects/"+profile.projectID+"/"+path) else { throw Issue.invalid }
         var req=URLRequest(url:url, cachePolicy:.reloadIgnoringLocalCacheData, timeoutInterval:30)
@@ -214,6 +218,9 @@ struct Transport {
         try Task.checkCancellation()
         try await DailyLimit.shared.check(profile.api)
         try Task.checkCancellation()
+        // Validate a still-live recovery review only after the last suspension
+        // and all local request checks. Do not reserve a ticket on quota denial.
+        if let authorize, !(await authorize()) { throw Issue.stale }
         let (data,response)=try await send(req)
         guard let res=response as? HTTPURLResponse, res.url==url else { throw Issue.invalid }
         if res.statusCode==429, url.host?.hasSuffix(".workers.dev")==true,
@@ -741,7 +748,8 @@ extension Transport {
 
     func runOnDesktop(_ device: DesktopDevice,in space:Workspace,id:UUID,prompt:String?=nil,source:Job?=nil,
                       approve:DesktopActivity.Run?=nil,decision:DesktopDecision = .approve,
-                      feedback:String="",tool:DesktopDevice.ToolPrompt?=nil,asset:MacAsset?=nil,merge:MacMerge?=nil,reviewed:Data?=nil) async throws -> DesktopDevice.Receipt {
+                      feedback:String="",tool:DesktopDevice.ToolPrompt?=nil,asset:MacAsset?=nil,merge:MacMerge?=nil,reviewed:Data?=nil,
+                      authorize:(@MainActor () -> Bool)? = nil) async throws -> DesktopDevice.Receipt {
         guard space.scope.isRef,device.ready,let session=device.session,UUID(uuidString:session) != nil,
               UUID(uuidString:device.feed)?.uuidString.lowercased()==device.feed else { throw Issue.stale }
         var payload=["session":session,"id":id.uuidString.lowercased()]
@@ -751,7 +759,7 @@ extension Transport {
             payload["source"]=source.id
         }
         if let merge {
-            guard decision == .merge,device.supportsReview,device.merges?.items.contains(merge)==true,
+            guard decision == .merge,device.supportsReview,device.merges?.valid==true,device.merges?.items.contains(merge)==true,
                   tool==nil,asset==nil,approve==nil,prompt==nil,feedback.isEmpty,let reviewed else{throw Issue.stale}
             _=try merge.verified(reviewed)
             payload["op"]=decision.rawValue
@@ -790,7 +798,7 @@ extension Transport {
             payload["prompt"]=text
         } else { throw Issue.invalid }
         let trace=intents.trace(id.uuidString,scope:space.scope,target:device.feed)
-        let data=try await request("desktop-requests/"+space.scope+"/"+device.feed,body:try JSONEncoder().encode(payload),method:"POST",trace:trace)
+        let data=try await request("desktop-requests/"+space.scope+"/"+device.feed,body:try JSONEncoder().encode(payload),method:"POST",trace:trace,authorize:authorize)
         let receipt=try JSONDecoder().decode(DesktopDevice.Receipt.self,from:data)
         guard receipt.id==payload["id"],receipt.op==payload["op"],["queued","started","failed","expired","stale"].contains(receipt.state)
             else { throw Issue.invalid }
@@ -1037,8 +1045,10 @@ extension Transport {
 }
 
 extension Transport {
-    func requestRepair(_ op:String,offer:RepairOffer,owner:DesktopDevice,target:DesktopDevice,in space:Workspace,ticket:UUID,feedback:String="")async throws->DesktopDevice.Receipt{
-        guard RepairOffer.ops.contains(op),space.scope.isRef,owner.ready,owner.repairs?.contains(offer)==true,
+    func requestRepair(_ op:String,offer:RepairOffer,owner:DesktopDevice,target:DesktopDevice,in space:Workspace,ticket:UUID,feedback:String="",
+                       authorize:(@MainActor () -> Bool)? = nil)async throws->DesktopDevice.Receipt{
+        guard RepairOffer.ops.contains(op),space.scope.isRef,owner.ready,owner.repairs?.filter({$0.id==offer.id})==[offer],
+              op=="repair-consult" || (target.session==owner.session && target.repairs?.filter({$0.id==offer.id})==[offer]),
               offer.valid,!offer.busy,!["advice","passed"].contains(offer.stage),target.ready,target.repairs != nil,
               let session=target.session,(target.feed != owner.feed)==(op=="repair-consult"),
               (op != "repair-apply" || offer.stage=="review") else{throw Issue.stale}
@@ -1059,7 +1069,7 @@ extension Transport {
             payload["prompt"]=feedback
         }
         let trace=intents.trace(id,scope:space.scope,target:target.feed)
-        let bytes=try await request("desktop-requests/"+space.scope+"/"+target.feed,body:JSONEncoder().encode(payload),method:"POST",trace:trace)
+        let bytes=try await request("desktop-requests/"+space.scope+"/"+target.feed,body:JSONEncoder().encode(payload),method:"POST",trace:trace,authorize:authorize)
         let receipt=try JSONDecoder().decode(DesktopDevice.Receipt.self,from:bytes)
         guard receipt.valid,receipt.op==op,receipt.id==id else{throw Issue.invalid}
         return receipt

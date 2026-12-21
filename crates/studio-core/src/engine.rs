@@ -32,12 +32,14 @@ use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::sync::{watch, Notify, Semaphore};
 
 /// Multi-target builds, publishing and GitHub issue sync (the Ship tab).
 pub mod ship;
+#[cfg(test)]
+mod asset_dispatch_tests;
 mod budget_enforce;
 mod recovery;
 mod resource_wait;
@@ -48,6 +50,7 @@ mod cloud_dispatch;
 pub use cloud_dispatch::{RegistrationPolicy, WorkflowRegistration, WorkflowRegistrar};
 pub use cloud_dispatch::{DispatchAuthorizer, DispatchError, DispatchIntent, DispatchSettlement, DurableDispatch, ReviewRepairAdoption, ReviewRepairAdopter};
 mod parallel_tasks;
+pub mod recorded_sprite;
 mod evidence;
 mod qa_hold;
 mod followup;
@@ -57,6 +60,9 @@ mod verification;
 pub use verification::{candidate_environment, fetch_hosted_candidate, run_hosted_candidate, CandidateEvidence, CandidateLease, HostedCandidate};
 pub use verification::{HostedSession, VerifierKey, VerifierScope};
 pub(crate) mod manifest;
+pub use verification::QuickCompileHistory;
+#[cfg(all(not(test), debug_assertions, feature = "quick-compile-lab"))]
+pub use verification::{start_active_quick_review, ActiveQuickReview};
 mod planning;
 mod pause;
 /// In-Editor chat (Unity Agent Studio window ⇄ studio) over the `Library/AgentBridge/chat/` mailbox.
@@ -87,7 +93,11 @@ pub mod ui_flow;
 mod agent_jobs;
 mod phone_merge;
 mod phone_message;
+mod rewind_review;
 mod merge_checks;
+mod checked_merge;
+mod checked_discard;
+pub use checked_merge::{CheckedMerge, CheckedRun};
 mod merge_repair;
 pub use merge_repair::RepairView;
 mod companion_reports;
@@ -111,6 +121,7 @@ enum QuickIntake {
 
 type SessionKey = (String, Role);
 type SharedSession = Arc<tokio::sync::Mutex<AgentSession>>;
+type SettlementLock = tokio::sync::Mutex<()>;
 
 #[derive(Default)]
 enum AdmissionSession {
@@ -148,10 +159,12 @@ pub struct Studio {
     parallel: Arc<Semaphore>,
     admission: Arc<Mutex<crate::coordination::admission::Queue>>,
     checkout_lock: Mutex<()>,
+    review_settlements: Mutex<HashMap<PathBuf, Weak<SettlementLock>>>,
     wake: Arc<Notify>,
     running: Mutex<HashSet<(String, String)>>,
     phone_recipients: phone_message::Recipients,
     preparing: Mutex<HashMap<(String, String), manifest::Preparing>>,
+    team_inboxes: Mutex<HashMap<(String, String), parallel_tasks::WorkerInbox>>,
     pause_signals: Mutex<HashMap<(String, String), watch::Sender<bool>>>,
     executing: Mutex<HashSet<String>>,
     approved_repair: Mutex<HashMap<String, RepairView>>,
@@ -283,10 +296,12 @@ impl Studio {
             parallel: Arc::new(Semaphore::new(parallel)),
             admission: Default::default(),
             checkout_lock: Mutex::new(()),
+            review_settlements: Default::default(),
             wake: Arc::new(Notify::new()),
             running: Default::default(),
             phone_recipients: Default::default(),
             preparing: Default::default(),
+            team_inboxes: Default::default(),
             pause_signals: Default::default(),
             executing: Default::default(),
             approved_repair: Default::default(),
@@ -319,6 +334,12 @@ impl Studio {
         // A stale merge can require a cold Unity import and both test suites.
         // Let the integration poller do that work after account sync and the
         // scheduler can start. merge_offer and merge_to_main always verify pins.
+        let interrupted_reviews = studio.db.reopen_interrupted_reviews()?;
+        if interrupted_reviews > 0 {
+            studio.log(Level::Warn, "review", format!(
+                "Returned {interrupted_reviews} interrupted asset revision(s) to Review. Inspect the staged files before deciding."
+            ));
+        }
         studio.start_pollers();
         let owner=studio.paths.root.clone();
         tokio::task::spawn_blocking(move ||{
@@ -600,7 +621,7 @@ impl Studio {
                         let pending = s.db.review_items(Some(ReviewStatus::Pending)).map(|v| v.len()).unwrap_or(0);
                         last_review = max;
                         s.emit(StudioEvent::ReviewQueueChanged);
-                        s.toast("Assets awaiting review", &format!("{pending} item(s) in the Tier-2 review queue"));
+                        s.toast(review::QUEUE_TOAST_TITLE, &format!("{pending} item(s) in the Tier-2 review queue"));
                         s.wake.notify_waiters();
                     }
                 }
@@ -1067,9 +1088,10 @@ impl Studio {
             self.ideate(&prompt).await?;
             return Ok(None);
         }
-        let idea = self.db.create_intake_idea(&title_from(&prompt), &prompt, c.kind.label(), source.as_deref(),None,queued,"desktop")?.context("Workflow creation failed")?;
+        let title = title_from(&prompt);
+        let idea = self.db.create_routed_intake_idea(&title, &prompt, c.kind.label(), source.as_deref(),None,queued,"desktop", Some(&c))?.context("Workflow creation failed")?;
         if queued.is_none() && source.is_none() {self.enroll_direct(&idea)?;}
-        self.emit(StudioEvent::IdeaCreated { idea: idea.clone(), title: title_from(&prompt) });
+        self.emit(StudioEvent::IdeaCreated { idea: idea.clone(), title });
         if let Err(err)=self.clone().plan(&idea, &c).await {
             self.record_plan_failure(&idea, &format!("{err:#}"))?;
             return Err(err);
@@ -1090,22 +1112,28 @@ impl Studio {
              Scope & Asset Cost Estimate. Respond with JSON matching the output schema: `reply` is your markdown answer.)"
         );
         let out = session.drive(&text, Some(ideation_schema()), &ctl).await?;
+        if out.status != TurnStatus::Completed {
+            bail!("ideation turn {:?}: {}", out.status, out.error.map(|e| e.message).unwrap_or_default());
+        }
         let parsed = blueprint::extract_json(&out.final_message).unwrap_or_else(|| json!({"reply": out.final_message, "pitches": []}));
-        let mut ids = vec![];
-        for p in parsed["pitches"].as_array().cloned().unwrap_or_default() {
+        let reply = parsed["reply"].as_str().unwrap_or(&out.final_message);
+        let mut pitches = Vec::new();
+        for p in parsed["pitches"].as_array().into_iter().flatten() {
             let title = p["title"].as_str().unwrap_or("Pitch").to_owned();
             let body = format!(
                 "{}\n\n**Builds on:** {}",
                 p["pitch"].as_str().unwrap_or_default(),
                 p["buildsOn"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default()
             );
-            ids.push(self.db.insert_pitch(&title, &body, &p["scope"])?);
+            pitches.push((title, body, p["scope"].clone()));
         }
-        self.emit(StudioEvent::IdeationReply {
-            thread_id: session.thread_id.clone(),
-            text: parsed["reply"].as_str().unwrap_or(&out.final_message).to_owned(),
-            pitch_ids: ids,
-        });
+        if let Some(pitch_ids) = self.db.record_ideation_reply(&out.thread_id, &out.turn_id, reply, &pitches)? {
+            self.emit(StudioEvent::IdeationReply {
+                thread_id: out.thread_id,
+                text: reply.to_owned(),
+                pitch_ids,
+            });
+        }
         Ok(())
     }
 
@@ -1207,6 +1235,9 @@ impl Studio {
     /// Throw a Quick Edit (or any feature that is not running) away: worktrees and
     /// `studio/<idea>/*` branches are deleted, the idea is marked rejected.
     pub fn discard(&self, idea: &str) -> Result<()> {
+        if self.db.meta_get(&format!("quick-edit:{idea}"))?.is_some() {
+            return self.discard_quick(idea, None);
+        }
         if self.running.lock().iter().any(|(i, _)| i == idea) {
             bail!("{idea} still has running tasks — pause or wait before discarding");
         }
@@ -1231,6 +1262,10 @@ impl Studio {
         }
         // branches without a worktree (e.g. the integration branch)
         let _ = worktree::git(&self.paths.root, &["branch", "-D", &worktree::integration_branch(idea)]);
+        self.finish_discard(idea, removed)
+    }
+
+    fn finish_discard(&self, idea: &str, removed: usize) -> Result<()> {
         self.set_gate(idea, GateState::Rejected)?;
         self.db.meta_set(&format!("discarded:{idea}"), &crate::db::now_ms().to_string())?;
         self.log(Level::Info, "quick-edit", format!("discarded {idea} ({removed} worktree(s) removed)"));
@@ -1259,6 +1294,27 @@ impl Studio {
         self.decide_gate(idea, GateDecision::Approve).await
     }
 
+    /// Explicit desktop approval of the displayed Git tree and Blueprint.
+    /// An outer error means no confirmed commit. After publication, always
+    /// return its SHA even if the independent approval becomes uncertain.
+    pub async fn save_reviewed_and_approve(
+        self: Arc<Self>, idea: String, bp: &FeatureBlueprint,
+        preview: &gitops::save_review::Preview,
+    ) -> Result<(String, Result<()>)> {
+        let row = self.db.idea(&idea)?.context("Missing workflow")?;
+        anyhow::ensure!(row.gate == GateState::AwaitingApproval && row.blueprint.as_ref() == Some(bp)
+            && self.db.meta_get(&format!("mags-deleted:{idea}"))?.is_none(),
+            "Review the changed Blueprint before saving");
+        self.ensure_open_workflow(&idea)?;
+        self.check_declared_dependencies(&idea)?;
+        let revision = planning::digest(bp)?;
+        let ticket = format!("desktop-approved:{idea}:{revision}");
+        let id = preview.commit(&self.paths.root)?;
+        let approval = self.decide_gate_at_save(idea, GateDecision::Approve,
+            Some((&ticket, &revision)), Some((preview, &id))).await;
+        Ok((id, approval))
+    }
+
     /// Diff of an idea's integration branch against your current HEAD.
     pub fn feature_diff(&self, idea: &str) -> Result<DiffSummary> {
         gitops::diff_summary(&self.paths.root, "HEAD", &worktree::integration_branch(idea))
@@ -1269,28 +1325,48 @@ impl Studio {
         self.apply_to_main(idea, false)
     }
 
+    /// Apply only the same queue result and pair of commits the caller inspected.
+    pub fn merge_reviewed_target(&self, idea: &str, shown: &CheckedMerge) -> Result<String> {
+        self.apply_reviewed_merge(idea, shown, false)
+    }
+
     fn apply_to_main(&self, idea: &str, automatic: bool) -> Result<String> {
-        self.require_upstream_merges(idea)?;
-        self.team_merge_check(idea)?;
-        let row = self.db.idea(idea)?.context("idea not found")?;
-        let _write=self.checked_project_write()?;
+        let target = self.checked_merge_target(idea)?;
+        self.apply_reviewed_merge(idea, &target, automatic)
+    }
+
+    fn apply_reviewed_merge(&self, idea: &str, shown: &CheckedMerge, automatic: bool) -> Result<String> {
         if automatic {
             anyhow::ensure!(self.db.meta_get(&crate::models::no_auto_merge_key(idea))?.is_none(),
                 "Review and approve this merge on desktop or phone.");
             anyhow::ensure!(self.can_automate()?.auto_merge_to_main,
                 "Automatic merging is disabled for this project");
         }
+        self.require_upstream_merges(idea)?;
+        self.team_merge_check(idea)?;
+        let row = self.db.idea(idea)?.context("idea not found")?;
+        let _write = self.checked_project_write()?;
+        let target = self.checked_merge_target(idea)?;
+        anyhow::ensure!(target == *shown, "The reviewed revision changed. Refresh and review it again.");
         let proof=self.verified(idea)?;
+        anyhow::ensure!(proof.inputs.branch == shown.branch && proof.inputs.base == shown.base
+            && proof.head == shown.head && proof.checked == shown.checked_ms,
+            "The verified workflow differs from this review. Refresh before merging.");
         let title = row.blueprint.as_ref().map(|b| b.title.clone()).unwrap_or(row.title.clone());
         let msg = format!("Merge {title} ({idea}) from MAGS");
         let root=&self.paths.root;
         let r:Result<MainMerge>=(||{
             if proof.head==proof.inputs.base {return Ok(MainMerge::UpToDate);}
+            gitops::merge_hooks::check(root)?;
             let mut args=gitops::identity_args(root);
             args.extend(["commit-tree",&proof.tree,"-p",&proof.inputs.base,"-p",&proof.head,"-m",&msg]);
             let commit=worktree::git(root,&args)?.trim().to_owned();
             let check=self.verified(idea)?;
             anyhow::ensure!(check.head==proof.head && check.inputs==proof.inputs && check.checked==proof.checked,"Merge verification changed");
+            anyhow::ensure!(self.checked_merge_target(idea)? == *shown,
+                "The displayed merge is no longer current.");
+            // Configuration or local hooks can change while we revalidate.
+            gitops::merge_hooks::check(root)?;
             evidence::advance(root,&proof.inputs.branch,&proof.inputs.base,&commit)?;
             Ok(MainMerge::Merged{commit})
         })();
@@ -1320,8 +1396,7 @@ impl Studio {
         let title = v["title"].as_str().unwrap_or(idea).to_owned();
         match gitops::revert_merge(&self.paths.root, &commit, &format!("Undo {title} ({idea}) — revert of {}", &commit[..8.min(commit.len())])) {
             Ok(rev) => {
-                self.db.meta_delete(&main_merge_key(idea))?;
-                self.db.meta_set(&format!("main-merge-undone:{idea}"), &rev)?;
+                self.db.record_merge_revert(&main_merge_key(idea), &format!("main-merge-undone:{idea}"), &rev)?;
                 let message = format!("merge reverted by {}", &rev[..8.min(rev.len())]);
                 self.log(Level::Info, "git", format!("{idea}: {message}"));
                 self.emit(StudioEvent::MainMerge { idea: idea.into(), ok: true, message: message.clone(), commit: Some(rev), undone: true });
@@ -1338,6 +1413,11 @@ impl Studio {
     pub fn main_merge_commit(&self, idea: &str) -> Option<String> {
         let raw = self.db.meta_get(&main_merge_key(idea)).ok().flatten()?;
         serde_json::from_str::<Value>(&raw).ok().and_then(|v| v["commit"].as_str().map(str::to_owned))
+    }
+
+    /// The local commit that reverted a workflow merge, if it was undone.
+    pub fn main_merge_revert(&self, idea: &str) -> Result<Option<String>> {
+        self.db.meta_get(&format!("main-merge-undone:{idea}"))
     }
 
     // -------------------------------------------------------------- backlog
@@ -1360,6 +1440,15 @@ impl Studio {
         self.emit(StudioEvent::BacklogChanged);
         self.wake.notify_waiters();
         Ok(id)
+    }
+
+    pub fn enqueue_crash_bug(&self, signature: &str) -> Result<Option<(i64, crate::crashes::CrashGroup)>> {
+        let filed = crate::crashes::queue_bug(&self.db, signature)?;
+        if filed.is_some() {
+            self.emit(StudioEvent::BacklogChanged);
+            self.wake.notify_waiters();
+        }
+        Ok(filed)
     }
 
     pub fn backlog(&self) -> Result<Vec<BacklogItem>> {
@@ -1624,7 +1713,8 @@ impl Studio {
         if p.auto_accept_passing_assets && self.can_automate().is_ok() {
             let ideas: HashSet<String> = running.iter().filter_map(|i| i.idea_id.clone()).collect();
             for item in self.db.review_items(Some(ReviewStatus::Pending))? {
-                if ideas.contains(&item.idea_id) && autopilot::should_auto_accept(&item, &p) {
+                if ideas.contains(&item.idea_id) && autopilot::should_auto_accept(&item, &p)
+                    && self.db.review_revision_busy(&item.worktree).is_ok_and(|busy| !busy) {
                     self.log(Level::Info, "autopilot", format!("auto-accepting #{} {} (gate passed, no warnings)", item.id, item.path));
                     if let Err(e) = self.clone().review_decision(item.id, ReviewDecision::Accept).await {
                         self.log(Level::Warn, "autopilot", format!("auto-accept #{} failed: {e:#}", item.id));
@@ -1889,13 +1979,15 @@ impl Studio {
                 let root=self.paths.root.clone();
                 let (key,action)=(ticket.clone(),decision.clone());
                 let imported=tokio::task::spawn_blocking(move||db.phone_asset_decision(&root,item_id,&revision,&key,&action)).await??;
-                if let Some(item)=imported {self.clone().review_decision_inner(item_id,decision,Some(item)).await?;}
+                if let Some(item)=imported {self.clone().review_decision_inner(item_id,decision,Some(item),None).await?;}
             } else if op == "start" {
                 anyhow::ensure!(!prompt.trim().is_empty() && prompt.len() <= 8192 && !prompt.contains('\0'), "Invalid feature brief");
                 let c = router::classify(&format!("Feature request: {prompt}"), &["feature".to_owned()]);
                 anyhow::ensure!(c.kind == TaskKind::FullFeature, "Expected a feature plan");
                 let title = title_from(&prompt);
-                let Some(created) = self.db.create_idea_once(&title, &prompt, c.kind.label(), None, Some(&ticket))? else { return Ok(()); };
+                let Some(created) = self.db.create_linked_idea(
+                    &title, &prompt, c.kind.label(), None, Some(&ticket), None, Some(&c),
+                )? else { return Ok(()); };
                 self.enroll_direct(&created)?;
                 self.emit(StudioEvent::IdeaCreated { idea: created.clone(), title });
                 self.emit(StudioEvent::Classified { idea: Some(created.clone()), prompt, classification: c.clone() });
@@ -1931,6 +2023,12 @@ impl Studio {
 
     async fn decide_gate_checked(self: Arc<Self>, idea: String, decision: GateDecision,
                                  approval: Option<(&str,&str)>) -> Result<()> {
+        self.decide_gate_at_save(idea, decision, approval, None).await
+    }
+
+    async fn decide_gate_at_save(self: Arc<Self>, idea: String, decision: GateDecision,
+                                 approval: Option<(&str,&str)>,
+                                 saved: Option<(&gitops::save_review::Preview,&str)>) -> Result<()> {
         let row = self.db.idea(&idea)?.context("idea not found")?;
         let team_decision = decision.clone();
         match decision {
@@ -1958,8 +2056,14 @@ impl Studio {
                 {
                     let _lock=self.checkout_lock.lock();
                     self.bind_task_links(&idea,&bp)?;
-                    self.checked_inputs(&idea,auto,&bp)?;
+                    if let Some((plan, id)) = saved {
+                        plan.require_published(&self.paths.root, id)?;
+                    }
+                    self.checked_inputs(&idea,auto,&bp,saved.map(|(_, id)| id))?;
                     self.bind_plan(&idea,&bp)?;
+                    if let Some((plan, id)) = saved {
+                        plan.require_published(&self.paths.root, id)?;
+                    }
                     self.db.save_tasks(&idea,&nodes,approval.or(Some((&local_ticket,&local_revision))))?;
                 }
                 self.emit(StudioEvent::Gate { idea: idea.clone(), state: GateState::Approved });
@@ -1968,6 +2072,7 @@ impl Studio {
                 tokio::spawn(self.clone().execute(idea.clone()));
             }
             GateDecision::EditConstraints { constraints } => {
+                let c = self.db.workflow_route(&row)?;
                 if let Some((ticket, expected)) = approval {
                     self.db.review_from_phone(&idea, ticket, expected, Some(&constraints.join("\n")))?;
                     self.emit(StudioEvent::Gate { idea: idea.clone(), state: GateState::Revising });
@@ -1977,7 +2082,6 @@ impl Studio {
                     self.db.claim_local_review(&idea,row.blueprint.as_ref().context("No draft")?,Some(&all))?;
                     self.emit(StudioEvent::Gate{idea:idea.clone(),state:GateState::Revising});
                 }
-                let c = router::classify(&row.prompt, &[]);
                 if let Err(e) = self.clone().plan(&idea, &c).await {
                     if let Some((ticket, _)) = approval {
                         self.db.meta_set(&format!("mags-plan-error:{idea}"), "failed")?;
@@ -2044,12 +2148,21 @@ impl Studio {
     }
 
     pub async fn retry_failed_request(self: Arc<Self>, idea: String, request: Option<(String,String)>) -> Result<()> {
+        self.start_retry(idea, request, None).await
+    }
+
+    /// A desktop review remains valid only on this exact open DB and recorded task set.
+    pub async fn retry_reviewed(self: Arc<Self>, review: crate::db::RetryReview) -> Result<()> {
+        self.start_retry(review.idea().to_owned(), None, Some(review)).await
+    }
+
+    async fn start_retry(self: Arc<Self>, idea: String, request: Option<(String,String)>, review: Option<crate::db::RetryReview>) -> Result<()> {
         {
             let executing = self.executing.lock();
             if executing.contains(&idea) || self.running.lock().iter().any(|(i, _)| i == &idea) {
                 bail!("Workflow is still finishing. Retry when the scheduler stops.");
             }
-            if self.db.retry_failed_revision(&idea,request.as_ref().map(|(id,revision)|(id.as_str(),revision.as_str())))? == 0 {
+            if self.db.retry_checked(&idea,request.as_ref().map(|(id,revision)|(id.as_str(),revision.as_str())),review.as_ref())? == 0 {
                 bail!("No failed tasks in a finished, approved workflow.");
             }
         }
@@ -2493,9 +2606,12 @@ impl Studio {
         if self.db.meta_get(&format!("mags-continue:{idea}/{task_id}"))?.is_some() || previous_thread.is_some() {
             upstream.push("Continuation after an earlier attempt. Inspect the current checkout and saved results first. Keep completed changes, continue only unfinished work, and do not repeat paid operations or approvals.".into());
         }
-        if remote.is_none() && role.needs_worktree() && self.load_dag(idea)?.nodes().count()>1 {
+        let _mailbox = if remote.is_none() && role.needs_worktree() && self.load_dag(idea)?.nodes().count()>1 {
             upstream.push(self.team_instructions(idea,task_id,&wt)?);
-        }
+            let owner = self.clone();
+            let key = (idea.to_owned(), task_id.to_owned());
+            Some(slots::on_exit(move || { owner.team_inboxes.lock().remove(&key); }))
+        } else { None };
         if let Ok(notes)=self.workflow_notes(idea){if !notes.is_empty(){upstream.push(notes);}}
         if let Some(owner) = bp.tasks.iter().find(|t| t.id == task_id && !t.produces_assets.is_empty()) {
             upstream.push(format!("You own these manifest IDs only: {}. Check existing submissions first. Stage and submit each ID separately with submit_for_review. Never repeat a paid request or create another task's output.", owner.produces_assets.join(", ")));
@@ -2510,7 +2626,16 @@ impl Studio {
             upstream.push("Run every available check. Report tests that require unavailable hardware, multiplayer peers, a separate runner or manual interaction as DEFERRED with their names and missing prerequisites. A deferred check alone does not require a blocked task or an integration hold. Never call it passed. Preserve real failures, broken fixtures, missing inputs and explicit QA holds. Do not disable, relabel or modify tests to obtain a passing result.".into());
         }
         self.append_context(idea,&node,&mut upstream);
-        let mut prompt = instructions::task_prompt(&bp.title, &bp.to_markdown(), &node.title, &node.detail, &upstream);
+        let mut approved_card = bp.to_markdown();
+        if !bp.constraints.is_empty() {
+            approved_card.push_str("\n## Approved human constraints\n");
+            for constraint in &bp.constraints {
+                approved_card.push_str("- ");
+                approved_card.push_str(constraint);
+                approved_card.push('\n');
+            }
+        }
+        let mut prompt = instructions::task_prompt(&bp.title, &approved_card, &node.title, &node.detail, &upstream);
         if bound.is_some(){
             let spec=bp.tasks.iter().find(|t|t.id==node.id).context("Task missing from approved plan")?;
             prompt.push_str(&format!("\nApproved task contract for this checkout\n{}\nStay inside the declared effects. Report missing inputs without merging a branch or changing the plan.",serde_json::to_string(spec)?));
@@ -2660,6 +2785,9 @@ impl Studio {
     }
 
     fn pending_reviews(&self, idea: &str, role: Role, wt: &Path) -> Result<usize> {
+        if self.db.review_revision_busy(wt)? {
+            return Ok(1);
+        }
         let isolated = self.execution_plan(idea)?.is_some() || self.load_dag(idea)?.parallel_role(role);
         Ok(self
             .db
@@ -2673,23 +2801,35 @@ impl Studio {
 
     /// Tier-2 controls per item: Accept & Import / Reject / Send Back for Improvement.
     pub async fn review_decision(self: Arc<Self>, item_id: i64, decision: ReviewDecision) -> Result<()> {
-        self.review_decision_inner(item_id,decision,None).await
+        self.review_decision_inner(item_id,decision,None,None).await
     }
 
-    async fn review_decision_inner(self: Arc<Self>, item_id:i64, decision: ReviewDecision, from_phone: Option<crate::db::ReviewItem>) -> Result<()> {
+    pub async fn accept_reviewed_output(self: Arc<Self>, item_id: i64, plan: review::ImportPlan) -> Result<()> {
+        self.review_decision_inner(item_id, ReviewDecision::Accept, None, Some(plan)).await
+    }
+
+    /// Restore a lost local confirmation without dispatching another import.
+    pub async fn restore_import_receipt(self: Arc<Self>, item_id: i64, receipt: review::ImportReceipt) -> Result<()> {
+        let item = review::recover_receipt(&self.db, item_id, &receipt)?;
+        self.review_decision_inner(item_id, ReviewDecision::Accept, Some(item), None).await
+    }
+
+    async fn review_decision_inner(self: Arc<Self>, item_id:i64, decision: ReviewDecision, already_recorded: Option<crate::db::ReviewItem>, comparison: Option<review::ImportPlan>) -> Result<()> {
         let item = self.db.review_item(item_id)?.context("review item not found")?;
-        if from_phone.is_none() { anyhow::ensure!(item.status==ReviewStatus::Pending,"This review has already been answered"); }
+        if already_recorded.is_none() { anyhow::ensure!(item.status==ReviewStatus::Pending,"This review has already been answered"); }
         match decision {
             ReviewDecision::Accept => {
                 let bound=self.execution_plan(&item.idea_id)?.is_some();
-                let preserve_verified_bytes = from_phone.is_some() || bound;
-                if bound && from_phone.is_none() {
+                let preserve_verified_bytes = already_recorded.is_some() || comparison.is_some() || bound;
+                if bound && already_recorded.is_none() {
                     anyhow::ensure!(self.db.with(|c|crate::phone_assets::assigned(c,&item))?, "This task no longer owns the submitted artifact. Refresh the review.");
                     anyhow::ensure!(worktree::git(&item.worktree,&["status","--porcelain","--untracked-files=all"])?.is_empty(), "Save unrelated edits before importing a reviewed revision.");
                 }
-                let (item,dest)=if let Some(approved)=from_phone {
+                let (item,dest)=if let Some(approved)=already_recorded {
                     let destination=approved.destination.clone().context("Missing import destination")?;
                     (approved,destination)
+                } else if let Some(plan) = comparison {
+                    review::accept_compared(&self.db, item_id, &plan)?
                 } else {review::accept(&self.db,item_id)?};
                 let cfg = self.config();
                 // meshoptimizer capability: compress imported glTF meshes (the gate audited the uncompressed file).
@@ -2731,26 +2871,33 @@ impl Studio {
                 self.settle_asset_task(&item.idea_id, item.role, &item.worktree).await?;
             }
             ReviewDecision::Reject { reason } => {
-                let item=if let Some(done)=from_phone {done} else {review::reject(&self.db,item_id,&reason)?};
+                let item=if let Some(done)=already_recorded {done} else {review::reject(&self.db,item_id,&reason)?};
                 self.settle_asset_task(&item.idea_id, item.role, &item.worktree).await?;
                 self.log(Level::Warn,"review",format!("Rejected review #{item_id}. Only an approved fallback can satisfy the input."));
             }
             ReviewDecision::SendBack { feedback } => {
-                let item=if let Some(done)=from_phone {done} else {review::send_back(&self.db,item_id,&feedback)?};
+                let item=if let Some(done)=already_recorded {done} else {review::send_back(&self.db,item_id,&feedback)?};
                 self.reopen_asset_task(&item.idea_id, item.role, &item.worktree)?;
                 let this = self.clone();
                 tokio::spawn(async move {
-                    let prompt = review::feedback_prompt(&item, &feedback);
-                    if let Err(e) = this.inject_turn(&item.idea_id, item.role, &item.worktree, &prompt).await {
+                    let result = this.inject_revision(&item, &feedback).await;
+                    if let Err(e) = &result {
                         this.log(Level::Error, "review", format!("send-back turn failed: {e:#}"));
                     }
-                    let _ = worktree::commit_all(&item.worktree, &format!("{}: revise {} after review", item.role, item.path));
-                    // No (passing) resubmission? Hand the decision back to the human instead of waiting forever.
+                    // Approval owns publication. Keep the staging files and any
+                    // worktree edits in place, including after a failed turn.
                     if let Ok(Some(now)) = this.db.review_item(item.id) {
                         if now.status == ReviewStatus::SentBack {
-                            let _ = this.db.decide_review(item.id, ReviewStatus::Pending, Some(&format!("{feedback}\n(agent finished without a passing resubmission — decide again)")), None);
-                            this.log(Level::Warn, "review", format!("#{} returned to the queue: the agent did not resubmit a passing revision", item.id));
-                            this.emit(StudioEvent::ReviewQueueChanged);
+                            let status = if result.is_ok() {
+                                "The revision turn finished without a passing resubmission."
+                            } else {
+                                "The revision turn did not confirm a passing resubmission. Inspect the staged file and agent work before requesting another revision."
+                            };
+                            let note = format!("{feedback}\n\n{status}");
+                            if this.db.decide_review(item.id, ReviewStatus::Pending, Some(&note), None).is_ok() {
+                                this.log(Level::Warn, "review", format!("#{} returned to Review. {status}", item.id));
+                                this.emit(StudioEvent::ReviewQueueChanged);
+                            }
                         }
                     }
                     let _ = this.settle_asset_task(&item.idea_id, item.role, &item.worktree).await;
@@ -2769,20 +2916,95 @@ impl Studio {
         Ok(())
     }
 
-    async fn inject_turn(&self, idea: &str, role: Role, wt: &Path, text: &str) -> Result<()> {
-        let session = self.session_for(idea, role, wt, None, None).await?;
+    async fn inject_revision(&self, item: &crate::db::ReviewItem, feedback: &str) -> Result<()> {
+        let idea = &item.idea_id;
+        let role = item.role;
+        let wt = &item.worktree;
+        let task = if self.execution_plan(idea)?.is_some() {
+            anyhow::ensure!(self.db.with(|c| crate::phone_assets::assigned(c, item))?,
+                "This task no longer owns the submission. Refresh Review.");
+            let mut owner = None;
+            for (node, _, _) in self.db.tasks(idea)? {
+                if node.role == role && matches!(node.status, TaskStatus::Running | TaskStatus::AwaitingReview)
+                    && self.task_checkout(idea, &node)?.0 == *wt
+                {
+                    anyhow::ensure!(owner.is_none(), "Ambiguous revision task assignment");
+                    owner = Some(node.id);
+                }
+            }
+            Some(owner.context("Missing revision task assignment")?)
+        } else {
+            None
+        };
+        let persona = match task.as_deref() {
+            Some(id) => self.db.idea(idea)?.and_then(|row| row.blueprint)
+                .and_then(|bp| bp.tasks.into_iter().find(|t| t.id == id))
+                .and_then(|t| t.persona)
+                .and_then(|id| crate::plugins::find_persona(&self.plugin_personas(), &id).cloned()),
+            None => None,
+        };
+        let session = self.session_for(idea, role, wt, persona.as_ref(), task.as_deref()).await?;
         let mut s = session.lock().await;
-        let ctl = self.ctl_for(self.sink(role, Some(idea.into()), None), idea);
-        s.drive(text, None, &ctl).await?;
+        anyhow::ensure!(self.db.review_item(item.id)?.is_some_and(|row| row.status == ReviewStatus::SentBack),
+            "This revision request changed before admission. Refresh Review.");
+        anyhow::ensure!(!self.budget.blocks_idea(idea)
+            && !self.db.manually_paused(idea, None)?
+            && !self.db.manually_paused(idea, task.as_deref())?
+            && self.db.meta_get(&format!("mags-cancelled:{idea}"))?.is_none()
+            && self.db.meta_get(&format!("mags-deleted:{idea}"))?.is_none(),
+            "Resume the workflow and its revision task before sending more work.");
+        let mut prompt = review::feedback_prompt(item, feedback);
+        if let Some(id) = task.as_deref() {
+            if let Some(input) = self.db.meta_get(&format!("inputs-v1:{idea}:{id}"))? {
+                prompt.push_str(&format!("\nApproved task inputs and scope: {input}"));
+            }
+            self.db.set_task_thread(idea, id, &s.thread_id, None)?;
+        }
+        prompt.push_str("\nReuse existing results and preserve all unrelated edits. Do not commit, import, merge or repeat paid generation.");
+        let ctl = self.ctl_for(self.sink(role, Some(idea.clone()), task.clone()), idea);
+        // Send Back is a specific human decision. Replaying a failed turn can
+        // repeat generation after an unconfirmed outcome.
+        self.db.begin_review_revision(item)?;
+        self.emit(StudioEvent::ReviewQueueChanged);
+        let outcome = s.run_turn(&prompt, None, &ctl).await
+            .context("Could not confirm the revision turn. Reopen Studio and inspect the staged files before deciding.")?;
+        anyhow::ensure!(outcome.status != TurnStatus::InProgress, "Revision turn has no terminal result");
+        self.db.finish_review_revision(item)?;
+        self.emit(StudioEvent::ReviewQueueChanged);
+        if let Some(id) = task {
+            self.db.set_task_thread(idea, &id, &s.thread_id, Some(&outcome.turn_id))?;
+        }
+        if let Some(err) = outcome.error.as_ref().filter(|_| outcome.is_rate_limited()) {
+            let until_ms = ctl.gate.trip(err, crate::db::now_ms());
+            (ctl.sink)(AgentEvent::RateLimited { until_ms, message: err.message.clone() });
+        }
+        anyhow::ensure!(outcome.status == TurnStatus::Completed, "Revision turn {:?}", outcome.status);
         Ok(())
     }
 
+    fn review_settlement_lock(&self, wt: &Path) -> Arc<SettlementLock> {
+        let mut locks = self.review_settlements.lock();
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        if let Some(current) = locks.get(wt).and_then(Weak::upgrade) {
+            return current;
+        }
+        let lock = Arc::new(SettlementLock::new(()));
+        locks.insert(wt.to_path_buf(), Arc::downgrade(&lock));
+        lock
+    }
+
     async fn settle_asset_task(&self, idea: &str, role: Role, wt: &Path) -> Result<()> {
+        // Decision handling and scheduler recovery can see the same receipt.
+        // Recheck the task and review after taking the checkout's single writer.
+        let lock = self.review_settlement_lock(wt);
+        let _settling = lock.lock().await;
         if self.pending_reviews(idea, role, wt)? > 0 {
             return Ok(());
         }
+        let bound = self.execution_plan(idea)?.is_some();
+        let isolated = bound || self.load_dag(idea)?.parallel_role(role);
         for (n, _, summary) in self.db.tasks(idea)? {
-            if n.role == role && n.status == TaskStatus::AwaitingReview && ((self.execution_plan(idea)?.is_none() && !self.load_dag(idea)?.parallel_role(role)) || self.task_checkout(idea,&n)?.0==wt) {
+            if n.role == role && n.status == TaskStatus::AwaitingReview && (!isolated || self.task_checkout(idea,&n)?.0==wt) {
                 let status = match self.finish_or_wait_for_verification(idea, &n, wt, summary.as_deref().unwrap_or_default()).await {
                     Ok(status) => status,
                     Err(err) => {
@@ -2813,63 +3035,70 @@ impl Studio {
         Ok(())
     }
 
-    // ---------------------------------------------------------- time travel
-
-    /// "Rewind to step X": restore files and revert the agent thread.
-    pub async fn rewind(self: Arc<Self>, checkpoint_id: i64) -> Result<()> {
-        let cp = self.db.checkpoint(checkpoint_id)?.context("checkpoint not found")?;
-        if self.running.lock().contains(&(cp.idea_id.clone(), cp.task_id.clone())) {
-            bail!("task {} is running; pause or wait before rewinding", cp.task_id);
-        }
-        if cp.worktree == self.paths.root {
-            bail!("this checkpoint was taken in your main project folder; rewinding it would reset your own branch — only agent worktree checkpoints can be rewound");
-        }
-        checkpoint::restore_files(&cp.worktree, &cp.commit_oid)?;
-        let _ = self.db.meta_set(&format!("merge-done:{}", cp.idea_id), "");
-        let _ = self.db.with(|c| c.execute("DELETE FROM meta WHERE key=?1", [format!("merge-done:{}", cp.idea_id)]).map(|_| ()));
-        if let Some(plan) = checkpoint::rewind_plan(&cp) {
-            let server = self.server().await?;
-            server.thread_revert(&plan.thread_id, &plan.before_turn_id).await.context("thread/revert")?;
-        }
-        let mut dag = self.load_dag(&cp.idea_id)?;
-        let mut reset = vec![cp.task_id.clone()];
-        let mut frontier = vec![cp.task_id.clone()];
-        while let Some(t) = frontier.pop() {
-            let deps: Vec<String> = dag.nodes().filter(|n| n.deps.contains(&t)).map(|n| n.id.clone()).collect();
-            for d in deps {
-                if !reset.contains(&d) {
-                    reset.push(d.clone());
-                    frontier.push(d);
-                }
-            }
-        }
-        for t in &reset {
-            dag.set_status(t, TaskStatus::Pending);
-            self.db.set_task_status(&cp.idea_id, t, TaskStatus::Pending)?;
-        }
-        self.log(Level::Info, "checkpoint", format!("rewound {}/{} to step {} ({}); reset {} task(s)", cp.idea_id, cp.task_id, cp.step, cp.label, reset.len()));
-        self.emit(StudioEvent::Dag { idea: cp.idea_id.clone(), nodes: dag.nodes().cloned().collect() });
-        tokio::spawn(self.clone().execute(cp.idea_id));
-        Ok(())
-    }
-
     // ------------------------------------------------------- merge & ship
 
-    /// Retry integration checks without entering the task scheduler or resetting
-    /// attempts. Only allow finished, approved, unmerged workflows.
-    pub async fn check_finished_merge(self: Arc<Self>, idea: &str) -> Result<()> {
-        if self.draining(){bail!("Waiting for execution service transfer")}
+    /// UI availability is only a hint. Check again before invalidating any receipt.
+    pub fn can_recheck_finished_merge(&self, idea: &str) -> Result<()> {
+        anyhow::ensure!(
+            self.main_merge_revert(idea)?.is_none(),
+            "This workflow's merge was reverted. Its review is closed."
+        );
+        if self.draining() { bail!("Waiting for execution service transfer"); }
         let row = self.db.idea(idea)?.context("unknown workflow")?;
         let (done, total) = self.load_dag(idea)?.progress();
         if row.gate != GateState::Approved || total == 0 || done != total
-            || self.db.manually_paused(idea,None)?
-            || self.db.meta_get(&format!("mags-cancelled:{idea}"))?.is_some()
-            || self.db.meta_get(&format!("mags-deleted:{idea}"))?.is_some()
             || self.main_merge_commit(idea).is_some()
             || self.db.meta_get(&format!("discarded:{idea}"))?.is_some() {
             bail!("Merge checks require an approved, completed, unmerged workflow");
         }
-        if !self.reserve_execution(idea) { bail!("Workflow already executing"); }
+        if self.db.manually_paused(idea, None)?
+            || self.db.meta_get(&format!("mags-cancelled:{idea}"))?.is_some()
+            || self.db.meta_get(&format!("mags-deleted:{idea}"))?.is_some() {
+            bail!("Resume the workflow before checking it. Cancelled or deleted work cannot be checked.");
+        }
+        if self.db.review_items(None)?.iter().any(|r| r.idea_id == idea
+            && matches!(r.status, ReviewStatus::Pending | ReviewStatus::SentBack)) {
+            bail!("Resolve outstanding asset reviews before checking this workflow.");
+        }
+        Ok(())
+    }
+
+    /// Retry integration checks without entering the task scheduler, running
+    /// autopilot or publishing. Only finished, approved workflows are eligible.
+    pub async fn check_finished_merge(self: Arc<Self>, idea: &str) -> Result<()> {
+        self.check_finished_merge_inner(idea, false).await
+    }
+
+    /// Let an open review follow an overlapping check and validate its receipt.
+    pub async fn check_finished_merge_from_review(self: Arc<Self>, idea: &str) -> Result<()> {
+        self.check_finished_merge_inner(idea, true).await
+    }
+
+    async fn check_finished_merge_inner(self: Arc<Self>, idea: &str, from_review: bool) -> Result<()> {
+        self.can_recheck_finished_merge(idea)?;
+        let acquired = self.reserve_execution(idea);
+        if !acquired {
+            if !from_review || self.draining() {
+                bail!("Workflow already executing");
+            }
+            tokio::time::timeout(Duration::from_secs(90), async {
+                loop {
+                    // Register before reading the reservation so its release cannot be missed.
+                    let wake = self.wake.notified();
+                    if !self.executing.lock().contains(idea) {
+                        break;
+                    }
+                    wake.await;
+                }
+            })
+            .await
+            .context("Checks are still running. Recheck to refresh this review.")?;
+            self.can_recheck_finished_merge(idea)?;
+            if let Some(reason) = self.db.meta_get(&format!("merge-blocked:{idea}"))? {
+                bail!("{reason}");
+            }
+            return self.checked_merge_target(idea).map(|_| ());
+        }
         let _execution=self.executing_reservation(idea);
         let result = async {
             let marker=format!("merge-recheck:{idea}");
@@ -3127,17 +3356,18 @@ impl Studio {
                     let quick = self.is_quick_edit(idea);
                     match self.feature_diff(idea) {
                         Ok(diff) => {
-                            if quick {
+                            if quick && run_automations {
                                 self.toast("Quick edit ready", &format!("{} — Apply to my project or Discard", diff.headline()));
                             }
                             self.emit(StudioEvent::DiffReady { idea: idea.into(), quick, diff });
                         }
                         Err(e) => self.log(Level::Warn, "git", format!("diff summary for {idea}: {e:#}")),
                     }
+                    // Manual rechecks report success through MergeQueue and DiffReady.
+                    if !run_automations { return; }
                     if !quick {
                         self.toast("Feature ready", &format!("{idea}: {msg}. Merge into your project, build, or open a PR."));
                     }
-                    if !run_automations { return; }
                     let tasks: Vec<_> = self.db.tasks(idea).unwrap_or_default().into_iter().map(|(n, _, _)| n).collect();
                     let clean = gitops::tracked_changes(&self.paths.root).map(|d| d.is_empty()).unwrap_or(false);
                     if self.can_automate().is_ok_and(|ap| autopilot::should_auto_merge(&tasks, &ap, clean))
@@ -3388,11 +3618,16 @@ impl Studio {
         self.shutting_down.store(true, std::sync::atomic::Ordering::Release);
         self.dispatch_control.write().invalidate();
         self.wake.notify_waiters();
-        // Aborting only schedules cancellation. Join the pollers so another
-        // instance cannot race the final project lease held by a sleeping poller.
-        let pollers=std::mem::take(&mut *self.background.lock());
-        for task in &pollers { task.abort(); }
-        for task in pollers { let _=task.await; }
+        // Aborting only requests cancellation. Join the pollers outside the
+        // mutex so their Studio handles are gone before an immediate reopen.
+        // Real workers keep their own handles and the project lease until done.
+        let pollers = std::mem::take(&mut *self.background.lock());
+        for poller in &pollers {
+            poller.abort();
+        }
+        for poller in pollers {
+            let _ = poller.await;
+        }
         if let Some(s) = self.server.lock().await.take() {
             s.shutdown().await;
         }

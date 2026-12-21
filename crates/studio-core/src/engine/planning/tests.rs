@@ -3,6 +3,11 @@ use crate::blueprint::tests::sample;
 use crate::worktree::tests::init_repo;
 
 async fn fixture() -> (tempfile::TempDir, Arc<Studio>) {
+    let (dir, studio, _) = fixture_with_events().await;
+    (dir, studio)
+}
+
+async fn fixture_with_events() -> (tempfile::TempDir, Arc<Studio>, crate::events::EventRx) {
     let dir = init_repo();
     for (p, v) in [
         (".gitignore", "/worktrees/\n/.gamedev-studio/\n/Library/\n"),
@@ -14,23 +19,27 @@ async fn fixture() -> (tempfile::TempDir, Arc<Studio>) {
         std::fs::write(path, v).unwrap();
     }
     worktree::commit_all(dir.path(), "bundle").unwrap();
-    let (tx, _) = crate::events::channel();
+    let (tx, events) = crate::events::channel();
     let mut cfg = StudioConfig::default();
     cfg.harness.notifications = false;
     let s = Studio::open(dir.path(), cfg, tx).await.unwrap();
-    for job in s.background.lock().drain(..) {
+    let jobs = std::mem::take(&mut *s.background.lock());
+    for job in &jobs {
         job.abort();
+    }
+    for job in jobs {
+        let _ = job.await;
     }
     s.cfg.write().autopilot.enabled = true;
     s.cfg.write().autopilot.auto_approve_blueprints = true;
-    (dir, s)
+    (dir, s, events)
 }
 fn card(s: &Studio, prompt: &str, mut bp: FeatureBlueprint) -> (i64, String) {
     let id = s.db.backlog_add(prompt, &[], &[], 1).unwrap();
     assert!(s.db.claim_backlog(id).unwrap());
     assert!(!s.db.claim_backlog(id).unwrap());
     let i =
-        s.db.create_linked_idea(prompt, prompt, "Full-Feature", None, None, Some(id))
+        s.db.create_linked_idea(prompt, prompt, "Full-Feature", None, None, Some(id), None)
             .unwrap()
             .unwrap();
     bp.title = prompt.lines().next().unwrap().into();
@@ -145,7 +154,7 @@ async fn missing_or_undone_merge_never_unlocks_and_approval_rechecks_actual_head
     assert!(inspect().require_ready().is_ok());
     let bp = s.db.idea(&child).unwrap().unwrap().blueprint.unwrap();
     assert!(
-        s.checked_inputs(&child, true, &bp).is_err(),
+        s.checked_inputs(&child, true, &bp, None).is_err(),
         "approval from before merge must be re-reviewed"
     );
     s.db.meta_set(&format!("main-merge-undone:{producer}"), "yes")
@@ -185,7 +194,7 @@ async fn completed_task_input_uses_checkpoint_and_never_exports_unapproved_paren
     let g = Graph::load(&s, &s.db.backlog_items().unwrap()).unwrap();
     let d = g.inspect(&s, &g.key(&consumer)).unwrap();
     d.require_ready().unwrap();
-    s.seed_inputs(&consumer, &d).unwrap();
+    s.seed_inputs(&consumer, &d, None).unwrap();
     let branch = worktree::integration_branch(&consumer);
     assert_eq!(
         worktree::git(dir.path(), &["show", &format!("{branch}:{path}")])
@@ -205,15 +214,15 @@ async fn settings_hold_and_auto_approval_receipt_are_checked_at_commit() {
     let (_, id) = card(&s, "Run this", sample());
     let bp = s.db.idea(&id).unwrap().unwrap().blueprint.unwrap();
     s.autopilot.lock().stopped = Some("failed".into());
-    assert!(s.checked_inputs(&id, true, &bp).is_err());
+    assert!(s.checked_inputs(&id, true, &bp, None).is_err());
     s.autopilot_clear_stop();
     s.cfg.write().autopilot.auto_approve_blueprints = false;
-    assert!(s.checked_inputs(&id, true, &bp).is_err());
+    assert!(s.checked_inputs(&id, true, &bp, None).is_err());
     s.cfg.write().autopilot.auto_approve_blueprints = true;
     s.db.meta_set(&format!("mags-pause:{id}"), "yes").unwrap();
-    assert!(s.checked_inputs(&id, true, &bp).is_err());
+    assert!(s.checked_inputs(&id, true, &bp, None).is_err());
     s.db.meta_delete(&format!("mags-pause:{id}")).unwrap();
-    assert!(s.checked_inputs(&id, true, &bp).is_ok());
+    assert!(s.checked_inputs(&id, true, &bp, None).is_ok());
     let revision = digest(&bp).unwrap();
     let mut changed = bp.clone();
     changed.title = "other".into();
@@ -376,7 +385,7 @@ async fn interrupted_review_cannot_reuse_an_unverified_approval() {
         GateState::AwaitingApproval
     );
     assert!(s.db.meta_get(&key).unwrap().is_none());
-    assert!(s.checked_inputs(&id, true, &bp).is_err());
+    assert!(s.checked_inputs(&id, true, &bp, None).is_err());
 }
 
 #[tokio::test]
@@ -480,3 +489,31 @@ async fn a_stale_followup_cannot_release_a_qa_hold() -> Result<()> {
     assert!(s.db.meta_get(&format!("merge-done:{id}"))?.is_none());
     Ok(())
 }
+#[tokio::test]
+async fn reviewed_save_rejects_changed_plan_or_same_length_substitution_before_approval() {
+    let (dir, s) = fixture().await;
+    s.cfg.write().autopilot.enabled = false;
+    let (_, id) = card(&s, "Local save review", sample());
+    // Even a broken guard in this test must not start a worker.
+    s.executing.lock().insert(id.clone());
+    let bp = s.db.idea(&id).unwrap().unwrap().blueprint.unwrap();
+    let file = dir.path().join("Preview.txt");
+    std::fs::write(&file, "north\n").unwrap();
+    let plan = gitops::save_review::prepare(dir.path()).unwrap();
+    let wrong_revision = "0".repeat(40);
+    assert!(s.checked_inputs(&id, false, &bp, Some(&wrong_revision)).is_err());
+    let mut changed = bp.clone();
+    changed.summary.push_str("Updated");
+    assert!(s.clone().save_reviewed_and_approve(id.clone(), &changed, &plan).await.is_err());
+    std::fs::write(&file, "south\n").unwrap();
+    let err = s.clone().save_reviewed_and_approve(id.clone(), &bp, &plan).await.unwrap_err();
+    assert_eq!(err.downcast_ref::<gitops::save_review::Failure>(),
+               Some(&gitops::save_review::Failure::Changed));
+    assert_eq!(worktree::git(dir.path(), &["rev-parse", "HEAD"]).unwrap().trim(), plan.head());
+    assert_eq!(std::fs::read(file).unwrap(), b"south\n");
+    assert_eq!(s.db.idea(&id).unwrap().unwrap().gate, GateState::AwaitingApproval);
+    assert!(s.db.tasks(&id).unwrap().is_empty());
+    s.shutdown().await;
+}
+
+mod journey;

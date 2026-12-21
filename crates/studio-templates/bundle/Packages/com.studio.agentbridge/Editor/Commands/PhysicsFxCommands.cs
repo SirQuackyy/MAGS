@@ -405,9 +405,69 @@ namespace Studio.AgentBridge
 
         // ------------------------------------------------------------------ destructible
 
+        [CliCommand("destructible_build_reviewed",
+            Description = "Build a new destructible prefab pair from the exact inputs reviewed by the attached desktop.")]
+        public static object DestructibleReviewed(JObject args)
+        {
+            if (!(args["reviewedInputs"] is JObject inputs)) throw new CliException("Preview the prefab plan first.");
+            string intact = ProjectPaths.NormalizeAssetPath(CliArgs.RequireStr(args, "intact"));
+            string fractured = ProjectPaths.NormalizeAssetPath(CliArgs.RequireStr(args, "fractured"));
+            if (intact.Equals(fractured, StringComparison.OrdinalIgnoreCase) ||
+                !fractured.EndsWith(".fbx", StringComparison.OrdinalIgnoreCase))
+                throw new CliException("Choose a separate fractured FBX.");
+            VerifyReviewInput(intact, inputs["intact"], 64L << 20, false);
+            VerifyReviewInput(fractured, inputs["fractured"], 64L << 20, false);
+            VerifyReviewInput(intact + ".meta", inputs["intactMeta"], 1L << 20, true);
+            VerifyReviewInput(fractured + ".meta", inputs["fracturedMeta"], 1L << 20, true);
+            VerifyReviewInput(Path.ChangeExtension(fractured, "chunks.json"), inputs["chunks"], 1L << 20, true);
+            return BuildDestructible(args, true);
+        }
+
+        static bool LocalReviewPathExists(string path)
+        {
+            if (!path.StartsWith("Assets/", StringComparison.Ordinal))
+                throw new CliException("Review requires a path inside Assets.");
+            string current = ProjectPaths.RootForward;
+            foreach (string part in path.Split('/'))
+            {
+                if (string.IsNullOrWhiteSpace(part) || part == "." || part == "..")
+                    throw new CliException("Review requires an ordinary local asset path.");
+                current = Path.Combine(current, part);
+                FileAttributes attr;
+                try { attr = File.GetAttributes(current); }
+                catch (FileNotFoundException) { return false; }
+                catch (DirectoryNotFoundException) { return false; }
+                if ((attr & FileAttributes.ReparsePoint) != 0)
+                    throw new CliException("Linked asset paths cannot be used in this review.");
+            }
+            return true;
+        }
+
+        static void VerifyReviewInput(string path, JToken expected, long limit, bool optional)
+        {
+            if (optional && expected?.Type == JTokenType.Null && !LocalReviewPathExists(path)) return;
+            if (expected?.Type != JTokenType.String || !LocalReviewPathExists(path))
+                throw new CliException("Reviewed input changed. Preview the prefab plan again: " + path);
+            using var file = File.OpenRead(ProjectPaths.Full(path));
+            if (file.Length > limit) throw new CliException("Review input is too large: " + path);
+            using var sha = System.Security.Cryptography.SHA256.Create();
+            string actual = BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "").ToLowerInvariant();
+            if (!string.Equals(actual, (string)expected, StringComparison.Ordinal))
+                throw new CliException("Reviewed input changed. Preview the prefab plan again: " + path);
+        }
+
+        static void RequireNewPrefab(string path)
+        {
+            if (LocalReviewPathExists(path) || LocalReviewPathExists(path + ".meta") ||
+                !string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(path, AssetPathToGUIDOptions.OnlyExistingAssets)))
+                throw new CliException("An output prefab already exists. Move it in Unity or choose a different source name: " + path);
+        }
+
         [CliCommand("destructible_build",
             Description = "Make an intact + fractured prefab pair from two models: chunks get convex MeshColliders and Rigidbodies (masses from the studio's volume table), the intact prefab the physics-fx kit's Destructible component.")]
-        public static object Destructible(JObject args)
+        public static object Destructible(JObject args) => BuildDestructible(args, false);
+
+        static object BuildDestructible(JObject args, bool requireNew)
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode) throw new CliException("exit Play Mode first");
             string name = CliArgs.RequireStr(args, "name");
@@ -421,12 +481,27 @@ namespace Studio.AgentBridge
             GameObject fracturedSrc = AssetDatabase.LoadAssetAtPath<GameObject>(fracturedPath);
             if (intactSrc == null) throw new CliException("intact model/prefab not found: " + intactPath);
             if (fracturedSrc == null) throw new CliException("fractured model not found: " + fracturedPath + " (run fracture_mesh, then accept the FBX in review)");
+            if (requireNew)
+            {
+                foreach (string input in new[] { intactPath, fracturedPath })
+                {
+                    var importer = AssetImporter.GetAtPath(input);
+                    if (importer == null || EditorUtility.IsDirty(importer))
+                        throw new CliException("Finish importing or save import settings in Unity, then preview again: " + input);
+                }
+            }
             Type destructibleType;
             try { destructibleType = TypeResolver.ComponentType("Game.Starter.PhysicsFx.Destructible"); }
             catch (CliException) { throw new CliException("the Destructible component is missing — " + KitHint); }
 
             string outDir = ProjectPaths.NormalizeAssetPath(CliArgs.Str(args, "outDir", "Assets/_Project/Prefabs/Destructibles"));
-            AssetFolders.Ensure(outDir);
+            string frPath = outDir + "/" + name + "_Fractured.prefab";
+            string itPath = outDir + "/" + name + ".prefab";
+            if (requireNew)
+            {
+                RequireNewPrefab(frPath);
+                RequireNewPrefab(itPath);
+            }
             var masses = new Dictionary<string, float>(StringComparer.Ordinal);
             if (args["chunkMasses"] is JArray cm)
             {
@@ -437,11 +512,27 @@ namespace Studio.AgentBridge
             }
             float defaultMass = Mathf.Max(0.001f, CliArgs.Float(args, "defaultChunkMass", 0.5f));
 
+            if (requireNew && masses.Count > 0)
+            {
+                var meshNames = new HashSet<string>(StringComparer.Ordinal);
+                int count = 0;
+                foreach (var mesh in fracturedSrc.GetComponentsInChildren<MeshFilter>(true))
+                {
+                    if (mesh.sharedMesh == null) continue;
+                    meshNames.Add(mesh.gameObject.name);
+                    count++;
+                }
+                if (count != meshNames.Count || !meshNames.SetEquals(masses.Keys))
+                    throw new CliException("Imported mesh chunks differ from the reviewed metadata. Review the exact fractured FBX and its matching sidecar.");
+            }
+            AssetFolders.Ensure(outDir);
+
             // fractured prefab: every mesh chunk gets a convex collider + rigidbody
             GameObject fr = UnityEngine.Object.Instantiate(fracturedSrc);
             fr.name = name + "_Fractured";
             int chunks = 0;
             float total = 0f;
+            bool attemptedFractured = false, attemptedIntact = false;
             try
             {
                 foreach (MeshFilter mf in fr.GetComponentsInChildren<MeshFilter>(true))
@@ -460,7 +551,7 @@ namespace Studio.AgentBridge
                     chunks++;
                 }
                 if (chunks < 2) throw new CliException("the fractured model has " + chunks + " mesh chunk(s); fracture it into 2+ pieces first");
-                string frPath = outDir + "/" + name + "_Fractured.prefab";
+                attemptedFractured = true;
                 GameObject frPrefab = PrefabUtility.SaveAsPrefabAsset(fr, frPath, out bool okF);
                 if (!okF || frPrefab == null) throw new CliException("could not save " + frPath);
 
@@ -504,7 +595,7 @@ namespace Studio.AgentBridge
                     SerializedProperty pool = so.FindProperty("poolSize");
                     if (pool != null) pool.intValue = Mathf.Clamp(CliArgs.Int(args, "pool", 1), 0, 16);
                     so.ApplyModifiedPropertiesWithoutUndo();
-                    string itPath = outDir + "/" + name + ".prefab";
+                    attemptedIntact = true;
                     PrefabUtility.SaveAsPrefabAsset(it, itPath, out bool okI);
                     if (!okI) throw new CliException("could not save " + itPath);
                     return new JObject
@@ -522,9 +613,31 @@ namespace Studio.AgentBridge
                     UnityEngine.Object.DestroyImmediate(it);
                 }
             }
+            catch
+            {
+                if (requireNew)
+                {
+                    if (attemptedIntact) DeleteIncompletePrefab(itPath);
+                    if (attemptedFractured) DeleteIncompletePrefab(frPath);
+                }
+                throw;
+            }
             finally
             {
                 UnityEngine.Object.DestroyImmediate(fr);
+            }
+        }
+
+        static void DeleteIncompletePrefab(string path)
+        {
+            try
+            {
+                if (File.Exists(ProjectPaths.Full(path)) && !AssetDatabase.DeleteAsset(path))
+                    Debug.LogError("Could not remove the incomplete prefab at " + path + ". Inspect it in Unity before retrying.");
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError("Could not remove the incomplete prefab at " + path + ": " + ex.Message);
             }
         }
     }

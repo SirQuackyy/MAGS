@@ -18,7 +18,7 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -49,7 +49,7 @@ pub const ROLE_DIRS: [&str; 8] = [
 /// merged (missing lines appended) rather than replaced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum OverwritePolicy {
-    /// Only write files that do not exist yet.
+    /// Write missing files. Keep an older or modified AgentBridge package together.
     #[default]
     SkipExisting,
     /// Overwrite rule/config/package files (`GLOBAL_RULES.md`, `AGENT.md`,
@@ -82,6 +82,8 @@ pub struct InitReport {
     /// Existing line-based files (`.gitignore`, `.gitattributes`) that had
     /// missing lines appended.
     pub merged: Vec<PathBuf>,
+    /// Existing AgentBridge bytes differed from the bundled package.
+    pub kept_existing_bridge: bool,
 }
 
 struct Entry {
@@ -283,6 +285,49 @@ const ASSET_DIRS: &[&str] = &[
     "Assets/_Project/Scenes",
 ];
 
+const BRIDGE_DIR: &str = "Packages/com.studio.agentbridge";
+
+fn bridge_entry(entry: &Entry) -> bool {
+    entry.rel.strip_prefix(BRIDGE_DIR).is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Repair an interrupted install only when the existing stock files match.
+/// A package from another release or a modified package keeps all its files.
+fn bridge_matches_bundle(root: &Path) -> Result<bool> {
+    for dir in [root.join("Packages"), root.join(BRIDGE_DIR)] {
+        match fs::symlink_metadata(&dir) {
+            Ok(meta) if meta.is_dir() && dir.canonicalize()? == dir => {}
+            Ok(_) => return Ok(false),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(true),
+            Err(error) => return Err(error.into()),
+        }
+    }
+
+    for entry in index().iter().filter(|entry| bridge_entry(entry)) {
+        let target = safe_join(root, &entry.rel)?;
+        // Check existing parents even when the candidate file is missing.
+        for parent in target.ancestors().skip(1).take_while(|parent| *parent != root) {
+            match fs::symlink_metadata(parent) {
+                Ok(meta) if meta.is_dir() && parent.canonicalize()? == parent => break,
+                Ok(_) => return Ok(false),
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        match fs::symlink_metadata(&target) {
+            Ok(meta) if meta.is_file() && meta.len() == entry.contents.len() as u64 => {
+                if fs::read(&target)? != entry.contents {
+                    return Ok(false);
+                }
+            }
+            Ok(_) => return Ok(false),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(true)
+}
+
 /// Install the bundle into `opts.project_root` (created if missing).
 pub fn initialize_project(opts: &InitOptions) -> Result<InitReport> {
     fs::create_dir_all(&opts.project_root)
@@ -308,10 +353,15 @@ pub fn initialize_project(opts: &InitOptions) -> Result<InitReport> {
         .map(|((k, _), v)| (*k, v.as_str()))
         .collect();
 
-    let mut report = InitReport::default();
+    let preserve_bridge = opts.policy == OverwritePolicy::SkipExisting && !bridge_matches_bundle(&root)?;
+    let mut report = InitReport { kept_existing_bridge: preserve_bridge, ..Default::default() };
 
     for entry in index() {
         let target = safe_join(&root, &entry.rel)?;
+        let stock_bridge = opts.policy == OverwritePolicy::SkipExisting && bridge_entry(entry);
+        if stock_bridge && preserve_bridge {
+            continue;
+        }
         let contents: Vec<u8> = if entry.template {
             let text = std::str::from_utf8(entry.contents)
                 .with_context(|| format!("template {} is not UTF-8", entry.rel))?;
@@ -357,7 +407,14 @@ pub fn initialize_project(opts: &InitOptions) -> Result<InitReport> {
             }
         }
 
-        write_atomic(&root, &target, &contents)?;
+        if stock_bridge {
+            if !write_new_bridge_file(&root, &target, &contents)? {
+                report.skipped.push(target);
+                continue;
+            }
+        } else {
+            write_atomic(&root, &target, &contents)?;
+        }
         report.written.push(target);
     }
 
@@ -413,6 +470,19 @@ fn ensure_dir(root: &Path, dir: &Path) -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn write_new_bridge_file(root: &Path, target: &Path, contents: &[u8]) -> Result<bool> {
+    let parent = target.parent().context("bridge file must have a parent")?;
+    ensure_dir(root, parent)?;
+    let mut draft = tempfile::NamedTempFile::new_in(parent)?;
+    draft.write_all(contents)?;
+    draft.as_file().sync_all()?;
+    match draft.persist_noclobber(target) {
+        Ok(_) => Ok(true),
+        Err(error) if error.error.kind() == ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(error).with_context(|| format!("installing {}", target.display())),
+    }
 }
 
 fn write_atomic(root: &Path, target: &Path, contents: &[u8]) -> Result<()> {
@@ -1132,6 +1202,50 @@ mod tests {
         assert!(again.written.is_empty(), "written: {:?}", again.written);
         assert!(again.merged.is_empty());
         assert_eq!(again.skipped.len(), report.written.len() - 2 /* .gitkeep files */);
+    }
+
+    #[test]
+    fn initialization_keeps_an_older_package_in_one_piece() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let bridge = root.join(BRIDGE_DIR);
+        fs::create_dir_all(bridge.join("Editor/Core")).unwrap();
+        let manifest = b"{\"name\":\"com.studio.agentbridge\",\"version\":\"0.10.1\"}";
+        fs::write(bridge.join("package.json"), manifest).unwrap();
+        fs::write(bridge.join("Editor/Core/Bridge.cs"), b"custom bridge source").unwrap();
+
+        let report = initialize_project(&opts(root, OverwritePolicy::SkipExisting)).unwrap();
+        assert!(report.kept_existing_bridge);
+        assert!(report.written.iter().all(|path| !path.ends_with("package.json")));
+        assert_eq!(fs::read(bridge.join("package.json")).unwrap(), manifest);
+        assert_eq!(fs::read(bridge.join("Editor/Core/Bridge.cs")).unwrap(), b"custom bridge source");
+        assert!(!bridge.join("Editor/Commands/EditorInspectorNested.cs").exists());
+        assert!(root.join(".gamedev-agent/GLOBAL_RULES.md").is_file());
+    }
+
+    #[test]
+    fn initialization_repairs_a_matching_partial_package() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let bridge = root.join(BRIDGE_DIR);
+        fs::create_dir_all(&bridge).unwrap();
+        let manifest = index().iter().find(|entry| entry.rel == format!("{BRIDGE_DIR}/package.json")).unwrap();
+        fs::write(bridge.join("package.json"), manifest.contents).unwrap();
+        fs::write(bridge.join("LocalNotes.txt"), b"keep me").unwrap();
+
+        let report = initialize_project(&opts(root, OverwritePolicy::SkipExisting)).unwrap();
+        assert!(!report.kept_existing_bridge);
+        assert!(bridge.join("Editor/Core/Bridge.cs").is_file());
+        assert_eq!(fs::read(bridge.join("LocalNotes.txt")).unwrap(), b"keep me");
+
+        fs::write(bridge.join("Editor/Core/Bridge.cs"), b"custom bridge source").unwrap();
+        let missing = bridge.join("Editor/Commands/EditorInspectorNested.cs");
+        fs::remove_file(&missing).unwrap();
+
+        let report = initialize_project(&opts(root, OverwritePolicy::SkipExisting)).unwrap();
+        assert!(report.kept_existing_bridge);
+        assert!(!missing.exists());
+        assert_eq!(fs::read(bridge.join("Editor/Core/Bridge.cs")).unwrap(), b"custom bridge source");
     }
 
     #[test]

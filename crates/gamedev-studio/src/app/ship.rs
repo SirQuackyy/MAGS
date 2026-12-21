@@ -10,20 +10,45 @@
 use super::StudioApp;
 use crate::widgets::{button, chip, primary, theme::*, TextInput};
 use gpui::{div, prelude::*, rgb, Context, Entity, SharedString};
-use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
+use studio_core::engine::Studio;
 use studio_core::build_targets::{self, BuildTarget, ModuleStatus};
 use studio_core::events::Level;
-use studio_core::project_settings::ShipSettings;
-use studio_core::publish::{PublishCredentials, PublishPlan, PublishRequest, Secret};
+use studio_core::project_settings::{AndroidSettings, PublishSettings, ShipSettings};
+use studio_core::publish::{self, PublishCredentials, PublishPlan, PublishRequest, Secret};
 use studio_core::webgl_preview::PreviewServer;
 use toolchain_manager::Platform;
+
+#[derive(Clone)]
+struct PublishReview {
+    owner: Weak<Studio>,
+    plan: Arc<PublishPlan>,
+    confirmed: bool,
+}
+
+impl PublishReview {
+    fn owns(&self, owner: &Arc<Studio>, drawn: &Arc<PublishPlan>) -> bool {
+        self.owner.ptr_eq(&Arc::downgrade(owner)) && Arc::ptr_eq(&self.plan, drawn)
+    }
+
+    fn take_confirmed(review: &mut Option<Self>, owner: &Arc<Studio>, drawn: &Arc<PublishPlan>) -> Option<Self> {
+        review.take_if(|r| r.confirmed && r.owns(owner, drawn) && !r.plan.is_empty())
+    }
+
+    fn recheck(&self, current: &PublishPlan) -> bool {
+        self.plan.as_ref() == current
+    }
+}
 
 pub struct ShipUi {
     pub target: Option<BuildTarget>,
     pub modules: Vec<ModuleStatus>,
+    builds: Vec<(Weak<Studio>, Weak<()>)>,
     /// The running WebGL preview server (dropped = stopped).
     pub preview: Option<PreviewServer>,
+    preview_owner: Weak<Studio>,
     pub confirm_tool: Option<&'static str>,
     // publish
     pub itch: bool,
@@ -31,11 +56,12 @@ pub struct ShipUi {
     pub targets: BTreeSet<BuildTarget>,
     pub version: Entity<TextInput>,
     pub notes: Entity<TextInput>,
+    release_notes_drafts: BTreeMap<PathBuf, String>,
     pub steam_password: Entity<TextInput>,
     pub steam_guard: Entity<TextInput>,
-    pub plan: Option<PublishPlan>,
-    pub confirm_publish: bool,
-    pub publishing: bool,
+    publish_review: Option<PublishReview>,
+    publish_check: Option<Arc<()>>,
+    publish_job: Option<(Weak<Studio>, Weak<()>)>,
     // settings form
     pub loaded_for: Option<PathBuf>,
     pub itch_user: Entity<TextInput>,
@@ -47,6 +73,8 @@ pub struct ShipUi {
     pub gh_label: Entity<TextInput>,
     pub gh_sync: bool,
     pub app_bundle: bool,
+    android_saved: Option<AndroidSettings>,
+    android_feedback: Option<(u32, String)>,
     pub keystore: Entity<TextInput>,
     pub key_alias: Entity<TextInput>,
 }
@@ -59,22 +87,36 @@ fn input(cx: &mut Context<StudioApp>, placeholder: &str, masked: bool) -> Entity
 }
 
 impl ShipUi {
+    pub(super) fn retire_publish_review(&mut self) {
+        self.publish_review = None;
+        self.publish_check = None;
+    }
+
+    fn publishing(&self, owner: Option<&Arc<Studio>>) -> bool {
+        self.publish_job.as_ref().is_some_and(|(scope, job)| {
+            job.strong_count() > 0 && owner.is_none_or(|studio| scope.ptr_eq(&Arc::downgrade(studio)))
+        })
+    }
+
     pub fn new(cx: &mut Context<StudioApp>) -> Self {
         Self {
             target: None,
             modules: vec![],
+            builds: vec![],
             preview: None,
+            preview_owner: Weak::new(),
             confirm_tool: None,
             itch: true,
             steam: false,
             targets: [BuildTarget::host()].into_iter().collect(),
             version: input(cx, "Version (e.g. 1.0.0)", false),
             notes: cx.new(|cx| TextInput::new(cx, "Release notes (Markdown) — Draft notes fills them from merged features", true)),
+            release_notes_drafts: BTreeMap::new(),
             steam_password: input(cx, "Steam password (asked now, never stored; empty = cached steamcmd login)", true),
             steam_guard: input(cx, "Steam Guard code (if asked)", true),
-            plan: None,
-            confirm_publish: false,
-            publishing: false,
+            publish_review: None,
+            publish_check: None,
+            publish_job: None,
             loaded_for: None,
             itch_user: input(cx, "itch.io user (itch.io/<user>)", false),
             itch_game: input(cx, "itch.io game (<user>.itch.io/<game>)", false),
@@ -85,6 +127,8 @@ impl ShipUi {
             gh_label: input(cx, "Issue label to sync (default: studio)", false),
             gh_sync: false,
             app_bundle: false,
+            android_saved: None,
+            android_feedback: None,
             keystore: input(cx, "Android keystore path (optional; passwords from the secret store)", false),
             key_alias: input(cx, "Android key alias", false),
         }
@@ -122,6 +166,8 @@ impl StudioApp {
             return;
         }
         self.ship.loaded_for = Some(s.paths.root.clone());
+        let notes = self.ship.release_notes_drafts.remove(&s.paths.root).unwrap_or_default();
+        set(cx, &self.ship.notes, notes);
         self.ship.target = Some(s.last_build_target());
         let st = s.ship_settings();
         let p = &st.publish;
@@ -133,18 +179,31 @@ impl StudioApp {
         set(cx, &self.ship.gh_repo, st.github.repo.clone());
         set(cx, &self.ship.gh_label, st.github.label.clone());
         self.ship.gh_sync = st.github.sync_issues;
-        self.ship.app_bundle = st.build.android.app_bundle;
-        set(cx, &self.ship.keystore, st.build.android.keystore.clone());
-        set(cx, &self.ship.key_alias, st.build.android.key_alias.clone());
+        self.ship.android_feedback = None;
+        if self.editor_visible() {
+            match AndroidSettings::load(&s.paths.root) {
+                Ok(settings) => self.set_android_draft(settings, cx),
+                Err(error) => {
+                    self.set_android_draft(AndroidSettings::default(), cx);
+                    self.ship.android_saved = None;
+                    self.ship.android_feedback = Some((WARN, error.to_string()));
+                }
+            }
+        } else {
+            self.set_android_draft(st.build.android.clone(), cx);
+        }
         set(cx, &self.ship.version, s.default_publish_version());
         self.ship.steam = p.steam.configured();
         self.ship.itch = p.itch.configured() || !self.ship.steam;
         self.ship_refresh_modules();
     }
 
-    fn ship_form(&self, cx: &Context<Self>) -> anyhow::Result<ShipSettings> {
-        let s = self.backend.studio().ok_or_else(|| anyhow::anyhow!("open a project first"))?;
-        let mut st = s.ship_settings();
+    fn ship_form(&self, s: &Studio, cx: &Context<Self>) -> anyhow::Result<ShipSettings> {
+        let mut st = if self.editor_visible() {
+            ShipSettings::load(&s.paths.root)?
+        } else {
+            s.ship_settings()
+        };
         st.publish.itch.user = get(cx, &self.ship.itch_user);
         st.publish.itch.game = get(cx, &self.ship.itch_game);
         let appid = get(cx, &self.ship.steam_appid);
@@ -160,22 +219,96 @@ impl StudioApp {
         let label = get(cx, &self.ship.gh_label);
         st.github.label = if label.is_empty() { "studio".into() } else { label };
         st.github.sync_issues = self.ship.gh_sync;
-        st.build.android.app_bundle = self.ship.app_bundle;
-        st.build.android.keystore = get(cx, &self.ship.keystore);
-        st.build.android.key_alias = get(cx, &self.ship.key_alias);
+        if !self.editor_visible() {
+            st.build.android = self.android_draft(cx);
+        }
         st.validate()?;
         Ok(st)
     }
 
-    fn ship_save(&mut self, cx: &Context<Self>) {
-        match (self.ship_form(cx), self.backend.studio()) {
-            (Ok(st), Some(s)) => {
-                if let Err(e) = s.save_ship_settings(&st) {
-                    self.backend.log(Level::Error, "ship", format!("{e:#}"));
-                }
+    fn android_draft(&self, cx: &Context<Self>) -> AndroidSettings {
+        AndroidSettings {
+            app_bundle: self.ship.app_bundle,
+            keystore: get(cx, &self.ship.keystore),
+            key_alias: get(cx, &self.ship.key_alias),
+        }
+    }
+
+    fn set_android_draft(&mut self, settings: AndroidSettings, cx: &mut Context<Self>) {
+        self.ship.app_bundle = settings.app_bundle;
+        set(cx, &self.ship.keystore, settings.keystore.clone());
+        set(cx, &self.ship.key_alias, settings.key_alias.clone());
+        self.ship.android_saved = Some(settings);
+    }
+
+    fn edit_android_settings(
+        &mut self,
+        owner: &super::editor::OutputScope,
+        save: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self.backend.studio().filter(|p| {
+            owner.current(self)
+                && !self.editor.in_lab()
+                && self.editor_visible()
+                && self.tab == super::Tab::Ship
+                && !self.build_picker_open()
+                && self.ship.target == Some(BuildTarget::Android)
+                && self.ship.loaded_for.as_ref() == Some(&p.paths.root)
+        }) else { return };
+        let root = &project.paths.root;
+        let result = if save {
+            let draft = self.android_draft(cx);
+            self.ship.android_saved.as_ref()
+                .ok_or_else(|| anyhow::anyhow!("Reload saved settings before editing."))
+                .and_then(|expected| draft.save_draft(root, expected))
+                .map(|()| draft)
+        } else {
+            AndroidSettings::load(root)
+        };
+        self.ship.android_feedback = Some(match result {
+            Ok(settings) => {
+                self.set_android_draft(settings, cx);
+                self.editor.invalidate_build_settings();
+                (OK, if save { "Android settings saved." } else { "Saved Android settings loaded." }.into())
             }
-            (Err(e), _) => self.backend.log(Level::Error, "ship", format!("{e:#}")),
-            _ => {}
+            Err(error) => (WARN, error.to_string()),
+        });
+        cx.notify();
+    }
+
+    fn save_ship_form(&self, studio: &Studio, cx: &Context<Self>) -> anyhow::Result<()> {
+        let settings = self.ship_form(studio, cx)?;
+        if self.editor_visible() {
+            settings.save_without_build(&studio.paths.root)
+        } else {
+            studio.save_ship_settings(&settings)
+        }
+    }
+
+    fn ship_save(&mut self, cx: &Context<Self>) {
+        let Some(s) = self.backend.studio() else { return };
+        if self.ship.loaded_for.as_deref() != Some(s.paths.root.as_path()) {
+            return;
+        }
+        if let Err(e) = self.save_ship_form(&s, cx) {
+            self.backend.log(Level::Error, "ship", format!("{e:#}"));
+        }
+    }
+
+    pub(super) fn retire_project_publish(&mut self, cx: &mut Context<Self>) {
+        self.ship.retire_publish_review();
+        if let Some(root) = self.ship.loaded_for.take() {
+            let notes = self.ship.notes.update(cx, |field, _| field.take());
+            if !notes.is_empty() {
+                self.ship.release_notes_drafts.insert(root, notes);
+            }
+        }
+        self.ship.target = None;
+        self.ship.confirm_tool = None;
+        self.ship.targets = [BuildTarget::host()].into_iter().collect();
+        for input in [&self.ship.steam_password, &self.ship.steam_guard] {
+            input.update(cx, |field, _| { field.take(); });
         }
     }
 
@@ -184,12 +317,38 @@ impl StudioApp {
         studio_core::engine::ship::AndroidSigning { keystore_pass: get("ANDROID_KEYSTORE_PASS"), keyalias_pass: get("ANDROID_KEYALIAS_PASS") }
     }
 
-    /// Build the selected target (the main Build button and Ctrl+B use this).
-    pub(super) fn ship_build(&mut self, idea: Option<String>, development: bool) {
+    pub(super) fn ship_building(&self, studio: &Arc<Studio>) -> bool {
+        let owner = Arc::downgrade(studio);
+        self.ship.builds.iter().any(|(s, job)| s.ptr_eq(&owner) && job.strong_count() > 0)
+    }
+
+    /// Build the selected target through the same local or configured runner route.
+    pub(super) fn ship_build(&mut self, idea: Option<String>, development: bool, cx: &mut Context<Self>) {
+        #[cfg(debug_assertions)]
+        if self.editor.run_last_sandbox() {
+            eprintln!("MAGS_RUN_LAST_BLOCKED build");
+            return;
+        }
         let Some(s) = self.backend.studio() else { return };
+        if self.ship_building(&s) || self.ship.publishing(Some(&s)) {
+            return;
+        }
         let target = self.ship.target.unwrap_or_else(|| s.last_build_target());
+        #[cfg(all(debug_assertions, target_os = "macos"))]
+        if !super::editor::build_profile::player_replay::allows(self, &s, target, None) {
+            return;
+        }
         let signing = (target == BuildTarget::Android).then(|| self.ship_signing());
-        self.backend.spawn("build", async move { s.build_for_target(idea, target, development, signing).await.map(|_| ()) });
+        self.ship.builds.retain(|(owner, job)| owner.strong_count() > 0 && job.strong_count() > 0);
+        let job = Arc::new(());
+        self.ship.builds.push((Arc::downgrade(&s), Arc::downgrade(&job)));
+        self.ship.retire_publish_review();
+        self.model.build_output = None;
+        self.run_bg("build", async move {
+            let _in_flight = job;
+            s.build_for_target(idea, target, development, signing).await.map(|_| ())
+        }, cx, |_, ()| {});
+        cx.notify();
     }
 
     /// Label of the main Build button: the target picked in the Ship tab (or last used).
@@ -201,33 +360,74 @@ impl StudioApp {
         format!("Build {} (Dev)", self.ship.target.unwrap_or_else(BuildTarget::host).label())
     }
 
-    /// Start (or restart) the loopback WebGL preview and open the browser.
+    /// The Ship page has an explicit preview action for the main project.
     pub(super) fn ship_preview(&mut self) {
         let Some(s) = self.backend.studio() else { return };
-        self.ship.preview = None; // stop any previous server first
-        match PreviewServer::start(&s.webgl_build_dir()) {
-            Ok(srv) => {
+        let dir = s.webgl_build_dir();
+        self.preview_directory(&s, &dir.canonicalize().unwrap_or(dir));
+    }
+
+    pub(super) fn stop_stale_preview(&mut self) {
+        if self.ship.preview.is_some() && !self.backend.studio()
+            .is_some_and(|s| self.ship.preview_owner.ptr_eq(&Arc::downgrade(&s)))
+        {
+            self.ship.preview = None;
+        }
+    }
+
+    fn preview_directory(&mut self, owner: &Arc<Studio>, dir: &Path) {
+        self.ship.preview = None;
+        match PreviewServer::start(dir) {
+            Ok(srv) if srv.root() == dir && self.backend.studio().is_some_and(|s| Arc::ptr_eq(&s, owner)) => {
                 let url = srv.url();
-                self.backend.log(Level::Info, "preview", format!("WebGL preview at {url} (127.0.0.1 only; stops when you click Stop preview or quit)"));
+                self.backend.log(Level::Info, "preview", format!("WebGL preview at {url} (127.0.0.1 only; stops when you switch projects, click Stop preview or quit)"));
                 let _ = self.backend.tx.try_send(studio_core::events::StudioEvent::OpenUrl { url });
+                self.ship.preview_owner = Arc::downgrade(owner);
                 self.ship.preview = Some(srv);
             }
+            Ok(_) => self.backend.log(Level::Warn, "preview", "The project or build folder changed. Preview stopped."),
             Err(e) => self.backend.log(Level::Error, "preview", format!("{e:#}")),
         }
     }
 
-    /// "Run" for builds that are not a desktop executable.
-    pub(super) fn ship_run_output(&mut self, out: &str) -> bool {
-        let p = std::path::Path::new(out);
-        if p.join("index.html").is_file() {
-            self.ship_preview();
-            return true;
+    /// Run only the existing result. A failed validation is terminal, including
+    /// when a WebGL folder has lost its index or belongs to another project.
+    pub(super) fn ship_run_output(&mut self, out: &str) {
+        let Some(owner) = self.backend.studio() else { return };
+        if self.ship_building(&owner) {
+            return;
         }
-        if p.extension().is_some_and(|e| e == "apk" || e == "aab") || p.join("Unity-iPhone.xcodeproj").exists() {
-            self.backend.log(Level::Info, "run", format!("{} — install it on a device (adb install -r for .apk) or open the Xcode project", p.display()));
-            return true;
+        let (target, path) = match owner.checked_run_output(Path::new(out)) {
+            Ok(result) => result,
+            Err(e) => {
+                self.backend.log(Level::Warn, "run", format!("Cannot run the last build. {e}"));
+                return;
+            }
+        };
+        if !self.backend.studio().is_some_and(|s| Arc::ptr_eq(&s, &owner)) {
+            return;
         }
-        false
+        #[cfg(all(debug_assertions, target_os = "macos"))]
+        if !super::editor::build_profile::player_replay::allows(self, &owner, target, Some(&path)) {
+            return;
+        }
+        // The input lab stops before *every* external effect, even if its
+        // observer has been dropped or the selected target unexpectedly changed.
+        #[cfg(debug_assertions)]
+        if self.editor.run_last_sandbox() {
+            self.editor.observe_last_build(&owner, target, &path);
+            return;
+        }
+        match target {
+            BuildTarget::Webgl => self.preview_directory(&owner, &path),
+            BuildTarget::Android => self.backend.log(Level::Info, "run", "Install the Android build on a device. Use adb install -r for an APK."),
+            BuildTarget::Ios => self.backend.log(Level::Info, "run", "Open the iOS build in Xcode on a Mac to sign and run it."),
+            _ => {
+                if let Err(e) = studio_core::unity_meta::launch_player(&path) {
+                    self.backend.log(Level::Error, "run", format!("{e:#}"));
+                }
+            }
+        }
     }
 
     fn ship_tools(&self) -> (PathBuf, PathBuf, PathBuf) {
@@ -243,63 +443,156 @@ impl StudioApp {
         PublishRequest { itch: self.ship.itch, steam: self.ship.steam, targets: self.ship.targets.iter().copied().collect(), version: get(cx, &self.ship.version), notes: self.ship.notes.read(cx).text.clone() }
     }
 
-    fn ship_dry_run(&mut self, cx: &mut Context<Self>) {
-        self.ship_save(cx);
-        let Some(s) = self.backend.studio() else { return };
-        if self.ship.notes.read(cx).text.trim().is_empty() {
-            if let Ok(n) = s.draft_release_notes(&get(cx, &self.ship.version)) {
-                set(cx, &self.ship.notes, n);
-            }
-        }
-        let user = self.backend.vault.get("STEAM_USERNAME").ok().flatten().map(|u| u.expose().to_owned());
-        match s.publish_plan(&self.ship_request(cx), user.as_deref()) {
-            Ok(p) => self.ship.plan = Some(p),
-            Err(e) => {
-                self.ship.plan = None;
-                self.backend.log(Level::Error, "publish", format!("{e:#}"));
-            }
-        }
-        self.ship.confirm_publish = false;
+    fn check_publish_plan(
+        &mut self,
+        studio: Arc<Studio>,
+        settings: PublishSettings,
+        request: PublishRequest,
+        user: Option<String>,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, PublishPlan, &mut Context<Self>) + 'static,
+    ) {
+        let check = Arc::new(());
+        self.ship.publish_check = Some(check.clone());
+        let root = studio.build_root(&studio.paths.root);
+        let staging = studio.paths.studio_dir().join("steam");
+        let payload = request.clone();
+        let expected_settings = settings.clone();
+        let job = self.backend.rt.spawn_blocking(move || {
+            publish::make_plan(&settings, &root, &staging, &payload, user.as_deref())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |app, cx| {
+                if !app.ship.publish_check.as_ref().is_some_and(|current| Arc::ptr_eq(current, &check)) {
+                    return;
+                }
+                app.ship.publish_check = None;
+                if app.backend.studio().is_some_and(|active| Arc::ptr_eq(&studio, &active)) {
+                    if app.ship_request(cx) != request
+                        || !app.ship_form(&studio, cx).is_ok_and(|form| form.publish == expected_settings)
+                        || app.ship_building(&studio)
+                    {
+                        app.backend.log(Level::Warn, "publish", "The release inputs changed. Preview the upload again.");
+                    } else {
+                        match result {
+                            Ok(Ok(plan)) => done(app, plan, cx),
+                            Ok(Err(error)) => app.backend.log(Level::Error, "publish", format!("{error:#}")),
+                            Err(error) => app.backend.log(Level::Error, "publish", format!("Build review interrupted: {error}")),
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
     }
 
-    fn ship_publish(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.backend.studio() else { return };
-        let Some(plan) = self.ship.plan.clone() else { return };
-        // re-plan so the upload matches what was confirmed (folders may have changed)
-        let user = self.backend.vault.get("STEAM_USERNAME").ok().flatten().map(|u| u.expose().to_owned());
-        match s.publish_plan(&self.ship_request(cx), user.as_deref()) {
-            Ok(p) if p.items == plan.items => {}
-            Ok(p) => {
-                self.ship.plan = Some(p);
-                self.ship.confirm_publish = false;
-                self.backend.log(Level::Warn, "publish", "the builds changed since the preview — review the new list and confirm again");
+    fn ship_publish_review(&mut self, owner: &Weak<Studio>, cx: &mut Context<Self>) {
+        let Some(s) = self.backend.studio().filter(|s| owner.ptr_eq(&Arc::downgrade(s))) else { return };
+        if self.ship.loaded_for.as_deref() != Some(s.paths.root.as_path())
+            || self.ship.publishing(None) || self.ship_building(&s) || self.ship.publish_check.is_some()
+        {
+            return;
+        }
+        self.ship.retire_publish_review();
+        let settings = match self.ship_form(&s, cx) {
+            Ok(form) => form.publish,
+            Err(error) => {
+                self.backend.log(Level::Error, "publish", format!("{error:#}"));
                 return;
             }
-            Err(e) => {
-                self.backend.log(Level::Error, "publish", format!("{e:#}"));
-                return;
+        };
+        if self.ship.notes.read(cx).text.trim().is_empty() {
+            if let Ok(notes) = s.draft_release_notes(&get(cx, &self.ship.version)) {
+                set(cx, &self.ship.notes, notes);
             }
         }
+        let request = self.ship_request(cx);
+        let user = (request.steam && !self.editor.in_lab()).then(|| self.backend.vault
+            .get("STEAM_USERNAME").ok().flatten().map(|u| u.expose().to_owned())).flatten();
+        let owner = owner.clone();
+        self.check_publish_plan(s, settings, request, user, cx, move |app, plan, _| {
+            app.ship.publish_review = Some(PublishReview { owner, plan: Arc::new(plan), confirmed: false });
+        });
+    }
+
+    fn ship_confirm_publish(&mut self, drawn: &Arc<PublishPlan>, confirmed: bool) {
+        let Some(owner) = self.backend.studio() else { return };
+        if let Some(review) = self.ship.publish_review.as_mut().filter(|r| r.owns(&owner, drawn)) {
+            review.confirmed = confirmed && !drawn.is_empty();
+        }
+    }
+
+    fn ship_publish(&mut self, drawn: &Arc<PublishPlan>, cx: &mut Context<Self>) {
+        let Some(s) = self.backend.studio() else { return };
+        if self.editor.in_lab() || self.ship.publishing(None) || self.ship_building(&s) || self.ship.publish_check.is_some() {
+            return;
+        }
+        // Consume the exact approval before rechecking inputs or looking up
+        // credentials. Rejected and failed actions must be reviewed again.
+        let Some(review) = PublishReview::take_confirmed(&mut self.ship.publish_review, &s, drawn) else { return };
+        let current = s.ship_settings();
+        if !self.ship_form(&s, cx).is_ok_and(|settings| settings.publish == current.publish) {
+            self.backend.log(Level::Warn, "publish", "Save the changed destination settings and preview uploads again.");
+            return;
+        }
+        let request = self.ship_request(cx);
+        let user = request.steam.then(|| self.backend.vault.get("STEAM_USERNAME")
+            .ok().flatten().map(|u| u.expose().to_owned())).flatten();
+        self.check_publish_plan(s.clone(), current.publish, request.clone(), user.clone(), cx, move |app, checked, cx| {
+            if !app.ship_form(&s, cx).is_ok_and(|settings| settings.publish == s.ship_settings().publish) {
+                app.backend.log(Level::Warn, "publish", "Save the changed destination settings and preview uploads again.");
+                return;
+            }
+            if !review.recheck(&checked) {
+                app.ship.publish_review = Some(PublishReview { owner: Arc::downgrade(&s), plan: Arc::new(checked), confirmed: false });
+                app.backend.log(Level::Warn, "publish", "The release plan changed. Review it and confirm again.");
+                return;
+            }
+            app.ship_execute(s, &request, user, checked, cx);
+        });
+    }
+
+    fn ship_execute(
+        &mut self,
+        s: Arc<Studio>,
+        request: &PublishRequest,
+        user: Option<String>,
+        checked: PublishPlan,
+        cx: &mut Context<Self>,
+    ) {
         let secret = |e: &Entity<TextInput>, cx: &mut Context<Self>| {
             let v = e.update(cx, |t, _| t.take());
             Some(Secret::new(v.trim())).filter(|s| !s.is_empty())
         };
         let creds = PublishCredentials {
-            butler_api_key: self.backend.vault.get("BUTLER_API_KEY").ok().flatten().map(|k| Secret::new(k.expose())),
+            butler_api_key: request.itch.then(|| self.backend.vault.get("BUTLER_API_KEY")
+                .ok().flatten().map(|k| Secret::new(k.expose()))).flatten(),
             steam_user: user,
             steam_password: secret(&self.ship.steam_password, cx),
             steam_guard: secret(&self.ship.steam_guard, cx),
         };
         let (butler, steamcmd, _) = self.ship_tools();
-        self.ship.confirm_publish = false;
-        self.ship.publishing = true;
-        self.backend.spawn("publish", async move { s.publish(plan, butler, steamcmd, creds).await.map(|_| ()) });
+        let job = Arc::new(());
+        self.ship.publish_job = Some((Arc::downgrade(&s), Arc::downgrade(&job)));
+        self.run_bg("publish", async move {
+            let _running = job;
+            s.publish(checked, butler, steamcmd, creds).await.map(|_| ())
+        }, cx, |_, ()| {});
     }
 
     pub(super) fn ship_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let desk = self.nav.sections.clone();
         self.ship_load(cx);
+        if self.build_picker_open() {
+            // The preview target can differ from the saved player target.
+            // Keep every build, install and publish action outside the picker.
+            return self.build_profile_card(self.ship.target.unwrap_or_else(BuildTarget::host), cx);
+        }
         if self.backend.studio().is_none() {
+            if self.editor_visible() {
+                return self.build_profile_card(BuildTarget::host(), cx);
+            }
             return div().flex().flex_col().gap_2()
                 .child(div().text_sm().text_color(rgb(MUTED)).child("Open a Unity project to build, preview or publish it."))
                 .child(button("ship-open-project", "Open setup", ACCENT).on_click(cx.listener(|this, _, _, cx| {
@@ -348,7 +641,7 @@ impl StudioApp {
             .flex_col()
             .gap_1()
             .child(desk.heading("Build target", "Build target"))
-            .child(div().flex().flex_wrap().gap_1().children(target_btns).child(button("bt-rescan", "Rescan modules", MUTED).on_click(cx.listener(|this, _, _, cx| {
+            .child(div().flex().flex_wrap().gap_1().when(!self.editor_visible(), |d|d.children(target_btns)).child(button("bt-rescan", "Rescan modules", MUTED).on_click(cx.listener(|this, _, _, cx| {
                 this.ship_refresh_modules();
                 cx.notify();
             }))))
@@ -386,24 +679,62 @@ impl StudioApp {
                 }
                 _ => d.child(div().text_xs().text_color(rgb(WARN)).child("Needs the Unity CLI (Setup → Unity CLI) and an Editor installed by Unity Hub/CLI — or add the module in Unity Hub → Installs → ⚙ → Add modules.")),
             })
+            .when(selected == BuildTarget::Android, |d| d.child(desk.heading("Android settings", "Android settings")))
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .gap_1()
-                    .child(primary("bt-dev", format!("Build {} (Dev)", selected.label()), OK).on_click(cx.listener(|this, _, _, _| this.ship_build(None, true))))
-                    .child(button("bt-rel", format!("Build {} (Release)", selected.label()), ACCENT).on_click(cx.listener(|this, _, _, _| this.ship_build(None, false))))
+                    .when(!self.editor_visible(), |d| d
+                        .child(primary("bt-dev", format!("Build {} (Dev)", selected.label()), OK).on_click(cx.listener(|this, _, _, cx| this.ship_build(None, true, cx))))
+                        .child(button("bt-rel", format!("Build {} (Release)", selected.label()), ACCENT).on_click(cx.listener(|this, _, _, cx| this.ship_build(None, false, cx)))))
                     .when(selected == BuildTarget::Android, |d| {
                         d.child(button("bt-aab", toggle_label(self.ship.app_bundle, "App Bundle (.aab)"), if self.ship.app_bundle { ACCENT } else { MUTED }).on_click(cx.listener(|this, _, _, cx| {
                             this.ship.app_bundle = !this.ship.app_bundle;
-                            this.ship_save(cx);
+                            this.ship.android_feedback = None;
+                            if !this.editor_visible() {
+                                this.ship_save(cx);
+                            }
                             cx.notify();
                         })))
                     }),
             )
             .when(selected == BuildTarget::Android, |d| {
+                let return_scope = self.editor_visible().then(|| super::editor::OutputScope::capture(self)).flatten();
                 d.child(div().flex().gap_1().child(div().flex_1().child(self.ship.keystore.clone())).child(div().w_48().child(self.ship.key_alias.clone())))
                     .child(div().text_xs().text_color(rgb(MUTED)).child("Signed builds read ANDROID_KEYSTORE_PASS / ANDROID_KEYALIAS_PASS from the secret store and run headless (close the Editor); without a keystore Unity signs with its debug key."))
+                    .when_some(return_scope, |d, scope| {
+                        let reload_scope = scope.clone();
+                        let save_scope = scope.clone();
+                        let dirty = self.ship.android_saved.as_ref().is_some_and(|saved| saved != &self.android_draft(cx));
+                        d.child(div().flex().flex_wrap().gap_1()
+                            .when(dirty, |d| d.child(button("android-save-settings", "Save Android settings", OK)
+                                .on_click(cx.listener(move |app, _, window, cx| {
+                                    if window.is_window_active() {
+                                        app.edit_android_settings(&save_scope, true, cx);
+                                    }
+                                }))))
+                            .child(button("android-reload-settings", "Reload saved", MUTED)
+                                .on_click(cx.listener(move |app, _, window, cx| {
+                                    if window.is_window_active() {
+                                        app.edit_android_settings(&reload_scope, false, cx);
+                                    }
+                                }))))
+                        .when(dirty, |d| d.child(div().text_xs().text_color(rgb(WARN))
+                            .child("Android draft. Builds use saved settings.")))
+                        .when_some(self.ship.android_feedback.clone().filter(|(tone, _)| !dirty || *tone == WARN), |d, (tone, text)| {
+                            d.child(div().text_xs().text_color(rgb(tone)).child(text))
+                        })
+                        .child(button("android-back-to-profile", "Back to Build Profiles", MUTED)
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                if app.tab == super::Tab::Ship && !app.build_picker_open()
+                                    && app.ship.target == Some(BuildTarget::Android) && scope.current(app)
+                                {
+                                    app.nav.sections.scroll.set_offset(Default::default());
+                                    cx.notify();
+                                }
+                            })))
+                    })
             })
             .child(desk.heading("Web preview", "Web preview"))
             .child(
@@ -474,12 +805,14 @@ impl StudioApp {
                 if !this.ship.targets.remove(&t) {
                     this.ship.targets.insert(t);
                 }
-                this.ship.plan = None;
+                this.ship.retire_publish_review();
                 cx.notify();
             })));
         }
-        let plan = self.ship.plan.clone();
-        let confirm = self.ship.confirm_publish;
+        let publish_review = self.ship.publish_review.clone();
+        let publishing = self.ship.publishing(None);
+        let checking = self.ship.publish_check.is_some();
+        let publish_owner = self.backend.studio().as_ref().map(Arc::downgrade);
         let last = self.backend.studio().and_then(|s| s.last_publish_label());
 
         let publish_box = div()
@@ -501,12 +834,12 @@ impl StudioApp {
                     .gap_1()
                     .child(button("pb-itch", toggle_label(self.ship.itch, "itch.io"), if self.ship.itch { ACCENT } else { MUTED }).on_click(cx.listener(|this, _, _, cx| {
                         this.ship.itch = !this.ship.itch;
-                        this.ship.plan = None;
+                        this.ship.retire_publish_review();
                         cx.notify();
                     })))
                     .child(button("pb-steam", toggle_label(self.ship.steam, "Steam"), if self.ship.steam { ACCENT } else { MUTED }).on_click(cx.listener(|this, _, _, cx| {
                         this.ship.steam = !this.ship.steam;
-                        this.ship.plan = None;
+                        this.ship.retire_publish_review();
                         cx.notify();
                     })))
                     .child(div().w_4())
@@ -526,31 +859,44 @@ impl StudioApp {
             }))))
             .child(self.ship.notes.clone())
             .when(self.ship.steam, |d| d.child(div().flex().gap_1().child(div().flex_1().child(self.ship.steam_password.clone())).child(div().w_48().child(self.ship.steam_guard.clone()))))
-            .child(div().flex().gap_1().child(primary("pb-dry", "Dry run (preview uploads)", ACCENT).on_click(cx.listener(|this, _, _, cx| {
-                this.ship_dry_run(cx);
-                cx.notify();
-            }))))
-            .when_some(plan, |d, p| {
-                let ready = !p.is_empty();
+            .when(publishing, |d| d.child(div().text_sm().child("Publish in progress")))
+            .when(checking, |d| d.child(div().text_sm().child("Checking build files…")))
+            .when_some(publish_owner.filter(|_| !publishing && !checking), |d, owner| {
+                d.child(div().flex().gap_1().child(primary("pb-dry", "Dry run (preview uploads)", ACCENT)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.ship_publish_review(&owner, cx);
+                        cx.notify();
+                    }))))
+            })
+            .when_some(publish_review, |d, review| {
+                let confirm = review.confirmed;
+                let p = review.plan;
+                let lab = self.editor.in_lab();
+                let ready = !p.is_empty() && !publishing && !lab;
                 d.child(div().text_xs().text_color(rgb(TEXT)).child(p.confirmation()))
                     .children(p.warnings.iter().map(|w| div().text_xs().text_color(rgb(WARN)).child(format!("⚠ {w}"))))
                     .children(p.commands.iter().map(|c| div().pl_2().font_family(MONO).text_xs().text_color(rgb(MUTED)).child(c.clone())))
                     .children(p.steam.iter().flat_map(|(_, _, v)| v.iter()).map(|(path, text)| {
                         div().pl_2().flex().flex_col().child(div().text_xs().text_color(rgb(MUTED)).child(path.display().to_string())).child(div().font_family(MONO).text_xs().text_color(rgb(MUTED)).child(text.clone()))
                     }))
+                    .when(lab, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Uploads are disabled in this preview project.")))
+                    .when(ready, |d| d.child(div().text_xs().text_color(rgb(MUTED)).child("Save any destination changes before uploading.")))
                     .when(ready && !confirm, |d| {
-                        d.child(primary("pb-go", "Publish…", OK).on_click(cx.listener(|this, _, _, cx| {
-                            this.ship.confirm_publish = true;
+                        let drawn = p.clone();
+                        d.child(primary("pb-go", "Publish…", OK).on_click(cx.listener(move |this, _, _, cx| {
+                            this.ship_confirm_publish(&drawn, true);
                             cx.notify();
                         })))
                     })
                     .when(ready && confirm, |d| {
+                        let drawn = p.clone();
+                        let cancelled = p.clone();
                         d.child(div().text_xs().text_color(rgb(WARN)).child("This uploads the folders listed above to the destinations shown — publicly visible on itch.io / Steam depending on your page and branch settings. Continue?"))
-                            .child(div().flex().gap_1().child(primary("pb-yes", "Upload now", OK).on_click(cx.listener(|this, _, _, cx| {
-                                this.ship_publish(cx);
+                            .child(div().flex().gap_1().child(primary("pb-yes", "Upload now", OK).on_click(cx.listener(move |this, _, _, cx| {
+                                this.ship_publish(&drawn, cx);
                                 cx.notify();
-                            }))).child(button("pb-no", "Cancel", MUTED).on_click(cx.listener(|this, _, _, cx| {
-                                this.ship.confirm_publish = false;
+                            }))).child(button("pb-no", "Cancel", MUTED).on_click(cx.listener(move |this, _, _, cx| {
+                                this.ship_confirm_publish(&cancelled, false);
                                 cx.notify();
                             }))))
                     })
@@ -612,6 +958,79 @@ impl StudioApp {
             .flex()
             .flex_col()
             .gap_2()
+            .when(self.editor_visible(), |d| d.child(self.build_profile_card(selected, cx)))
             .child(build_box).child(publish_box).child(github_box).child(steam_box)
+    }
+}
+
+#[cfg(test)]
+mod publish_review_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn publish_confirms_only_the_drawn_plan_for_the_current_owner_once() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (tx, _events) = studio_core::events::channel();
+        let owner = Studio::open(dir.path(), Default::default(), tx).await?;
+        let other_dir = tempfile::tempdir()?;
+        let (other_tx, _other_events) = studio_core::events::channel();
+        let other_owner = Studio::open(other_dir.path(), Default::default(), other_tx).await?;
+        let target = BuildTarget::Macos;
+        let build = target.folder(dir.path());
+        std::fs::create_dir_all(&build)?;
+        std::fs::write(build.join("player"), b"player")?;
+        let mut settings = ShipSettings::default();
+        settings.publish.itch.user = "local-lab".into();
+        settings.publish.itch.game = "draft".into();
+        let request = PublishRequest {
+            itch: true,
+            targets: vec![target],
+            version: "1.0.0".into(),
+            notes: "Reviewed notes".into(),
+            ..PublishRequest::default()
+        };
+        let plan = studio_core::publish::make_plan(&settings.publish, dir.path(), &dir.path().join("unused"), &request, None)?;
+        assert_eq!(plan.items.len(), 1);
+        let plan = Arc::new(plan);
+        let mut pending = Some(PublishReview {
+            owner: Arc::downgrade(&owner),
+            plan: plan.clone(),
+            confirmed: false,
+        });
+        assert!(PublishReview::take_confirmed(&mut pending, &owner, &plan).is_none());
+        pending.as_mut().unwrap().confirmed = true;
+        assert!(PublishReview::take_confirmed(&mut pending, &other_owner, &plan).is_none());
+        let stale = Arc::new(plan.as_ref().clone());
+        assert!(PublishReview::take_confirmed(&mut pending, &owner, &stale).is_none());
+        let review = PublishReview::take_confirmed(&mut pending, &owner, &plan).unwrap();
+        assert!(PublishReview::take_confirmed(&mut pending, &owner, &plan).is_none());
+
+        let mut edited = plan.as_ref().clone();
+        assert!(review.recheck(&edited));
+        edited.version = "1.0.1".into();
+        assert_eq!(plan.items, edited.items);
+        assert!(!review.recheck(&edited));
+        edited = plan.as_ref().clone();
+        edited.notes.push_str(" changed");
+        assert!(!review.recheck(&edited));
+        edited = plan.as_ref().clone();
+        edited.itch[0].1 = "somewhere-else:mac".into();
+        assert!(!review.recheck(&edited));
+
+        std::fs::write(build.join("player"), b"update")?;
+        let rebuilt = studio_core::publish::make_plan(
+            &settings.publish,
+            dir.path(),
+            &dir.path().join("unused"),
+            &request,
+            None,
+        )?;
+        assert_eq!(plan.items[0].files, rebuilt.items[0].files);
+        assert_eq!(plan.items[0].bytes, rebuilt.items[0].bytes);
+        assert_ne!(plan.items[0].sha256, rebuilt.items[0].sha256);
+        assert!(!review.recheck(&rebuilt));
+        owner.shutdown().await;
+        other_owner.shutdown().await;
+        Ok(())
     }
 }

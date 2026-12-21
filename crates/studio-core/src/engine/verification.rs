@@ -20,8 +20,10 @@ pub use hosted::{HostedSession, VerifierKey, VerifierScope};
 // v5 seals Unity's console evidence at exit. Legacy failures can be
 // checked once on this verifier without re-running the producing tasks.
 pub(super) const POLICY: &str = "unity-verified-v5";
+mod rejected;
 use anyhow::ensure;
 use git2::Repository;
+pub use rejected::QuickCompileHistory;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -56,6 +58,7 @@ pub(super) struct Run {
 /// after the editor exits. Preserve the complete live stream for diagnosis,
 /// but bind proof to exactly the bytes the verifier read at successful exit.
 fn seal_log(stream:&Path, archived:&Path) -> Result<String> {
+    archive::regular(stream)?;
     let text=fs::read_to_string(stream)?;
     ensure!(!text.trim().is_empty() && !text.contains("error CS")
         && !text.contains("Scripts have compiler errors"),
@@ -76,6 +79,18 @@ fn archive_log(text: &str, archived: &Path) -> Result<String> {
 fn is_zero(n: &usize) -> bool {
     *n == 0
 }
+impl Run {
+    pub(super) fn receipt(&self) -> CheckedRun {
+        CheckedRun {
+            stage: self.stage.clone(),
+            result: self.result.clone(),
+            log_sha256: self.log.clone(),
+            editor_sha256: self.editor.clone(),
+            results_sha256: self.xml.clone(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Required {
     external: BTreeSet<String>,
@@ -925,6 +940,31 @@ impl Studio {
             let mut child=cmd.spawn().map_err(|error| storage::classify_io(error.into(), needed))?;
             let status=self.await_unity_stage(&mut child,&stream,id,stage).await
                 .map_err(|error| storage::classify_io(error, needed))?;
+            if key == "compile"
+                && self.is_quick_edit(id)
+                && task.is_none_or(|task| task == blueprint::QUICK_EDIT_TASK)
+                && archive::regular(&stream).is_ok()
+                && fs::metadata(&stream).is_ok_and(|info| info.len() <= 2 * 1024 * 1024)
+            {
+                let history = (|| {
+                    let text = fs::read_to_string(&stream).ok()?;
+                    if !text.contains("error CS")
+                        || unchanged(dir.path(), &hashes).is_err()
+                        || !review::sha256_file(&exe).is_ok_and(|sha| sha == editor)
+                    {
+                        return None;
+                    }
+                    let name = logs.file_name()?.to_str()?;
+                    let record = rejected::capture(id, crate::db::now_ms(), head, &editor, name, &text)?;
+                    Some((text, record))
+                })();
+                if let Some((text, record)) = history {
+                    if archive_log(&text, &log).is_ok() {
+                        let _ = self.db.meta_set(&rejected::key(id), &record);
+                    }
+                    bail!("{stage} failed with compiler diagnostics. See {}", stream.display());
+                }
+            }
             if !status.success() {
                 let issue = archive::regular(&xml).ok()
                     .and_then(|_| fs::read_to_string(&xml).ok())
@@ -1031,6 +1071,33 @@ impl Studio {
         }
         Ok(runs)
     }
+    /// Load on the review worker only. A prior failed compilation can never
+    /// supply a CheckedMerge, replace its checks or block a current decision.
+    pub fn checked_merge_review(
+        &self,
+        id: &str,
+    ) -> Result<(CheckedMerge, Option<QuickCompileHistory>)> {
+        let target = self.checked_merge_target(id)?;
+        let history = target
+            .checks
+            .iter()
+            .find(|r| r.stage == "Compile" && r.result.starts_with("Passed") && r.results_sha256.is_none())
+            .filter(|_| self.is_quick_edit(id))
+            .and_then(|run| {
+                let raw = self.db.meta_get(&rejected::key(id)).ok()??;
+                let current = rejected::Current {
+                    idea: id,
+                    checked_ms: target.checked_ms,
+                    base: &target.base,
+                    head: &target.head,
+                    editor: &run.editor_sha256,
+                    log: &run.log_sha256,
+                };
+                current.prior(&self.paths.studio_dir(), &raw)
+            });
+        Ok((target, history))
+    }
+
     pub(super) fn verify_tool(&self, id: &str, runs: &[Run], base: &str, head: &str) -> Result<()> {
         let required = self.required_runs(id, None, base, head)?;
         let stages = required.checked_stages(runs)?;
@@ -1081,6 +1148,10 @@ impl Studio {
         Ok(())
     }
 }
+#[cfg(any(test, all(debug_assertions, feature = "quick-compile-lab")))]
+mod quick_compile;
+#[cfg(all(not(test), debug_assertions, feature = "quick-compile-lab"))]
+pub use quick_compile::{start_active_quick_review, ActiveQuickReview};
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1248,6 +1319,10 @@ mod tests {
             std::env::var_os("MAGS_FIXTURE_XML"),
         ) {
             assert!(Path::new("ProjectSettings/ProjectVersion.txt").exists());
+            if Path::new(quick_compile::MARKER).try_exists().unwrap() {
+                quick_compile::compile_export(Path::new(&log)).unwrap();
+                return;
+            }
             fs::write(log, "Compilation completed successfully").unwrap();
             if Path::new(&xml).ends_with("PlayMode.xml") && Path::new("Tests/Peer.txt").exists() {
                 fs::write(xml, r#"<test-run passed="1" total="2" skipped="1" failed="0" inconclusive="0" result="Skipped:Ignored"><test-case result="Passed" name="Fixture"/><test-case result="Skipped" name="Peer"><reason><message>Requires the opt-in independent process runner.</message></reason></test-case></test-run>"#).unwrap();
@@ -1256,6 +1331,37 @@ mod tests {
             }
         }
     }
+    #[tokio::test]
+    async fn the_inspected_log_survives_a_late_writer_and_cannot_be_resealed() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let writer = root.path().join("active");
+        let archive = root.path().join("Compile.log");
+        assert!(seal_log(&writer, &archive).is_err());
+        assert!(!archive.exists());
+        let mut live = fs::File::create_new(&writer)?;
+        live.write_all(b"Compile completed")?;
+        let seen = seal_log(&writer, &archive)?;
+        live.write_all(b"\nClosing helper")?;
+        assert_ne!(review::sha256_file(&writer)?, seen);
+        assert_eq!(review::sha256_file(&archive)?, seen);
+        assert!(seal_log(&writer, &archive).is_err());
+        assert_eq!(review::sha256_file(&archive)?, seen);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reject_linked_compiler_output() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let writer = root.path().join("active");
+        let archive = root.path().join("Compile.log");
+        fs::write(root.path().join("other"), "old")?;
+        std::os::unix::fs::symlink(root.path().join("other"), &writer)?;
+        assert!(seal_log(&writer, &archive).is_err());
+        assert!(!archive.exists());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn required_run_cannot_disappear_or_be_substituted() -> Result<()> {
         let dir = crate::worktree::tests::init_repo();

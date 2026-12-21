@@ -23,10 +23,13 @@ namespace Studio.AgentBridge
     public static class Bridge
     {
         public const int Protocol = 1;
+        internal static string Epoch { get; private set; } = Guid.NewGuid().ToString("N");
+        internal static int EditorPid => s_pid;
+
         public const int DefaultTimeoutMs = 30000;
 
         /// <summary>Keep in sync with package.json "version" (used when PackageInfo is unavailable).</summary>
-        public const string Version = "0.10.1";
+        public const string Version = "0.11.0-preview.2";
 
         const double HeartbeatIntervalSec = 1.0;
         const double InboxScanIntervalSec = 0.01;
@@ -61,6 +64,15 @@ namespace Studio.AgentBridge
         static int s_pid;
         static string s_bridgeVersion;
         static string s_currentRequestId;
+        // Positive authorization belongs to this desktop request on the
+        // dispatcher thread, never to an arbitrary nested editor_objects call.
+        [ThreadStatic] static JObject s_snapRequest;
+        internal static bool DesktopSnapRequest(JObject args) =>
+            args!=null && ReferenceEquals(s_snapRequest,args);
+        internal static bool IsSnapRequest(JObject args) => args!=null &&
+            (args["snapProbe"]!=null || args["snapEdit"]!=null || args["snapFree"]!=null ||
+             (args["action"]?.Type==JTokenType.String &&
+                ((string)args["action"]=="snapQuery" || (string)args["action"]=="snapCommit")));
         static double s_lastConsoleFlush = double.MinValue;
 
         /// <summary>True when this Editor answers the mailbox (interactive Editor, or batch mode with -agentbridgeServe).</summary>
@@ -176,6 +188,7 @@ namespace Studio.AgentBridge
         {
             try
             {
+                Epoch = Guid.NewGuid().ToString("N");
                 JobStore.SaveAll();
             }
             catch (Exception e)
@@ -246,6 +259,10 @@ namespace Studio.AgentBridge
             {
                 ["protocol"] = Protocol,
                 ["bridgeVersion"] = BridgeVersion,
+#if STUDIO_HAS_TIMELINE
+                ["cameraInterpolation"] = 1,
+                ["cutsceneProvenance"] = 1,
+#endif
                 ["unityVersion"] = Application.unityVersion,
                 ["projectPath"] = ProjectPaths.RootForward,
                 ["projectName"] = ProjectName,
@@ -266,6 +283,27 @@ namespace Studio.AgentBridge
         {
             try { return File.GetLastWriteTimeUtc(path); }
             catch (Exception) { return DateTime.MaxValue; }
+        }
+
+        // Background Editors may call EditorApplication.update only a few
+        // times a second. The foreground preview timer can service a single
+        // read or begin on the main thread. Never advance a write, a job or a
+        // request ahead of another client's work from a render callback.
+        internal static void PollPreviewControl(string owner)
+        {
+            if (!s_serving || s_currentRequestId!=null || string.IsNullOrEmpty(owner) ||
+                JobStore.ExclusiveJob!=null || EditorApplication.isPlayingOrWillChangePlaymode ||
+                EditorApplication.isUpdating || EditorApplication.isCompiling) return;
+            try
+            {
+                var files=Directory.GetFiles(BridgePaths.Inbox,"*.json");
+                if (files.Length!=1) return;
+                var path=files[0];
+                if (new FileInfo(path).Length>4096) return;
+                TryHandle(path,SafeWriteTime(path),owner);
+            }
+            catch (IOException) { } // The normal update owns races and recovery.
+            catch (UnauthorizedAccessException) { }
         }
 
         static void PumpInbox()
@@ -309,11 +347,12 @@ namespace Studio.AgentBridge
         }
 
         /// <summary>Returns true when the request was consumed (answered or started), false when deferred.</summary>
-        static bool TryHandle(string path, DateTime writeTime)
+        static bool TryHandle(string path, DateTime writeTime, string previewOwner=null)
         {
             string stem = Path.GetFileNameWithoutExtension(path);
             if (!BridgeRequest.IsSafeId(stem))
             {
+                if (previewOwner!=null) return false;
                 AtomicFile.TryDelete(path);
                 return true;
             }
@@ -341,6 +380,7 @@ namespace Studio.AgentBridge
                 }
                 catch (Exception e)
                 {
+                    if (previewOwner!=null) return false;
                     if (Take(path, out string taken))
                     {
                         WriteResponse(outPath, BuildResponse(stem, false, null, "malformed request: " + e.Message, null, 0));
@@ -352,6 +392,14 @@ namespace Studio.AgentBridge
                 s_parsed[path] = new CachedRequest { WriteTime = writeTime, Request = req };
             }
 
+            if (previewOwner!=null)
+            {
+                if (req.Command!="editor_objects" || req.Args?["editorEpoch"]?.Type!=JTokenType.String || (string)req.Args["editorEpoch"]!=Epoch) return false;
+                if (req.Args["action"]?.Type!=JTokenType.String) return false;
+                var action=(string)req.Args["action"];
+                if (action!="status" && !(action=="begin" && !IsSnapRequest(req.Args) && req.Args["owner"]?.Type==JTokenType.String && (string)req.Args["owner"]==previewOwner))
+                    return false;
+            }
             CommandEntry entry = CommandRegistry.Find(req.Command);
             if (entry == null)
             {
@@ -468,10 +516,80 @@ namespace Studio.AgentBridge
 
             List<string> previousSink = s_captureSink;
             string previousRequest = s_currentRequestId;
+            var previousSnap = s_snapRequest;
+            s_snapRequest = null;
             s_captureSink = logs;
             s_currentRequestId = req.Id;
             try
             {
+                if (req.Args["editorEpoch"] != null && (string)req.Args["editorEpoch"] != Epoch)
+                    throw new CliException("Editor session changed. Refresh before continuing.");
+                if (req.Command=="build_scene_order" && (req.Role!="studio" || exitOnComplete))
+                    throw new CliException("Scene order requires the attached desktop.");
+                if (req.Command=="editor_objects" &&
+                    ((string)req.Args["action"]=="selectGroup" || (string)req.Args["action"]=="editGroupLights" || (string)req.Args["action"]=="editGroupBoolean") &&
+                    (req.Role!="studio" || exitOnComplete))
+                    throw new CliException("Group selection and editing require the attached desktop.");
+                if (req.Command=="editor_objects" && (string)req.Args["action"]=="inspectPinned" &&
+                    (req.Role!="studio" || exitOnComplete))
+                    throw new CliException("Pinned inspection requires the attached desktop.");
+                if (req.Command=="editor_objects" && (string)req.Args["action"]=="inspect" &&
+                    ((string)req.Args["op"]=="revert" || (string)req.Args["op"]=="createUiChild" ||
+                     (string)req.Args["op"]=="addUrp" || (string)req.Args["op"]=="addAudioFilter" ||
+                     (string)req.Args["op"]=="addParticles" || (string)req.Args["op"]=="setElement") &&
+                    (req.Role!="studio" || exitOnComplete))
+                    throw new CliException("This Inspector review requires the attached desktop.");
+                if ((req.Command=="lighting_study" || req.Command=="lighting_apply_reviewed" ||
+                    req.Command=="lighting_restore_reviewed" || req.Command=="lighting_bake_reviewed" ||
+                    (req.Command=="lighting_bake_status" && req.Args["ticket"]!=null) ||
+                    (req.Command=="lighting_snapshot" && (req.Args["reviewPlan"]!=null || req.Args["reviewFrame"]!=null))) &&
+                    (req.Role!="studio" || exitOnComplete))
+                    throw new CliException("Lighting comparison requires the attached desktop.");
+                if (req.Command=="destructible_build_reviewed" && (req.Role!="studio" || exitOnComplete))
+                    throw new CliException("Destructible prefab review requires the attached desktop.");
+                if (req.Command=="dress_scene_reviewed" && (req.Role!="studio" || exitOnComplete))
+                    throw new CliException("Dressing review requires the attached desktop.");
+                if (req.Command=="data_table_reviewed" && (req.Role!="studio" || exitOnComplete))
+                    throw new CliException("Balance review requires the attached desktop.");
+                if (req.Command=="cutscene_cue_read" && (req.Role!="studio" || exitOnComplete))
+                    throw new CliException("Cue timing readback requires the attached desktop.");
+                if (req.Command=="cutscene_camera_read" && (req.Role!="studio" || exitOnComplete))
+                    throw new CliException("Camera key readback requires the attached desktop.");
+                if ((req.Command=="animation_clip_read" || req.Command=="animation_pose_read" || req.Command=="animation_source_clips" || req.Command=="animation_source_clip_keys" || req.Command=="animation_source_clip_pose") && (req.Role!="studio" || exitOnComplete))
+                    throw new CliException("Animation clip inspection requires the attached desktop.");
+                if (req.Command=="cutscene_animator" && (req.Role!="studio" || exitOnComplete))
+                    throw new CliException("Animator cue lookup requires the attached desktop.");
+                if (req.Command=="editor_ink_preview" && (req.Role!="studio" || exitOnComplete))
+                    throw new CliException("Ink story playback requires the attached desktop.");
+                if (req.Command=="forge_preflight" && (req.Role!="studio" || !exitOnComplete))
+                    throw new CliException("Forge preflight requires a dedicated desktop scratch import.");
+                if (req.Command=="editor_objects" && (string)req.Args["action"]=="saveAs" &&
+                    req.Args["saveAsScope"]!=null && (req.Role!="studio" || exitOnComplete))
+                    throw new CliException("Scoped Save As requires the attached desktop.");
+                if (req.Command=="editor_objects" && req.Role!="studio" &&
+                    ((string)req.Args["action"]=="newScene" || (string)req.Args["action"]=="openScene"))
+                    throw new CliException("Scene dialogs require the desktop.");
+                if (req.Command=="editor_objects" && req.Role!="studio" &&
+                    ((string)req.Args["action"]=="assetUsage" || (string)req.Args["action"]=="assetVerify" || (string)req.Args["action"]=="assetMove" || (string)req.Args["action"]=="assetPlan" || (string)req.Args["action"]=="assetLocate"))
+                    throw new CliException("Project asset organization requires the desktop.");
+                if (req.Command=="editor_objects" && (string)req.Args["action"]=="assetPivot" &&
+                    (req.Role!="studio" || exitOnComplete))
+                    throw new CliException("Sprite pivot review requires the attached desktop.");
+                if (req.Command=="editor_objects" && (string)req.Args["action"]=="hierarchyView" &&
+                    (req.Role!="studio" || exitOnComplete))
+                    throw new CliException("Hierarchy visibility requires the attached desktop.");
+                if (req.Command=="editor_objects" && (string)req.Args["action"]=="hierarchyMove" &&
+                    (req.Role!="studio" || exitOnComplete))
+                    throw new CliException("Moving Hierarchy objects requires the attached desktop.");
+                if (req.Command=="editor_objects" && req.Role!="studio" &&
+                    ((string)req.Args["action"]=="reviewDelete" || (string)req.Args["action"]=="deleteObject"))
+                    throw new CliException("Hierarchy deletion requires the desktop.");
+                if (req.Command=="editor_objects" && IsSnapRequest(req.Args))
+                {
+                    if (req.Role!="studio" || exitOnComplete)
+                        throw new CliException("Scene snapping requires the attached desktop.");
+                    s_snapRequest=req.Args;
+                }
                 ret = entry.Invoke(req.Args);
             }
             catch (Exception e)
@@ -482,6 +600,7 @@ namespace Studio.AgentBridge
             {
                 s_captureSink = previousSink;
                 s_currentRequestId = previousRequest;
+                s_snapRequest = previousSnap;
             }
 
             if (error == null && ret is CliAsync job)
@@ -585,8 +704,37 @@ namespace Studio.AgentBridge
             return o.ToString(Formatting.None);
         }
 
+        static void SaveDesktopReceipt(string path, string json)
+        {
+            try
+            {
+                string id = Path.GetFileNameWithoutExtension(path);
+                if (!Guid.TryParseExact(id, "D", out _) || path != BridgePaths.OutboxFile(id)) return;
+                string folder = Path.Combine(BridgePaths.Root, "studio-receipts");
+                if (!File.Exists(Path.Combine(folder, id + ".pending")) ||
+                    (File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0) return;
+                var result = JObject.Parse(json);
+                if ((string)result["id"] != id || (int?)result["protocol"] != Protocol ||
+                    result["ok"]?.Type != JTokenType.Boolean) return;
+                string error = (string)result["error"] ?? "";
+                if (error.StartsWith("interrupted:", StringComparison.Ordinal) ||
+                    error.StartsWith("failed to serialise result:", StringComparison.Ordinal)) return;
+                var receipt = new JObject { ["protocol"] = Protocol, ["id"] = id, ["ok"] = (bool)result["ok"] };
+                AtomicFile.TryWrite(Path.Combine(folder, id + ".json"), receipt.ToString(Formatting.None), out _);
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException ||
+                ex is ArgumentException || ex is JsonException || ex is InvalidCastException || ex is FormatException)
+            {
+                // A missing receipt leaves the desktop locked after a lost
+                // acknowledgement. Always deliver the original response.
+            }
+        }
+
         internal static void WriteResponse(string path, string json)
         {
+            // Keep the terminal status independently of outbox delivery. No
+            // paths, logs, values or command arguments go into this receipt.
+            SaveDesktopReceipt(path, json);
             if (!AtomicFile.TryWrite(path, json, out _))
                 s_pendingWrites.Add(new KeyValuePair<string, string>(path, json));
         }

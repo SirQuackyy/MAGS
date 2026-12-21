@@ -1070,6 +1070,10 @@ mod tests {
         assert!(a.diff.is_some() && a.elapsed_ms.is_some());
         assert!(studio.main_merge_commit(&g.a.idea).is_none() && studio.main_merge_commit(&g.b.idea).is_none(), "A/B arms never auto-merge");
 
+        for (_, checkout) in threads.values() {
+            assert!(!checkout.join("Library/MAGS-Team/inbox.json").exists(),
+                "a single-task arm must stay free of scheduler mailbox files");
+        }
         let msg = studio.ab_keep(&g.id, AbPick::A).unwrap();
         assert!(msg.contains("discarded"), "{msg}");
         assert!(std::fs::read_to_string(root.join("Assets/_Project/Scripts/A.cs")).unwrap().contains("7f"));

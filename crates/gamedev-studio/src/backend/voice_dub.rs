@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use studio_core::dubbing::{self, DubJob, DubMethod, DubOutcome, DubPending, DubPlan, PendingDub};
+use studio_core::dubbing::{self, DubJob, DubMethod, DubOutcome, DubPlan, PendingDub, PendingWriter};
 use studio_core::lipsync::{self, LipsyncJob};
 
 static CANCEL: AtomicBool = AtomicBool::new(false);
@@ -125,6 +125,8 @@ impl Backend {
         let key = self.dub_key();
         async move {
             let key = key?;
+            let writer = PendingWriter::open(&root)?;
+            let mut pending = writer.read()?;
             CANCEL.store(false, Ordering::SeqCst);
             let settings = dubbing::DubSettings::load(&root);
             let src_locale = studio_core::l10n::L10nSettings::load(&root).source;
@@ -138,7 +140,6 @@ impl Backend {
                 let (r, k, st, sl) = (root.clone(), key.clone(), settings.clone(), src_locale.clone());
                 let j = job.clone();
                 let res = tokio::task::spawn_blocking(move || dub_one(&r, &j, &st, &sl, &k)).await?;
-                let mut pending = DubPending::load(&root);
                 match res {
                     Ok(item) => {
                         run.flagged += (!item.flags.is_empty()) as usize;
@@ -151,12 +152,12 @@ impl Backend {
                         pending.fail(&job.line_id, &job.locale, &msg, studio_core::db::now_ms());
                         run.failed.push((job.line_id.clone(), job.locale.clone(), msg));
                         if stop {
-                            pending.save(&root)?;
+                            writer.save(&pending)?;
                             break;
                         }
                     }
                 }
-                pending.save(&root)?;
+                writer.save(&pending)?;
             }
             Ok(run)
         }

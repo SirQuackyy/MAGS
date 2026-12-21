@@ -130,12 +130,12 @@ so projects can add their own commands.
 | `multiplayer_scene` *(0.6.0)* | sync | `{scenePath?="Assets/_Project/Scenes/Starter_Multiplayer.unity", overwrite?=false, force?=false, addToBuild?=true}` — calls `Game.Starter.Multiplayer.Editor.MultiplayerSceneBuilder.Build` from the `multiplayer` starter kit (found by assembly name at run time; the kit compiles only when `com.unity.netcode.gameobjects` is installed). Creates `Assets/_Project/Prefabs/Network/{NetworkManager.prefab, NetworkPlayer.prefab, NetworkPrefabs.asset}`; Unity Transport listens on **127.0.0.1** (this machine only). `starter_scene {kit:"multiplayer"}` is an alias | `{scene, networkManagerPrefab, playerPrefab, prefabsList, listenAddress:"127.0.0.1", port:7777, notes:[…], next}` |
 | `sprite_slice` *(0.3.0)* | sync | `{path, grid?:{cellWidth, cellHeight, padding?:n\|[x,y], offset?:[x,y], skipEmpty?=true} \| rects?:[{name?, x, y, w, h, pivot?}], origin?="top-left"\|"bottom-left", pivot?=[x,y]\|"center"\|"bottom-center"\|…, namePrefix?, pixelsPerUnit?, filterMode?="point"\|"bilinear"}` — Multiple sprite mode via `ISpriteEditorDataProvider` when `com.unity.2d.sprite` is installed (keeps `spriteID`s of unchanged names), otherwise `TextureImporter.spritesheet` | `{path, sprites, names:[…], skippedEmpty, textureSize:[w,h], api}` |
 | `input_record` *(0.5.0)* | sync, allowed while playing | `{action:"start"\|"stop"\|"status", name?, screenshotEverySec?=5, enterPlayMode?=true (start), exitPlayMode?=false (stop), description?}` — records a human playtest into `Tests/Replays/<name>/` (see "Playtest recordings" below); `start` refuses while an exclusive job runs; `stop` before Play was pressed cancels | start/status: `{available, recording, armed, name, dir, elapsedS, events, errors, shots, tutorialEvents (0.7.0), isPlaying, last}` · stop: `{name, dir, replayPath, logPath, durationS, events, errors, shots, tutorialEvents (0.7.0), stopReason, endedUtcMs}` or `{cancelled:true, dir}` |
-| `localization_tables` *(0.5.0)* | sync | `{action:"export", collection?, path?}` \| `{action:"import", data:{collections:[{name, entries:[{key, smart?, values:{code: text}}]}]} \| path, createLocales?=true, createCollections?=false, assetDirectory?="Assets/_Project/Localization"}` | export: `{available, locales:[code…], collections:[{name, locales:[…], entries:[{key, id, smart, values:{code: text}}]}]}` (with `path`: written there, `{path, collections, entries}` returned) · import: `{available, added, updated, unchanged, createdLocales:[…], createdTables:["coll/code"…], skipped:[{collection, locale?, reason}]}` · `available:false` without `com.unity.localization` |
+| `localization_tables` *(0.5.0)* | sync | `{action:"export", collection?, path?}` \| `{action:"import", data:{collections:[{name, entries:[{key, smart?, values:{code: text}}]}]} \| path, createLocales?=true, createCollections?=false, assetDirectory?="Assets/_Project/Localization"}` \| `{action:"import_reviewed", review:{sourceLocale, locale, cells:[{collection, key, id, source, current, text}]}}` — attached review validates every stable key ID and both locale values on the Editor thread before writing. `current:null` means the target entry is absent. | export: `{available, reviewedImport?, locales:[code…], collections:[{name, locales:[…], entries:[{key, id, smart, values:{code: text}}]}]}` (with `path`: written there, `{path, collections, entries}` returned) · import: `{available, added, updated, unchanged, createdLocales:[…], createdTables:["coll/code"…], skipped:[{collection, locale?, reason}]}` · `available:false` without `com.unity.localization` |
 | `l10n_capture` *(0.10.0)* | async (play), exclusive | `{screens:[{path:"Assets/….uxml"\|"Assets/….unity", kind?:"uxml"\|"scene"}] (≤ 60), locales:[{code, texts:{"<source text>":"<translation>"}, rtl?}] (≤ 40), resolutions?:[[w,h]] (64–8192, ≤ 6; UXML only — scenes use the Game view size), out?="Library/AgentBridge/l10n-qa/<id>"}` — Play Mode; UXML via a temporary UIDocument + PanelSettings rendering to a RenderTexture; uGUI/TMP scenes via `LoadSceneInPlayMode` + Game view capture; strings substituted by source text; selected Localization locale switched when the package is present | `{shots:[{screen, locale, resolution, png}], elements:[{screen, locale, resolution, element, text, sourceText?, rect:[x,y,w,h], content:[w,h], preferred:[w,h], wrap, elided, font, missing:[char…], rtlSupport?, parent?:[x,y,w,h]}], warnings:[…]}` (screen px, top-left origin; ≤ 20 000 elements) |
 | `play_session` *(0.6.0)* | async (start/stop), sync (status), allowed while playing | `{action:"start", name?, scene?, goal?, maxSteps?=120 (≤1000), maxMinutes?=15 (≤60), screenshotEverySec?=5}` \| `{action:"stop", reason?}` \| `{action:"status"}` — AI playtest session: `start` (Edit Mode only; refuses while a recording or exclusive job runs) records the session with the `input_record` recorder and enters Play Mode; `stop` saves the recording, exits Play Mode and restores the play-mode start scene. See "AI playtest sessions" below | start: `{session:{name, phase, recording, steps, maxSteps, remainingS, deadlineUtcMs}, scene, recorder}` · stop: `{stopped, session, recording:<input_record stop result>}` · status: `{available, active, session, last, isPlaying, recorder}` |
 | `play_step` *(0.6.0)* | async, allowed while playing | `{actions?:[{device:"keyboard"\|"mouse"\|"gamepad", control, value?=1 (number, bool or [x,y]), holdFrames?=frames}] (≤32), frames?=30 (1–600), screenshot?=true, state?:[query…] (≤32), playerPath?}` — Play Mode only; counts against the session's step/time caps | `{framesAdvanced, gameTimeS, stepGameTimeS, realTimeS, fps, timeScale, scene, inputsWritten, player:{path, position, active}\|null, state:{query: value\|{error}}, errors:[{level, message, stack}], session, recording, recordingTimeS, screenshot?:{path, width, height, view}, screenshotError?}` |
-| `tweak_list` *(0.7.0)* | sync, allowed while playing | `{filter?, includeAssets?=true, includePrefabs?=false (Edit Mode only), folders?=["Assets"], maxTargets?=300, maxPrefabs?=300}` — `[Tweakable]` fields (see "Live tweaks" below) | `{playing, targets:[{target:{kind:"scene"\|"prefab"\|"asset", path, object, component, index, occurrence}, key, label, type, fields:[{field, label, group, kind:"float"\|"int"\|"bool"\|"enum"\|"color"\|"vector2"\|"vector3"\|"vector4"\|"string", value, min?, max?, step?, enumNames?}]}], truncated, prefabsScanned, skipped:[…], pending, touched}` |
-| `tweak_set` *(0.7.0)* | sync, allowed while playing | `{target (object or key), field, value}` \| `{changes:[{target, field, value}…] (≤200), save?=false}` — only `[Tweakable]` fields; values coerced/clamped/snapped. Play Mode: live, no Undo, recorded for the keep/discard prompt. Edit Mode: Undo + dirty (`save` saves assets and scenes that had no other unsaved edits) | `{playing, applied:[{key, field, value, before}], errors:[{target, field, error}], saved?:{savedScenes, unsavedScenes, savedAssets}, pending, touched}` |
+| `tweak_list` *(0.7.0)* | sync, allowed while playing | `{filter?, includeAssets?=true, includePrefabs?=false (Edit Mode only), folders?=["Assets"], maxTargets?=300, maxPrefabs?=300}` — `[Tweakable]` fields (see "Live tweaks" below) | `{playing, editScope?, targets:[{target:{kind:"scene"\|"prefab"\|"asset", path, object, component, index, occurrence}, key, label, type, fields:[{field, label, group, kind:"float"\|"int"\|"bool"\|"enum"\|"color"\|"vector2"\|"vector3"\|"vector4"\|"string", value, min?, max?, step?, enumNames?}]}], truncated, prefabsScanned, skipped:[…], pending, touched}` |
+| `tweak_set` *(0.7.0)* | sync, allowed while playing | `{target (object or key), field, value}` \| `{changes:[{target, field, value}…] (≤200), save?=false}` — only `[Tweakable]` fields; values coerced/clamped/snapped. Either form accepts optional `expectedScope`. Play Mode: live, no Undo, recorded for the keep/discard prompt. Edit Mode: Undo + dirty (`save` saves assets and scenes that had no other unsaved edits) | `{playing, applied:[{key, field, value, before}], errors:[{target, field, error}], saved?:{savedScenes, unsavedScenes, savedAssets}, pending, touched}` |
 | `tweak_pending` *(0.7.0)* | sync, allowed while playing | `{}` | `{playing, pending:[{id:"<key>#<field>", target, field, label, kind, value, original, persistable, reason?}], touched, capturedUtcMs}` |
 | `tweak_persist` *(0.7.0)* | sync, Edit Mode only | `{keep?:[id…], discard?:[id…], discardRest?=false, changes?:[{target, field, value}…]}` — keep: write the captured value into the scene/prefab/asset and save; discard: drop (asset/prefab targets revert to `original`); `changes`: persist explicit values | `{kept:[id], discarded:[id], applied:[…], errors:[{id\|target, error}], savedScenes, unsavedScenes, savedAssets, pending}` |
 | `feel_apply` *(0.7.0)* | sync | `{prefabPath \| scenePath, objectPath?="" (prefab root), events?=["hit","jump","land","pickup","death"], intensity?=1 (0–3), presetPath?="Assets/_Project/Settings/Feel/<Object>Feel.asset", writeHooks?=true}` — needs the `feel` starter kit compiled in the project | `{object, presetPath, added:[…], wired:["Health.onDamaged → FeelPlayer.PlayHit"…], unwired:[{event, hint}], hookScript?:{path, class, events, next}, cameraShake?, written:[paths], tweak}` |
@@ -176,9 +176,12 @@ so projects can add their own commands.
 | `lighting_apply` *(0.8.0)* | sync | `{name?, sun?:{enabled, rotation:[pitch,yaw,roll], color:[r,g,b,a], intensity, shadows:"none"\|"hard"\|"soft", shadowStrength}, ambient?:{mode:"skybox"\|"trilight"\|"flat", sky, equator, ground, color, intensity}, fog?:{enabled, mode:"linear"\|"exponential"\|"exponentialSquared", color, density, start, end}, reflection?:{intensity, bounces}, volume?:{enabled, name, profilePath:"Assets/….asset", components:[{type:"ColorAdjustments"\|"Tonemapping"\|"Bloom"\|"Vignette"\|"WhiteBalance"\|"LiftGammaGain"\|"DepthOfField", params:{<field>: number\|bool\|enum name\|[r,g,b,a]\|[x,y(,z,w)]}}]}, scenePath?, save?=true, force?} \| {restore:{…previous…}}` — the plan comes from studio-core `lighting.rs`. Sun: `RenderSettings.sun`, else the first directional light, else a new "Sun". Volume (URP only, `STUDIO_HAS_URP`): global, priority 10, profile created/updated with sub-asset overrides; parameters are set by field name (`overrideState` on), unknown fields become warnings; the main camera's `renderPostProcessing` is turned on. Ambient probe refreshed with `DynamicGI.UpdateEnvironment` | `{scene, sun:{object, created}, volume:{object, profile, overrides:[…], cameraPostProcessing} \| {skipped}, renderSettings, previous, saved, assets, warnings}` |
 | `lighting_probes` *(0.8.0)* | sync | `{action:"bounds"\|"place"\|"clear", plan?:{columns:[[x,z]…], heights:[m…], maxProbes, reflection:[{center:[x,y,z], size:[x,y,z]}]}, scenePath?, save?=true}` — `bounds`: union of enabled non-trigger collider bounds (renderers when there are none) plus the bounds of objects named `Room*`/`Area*` or tagged `Room` (≤ 64). `place`: `Physics.RaycastAll` down each column; every upward-facing hit ≥ 1.5 m below the previous floor is a floor, probes at `floor + height` stay 0.2 m below the next surface above; no hits at all → a flat grid at the bounds' floor. Replaces the root objects "Studio Light Probes" (LightProbeGroup) and "Studio Reflection Probes" (baked, box-projected, 128 px) | `bounds`: `{bounds:{min,max}, rooms:[{min,max}], colliders, renderers}`; `place`: `{lightProbes, reflectionProbes, columns, missedColumns, maxFloors, objects, saved, warnings}`; `clear`: `{removed}` |
 | `lighting_bake` *(0.8.0)* | async | `{mode, bakedGI, mixedBakeMode:"Shadowmask", lightBakeType:"Realtime"\|"Mixed"\|"Baked", lightmapResolution, lightmapMaxSize, directSampleCount, indirectSampleCount, save?=true}` (from studio-core `bake_settings`) — active scene must be saved; creates `Assets/_Project/Lighting/<Scene>.lighting` when the scene has no LightingSettings; sets the bake type of directional/point/spot lights; `Lightmapping.BakeAsync`, completes when `Lightmapping.isRunning` is false; abort → `Lightmapping.Cancel()`. The lightmapper and bounce settings are left at the project's defaults (their APIs are obsolete in Unity 6.7) | `{mode, seconds, lightmaps, lightsChanged, giStaticRenderers, assets:[settings, LightingData], warnings}` |
-| `lighting_bake_status` *(0.8.0)* | sync | `{}` | `{running, progress (0..1)}` |
+| `lighting_bake_reviewed` *(attached capability)* | exclusive | `{op:"review", plan}` reads one saved, clean scene. `{op:"start", review}` requires the exact latest unblocked review and explicit confirmation. | Review binds the Editor epoch, scene GUID, scope, source and dependency hashes, plan, settings and output paths, affected counts, blocker and ticket. Start consumes the proposal before rechecking. The completion receipt reports the saved setup, generated data and lightmap count. A missing completion is uncertain. Never repeat the start automatically. |
+| `lighting_bake_status` *(0.8.0)* | sync | `{}` for legacy progress. During a reviewed operation use `{ticket}` with the owning Editor. | Legacy progress returns `{running, progress}`. A reviewed progress reply also binds ticket and epoch. A progress reply alone cannot confirm completion. |
 | `lighting_snapshot` *(0.8.0)* | sync | `{views?=2 (0–4), size?=960 (256–1920, 16:9), label?}` — renders the main camera and orbit views around the scene bounds (32° down, every 360/views°) with a hidden temporary camera copied from the main one (URP post-processing on) to `Library/AgentBridge/shots/<id>_<label>_*.png` | `{scene, shots:[{path, view}], lights:[{name, kind, mode, shadows, position, range, intensity}], renderSettings, bounds, probes:{lightProbeGroups, reflectionProbes}}` |
 | `terrain_build` *(0.8.0)* | sync | `{name, heightsPath:"Design/terrain/<n>/heights.r16" (16-bit LE, row 0 = z 0), resolution:129\|257\|513\|1025, size:[x,height,z], alphamap:{path (layer-major u8, resolution² per layer), resolution, layers}, layers:[{name, diffuse?:"Assets/…", normal?, tileSize, color:[r,g,b,a]}], trees:[{name, prefab, instances:[[x,z (0..1), scale, yawDeg]…]}], props:[{name, prefab, instances, alignToNormal}], details:[{name, prefab?\|texture?, path (u8 instance counts, detailResolution²)}], detailResolution, assetDir?="Assets/_Project/Terrain/<name>", scenePath?, position?:[x,y,z] (default centred), replace?=true, save?=true, force?}` — writes `<name>.asset` (TerrainData) and `Layers/<layer>.terrainlayer` (layers without a texture get `<layer>_Color.png`), sets heights, alphamaps (re-normalised), tree instances (≤ 50 000), detail layers (instance-count mode), creates the `Terrain_<name>` GameObject and prop prefab instances (≤ 2000) under `Terrain_<name>/Props/<set>` | `{root, scene, createdScene, terrainData, resolution, size, layers, treePrototypes, trees, props, detailLayers, saved, assets, warnings}` |
+| `terrain_new_destination` | sync | `{name, assetDir?, scenePath?}`. Checks for an unused asset folder and new scene path or a saved, clean active scene. No writes. | `{editorEpoch, activeScene: {path, handle} or null}` |
+| `terrain_build_new` | sync | `terrain_build` inputs plus `editorEpoch` and `expectedScene` from `terrain_new_destination`. Rechecks the destination on Unity's main thread before opening or writing the scene. The desktop stages one isolated input set per dispatch. | Same as `terrain_build` |
 | `prop_scatter` *(0.8.0)* | sync | `{action:"bounds"\|"place", target:"Hierarchy/Path", prefab?, points?:[[x,z,yawDeg,scale]…] (world), maxSlope?=35, alignToNormal?=false, save?=true}` — bounds of the target's enabled non-trigger colliders; `place` ray-casts every point onto them first (hits on other objects are ignored), then instantiates the prefab into `<target>/Scatter_<prefab>` (replaced; ≤ 2000) | `bounds`: `{bounds:{min,max}, colliders}`; `place`: `{placed, missed, tooSteep, group, saved}` |
 | `golden_capture` *(0.8.0)* | sync (edit) / async (play), exclusive | `{scene:"Assets/….unity", views:[{name, camera? (hierarchy path to copy), position?:[x,y,z], rotation?:[x,y,z] (euler), fov?, orthographicSize?}] (≤ 64), resolutions:[[w,h]] (16–8192, ≤ 8), mode?="edit"\|"play", out?="Library/AgentBridge/golden/<id>" (inside the project), settings?:{seed?=1234, warmupFrames?=3, quality? (level name), disableEffects?=["MotionBlur","FilmGrain"] (volume override types), antialiasing?=false, postProcessing?=true}}` — see "Golden captures" below | `{scene, mode, outDir, captures:[{view, width, height, path} \| {view, error}], warnings:[…], unityVersion, renderPipeline, graphicsDevice}` |
 | `soak_session` *(0.8.0)* | sync (async for `start` with Play Mode), allowed while playing | `{action:"start"\|"stop"\|"status", name (start: letters/digits/-/_), durationMin?=30 (1–720), sampleEverySec?=10 (1–300), input?="random"\|"idle"\|"external", enterPlayMode? (default: input ≠ external), seed?=1, scene?}` — see "Soak sessions" below | status: `{active, name, input, seed, sampleEverySec, startedUtcMs, deadlineUtcMs, enteredPlayMode, samplesPath, samples, endReason?, endedUtcMs?, elapsedSec, remainingSec, playing}` |
@@ -619,6 +622,19 @@ these two commands in your open Editor:
 * ScriptableObject and prefab assets keep play-mode edits in memory (Unity does
   not revert them); discarding restores `original` and saves.
 
+The desktop copies `tweak_list.editScope` to the optional `tweak_set.expectedScope` argument.
+The bridge uses the existing Editor epoch and rejects a stale value before applying any field.
+During a Play Mode transition, the scope is unavailable. The desktop displays values read-only
+when the attached bridge supplies no current scope.
+
+A settled `tweak_pending` response can expose `reviewScope`, `reviewToken` and
+per-row `reviewable`, `reviewOriginal` and `reviewReason`. The reviewed
+`tweak_persist` request sends those scope and token values plus explicit `keep`
+IDs. The bridge checks each saved component and its original field value before
+applying. Selected scene fields share one Unity Undo group and Save remains a
+separate action. Guarded `discard` accepts the same scope and token. Older
+requests retain the original keep and discard contract.
+
 ## Game feel (`feel_apply`, 0.7.0)
 
 The `feel` starter kit (`Assets/_Project/Scripts/Starter/Feel/`, namespace
@@ -645,20 +661,179 @@ caller adds after the next compile. `written` lists every file created or
 modified so the studio's post-turn sweep keeps them.
 
 
-## Cutscenes (`cutscene_build` / `cutscene_preview`, 0.7.0)
+## Cutscenes and optional Animator cues
 
-The studio turns `Design/cutscenes/<name>.toml` into a **plan** (studio-core
-`cutscene.rs`: every timing and camera decision is made and unit-tested there);
-the bridge only executes it:
+The studio turns `Design/cutscenes/<name>.toml` into a plan using the
+timing and camera calculations in studio-core. Unity executes the plan.
 
 ```
 {version:1, name, title, scene?, duration, letterbox, assetDir, timelinePath, signalsDir, rootName,
- shots:[{id, index, start, end, clipStart, blendIn, description,
+ shots:[{id, index, start, end, clipStart, blendIn, description, cameraInterpolation?,
          camera:{preset, fov, space:"subject"|"world", subject?, lookAt?, lookHeight, lookForward, follow,
                  keys:[{t, offset:[x,y,z]}]}}],          # t from clipStart; offsets in the subject's yaw frame
  fadeKeys:[[t, alpha]…], audio:[{time, path, line, shot}], animations:[{time, target, clip, duration?, shot}],
  signals:[{time, name, kind:"line"|"trigger"|"signal", target?, trigger?, shot}], warnings:[…]}
 ```
+
+The shot’s optional `cameraInterpolation` controls position curves only.
+Omitting it retains the original automatic tangents. The script stores
+`camera_keys` in seconds from the cut. In the plan the bridge receives
+millisecond-rounded keys on the clip clock, including incoming overlap
+and boundary holds. Custom motion does not apply to a tracking camera.
+
+The desktop and role-scoped tools require an attached Edit Mode Editor
+advertising `cutsceneProvenance: 1`. Linear and Hold also require
+`cameraInterpolation: 1`. The public tool names remain unchanged. The
+internal requests are `cutscene_build_verified` and
+`cutscene_preview_verified`. Neither starts a batch Editor. Legacy
+`cutscene_build_curves` still requires a non-default mode. Legacy previews
+are identified as unverified.
+
+Both protected requests carry `planSha256`, the lowercase SHA-256 digest of
+the compact JSON build plan with recursively sorted object keys. The host
+checks the source path, unique name and exact script bytes again just before
+publication. The bridge persists the supplied digest alongside the generated
+playable identity, file hash, scene identity and ordered rig structure. A
+verified preview also requires the exact `timelinePath`. Successful replies
+must include `planVerified: true` and the requested digest. This is an
+edit-conflict check between cooperating processes. It provides no authentication.
+A missing receipt after dispatch calls for inspection before any retry.
+
+Verified contact sheets accept 1–100 shot samples, including one per shot
+when the public count is zero. Explicitly spaced samples remain limited
+to 64. The camera move and shot bindings are checked before evaluation.
+An evaluated camera mismatch rejects the request. The reader checks the
+frame count, order, requested shot, time and any frame error.
+
+With Cinemachine 3, a verified sample checks both clips in an overlap.
+Each camera and move must resolve to its own generated rig. The output
+must be the local main camera or the output generated for that scene.
+A solo camera, redirected Brain, physical output or lens-mode override
+requires inspection in Unity. The bridge checks both active cameras
+and the incoming weight after evaluation. At the cut it expects only
+the incoming camera. The manual update restores the timing override
+even if a Cinemachine callback fails. Plain cameras use hard cuts.
+
+On a verified rebuild, a surviving SetTrigger listener with a conflicting
+target, argument or signal type blocks replacement before the old rig is
+removed. `triggersWired` counts distinct verified signal assets with an
+enabled link. Compatible retained links count once even when several cues
+reuse them.
+
+An attached Editor can advertise `cutscene_animator` in `ping.commands`.
+This read requires desktop role `studio`, the main stage and idle Edit Mode.
+The desktop sends the session epoch and one exact hierarchy path. A
+supplied scene path must match the active scene. No scenes are opened.
+The controller asset supplies parameter names even for an inactive actor.
+The response includes the resolved controller’s display name and condition
+references. A transition may also depend on exit time or other conditions.
+
+```json
+{"target":"Pier/Beacon","scenePath":"Assets/MagsActorFixture/Beacon.unity","editorEpoch":"<session>"}
+```
+
+```json
+{"target":"Pier/Beacon","scenePath":"Assets/MagsActorFixture/Beacon.unity","epoch":"<session>","actorKey":"<64 hex characters>","controllerChain":["<64 hex characters>"],"controller":"Beacon","triggers":[{"name":"LightUp","transitions":["Idle → Lit"]},{"name":"Unused","transitions":[]}],"truncated":false}
+```
+
+The picker checks the snapshot again when selecting a parameter.
+`actorKey` identifies the scene instance, actor and Animator in this
+Editor session. `controllerChain` runs from the assigned runtime controller
+through any overrides to the base controller. Both use opaque lowercase
+SHA-256 values scoped to the session. They are equality checks, never
+saved cross-session IDs. Replacing an actor or controller with an identically
+named one invalidates a pending choice. A bridge without these fields
+supports manual entry. Update the package to use a checked selection. The picker
+discards stale results on field edits, scene or session changes, and
+interrupted reads. The response is bounded to 64 Trigger parameters,
+eight transition labels each, and 128 labels total. A partial response
+sets `truncated`. Manual entry remains available without the command.
+Only explicit draft review, save and build can publish the authored cue.
+
+### Standalone animation clip keys
+
+When `ping.commands` includes `animation_clip_read` and Editor status reports
+`animationClipKeys: true`, Project can read the key times of a standalone
+`.anim` file under `Assets`. The desktop role sends the exact project-relative
+`path`, `guid` and `editorEpoch`. Pending import or an unsaved clip, Play Mode,
+animation preview and prefab stages block the read. There is no batch fallback.
+
+The reply includes `path`, `guid`, `localId`, `epoch`, `assetRevision`,
+`sha256` for the saved file and `metadataSha256` for its metadata. `duration`
+is in seconds, `frameRate` is the clip frame rate and `curves` counts numeric and
+object-reference curves. Each `keys` entry contains a distinct `time` in
+seconds and a `count` of keys at that time. The inspector covers up to 512
+curves, 512 distinct times and 32,768 keys. For larger clips, use Unity.
+The desktop checks the saved file and metadata digests independently before
+displaying a report and invalidates it when the Editor session or asset revision
+changes. Choosing a time only selects a row. Pose sampling and rig binding
+require separate actions.
+
+### Imported model clips
+
+When `ping.commands` includes `animation_source_clips` and Editor status
+reports `animationSourceClips: 1`, Project can list the Unity AnimationClip
+sub-assets for a selected FBX or GLB file. The attached desktop sends the exact
+`path`, `guid` and `editorEpoch`. Play Mode, animation preview, pending import
+or unsaved import settings prevent the read. This command does not import files,
+change clips or use a batch Editor.
+
+The reply gives the path and GUID, the two file digests, the current Unity
+dependency hash, epoch and asset revision. It contains up to 64 clips with
+`name`, signed decimal `localId`, `duration` in seconds and `frameRate`. The
+desktop checks both file fingerprints before and after the read and discards
+the result on selection, session or asset revision changes. The dependency hash
+identifies what Unity currently reports for the import. Listing a clip does
+not pair it with a recorded motion sheet or inspect its rig.
+
+When Editor status also reports `animationSourceClipKeys: true`, the attached
+desktop can send `animation_source_clip_keys` for a selected clip. Carry the
+list receipt's `path`, `guid`, `sha256`, `metadataSha256`, `dependency` and
+`assetRevision`, the current `editorEpoch`, and the selected signed decimal
+`localId`. Unity validates the saved model import both before and after reading
+key times, and applies the same curve and key bounds as the standalone reader.
+The response carries the identities and dependency hash alongside the timing.
+Selecting key times in Project leaves the model, scene and Undo stack alone.
+
+### Isolated transform pose
+
+When the attached Editor advertises `animation_pose_read` and status
+reports `animationPose: 1`, the desktop can sample a key on the
+currently selected saved rig. The desktop role sends the clip report's
+`path`, `guid`, `localId`, `sha256`, `metadataSha256`, `assetRevision`
+and `editorEpoch`, the saved `rig` GlobalObjectId and the current object
+`revision`. `key` is the zero-based index in the verified timing report.
+
+Unity samples an isolated copy of the transform hierarchy in a private
+preview scene. It returns the exact input identities, the scene path and
+its two saved hashes, the sampled seconds, and up to 256 joints. Each
+joint has a relative `path`, its earlier `parent` index or `-1`,
+whether a curve binds to it, and its `position` in the rig parent's
+coordinate space and `localPosition` relative to its own parent.
+The desktop checks both pairs of hashes and the selected rig again before
+displaying the pose. Selection, active scene, dirty state and the Undo
+group must survive the read. Animation inspection remains available while an
+earlier write receipt is unresolved. There is no batch fallback.
+
+When the attached Editor also advertises `animation_source_clip_pose` and
+reports `animationSourceClipPose: true`, the desktop can sample a key from an
+imported model clip. Send the same pose arguments plus the exact `dependency`
+from the imported timing receipt. Unity resolves the signed local ID against
+the current import and rechecks it after sampling. A temporary copy of the
+imported clip holds the last pose at the endpoint, even for looping clips.
+The reply includes the import dependency, and local pose feedback includes it
+in the stored identity. Older bridges still support their existing timing
+and standalone pose commands.
+
+Desktop pose feedback is saved locally against the exact clip and scene file
+pairs, saved rig identity and key time. Sampling the same pose in a new session
+loads that feedback. Saving feedback verifies the source files again and does
+not modify the Unity project.
+
+The preview handles only transform curves with unambiguous paths on a
+saved non-prefab hierarchy. For humanoid retargeting, object-reference
+curves, prefab rigs, skinned rendering, constraints, Animator transitions
+and Timeline playback, open the rig in Unity.
 
 `cutscene_build` (Edit Mode) creates under `Cutscene_<name>` (replacing an
 earlier build):
@@ -756,3 +931,144 @@ A stopped Editor can leave a stale heartbeat. MAGS checks for continued activity
 ### Desktop test timeouts
 
 Bridge 0.10.1 records each test run as `waiting-for-start` after dispatch, `running` after Unity's start callback and `waiting-for-editor` after results arrive. Runner setup errors return the failure to the caller even when Unity never delivers a finish callback. Check the phase in the job file or timeout response before investigating packages. A stalled run never starts a second suite automatically. Refresh the embedded bridge in an isolated checkout before testing a new package version.
+
+## Optional live desktop session
+
+Protocol 1 remains the control and recovery path. The opt-in interactive desktop verifies a fresh heartbeat, canonical project, PID, Unity version, advertised commands and the Editor epoch from ping. Its requests use the live mailbox only. An old package without the epoch can still return the read-only scene graph, Console, Play status and a camera still. The desktop never starts a batch Editor to replay a gesture.
+
+The editor_objects command returns a bounded hierarchy snapshot, active scene, dirty state and authoritative selection. Use the supplied object ID, revision and epoch. GlobalObjectId identifies a saved object. A temporary handle expires with its Editor session. Select by ID. Pick additionally requires the snapshot tree revision, owner and a recent preview sequence. Begin, commit and cancel identify a single gesture. The Editor applies and records a committed change on the main thread. A timeout leaves the outcome unknown. Reconcile against a fresh snapshot and Unity Undo before further writes.
+
+### Hierarchy rename
+
+Only enable this command when the attached Editor advertises `objectRename=true`. Older packages still support their existing actions. Let the user rename in Unity when the capability is absent.
+
+For `editor_objects` action `rename`, capture `id`, `scene`, `original`, `expectedEpoch`, `treeRevision` and `revision` together when editing begins. Send the proposed `name` with that snapshot and the current `editorEpoch`. A name must change, be trimmed and contain 1–255 UTF-16 code units without control characters. The selected object must still be loaded, editable, present in the snapshot and on the main stage in Edit Mode. Reject stale drafts and refresh selection. Never retry a submitted rename automatically.
+
+The Unity main thread records one Undo group and any prefab instance modifications, marks the scene dirty and returns updated state. Saving is separate. The command does not rename project files. Those require a GUID-bound asset move review.
+
+### Group component field snapshots
+
+When `compareGroupFields=1`, the attached desktop can compare one exact component type and assembly across two to sixteen selected objects. Send `editor_objects` with `action=editGroupBoolean`, `stage=compare`, the current epoch and object and tree revisions, the selected IDs in snapshot order, `type`, `assembly`, and a zero-based `page`. A reply echoes the scope and contains up to eight visible top-level fields, with values and prefab override flags in the requested object order. The walk is limited to 128 fields. Scalars and supported vectors carry comparison eligibility. Summaries for collections and unsupported values carry no equality claim.
+
+This explicit snapshot reads serialized Unity state on the main thread in Edit Mode. It creates no offer, writes no values, and acquires no Undo group. Refresh requests a fresh snapshot. Custom Inspector controls and collection details can be opened in Unity.
+
+### Reviewed group properties
+
+When `editGroupBoolean=1`, the attached desktop can review `isTrigger` on one matching Box, Sphere or Capsule Collider per selected object or `useGravity` on matching Rigidbodies. Send `action=editGroupBoolean`, `stage=review`, the Editor epoch and object and tree revisions, the selected IDs in snapshot order, the exact component `type`, `field` and proposed Boolean `value`.
+
+The reply contains a short-lived token and the reviewed object, component, slot and current value rows. `stage=apply` echoes the review scope, token and exact rows. `stage=cancel` consumes the token. Selection, component signature and source changes invalidate a review. The Unity main thread revalidates the targets before writing, records one Editor Undo group and returns the updated Editor state. The command is available only to the attached desktop in Edit Mode.
+
+### Material thumbnail diagnostics
+
+A verified `editor_objects` thumbnail for an imported material can include optional `shaderStatus` version 1. The status records the asset revision, shader name, active render pipeline, graphics API, current shader support and cached compiler observations. It shows up to six diagnostics, with errors listed first and only the source filename and line for each. A material can return this status while the thumbnail is pending.
+
+The desktop shows diagnostics only for the matching attached Editor epoch and asset revision. Opening a material preview reads the current compiler report. Use the explicit `shader_check` tool when a reimport or updated check is needed. A preview cannot establish that every variant and platform compiled.
+
+An attached desktop `shader_preview` request supplies `editorEpoch`. Unity verifies the epoch and Edit Mode, renders the PNG under `Library/AgentBridge/shader-previews/`, and may include the same `shaderStatus` report from the shader used in that render. Review identifies that report as an observation at capture time. It verifies both PNG digests again when comparing or refreshing two captures. A bridge that omits `shaderStatus` still supplies the image preview. Managed role calls without `editorEpoch` retain the existing reply shape.
+
+### Project asset organization
+
+The desktop enables move and rename only in a connected, idle Edit Mode session advertising `assetMoves` and `assetReceipt=2` in `editor_objects` status. An updated `assetRevision` triggers a fresh Project index. The following desktop operations use role `studio`, the current `editorEpoch` and the existing main-thread dispatcher. They are unavailable to role tools and batch mode.
+
+Unity 6000.5 or later with the 2D Sprite provider can advertise `assetSpritePivot`. For a whole-image single PNG sprite, `assetPivot` with `stage: "review"` checks the local path, texture SHA-256, Unity asset GUID, metadata digest and pivot editing capability. It returns the loaded pivot, sprite identity, importer revision and proposed normalized coordinates. If the proposal changes the pivot, the reply includes a one-time review token. The origin is bottom left.
+
+`stage: "apply"` consumes that token only for the same asset, importer, proposed pivot and revision. Unity applies the pivot through the Sprite Editor data provider and then verifies the loaded sprite and exact asset identity. Undo and Redo operate on the original Unity importer group. Its matching callback reimports only if the saved metadata, asset identity and restored importer settings still match that recorded edit. Texture bytes, sprite identity and scene content are preserved.
+
+| Action | Request and result |
+| --- | --- |
+| `assetLocate` | Resolve up to 512 known Unity GUIDs into current paths under Assets. Missing assets have no entry. The desktop verifies each result against the index and the metadata identity before assigning a favorite. |
+| `assetPlan` | Supply source, destination, GUID and SHA-256 of the selected file. Unity checks the imported asset and destination and returns a token and a plan that also binds the importer, dependencies, destination folder and session. A successful plan makes no file changes. |
+| `assetMove` | After the person reviews the destination, return the unchanged plan and token. The token expires after 90 seconds or when displaced or used. Unity revalidates the plan, calls AssetDatabase.MoveAsset once, and checks the main asset GUID and local file ID. Unity rejects dirty importers and checks the retained metadata against the reviewed SHA-256. The desktop verifies the path, GUID, destination SHA-256, retained metadata and absence of both original files. Older receipt-v2 bridges can omit the returned `importer` digest. The desktop still checks the destination metadata against the approved plan. |
+
+The move is limited to supported files no larger than 16 MiB, an unchanged type and an existing, unoccupied destination under Assets. Linked paths, editing a prefab in isolation, unsaved source edits and active transform gestures prevent a move. Unity can change the serialized name of its native assets on rename. If the resulting hash differs, the bridge compares the imported properties excluding only the main object's expected name. A timeout or unverified result triggers a refresh. Check Unity before issuing any new action. The desktop never retries the move or rewrites the file directly. Use a new reviewed move to return the asset. Transform Undo, Git and merge approval remain independent.
+
+### Verify a local Forge import
+
+After local approval, the desktop can offer **Reimport & check** in idle Edit Mode when `editor_objects` status advertises `assetVerify`. Use a separate explicit request with `action=assetVerify`, the current `editorEpoch`, project-relative `path`, Unity `guid` and file `sha256`. Send the SHA-256 of the local .meta file as `metadata`. Current bridges reject a changed digest before reimport. For a newly committed file the Editor may still lack an AssetDatabase entry. Unity checks the metadata digest, the declared GUID and the absence of another path using that ID before the first import. The action is limited to local GLB, PNG and WAV files in Forge folders under Assets/_Project and to the 16 MiB inspection limit. It rejects dirty importer state and does all Unity work on the Editor thread.
+
+Match the returned epoch, path, GUID and file digest. When the response includes `metadata`, verify it against the resulting .meta bytes. Require `usable=true` and the corresponding measurements. A GameObject returns `meshes`, a Texture2D returns `width` and `height`, and an AudioClip returns `samples`, `rate` and `channels`. Current bridges also report `uniqueMeshes`, `importedVertices` and `importedTriangles` for models. These geometry totals count each distinct imported mesh once and include triangles from triangle submeshes. Texture replies can include `mipLevels` and `graphicsFormat`. Older replies supply the basic measurements. A missing model importer can return DefaultAsset. Preserve the local receipt and label Unity verification unavailable or unsuccessful if identity or type cannot be confirmed. Never automatically retry an uncertain write.
+
+Forge can retain a successful measurement in its checkout-local history when the response supplies a verified metadata digest. It reopens as a previous Unity measurement only while the approved asset, branch and metadata bytes match. A replacement or a changed importer keeps the approval receipt and requires a new explicit check for current measurements. Older replies without the digest remain available for the live check.
+
+If a PNG loaded as a Cubemap, the response can include `fixSprite` with the current importer metadata digest. Only an explicit **Set 2D sprite** action sends this value back. Unity checks it again, switches the texture to a single 2D sprite and saves the importer settings. Review the resulting local metadata change separately. This action never commits, approves an agent task or launches an Editor.
+
+### Install clips from an approved sprite sheet
+
+Protocol 1 accepts the desktop command `sprite_sheet_install_reviewed` in an attached Editor in Edit Mode. The desktop verifies both files against a local Forge approval on its current branch. The request includes the asset-relative `sheet` and `manifest` paths, `sheetSha256`, `manifestSha256`, and the optional `controller` choice. The files must form one paired Forge output and the attached Editor must have the 2D Sprite package.
+
+The separately advertised `sprite_sheet_install_role_reviewed` uses the same fields for a Tier 2 sheet from the 2D/UI or Animation & Rigging role. Before each request the desktop verifies the selected approval revision, checks that its import commit is reachable from the open project branch in the same Git repository, and matches the committed and working files to the recorded pair. Unity limits this command to paired role sheets under `Assets/_Project/Art/Sprites/` and `Assets/_Project/Art/Animations/`, with Forge sheets using their own command. The Review panel retains the sheet preview if the role commit is still awaiting integration or the attached bridge lacks this command.
+
+`op: "review"` returns the sprite count, exact clip paths, frame steps, rates and optional controller path without writing assets. It returns a token bound to the Editor epoch, file digests, importer metadata and controller choice. `op: "apply"` supplies that token as `expected` and requires the same inputs and unused output paths. Apply uses a 2D texture importer, preserves the sprite IDs of unchanged names when available, and creates the reviewed clips through Unity. The reviewed clip duration matches the manifest steps at their frame rate. An uncertain write follows the usual desktop receipt barrier. The legacy `spritesheet_import` and `sprite_animation` calls retain their original behavior.
+
+### Inspect a Forge replacement
+
+When status advertises `assetUsage=1`, **Used by → Check in Unity** sends a read-only `editor_objects` request as Studio in idle Edit Mode. Send `action=assetUsage`, `editorEpoch` and the approved destination's `path`, `guid` and `sha256`. Keep sending that identity with the one-use `cursor` returned by each incomplete page. There is one scan per Editor. A new scan supersedes it. A cursor expires after 12 seconds. A different project revision, identity or epoch invalidates the observation.
+
+Unity visits up to 32,000 paths under Assets, yields after 128 entries or approximately 6 ms between entries and returns up to 128 direct matches. Initial enumeration and a single import query can take longer. Match the epoch, identity and `revision` throughout. Require advancing `visited`, `done=true` and consistent `checked`, `skipped`, `count`, `limited` and `files` before displaying results. Show partial coverage explicitly. The list describes saved import dependencies. It cannot establish runtime resolution, unsaved references or visual equivalence.
+
+**Files** is available without this capability. It reads saved text for GUID candidates within fixed file, traversal and byte limits. Neither scan grants approval, triggers an import or launches Unity. Refresh results after an edit.
+
+### Viewport transport
+
+On a supported local Unix host, viewport_open negotiates a separate private Unix domain socket. The one-time name comes from the random owner ID. The desktop binds inside a mode 0700 directory, accepts one peer, verifies its 32 ASCII owner bytes and removes the endpoint. Never log that owner. viewport_close is scoped to the session. The Editor holds at most two readbacks and three reusable byte buffers. Unity objects, render requests, capture and device updates run on the main thread. The writer only exchanges packets and bytes.
+
+Wire 2 frames have seven little-endian 64-bit fields followed by a BGRA8 payload. The fields are sequence, UTC capture milliseconds, cumulative producer drops, width, height, payload length and source (0 camera, 1 Game). Sequence numbers increase across both sources. Reject unknown dimensions, sources and out-of-order frames before display. A final Game frame may include screen-space UI. A camera preview does not imply a complete Game view. Use Still, Retry or Open in Unity if the stream is unavailable.
+
+The default is 1280 × 720 with exactly 3,686,400 bytes. A viewer may opt into 960 × 540 by sending `"previewSize":"960x540"` in `viewport_open`. That request accepts either 960 × 540 with 2,073,600 bytes or a legacy 1280 × 720 reply. Both surfaces must then keep the negotiated dimensions and exact payload length for the entire connection. The receiver validates them before allocating. Camera picking and projections use normalized coordinates. The shared pool retains its fixed maximum buffer size across reconnects. Only the current frame length is sent.
+
+| Desktop control bit | Effect |
+|---|---|
+| 0 through 3 | W, A, S and D while input is captured |
+| 5 | Reduced camera cadence and no Game capture. Only valid with idleThrottle in the handshake |
+| 6 | Request Game alongside Scene |
+| 7 | Explicit keyboard capture. Requires Game and an available input backend |
+
+A fresh Game paint is required to renew keyboard capture. After 450 ms without a fresh Game frame the desktop clears direction and capture bits. The Editor separately removes the virtual device on release, pause, expired control packets and disposal. A resumed view requires a new click to capture input. The desktop requests reduced cadence after 1.2 seconds without a viewport paint. This is a power and safety fallback. It is separate from the measured foreground presentation target.
+
+### Camera timing and controls
+
+On macOS an Edit Mode viewer can schedule work on Unity's main run loop while another application has focus. The session holds a user-initiated activity that allows idle sleep. Its timer runs in default mode, checks thread identity, avoids nested rendering, and polls only the two owned readbacks. During active camera navigation the timer polls each readback on the main thread. MAGS requests a player loop update at most every 50 ms on this path. Play, idle and the normal Editor fallback keep Unity’s native scheduling. A pending readback at shutdown or clock failure requests another update. Unity's editor update remains responsible for writes and cleanup. Idle, Play transitions, assembly reload and disposal stop the timer. Set `MAGS_DISABLE_PREVIEW_CLOCK=1` in the Editor process to use the original update loop. No system or Editor preference changes are needed.
+
+The desktop can request `cameraNavigation: 1` when opening the viewport. Only a reply containing both `wire: 3` and `cameraNavigation: 1` enables extended controls. A wire 2 peer keeps the seven-field frame header and ordinary one-byte control packets. Play Mode uses wire 2. Wire 3 inserts an eighth little-endian u64 after source, containing the most recent camera event timestamp applied before rendering, or zero. Payload length and BGRA order are unchanged.
+
+A wire 3 camera event replaces a neutral control byte with a fixed 16-byte message. The origin is the displayed image after removing the letterbox. A new stream starts with a fresh camera and never replays a previous stream's input.
+
+| Offset | Encoding | Meaning |
+|---|---|---|
+| 0 | u8 | 16, reserved for navigation |
+| 1 | u8 | 1 orbit, 2 pan, 3 zoom, 4 reset, 5 look |
+| 2, 4 | i16 LE | Horizontal and vertical deltas. A full image span equals 16,384 units. |
+| 6 | u64 LE | UTC milliseconds of the last coalesced event |
+| 14 | u8 | Look only. Bits 0–5 represent W, A, S, D, Q and E. Bit 6 boosts movement. |
+| 15 | u8 | Fly speed in units of 0.04 metres per second, clamped to 10–240 |
+
+The socket worker validates and coalesces motion. The main thread rejects stale timestamps, motion predating a Frame operation, and input during Play. Each look packet moves the hidden camera for at most 50 ms. Input silence produces no further movement. Picking rejects frames rendered before the latest camera change. A camera receipt carries no authority to modify objects, change selection or add an Undo entry.
+
+### Optional interactive Scene transport
+
+Protocol 1 remains the identity, heartbeat and command path. The attached desktop requests camera navigation only in Edit Mode. An older package may answer with wire 2 and a 56-byte header. For wire 3 the producer appends the most recently applied input timestamp in milliseconds as little-endian u64. If both sides request and return `selectionAxes: 1`, another 76 bytes follow. They hold the selection revision as u64, then 17 little-endian f32 values for the top-down pivot, three parent-space position derivatives (horizontal, vertical, depth) and three projected local-axis pairs. Zero revision suppresses the overlay. The picture and projection are captured together. The desktop hides handles for invalid projections, stale frames, different revisions, Game and incompatible bridges. Frame dimensions remain fixed at 1280 × 720 BGRA8.
+
+Control byte 16 identifies an expiring camera delta. Byte 17 requires a negotiated `transformPreview: 1` and carries a 32-byte ASCII gesture token, u64 revision, u64 input timestamp in milliseconds, one-byte field and axis, then an f32 absolute proposed value. Fields 1, 2 and 3 represent local position, Euler rotation and scale. Axes are zero-based. Only the latest sample is retained. Invalid, expired, wrong-owner and stale samples cannot write to a Transform. Live samples renew the otherwise 12-second gesture lease. A disconnect discards render copies. A fresh session cannot continue the old drag.
+
+The main thread validates the active selection and uses hidden renderer copies only for the preview request. It restores source visibility in a finally block. This represents supported mesh geometry. Skinned renderers, LOD groups, static batches, empty or excessively large selections and unsupported configurations fall back to updating on release. Lighting, animation and component simulation are outside the mesh proposal. A revision-checked commit records the real change once through Unity Undo. Cancel discards the proposal. The normal mailbox retains all writes. On macOS the preview timer can process one status read or a matching preview owner's begin request through the existing claim, deadline, epoch and dispatch checks when it is the only request waiting.
+
+### Projected mesh snap edits
+
+`editor_objects` advertises `snapEdit: 1` with a compatible Scene camera and handle protocol. The desktop must explicitly negotiate this mode. `begin` carries `snapEdit: 1`, `tool: 1`, the saved object ID and scene, Editor epoch, owner, camera session, object and tree revisions, handle projection and axis. Keep the returned gesture and `snapAfterSequence` watermark. A legacy `snapProbe: 1` begin still authorizes read-only queries and cancellation.
+
+Use `snapQuery` with `kind: "sourceVertex"` on a newer delivered frame. Carry the original scope, gesture, normalized Scene coordinates and the frame's `sequence`, `capturedMs`, `issuedMs` and camera `ack`. On explicit release, `snapCommit` carries the same fields from a fresh release frame, `kind: "surface"` or `"targetVertex"`, and `planMove: 1`. Unity derives both hits and the constrained position. The request contains no target position or transform value. A changed stage, selection, scene, mesh, projection, socket, revision, expired request, miss or off-axis target prevents the write.
+
+A writable lease can review a destination through `snapQuery` and `planMove: 1`. The review reports a candidate local pose and retains the verified source for the separate release. For a surface, Unity uses the chosen visible face to solve contact on the active axis and verifies visibility again at the contact. The candidate includes the normalized `contact` used for the desktop marker. Vertex release still requires the exact matching vertex on the active axis.
+
+When the active camera state also advertises `snapFreeVertex: 1`, the writable begin may include `snapFree: 1` with `axis: 0` as its scope field. Require `snapFree: 1` in the begin receipt and in every sample on this lease. Only source and target vertices are accepted. Unity converts their world displacement into the captured parent space and verifies the representable result on all three axes. A free candidate reports `freeVertex: true` and a local `position` on success. The desktop rejects scalar or surface receipts on a free lease. A missing capability or explicit acknowledgment abandons the gesture.
+
+The release consumes the gesture and applies exactly one supported Move through Unity Undo. A successful reply includes `snappedSequence` and an advanced revision for that same object and camera session. A duplicate release cannot apply again. After an uncertain acknowledgement, read the selected object's actual position before any further write. These operations require an attached desktop request. The read-only probe cannot authorize a write through either commit route.
+
+### Reviewed Balance tables
+
+The attached desktop can use `data_table_reviewed` when it is advertised by `ping`. Requests include the current `editorEpoch`, the ScriptableObject `type`, the draft `csv`, and a `baseline` SHA-256 of the exact UTF-8 CSV returned by a prior inline `data_table` export. The command accepts drafts up to 4 MiB and reviews up to 500 changed cells. Unity verifies the current export, column order, row identity and value types on the main thread.
+
+- `op: "validate"` returns the proposed changes and field errors. If the draft has changes and passes validation, the response includes a `review` digest. Validation leaves Unity's Undo group and files alone.
+- `op: "apply"` requires the exact draft and digest. Unity recomputes the baseline and review before applying the changes in one Editor Undo group, then returns a normalized table in `csv`. The changed Unity assets are dirty for the user to save in the Editor. The desktop preserves the existing project CSV. An uncertain acknowledgement uses the desktop receipt barrier.
+
+The unflagged Balance sheet and existing role tools retain the `data_table` interface. Older bridges can validate a temporary project-local draft from the new dock.

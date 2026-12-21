@@ -24,8 +24,8 @@ use crate::unity::{CallOptions, UnityBridge};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -34,6 +34,8 @@ pub const MAX_MINUTES: u32 = 12 * 60;
 /// Bridge version with `soak_session`.
 pub const MIN_BRIDGE: (u64, u64, u64) = (0, 8, 0);
 const KEEP_RUNS: usize = 40;
+const MAX_RUN_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_SAMPLE_BYTES: u64 = 64 * 1024 * 1024;
 /// The Editor's heartbeat may be missing this long before the session counts as crashed.
 const EDITOR_GONE_SECS: i64 = 90;
 #[cfg(not(test))]
@@ -658,7 +660,8 @@ pub struct SoakRun {
 
 impl SoakRun {
     pub fn deadline_ms(&self) -> i64 {
-        self.started_ms + self.options.duration_min as i64 * 60_000
+        self.started_ms
+            .saturating_add(i64::from(self.options.duration_min) * 60_000)
     }
 
     pub fn report_path(&self, root: &Path) -> PathBuf {
@@ -679,11 +682,64 @@ pub fn save_run(root: &Path, run: &SoakRun) -> Result<()> {
     Ok(())
 }
 
+fn valid_run_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn checked_run_file(root: &Path, path: &Path) -> Result<PathBuf> {
+    let relative = path.strip_prefix(root)?;
+    let expected = root.canonicalize()?.join(relative);
+    let resolved = path.canonicalize()?;
+    anyhow::ensure!(
+        resolved == expected && resolved.is_file(),
+        "Soak evidence must be a regular file in its recording directory"
+    );
+    Ok(resolved)
+}
+
+fn read_run_file(path: &Path, limit: u64) -> Result<Vec<u8>> {
+    let file = std::fs::File::open(path)?;
+    let metadata = file.metadata()?;
+    anyhow::ensure!(metadata.is_file() && metadata.len() <= limit, "Soak evidence exceeds its size limit");
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    anyhow::ensure!(bytes.len() as u64 <= limit, "Soak evidence exceeds its size limit");
+    Ok(bytes)
+}
+
 pub fn load_run(root: &Path, id: &str) -> Option<SoakRun> {
-    if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+    if !valid_run_id(id) {
         return None;
     }
-    serde_json::from_slice(&std::fs::read(run_dir(root, id).join("run.json")).ok()?).ok()
+    let path = checked_run_file(root, &run_dir(root, id).join("run.json")).ok()?;
+    let run: SoakRun = serde_json::from_slice(&read_run_file(&path, MAX_RUN_BYTES).ok()?).ok()?;
+    (run.id == id).then_some(run)
+}
+
+pub fn saved_report(root: &Path, run: &SoakRun) -> Option<PathBuf> {
+    valid_run_id(&run.id)
+        .then(|| checked_run_file(root, &run.report_path(root)).ok())
+        .flatten()
+}
+
+fn sample_file(root: &Path, run: &SoakRun) -> Result<PathBuf> {
+    anyhow::ensure!(valid_run_id(&run.id), "Invalid Soak run identity");
+    let path = if run.status == RunStatus::Running && run.options.mode != SoakMode::Build {
+        root.join("Library/AgentBridge/soak").join(&run.id).join("samples.jsonl")
+    } else {
+        run_dir(root, &run.id).join("samples.jsonl")
+    };
+    checked_run_file(root, &path)
+}
+
+fn read_run_samples(path: &Path) -> Result<(Vec<SoakSample>, Vec<SoakEvent>)> {
+    let bytes = read_run_file(path, MAX_SAMPLE_BYTES)?;
+    Ok(parse_samples(std::str::from_utf8(&bytes)?))
+}
+
+pub fn samples_for_run(root: &Path, run: &SoakRun) -> Result<(Vec<SoakSample>, Vec<SoakEvent>)> {
+    read_run_samples(&sample_file(root, run)?)
 }
 
 pub fn list_runs(root: &Path) -> Vec<SoakRun> {
@@ -764,47 +820,90 @@ pub fn editor_log_path() -> Option<PathBuf> {
 
 // ------------------------------------------------------------------ orchestration
 
-static RUNNING: AtomicBool = AtomicBool::new(false);
-static STOP: AtomicBool = AtomicBool::new(false);
-static CURRENT: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
-/// Project whose session is running (one soak test per machine; a workspace may show another project).
-static OWNER: parking_lot::Mutex<Option<PathBuf>> = parking_lot::Mutex::new(None);
+// One reservation owns the published identity and stop request. Keeping
+// them under one lock prevents a late Stop from reaching the next run.
+static SESSION: parking_lot::Mutex<Option<Session>> = parking_lot::Mutex::new(None);
 
-/// A soak session is running.
-pub fn running() -> bool {
-    RUNNING.load(Ordering::SeqCst)
+struct Session {
+    root: PathBuf,
+    id: Option<String>,
+    stop_requested: bool,
 }
 
-/// Ask the running session to stop (it saves, analyses and reports what it has).
-pub fn request_stop() -> bool {
-    if running() {
-        STOP.store(true, Ordering::SeqCst);
+impl Session {
+    fn stop(&mut self, root: &Path, id: &str) -> bool {
+        if self.root != root || self.id.as_deref() != Some(id) {
+            return false;
+        }
+        self.stop_requested = true;
+        true
     }
-    running()
+}
+
+/// A soak session is running or starting.
+pub fn running() -> bool {
+    SESSION.lock().is_some()
+}
+
+/// Ask the running session to stop, saving evidence collected so far.
+pub fn request_stop() -> bool {
+    let mut active = SESSION.lock();
+    let Some(session) = active.as_mut() else { return false };
+    session.stop_requested = true;
+    true
+}
+
+/// Stop only the published run the user saw in the specified project.
+pub fn request_stop_run(root: &Path, id: &str) -> bool {
+    SESSION.lock().as_mut().is_some_and(|session| session.stop(root, id))
 }
 
 pub fn current_run_id() -> Option<String> {
-    CURRENT.lock().clone()
+    SESSION.lock().as_ref()?.id.clone()
 }
 
-/// The session runs for this project (not for another project open in the workspace).
 pub fn running_in(root: &Path) -> bool {
-    running() && OWNER.lock().as_deref() == Some(root)
+    SESSION.lock().as_ref().is_some_and(|session| session.root == root)
 }
 
-/// [`current_run_id`] when the running session belongs to `root`.
 pub fn current_run_id_in(root: &Path) -> Option<String> {
-    if OWNER.lock().as_deref() == Some(root) { current_run_id() } else { None }
+    SESSION.lock().as_ref().filter(|session| session.root == root)?.id.clone()
 }
 
 struct RunGuard;
+impl RunGuard {
+    fn reserve(root: &Path) -> Result<Self> {
+        let mut active = SESSION.lock();
+        anyhow::ensure!(active.is_none(), "a soak test is already running");
+        *active = Some(Session { root: root.to_path_buf(), id: None, stop_requested: false });
+        Ok(Self)
+    }
+
+    fn publish(&self, id: &str) {
+        if let Some(session) = SESSION.lock().as_mut() {
+            session.id = Some(id.to_owned());
+        }
+    }
+}
+
 impl Drop for RunGuard {
     fn drop(&mut self) {
-        *CURRENT.lock() = None;
-        *OWNER.lock() = None;
-        STOP.store(false, Ordering::SeqCst);
-        RUNNING.store(false, Ordering::SeqCst);
+        *SESSION.lock() = None;
     }
+}
+
+#[cfg(test)]
+#[test]
+fn scoped_stop_refuses_starting_unrelated_and_superseded_runs() {
+    let root = Path::new("Pier");
+    let mut run = Session { root: root.into(), id: None, stop_requested: false };
+    assert!(!run.stop(root, "run-a"));
+    run.id = Some("run-b".into());
+    assert!(!run.stop(Path::new("Island"), "run-b"));
+    assert!(!run.stop(root, "run-a"));
+    assert!(!run.stop_requested);
+    assert!(run.stop(root, "run-b"));
+    assert!(run.stop_requested);
 }
 
 const SOAK_PERSONA: &str = "## Soak test mode\nThis session is one lap of a multi-hour soak test that looks for memory leaks and slow-downs. Play like a normal player for the whole session at a relaxed pace: prefer long steps (many frames per play_step), keep moving through the level, repeat core loops (fight, collect, die and respawn, open menus). You do not need to hunt for bugs; just report anything that breaks.";
@@ -825,8 +924,8 @@ impl Studio {
         load_run(&self.paths.root, id)
     }
 
-    pub fn soak_samples(&self, run: &SoakRun) -> (Vec<SoakSample>, Vec<SoakEvent>) {
-        read_samples(Path::new(&run.samples_path))
+    pub fn soak_samples(&self, run: &SoakRun) -> Result<(Vec<SoakSample>, Vec<SoakEvent>)> {
+        samples_for_run(&self.paths.root, run)
     }
 
     /// Start a soak session in the background; returns the run id.
@@ -835,14 +934,10 @@ impl Studio {
         if crate::ai_playtest::running() || crate::playtest::replay_running() {
             bail!("an AI playtest or replay is running — wait for it to finish");
         }
-        if RUNNING.swap(true, Ordering::SeqCst) {
-            bail!("a soak test is already running");
-        }
-        let guard = RunGuard;
-        *OWNER.lock() = Some(self.paths.root.clone());
+        let root = self.paths.root.clone();
+        let guard = RunGuard::reserve(&root)?;
         let now = crate::db::now_ms();
         let id = format!("{now}-{}", opts.mode.slug());
-        let root = self.paths.root.clone();
         let mut run = SoakRun { id: id.clone(), options: opts.clone(), started_ms: now, finished_ms: None, status: RunStatus::Running, detail: None, samples_path: String::new(), analysis: None, backlog_ids: vec![], laps: 0 };
         let bridge = self.soak_bridge();
         let mut child = None;
@@ -872,7 +967,7 @@ impl Studio {
             run.samples_path = r["samplesPath"].as_str().context("soak_session returned no samplesPath")?.to_owned();
         }
         save_run(&root, &run)?;
-        *CURRENT.lock() = Some(id.clone());
+        guard.publish(&id);
         self.log(Level::Info, "soak", format!("soak test {id}: {} for {} — Stop on the Soak tab ends it early", opts.mode.label(), fmt_dur(opts.duration_min as f64 * 60.0)));
         let me = self.clone();
         tokio::spawn(async move {
@@ -893,7 +988,7 @@ impl Studio {
         loop {
             tokio::time::sleep(Duration::from_millis(POLL_MS)).await;
             let now = crate::db::now_ms();
-            if STOP.load(Ordering::SeqCst) {
+            if SESSION.lock().as_ref().is_some_and(|session| session.stop_requested) {
                 status = RunStatus::Stopped;
                 break;
             }
@@ -1047,8 +1142,13 @@ impl Studio {
         let mut run = load_run(root, run_id).context("soak run not found")?;
         let a = run.analysis.clone().context("the run has no analysis yet")?;
         let f = a.findings.get(finding).context("no such finding")?;
-        let (samples, _) = read_samples(Path::new(&run.samples_path));
-        let id = self.db.backlog_add(&bug_prompt(&run, f, &samples), &["bug".into(), "soak".into()], &[run.report_path(root), PathBuf::from(&run.samples_path)], 2)?;
+        let path = sample_file(root, &run)?;
+        let (samples, _) = read_run_samples(&path)?;
+        let mut refs = vec![path];
+        if let Some(report) = saved_report(root, &run) {
+            refs.push(report);
+        }
+        let id = self.db.backlog_add(&bug_prompt(&run, f, &samples), &["bug".into(), "soak".into()], &refs, 2)?;
         run.backlog_ids.push(id);
         save_run(root, &run)?;
         Ok(id)
@@ -1058,6 +1158,85 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn saved_run(id: &str) -> SoakRun {
+        SoakRun {
+            id: id.to_owned(),
+            options: SoakOptions::default(),
+            started_ms: 1,
+            finished_ms: Some(2),
+            status: RunStatus::Finished,
+            detail: None,
+            samples_path: "retired-checkout/samples.jsonl".into(),
+            analysis: None,
+            backlog_ids: Vec::new(),
+            laps: 0,
+        }
+    }
+
+    #[test]
+    fn archived_recording_survives_a_checkout_move_and_ignores_old_paths() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let root = project.path();
+        let other = tempfile::tempdir()?;
+        let foreign = other.path().join("samples.jsonl");
+        std::fs::write(&foreign, r#"{"t":100,"frames":20}"#)?;
+        let mut run = saved_run("12-random");
+        run.samples_path = foreign.to_string_lossy().into_owned();
+        save_run(root, &run)?;
+        let verified = load_run(root, &run.id).context("missing fixture metadata")?;
+        assert!(samples_for_run(root, &verified).is_err());
+        let archive = run_dir(root, &run.id);
+        std::fs::write(archive.join("samples.jsonl"), r#"{"t":5,"frames":10}"#)?;
+        let (samples, _) = samples_for_run(root, &verified)?;
+        assert_eq!((samples[0].t, samples[0].frames), (5.0, 10));
+        std::fs::write(archive.join("report.md"), "Selected run report")?;
+        assert_eq!(std::fs::read_to_string(saved_report(root, &verified).unwrap())?, "Selected run report");
+        run.id = "13-idle".into();
+        std::fs::write(archive.join("run.json"), serde_json::to_vec(&run)?)?;
+        assert!(load_run(root, "12-random").is_none());
+        assert!(load_run(root, "").is_none());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recording_evidence_rejects_redirects_and_oversized_files() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let root = project.path();
+        let run = saved_run("12-random");
+        save_run(root, &run)?;
+        let archive = run_dir(root, &run.id);
+        let other = tempfile::tempdir()?;
+        let foreign = other.path().join("foreign.jsonl");
+        std::fs::write(&foreign, r#"{"t":5,"frames":10}"#)?;
+        let samples = archive.join("samples.jsonl");
+        std::os::unix::fs::symlink(&foreign, &samples)?;
+        std::os::unix::fs::symlink(&foreign, archive.join("report.md"))?;
+        assert!(samples_for_run(root, &run).is_err());
+        assert!(saved_report(root, &run).is_none());
+        std::fs::remove_file(&samples)?;
+        std::fs::File::create(&samples)?.set_len(MAX_SAMPLE_BYTES + 1)?;
+        assert!(samples_for_run(root, &run).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn active_run_reads_only_the_matching_bridge_recording() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let root = project.path();
+        let mut run = saved_run("21-random");
+        run.status = RunStatus::Running;
+        let path = root.join("Library/AgentBridge/soak").join(&run.id);
+        std::fs::create_dir_all(&path)?;
+        std::fs::write(path.join("samples.jsonl"), r#"{"t":10,"frames":2}"#)?;
+        let (samples, _) = samples_for_run(root, &run)?;
+        assert_eq!(samples[0].t, 10.0);
+        run.status = RunStatus::Finished;
+        assert!(samples_for_run(root, &run).is_err());
+        Ok(())
+    }
+
 
     fn series(minutes: usize, every_s: f64, f: impl Fn(f64) -> (f64, u64)) -> Vec<SoakSample> {
         let n = (minutes as f64 * 60.0 / every_s) as usize;

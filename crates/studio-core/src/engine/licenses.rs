@@ -4,7 +4,7 @@
 //! Nothing blocks the merge; the user decides.
 
 use super::*;
-use crate::licenses::{self, Audit, LicenseSettings};
+use crate::licenses::{self, Audit, CreditReview, LicenseSettings};
 
 impl Studio {
     pub fn license_settings(&self) -> LicenseSettings {
@@ -19,12 +19,23 @@ impl Studio {
         licenses::audit(&self.paths.root, &self.license_settings())
     }
 
-    /// Write Docs/LICENSES.md, Docs/CREDITS.md and the credits screen JSON (explicit action).
-    pub fn license_write_outputs(&self, audit: &Audit) -> Result<Vec<String>> {
-        let s = self.license_settings();
+    pub fn license_review(&self, audit: &Audit, settings: &LicenseSettings) -> Result<CreditReview> {
         let game = crate::game_ci::detect(&self.paths.root, "").product_name.unwrap_or_else(|| "Credits".into());
-        let written = licenses::write_outputs(&self.paths.root, audit, &game, s.credit_cc0, &crate::knowledge::today())?;
-        self.log(Level::Info, "licenses", format!("wrote {} ({})", written.join(", "), audit.summary()));
+        CreditReview::read(&self.paths.root, audit, &game, settings.credit_cc0, &crate::knowledge::today())
+    }
+
+    /// Re-scan current inputs and verify the complete proposal before touching an output file.
+    pub fn license_apply_review(&self, review: &CreditReview) -> Result<Vec<String>> {
+        let settings = self.license_settings();
+        let audit = licenses::audit(&self.paths.root, &settings);
+        anyhow::ensure!(
+            self.license_review(&audit, &settings)? == *review,
+            "The license inputs or credits files changed after preview. Scan again before writing."
+        );
+        let written = review.apply(&self.paths.root)?;
+        if !written.is_empty() {
+            self.log(Level::Info, "licenses", format!("wrote {} ({})", written.join(", "), audit.summary()));
+        }
         Ok(written)
     }
 

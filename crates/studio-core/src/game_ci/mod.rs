@@ -762,6 +762,77 @@ pub fn secrets_for(st: &GameCiSettings, targets: &[BuildTarget]) -> Vec<SecretRe
     v
 }
 
+/// The local files and revision displayed with the generated workflow proposal.
+#[derive(Clone, PartialEq, Eq)]
+pub struct WorkflowReview {
+    pub generated: Generated,
+    pub current: Vec<Option<String>>,
+    pub revision: Option<(String, String)>,
+}
+
+impl WorkflowReview {
+    pub fn read(root: &Path, generated: Generated) -> Result<Self> {
+        use std::io::Read;
+
+        let revision = git2::Repository::open(root).ok().and_then(|repo| {
+            let head = repo.head().ok()?;
+            Some((head.name().ok()?.strip_prefix("refs/heads/")?.to_owned(), head.target()?.to_string()))
+        });
+        let mut current = Vec::with_capacity(generated.files.len());
+        for file in &generated.files {
+            let path = reviewed_workflow_path(root, &file.path)?;
+            let text = match std::fs::File::open(&path) {
+                Ok(source) => {
+                    let mut text = String::new();
+                    const MAX_WORKFLOW_BYTES: u64 = 1_048_576;
+                    source.take(MAX_WORKFLOW_BYTES + 1).read_to_string(&mut text)?;
+                    anyhow::ensure!(text.len() as u64 <= MAX_WORKFLOW_BYTES, "Workflow is too large to review: {}", file.path);
+                    Some(text)
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.into()),
+            };
+            current.push(text);
+        }
+        Ok(Self { generated, current, revision })
+    }
+
+    pub fn changed_paths(&self) -> Vec<String> {
+        self.generated.files.iter().zip(&self.current)
+            .filter(|(file, old)| old.as_deref() != Some(file.content.as_str()))
+            .map(|(file, _)| file.path.clone()).collect()
+    }
+
+    pub fn verify(&self, root: &Path) -> Result<()> {
+        anyhow::ensure!(self.revision.is_some(), "Open a Git branch with an initial commit to apply this workflow.");
+        let current = Self::read(root, self.generated.clone())?;
+        anyhow::ensure!(
+            current == *self,
+            "The branch, revision or workflow files changed after preview. Update the preview before committing."
+        );
+        Ok(())
+    }
+}
+
+fn reviewed_workflow_path(root: &Path, relative: &str) -> Result<PathBuf> {
+    anyhow::ensure!(matches!(relative, WORKFLOW_PATH | RELEASE_PATH), "Unknown generated workflow path");
+    let (absolute, _) = crate::guard::resolve_in_root(root, relative)?;
+    // Reject links in the destination as well as links escaping the project.
+    for name in [".github", ".github/workflows", relative] {
+        let path = crate::guard::dunce_canonical(root).join(name);
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) => anyhow::ensure!(
+                crate::guard::dunce_canonical(&path) == path
+                    && (if name == relative { meta.is_file() } else { meta.is_dir() }),
+                "Workflow destination is not a regular path: {name}"
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(absolute)
+}
+
 /// Write the generated files under the project root (only paths inside `.github/workflows/`).
 pub fn write(root: &Path, g: &Generated) -> Result<Vec<PathBuf>> {
     let mut out = vec![];

@@ -3,6 +3,7 @@
 //! results come back as `StudioEvent`s.
 
 pub mod caps;
+pub(crate) mod editor_polls;
 pub mod preferences;
 pub mod doctor;
 pub mod usage;
@@ -28,7 +29,7 @@ use studio_core::codex::protocol::{method, AccountState, ModelInfo, WindowsSandb
 use studio_core::codex::{CodexAppServer, ServerEvent, SpawnOptions};
 use studio_core::config::StudioConfig;
 use studio_core::engine::Studio;
-use studio_core::events::{self, EventRx, EventTx, Level, StudioEvent};
+use studio_core::events::{EventTx, Level, StudioEvent};
 use studio_core::unity::{CallOptions, UnityBridge};
 
 #[derive(Clone, Default)]
@@ -42,8 +43,9 @@ pub struct CodexStatus {
 
 pub struct Backend {
     pub rt: tokio::runtime::Runtime,
+    pub(crate) editor_polls: editor_polls::EditorPolls,
     pub tx: EventTx,
-    pub rx: EventRx,
+    pub rx: studio_core::workspace::DesktopEvents,
     pub studio: Mutex<Option<Arc<Studio>>>,
     pub config_path: Option<PathBuf>,
     pub config: Mutex<StudioConfig>,
@@ -58,24 +60,26 @@ pub struct Backend {
     pub workspace_capped: std::sync::atomic::AtomicBool,
     open_generation: std::sync::atomic::AtomicU64,
     restore_cancelled: std::sync::atomic::AtomicBool,
+    switch_publish: tokio::sync::Mutex<()>,
 }
 
 impl Backend {
     pub fn new() -> Result<Arc<Self>> {
         let rt = tokio::runtime::Builder::new_multi_thread().enable_all().thread_name("studio-rt").build()?;
-        let (tx, rx) = events::channel();
+        let (engines, tx, rx) = studio_core::workspace::Engines::for_desktop();
         let config_path = StudioConfig::default_path();
         let config = config_path.as_deref().map(StudioConfig::load).transpose()?.unwrap_or_default();
         let tc_path = toolchain_manager::ToolchainConfig::default_path();
         let toolchain_cfg = tc_path.as_deref().and_then(|p| toolchain_manager::ToolchainConfig::load(p).ok()).unwrap_or_default();
-        let engines = studio_core::workspace::Engines::new(tx.clone());
         let backend = Arc::new(Self {
             rt,
+            editor_polls: Default::default(),
             engines,
             sessions: Default::default(),
             workspace_capped: Default::default(),
             open_generation: Default::default(),
             restore_cancelled: Default::default(),
+            switch_publish: Default::default(),
             tx,
             rx,
             studio: Mutex::new(None),
@@ -94,6 +98,11 @@ impl Backend {
 
     pub fn studio(&self) -> Option<Arc<Studio>> {
         self.studio.lock().unwrap().clone()
+    }
+
+    /// Changes when a project selection starts, including a return to a loaded project.
+    pub(crate) fn project_generation(&self) -> u64 {
+        self.open_generation.load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub fn config(&self) -> StudioConfig {
@@ -456,6 +465,9 @@ impl Backend {
             drop(takeover);
             anyhow::ensure!(crate::app::SessionHost::identity(&root)==pinned,"Project changed while waiting for control.");
             let status = this.scan(Some(&root));
+            // Do not interleave leaving one slot, opening another and publishing
+            // the active Studio. Keep lease waits and credential lookup outside.
+            let publication = this.switch_publish.lock().await;
             if !current() {return Ok(())}
             // A background worker must not rewrite the UI's selected project,
             // recent folders, or the settings another process just saved.
@@ -485,6 +497,7 @@ impl Backend {
             if !sw.reused && pinned.is_some() {studio.set_session_ready(false);}
             *this.studio.lock().unwrap() = Some(studio.clone());
             let _ = this.tx.try_send(StudioEvent::SetupChanged);
+            drop(publication);
             let resumed = if sw.reused {
                 0
             } else {
@@ -539,7 +552,10 @@ impl Backend {
                 Err(e) => self.log(Level::Warn, "git", format!("Git LFS not enabled: {e:#}")),
             }
         }
-        match studio_core::bootstrap::commit_bundle(root) {
+        if r.kept_existing_bridge {
+            self.log(Level::Warn, "init", "Kept the existing Unity AgentBridge package. Its bundled files differ from this MAGS version.");
+        }
+        match studio_core::bootstrap::commit_initialized_bundle(root, &r) {
             Ok(Some(c)) => self.log(Level::Info, "git", format!("committed the studio bundle ({}) so agent worktrees include it", &c[..8.min(c.len())])),
             Ok(None) => {}
             Err(e) => self.log(Level::Warn, "git", format!("could not commit the bundle: {e:#}")),
@@ -691,6 +707,13 @@ impl Backend {
 
     pub fn shutdown(&self) {
         self.open_generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        // Some platforms return from the event loop, even if their native
+        // quit callback did not finish. Share its deadline and never restart a poll.
+        let closing = self.editor_polls.retire();
+        self.rt.block_on(async move {
+            let timeout = tokio::time::sleep(closing.remaining());
+            closing.finish(timeout).await;
+        });
         self.rt.block_on(self.engines.shutdown_all());
         if let Some(a) = self.rt.block_on(self.admin.lock()).take() {
             self.rt.block_on(a.shutdown());

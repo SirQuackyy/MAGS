@@ -279,6 +279,28 @@ pub fn resolve(roots: &[PathBuf], id: &str) -> Result<(PathBuf, Option<String>, 
     Ok((canon, entry, kind))
 }
 
+/// Read one texture from the configured library without unpacking or copying it to a project.
+pub fn texture_preview_bytes(roots: &[PathBuf], id: &str, cap: u64) -> Result<Vec<u8>> {
+    let (path, member, kind) = resolve(roots, id)?;
+    anyhow::ensure!(kind == AssetType::Texture, "Not a texture");
+    let file = std::fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    match member {
+        Some(member) => {
+            let mut archive = zip::ZipArchive::new(file)?;
+            let entry = archive.by_name(&member)?;
+            anyhow::ensure!(!entry.is_dir() && entry.size() <= cap, "Texture exceeds the preview byte limit");
+            entry.take(cap + 1).read_to_end(&mut bytes)?;
+        }
+        None => {
+            anyhow::ensure!(file.metadata()?.len() <= cap, "Texture exceeds the preview byte limit");
+            file.take(cap + 1).read_to_end(&mut bytes)?;
+        }
+    }
+    anyhow::ensure!(bytes.len() as u64 <= cap, "Texture exceeds the preview byte limit");
+    Ok(bytes)
+}
+
 fn same_stem_siblings(p: &Path) -> Vec<PathBuf> {
     let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else { return vec![] };
     let Some(dir) = p.parent() else { return vec![] };
@@ -480,6 +502,25 @@ mod tests {
         assert!(clicks[0].id.contains(".zip!Audio/click_001.ogg"));
         // folder tokens count too ("survival kit" lives in the directory name)
         assert_eq!(search(&idx, "survival campfire", AssetType::Any, 5)[0].name, "campfire-pit.fbx");
+    }
+
+    #[test]
+    fn texture_preview_reads_bounded_loose_and_zip_bytes_without_extracting() {
+        let root = tempfile::tempdir().unwrap();
+        let loose = root.path().join("grass.png");
+        std::fs::write(&loose, b"png").unwrap();
+        let zip = root.path().join("pack.zip");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
+        writer.start_file("floor/grass.png", zip::write::SimpleFileOptions::default()).unwrap();
+        writer.write_all(b"zip").unwrap();
+        writer.finish().unwrap();
+        let roots = [root.path().to_path_buf()];
+        let member = format!("{}!floor/grass.png", zip.display());
+        assert_eq!(texture_preview_bytes(&roots, loose.to_str().unwrap(), 3).unwrap(), b"png");
+        assert_eq!(texture_preview_bytes(&roots, &member, 3).unwrap(), b"zip");
+        assert!(texture_preview_bytes(&roots, &member, 2).is_err());
+        assert!(texture_preview_bytes(&[], &member, 3).is_err());
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2);
     }
 
     #[test]

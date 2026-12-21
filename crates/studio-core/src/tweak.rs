@@ -361,6 +361,8 @@ impl TweakTargetEntry {
 pub struct TweakList {
     pub playing: bool,
     #[serde(default)]
+    pub edit_scope: Option<String>,
+    #[serde(default)]
     pub targets: Vec<TweakTargetEntry>,
     #[serde(default)]
     pub truncated: bool,
@@ -375,6 +377,12 @@ pub struct TweakList {
 }
 
 impl TweakList {
+    pub fn write_scope(&self) -> Option<&str> {
+        self.edit_scope.as_deref().filter(|scope| {
+            scope.len() == 32 && scope.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+    }
+
     pub fn find(&self, key: &str, field: &str) -> Option<(&TweakTargetEntry, &TweakField)> {
         let t = self.targets.iter().find(|t| t.key == key)?;
         Some((t, t.fields.iter().find(|f| f.field == field)?))
@@ -466,11 +474,22 @@ pub struct PendingChange {
     pub persistable: bool,
     #[serde(default)]
     pub reason: Option<String>,
+    #[serde(default)]
+    pub reviewable: bool,
+    #[serde(default)]
+    pub review_original: Option<Value>,
+    #[serde(default)]
+    pub review_reason: Option<String>,
 }
 
 impl PendingChange {
     pub fn summary(&self) -> String {
         format!("{}: {} → {}", self.label, display_value(&self.original), display_value(&self.value))
+    }
+
+    pub fn reviewed_summary(&self) -> String {
+        let original = self.review_original.as_ref().unwrap_or(&self.original);
+        format!("{}: {} → {}", self.label, display_value(original), display_value(&self.value))
     }
 
     /// Unchanged after all (moved and moved back).
@@ -487,6 +506,30 @@ pub fn persist_request(pending: &[PendingChange], keep: &BTreeSet<String>) -> Va
         "keep": k.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
         "discard": d.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
     })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TweakReview {
+    pub scope: String,
+    pub token: String,
+}
+
+impl TweakReview {
+    fn read(value: &Value) -> Option<Self> {
+        let scope = value["reviewScope"].as_str()?;
+        let token = value["reviewToken"].as_str()?;
+        (value["playing"] == false
+            && scope.len() == 32
+            && scope.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && token.len() == 44
+            && token
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=')))
+        .then(|| Self {
+            scope: scope.into(),
+            token: token.into(),
+        })
+    }
 }
 
 // ----------------------------------------------------------------------- presets
@@ -822,38 +865,108 @@ impl Studio {
     }
 
     /// Send coerced changes (live in Play Mode; Undo + dirty in Edit Mode).
-    pub async fn tweak_set(&self, changes: Vec<Change>) -> Result<Value> {
-        let args = set_request(&changes)?;
+    pub async fn tweak_set(&self, changes: Vec<Change>, scope: &str) -> Result<Value> {
+        let mut args = set_request(&changes)?;
+        args["expectedScope"] = json!(scope);
         self.tweak_online()?.call("tweak_set", args, &opts(15)).await?.into_result()
     }
 
     /// Play-mode changes waiting for keep/discard.
-    pub async fn tweak_pending(&self) -> Result<Vec<PendingChange>> {
-        let v = self.tweak_online()?.call("tweak_pending", json!({}), &opts(10)).await?.into_result()?;
-        serde_json::from_value(v["pending"].clone()).context("unexpected tweak_pending result")
+    pub async fn tweak_pending(&self) -> Result<(Vec<PendingChange>, Option<TweakReview>)> {
+        let v = self
+            .tweak_online()?
+            .call("tweak_pending", json!({}), &opts(10))
+            .await?
+            .into_result()?;
+        let review = TweakReview::read(&v);
+        let pending = serde_json::from_value(v["pending"].clone())
+            .context("unexpected tweak_pending result")?;
+        Ok((pending, review))
+    }
+
+    pub async fn tweak_apply_review(
+        &self,
+        review: TweakReview,
+        keep: BTreeSet<String>,
+        expected_head: Option<String>,
+    ) -> Result<Value> {
+        if keep.is_empty() || keep.len() > MAX_CHANGES {
+            bail!("Select between 1 and {MAX_CHANGES} captured changes.");
+        }
+        if let Some(head) = expected_head {
+            use crate::gitops::inspection::{playtest_revision, PlaytestRevision};
+            let root = self.paths.root.clone();
+            let check = tokio::task::spawn_blocking(move || playtest_revision(&root));
+            let pin = tokio::time::timeout(std::time::Duration::from_millis(350), check)
+                .await
+                .ok();
+            if !matches!(pin, Some(Ok(PlaytestRevision::Clean(current))) if current == head) {
+                bail!("The working tree no longer matches the reviewed Play candidate.");
+            }
+        }
+        let args = json!({"reviewScope": review.scope, "reviewToken": review.token, "keep": keep});
+        self.tweak_online()?
+            .call("tweak_persist", args, &opts(120))
+            .await?
+            .into_result()
     }
 
     /// Keep the chosen pending changes (written into scenes/prefabs/assets) and discard the rest.
-    pub async fn tweak_keep(&self, pending: &[PendingChange], keep: &BTreeSet<String>) -> Result<Value> {
-        let req = persist_request(pending, keep);
-        let r = self.tweak_online()?.call("tweak_persist", req, &opts(120)).await?.into_result()?;
+    pub async fn tweak_keep(
+        &self,
+        pending: &[PendingChange],
+        keep: &BTreeSet<String>,
+        discard_review: Option<TweakReview>,
+    ) -> Result<Value> {
+        let req = match discard_review {
+            Some(review) => json!({
+                "reviewScope": review.scope, "reviewToken": review.token,
+                "discard": pending.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            }),
+            None => persist_request(pending, keep),
+        };
+        let r = self
+            .tweak_online()?
+            .call("tweak_persist", req, &opts(120))
+            .await?
+            .into_result()?;
         let kept = r["kept"].as_array().map(Vec::len).unwrap_or(0);
         let discarded = r["discarded"].as_array().map(Vec::len).unwrap_or(0);
-        self.log(crate::events::Level::Info, "tweak", format!("kept {kept} play-mode change(s), discarded {discarded}"));
+        self.log(
+            crate::events::Level::Info,
+            "tweak",
+            format!("kept {kept} play-mode change(s), discarded {discarded}"),
+        );
         Ok(r)
     }
 
     /// Apply a saved preset to the live values; returns the result and values that no longer exist.
-    pub async fn tweak_apply_preset(&self, name: &str) -> Result<(Value, Vec<String>)> {
+    pub async fn tweak_apply_preset(&self, name: &str, scope: &str) -> Result<(Value, Vec<String>)> {
+        self.tweak_apply_preset_checked(name, scope, None).await
+    }
+
+    /// Apply only the snapshot reviewed in the UI when supplied.
+    pub async fn tweak_apply_preset_checked(
+        &self,
+        name: &str,
+        scope: &str,
+        reviewed: Option<&TweakPreset>,
+    ) -> Result<(Value, Vec<String>)> {
         let preset = load_preset(&self.paths.root, name)?;
+        if reviewed.is_some_and(|expected| expected != &preset) {
+            bail!("The saved preset changed. Reload the comparison before applying.");
+        }
         let list = self.tweak_list(false, None).await?;
+        if list.write_scope() != Some(scope) {
+            bail!("The Tweak session changed. Refresh the fields before editing.");
+        }
         let (changes, missing) = preset_changes(&preset, &list);
         if changes.is_empty() {
             return Ok((json!({ "applied": [], "note": "all values already match" }), missing));
         }
         let mut out = Value::Null;
         for chunk in changes.chunks(MAX_CHANGES) {
-            out = self.tweak_set(chunk.to_vec()).await?;
+            out = self.tweak_set(chunk.to_vec(), scope).await?;
         }
         Ok((out, missing))
     }
@@ -875,6 +988,17 @@ mod tests {
 
     fn field(kind: TweakKind, min: Option<f64>, max: Option<f64>, step: Option<f64>) -> TweakField {
         TweakField { field: "f".into(), label: "F".into(), group: String::new(), kind, value: json!(0), min, max, step, enum_names: vec![] }
+    }
+
+    #[test]
+    fn write_scope_requires_a_current_bridge_token() {
+        let mut list = sample_list();
+        assert_eq!(list.write_scope(), None);
+        list.edit_scope = Some("invalid".to_owned());
+        assert_eq!(list.write_scope(), None);
+        let scope = "0fedcba9876543210fedcba987654321";
+        list.edit_scope = Some(scope.to_owned());
+        assert_eq!(list.write_scope(), Some(scope));
     }
 
     /// A trimmed `tweak_list` answer in the bridge's exact shape.

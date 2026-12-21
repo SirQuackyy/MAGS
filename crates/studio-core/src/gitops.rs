@@ -13,6 +13,11 @@ use git2::{DiffOptions, Repository, StatusOptions};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+pub mod inspection;
+pub mod lfs_fetch;
+pub(crate) mod merge_hooks;
+pub mod save_review;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FileDiff {
@@ -192,29 +197,50 @@ fn refuse_dirty(root: &Path, what: &str) -> Result<()> {
 /// (`--no-ff`). Protects local edits. On conflict the merge is aborted and the
 /// conflicting paths are returned — the checkout is left exactly as before.
 pub fn merge_into_current(root: &Path, branch: &str, message: &str) -> Result<MainMerge> {
-    let repo=Repository::open(root)?;
-    let target=repo.find_branch(branch, git2::BranchType::Local)?.get().peel_to_commit()?.id();
-    let current=repo.head()?.peel_to_commit()?.id();
-    if repo.graph_descendant_of(target,current)? {
-        preserve_worktree(root,current,target)?;
+    merge_candidate(root, branch, message, None)
+}
+
+pub(crate) fn merge_candidate(root: &Path, branch: &str, message: &str, checked: Option<&crate::engine::CheckedMerge>) -> Result<MainMerge> {
+    let mut args = identity_args(root);
+    let candidate = git(root, &["rev-parse", "--verify", &format!("refs/heads/{branch}")]).with_context(|| format!("branch {branch} not found"))?;
+    let before = head(root)?;
+    if let Some(target) = checked {
+        let current = git(root, &["symbolic-ref", "--short", "HEAD"])?;
+        anyhow::ensure!(current.trim() == target.branch && before == target.base && candidate.trim() == target.head,
+            "The merge target changed. Refresh the review.");
+    }
+    let repo = Repository::open(root)?;
+    let base = git2::Oid::from_str(&before)?;
+    let incoming = git2::Oid::from_str(candidate.trim())?;
+    if repo.graph_descendant_of(incoming, base)? {
+        preserve_worktree(root, base, incoming)?;
     } else {
         refuse_dirty(root, "Merging into your project")?;
     }
-    git(root, &["rev-parse", "--verify", &format!("refs/heads/{branch}")]).with_context(|| format!("branch {branch} not found"))?;
-    let before = head(root)?;
-    let mut args = identity_args(root);
-    let target_oid=target.to_string();
-    args.extend(["merge", "--no-ff", "--no-edit", "--no-autostash", "--no-overwrite-ignore", "-m", message, &target_oid]);
+    // Resolve once. A concurrent update to the integration ref must never
+    // substitute another commit after the final check.
+    args.extend(["merge", "--no-ff", "--no-edit", "--no-autostash", "--no-overwrite-ignore", "-m", message, candidate.trim()]);
+    let verified = |commit: String| -> Result<MainMerge> {
+        if let Some(target) = checked {
+            let repo = Repository::open(root)?;
+            let result = repo.find_commit(git2::Oid::from_str(&commit)?)?;
+            anyhow::ensure!(result.parent_count() == 2 &&
+                result.parent_id(0)?.to_string() == target.base &&
+                result.parent_id(1)?.to_string() == target.head,
+                "Git changed the project but its merge parents do not match the reviewed commits. Inspect history before continuing.");
+        }
+        Ok(MainMerge::Merged { commit })
+    };
     let out = studio_proc::std_command(studio_proc::Tool::Git.default_program()).args(&args).current_dir(root).output().context("running git merge")?;
     if out.status.success() {
         let after = head(root)?;
-        return Ok(if after == before { MainMerge::UpToDate } else { MainMerge::Merged { commit: after } });
+        return if after == before { Ok(MainMerge::UpToDate) } else { verified(after) };
     }
     let paths: Vec<String> = git(root, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default().lines().map(str::to_owned).collect();
     // Unity scenes/prefabs: structural merge; real conflicts are parked for the resolver window
     if !paths.is_empty() {
         if let Ok(crate::yaml_merge::SmartOutcome::Committed { .. }) = crate::yaml_merge::finish_merge(root, branch, message, &identity_args(root)) {
-            return Ok(MainMerge::Merged { commit: head(root)? });
+            return verified(head(root)?);
         }
     }
     let _ = git(root, &["merge", "--abort"]);

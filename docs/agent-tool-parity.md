@@ -6,6 +6,8 @@ Status: **covered** (a tool existed), **added** (new in this pass), **human-only
 
 `crates/studio-mcp/src/tools.rs` tests keep this file honest: every public `impl Studio` method must appear below, no row may be missing a status, and every tool named must exist.
 
+Engine action rows total 293, including 37 added, 93 covered, 108 human-only and 55 marked n/a. The original surface table is retained. See [the editor inventory](editor/tool-workflows.md) for all 66 stable destinations.
+
 ## Tabs and surfaces
 
 | Action | Backing function | Agent tool(s) | Status | Notes |
@@ -79,14 +81,6 @@ Status: **covered** (a tool existed), **added** (new in this pass), **human-only
 
 | Action | Backing function | Agent tool(s) | Status | Notes |
 |---|---|---|---|---|
-| Inspect synced project reports | `companion_reports` (companion_reports.rs) | `usage_report`, `perf_history`, `crash_list`, `release_status`, `jam_status`, `scene_merge_status` | covered | Reports describe the last sync from the paired desktop. |
-| Start or approve a desktop workflow from Companion | `companion_request` (engine.rs) | — | human-only | A signed-in owner requests an action on a specific paired desktop. |
-| Open a project after acquiring the scheduler lock | `open_owned` (engine.rs) | — | n/a | Internal startup and recovery share the same project lock. |
-| Check integration again for a completed workflow | `check_finished_merge` (engine.rs) | — | human-only | The owner can repeat merge checks without repeating tasks. |
-| Pause or resume a workflow or task | `set_paused` (pause.rs) | — | human-only | The owner controls which tasks may run on the paired desktop. |
-| Cancel a workflow or remove it from the list | `end_workflow` (pause.rs) | — | human-only | The owner controls cancellation and removal of workflow history. |
-| Retry failed work from Companion | `retry_failed_request` (engine.rs) | — | human-only | A retry resumes a reviewed workflow on the paired desktop. |
-| Review a desktop merge from Companion | `phone_merges` (phone_merge.rs) | — | human-only | Bind the decision to the reviewed diff and both revisions. |
 | Abilities: build | `ability_build` (abilities.rs) | `ability_build` | covered |  |
 | Abilities tab | `ability_sets` (abilities.rs) | `ability_design`, `ability_balance` | covered |  |
 | Playtest with AI | `ai_playtest` (ai_playtest.rs) | `studio_job`, `unity_play_session`, `unity_play_step` | added | job ai-playtest |
@@ -103,29 +97,44 @@ Status: **covered** (a tool existed), **added** (new in this pass), **human-only
 | Cameras: live | `camera_rig_live` (camera_rig.rs) | `camera_rig_live` | covered |  |
 | Cameras: preview | `camera_rig_preview` (camera_rig.rs) | `camera_rig_preview` | covered |  |
 | Cameras tab | `camera_sets` (camera_rig.rs) | `camera_rig` | covered |  |
-| Cutscenes: build | `cutscene_build` (cutscene.rs) | `cutscene_build` | covered |  |
-| Cutscenes: contact sheet | `cutscene_preview` (cutscene.rs) | `cutscene_preview` | covered |  |
+| Cutscenes: Animator picker | `cutscene_animator` (inspection.rs) | — | n/a | Read-only parameter and transition suggestions for the desktop picker. No dedicated MCP lookup. |
+| Cutscenes: build | `cutscene_build`, `cutscene_build_reviewed` (cutscene.rs) | `cutscene_build` | covered | Both recheck the current script and worktree before publishing to the attached Editor. |
+| Cutscenes: contact sheet | `cutscene_preview`, `cutscene_preview_reviewed` (cutscene.rs) | `cutscene_preview` | covered | The camera frames must match the saved Timeline, script and requested samples. |
 | Cutscenes tab | `cutscenes` (cutscene.rs) | `cutscene_script` | covered |  |
 | Difficulty: apply | `difficulty_apply` (difficulty.rs) | `difficulty_profile` | covered |  |
 | Dubbing | `dub_translations` (dubbing.rs) | `voice_dub` | covered |  |
+| Dubbing: attached Dialogue preview | `dub_translations_attached` (dubbing.rs) | — | n/a | Desktop preview reads the exact attached Editor. Voice tools resolve their translation source through their own plan. |
 | Lip-sync: bake | `lipsync_bake` (dubbing.rs) | `lipsync_bake` | covered |  |
 | Lip-sync: mapping | `lipsync_blendshapes` (dubbing.rs) | `lipsync_map` | covered |  |
 | voice library | `voice_library_build` (dubbing.rs) | `voice_dub` | covered |  |
 | reorder/remove/retry backlog, autopilot stop, pause/resume all | `autopilot_clear_stop` (engine.rs) | — | human-only | the queue and the agents are the user's to steer |
 | autopilot state | `autopilot_state` (engine.rs) | `studio_status` | covered | queue counts |
+| Accept a set of proposed backlog items with dependencies | `enqueue_proposals` (engine/planning.rs) | — | human-only | A person selects proposals and their required dependencies before they enter the queue. |
 | Backlog tab list | `backlog` (engine.rs) | `backlog` | added | action list |
 | reorder/remove/retry backlog, autopilot stop, pause/resume all | `backlog_move` (engine.rs) | — | human-only | the queue and the agents are the user's to steer |
 | reorder/remove/retry backlog, autopilot stop, pause/resume all | `backlog_remove` (engine.rs) | — | human-only | the queue and the agents are the user's to steer |
 | reorder/remove/retry backlog, autopilot stop, pause/resume all | `backlog_retry` (engine.rs) | — | human-only | the queue and the agents are the user's to steer |
 | Build (desktop) | `build_player` (engine.rs) | `studio_job` | added | job build |
 | commit studio bundle / update bridge | `commit_bundle` (engine.rs) | — | human-only | setup commits |
+| Paired project reports | `companion_reports` (companion_reports.rs) | `usage_report`, `perf_history`, `crash_list`, `release_status`, `jam_status`, `scene_merge_status` | covered | Individual reports follow role grants. The paired desktop report reflects the last sync. |
+| Paired requests and decisions | `companion_request` (engine.rs) | — | human-only | A signed-in owner targets a paired desktop. Each request uses a durable ticket and decisions require the reviewed revision. |
+| Check availability of merge verification | `can_recheck_finished_merge` (engine.rs) | — | n/a | Read-only UI check for completed, approved, unmerged workflows without unresolved reviews or holds. |
+| Revert the displayed file | `review_revert_checked_file` (review_diff.rs) | — | human-only | Revalidate the displayed receipt, project, integration and file before committing on the integration branch. |
+| Recheck finished merge | `check_finished_merge` (engine.rs), `rerun_merge_queue` (plugins.rs) | — | human-only | Rerun integration checks on an approved, completed, unmerged workflow. Preserve task attempts, skip automations and pin both revisions before reporting success. |
+| Paired merge preview | `phone_merges` (phone_merge.rs) | — | human-only | Check the target, reviewed commit and current gate before offering a local merge. |
+| Companion recovery offers | `phone_repairs` (merge_repair.rs) | — | human-only | Send bounded recovery summaries to the paired client. An offer cannot approve a change. |
+| Inspect a recovery plan | `repair_view` (merge_repair.rs) | — | human-only | Show the current workflow revision, comparison and backup status in the review UI. |
+| Request or apply a reviewed repair | `repair_command` (merge_repair.rs) | — | human-only | Validate the revision and active request. Agents may advise. Applying a plan needs an explicit user decision and keeps final merge approval separate. |
 | engine plumbing (startup, config, sessions, reports) | `config` (engine.rs) | — | n/a | not a user action |
 | Tier-1 approve/edit/reject · Tier-2 accept/reject | `decide_gate` (engine.rs) | — | human-only | human gates |
+| Discard a reviewed Quick Edit | `discard_reviewed_quick` (checked_discard.rs) | — | human-only | Confirm the visible revision and protect modified or unrelated worktrees. |
 | discard / undo merge / merge into project / rewind / save point | `discard` (engine.rs) | — | human-only | destructive or commits on the user's branch |
 | prompt box / add to backlog | `enqueue` (engine.rs) | `backlog` | added | kind feature/quick/bug; runs through the normal gates |
 | New request from desktop | `enqueue_manual` (engine.rs) | — | human-only | Records the origin of a request entered in the desktop UI. The backlog tool cannot claim this origin. |
 | Connect the workflow registration service | `set_workflow_registrar` (workflow_registration.rs) | — | n/a | The desktop host installs the registrar after checking the account and project policy. |
 | Retry failed tasks | `retry_failed` (engine.rs) | — | human-only | Resume failed tasks and blocked descendants after repairs |
+| Retry reviewed local tasks | `retry_reviewed` (engine.rs) | — | human-only | Check the local SQLite session, failed and cancelled dependents, provider receipts, holds and exact task revision before retrying once |
+| Retry from paired Companion | `retry_failed_request` (engine.rs) | — | human-only | Check the paired project, request ID and expected revision before resuming failed tasks |
 | Review tool calls | `pending_tool` (engine.rs) | — | human-only | Authorize one invocation or decline it |
 | Project tool confirmation preferences | `auto_accept_tools`, `set_auto_accept_tools` (engine.rs) | — | human-only | Only the user can enable or revoke automatic MCP confirmations for this project |
 | engine plumbing (startup, config, sessions, reports) | `execute` (engine.rs) | — | n/a | not a user action |
@@ -134,6 +143,9 @@ Status: **covered** (a tool existed), **added** (new in this pass), **human-only
 | engine plumbing (startup, config, sessions, reports) | `is_quick_edit` (engine.rs) | — | n/a | not a user action |
 | open PR / GitHub issues | `list_issues` (engine.rs) | — | human-only | GitHub writes with the user's auth |
 | engine plumbing (startup, config, sessions, reports) | `main_merge_commit` (engine.rs) | — | n/a | not a user action |
+| Inspect checked target and integration commits | `checked_merge_target` (checked_merge.rs) | — | human-only | Bind the displayed diff to an active workflow and a queue result. |
+| Inspect Quick Edit compile history | `checked_merge_review` (verification.rs) | — | human-only | Read the checked target and any matching failed compile receipt. Prior failures cannot authorize a merge or replace the current check. |
+| Apply the reviewed candidate | `merge_reviewed_target` (engine.rs) | — | human-only | Revalidate approval and both revisions before calling local Git. |
 | discard / undo merge / merge into project / rewind / save point | `merge_to_main` (engine.rs) | — | human-only | destructive or commits on the user's branch |
 | engine plumbing (startup, config, sessions, reports) | `open` (engine.rs) | — | n/a | not a user action |
 | Open in Unity | `open_in_unity` (engine.rs) | — | n/a | opens the Editor GUI |
@@ -147,10 +159,19 @@ Status: **covered** (a tool existed), **added** (new in this pass), **human-only
 | reorder/remove/retry backlog, autopilot stop, pause/resume all | `resume_all` (engine.rs) | — | human-only | the queue and the agents are the user's to steer |
 | engine plumbing (startup, config, sessions, reports) | `resume_incomplete` (engine.rs) | — | n/a | not a user action |
 | Tier-1 approve/edit/reject · Tier-2 accept/reject | `review_decision` (engine.rs) | — | human-only | human gates |
-| discard / undo merge / merge into project / rewind / save point | `rewind` (engine.rs) | — | human-only | destructive or commits on the user's branch |
+| Review · Confirm compared import | `accept_reviewed_output` (engine.rs) | — | human-only | Rechecks the staged set and the displayed role-worktree destinations before moving files. |
+| Review · Restore receipt | `restore_import_receipt` (engine.rs) | — | human-only | Verify the exact local Git commit and files again before restoring a lost desktop decision. |
+| Open a project after acquiring the scheduler lock | `open_owned` (engine.rs) | — | n/a | Internal startup and recovery share the same project lock. |
+| Workflow and task holds | `set_paused` (engine/pause.rs) | — | human-only | Persist or release a manual hold for the selected scope. |
+| Cancel or remove workflow | `end_workflow` (engine/pause.rs) | — | human-only | Stop a workflow and fence subsequent task starts. |
+| Review local checkpoint | `review_rewind` (rewind_review.rs) | — | human-only | Inspect the exact registered task checkout, affected files, parent, saved tree and dependent tasks without running an agent. |
+| Restore reviewed checkpoint | `rewind_reviewed` (rewind_review.rs) | — | human-only | Revalidate the review, retain the prior task commit and protect untracked and ignored work. An unconfirmed restore blocks replay. |
+| Restore from the active desktop | `rewind_reviewed_if` (rewind_review.rs) | — | human-only | Recheck the confirming Studio and visit after final Git preparation. An expired review cannot publish or start a task. |
+| Restore local checkpoint | `rewind` (rewind_review.rs) | — | human-only | Compatibility entry point with the same worktree, task and pending-operation checks. |
 | engine plumbing (startup, config, sessions, reports) | `running_count` (engine.rs) | — | n/a | not a user action |
 | discard / undo merge / merge into project / rewind / save point | `save_point` (engine.rs) | — | human-only | destructive or commits on the user's branch |
 | discard / undo merge / merge into project / rewind / save point | `save_point_and_approve` (engine.rs) | — | human-only | destructive or commits on the user's branch |
+| Save point and approve reviewed Blueprint | `save_reviewed_and_approve` (engine.rs) | — | human-only | commits the reviewed tree, then checks the new HEAD and exact Blueprint before Tier 1 approval |
 | engine plumbing (startup, config, sessions, reports) | `server` (engine.rs) | — | n/a | not a user action |
 | engine plumbing (startup, config, sessions, reports) | `set_config` (engine.rs) | — | n/a | not a user action |
 | engine plumbing (startup, config, sessions, reports) | `set_secret_env` (engine.rs) | — | n/a | not a user action |
@@ -236,6 +257,10 @@ Status: **covered** (a tool existed), **added** (new in this pass), **human-only
 | remote runners | `remote_tests` (engine/runners.rs) | — | human-only | remote machines need the user's trust |
 | remote runners | `runner_ops` (engine/runners.rs) | — | human-only | remote machines need the user's trust |
 | task detail | `task_evidence` (engine/manifest.rs) | — | human-only | Read-only display of saved input and output receipts. Workers receive a scoped dependency handoff. |
+| task detail: approved outputs | `declared_task_outputs` (engine/manifest.rs) | — | human-only | Resolves the outputs declared by the task in the approved Blueprint. |
+| Workflow: inspect a recorded sprite or sheet | `recorded_sprite_task` (engine/recorded_sprite.rs) | — | human-only | Resolves the originating event, role, verified previews and declared staging targets. |
+| Workflow: stage a recorded sprite or sheet | `submit_recorded_sprite` (engine/recorded_sprite.rs) | — | human-only | A desktop selection stages verified bytes for Tier 2 review. |
+| Check Git inputs for a selected task | `inspect_task_inputs` (engine/manifest/inspect.rs) | — | human-only | Read-only inspection of the approved plan, recorded input commits, ancestry and upstream deliveries. It neither dispatches work nor grants merge approval. |
 | remote runners | `set_task_run_on` (engine/runners.rs) | — | human-only | remote machines need the user's trust |
 | remote runners | `task_run_on` (engine/runners.rs) | — | human-only | remote machines need the user's trust |
 | remote runners | `tests_runner` (engine/runners.rs) | — | human-only | remote machines need the user's trust |
@@ -261,6 +286,7 @@ Status: **covered** (a tool existed), **added** (new in this pass), **human-only
 | Ship settings / target picker | `save_ship_settings` (engine/ship.rs) | — | human-only | settings |
 | Ship settings / target picker | `set_last_build_target` (engine/ship.rs) | — | human-only | settings |
 | Ship settings / target picker | `ship_settings` (engine/ship.rs) | — | human-only | settings |
+| Run last build | `checked_run_output` (engine/ship/run.rs) | — | human-only | Validate the recorded destination and checkout before the desktop starts a local player or preview server. |
 | ship helpers | `webgl_build_dir` (engine/ship.rs) | — | n/a |  |
 | team review settings / override | `save_team_settings` (engine/team.rs) | — | human-only |  |
 | team review state | `team_assets` (engine/team.rs) | — | n/a | UI state |
@@ -332,6 +358,7 @@ Status: **covered** (a tool existed), **added** (new in this pass), **human-only
 | Polish pass | `polish_pass` (tweak.rs) | `feel_apply`, `backlog` | covered |  |
 | apply tweak preset | `tweak_apply_preset` (tweak.rs) | `tweak_set` | covered |  |
 | keep play-mode changes | `tweak_keep` (tweak.rs) | — | human-only |  |
+| Apply reviewed play-mode changes | `tweak_apply_review` (tweak.rs) | — | human-only | The desktop confirms the selected changes against the exact Git revision before applying them through Unity Undo. |
 | Tweak tab | `tweak_list` (tweak.rs) | `tweak_list` | covered |  |
 | keep play-mode changes | `tweak_pending` (tweak.rs) | — | human-only |  |
 | Tweak slider | `tweak_set` (tweak.rs) | `tweak_set` | covered |  |
@@ -368,6 +395,8 @@ Status: **covered** (a tool existed), **added** (new in this pass), **human-only
 | Localization QA: shorten / widen / font fallback | `l10n_qa_act` (l10n_qa.rs) | `backlog` | covered | agents queue the fix; the studio action is a UI click |
 | 2D animation tab | `anim2d_specs` (anim2d.rs) | `sprite_frames_generate`, `spritesheet_pack` | covered |  |
 | 2D animation: pack & import | `anim2d_import` (anim2d.rs) | `spritesheet_import` | covered |  |
+| 2D animation: install an approved sheet | `anim2d_reviewed_install` (anim2d.rs) | — | human-only | The desktop reviews the approved atlas and manifest and confirms the clip paths in the attached Editor. |
+| 2D animation: install an approved Workflow sheet | `anim2d_role_sheet_install` (anim2d.rs) | — | human-only | The desktop reviews the approved role output at its recorded revision and confirms the attached Editor's install plan. |
 | 2D animation: rig | `anim2d_rig` (anim2d.rs) | `rig2d_setup` | covered |  |
 | Inspect merge repair | `repair_view` (merge_repair.rs) | — | n/a | Local review state for the desktop. |
 | Refresh merge checks for the selected desktop | `companion_merge_project` (companion_reports.rs) | — | n/a | The desktop refreshes bounded diagnostics for its paired devices. A report cannot approve a merge. |

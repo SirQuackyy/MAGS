@@ -72,7 +72,7 @@ namespace Studio.AgentBridge
             }
             so.ApplyModifiedProperties();
             EditorUtility.SetDirty(asset);
-            AssetDatabase.SaveAssets();
+            AssetDatabase.SaveAssetIfDirty(asset);
             return new JObject
             {
                 ["path"] = path,

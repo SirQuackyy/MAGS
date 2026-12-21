@@ -2037,16 +2037,21 @@ dependencies = [
 
 [[package]]
 name = "gamedev-studio"
-version = "0.6.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "async-channel",
  "base64 0.22.1",
+ "cc",
  "gpui",
  "gpui_platform",
  "image",
  "jiff 1.1.1",
  "keyring",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "raw-window-handle",
  "rustls",
  "serde",
  "serde_json",
@@ -2061,6 +2066,7 @@ dependencies = [
  "toolchain-manager",
  "tracing",
  "tracing-subscriber",
+ "uuid",
  "tray-icon",
  "ureq",
  "url",
@@ -6265,7 +6271,7 @@ dependencies = [
 
 [[package]]
 name = "studio-core"
-version = "0.6.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -6274,6 +6280,7 @@ dependencies = [
  "futures",
  "git2",
  "globset",
+ "gltf",
  "image",
  "jiff 1.1.1",
  "jsonschema",
@@ -6285,6 +6292,7 @@ dependencies = [
  "roxmltree",
  "rusqlite",
  "rustls",
+ "same-file",
  "serde",
  "serde_json",
  "sha2",
@@ -6309,7 +6317,7 @@ dependencies = [
 
 [[package]]
 name = "studio-mcp"
-version = "0.6.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6334,7 +6342,7 @@ dependencies = [
 
 [[package]]
 name = "studio-media"
-version = "0.6.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6361,7 +6369,7 @@ dependencies = [
 
 [[package]]
 name = "studio-mesh"
-version = "0.6.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6381,7 +6389,7 @@ dependencies = [
 
 [[package]]
 name = "studio-proc"
-version = "0.6.0"
+version = "1.0.0"
 dependencies = [
  "tokio",
  "which",
@@ -6389,7 +6397,7 @@ dependencies = [
 
 [[package]]
 name = "studio-templates"
-version = "0.6.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "include_dir",
@@ -7135,7 +7143,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "toolchain-manager"
-version = "0.6.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "flate2",

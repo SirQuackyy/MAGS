@@ -383,12 +383,27 @@ namespace Studio.AgentBridge
             Directory.CreateDirectory(BridgePaths.Shots);
             Scene scene = EditorSceneManager.NewPreviewScene();
             GameObject inst = null, camGo = null;
+            Mesh sampleMesh = null;
             var frames = new JArray();
             try
             {
                 inst = (GameObject)PrefabUtility.InstantiatePrefab(prefab, scene);
                 ParticleSystem[] systems = inst.GetComponentsInChildren<ParticleSystem>(true);
-                ParticleSystem top = systems.FirstOrDefault(p => p.transform.parent == null || p.transform == inst.transform) ?? systems[0];
+                var renderers = systems.Select(system => system.GetComponent<ParticleSystemRenderer>()).ToArray();
+                for (int i = 0; i < systems.Length; i++)
+                {
+                    var system = systems[i];
+                    if (!system.useAutoRandomSeed) continue;
+                    // Restart both passes from the same seed without changing the prefab.
+                    system.Stop(false, ParticleSystemStopBehavior.StopEmittingAndClear);
+                    system.useAutoRandomSeed = false;
+                    system.randomSeed = (uint)i + 1;
+                }
+                var roots = systems.Where(system =>
+                {
+                    var parent = system.transform.parent;
+                    return parent == null || parent.GetComponentInParent<ParticleSystem>(true) == null;
+                }).ToArray();
                 camGo = EditorUtility.CreateGameObjectWithHideFlags("VfxPreviewCamera", HideFlags.HideAndDontSave, typeof(Camera));
                 SceneManager.MoveGameObjectToScene(camGo, scene);
                 Camera cam = camGo.GetComponent<Camera>();
@@ -399,20 +414,37 @@ namespace Studio.AgentBridge
                 cam.backgroundColor = bg;
                 cam.fieldOfView = 45f;
 
-                // frame on the effect around its longest sample
-                top.Simulate(times.Max(), true, true, true);
-                Bounds b = new Bounds(inst.transform.position, Vector3.one * 0.5f);
-                foreach (var r in inst.GetComponentsInChildren<ParticleSystemRenderer>(true)) b.Encapsulate(r.bounds);
-                float radius = Mathf.Clamp(b.extents.magnitude, 0.5f, 30f);
-                float dist = radius / Mathf.Sin(cam.fieldOfView * 0.5f * Mathf.Deg2Rad) * 1.1f;
+                // Bake ordinary rendered particles. Renderer.bounds can cover the whole
+                // emission volume even when the sampled system has no particles.
                 Quaternion view = Quaternion.Euler(15f, -25f, 0f);
+                Vector3 origin = inst.transform.position;
+                cam.transform.SetPositionAndRotation(origin - view * Vector3.forward * 10f, view);
+                sampleMesh = new Mesh { hideFlags = HideFlags.HideAndDontSave };
+                Vector3 lower = origin - Vector3.one * 0.25f;
+                Vector3 upper = origin + Vector3.one * 0.25f;
+                foreach (float time in times)
+                {
+                    Simulate(roots, time);
+                    for (int i = 0; i < systems.Length; i++)
+                    {
+                        if (!TrySampleBounds(systems[i], renderers[i], cam, sampleMesh, out Bounds sample)) continue;
+                        lower = Vector3.Min(lower, sample.min);
+                        upper = Vector3.Max(upper, sample.max);
+                    }
+                }
+                Bounds b = new Bounds();
+                b.SetMinMax(lower, upper);
+                float measuredRadius = b.extents.magnitude;
+                const float maxRadius = 30f;
+                float radius = Mathf.Clamp(measuredRadius, 0.5f, maxRadius);
+                float dist = radius / Mathf.Sin(cam.fieldOfView * 0.5f * Mathf.Deg2Rad) * 1.1f;
                 cam.transform.SetPositionAndRotation(b.center - view * Vector3.forward * dist, view);
                 cam.nearClipPlane = Mathf.Max(0.01f, dist - radius * 3f);
                 cam.farClipPlane = dist + radius * 3f;
 
                 for (int i = 0; i < times.Count; i++)
                 {
-                    top.Simulate(times[i], true, true, true);
+                    Simulate(roots, times[i]);
                     string outPath = Path.Combine(BridgePaths.Shots, id + "_" + i.ToString("D2") + ".png");
                     AtomicFile.TryDelete(outPath);
                     ScreenshotCommand.RenderToPng(cam, size, size, outPath);
@@ -423,16 +455,47 @@ namespace Studio.AgentBridge
                     ["prefab"] = prefabPath,
                     ["frames"] = frames,
                     ["size"] = size,
-                    ["bounds"] = new JObject { ["center"] = new JArray(b.center.x, b.center.y, b.center.z), ["size"] = new JArray(b.size.x, b.size.y, b.size.z) },
+                    ["bounds"] = new JObject
+                    {
+                        ["center"] = new JArray(b.center.x, b.center.y, b.center.z),
+                        ["size"] = new JArray(b.size.x, b.size.y, b.size.z),
+                        ["scope"] = "requested_samples",
+                        ["radius_limited"] = measuredRadius > maxRadius,
+                    },
                     ["textures"] = TextureSizes(inst),
                 };
             }
             finally
             {
+                if (sampleMesh != null) UnityEngine.Object.DestroyImmediate(sampleMesh);
                 if (inst != null) UnityEngine.Object.DestroyImmediate(inst);
                 if (camGo != null) UnityEngine.Object.DestroyImmediate(camGo);
                 EditorSceneManager.ClosePreviewScene(scene);
             }
+        }
+
+        static bool TrySampleBounds(ParticleSystem system, ParticleSystemRenderer renderer,
+            Camera camera, Mesh mesh, out Bounds bounds)
+        {
+            bounds = default;
+            if (renderer == null || !renderer.enabled || !renderer.gameObject.activeInHierarchy) return false;
+            if (system.trails.enabled || system.particleCount > 8192 ||
+                (renderer.renderMode == ParticleSystemRenderMode.Mesh && system.particleCount > 0))
+            {
+                bounds = renderer.bounds;
+                return true;
+            }
+            if (system.particleCount == 0 || renderer.renderMode == ParticleSystemRenderMode.None) return false;
+            mesh.Clear();
+            renderer.BakeMesh(mesh, camera, ParticleSystemBakeMeshOptions.BakeRotationAndScale |
+                ParticleSystemBakeMeshOptions.BakePosition);
+            bounds = mesh.vertexCount > 0 ? mesh.bounds : renderer.bounds;
+            return true;
+        }
+
+        static void Simulate(ParticleSystem[] roots, float time)
+        {
+            foreach (var system in roots) system.Simulate(time, true, true, true);
         }
 
         static JArray TextureSizes(GameObject inst)

@@ -187,6 +187,37 @@ pub struct Proposal {
     pub flags: Vec<String>,
 }
 
+/// Unity values that were visible when the translator opened a locale review.
+#[derive(Debug, Clone, Serialize)]
+pub struct ReviewedTable {
+    #[serde(rename = "sourceLocale")]
+    source_locale: String,
+    locale: String,
+    cells: Vec<ReviewedCell>,
+    #[serde(skip)]
+    can_apply: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ReviewedCell {
+    collection: String,
+    key: String,
+    id: i64,
+    source: String,
+    current: Option<String>,
+    text: String,
+}
+
+impl ReviewedTable {
+    pub fn can_apply(&self) -> bool {
+        self.can_apply
+    }
+
+    pub fn current(&self, index: usize) -> Option<&str> {
+        self.cells.get(index)?.current.as_deref()
+    }
+}
+
 /// `.gamedev-studio/l10n/pending.json`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -197,7 +228,22 @@ pub struct Pending {
 
 impl Pending {
     pub fn load(root: &Path) -> Self {
-        std::fs::read_to_string(root.join(PENDING_FILE)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        Self::read(root).unwrap_or_default()
+    }
+
+    fn read(root: &Path) -> Result<Self> {
+        match std::fs::read_to_string(root.join(PENDING_FILE)) {
+            Ok(text) => serde_json::from_str(&text).context("invalid pending localization file"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error).context("could not read pending localization file"),
+        }
+    }
+
+    fn verify_review(&self, locale: &str, reviewed: &[Proposal]) -> Result<()> {
+        if reviewed.is_empty() || !self.for_locale(locale).into_iter().eq(reviewed) {
+            bail!("The pending translations for {locale} changed. Open Review again before deciding.");
+        }
+        Ok(())
     }
 
     pub fn save(&self, root: &Path) -> Result<()> {
@@ -670,6 +716,7 @@ pub struct L10nRunReport {
 }
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
+static REVIEW_QUEUE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub fn running() -> bool {
     RUNNING.load(Ordering::SeqCst)
@@ -707,8 +754,26 @@ impl Studio {
     /// All string tables (Editor open, or batch mode when allowed).
     pub async fn l10n_export(&self) -> Result<Tables> {
         let (b, o) = self.l10n_bridge(true);
-        let r = b.call("localization_tables", json!({ "action": "export" }), &o).await?.into_result()?;
-        let t: Tables = serde_json::from_value(r).context("unexpected localization_tables result")?;
+        let result = b.call("localization_tables", json!({ "action": "export" }), &o).await?;
+        Self::read_localization_export(result.into_result()?)
+    }
+
+    pub(crate) async fn l10n_export_attached(&self) -> Result<Tables> {
+        Self::read_localization_export(self.l10n_live_export().await?)
+    }
+
+    async fn l10n_live_export(&self) -> Result<Value> {
+        let (b, mut o) = self.l10n_bridge(false);
+        o.timeout = Duration::from_secs(15);
+        if !b.is_online() {
+            bail!("Attach the Unity Editor to load string tables");
+        }
+        let result = b.call_live("localization_tables", json!({ "action": "export" }), &o).await?;
+        result.into_result()
+    }
+
+    fn read_localization_export(value: serde_json::Value) -> Result<Tables> {
+        let t: Tables = serde_json::from_value(value).context("unexpected localization_tables result")?;
         if !t.available {
             bail!("com.unity.localization is not installed in this project — add it (Package Manager) and create Localization Settings first");
         }
@@ -747,7 +812,7 @@ impl Studio {
             }
             report.pseudo = ps.len();
         }
-        let mut pending = Pending::load(&root);
+        let pending = Pending::read(&root)?;
         let todo: Vec<Missing> = missing(&tables, &st.source, &st.locales)
             .into_iter()
             .filter_map(|mut m| {
@@ -772,6 +837,9 @@ impl Studio {
             })
             .await?;
         }
+        let _queue = REVIEW_QUEUE.lock().await;
+        let mut pending = Pending::read(&root)?;
+        props.retain(|p| !pending.contains(&p.collection, &p.key, &p.locale));
         report.proposed = props.len();
         report.flagged = props.iter().filter(|p| !p.flags.is_empty()).count();
         pending.merge(props);
@@ -784,29 +852,77 @@ impl Studio {
         Pending::load(&self.paths.root)
     }
 
-    /// Import one locale's pending translations into the string tables.
-    pub async fn l10n_accept(&self, locale: &str) -> Result<usize> {
-        let root = self.paths.root.clone();
-        let mut pending = Pending::load(&root);
-        let props: Vec<&Proposal> = pending.proposals.iter().filter(|p| p.locale == locale).collect();
-        if props.is_empty() {
-            bail!("no pending translations for `{locale}`");
+    pub async fn l10n_review(&self, locale: String, proposals: &[Proposal]) -> Result<ReviewedTable> {
+        let source_locale = L10nSettings::load(&self.paths.root).source;
+        if !valid_locale(&locale) || !valid_locale(&source_locale) || locale.eq_ignore_ascii_case(&source_locale) {
+            bail!("Choose different valid source and target locales.");
         }
-        let r = self.l10n_import(&props).await?;
-        let n = props.len();
+        let value = self.l10n_live_export().await?;
+        let supports_review = value["reviewedImport"] == true;
+        let tables = Self::read_localization_export(value)?;
+        let mut keys = HashSet::new();
+        let mut cells = Vec::with_capacity(proposals.len());
+        for proposal in proposals {
+            if proposal.locale != locale || !keys.insert((&proposal.collection, &proposal.key)) {
+                bail!("The reviewed batch contains a duplicate key or a different locale.");
+            }
+            let entry = tables.collections.iter()
+                .find(|c| c.name == proposal.collection)
+                .and_then(|c| c.entries.iter().find(|e| e.key == proposal.key))
+                .filter(|e| e.values.get(&source_locale) == Some(&proposal.source))
+                .with_context(|| format!(
+                    "The Unity source changed for {} / {}. Refresh the proposal before applying.",
+                    proposal.collection, proposal.key
+                ))?;
+            cells.push(ReviewedCell {
+                collection: proposal.collection.clone(),
+                key: proposal.key.clone(),
+                id: entry.id,
+                source: proposal.source.clone(),
+                current: entry.values.get(&locale).cloned(),
+                text: proposal.text.clone(),
+            });
+        }
+        Ok(ReviewedTable { source_locale, locale, cells, can_apply: supports_review })
+    }
+
+    /// Import one locale's pending translations into the string tables.
+    pub async fn l10n_accept(&self, locale: &str, reviewed: &[Proposal], tables: ReviewedTable) -> Result<usize> {
+        let _queue = REVIEW_QUEUE.try_lock().context("Another localization operation is updating the review queue")?;
+        let root = self.paths.root.clone();
+        Pending::read(&root)?.verify_review(locale, reviewed)?;
+        if !tables.can_apply {
+            bail!("Update AgentBridge in the attached Unity project to apply translations.");
+        }
+        if tables.locale != locale || tables.source_locale != L10nSettings::load(&root).source
+            || tables.cells.len() != reviewed.len() || tables.cells.iter().zip(reviewed).any(|(cell, row)| {
+            cell.collection != row.collection || cell.key != row.key || cell.source != row.source || cell.text != row.text
+        }) {
+            bail!("The Unity review changed. Open Review again before applying.");
+        }
+        let (bridge, mut options) = self.l10n_bridge(false);
+        options.timeout = Duration::from_secs(30);
+        let args = json!({ "action": "import_reviewed", "review": tables });
+        let r = bridge.call_live("localization_tables", args, &options).await?.into_result()?;
+        let n = reviewed.len();
+        let confirmed = ["added", "updated", "unchanged"].into_iter().try_fold(0u64, |count, field| {
+            count.checked_add(r[field].as_u64()?)
+        });
+        if confirmed != Some(n as u64) || !r["skipped"].as_array().is_some_and(Vec::is_empty) {
+            bail!("Unity did not confirm every reviewed translation. The queue was retained. Check the Unity tables and Console before retrying.");
+        }
+        let mut pending = Pending::read(&root)?;
+        pending.verify_review(locale, reviewed).context("Unity confirmed the import, but the pending file changed. The queue was retained.")?;
         pending.remove_locale(locale);
         pending.save(&root)?;
-        let skipped = r["skipped"].as_array().map(Vec::len).unwrap_or(0);
-        self.log(
-            if skipped > 0 { Level::Warn } else { Level::Info },
-            "l10n",
-            format!("{locale}: {n} translation(s) imported ({} added, {} updated{})", r["added"], r["updated"], if skipped > 0 { format!(", {skipped} skipped: {}", r["skipped"]) } else { String::new() }),
-        );
+        self.log(Level::Info, "l10n", format!("{locale}: {n} translation(s) confirmed by Unity ({} added, {} updated, {} unchanged)", r["added"], r["updated"], r["unchanged"]));
         Ok(n)
     }
 
-    pub fn l10n_reject(&self, locale: &str) -> Result<usize> {
-        let mut pending = Pending::load(&self.paths.root);
+    pub fn l10n_reject(&self, locale: &str, reviewed: &[Proposal]) -> Result<usize> {
+        let _queue = REVIEW_QUEUE.try_lock().context("Another localization operation is updating the review queue")?;
+        let mut pending = Pending::read(&self.paths.root)?;
+        pending.verify_review(locale, reviewed)?;
         let n = pending.remove_locale(locale);
         pending.save(&self.paths.root)?;
         self.log(Level::Info, "l10n", format!("{locale}: {n} pending translation(s) rejected"));
@@ -876,7 +992,8 @@ impl Studio {
             .await?;
         }
         let n = props.len();
-        let mut pending = Pending::load(&root);
+        let _queue = REVIEW_QUEUE.lock().await;
+        let mut pending = Pending::read(&root)?;
         pending.merge(props);
         pending.save(&root)?;
         self.log(Level::Info, "l10n", format!("{n} changed translation(s) from {CSV_DIR}/ queued for review"));
@@ -887,6 +1004,23 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn locale_review_expires_when_one_of_its_proposals_changes() {
+        let mut pending = Pending::default();
+        let french = Proposal {
+            collection: "UI".into(), key: "start".into(), locale: "fr".into(),
+            source: "Start".into(), text: "Démarrer".into(), ..Default::default()
+        };
+        let reviewed = vec![french.clone()];
+        pending.merge(reviewed.clone());
+        assert!(pending.verify_review("fr", &reviewed).is_ok());
+        pending.merge(vec![Proposal { locale: "it".into(), text: "Avvia".into(), ..french.clone() }]);
+        assert!(pending.verify_review("fr", &reviewed).is_ok());
+        pending.merge(vec![Proposal { text: "Commencer".into(), ..french }]);
+        assert!(pending.verify_review("fr", &reviewed).is_err());
+        assert!(pending.verify_review("fr", &[]).is_err());
+    }
 
     fn tables() -> Tables {
         serde_json::from_value(json!({

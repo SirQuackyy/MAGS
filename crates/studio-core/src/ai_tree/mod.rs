@@ -774,7 +774,53 @@ pub fn save(root: &Path, rel: &str, t: &TreeDef) -> Result<()> {
     if let Some(d) = abs.parent() {
         std::fs::create_dir_all(d)?;
     }
-    let body = if rel.to_ascii_lowercase().ends_with(".json") {
+    std::fs::write(&abs, source_text(rel, t)?).with_context(|| format!("writing {rel}"))
+}
+
+/// Save only the selected design tree, preserving external edits and file permissions.
+pub fn save_selected(root: &Path, relative: &str, expected: &str, tree: &TreeDef) -> Result<String> {
+    use std::io::Write;
+    let path = selected_source(root, relative)?;
+    let body = source_text(relative, tree)?;
+    if body.len() as u64 > MAX_SOURCE_BYTES {
+        bail!("Tree source exceeds 512 KB.");
+    }
+    let mut pending = tempfile::NamedTempFile::new_in(path.parent().context("Missing tree folder")?)?;
+    pending.as_file().set_permissions(std::fs::metadata(&path)?.permissions())?;
+    pending.write_all(body.as_bytes())?;
+    require_selected(root, relative, expected)?;
+    pending.persist(&path)?;
+    Ok(body)
+}
+
+fn selected_source(root: &Path, relative: &str) -> Result<PathBuf> {
+    let file = Path::new(relative);
+    if file.parent() != Some(Path::new(TREE_DIR))
+        || !file.extension().and_then(|ext| ext.to_str())
+            .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "toml" | "json"))
+    {
+        bail!("Select a tree file in {TREE_DIR}.");
+    }
+    let source = root.join(file);
+    let canonical = source.canonicalize()?;
+    if !canonical.starts_with(root.canonicalize()?)
+        || !std::fs::symlink_metadata(&source)?.file_type().is_file()
+    {
+        bail!("Select a regular tree file inside the project.");
+    }
+    Ok(canonical)
+}
+
+pub(super) fn require_selected(root: &Path, relative: &str, expected: &str) -> Result<()> {
+    let path = selected_source(root, relative)?;
+    if std::fs::metadata(&path)?.len() > MAX_SOURCE_BYTES || std::fs::read_to_string(path)? != expected {
+        bail!("The tree changed on disk. Reload it before saving or building.");
+    }
+    Ok(())
+}
+
+fn source_text(rel: &str, t: &TreeDef) -> Result<String> {
+    Ok(if rel.to_ascii_lowercase().ends_with(".json") {
         let mut v = serde_json::to_value(t)?;
         if let Some(o) = v.as_object_mut() {
             if let Some(n) = o.remove("node") {
@@ -784,8 +830,7 @@ pub fn save(root: &Path, rel: &str, t: &TreeDef) -> Result<()> {
         serde_json::to_string_pretty(&v)? + "\n"
     } else {
         t.to_toml()?
-    };
-    std::fs::write(&abs, body).with_context(|| format!("writing {rel}"))
+    })
 }
 
 fn safe_join(root: &Path, rel: &str) -> Result<PathBuf> {

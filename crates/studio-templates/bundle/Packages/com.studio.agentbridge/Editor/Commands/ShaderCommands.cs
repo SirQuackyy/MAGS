@@ -61,9 +61,77 @@ namespace Studio.AgentBridge
             };
         }
 
-        [CliCommand("shader_preview", Description = "Render a shader or material on a sphere/cube/quad/project mesh in a temporary preview scene to a PNG.")]
-        public static object Preview(JObject args)
+        // The thumbnail path inspects the Shader Unity already imported.
+        // Leave explicit reimport and variant compilation to shader_check.
+        internal static JObject MaterialStatus(Material material) => CachedStatus(material.shader);
+
+        static JObject CachedStatus(Shader shader)
         {
+            var pipeline = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
+            var rows = new JArray();
+            var report = new JObject {
+                ["version"] = 1, ["assetRevision"] = EditorAssets.Revision,
+                ["pipeline"] = pipeline ? pipeline.GetType().Name : "Built-in",
+                ["graphicsApi"] = SystemInfo.graphicsDeviceType.ToString(),
+                ["supported"] = false, ["error"] = !shader,
+                ["count"] = 0, ["messages"] = rows
+            };
+            if (!shader)
+            {
+                report["name"] = "Missing shader";
+                return report;
+            }
+            report["name"] = ShaderSummaryText(shader.name, 160);
+            report["supported"] = shader.isSupported;
+            report["error"] = ShaderUtil.ShaderHasError(shader) || shader.name == "Hidden/InternalErrorShader";
+            var messages = ShaderUtil.GetShaderMessages(shader);
+            report["count"] = messages.Length;
+            foreach (var message in messages.OrderByDescending(m => m.severity == ShaderCompilerMessageSeverity.Error).Take(6))
+            {
+                // Compiler diagnostics can contain machine-specific paths.
+                // Keep only the source filename and its line when available.
+                string file = message.file ?? "";
+                int separator = Math.Max(file.LastIndexOf('/'), file.LastIndexOf('\\'));
+                rows.Add(new JObject {
+                    ["error"] = message.severity == ShaderCompilerMessageSeverity.Error,
+                    ["message"] = ShaderSummaryText(message.message, 240),
+                    ["file"] = ShaderSummaryText(file.Substring(separator + 1), 120),
+                    ["line"] = Math.Max(0, message.line),
+                    ["platform"] = message.platform.ToString()
+                });
+            }
+            return report;
+        }
+
+        static string ShaderSummaryText(string value, int length)
+        {
+            string text = new string((value ?? "").Select(c => char.IsControl(c) ? ' ' : c)
+                .Take(length).ToArray()).Trim();
+            return text.Length == 0 ? "Unavailable" : text;
+        }
+
+        [CliCommand("shader_preview", Description = "Render a shader or material on a sphere/cube/quad/project mesh in a temporary preview scene to a PNG.")]
+        public static object Preview(JObject args) => Render(args, false);
+
+        [CliCommand("shader_scene_mesh_preview", Description = "Compare materials on one selected saved MeshRenderer in an isolated preview camera.")]
+        public static object PreviewSceneMesh(JObject args) => Render(args, true);
+
+        static object Render(JObject args, bool useSceneMesh)
+        {
+            // An epoch identifies an explicit desktop request. Managed role previews
+            // retain their established execution and fallback policy.
+            if (useSceneMesh || args["editorEpoch"] != null)
+            {
+                if (args["editorEpoch"]?.Type != JTokenType.String || (string)args["editorEpoch"] != Bridge.Epoch)
+                    throw new CliException("Editor session changed. Refresh before continuing.");
+                if (Application.isBatchMode || EditorApplication.isPlayingOrWillChangePlaymode)
+                    throw new CliException("Stop Play Mode before rendering a Materials preview.");
+            }
+            if (useSceneMesh && args["useCurrent"]?.Type != JTokenType.Boolean)
+                throw new CliException("Choose the assigned material or a candidate material.");
+            bool useCurrent = useSceneMesh && (bool)args["useCurrent"];
+            var sceneMesh = useSceneMesh ? new ShaderSceneMesh(args["sceneMesh"] as JObject) : null;
+
             int size = Mathf.Clamp(CliArgs.Int(args, "size", 512), 64, 2048);
             string background = CliArgs.Str(args, "background", "#2B2D31");
             if (!ColorUtility.TryParseHtmlString(background, out Color bg)) throw new CliException("background must be \"#RRGGBB\"");
@@ -80,10 +148,15 @@ namespace Studio.AgentBridge
             float meshYaw = CliArgs.Float(args, "rotation", 0f);
 
             Material material = null;
-            bool temporaryMaterial = false;
+            Shader previewShader = null;
             string materialPath = CliArgs.Str(args, "material");
             string shaderArg = CliArgs.Str(args, "shader");
-            if (!string.IsNullOrEmpty(materialPath))
+            if (useCurrent)
+            {
+                material = sceneMesh.Current;
+                materialPath = AssetDatabase.GetAssetPath(material);
+            }
+            else if (!string.IsNullOrEmpty(materialPath))
             {
                 materialPath = ProjectPaths.NormalizeAssetPath(materialPath);
                 material = AssetDatabase.LoadAssetAtPath<Material>(materialPath);
@@ -91,20 +164,18 @@ namespace Studio.AgentBridge
             }
             else if (!string.IsNullOrEmpty(shaderArg))
             {
-                Shader shader = shaderArg.EndsWith(".shader", StringComparison.OrdinalIgnoreCase)
+                previewShader = shaderArg.EndsWith(".shader", StringComparison.OrdinalIgnoreCase)
                     ? AssetDatabase.LoadAssetAtPath<Shader>(ProjectPaths.NormalizeAssetPath(shaderArg))
                     : Shader.Find(shaderArg);
-                if (shader == null) throw new CliException("shader not found: " + shaderArg);
-                material = new Material(shader) { hideFlags = HideFlags.HideAndDontSave, name = "StudioPreview" };
-                temporaryMaterial = true;
+                if (previewShader == null) throw new CliException("shader not found: " + shaderArg);
             }
             else
             {
                 throw new CliException("pass material (Assets/...mat) or shader (Assets/...shader or a shader name)");
             }
 
-            string meshArg = CliArgs.Str(args, "mesh", "sphere");
-            Mesh mesh = PreviewMeshes.Get(meshArg);
+            string meshArg = useSceneMesh ? "selected Scene mesh" : CliArgs.Str(args, "mesh", "sphere");
+            Mesh mesh = sceneMesh?.Mesh ?? PreviewMeshes.Get(meshArg);
             if (mesh == null)
             {
                 string meshPath = ProjectPaths.NormalizeAssetPath(meshArg);
@@ -114,19 +185,26 @@ namespace Studio.AgentBridge
 
             string id = Bridge.CurrentRequestId;
             if (!BridgeRequest.IsSafeId(id)) id = Guid.NewGuid().ToString("N");
-            Directory.CreateDirectory(BridgePaths.Shots);
-            string outPath = Path.Combine(BridgePaths.Shots, id + ".png");
+            string previews = BridgePaths.ShaderPreviews;
+            Directory.CreateDirectory(previews);
+            string outPath = Path.Combine(previews, id + ".png");
             AtomicFile.TryDelete(outPath);
 
-            Scene scene = EditorSceneManager.NewPreviewScene();
+            Scene scene = default;
             var created = new List<GameObject>();
+            Shader renderedShader = material != null ? material.shader : previewShader;
+            string shaderName = renderedShader != null ? renderedShader.name : null;
             try
             {
+                scene = EditorSceneManager.NewPreviewScene();
+                if (previewShader != null)
+                    material = new Material(previewShader) { hideFlags = HideFlags.HideAndDontSave, name = "StudioPreview" };
+
                 GameObject Make(string name, params Type[] components)
                 {
                     GameObject go = EditorUtility.CreateGameObjectWithHideFlags(name, HideFlags.HideAndDontSave, components);
-                    SceneManager.MoveGameObjectToScene(go, scene);
                     created.Add(go);
+                    SceneManager.MoveGameObjectToScene(go, scene);
                     return go;
                 }
 
@@ -134,7 +212,10 @@ namespace Studio.AgentBridge
                 target.GetComponent<MeshFilter>().sharedMesh = mesh;
                 var renderer = target.GetComponent<MeshRenderer>();
                 renderer.sharedMaterials = Enumerable.Repeat(material, Math.Max(1, mesh.subMeshCount)).ToArray();
-                target.transform.rotation = Quaternion.Euler(0, meshYaw, 0);
+                if (sceneMesh != null)
+                    sceneMesh.Place(target.transform, name => Make(name));
+                else
+                    target.transform.rotation = Quaternion.Euler(0, meshYaw, 0);
 
                 Light key = Make("PreviewKeyLight", typeof(Light)).GetComponent<Light>();
                 key.type = LightType.Directional;
@@ -171,14 +252,18 @@ namespace Studio.AgentBridge
                 {
                     if (go != null) UnityEngine.Object.DestroyImmediate(go);
                 }
-                EditorSceneManager.ClosePreviewScene(scene);
-                if (temporaryMaterial) UnityEngine.Object.DestroyImmediate(material);
+                if (previewShader != null && material != null) UnityEngine.Object.DestroyImmediate(material);
+                if (scene.IsValid()) EditorSceneManager.ClosePreviewScene(scene);
             }
 
             JObject result = ScreenshotCommand.Result(outPath, size, size, "shader_preview");
-            result["shader"] = material != null && material.shader != null ? material.shader.name : shaderArg;
+            result["shader"] = shaderName;
             result["material"] = materialPath;
             result["mesh"] = meshArg;
+            if (args["editorEpoch"] != null)
+                result["shaderStatus"] = CachedStatus(renderedShader);
+            if (sceneMesh != null)
+                result["sceneMesh"] = sceneMesh.Receipt(useCurrent);
             return result;
         }
     }

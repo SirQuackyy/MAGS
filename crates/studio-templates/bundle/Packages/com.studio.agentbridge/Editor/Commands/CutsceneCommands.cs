@@ -38,6 +38,29 @@ namespace Studio.AgentBridge
 #endif
         }
 
+#if STUDIO_HAS_TIMELINE
+        // Send non-default plans under a distinct wire name. An older bridge
+        // taking a queued request after a reload must reject it, never build
+        // the same shots with its default camera movement.
+        [CliCommand("cutscene_build_curves",
+            Description = "Build a Timeline containing explicit Linear or Hold camera position keys.")]
+        public static object BuildCurves(JObject args) => CutsceneBuilder.Build(args, requireCurves: true);
+
+        [CliCommand("cutscene_build_verified", Description = "Build only after checking generated Timeline ownership.")]
+        public static object BuildVerified(JObject args)
+        {
+            CutsceneProvenance.Plan(args, required: true);
+            return CutsceneBuilder.Build(args);
+        }
+
+        [CliCommand("cutscene_preview_verified", Description = "Preview the Timeline for the current cutscene plan.")]
+        public static object PreviewVerified(JObject args)
+        {
+            CutsceneProvenance.Plan(args, required: true);
+            return CutscenePreview.Run(args);
+        }
+#endif
+
         [CliCommand("cutscene_preview",
             Description = "Scrub a built cutscene's PlayableDirector in Edit Mode and render frames to PNGs (restores the scene objects afterwards).")]
         public static object Preview(JObject args)
@@ -102,7 +125,7 @@ namespace Studio.AgentBridge
             }
         }
 
-        /// <summary>The MainCamera-tagged camera in <paramref name="scene"/>, else <c>Camera.main</c>.</summary>
+        /// <summary>The MainCamera-tagged camera in <paramref name="scene"/> only. Never alter a different loaded scene.</summary>
         internal static Camera FindMainCamera(Scene scene)
         {
             foreach (GameObject r in scene.GetRootGameObjects())
@@ -112,7 +135,7 @@ namespace Studio.AgentBridge
                     if (c.CompareTag("MainCamera")) return c;
                 }
             }
-            return Camera.main;
+            return null;
         }
 
         static Transform FindOptional(SceneContainer c, string path, string what, JArray warnings)
@@ -131,25 +154,51 @@ namespace Studio.AgentBridge
 
         static Quaternion Yaw(Transform t) => t != null ? Quaternion.Euler(0f, t.eulerAngles.y, 0f) : Quaternion.identity;
 
-        static void SmoothTangents(AnimationCurve curve)
+        internal static AnimationUtility.TangentMode PositionMode(JObject shot, int index)
         {
-            if (curve.length <= 2) return; // two keys: ease in/out (flat tangents)
-            for (int i = 0; i < curve.length; i++)
+            var mode = shot["cameraInterpolation"];
+            if (mode == null) return AnimationUtility.TangentMode.ClampedAuto;
+            if (mode.Type == JTokenType.String)
             {
-                AnimationUtility.SetKeyLeftTangentMode(curve, i, AnimationUtility.TangentMode.ClampedAuto);
-                AnimationUtility.SetKeyRightTangentMode(curve, i, AnimationUtility.TangentMode.ClampedAuto);
+                switch ((string)mode)
+                {
+                    case "auto": return AnimationUtility.TangentMode.ClampedAuto;
+                    case "linear": return AnimationUtility.TangentMode.Linear;
+                    case "hold": return AnimationUtility.TangentMode.Constant;
+                }
             }
+            throw new CliException($"Shot {index + 1}: cameraInterpolation must be auto, linear or hold.");
         }
 
-        static void SetCurve(AnimationClip clip, string path, Type type, string prop, IList<float> times, Func<int, float> value)
+        static void SetCurve(AnimationClip clip, string path, Type type, string prop, IList<float> times,
+            Func<int, float> value, AnimationUtility.TangentMode mode = AnimationUtility.TangentMode.ClampedAuto)
+        {
+            clip.SetCurve(path, type, prop, MakeCurve(times, value, mode));
+        }
+
+        // Shared with camera readback. Compare against what Build would
+        // actually generate, including two-key Auto and padded boundary holds.
+        internal static AnimationCurve MakeCurve(IList<float> times, Func<int, float> value,
+            AnimationUtility.TangentMode mode)
         {
             var curve = new AnimationCurve();
             for (int i = 0; i < times.Count; i++) curve.AddKey(new Keyframe(times[i], value(i)));
-            SmoothTangents(curve);
-            clip.SetCurve(path, type, prop, curve);
+            // Keep the original ease in/out for two Auto keys. Linear and
+            // Hold also govern the padded first and last pose of a shot.
+            bool manual = mode != AnimationUtility.TangentMode.ClampedAuto;
+            if (manual || curve.length > 2)
+            {
+                for (int i = 0; i < curve.length; i++)
+                {
+                    if (manual) AnimationUtility.SetKeyBroken(curve, i, true);
+                    AnimationUtility.SetKeyLeftTangentMode(curve, i, mode);
+                    AnimationUtility.SetKeyRightTangentMode(curve, i, mode);
+                }
+            }
+            return curve;
         }
 
-        public static JObject Build(JObject args)
+        public static JObject Build(JObject args, bool requireCurves = false)
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode) throw new CliException("exit Play Mode before building a cutscene");
             var plan = args["plan"] as JObject;
@@ -168,18 +217,39 @@ namespace Studio.AgentBridge
             string rootName = Req(plan, "rootName");
             double duration = JUtil.Double(plan["duration"], 0);
             if (duration <= 0 || duration > 3600) throw new CliException("cutscene duration out of range");
-            if (!(plan["shots"] is JArray shots) || shots.Count == 0) throw new CliException("the plan has no shots");
+            if (!(plan["shots"] is JArray rawShots) || rawShots.Count == 0) throw new CliException("the plan has no shots");
+            // Validate the entire plan before opening a scene, replacing a
+            // generated director or deleting an existing playable.
+            var shots = new List<(JObject shot, AnimationUtility.TangentMode mode)>(rawShots.Count);
+            for (int i = 0; i < rawShots.Count; i++)
+            {
+                if (!(rawShots[i] is JObject shot)) throw new CliException($"Shot {i + 1} must be an object.");
+                var mode = PositionMode(shot, i);
+                if (mode != AnimationUtility.TangentMode.ClampedAuto &&
+                    (!(shot["camera"] is JObject camera) || JUtil.Bool(camera["follow"], false) ||
+                     !(camera["keys"] is JArray keys) || keys.Count < 2))
+                    throw new CliException($"Shot {i + 1}: cameraInterpolation needs position keys and cannot override Follow.");
+                shots.Add((shot, mode));
+            }
+            if (requireCurves && !shots.Any(s => s.mode != AnimationUtility.TangentMode.ClampedAuto))
+                throw new CliException("cutscene_build_curves needs at least one linear or hold cameraInterpolation.");
 
+            string planHash = CutsceneProvenance.Plan(args);
+            var prior = CutsceneProvenance.Check(timelinePath, rootName);
             string scenePath = CliArgs.Str(args, "scenePath");
             if (string.IsNullOrEmpty(scenePath)) scenePath = (string)plan["scene"];
             bool save = CliArgs.Bool(args, "save", true);
             SceneHandle handle = null;
+            bool openedForBuild = false, saved = false;
             Scene scene;
             if (!string.IsNullOrEmpty(scenePath))
             {
                 scenePath = ProjectPaths.NormalizeAssetPath(scenePath);
                 Scene loaded = SceneManager.GetSceneByPath(scenePath);
-                if (!(loaded.IsValid() && loaded.isLoaded)) save = true; // opened only for this build: keep the result
+                RequireCleanSave(loaded, save, planHash != null);
+                openedForBuild = !loaded.IsValid() || !loaded.isLoaded;
+                if (openedForBuild && !save)
+                    throw new CliException("Open the target scene in Unity before building with save disabled.");
                 handle = SceneHandle.Open(scenePath);
                 scene = handle.Scene;
             }
@@ -187,18 +257,92 @@ namespace Studio.AgentBridge
             {
                 scene = SceneManager.GetActiveScene();
             }
-            if (!scene.IsValid() || !scene.isLoaded) throw new CliException("no scene is open");
             try
             {
-                return BuildIn(scene, plan, shots, name, timelinePath, assetDir, signalsDir, rootName, duration, save);
+                if (!scene.IsValid() || !scene.isLoaded) throw new CliException("no scene is open");
+                RequireCleanSave(scene, save, planHash != null);
+                var result = BuildIn(scene, plan, shots, name, timelinePath, assetDir, signalsDir, rootName, duration, save, prior, planHash);
+                saved = (bool)result["saved"];
+                return result;
             }
             finally
             {
-                handle?.Dispose();
+                // Disposing an additive SceneHandle discards unsaved changes. A failed or
+                // interrupted write must leave the scene available for manual recovery.
+                if (!openedForBuild || CanReleaseBuiltScene(saved, scene.IsValid() && scene.isLoaded && scene.isDirty))
+                    handle?.Dispose();
             }
         }
 
-        static JObject BuildIn(Scene scene, JObject plan, JArray shots, string name, string timelinePath, string assetDir, string signalsDir, string rootName, double duration, bool save)
+        static bool CanReleaseBuiltScene(bool saved, bool dirty) => saved && !dirty;
+
+        static void RequireCleanSave(Scene scene, bool save, bool verified)
+        {
+            if (save && scene.IsValid() && scene.isLoaded && scene.isDirty)
+                throw new CliException("Save or resolve the scene's unsaved changes in Unity before building the cutscene.");
+            if (save && verified && scene.IsValid() && scene.isLoaded && string.IsNullOrEmpty(scene.path))
+                throw new CliException("Save the untitled scene in Unity before building a verified cutscene with save enabled.");
+        }
+
+        // Never take ownership of an artist's scene object or an orphaned
+        // playable just because its display name matches the script.
+        internal static GameObject OwnedRoot(Scene scene, string rootName, string timelinePath)
+        {
+            if (string.IsNullOrEmpty(rootName) || rootName.Contains("/") || rootName.Contains("\\"))
+                throw new CliException("A cutscene must have a single root name.");
+            var roots = scene.GetRootGameObjects().Where(r => r.name == rootName).Take(2).ToArray();
+            var asset = AssetDatabase.LoadMainAssetAtPath(timelinePath);
+            if (roots.Length == 0)
+            {
+                if (asset != null || File.Exists(timelinePath) || Directory.Exists(timelinePath) || File.Exists(timelinePath + ".meta"))
+                    throw new CliException("A playable already exists without its matching scene root. Restore the director or choose another cutscene name.");
+                return null;
+            }
+            if (roots.Length != 1)
+                throw new CliException("Multiple scene roots share the cutscene name. Resolve the duplicate before rebuilding.");
+            var root = roots[0];
+            var directors = root.GetComponents<PlayableDirector>();
+            if (!(asset is TimelineAsset) || AssetDatabase.GetAssetPath(asset) != timelinePath ||
+                PrefabUtility.IsPartOfPrefabInstance(root) || directors.Length != 1 ||
+                directors[0].playableAsset != asset || root.GetComponents<SignalReceiver>().Length != 1 ||
+                root.transform.Find(CamerasName) == null)
+                throw new CliException("The named root and Timeline do not match a generated rig. Restore the original director or use another cutscene name.");
+            // A director can also live on a different, inactive root or
+            // in another loaded scene. Replacing its shared asset would break it.
+            if (Resources.FindObjectsOfTypeAll<PlayableDirector>().Any(other =>
+                    other && other != directors[0] && other.gameObject.scene.IsValid() &&
+                    other.gameObject.scene.isLoaded && other.playableAsset == asset))
+                throw new CliException("Another loaded director uses this Timeline. Give the cutscene its own asset before rebuilding.");
+            if (CutsceneProvenance.Check(timelinePath, rootName) != asset)
+                throw new CliException("The generated Timeline changed. Review it in Unity.");
+            CutsceneProvenance.RequireRig(timelinePath, root);
+            return root;
+        }
+
+        static void RequireIndependentInputs(JObject plan, GameObject old)
+        {
+            void CheckTarget(string path)
+            {
+                string target = path?.Trim().Trim('/');
+                if (target == old.name || (target != null && target.StartsWith(old.name + "/", StringComparison.Ordinal)))
+                    throw new CliException("A cue or camera targets the rig being replaced. Choose a separate scene object.");
+            }
+            var main = FindMainCamera(old.scene);
+            if (main && (main.transform == old.transform || main.transform.IsChildOf(old.transform)))
+                throw new CliException("Move the Main Camera outside the generated rig before rebuilding.");
+            foreach (var shot in (JArray)plan["shots"])
+            {
+                CheckTarget((string)shot["camera"]?["subject"]);
+                CheckTarget((string)shot["camera"]?["lookAt"]);
+            }
+            foreach (var key in new[] { "animations", "signals" })
+                if (plan[key] is JArray cues)
+                    foreach (var cue in cues.OfType<JObject>()) CheckTarget((string)cue["target"]);
+        }
+
+        static JObject BuildIn(Scene scene, JObject plan, List<(JObject shot, AnimationUtility.TangentMode mode)> shots,
+            string name, string timelinePath, string assetDir, string signalsDir, string rootName, double duration, bool save,
+            TimelineAsset prior, string planHash)
         {
             var warnings = new JArray();
             if (plan["warnings"] is JArray pw)
@@ -210,12 +354,18 @@ namespace Studio.AgentBridge
 
             // A rebuild replaces the previous one but keeps the signal reactions the developer wired.
             var kept = new List<KeyValuePair<SignalAsset, UnityEvent>>();
-            GameObject old = container.FindOrNull(rootName);
+            GameObject old = OwnedRoot(scene, rootName, timelinePath);
+            if (!ReferenceEquals(prior, old ? old.GetComponent<PlayableDirector>().playableAsset : null))
+                throw new CliException("The cutscene destination changed while opening the scene. Review it in Unity.");
+            RequireCleanSave(scene, save, planHash != null);
             if (old != null)
             {
+                CutsceneProvenance.RequireReusableReactions(old);
                 SignalReceiver oldReceiver = old.GetComponent<SignalReceiver>();
                 if (oldReceiver != null)
                 {
+                    if (planHash != null)
+                        RequireCompatibleAnimatorLinks(oldReceiver, container, plan["signals"] as JArray, signalsDir);
                     for (int i = 0; i < oldReceiver.Count(); i++)
                     {
                         SignalAsset a = oldReceiver.GetSignalAssetAtIndex(i);
@@ -223,21 +373,30 @@ namespace Studio.AgentBridge
                         if (a != null && r != null) kept.Add(new KeyValuePair<SignalAsset, UnityEvent>(a, r));
                     }
                 }
-                Undo.DestroyObjectImmediate(old);
+                RequireIndependentInputs(plan, old);
+                CutsceneProvenance.RequirePrivateRig(old, timelinePath);
+                CutsceneProvenance.RequirePrivatePlayable(timelinePath, scene.path);
             }
 
             EnsureFolder(assetDir);
             EnsureFolder(signalsDir);
-            if (AssetDatabase.LoadMainAssetAtPath(timelinePath) != null) AssetDatabase.DeleteAsset(timelinePath);
+            if (!ReferenceEquals(CutsceneProvenance.Check(timelinePath, rootName), prior))
+                throw new CliException("Timeline changed during the build. Inspect the rig and asset in Unity.");
+            using var replacement = prior ? new CutsceneReplacement(old, prior, timelinePath) : null;
+            string output = replacement?.StagingPath ?? timelinePath;
+            if (CutsceneProvenance.Check(output, rootName))
+                throw new CliException("The Timeline destination is occupied. Review the asset in Unity.");
             var timeline = ScriptableObject.CreateInstance<TimelineAsset>();
-            AssetDatabase.CreateAsset(timeline, timelinePath);
+            AssetDatabase.CreateAsset(timeline, output);
+            if (!timeline || AssetDatabase.GetAssetPath(timeline) != output)
+                throw new CliException("Unity did not create the requested Timeline.");
             timeline.durationMode = TimelineAsset.DurationMode.FixedLength;
             timeline.fixedDuration = duration;
             assets.Add(timelinePath);
 
-            var root = new GameObject(rootName);
+            var root = new GameObject(replacement?.StagingName ?? rootName);
             SceneManager.MoveGameObjectToScene(root, scene);
-            Undo.RegisterCreatedObjectUndo(root, "Build cutscene");
+            Undo.RegisterCreatedObjectUndo(root, replacement?.GroupName ?? "Build cutscene");
             var director = root.AddComponent<PlayableDirector>();
             director.playableAsset = timeline;
             director.playOnAwake = false;
@@ -248,10 +407,8 @@ namespace Studio.AgentBridge
 
             Camera main = FindMainCamera(scene);
             var shotObjs = new List<ShotObjects>();
-            foreach (JToken st in shots)
-            {
-                if (st is JObject shot) shotObjs.Add(CreateShot(shot, camerasGo.transform, container, main, warnings));
-            }
+            foreach (var item in shots)
+                shotObjs.Add(CreateShot(item.shot, item.mode, camerasGo.transform, container, main, warnings));
 
             GroupTrack cams = timeline.CreateTrack<GroupTrack>(null, "Cameras");
             string cameraMode;
@@ -342,13 +499,28 @@ namespace Studio.AgentBridge
             bool overlay = AddOverlay(timeline, director, root, (float)JUtil.Double(plan["letterbox"], 0), plan["fadeKeys"] as JArray, duration, warnings);
 
             EditorUtility.SetDirty(timeline);
-            AssetDatabase.SaveAssets();
+            AssetDatabase.SaveAssetIfDirty(timeline);
+            replacement?.Publish(root, timeline);
+            bool recorded = CutsceneProvenance.Record(timeline, timelinePath, root, planHash);
+            if (replacement != null)
+            {
+                replacement.Retire(recorded);
+                assets.Add(replacement.RecoveryPath);
+                warnings.Add("Previous Timeline retained for recovery at " + replacement.RecoveryPath + ".");
+            }
+            if (!recorded)
+                warnings.Add("Timeline built without a verified ownership record. Inspect the asset in Unity. An automatic replacement is blocked.");
             EditorSceneManager.MarkSceneDirty(scene);
             bool saved = save && !string.IsNullOrEmpty(scene.path) && EditorSceneManager.SaveScene(scene);
+            if (save && !string.IsNullOrEmpty(scene.path) && !CanReleaseBuiltScene(saved, scene.isDirty))
+                throw new CliException("The Timeline was generated but a clean scene save was not confirmed. Inspect the open scene in Unity before rebuilding.");
+            replacement?.Commit();
             Selection.activeGameObject = root;
             return new JObject
             {
                 ["timeline"] = timelinePath,
+                ["planVerified"] = recorded && planHash != null,
+                ["planSha256"] = planHash,
                 ["root"] = StudioRequests.HierarchyPath(root.transform),
                 ["scene"] = scene.path,
                 ["saved"] = saved,
@@ -368,7 +540,8 @@ namespace Studio.AgentBridge
             };
         }
 
-        static ShotObjects CreateShot(JObject shot, Transform parent, SceneContainer c, Camera main, JArray warnings)
+        static ShotObjects CreateShot(JObject shot, AnimationUtility.TangentMode positionMode, Transform parent,
+            SceneContainer c, Camera main, JArray warnings)
         {
             string id = Req(shot, "id");
             var cam = shot["camera"] as JObject;
@@ -477,9 +650,9 @@ namespace Studio.AgentBridge
                 var clip = new AnimationClip { name = "Camera_" + id, frameRate = 60f };
                 if (animatePosition)
                 {
-                    SetCurve(clip, RigName, typeof(Transform), "m_LocalPosition.x", times, i => positions[i].x);
-                    SetCurve(clip, RigName, typeof(Transform), "m_LocalPosition.y", times, i => positions[i].y);
-                    SetCurve(clip, RigName, typeof(Transform), "m_LocalPosition.z", times, i => positions[i].z);
+                    SetCurve(clip, RigName, typeof(Transform), "m_LocalPosition.x", times, i => positions[i].x, positionMode);
+                    SetCurve(clip, RigName, typeof(Transform), "m_LocalPosition.y", times, i => positions[i].y, positionMode);
+                    SetCurve(clip, RigName, typeof(Transform), "m_LocalPosition.z", times, i => positions[i].z, positionMode);
                 }
                 if (animateRotation)
                 {
@@ -622,52 +795,254 @@ namespace Studio.AgentBridge
             return s.Length == 0 ? "Signal" : s;
         }
 
+        static string SignalText(JToken cue, string field) =>
+            cue is JObject && cue[field]?.Type == JTokenType.String ? (string)cue[field] : "";
+
+        // Each segment must identify one scene object. Transform.Find silently
+        // picks one of two same-name siblings, even when both own Animators.
+        internal static string ResolveAnimator(SceneContainer container, string path, out Animator animator,
+            out UnityEditor.Animations.AnimatorController controller, int remaining = int.MaxValue)
+        {
+            animator = null;
+            controller = null;
+            if (string.IsNullOrWhiteSpace(path) || path.Length > 256 || path.Contains("\\") ||
+                path.Split('/').Any(s => s.Length == 0 || s == "." || s == ".."))
+                return "choose an exact root-to-object hierarchy path";
+            Transform parent = null;
+            foreach (var part in path.Split('/'))
+            {
+                remaining -= parent ? parent.childCount : container.PrefabRoot ? 1 : container.Scene.rootCount;
+                if (remaining < 0) return "too many siblings to verify this hierarchy path";
+                var nodes = parent == null ? container.Roots.Select(g => g.transform) : parent.Cast<Transform>();
+                var matches = nodes.Where(t => t.name == part).Take(2).ToArray();
+                if (matches.Length == 0) return "target not found. Check the hierarchy path";
+                if (matches.Length != 1) return "ambiguous target. Give each sibling a unique name";
+                parent = matches[0];
+            }
+            animator = parent.GetComponent<Animator>();
+            if (!animator) return "add an Animator to that exact object";
+            RuntimeAnimatorController runtime = animator.runtimeAnimatorController;
+            // Animator.parameters may be empty in Edit Mode for an uninitialized
+            // or inactive actor. Read the actual controller asset instead.
+            for (int i = 0; i < 8 && runtime is AnimatorOverrideController over; i++)
+                runtime = over.runtimeAnimatorController;
+            controller = runtime as UnityEditor.Animations.AnimatorController;
+            return controller ? null : "assign an Animator Controller to the target";
+        }
+
+        static string TriggerIssue(SceneContainer container, string path, string parameter, out Animator animator)
+        {
+            animator = null;
+            if (string.IsNullOrWhiteSpace(parameter)) return "choose a named Trigger parameter";
+            var issue = ResolveAnimator(container, path, out animator, out var controller);
+            if (issue != null) return issue;
+            var hash = Animator.StringToHash(parameter);
+            var found = controller.parameters.Where(p => p.nameHash == hash).Take(2).ToArray();
+            if (found.Length != 1 || found[0].name != parameter)
+                return "choose a unique, case-sensitive parameter on the target controller";
+            if (found[0].type != AnimatorControllerParameterType.Trigger)
+                return "parameter is " + found[0].type + ". Choose a Trigger parameter";
+            return null;
+        }
+
+        // UnityEvent exposes the persistent method and receiver, but not its
+        // static string argument. Read that argument from the serialized
+        // receiver. Unknown layouts cannot prove that a prior link still fits.
+        static bool CompatibleReaction(SignalReceiver receiver, SignalAsset asset, UnityEvent reaction,
+            Animator animator, string parameter, out bool matched)
+        {
+            matched = false;
+            for (int i = 0; i < reaction.GetPersistentEventCount(); i++)
+            {
+                if (reaction.GetPersistentMethodName(i) != nameof(Animator.SetTrigger)) continue;
+                var target = reaction.GetPersistentTarget(i);
+                if (target && !(target is Animator)) continue; // a developer's own method
+                if (!target || target != animator) return false;
+                int index = 0;
+                while (index < receiver.Count() && receiver.GetSignalAssetAtIndex(index) != asset) index++;
+                if (index >= receiver.Count()) return false;
+                using var serialized = new SerializedObject(receiver);
+                var calls = serialized.FindProperty("m_Events.m_Events.Array.data[" + index + "].m_PersistentCalls.m_Calls");
+                if (calls == null || !calls.isArray || calls.arraySize != reaction.GetPersistentEventCount()) return false;
+                var call = calls.GetArrayElementAtIndex(i);
+                if (call.FindPropertyRelative("m_Mode")?.intValue != (int)PersistentListenerMode.String ||
+                    call.FindPropertyRelative("m_Arguments.m_StringArgument")?.stringValue != parameter) return false;
+                matched = reaction.GetPersistentListenerState(i) != UnityEventCallState.Off || matched;
+            }
+            return true;
+        }
+
+        // Two hierarchy paths such as Left/Gate and Right/Gate generate the
+        // same Gate.Open.signal. Never replace a working rig and only then
+        // discover that its preserved SetTrigger points at the other actor.
+        // RequireReusableReactions has already validated the listener objects.
+        static void RequireCompatibleAnimatorLinks(SignalReceiver receiver, SceneContainer scene, JArray cues, string signalsDir)
+        {
+            if (cues == null || cues.Count == 0) return;
+            var retained = new Dictionary<string, (SignalAsset asset, UnityEvent reaction)>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < receiver.Count(); i++)
+            {
+                var asset = receiver.GetSignalAssetAtIndex(i);
+                var reaction = receiver.GetReactionAtIndex(i);
+                var path = AssetDatabase.GetAssetPath(asset);
+                if (string.IsNullOrEmpty(path) || !path.StartsWith(signalsDir + "/", StringComparison.OrdinalIgnoreCase)) continue;
+                for (int j = 0; j < reaction.GetPersistentEventCount(); j++)
+                {
+                    if (reaction.GetPersistentMethodName(j) != nameof(Animator.SetTrigger) ||
+                        !(reaction.GetPersistentTarget(j) is Animator)) continue;
+                    if (retained.ContainsKey(path))
+                        throw new CliException("Multiple retained Animator reactions share a signal path. Review SignalReceiver before rebuilding.");
+                    retained.Add(path, (asset, reaction));
+                    break;
+                }
+            }
+            if (retained.Count == 0) return;
+            var aliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var cue in cues)
+            {
+                var name = SignalText(cue, "name");
+                if (string.IsNullOrWhiteSpace(name)) continue;
+                var path = signalsDir + "/" + SignalFileName(name) + ".signal";
+                if (!retained.TryGetValue(path, out var existing)) continue;
+                var parameter = SignalText(cue, "trigger");
+                if (SignalText(cue, "kind") != "trigger" || AssetDatabase.GetAssetPath(existing.asset) != path ||
+                    AssetDatabase.LoadAssetAtPath<SignalAsset>(path) != existing.asset ||
+                    (aliases.TryGetValue(path, out var previous) && previous != name) ||
+                    TriggerIssue(scene, SignalText(cue, "target"), parameter, out var actor) != null ||
+                    !CompatibleReaction(receiver, existing.asset, existing.reaction, actor, parameter, out _))
+                    throw new CliException("Timeline conflict: '" + name + "' would reuse an incompatible Animator link. " +
+                        "Review the retained SetTrigger in SignalReceiver or choose a different signal name before rebuilding.");
+                aliases[path] = name;
+            }
+        }
+
         static int AddSignals(TimelineAsset timeline, PlayableDirector director, SignalReceiver receiver, SceneContainer c, JArray list, string signalsDir, JArray assets, JArray warnings, out int wired)
         {
             wired = 0;
             if (list == null || list.Count == 0) return 0;
-            SignalTrack track = timeline.CreateTrack<SignalTrack>(null, "Signals");
-            director.SetGenericBinding(track, receiver);
-            var cache = new Dictionary<string, SignalAsset>();
-            int n = 0;
-            foreach (JToken t in list)
+
+            // A SignalAsset is the key, not merely a label. Preflight the
+            // whole set before the first marker can attach a wrong listener.
+            var triggers = new Dictionary<string, (string name, string target, string parameter)>(StringComparer.OrdinalIgnoreCase);
+            var other = new Dictionary<string, (string name, string kind)>(StringComparer.OrdinalIgnoreCase);
+            var conflictingTriggers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var conflictingOther = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var cue in list)
             {
-                string name = (string)t["name"];
-                if (string.IsNullOrEmpty(name)) continue;
-                if (!cache.TryGetValue(name, out SignalAsset asset))
+                var name = SignalText(cue, "name");
+                if (name.Length == 0) continue;
+                var key = SignalFileName(name);
+                var kind = SignalText(cue, "kind");
+                if (kind == "trigger")
                 {
-                    string path = signalsDir + "/" + SignalFileName(name) + ".signal";
+                    var meaning = (name, SignalText(cue, "target"), SignalText(cue, "trigger"));
+                    if (triggers.TryGetValue(key, out var prior) && prior != meaning) conflictingTriggers.Add(key);
+                    triggers[key] = meaning;
+                }
+                else
+                {
+                    var meaning = (name, kind);
+                    if (other.TryGetValue(key, out var prior) && prior != meaning) conflictingOther.Add(key);
+                    other[key] = meaning;
+                }
+            }
+
+            SignalTrack track = null;
+            // Count distinct working bindings, including those retained from
+            // the last build. Several marker times may use the same reaction.
+            var linked = new HashSet<SignalAsset>();
+            var cache = new Dictionary<string, SignalAsset>(StringComparer.OrdinalIgnoreCase);
+            int n = 0;
+            foreach (var cue in list)
+            {
+                string name = SignalText(cue, "name");
+                if (string.IsNullOrWhiteSpace(name))
+                {
+                    warnings.Add("Skipped unnamed signal. Give the cue a unique name.");
+                    continue;
+                }
+                string key = SignalFileName(name);
+                bool link = SignalText(cue, "kind") == "trigger";
+                if (link ? conflictingTriggers.Contains(key) || other.ContainsKey(key) : conflictingOther.Contains(key))
+                {
+                    warnings.Add("Skipped '" + name + "': conflicting signal asset names. Rename the cues or their target objects.");
+                    continue;
+                }
+                var target = SignalText(cue, "target");
+                var parameter = SignalText(cue, "trigger");
+                string label = "Trigger '" + name + "' on '" + target + "' (" + parameter + "): ";
+                Animator animator = null;
+                if (link)
+                {
+                    var issue = TriggerIssue(c, target, parameter, out animator);
+                    if (issue != null) { warnings.Add(label + issue + ". Link skipped."); continue; }
+                }
+                if (!cache.TryGetValue(key, out SignalAsset asset))
+                {
+                    string path = signalsDir + "/" + key + ".signal";
                     asset = AssetDatabase.LoadAssetAtPath<SignalAsset>(path);
-                    if (asset == null)
+                    if ((asset && AssetDatabase.GetAssetPath(asset) != path) ||
+                        (!asset && (File.Exists(path) || AssetDatabase.LoadMainAssetAtPath(path) != null)))
+                    {
+                        warnings.Add("Skipped '" + name + "': another asset occupies " + path + ". Choose a different signal name.");
+                        continue;
+                    }
+                    if (!asset)
                     {
                         asset = ScriptableObject.CreateInstance<SignalAsset>();
                         AssetDatabase.CreateAsset(asset, path);
+                        if (AssetDatabase.LoadAssetAtPath<SignalAsset>(path) != asset)
+                        {
+                            warnings.Add("Could not create " + path + ". Check the signal folder and file name.");
+                            continue;
+                        }
                     }
-                    cache[name] = asset;
+                    cache[key] = asset;
                     assets.Add(path);
                 }
-                var emitter = track.CreateMarker<SignalEmitter>(JUtil.Double(t["time"], 0));
+
+                var existing = receiver.GetReaction(asset);
+                // A former trigger's asset can reappear as an ordinary signal
+                // or dialogue marker. Never fire the old Animator by accident.
+                // Keep the serialized reaction for the designer to inspect.
+                if (existing != null)
+                {
+                    if (!CompatibleReaction(receiver, asset, existing, animator, parameter, out bool matches))
+                    {
+                        warnings.Add(link
+                            ? "Skipped '" + name + "': existing SetTrigger reaction has a different or unverified target or argument. Review it in SignalReceiver."
+                            : "Skipped '" + name + "': SignalReceiver still has a SetTrigger link. Use a different signal name or review the existing reaction in Unity.");
+                        continue;
+                    }
+                    if (link && matches) linked.Add(asset);
+                    else if (link)
+                        warnings.Add(label + "kept the existing SignalReceiver reaction. No automatic trigger was added.");
+                }
+                else if (link)
+                {
+                    var reaction = new UnityEvent();
+                    UnityEventTools.AddStringPersistentListener(reaction, animator.SetTrigger, parameter);
+                    receiver.AddReaction(asset, reaction);
+                    if (!CompatibleReaction(receiver, asset, reaction, animator, parameter, out bool matches) || !matches)
+                    {
+                        receiver.Remove(asset);
+                        warnings.Add(label + "could not verify the persistent listener. Check SignalReceiver.");
+                        continue;
+                    }
+                    linked.Add(asset);
+                }
+                if (!track)
+                {
+                    track = timeline.CreateTrack<SignalTrack>(null, "Signals");
+                    director.SetGenericBinding(track, receiver);
+                }
+                var emitter = track.CreateMarker<SignalEmitter>(JUtil.Double(cue["time"], 0));
                 emitter.asset = asset;
                 emitter.retroactive = false;
                 emitter.emitOnce = false;
                 n++;
-                if ((string)t["kind"] == "trigger" && receiver.GetReaction(asset) == null)
-                {
-                    string target = (string)t["target"];
-                    string trigger = (string)t["trigger"];
-                    GameObject go = string.IsNullOrEmpty(target) ? null : c.FindOrNull(target);
-                    Animator animator = go != null ? go.GetComponent<Animator>() : null;
-                    if (animator == null || string.IsNullOrEmpty(trigger))
-                    {
-                        warnings.Add("trigger '" + name + "': no Animator on '" + target + "' — wire the signal in the SignalReceiver yourself");
-                        continue;
-                    }
-                    var reaction = new UnityEvent();
-                    UnityEventTools.AddStringPersistentListener(reaction, animator.SetTrigger, trigger);
-                    receiver.AddReaction(asset, reaction);
-                    wired++;
-                }
             }
+            wired = linked.Count;
             return n;
         }
 
@@ -755,7 +1130,13 @@ namespace Studio.AgentBridge
     /// <summary>Edit Mode scrub of a built cutscene; puts every touched object back afterwards.</summary>
     internal static class CutscenePreview
     {
+#if STUDIO_HAS_CINEMACHINE3
         static int s_frame = 1000000;
+        // The assembly also supports Cinemachine 3.0, which lacks the overload
+        // that advances a separate frame for each sample in one Editor update.
+        static readonly System.Reflection.MethodInfo StepBrain = typeof(CinemachineBrain).GetMethod(
+            "ManualUpdate", new[] { typeof(int), typeof(float) });
+#endif
 
         sealed class Snapshot
         {
@@ -763,6 +1144,7 @@ namespace Studio.AgentBridge
             readonly List<(GameObject go, bool active)> _active = new List<(GameObject, bool)>();
             Camera _cam;
             float _fov, _near, _far, _ortho;
+            bool _orthographic;
 
             public static Snapshot Capture(PlayableDirector director, GameObject root, Camera main)
             {
@@ -794,6 +1176,7 @@ namespace Studio.AgentBridge
                     s._near = main.nearClipPlane;
                     s._far = main.farClipPlane;
                     s._ortho = main.orthographicSize;
+                    s._orthographic = main.orthographic;
                 }
                 return s;
             }
@@ -807,16 +1190,17 @@ namespace Studio.AgentBridge
                 foreach ((Transform t, Vector3 p, Quaternion r, Vector3 sc) in _transforms)
                 {
                     if (t == null) continue;
-                    t.localPosition = p;
-                    t.localRotation = r;
-                    t.localScale = sc;
+                    if (!t.localPosition.Equals(p)) t.localPosition = p;
+                    if (!t.localRotation.Equals(r)) t.localRotation = r;
+                    if (!t.localScale.Equals(sc)) t.localScale = sc;
                 }
                 if (_cam != null)
                 {
-                    _cam.fieldOfView = _fov;
-                    _cam.nearClipPlane = _near;
-                    _cam.farClipPlane = _far;
-                    _cam.orthographicSize = _ortho;
+                    if (_cam.orthographic != _orthographic) _cam.orthographic = _orthographic;
+                    if (_cam.fieldOfView != _fov) _cam.fieldOfView = _fov;
+                    if (_cam.nearClipPlane != _near) _cam.nearClipPlane = _near;
+                    if (_cam.farClipPlane != _far) _cam.farClipPlane = _far;
+                    if (_cam.orthographicSize != _ortho) _cam.orthographicSize = _ortho;
                 }
             }
         }
@@ -831,6 +1215,148 @@ namespace Studio.AgentBridge
             return best;
         }
 
+#if STUDIO_HAS_CINEMACHINE3
+        static void RequireOutput(CinemachineBrain brain, Camera output)
+        {
+            if (CinemachineCore.SoloCamera != null)
+                throw new CliException("Exit Cinemachine solo mode before verifying the contact sheet.");
+            if (!brain || !brain.enabled || !output || !output.enabled ||
+                brain.ControlledObject != brain.gameObject || brain.OutputCamera != output ||
+                output.gameObject != brain.gameObject)
+                throw new CliException("Check the Cinemachine output camera. Redirected or disabled output cannot be verified.");
+            // A physical lens writes sensor, exposure and focus properties outside
+            // our pose/FOV snapshot. A lens mode override can switch it on mid-sample.
+            if (output.usePhysicalProperties || brain.LensModeOverride.Enabled)
+                throw new CliException("Verified previews do not support physical cameras or Cinemachine lens mode overrides.");
+        }
+
+        // Timeline derives overlap weights when it compiles the graph. Pin the
+        // exact participating rigs first, then check the compiled mix on each seek.
+        sealed class CameraMix
+        {
+            public Camera Output;
+            public CinemachineBrain Brain;
+            CinemachineTrack _track;
+            (TimelineClip clip, CinemachineCamera rig, AnimationTrack move, Animator mover)[] _inputs;
+
+            public static CameraMix Resolve(PlayableDirector director, string id, double time, Camera main)
+            {
+                var timeline = director.playableAsset as TimelineAsset;
+                var group = director.transform.Find(CutsceneBuilder.CamerasName);
+                if (!timeline || !group || string.IsNullOrWhiteSpace(id) || id.Contains("/") ||
+                    double.IsNaN(time) || time < 0 || time >= director.duration)
+                    throw new CliException("Invalid shot or sample time. Check the cutscene script.");
+                var tracks = timeline.GetOutputTracks().ToArray();
+                var shots = tracks.OfType<CinemachineTrack>().FirstOrDefault(t => t.name == "Shots");
+                var brain = shots ? director.GetGenericBinding(shots) as CinemachineBrain : null;
+                var active = tracks.OfType<ActivationTrack>().FirstOrDefault(t => t.name == "Cameras active");
+                if (!brain || brain.gameObject.scene != director.gameObject.scene || shots.mutedInHierarchy ||
+                    !active || active.mutedInHierarchy || director.GetGenericBinding(active) != group.gameObject)
+                    throw new CliException("Check the Cinemachine binding for shot '" + id + "' in Unity.");
+                var generated = group.Find(CutsceneBuilder.OutputCameraName);
+                var output = generated ? generated.GetComponent<Camera>() : main;
+                RequireOutput(brain, output);
+
+                // Clips are half-open. Allow only floating-point reconstruction
+                // error in start + duration at an exact millisecond cut.
+                double at = time + 1e-10;
+                var clips = shots.GetClips().Where(c => c.start <= at && at < c.end)
+                    .Take(3).OrderBy(c => c.start).ToArray();
+                if (clips.Length == 0 || clips.Length > 2 || !clips.Any(c => c.displayName == id))
+                    throw new CliException("Check the Cinemachine binding or time for shot '" + id + "' in Unity.");
+                var inputs = new (TimelineClip clip, CinemachineCamera rig, AnimationTrack move, Animator mover)[clips.Length];
+                for (int i = 0; i < clips.Length; i++)
+                {
+                    var clip = clips[i];
+                    string name = clip.displayName;
+                    var holder = group.Find("Shot_" + name);
+                    var rig = holder ? holder.Find(CutsceneBuilder.RigName) : null;
+                    var vcam = rig ? rig.GetComponent<CinemachineCamera>() : null;
+                    if (!vcam || !vcam.enabled || !(clip.asset is CinemachineShot shot) ||
+                        shot.VirtualCamera.Resolve(director) != vcam)
+                        throw new CliException("Check the Cinemachine binding for shot '" + name + "' in Unity.");
+                    var move = tracks.OfType<AnimationTrack>().FirstOrDefault(t => t.name == "Move " + name);
+                    var mover = holder.GetComponent<Animator>();
+                    if (move && (move.mutedInHierarchy || !mover || !mover.enabled || director.GetGenericBinding(move) != mover))
+                        throw new CliException("The camera move for '" + name + "' is muted, disabled or bound to another object.");
+                    inputs[i] = (clip, vcam, move, mover);
+                }
+                return new CameraMix { Output = output, Brain = brain, _track = shots, _inputs = inputs };
+            }
+
+            public void CheckLive(PlayableDirector director, double time, string id)
+            {
+                RequireOutput(Brain, Output);
+                var issue = "The evaluated camera does not match shot '" + id + "'. Check the Cinemachine blend in Unity.";
+                if (!Brain.isActiveAndEnabled || !Output.isActiveAndEnabled || !_track ||
+                    director.GetGenericBinding(_track) != Brain)
+                    throw new CliException(issue);
+                CinemachineCamera first = null, second = null;
+                float incoming = 0;
+                bool requestedLive = false;
+                foreach (var (clip, rig, move, mover) in _inputs)
+                {
+                    if (!rig || !(clip.asset is CinemachineShot shot) || shot.VirtualCamera.Resolve(director) != rig)
+                        throw new CliException(issue);
+                    float weight = clip.EvaluateMixIn(time) * clip.EvaluateMixOut(time);
+                    if (weight == 0) continue;
+                    if (!(weight > 0 && weight <= 1) || !rig.isActiveAndEnabled ||
+                        (!ReferenceEquals(move, null) && (!move || move.mutedInHierarchy || !mover ||
+                            !mover.isActiveAndEnabled || director.GetGenericBinding(move) != mover)))
+                        throw new CliException(issue);
+                    if (clip.displayName == id) requestedLive = true;
+                    if (first == null) first = rig;
+                    else { second = rig; incoming = weight; }
+                }
+                var blend = Brain.ActiveBlend;
+                // The mixer drops zero-weight inputs. At the very end of a
+                // blend, a float weight of one also collapses it to a single cam.
+                if (!first || !requestedLive) throw new CliException(issue);
+                if (!second || incoming >= 1f)
+                {
+                    if (blend != null || !ReferenceEquals(Brain.ActiveVirtualCamera, second ? second : first))
+                        throw new CliException(issue);
+                }
+                else if (blend == null || !ReferenceEquals(blend.CamA, first) || !ReferenceEquals(blend.CamB, second) ||
+                    !(Mathf.Abs(blend.BlendWeight - incoming) <= 0.0001f))
+                    throw new CliException(issue);
+            }
+        }
+#endif
+
+        // Reject the whole protected sheet before evaluating the Director if
+        // even one requested shot no longer resolves to its generated rig.
+        static Camera RequireShot(PlayableDirector director, string id, double time)
+        {
+#if STUDIO_HAS_CINEMACHINE3
+            return CameraMix.Resolve(director, id, time, CutsceneBuilder.FindMainCamera(director.gameObject.scene)).Output;
+#else
+            var timeline = director.playableAsset as TimelineAsset;
+            Transform group = director.transform.Find(CutsceneBuilder.CamerasName);
+            if (!timeline || !group || string.IsNullOrWhiteSpace(id) || id.Contains("/") ||
+                double.IsNaN(time) || time < 0 || time >= director.duration)
+                throw new CliException("Invalid shot or sample time. Check the cutscene script.");
+            Transform holder = group.Find("Shot_" + id);
+            Transform rig = holder ? holder.Find(CutsceneBuilder.RigName) : null;
+            if (!rig) throw new CliException("Missing camera rig for shot '" + id + "'. Check its Timeline in Unity.");
+            var tracks = timeline.GetOutputTracks().ToArray();
+            var move = tracks.OfType<AnimationTrack>().FirstOrDefault(t => t.name == "Move " + id);
+            var mover = holder.GetComponent<Animator>();
+            // Holders can start inactive until their activation clip runs.
+            if (move && (move.mutedInHierarchy || !mover || !mover.enabled || director.GetGenericBinding(move) != mover))
+                throw new CliException("The camera move for '" + id + "' is muted, disabled or bound to another object.");
+            bool Matches(TimelineClip clip) => clip.displayName == id && clip.start <= time && time < clip.end;
+            var track = tracks.OfType<ActivationTrack>().FirstOrDefault(t => t.name == "Shot " + id);
+            if (!track || track.mutedInHierarchy || director.GetGenericBinding(track) != holder.gameObject ||
+                !track.GetClips().Any(Matches))
+                throw new CliException("Check the camera activation or time for shot '" + id + "' in Unity.");
+            var camera = rig.GetComponent<Camera>();
+            if (!camera || !camera.enabled)
+                throw new CliException("Missing or disabled camera for shot '" + id + "'.");
+            return camera;
+#endif
+        }
+
         static string ShotAt(JToken t) => (string)t["shot"] ?? "";
 
         public static JObject Run(JObject args)
@@ -840,22 +1366,44 @@ namespace Studio.AgentBridge
             int width = Math.Max(64, Math.Min(1920, CliArgs.Int(args, "width", 480)));
             int height = Math.Max(36, Math.Min(1080, CliArgs.Int(args, "height", 270)));
             if (!(args["times"] is JArray times) || times.Count == 0) throw new CliException("times must be a non-empty array of {t, shot}");
+            string planHash = CutsceneProvenance.Plan(args);
+            string timelinePath = planHash == null ? null : ProjectPaths.NormalizeAssetPath(CliArgs.RequireStr(args, "timelinePath"));
+            if (planHash != null && times.Count > 100)
+                throw new CliException("A verified contact sheet supports up to 100 samples.");
+            var prior = planHash == null ? null : CutsceneProvenance.Check(timelinePath, rootName, planHash);
             string scenePath = CliArgs.Str(args, "scenePath");
             SceneHandle handle = string.IsNullOrEmpty(scenePath) ? null : SceneHandle.Open(ProjectPaths.NormalizeAssetPath(scenePath));
             try
             {
                 Scene scene = handle != null ? handle.Scene : SceneManager.GetActiveScene();
-                GameObject root = SceneContainer.ForScene(scene).FindOrNull(rootName);
+                GameObject root = planHash == null ? SceneContainer.ForScene(scene).FindOrNull(rootName)
+                    : CutsceneBuilder.OwnedRoot(scene, rootName, timelinePath);
                 if (root == null) throw new CliException("'" + rootName + "' not found in " + scene.path + " — build the cutscene first (cutscene_build)");
                 PlayableDirector director = root.GetComponent<PlayableDirector>();
                 if (director == null || director.playableAsset == null) throw new CliException("'" + rootName + "' has no PlayableDirector with a timeline");
+                if (planHash != null && (!ReferenceEquals(director.playableAsset, prior) ||
+                    !ReferenceEquals(CutsceneProvenance.Check(timelinePath, rootName, planHash), prior)))
+                    throw new CliException("The director or playable changed. Check the current script in Unity.");
+                if (AnimationMode.InAnimationMode() || director.state == PlayState.Playing)
+                    throw new CliException("Stop playback and exit animation preview in Unity before sampling the Timeline.");
+                double previousTime = director.time;
                 Camera main = CutsceneBuilder.FindMainCamera(scene);
+#if STUDIO_HAS_CINEMACHINE3
+                var mixes = planHash == null ? null : times.Select(tt =>
+                    CameraMix.Resolve(director, ShotAt(tt), JUtil.Double(tt["t"], -1), main)).ToArray();
+                if (mixes != null && StepBrain == null)
+                    throw new CliException("Verified previews need Cinemachine with per-frame manual updates. Update Cinemachine in Unity.");
+                var expected = mixes?.Select(m => m.Output).ToArray();
+                if (expected != null) main = expected[0];
+#else
+                Camera[] expected = planHash == null ? null : times.Select(tt =>
+                    RequireShot(director, ShotAt(tt), JUtil.Double(tt["t"], -1))).ToArray();
+#endif
                 Snapshot snap = Snapshot.Capture(director, root, main);
 #if STUDIO_HAS_CINEMACHINE3
-                CinemachineBrain brain = main != null ? main.GetComponent<CinemachineBrain>() : null;
+                CinemachineBrain brain = mixes != null ? mixes[0].Brain : main != null ? main.GetComponent<CinemachineBrain>() : null;
                 if (brain == null) brain = root.GetComponentInChildren<CinemachineBrain>(true);
                 CinemachineBrain.UpdateMethods prevUpdate = brain != null ? brain.UpdateMethod : CinemachineBrain.UpdateMethods.SmartUpdate;
-                if (brain != null) brain.UpdateMethod = CinemachineBrain.UpdateMethods.ManualUpdate;
 #endif
                 Directory.CreateDirectory(BridgePaths.Shots);
                 string id = Bridge.CurrentRequestId;
@@ -863,20 +1411,41 @@ namespace Studio.AgentBridge
                 var frames = new JArray();
                 try
                 {
+#if STUDIO_HAS_CINEMACHINE3
+                    if (brain != null) brain.UpdateMethod = CinemachineBrain.UpdateMethods.ManualUpdate;
+#endif
                     director.RebuildGraph();
                     int i = 0;
-                    foreach (JToken tt in times.Take(64))
+                    foreach (JToken tt in times.Take(expected == null ? 64 : 100))
                     {
                         double t = Math.Max(0, Math.Min(director.duration, JUtil.Double(tt["t"], 0)));
+#if STUDIO_HAS_CINEMACHINE3
+                        if (mixes != null) RequireOutput(brain, expected[i]);
+#endif
                         director.time = t;
                         director.Evaluate();
                         Camera cam;
 #if STUDIO_HAS_CINEMACHINE3
-                        if (brain != null) brain.ManualUpdate(s_frame++, -1f);
+                        if (mixes != null) RequireOutput(brain, expected[i]);
+                        if (brain != null)
+                        {
+                            // Cinemachine sets this global while invoking project
+                            // callbacks. A thrown callback must not leak the override.
+                            float previousDelta = CinemachineCore.UniformDeltaTimeOverride;
+                            try
+                            {
+                                if (StepBrain != null) StepBrain.Invoke(brain, new object[] { s_frame++, -1f });
+                                else brain.ManualUpdate(); // legacy unverified preview only
+                            }
+                            finally { CinemachineCore.UniformDeltaTimeOverride = previousDelta; }
+                        }
+                        if (mixes != null) mixes[i].CheckLive(director, t, ShotAt(tt));
                         cam = brain != null ? brain.GetComponent<Camera>() : (ActiveShotCamera(root) ?? main);
 #else
                         cam = ActiveShotCamera(root) ?? main;
 #endif
+                        if (expected != null && (!expected[i] || cam != expected[i] || !expected[i].isActiveAndEnabled))
+                            throw new CliException("The evaluated camera does not match shot '" + ShotAt(tt) + "'. Check the director in Unity.");
                         if (cam == null)
                         {
                             frames.Add(new JObject { ["t"] = t, ["shot"] = ShotAt(tt), ["error"] = "no camera to render" });
@@ -897,20 +1466,40 @@ namespace Studio.AgentBridge
                 }
                 finally
                 {
-                    director.Stop();
+                    try
+                    {
+                        if (director) director.Stop();
+                    }
+                    finally
+                    {
+                        try
+                        {
+                            if (director) director.time = previousTime;
+                        }
+                        finally
+                        {
 #if STUDIO_HAS_CINEMACHINE3
-                    if (brain != null) brain.UpdateMethod = prevUpdate;
+                            try { if (brain != null) brain.UpdateMethod = prevUpdate; }
+                            finally { snap.Restore(); }
+#else
+                            snap.Restore();
 #endif
-                    snap.Restore();
+                        }
+                    }
                 }
                 return new JObject
                 {
                     ["root"] = StudioRequests.HierarchyPath(root.transform),
+                    ["timeline"] = timelinePath ?? AssetDatabase.GetAssetPath(director.playableAsset),
+                    ["scene"] = scene.path,
+                    ["planVerified"] = planHash != null,
+                    ["planSha256"] = planHash,
                     ["durationS"] = director.duration,
                     ["width"] = width,
                     ["height"] = height,
                     ["frames"] = frames,
-                    ["note"] = "camera renders only: screen-space overlay UI (letterbox, fades) is not included",
+                    ["note"] = (planHash == null ? "Unverified script. " : "") +
+                        "Camera renders exclude screen-space overlays such as letterbox and fades.",
                 };
             }
             finally

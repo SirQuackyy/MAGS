@@ -254,7 +254,11 @@ fn resolve_all(m: &Model, f: &mut Vec<Finding>) -> Resolved {
         for s in list {
             match m.resolve(s) {
                 Ok(r) => out.push(r),
-                Err(e) => f.push(Finding::new(Severity::Error, "unknown-ref", subject.to_owned(), e, "Declare it in Design/progression.toml or fix the spelling.")),
+                Err(e) => {
+                    f.push(Finding::new(Severity::Error, "unknown-ref", subject.to_owned(), e, "Declare it in Design/progression.toml or fix the spelling."));
+                    // An unresolved prerequisite must remain impossible to obtain in the fixpoint.
+                    out.push(Ref { kind: "unresolved", id: s.trim().to_owned() });
+                }
             }
         }
         out
@@ -268,14 +272,18 @@ fn resolve_all(m: &Model, f: &mut Vec<Finding>) -> Resolved {
     let mut conns = vec![];
     for c in m.all_connections() {
         let subj = c.id.clone().map(|i| format!("gate:{i}")).unwrap_or_else(|| format!("area:{}", c.from));
+        let areas_exist = [&c.from, &c.to].into_iter().all(|a| area_ok(a));
         for a in [&c.from, &c.to] {
             if !area_ok(a) {
                 f.push(Finding::new(Severity::Error, "unknown-ref", subj.clone(), format!("connection {} → {}: area `{a}` is not declared", c.from, c.to), "Declare the area or fix the connection."));
             }
         }
-        let req = refs(&c.requires, &subj, f);
+        let mut req = refs(&c.requires, &subj, f);
         let con = refs(&c.consumes, &subj, f);
-        conns.push((c.clone(), req, con));
+        req.extend(con.iter().filter(|r| r.kind == "unresolved").cloned());
+        if areas_exist {
+            conns.push((c.clone(), req, con));
+        }
     }
     let mut quests = vec![];
     for q in &m.quests {
@@ -297,7 +305,9 @@ fn resolve_all(m: &Model, f: &mut Vec<Finding>) -> Resolved {
         }
         let _ = refs(&q.unlocks, &subj, f); // report unknown unlock targets
         let con = refs(&q.consumes, &subj, f);
-        let rew = refs(&q.rewards, &subj, f);
+        req.extend(con.iter().filter(|r| r.kind == "unresolved").cloned());
+        let mut rew = refs(&q.rewards, &subj, f);
+        rew.retain(|r| r.kind != "unresolved");
         quests.push((q.clone(), req, con, rew));
     }
     let mut things = vec![];
@@ -587,7 +597,10 @@ pub fn analyze(m: &Model) -> ProgressionReport {
     let main = run(&r, &start, &BTreeSet::new());
     let decl = m.decl_index();
     rep.waves = main.wave.iter().map(|(k, v)| (k.key(), *v)).collect();
-    let goal = m.goal.as_deref().and_then(|g| m.resolve(g).ok().or_else(|| m.resolve(&format!("quest:{g}")).ok())).or_else(|| m.quests.iter().rev().find(|q| q.main).map(|q| Ref { kind: "quest", id: q.id.clone() }));
+    let goal = match m.goal.as_deref() {
+        Some(g) => m.resolve(g).ok().or_else(|| m.resolve(&format!("quest:{g}")).ok()),
+        None => m.quests.iter().rev().find(|q| q.main).map(|q| Ref { kind: "quest", id: q.id.clone() }),
+    };
     if let Some(g) = &m.goal {
         if goal.is_none() {
             f.push(Finding::new(Severity::Error, "unknown-ref", "goal", format!("goal `{g}` is not declared"), "Point `goal` at a quest (quest:id)."));
@@ -797,7 +810,7 @@ pub fn analyze(m: &Model) -> ProgressionReport {
         }
         f.push(Finding::new(Severity::Info, "unused-reward", t.key(), format!("{} `{}` is obtainable but nothing requires it", t.kind, label(m, t)), "Use it in a gate or quest, or mark it `collectible = true` if it's cosmetic."));
     }
-    if goal.is_none() && !m.quests.is_empty() {
+    if m.goal.is_none() && goal.is_none() && !m.quests.is_empty() {
         f.push(Finding::new(Severity::Info, "no-goal", "goal", "no goal: set `goal = \"quest:…\"` or mark main quests with `main = true`", "The critical path and soft-lock checks use the goal."));
     }
 
@@ -950,6 +963,24 @@ mod tests {
         let again = analyze(&m);
         assert_eq!(serde_json::to_string(&again.critical_path).unwrap(), serde_json::to_string(&r.critical_path).unwrap());
         assert!(r.graph.nodes.iter().any(|n| n.id == "quest:defeat_warden"));
+    }
+
+    #[test]
+    fn invalid_requirements_never_open_a_route_or_replace_an_explicit_goal() {
+        for field in ["requires", "consumes"] {
+            let text = TEMPLATE.replace("requires = [\"item:lantern\"]", &format!(r#"{field} = ["item:unknown_key"]"#));
+            let report = analyze(&Model::parse(&text).unwrap());
+            assert!(!report.goal_reachable, "{field}");
+            assert!(report.critical_path.is_empty());
+            assert!(!report.waves.contains_key("area:cave"));
+            assert!(report.findings.iter().any(|f| f.kind == "unknown-ref" && f.subject == "gate:cave_door"));
+        }
+        let bad_goal = TEMPLATE.replace("goal = \"quest:defeat_warden\"", "goal = \"quest:missing\"");
+        let report = analyze(&Model::parse(&bad_goal).unwrap());
+        assert!(!report.goal_reachable);
+        assert!(report.critical_path.is_empty());
+        assert!(report.findings.iter().any(|f| f.kind == "unknown-ref" && f.subject == "goal"));
+        assert!(report.waves.contains_key("quest:defeat_warden"));
     }
 
     #[test]

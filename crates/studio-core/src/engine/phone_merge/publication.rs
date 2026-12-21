@@ -295,6 +295,13 @@ impl Studio {
             .db
             .meta_get(&format!("verified-v1:{}", plan.id))?
             .context("Missing verification receipt")?;
+        if proof != plan.proof_record
+            || self.db.meta_get(&format!("phone-merge-pin:{}", plan.id))?.as_deref()
+                != Some(plan.pin_record.as_str())
+        {
+            self.db.meta_set(ticket, "stale")?;
+            return Ok(None);
+        }
         let mut intent = Intent {
             project: project(root)?,
             idea: plan.id.clone(),

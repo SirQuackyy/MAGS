@@ -4,18 +4,24 @@
 //! Specs live in `Design/terrain/<name>.toml`.
 
 use super::lighting::{cell_value, fraction, hex_u32, to_render_image};
-use super::StudioApp;
+use super::{editor::PreviewScope, workspace::draft_owner::Owner, StudioApp};
 use crate::widgets::{button, chip, primary, section, theme::*, TextInput};
 use anyhow::{bail, Context as _, Result};
-use gpui::{div, img, prelude::*, px, rgb, Context, Entity, RenderImage, SharedString};
-use serde_json::json;
+use gpui::{div, img, prelude::*, px, rgb, Context, Div, Entity, ObjectFit, RenderImage, SharedString};
+use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use studio_core::editor_session::EditorSession;
+use studio_core::engine::Studio;
 use studio_core::events::{Level, StudioEvent};
 use studio_core::terrain::{self, noise::NoiseKind, preview, IslandSpec, NoteLevel, PerfNote, PlateauSpec, ScatterKind, TerrainSpec, TerrainStats};
 use studio_core::unity::{CallOptions, UnityBridge};
 use studio_media::library::{self, AssetType, LibraryHit, Source};
+
+mod texture_preview;
+use texture_preview::TexturePreview;
 
 const CELLS: usize = 20;
 /// Interactive previews are generated at most at this resolution (the build uses the spec's).
@@ -23,25 +29,103 @@ const PREVIEW_RES: usize = 257;
 const SIZES: [(&str, f32, usize); 4] = [("Small 250 m", 250.0, 257), ("Medium 500 m", 500.0, 513), ("Large 1 km", 1000.0, 513), ("Huge 2 km", 2000.0, 1025)];
 
 pub struct TerrainView {
-    pub image: Option<Arc<RenderImage>>,
+    images: Option<[Arc<RenderImage>; 2]>,
     pub stats: TerrainStats,
     pub notes: Vec<PerfNote>,
     pub counts: Vec<(String, ScatterKind, u64, bool)>,
     pub preview_res: usize,
 }
 
+#[derive(Default)]
+enum TexturePicker {
+    #[default]
+    Idle,
+    Searching { layer: usize, request: u64 },
+    Results { layer: usize, request: u64, hits: Result<Vec<LibraryHit>, String> },
+    Importing { layer: usize, request: u64 },
+}
+
+impl TexturePicker {
+    fn finish_search(&mut self, request: u64, hits: Result<Vec<LibraryHit>, String>) {
+        if let Self::Searching { layer, request: current } = *self {
+            if current == request {
+                *self = Self::Results { layer, request, hits };
+            }
+        }
+    }
+
+    fn begin_import(&mut self, request: u64, index: usize) -> Option<LibraryHit> {
+        let Self::Results { layer, request: current, hits: Ok(hits) } = self else { return None };
+        if *current != request {
+            return None;
+        }
+        let hit = hits.get(index)?.clone();
+        *self = Self::Importing { layer: *layer, request };
+        Some(hit)
+    }
+
+    fn finish_import(&mut self, request: u64) -> Option<usize> {
+        let Self::Importing { layer, request: current } = *self else { return None };
+        if current != request {
+            return None;
+        }
+        *self = Self::Idle;
+        Some(layer)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ActiveTerrainScene {
+    epoch: String,
+    path: String,
+    handle: String,
+}
+
+impl ActiveTerrainScene {
+    fn parse(destination: &Value) -> Result<Self> {
+        let read = |value: &Value| value.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+        let scene = &destination["activeScene"];
+        Ok(Self {
+            epoch: read(&destination["editorEpoch"]).context("Unity did not identify the terrain build session")?,
+            path: read(&scene["path"]).context("Unity did not identify a saved active scene")?,
+            handle: read(&scene["handle"]).context("Unity did not identify the active scene handle")?,
+        })
+    }
+
+    fn verify(&self, destination: &Value) -> Result<()> {
+        if &Self::parse(destination)? != self {
+            bail!("The active Unity scene or Editor session changed. Review the active scene and build again.");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+enum ActiveSceneReview {
+    #[default]
+    Idle,
+    Checking(Arc<()>),
+    Ready(ActiveTerrainScene),
+    Failed(String),
+}
+
 pub struct TerrainUi {
     pub spec: TerrainSpec,
     pub view: Option<Result<TerrainView, String>>,
+    view_owner: Owner<Studio>,
+    preview_with_overlays: bool,
     pub busy: bool,
     pub gen: u64,
     pub scatter_sel: usize,
     pub asset_input: Entity<TextInput>,
-    pub search: Option<(usize, Result<Vec<LibraryHit>, String>)>,
-    pub searching: bool,
+    name_input: Entity<TextInput>,
+    textures: TexturePicker,
+    texture_request: u64,
+    texture_preview: Option<TexturePreview>,
     pub dedicated_scene: bool,
+    active_scene_review: ActiveSceneReview,
     pub status: Option<(bool, String)>,
-    pub building: bool,
+    pending_builds: HashSet<PathBuf>,
 }
 
 impl TerrainUi {
@@ -49,15 +133,20 @@ impl TerrainUi {
         Self {
             spec: TerrainSpec::default(),
             view: None,
+            view_owner: Owner::default(),
+            preview_with_overlays: true,
             busy: false,
             gen: 0,
             scatter_sel: 0,
             asset_input: cx.new(|cx| TextInput::new(cx, "Assets/… prefab (trees/props) or grass texture (details)", false)),
-            search: None,
-            searching: false,
+            name_input: cx.new(|cx| TextInput::new(cx, "Name for a new terrain", false)),
+            textures: TexturePicker::default(),
+            texture_request: 0,
+            texture_preview: None,
             dedicated_scene: true,
+            active_scene_review: ActiveSceneReview::Idle,
             status: None,
-            building: false,
+            pending_builds: HashSet::new(),
         }
     }
 }
@@ -89,14 +178,20 @@ pub fn preview_spec(spec: &TerrainSpec) -> TerrainSpec {
     s
 }
 
-fn render_view(spec: TerrainSpec) -> Result<(TerrainView, image::RgbaImage), String> {
+fn render_view(spec: TerrainSpec) -> Result<(TerrainView, [image::RgbaImage; 2]), String> {
     let s = preview_spec(&spec);
     let out = terrain::generate(&s).map_err(|e| format!("{e:#}"))?;
-    let p = preview::render(&out, &preview::PreviewOptions { max_px: 460, ..Default::default() });
-    let rgba = image::RgbaImage::from_raw(p.width as u32, p.height as u32, p.rgba).ok_or("preview buffer size mismatch")?;
+    let render = |overlays| {
+        let p = preview::render(&out, &preview::PreviewOptions {
+            max_px: 460, show_scatter: overlays, show_roads: overlays, ..Default::default()
+        });
+        image::RgbaImage::from_raw(p.width as u32, p.height as u32, p.rgba)
+            .ok_or("preview buffer size mismatch")
+    };
+    let images = [render(false)?, render(true)?];
     let counts = out.scatter.iter().map(|x| (x.name.clone(), x.kind, x.count, x.capped)).collect();
     // the caller turns the RGBA into a RenderImage on the UI thread
-    Ok((TerrainView { image: None, stats: out.stats, notes: out.notes, counts, preview_res: s.resolution }, rgba))
+    Ok((TerrainView { images: None, stats: out.stats, notes: out.notes, counts, preview_res: s.resolution }, images))
 }
 
 fn search_cache() -> Option<PathBuf> {
@@ -170,29 +265,100 @@ fn append_credit(root: &Path, c: &library::Credit, staged: &str) -> Result<()> {
     Ok(())
 }
 
+fn build_scene_path(stem: &str) -> String {
+    format!("Assets/_Project/Scenes/Terrain/{stem}.unity")
+}
+
+fn build_asset_folder(stem: &str) -> String {
+    format!("Assets/_Project/Terrain/{stem}")
+}
+
+/// Check both Unity destinations before writing a terrain export. Include orphaned metas.
+fn require_new_destination(root: &Path, stem: &str, scene: Option<&str>) -> Result<()> {
+    for path in std::iter::once(build_asset_folder(stem)).chain(scene.map(str::to_owned)) {
+        for entry in [&path, &format!("{path}.meta")] {
+            match std::fs::symlink_metadata(root.join(entry)) {
+                Ok(_) => bail!("{entry} already exists. Apply a new terrain name to build a separate copy."),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err).with_context(|| format!("checking {entry}")),
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn attach_terrain_editor(root: &Path) -> Result<EditorSession> {
+    let session = EditorSession::attach(root).await.context("Connect the matching Unity Editor before building terrain")?;
+    if !session.supports("terrain_new_destination") || !session.supports("terrain_build_new") {
+        bail!("Update AgentBridge in this project to build safely from MAGS. You can still preview or save the terrain spec.");
+    }
+    Ok(session)
+}
+
+async fn check_destination(bridge: &UnityBridge, stem: &str, scene: Option<&str>) -> Result<Value> {
+    require_new_destination(&bridge.project, stem, scene)?;
+    bridge.call_live("terrain_new_destination", json!({
+        "name": stem,
+        "assetDir": build_asset_folder(stem),
+        "scenePath": scene,
+    }), &opts(5)).await?.into_result()
+}
+
 /// Export the data and build the terrain through the bridge (explicit click only).
-pub async fn build_in_unity(root: PathBuf, editor: Option<PathBuf>, spec: TerrainSpec, dedicated_scene: bool) -> Result<String> {
-    let bridge = UnityBridge::new(&root, editor);
-    if !bridge.is_online() {
-        bail!("Unity is not connected — open the project in the Editor, then build again");
+async fn build_in_unity(root: PathBuf, spec: TerrainSpec, active_scene: Option<ActiveTerrainScene>) -> Result<String> {
+    let root = root.canonicalize()?;
+    let session = attach_terrain_editor(&root).await?;
+    session.reconcile_pending_writes()?;
+    let bridge = UnityBridge::new(&root, None);
+    let stem = spec.stem();
+    let scene = active_scene.is_none().then(|| build_scene_path(&stem));
+    let ready = check_destination(&bridge, &stem, scene.as_deref()).await?;
+    let epoch = ready["editorEpoch"].as_str().filter(|epoch| !epoch.is_empty())
+        .context("Unity did not identify the terrain build session")?;
+    if let Some(expected) = active_scene {
+        expected.verify(&ready)?;
     }
     let spec2 = spec.clone();
     let out = tokio::task::spawn_blocking(move || terrain::generate(&spec2)).await??;
     if let Some(e) = out.notes.iter().find(|n| n.level == NoteLevel::Error) {
         bail!("{}", e.message);
     }
-    for (p, bytes) in terrain::export_files(&spec, &out)? {
-        let abs = root.join(&p);
-        if let Some(d) = abs.parent() {
-            std::fs::create_dir_all(d)?;
-        }
-        std::fs::write(&abs, bytes)?;
-    }
-    let scene = dedicated_scene.then(|| format!("Assets/_Project/Scenes/Terrain/{}.unity", spec.stem()));
+    require_new_destination(&root, &stem, scene.as_deref())?;
     let mut args = terrain::build_args(&spec, &out, scene.as_deref());
-    args["replace"] = json!(true);
+    args["editorEpoch"] = json!(epoch);
+    args["expectedScene"] = ready["activeScene"].clone();
     args["save"] = json!(true);
-    let r = bridge.call("terrain_build", args, &opts(900)).await?.into_result()?;
+
+    // A timed-out request may still be reading its inputs. Give each dispatch its
+    // own files and let only the explicit Save spec action write the design draft.
+    let staging_parent = bridge.mailbox().join("terrain-input");
+    std::fs::create_dir_all(&staging_parent)?;
+    let staging = tempfile::Builder::new().prefix("build-").tempdir_in(staging_parent)?;
+    let exports = terrain::export_files(&spec, &out)?;
+    let stage = |path: &mut serde_json::Value| -> Result<()> {
+        let original = path.as_str().context("Terrain input path is missing")?;
+        let bytes = &exports.iter().find(|(export, _)| export == original)
+            .context("Terrain input was not generated")?.1;
+        let name = Path::new(original).file_name().context("Terrain input has no filename")?;
+        let staged = staging.path().join(name);
+        std::fs::write(&staged, bytes)?;
+        *path = json!(rel(&root, &staged));
+        Ok(())
+    };
+    stage(&mut args["heightsPath"])?;
+    stage(&mut args["alphamap"]["path"])?;
+    for detail in args["details"].as_array_mut().context("Terrain detail list is missing")? {
+        stage(&mut detail["path"])?;
+    }
+    session.validate().context("Unity changed before the build. Reconnect and review the destination")?;
+    let dispatch = bridge.call_interactive("terrain_build_new", args, &opts(900)).await;
+    let r = match dispatch {
+        Ok(response) => response.into_result()?,
+        Err(error) => {
+            let _ = staging.keep();
+            return Err(error).context("Terrain build unconfirmed. Check the scene and assets in Unity, then reconnect to recover any pending receipt.");
+        }
+    };
     let warns = r["warnings"].as_array().map(|w| w.len()).unwrap_or(0);
     Ok(format!(
         "built {} in {}: {} trees, {} props, {} detail layers{}",
@@ -210,17 +376,22 @@ impl StudioApp {
         self.terrain.gen += 1;
         let gen = self.terrain.gen;
         let spec = self.terrain.spec.clone();
+        self.terrain.view_owner.bind(self.backend.studio().as_ref());
+        // Every result is tied to the terrain draft that provided its layer.
+        self.terrain.textures = TexturePicker::Idle;
+        self.terrain.texture_preview = None;
+        self.terrain.active_scene_review = ActiveSceneReview::Idle;
         self.terrain.busy = true;
         let task = cx.background_executor().spawn(async move { render_view(spec) });
         cx.spawn(async move |this, cx| {
             let r = task.await;
             let _ = this.update(cx, |app, cx| {
-                if app.terrain.gen != gen {
-                    return; // a newer edit is already generating
+                if app.terrain.gen != gen || !app.terrain.view_owner.owns(app.backend.studio().as_ref()) {
+                    return;
                 }
                 app.terrain.busy = false;
-                app.terrain.view = Some(r.map(|(mut v, rgba)| {
-                    v.image = Some(to_render_image(rgba));
+                app.terrain.view = Some(r.map(|(mut v, images)| {
+                    v.images = Some(images.map(to_render_image));
                     v
                 }));
                 cx.notify();
@@ -233,7 +404,10 @@ impl StudioApp {
         self.backend.studio().map(|s| s.paths.root.clone())
     }
 
-    fn terrain_save(&mut self) {
+    fn terrain_save(&mut self, reviewed: u64) {
+        if !self.terrain_draft_click(reviewed) {
+            return;
+        }
         let Some(root) = self.terrain_root() else {
             self.terrain.status = Some((false, "open a project first".into()));
             return;
@@ -252,58 +426,237 @@ impl StudioApp {
         });
     }
 
-    fn terrain_build(&mut self, cx: &mut Context<Self>) {
+    fn terrain_review_active_scene(&mut self, reviewed: u64, cx: &mut Context<Self>) {
+        if !self.terrain_draft_click(reviewed)
+            || self.terrain.dedicated_scene
+            || self.terrain.busy
+            || matches!(self.terrain.active_scene_review, ActiveSceneReview::Checking(_))
+        {
+            return;
+        }
         let Some(root) = self.terrain_root() else { return };
+        if self.terrain.pending_builds.contains(&root) {
+            return;
+        }
+        let request = Arc::new(());
+        self.terrain.active_scene_review = ActiveSceneReview::Checking(request.clone());
+        let stem = self.terrain.spec.stem();
+        self.env_bg(async move {
+            let root = root.canonicalize()?;
+            let session = attach_terrain_editor(&root).await?;
+            let bridge = UnityBridge::new(&root, None);
+            let scene = ActiveTerrainScene::parse(&check_destination(&bridge, &stem, None).await?)?;
+            session.validate()?;
+            Ok(scene)
+        }, cx, move |app, result, _| {
+            if app.terrain_draft_scope(reviewed)
+                && matches!(&app.terrain.active_scene_review, ActiveSceneReview::Checking(current) if Arc::ptr_eq(current, &request))
+            {
+                app.terrain.active_scene_review = match result {
+                    Ok(scene) => ActiveSceneReview::Ready(scene),
+                    Err(error) => ActiveSceneReview::Failed(format!("{error:#}")),
+                };
+            }
+        });
+    }
+
+    fn terrain_build(&mut self, reviewed: u64, active_scene: Option<ActiveTerrainScene>, cx: &mut Context<Self>) {
+        if !self.terrain_draft_click(reviewed) || self.terrain.busy
+            || self.terrain.dedicated_scene != active_scene.is_none()
+            || !matches!(self.terrain.view, Some(Ok(_)))
+        {
+            return;
+        }
+        if let Some(expected) = &active_scene {
+            if !matches!(&self.terrain.active_scene_review, ActiveSceneReview::Ready(current) if current == expected) {
+                return;
+            }
+        }
+        let Some(studio) = self.backend.studio() else { return };
+        let root = studio.paths.root.clone();
+        let mut build_owner = Owner::default();
+        build_owner.bind(Some(&studio));
         if let Err(e) = self.terrain.spec.validate() {
             self.terrain.status = Some((false, format!("{e:#}")));
             return;
         }
         let spec = self.terrain.spec.clone();
-        let editor = self.backend.config().unity.editor_path.clone();
-        let dedicated = self.terrain.dedicated_scene;
-        self.terrain.building = true;
-        self.terrain.status = Some((true, format!("building {} in Unity ({}² heightmap)…", spec.name, spec.resolution)));
-        self.env_bg(build_in_unity(root, editor, spec, dedicated), cx, |app, r, _| {
-            app.terrain.building = false;
+        if !self.terrain.pending_builds.insert(root.clone()) {
+            return;
+        }
+        self.terrain.status = None;
+        self.terrain.active_scene_review = ActiveSceneReview::Idle;
+        self.env_bg(build_in_unity(root.clone(), spec, active_scene), cx, move |app, r, _| {
+            app.terrain.pending_builds.remove(&root);
+            if !build_owner.owns(app.backend.studio().as_ref()) {
+                return;
+            }
+            let same_draft = app.terrain_draft_scope(reviewed);
             match r {
                 Ok(msg) => {
                     app.backend.log(Level::Info, "terrain", msg.clone());
-                    let _ = app.backend.tx.try_send(StudioEvent::Toast { title: "Terrain built".into(), body: msg.clone() });
-                    app.terrain.status = Some((true, msg));
+                    if !same_draft || app.tab != super::Tab::Terrain {
+                        let _ = app.backend.tx.try_send(StudioEvent::Toast { title: "Terrain built".into(), body: msg.clone() });
+                    }
+                    if same_draft {
+                        app.terrain.status = Some((true, msg));
+                    }
+                }
+                Err(e) => {
+                    let message = format!("{e:#}");
+                    app.backend.log(Level::Warn, "terrain", message.clone());
+                    if same_draft {
+                        app.terrain.status = Some((false, message));
+                    }
+                }
+            }
+        });
+    }
+
+    fn terrain_draft_scope(&self, reviewed: u64) -> bool {
+        self.terrain.gen == reviewed && self.terrain.view_owner.owns(self.backend.studio().as_ref())
+    }
+
+    fn terrain_draft_click(&self, reviewed: u64) -> bool {
+        self.tab == super::Tab::Terrain && (!self.editor_visible() || self.editor_unobstructed())
+            && self.terrain_draft_scope(reviewed)
+    }
+
+    fn terrain_rename(&mut self, reviewed: u64, cx: &mut Context<Self>) {
+        if !self.terrain_draft_click(reviewed) {
+            return;
+        }
+        let name = self.terrain.name_input.read(cx).text.trim().to_string();
+        if name.len() > 64 || !name.bytes().any(|b| b.is_ascii_alphanumeric())
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_' | b'-'))
+        {
+            self.terrain.status = Some((false, "Use up to 64 letters, digits, spaces, hyphens or underscores.".into()));
+            cx.notify();
+        } else if self.terrain.spec.name != name {
+            self.terrain.spec.name = name;
+            self.terrain.status = None;
+            if self.terrain.busy || !matches!(self.terrain.view, Some(Ok(_))) {
+                self.terrain_regenerate(cx);
+            } else {
+                // Keep the current map and dock position. The name changes the
+                // export path, so actions for the previous draft must still expire.
+                self.terrain.gen += 1;
+                self.terrain.active_scene_review = ActiveSceneReview::Idle;
+                self.terrain.textures = TexturePicker::Idle;
+                self.terrain.texture_preview = None;
+                cx.notify();
+            }
+        }
+    }
+
+    fn terrain_search(&mut self, reviewed: u64, layer: usize, cx: &mut Context<Self>) {
+        if !self.terrain_draft_click(reviewed)
+            || matches!(self.terrain.textures, TexturePicker::Importing { .. })
+        {
+            return;
+        }
+        let Some(l) = self.terrain.spec.layers.get(layer) else { return };
+        let query = l.name.to_ascii_lowercase();
+        let cfg = self.backend.config().asset_library.clone();
+        self.terrain.texture_request += 1;
+        let request = self.terrain.texture_request;
+        self.terrain.textures = TexturePicker::Searching { layer, request };
+        self.terrain.texture_preview = None;
+        self.env_bg(async move { tokio::task::spawn_blocking(move || search_textures(&cfg, &query)).await? }, cx, move |app, r, _| {
+            if app.terrain_draft_scope(reviewed) {
+                app.terrain.textures.finish_search(request, r.map_err(|e| format!("{e:#}")));
+            }
+        });
+    }
+
+    fn terrain_preview_texture(&mut self, reviewed: u64, search: u64, index: usize, cx: &mut Context<Self>) {
+        if !self.terrain_draft_click(reviewed) || self.terrain.texture_preview.as_ref().is_some_and(|preview| preview.index == index) {
+            return;
+        }
+        let TexturePicker::Results { request, hits: Ok(hits), .. } = &self.terrain.textures else { return };
+        if *request != search {
+            return;
+        }
+        let Some(hit) = hits.get(index).cloned() else { return };
+        let cfg = self.backend.config().asset_library.clone();
+        self.terrain.texture_request += 1;
+        let request = self.terrain.texture_request;
+        self.terrain.texture_preview = Some(TexturePreview { request, index, tiled: false, image: None });
+        self.env_bg(async move {
+            tokio::task::spawn_blocking(move || texture_preview::images(&cfg, &hit)).await?
+        }, cx, move |app, result, _| {
+            if !app.terrain_draft_scope(reviewed) {
+                return;
+            }
+            if let Some(preview) = app.terrain.texture_preview.as_mut().filter(|preview| preview.request == request) {
+                preview.image = Some(result.map(|images| images.map(to_render_image)).map_err(|_| {
+                    "This texture preview could not be read. Check the source and try again.".into()
+                }));
+            }
+        });
+    }
+
+    fn terrain_use_texture(&mut self, reviewed: u64, request: u64, index: usize, cx: &mut Context<Self>) {
+        if !self.terrain_draft_click(reviewed) {
+            return;
+        }
+        let Some(root) = self.terrain_root() else { return };
+        let Some(hit) = self.terrain.textures.begin_import(request, index) else { return };
+        let cfg = self.backend.config().asset_library.clone();
+        self.terrain.texture_preview = None;
+        self.terrain.status = None;
+        self.env_bg(async move { tokio::task::spawn_blocking(move || fetch_texture(&cfg, &root, &hit)).await? }, cx, move |app, r, cx| {
+            if !app.terrain_draft_scope(reviewed) {
+                return;
+            }
+            let Some(layer) = app.terrain.textures.finish_import(request) else { return };
+            match r {
+                Ok((albedo, normal)) => {
+                    let Some(l) = app.terrain.spec.layers.get_mut(layer) else { return };
+                    l.texture = Some(albedo.clone());
+                    l.normal = normal;
+                    app.terrain.status = Some((true, format!("layer uses {albedo} (credited in Docs/CREDITS.md)")));
+                    app.terrain_regenerate(cx);
                 }
                 Err(e) => app.terrain.status = Some((false, format!("{e:#}"))),
             }
         });
     }
 
-    fn terrain_search(&mut self, layer: usize, cx: &mut Context<Self>) {
-        let Some(l) = self.terrain.spec.layers.get(layer) else { return };
-        let query = l.name.to_ascii_lowercase();
-        let cfg = self.backend.config().asset_library.clone();
-        self.terrain.searching = true;
-        self.terrain.search = Some((layer, Ok(vec![])));
-        self.env_bg(async move { tokio::task::spawn_blocking(move || search_textures(&cfg, &query)).await? }, cx, move |app, r, _| {
-            app.terrain.searching = false;
-            app.terrain.search = Some((layer, r.map_err(|e| format!("{e:#}"))));
-        });
-    }
-
-    fn terrain_use_texture(&mut self, layer: usize, hit: LibraryHit, cx: &mut Context<Self>) {
-        let Some(root) = self.terrain_root() else { return };
-        let cfg = self.backend.config().asset_library.clone();
-        self.terrain.status = Some((true, format!("downloading {}…", hit.name)));
-        self.env_bg(async move { tokio::task::spawn_blocking(move || fetch_texture(&cfg, &root, &hit)).await? }, cx, move |app, r, cx| match r {
-            Ok((albedo, normal)) => {
-                if let Some(l) = app.terrain.spec.layers.get_mut(layer) {
-                    l.texture = Some(albedo.clone());
-                    l.normal = normal;
-                }
-                app.terrain.search = None;
-                app.terrain.status = Some((true, format!("layer uses {albedo} (credited in Docs/CREDITS.md)")));
-                app.terrain_regenerate(cx);
-            }
-            Err(e) => app.terrain.status = Some((false, format!("{e:#}"))),
-        });
+    fn terrain_texture_card(&self, reviewed: u64, preview: &TexturePreview, source: Source, cx: &mut Context<Self>) -> Div {
+        let request = preview.request;
+        let caption = match source {
+            Source::Local => "Local texture sample",
+            Source::Polyhaven | Source::Ambientcg => "Provider thumbnail",
+        };
+        div().ml(px(24.)).p_2().rounded_md().bg(rgb(PANEL2)).flex().flex_col().gap_2()
+            .child(div().flex().flex_wrap().items_center().gap_2()
+                .child(div().text_xs().text_color(rgb(TEXT)).child(caption))
+                .when(preview.image.as_ref().is_some_and(Result::is_ok), |row| {
+                    row.children([("tr-peek-single", "Single", false), ("tr-peek-tiled", "2 × 2", true)].into_iter().map(|(id, label, tiled)| {
+                        button(id, label, if preview.tiled == tiled { ACCENT } else { MUTED })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.terrain_draft_click(reviewed) {
+                                    if let Some(active) = this.terrain.texture_preview.as_mut().filter(|active| active.request == request) {
+                                        active.tiled = tiled;
+                                        cx.notify();
+                                    }
+                                }
+                            }))
+                    }))
+                })
+                .child(button("tr-peek-close", "Close texture preview", MUTED)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.terrain_draft_click(reviewed) && this.terrain.texture_preview.as_ref().is_some_and(|active| active.request == request) {
+                            this.terrain.texture_preview = None;
+                            cx.notify();
+                        }
+                    }))))
+            .child(match &preview.image {
+                Some(Ok(images)) => div().child(img(images[usize::from(preview.tiled)].clone()).w(px(184.)).h(px(184.)).object_fit(ObjectFit::Contain)),
+                Some(Err(message)) => div().text_xs().text_color(rgb(ERR)).child(message.clone()),
+                None => div().text_xs().text_color(rgb(MUTED)).child("Loading texture preview…"),
+            })
     }
 
     fn terrain_set_asset(&mut self, cx: &mut Context<Self>) {
@@ -330,10 +683,77 @@ impl StudioApp {
         self.terrain_regenerate(cx);
     }
 
+    fn terrain_preview_controls(&self, scope: Option<&PreviewScope>, cx: &Context<Self>) -> Div {
+        let generation = self.terrain.gen;
+        let scope = scope.cloned();
+        let selected = self.terrain.preview_with_overlays;
+        div().flex().flex_wrap().items_center().gap_1().children([
+            (true, "Roads and scatter"),
+            (false, "Ground only"),
+        ].map(|(overlays, label)| {
+            let scope = scope.clone();
+            button(("terrain-preview-layer", overlays as usize), label, if selected == overlays { ACCENT } else { MUTED })
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    let current = scope.as_ref().map_or(
+                        app.tab == super::Tab::Terrain && (!app.editor_visible() || app.editor_unobstructed()),
+                        |scope| scope.current(app, window, cx),
+                    );
+                    if current && app.terrain.gen == generation && !app.terrain.busy
+                        && app.terrain.view_owner.owns(app.backend.studio().as_ref())
+                    {
+                        app.terrain.preview_with_overlays = overlays;
+                        cx.notify();
+                    }
+                }))
+        }))
+    }
+
+    fn terrain_preview_image(&self, view: &TerrainView, height: f32) -> Div {
+        let image = view.images.as_ref().map(|images| {
+            images[usize::from(self.terrain.preview_with_overlays)].clone()
+        });
+        div().rounded_md().bg(rgb(BG)).w_full().min_w_0().h(px(height))
+            .flex_none().flex().items_center().justify_center().overflow_hidden()
+            .when_some(image, |d, image| {
+                d.child(img(image).w(px(height)).h(px(height)).max_w_full().object_fit(ObjectFit::Contain))
+            })
+    }
+
+    pub(in crate::app) fn terrain_dock_preview(&self, scope: &PreviewScope, cx: &Context<Self>) -> Div {
+        let ui = &self.terrain;
+        let body = div().flex().flex_col().gap_1().min_w_0().text_xs();
+        let hint = "Open Terrain controls to generate a landscape preview.";
+        if !ui.view_owner.owns(self.backend.studio().as_ref()) {
+            return body.text_color(rgb(MUTED)).child(hint);
+        }
+        if ui.busy {
+            return body.text_color(rgb(MUTED)).child("Generating preview…");
+        }
+        match &ui.view {
+            Some(Ok(view)) => body
+                .child(div().text_color(rgb(TEXT)).truncate().child(format!("{} · seed {}", ui.spec.name, ui.spec.seed)))
+                .child(self.terrain_preview_controls(Some(scope), cx))
+                .child(self.terrain_preview_image(view, 176.))
+                .child(div().text_color(rgb(MUTED)).child(format!(
+                    "{:.0} × {:.0} m · {:.0}% below water · preview at {}²",
+                    ui.spec.size[0], ui.spec.size[2], view.stats.under_water_pct, view.preview_res
+                ))),
+            Some(Err(error)) => body.text_color(rgb(ERR)).child(error.clone()),
+            None => body.text_color(rgb(MUTED)).child(hint),
+        }
+    }
+
     pub(super) fn terrain_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = self.nav.sections.clone();
         let wide = self.nav.window_width >= 1200.;
-        if self.terrain.view.is_none() && !self.terrain.busy {
+        if !self.terrain.view_owner.owns(self.backend.studio().as_ref()) {
+            let mut fresh = TerrainUi::new(cx);
+            fresh.gen = self.terrain.gen;
+            // An accepted build still owns its worktree until the result arrives.
+            fresh.pending_builds = std::mem::take(&mut self.terrain.pending_builds);
+            self.terrain = fresh;
+            self.terrain_regenerate(cx);
+        } else if self.terrain.view.is_none() && !self.terrain.busy {
             self.terrain_regenerate(cx);
         }
         let root = self.terrain_root();
@@ -433,7 +853,8 @@ impl StudioApp {
 
         // ---- preview
         let body = match &ui.view {
-            None => div().text_xs().text_color(rgb(MUTED)).child("Generating…").into_any_element(),
+            _ if ui.busy => div().text_xs().text_color(rgb(MUTED)).child("Generating preview…").into_any_element(),
+            None => div().text_xs().text_color(rgb(MUTED)).child("No generated preview").into_any_element(),
             Some(Err(e)) => div().text_xs().text_color(rgb(ERR)).child(e.clone()).into_any_element(),
             Some(Ok(v)) => {
                 let st = &v.stats;
@@ -441,7 +862,9 @@ impl StudioApp {
                 for (l, (_, pct)) in s.layers.iter().zip(&st.layer_coverage) {
                     legend = legend.child(chip(format!("{} {pct:.0}%", l.name), hex_u32(&l.color)));
                 }
-                legend = legend.child(chip("trees", 0x1E4D22)).child(chip("props", 0xC9C2B8)).child(chip("road", 0xE8D8A8));
+                if ui.preview_with_overlays {
+                    legend = legend.child(chip("trees", 0x1E4D22)).child(chip("props", 0xC9C2B8)).child(chip("road", 0xE8D8A8));
+                }
                 let mut notes = div().flex().flex_col().gap_0p5();
                 for n in &v.notes {
                     let (c, icon) = match n.level {
@@ -455,7 +878,9 @@ impl StudioApp {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().flex().gap_2().child(div().rounded_md().bg(rgb(BG)).p_0p5().when_some(v.image.clone(), |d, im| d.child(img(im).w(px(460.)).h(px((460. * s.size[2] / s.size[0].max(1.0)).min(460.)))))).child(
+                    .child(self.terrain_preview_controls(None, cx))
+                    .child(self.terrain_preview_image(v, 300.))
+                    .child(
                         div()
                             .flex()
                             .flex_col()
@@ -467,7 +892,7 @@ impl StudioApp {
                             .child(format!("under water {:.0}%", st.under_water_pct))
                             .children(v.counts.iter().map(|(n, k, c, capped)| div().child(format!("{n} ({k:?}): {c}{}", if *capped { " (capped)" } else { "" }))))
                             .child(div().text_color(rgb(MUTED)).child(format!("preview at {}² — the build uses {}²", v.preview_res, s.resolution))),
-                    ))
+                    )
                     .child(legend)
                     .child(notes)
                     .into_any_element()
@@ -476,6 +901,7 @@ impl StudioApp {
 
         // ---- layers
         let mut layers = div().flex().flex_col().gap_1();
+        let texture_generation = ui.gen;
         for (i, l) in s.layers.iter().enumerate() {
             let tex = l.texture.clone().unwrap_or_else(|| "flat colour (no texture yet)".into());
             layers = layers.child(
@@ -486,16 +912,23 @@ impl StudioApp {
                     .child(div().w(px(16.)).h(px(16.)).rounded_sm().bg(rgb(hex_u32(&l.color))))
                     .child(div().w(px(70.)).text_xs().text_color(rgb(TEXT)).child(l.name.clone()))
                     .child(div().flex_1().text_xs().text_color(rgb(if l.texture.is_some() { TEXT } else { MUTED })).truncate().child(tex))
-                    .child(button(SharedString::from(format!("tr-find-{i}")), "🔍 Find CC0 texture", ACCENT).on_click(cx.listener(move |this, _, _, cx| this.terrain_search(i, cx)))),
+                    .when(!matches!(ui.textures, TexturePicker::Importing { .. }), |row| row
+                        .child(button(SharedString::from(format!("tr-find-{i}")), "Find CC0 texture", ACCENT)
+                            .on_click(cx.listener(move |this, _, _, cx| this.terrain_search(texture_generation, i, cx))))),
             );
-            if let Some((li, res)) = &ui.search {
-                if *li == i {
-                    match res {
-                        Ok(hits) if hits.is_empty() && ui.searching => layers = layers.child(div().text_xs().text_color(rgb(ACCENT)).child("searching Poly Haven, ambientCG and your local packs…")),
+            match &ui.textures {
+                TexturePicker::Searching { layer, .. } if *layer == i => {
+                    layers = layers.child(div().text_xs().text_color(rgb(ACCENT)).child("Searching texture library…"));
+                }
+                TexturePicker::Importing { layer, .. } if *layer == i => {
+                    layers = layers.child(div().text_xs().text_color(rgb(ACCENT)).child("Importing texture…"));
+                }
+                TexturePicker::Results { layer, request, hits } if *layer == i => {
+                    let request = *request;
+                    match hits {
                         Ok(hits) if hits.is_empty() => layers = layers.child(div().text_xs().text_color(rgb(MUTED)).child("no textures found — rename the layer (e.g. \"forest ground\") and search again")),
                         Ok(hits) => {
                             for (h, hit) in hits.iter().enumerate() {
-                                let hit2 = hit.clone();
                                 layers = layers.child(
                                     div()
                                         .flex()
@@ -503,13 +936,20 @@ impl StudioApp {
                                         .gap_2()
                                         .pl(px(24.))
                                         .child(div().flex_1().text_xs().text_color(rgb(TEXT)).truncate().child(format!("{} — {:?} · {}", hit.name, hit.source, hit.license)))
-                                        .child(button(SharedString::from(format!("tr-use-{i}-{h}")), "Use", OK).on_click(cx.listener(move |this, _, _, cx| this.terrain_use_texture(i, hit2.clone(), cx)))),
+                                        .child(button(SharedString::from(format!("tr-peek-{i}-{h}")), "Preview texture", ACCENT)
+                                            .on_click(cx.listener(move |this, _, _, cx| this.terrain_preview_texture(texture_generation, request, h, cx))))
+                                        .child(button(SharedString::from(format!("tr-use-{i}-{h}")), "Import and use", OK)
+                                            .on_click(cx.listener(move |this, _, _, cx| this.terrain_use_texture(texture_generation, request, h, cx)))),
                                 );
+                                if let Some(preview) = ui.texture_preview.as_ref().filter(|preview| preview.index == h) {
+                                    layers = layers.child(self.terrain_texture_card(texture_generation, preview, hit.source, cx));
+                                }
                             }
                         }
                         Err(e) => layers = layers.child(div().text_xs().text_color(rgb(ERR)).child(e.clone())),
                     }
                 }
+                _ => {}
             }
         }
 
@@ -517,15 +957,20 @@ impl StudioApp {
         let mut rules = div().flex().flex_wrap().gap_1();
         for (i, r) in s.scatter.iter().enumerate() {
             let count = match &ui.view {
-                Some(Ok(v)) => v.counts.get(i).map(|c| c.2).unwrap_or(0),
-                _ => 0,
+                Some(Ok(view)) if !ui.busy => view.counts.get(i).map(|entry| entry.2),
+                _ => None,
             };
             let icon = match r.kind {
                 ScatterKind::Tree => "🌲",
                 ScatterKind::Prop => "🪨",
                 ScatterKind::Detail => "🌾",
             };
-            rules = rules.child(toggle(SharedString::from(format!("tr-r-{i}")), format!("{icon} {} ({count})", r.name), ui.scatter_sel == i).on_click(cx.listener(move |this, _, _, cx| {
+            let label = if let Some(count) = count {
+                format!("{icon} {} ({count})", r.name)
+            } else {
+                format!("{icon} {}", r.name)
+            };
+            rules = rules.child(toggle(SharedString::from(format!("tr-r-{i}")), label, ui.scatter_sel == i).on_click(cx.listener(move |this, _, _, cx| {
                 this.terrain.scatter_sel = i;
                 cx.notify();
             })));
@@ -562,22 +1007,39 @@ impl StudioApp {
                 .child(div().flex().gap_1().items_center().child(div().w(px(380.)).child(ui.asset_input.clone())).child(button("tr-set", "Set", ACCENT).on_click(cx.listener(|this, _, _, cx| this.terrain_set_asset(cx)))));
         }
 
-        let can_build = root.is_some() && !ui.building && matches!(&ui.view, Some(Ok(_)));
+        let building = root.as_ref().is_some_and(|root| ui.pending_builds.contains(root));
+        let can_prepare = root.is_some() && !ui.busy && !building && matches!(&ui.view, Some(Ok(_)));
+        let reviewed = ui.gen;
+        let dedicated = ui.dedicated_scene;
+        let stem = s.stem();
+        let (destination, color, active_scene) = match (&ui.active_scene_review, dedicated) {
+            (_, true) => (build_scene_path(&stem), TEXT, None),
+            (ActiveSceneReview::Ready(scene), false) => (scene.path.clone(), TEXT, Some(scene.clone())),
+            (ActiveSceneReview::Checking(_), false) => ("Checking the saved active Unity scene…".into(), MUTED, None),
+            (ActiveSceneReview::Failed(err), false) => (err.clone(), ERR, None),
+            (ActiveSceneReview::Idle, false) => ("Review the saved active Unity scene before building.".into(), MUTED, None),
+        };
+        let can_review = can_prepare && !dedicated && !matches!(ui.active_scene_review, ActiveSceneReview::Checking(_));
+        let can_build = can_prepare && (dedicated || active_scene.is_some());
         let build_row = div()
             .flex()
             .flex_wrap()
             .gap_1()
             .items_center()
-            .child(toggle("tr-scene".into(), if ui.dedicated_scene { format!("● New scene Scenes/Terrain/{}.unity", s.stem()) } else { "○ Build into the open scene".into() }, ui.dedicated_scene).on_click(cx.listener(|this, _, _, cx| {
-                this.terrain.dedicated_scene = !this.terrain.dedicated_scene;
+            .child(toggle("tr-scene".into(), if dedicated { "● New scene".into() } else { "○ Active Unity scene".into() }, dedicated).on_click(cx.listener(move |this, _, _, cx| {
+                if this.terrain_draft_click(reviewed) && this.terrain.dedicated_scene == dedicated {
+                    this.terrain.dedicated_scene = !dedicated;
+                    this.terrain.active_scene_review = ActiveSceneReview::Idle;
+                    cx.notify();
+                }
+            })))
+            .child(button("tr-save", "Save spec", ACCENT).on_click(cx.listener(move |this, _, _, cx| {
+                this.terrain_save(reviewed);
                 cx.notify();
             })))
-            .child(button("tr-save", "Save spec", ACCENT).on_click(cx.listener(|this, _, _, cx| {
-                this.terrain_save();
-                cx.notify();
-            })))
-            .when(can_build, |d| d.child(primary("tr-build", "⛰ Build in Unity", OK).on_click(cx.listener(|this, _, _, cx| this.terrain_build(cx)))))
-            .when(ui.building, |d| d.child(div().text_xs().text_color(rgb(ACCENT)).child("building…")));
+            .when(can_review, |d| d.child(button("tr-review-active", "Review active scene", ACCENT).on_click(cx.listener(move |this, _, _, cx| this.terrain_review_active_scene(reviewed, cx)))))
+            .when(can_build, |d| d.child(primary("tr-build", "⛰ Build in Unity", OK).on_click(cx.listener(move |this, _, _, cx| this.terrain_build(reviewed, active_scene.clone(), cx)))))
+            .when(building, |d| d.child(div().text_xs().text_color(rgb(ACCENT)).child("building…")));
 
         div()
             .flex()
@@ -602,6 +1064,11 @@ impl StudioApp {
                 .child(rules)
                 .child(rule_detail))
             .child(sections.panel("Build in Unity")
+                .child(div().flex().flex_wrap().items_center().gap_1()
+                    .child(div().w(px(230.)).max_w_full().child(ui.name_input.clone()))
+                    .child(button("tr-name", "Apply name", ACCENT).on_click(cx.listener(move |this, _, _, cx| this.terrain_rename(reviewed, cx)))))
+                .child(div().text_xs().text_color(rgb(color)).child(destination))
+                .child(div().text_xs().text_color(rgb(MUTED)).child(format!("New assets in {}", build_asset_folder(&stem))))
                 .child(build_row)
                 .when_some(ui.status.clone(), |d, (ok, m)| d.child(div().text_xs().text_color(rgb(if ok { OK } else { ERR })).child(m))))
     }
@@ -610,6 +1077,77 @@ impl StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn active_build_rejects_a_different_scene_path_handle_or_editor_epoch() {
+        let reviewed = json!({
+            "editorEpoch": "session",
+            "activeScene": {"path": "Assets/Meadow.unity", "handle": "12"},
+        });
+        let scene = ActiveTerrainScene::parse(&reviewed).unwrap();
+        assert!(scene.verify(&reviewed).is_ok());
+        for (path, handle, epoch) in [
+            ("Assets/Elsewhere.unity", "12", "session"),
+            ("Assets/Meadow.unity", "13", "session"),
+            ("Assets/Meadow.unity", "12", "reconnected"),
+        ] {
+            assert!(scene.verify(&json!({
+                "editorEpoch": epoch, "activeScene": {"path": path, "handle": handle},
+            })).is_err());
+        }
+        assert!(scene.verify(&json!({"editorEpoch": "session", "activeScene": null})).is_err());
+    }
+
+    #[test]
+    fn new_build_rejects_existing_scene_and_assets_before_export() {
+        let root = tempfile::tempdir().unwrap();
+        let scene = build_scene_path("Meadow");
+        let assets = build_asset_folder("Meadow");
+        require_new_destination(root.path(), "Meadow", Some(&scene)).unwrap();
+        let existing_scene = root.path().join(&scene);
+        std::fs::create_dir_all(existing_scene.parent().unwrap()).unwrap();
+        std::fs::write(&existing_scene, b"existing scene").unwrap();
+        assert!(require_new_destination(root.path(), "Meadow", Some(&scene)).is_err());
+        assert_eq!(std::fs::read(&existing_scene).unwrap(), b"existing scene");
+        require_new_destination(root.path(), "Meadow", None).unwrap();
+        let orphan_meta = root.path().join(format!("{assets}.meta"));
+        std::fs::create_dir_all(orphan_meta.parent().unwrap()).unwrap();
+        std::fs::write(&orphan_meta, b"existing GUID").unwrap();
+        assert!(require_new_destination(root.path(), "Meadow", None).is_err());
+        assert_eq!(std::fs::read(orphan_meta).unwrap(), b"existing GUID");
+        require_new_destination(root.path(), "MeadowV2", Some(&build_scene_path("MeadowV2"))).unwrap();
+        assert!(!root.path().join("Design").exists());
+    }
+
+    #[test]
+    fn texture_picker_ignores_superseded_searches_and_consumes_each_pick_once() {
+        let mut picker = TexturePicker::Searching { layer: 1, request: 2 };
+        picker.finish_search(1, Err("old failure".into()));
+        assert!(matches!(picker, TexturePicker::Searching { layer: 1, request: 2 }));
+        let hit = LibraryHit {
+            source: Source::Local,
+            id: "grass".into(),
+            name: "Grass".into(),
+            asset_type: AssetType::Texture,
+            tags: vec![],
+            authors: vec![],
+            license: "CC0".into(),
+            url: "grass.png".into(),
+            thumbnail: None,
+            score: 1.0,
+            details: json!(null),
+        };
+        picker.finish_search(2, Ok(vec![hit]));
+        assert!(picker.begin_import(1, 0).is_none());
+        assert!(picker.begin_import(2, 1).is_none());
+        assert_eq!(picker.begin_import(2, 0).unwrap().id, "grass");
+        assert!(picker.begin_import(2, 0).is_none());
+        assert_eq!(picker.finish_import(1), None);
+        assert_eq!(picker.finish_import(2), Some(1));
+        assert_eq!(picker.finish_import(2), None);
+        picker.finish_search(2, Ok(vec![]));
+        assert!(matches!(picker, TexturePicker::Idle));
+    }
 
     #[test]
     fn sliders_round_trip_and_preview_spec() {
@@ -631,8 +1169,9 @@ mod tests {
     fn preview_renders_off_thread_data() {
         let mut s = terrain::preset("island").unwrap();
         s.resolution = 129;
-        let (v, rgba) = render_view(s).unwrap();
-        assert!(rgba.width() > 0 && rgba.height() > 0);
+        let (v, [ground, overlays]) = render_view(s).unwrap();
+        assert!(ground.width() > 0 && ground.height() > 0);
+        assert_eq!(ground.dimensions(), overlays.dimensions());
         assert_eq!(v.preview_res, 129);
         assert_eq!(v.counts.len(), 3);
     }
