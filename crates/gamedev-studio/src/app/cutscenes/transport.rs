@@ -1041,7 +1041,6 @@ impl StudioApp {
                     }))
                     .child(t.seek_bar(cx)),
             )
-            .child(commands)
             .when_some(t.notice.clone(), |d, text| {
                 d.child(
                     div()
@@ -1050,6 +1049,7 @@ impl StudioApp {
                         .child(text),
                 )
             })
+            .child(commands)
     }
 }
 
