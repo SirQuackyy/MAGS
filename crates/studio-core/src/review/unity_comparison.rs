@@ -69,6 +69,11 @@ impl Snapshot {
     pub fn extension(&self) -> &str {
         &self.extension
     }
+
+    pub fn verify_current(&self, db: &Db, item: &ReviewItem, plan: &ImportPlan) -> Result<()> {
+        ensure!(self.key == prepare(db, item, plan)?.key, ReviewChanged);
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

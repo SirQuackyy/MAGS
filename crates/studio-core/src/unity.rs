@@ -528,7 +528,12 @@ impl UnityBridge {
     /// Batch mode **with** a graphics device (no `-nographics`) — for commands that render
     /// (golden-image captures). Needs a desktop session / GPU on the machine.
     pub async fn call_batch_graphics(&self, command: &str, args: Value, opts: &CallOptions) -> Result<BridgeResponse> {
-        self.call_batch_impl(command, args, opts, &[], &[], false).await
+        self.call_batch_graphics_env(command, args, opts, &[], &[]).await
+    }
+
+    /// Graphics batch with process-local environment and arguments for an isolated project.
+    pub async fn call_batch_graphics_env(&self, command: &str, args: Value, opts: &CallOptions, env: &[(String, String)], extra_args: &[&str]) -> Result<BridgeResponse> {
+        self.call_batch_impl(command, args, opts, env, extra_args, false).await
     }
 
     async fn call_batch_impl(&self, command: &str, args: Value, opts: &CallOptions, env: &[(String, String)], extra_args: &[&str], nographics: bool) -> Result<BridgeResponse> {

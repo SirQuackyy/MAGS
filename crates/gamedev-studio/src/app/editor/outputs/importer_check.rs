@@ -1,13 +1,55 @@
 //! Explicit, read-only Unity measurements beside the verified review preview.
 use super::*;
+use crate::app::editor::scratch_import::{self, Import, MipPreview};
 use studio_core::db::{Db, ReviewItem};
 use studio_core::engine::Studio;
 use studio_core::review::{forge::SCRATCH_EDITOR, unity_comparison as evidence, ImportPlan};
 
+#[derive(Clone, Copy)]
+enum Check {
+    Measure,
+    Mips,
+}
+
 #[derive(Default)]
 pub(super) struct State {
-    checking: bool,
+    checking: Option<Check>,
     error: Option<String>,
+    mips: Option<MipPair>,
+}
+
+impl State {
+    pub(super) fn clear(&mut self, cx: &mut Context<StudioApp>) {
+        if let Some(pair) = self.mips.take() {
+            for mip in pair.current.into_iter().flatten().chain(pair.proposed) {
+                cx.drop_image(mip.image, None);
+            }
+        }
+        *self = Self::default();
+    }
+}
+
+struct MipPair {
+    current: Option<Vec<MipPreview>>,
+    proposed: Vec<MipPreview>,
+    level: u32,
+}
+
+enum CheckResult {
+    Measured(evidence::Report),
+    Captured(MipPair),
+}
+
+impl MipPair {
+    fn adjacent(&self, direction: i32) -> Option<u32> {
+        let next = self.level.checked_add_signed(direction)?;
+        self.current
+            .iter()
+            .flatten()
+            .chain(&self.proposed)
+            .any(|frame| frame.level == next)
+            .then_some(next)
+    }
 }
 
 pub(super) fn saved(db: &Db, review: &ReviewItem, plan: &ImportPlan) -> Option<evidence::Report> {
@@ -24,27 +66,56 @@ async fn check(
     studio: Arc<Studio>,
     review: ReviewItem,
     plan: ImportPlan,
-) -> Result<evidence::Report> {
+    mode: Check,
+) -> Result<CheckResult> {
     let cfg = studio.config().unity;
     ensure!(cfg.allow_batch, "Local Unity batch checks are disabled.");
     let snapshot = evidence::prepare(&studio.db, &review, &plan)?;
+    let ext = snapshot.extension();
+    ensure!(
+        matches!(mode, Check::Measure) || ext == "png",
+        "Mips require an imported PNG"
+    );
     let current = match &snapshot.current {
-        Some(input) => Some(measure(input, snapshot.extension(), cfg.editor_path.clone()).await?),
+        Some(input) => Some(import(input, ext, cfg.editor_path.clone(), mode).await?),
         None => None,
     };
-    let proposed = measure(&snapshot.proposed, snapshot.extension(), cfg.editor_path).await?;
-    evidence::record(
+    let proposed = import(&snapshot.proposed, ext, cfg.editor_path, mode).await?;
+    if matches!(mode, Check::Mips) {
+        snapshot.verify_current(&studio.db, &review, &plan)?;
+        let level = current
+            .iter()
+            .flat_map(|side| &side.mips)
+            .chain(&proposed.mips)
+            .map(|frame| frame.level)
+            .min()
+            .context("Unity did not return any preview levels")?;
+        return Ok(CheckResult::Captured(MipPair {
+            current: current.map(|side| side.mips),
+            proposed: proposed.mips,
+            level,
+        }));
+    }
+    Ok(CheckResult::Measured(evidence::record(
         &studio.db,
         &review,
         &plan,
         &snapshot,
-        current.as_ref(),
-        &proposed,
-    )
+        current.as_ref().map(|side| &side.properties),
+        &proposed.properties,
+    )?))
 }
 
-async fn measure(input: &evidence::Input, ext: &str, editor: Option<PathBuf>) -> Result<Value> {
-    crate::app::editor::scratch_import::measure(
+async fn import(
+    input: &evidence::Input,
+    ext: &str,
+    editor: Option<PathBuf>,
+    mode: Check,
+) -> Result<Import> {
+    if matches!(mode, Check::Mips) {
+        return scratch_import::capture_mips(input, editor).await;
+    }
+    let properties = scratch_import::measure(
         &input.bytes,
         input.metadata.as_deref(),
         &input.resources,
@@ -52,7 +123,11 @@ async fn measure(input: &evidence::Input, ext: &str, editor: Option<PathBuf>) ->
         &input.sha256,
         editor,
     )
-    .await
+    .await?;
+    Ok(Import {
+        properties,
+        mips: Vec::new(),
+    })
 }
 
 fn summary(measurement: &evidence::Measurement) -> String {
@@ -156,7 +231,10 @@ fn budget_side(measurement: Option<&evidence::Measurement>, limit: u64) -> Div {
     match instance_triangles(&measurement.properties) {
         Some(count) => cell
             .when(count > limit, |cell| cell.text_color(rgb(WARN)))
-            .child(format!("{count} · {}", versions::triangle_margin(limit, count))),
+            .child(format!(
+                "{count} · {}",
+                versions::triangle_margin(limit, count)
+            )),
         None => cell.child(label("Recheck in Unity")),
     }
 }
@@ -166,18 +244,25 @@ fn imported_budget(report: &evidence::Report, limit: u64) -> Div {
         .gap_1()
         .child(label(format!("Instance triangles · source limit {limit}")).text_xs())
         .child(
-            row().items_start().gap_2()
+            row()
+                .items_start()
+                .gap_2()
                 .child(budget_side(report.current.as_ref(), limit))
                 .child(budget_side(Some(&report.proposed), limit)),
         )
 }
 
 fn linked_imports(report: &evidence::Report) -> Option<Div> {
-    let current = report.current.as_ref()
+    let current = report
+        .current
+        .as_ref()
         .and_then(|side| side.properties["linkedTextures"].as_object());
     let proposed = report.proposed.properties["linkedTextures"].as_object();
-    let names: std::collections::BTreeSet<_> = [current, proposed].into_iter()
-        .flatten().flat_map(|textures| textures.keys()).collect();
+    let names: std::collections::BTreeSet<_> = [current, proposed]
+        .into_iter()
+        .flatten()
+        .flat_map(|textures| textures.keys())
+        .collect();
     if names.is_empty() {
         return None;
     }
@@ -185,8 +270,13 @@ fn linked_imports(report: &evidence::Report) -> Option<Div> {
         let text = match texture {
             Some(value) if value["type"] == "Texture2D" => format!(
                 "{} × {} · {}",
-                value["width"], value["height"],
-                if value["bound"] == true { "Bound" } else { "Unbound" }
+                value["width"],
+                value["height"],
+                if value["bound"] == true {
+                    "Bound"
+                } else {
+                    "Unbound"
+                }
             ),
             Some(value) if value["type"] == "Cubemap" => "Cubemap".to_owned(),
             Some(_) => "Unavailable".to_owned(),
@@ -194,15 +284,107 @@ fn linked_imports(report: &evidence::Report) -> Option<Div> {
         };
         div().flex_1().min_w_0().text_xs().child(text)
     };
-    Some(col().gap_1()
-        .child(label("Linked texture import").text_xs())
-        .children(names.into_iter().map(|name| {
-            col().child(label(name.clone()).text_xs().truncate()).child(
-                row().items_start().gap_2()
-                    .child(side(current.and_then(|items| items.get(name))))
-                    .child(side(proposed.and_then(|items| items.get(name))))
-            )
-        })))
+    Some(
+        col()
+            .gap_1()
+            .child(label("Linked texture import").text_xs())
+            .children(names.into_iter().map(|name| {
+                col().child(label(name.clone()).text_xs().truncate()).child(
+                    row()
+                        .items_start()
+                        .gap_2()
+                        .child(side(current.and_then(|items| items.get(name))))
+                        .child(side(proposed.and_then(|items| items.get(name)))),
+                )
+            })),
+    )
+}
+
+fn mip_side(name: &str, frames: Option<&[MipPreview]>, level: u32) -> Div {
+    let side = col()
+        .flex_1()
+        .min_w_0()
+        .gap_1()
+        .child(label(name).text_xs());
+    let Some(frames) = frames else {
+        return side.child(label("No file at destination").text_xs());
+    };
+    let Some(frame) = frames.iter().find(|frame| frame.level == level) else {
+        return side.child(label("Level unavailable for this import").text_xs());
+    };
+    side.child(label(format!("{} × {} px", frame.width, frame.height)).text_xs())
+        .child(
+            div()
+                .h(px(132.))
+                .w_full()
+                .bg(rgb(0x111621))
+                .rounded_md()
+                .overflow_hidden()
+                .child(
+                    img(frame.image.clone())
+                        .w_full()
+                        .h_full()
+                        .object_fit(ObjectFit::Contain),
+                ),
+        )
+}
+
+fn mip_pair(
+    pair: &MipPair,
+    b: &Browser,
+    scope: &Option<OutputScope>,
+    cx: &Context<StudioApp>,
+) -> Div {
+    let mut controls = row().gap_2().flex_wrap();
+    let expected = pair.level;
+    for (direction, id, title) in [
+        (-1, "review-mip-previous", "Previous mip"),
+        (1, "review-mip-next", "Next mip"),
+    ] {
+        let next = pair.adjacent(direction);
+        let control = if let Some(next) = next {
+            inspect_control(tool(id, title, false), true).on_click(OutputScope::inspect(
+                scope,
+                b,
+                cx,
+                move |app, window, cx| {
+                    if !app.editor_unobstructed()
+                        || !window.is_window_active()
+                        || cx.active_window() != Some(window.window_handle())
+                    {
+                        return;
+                    }
+                    if let Some(pair) =
+                        app.editor
+                            .outputs
+                            .importer_check
+                            .mips
+                            .as_mut()
+                            .filter(|pair| {
+                                pair.level == expected && pair.adjacent(direction) == Some(next)
+                            })
+                    {
+                        pair.level = next;
+                        cx.notify();
+                    }
+                },
+            ))
+        } else {
+            row().id(id).h(px(25.)).px_2().child(label(title))
+        };
+        controls = controls.child(control);
+    }
+    col()
+        .gap_1()
+        .child(label(format!("Imported Unity mip {}", pair.level)).text_xs())
+        .child(controls)
+        .child(
+            row()
+                .items_start()
+                .gap_2()
+                .child(mip_side("Current", pair.current.as_deref(), pair.level))
+                .child(mip_side("Proposed", Some(&pair.proposed), pair.level)),
+        )
 }
 
 impl StudioApp {
@@ -248,7 +430,10 @@ impl StudioApp {
                 )
                 .children(
                     texture_formats(
-                        report.current.as_ref().and_then(|side| texture_details(&side.properties).1),
+                        report
+                            .current
+                            .as_ref()
+                            .and_then(|side| texture_details(&side.properties).1),
                         texture_details(&report.proposed.properties).1,
                     )
                     .into_iter()
@@ -265,9 +450,19 @@ impl StudioApp {
                     .text_xs(),
                 );
         }
-        if b.importer_check.checking {
+        let scope = OutputScope::capture(self);
+        if let Some(pair) = &b.importer_check.mips {
+            card = card.child(mip_pair(pair, b, &scope, cx));
+        }
+        if let Some(checking) = b.importer_check.checking {
             return Some(
-                card.child(label("Measuring the reviewed copies in isolated Unity…").text_xs()),
+                card.child(
+                    label(match checking {
+                        Check::Measure => "Measuring the reviewed copies in isolated Unity…",
+                        Check::Mips => "Capturing imported mip levels in isolated Unity…",
+                    })
+                    .text_xs(),
+                ),
             );
         }
         if let Some(error) = &b.importer_check.error {
@@ -279,30 +474,49 @@ impl StudioApp {
         if waiting || b.confirm || b.pending.is_some() || self.editor.lab.is_some() {
             return Some(card);
         }
-        let scope = OutputScope::capture(self);
         let selection = b.request.as_ref().map(Arc::downgrade)?;
-        let plan = comparison.plan.clone();
-        let review = review.clone();
-        Some(
-            card.child(
-                tool(
-                    "review-unity-import-check",
-                    if comparison.unity.is_some() {
-                        "Check again in Unity"
-                    } else {
-                        "Measure in Unity"
-                    },
-                    false,
-                )
-                .on_click(OutputScope::click(&scope, cx, move |s, window, cx| {
+        let action = |id, title, mode| {
+            let selection = selection.clone();
+            let plan = comparison.plan.clone();
+            let review = review.clone();
+            inspect_control(tool(id, title, false), true).on_click(OutputScope::inspect(
+                &scope,
+                b,
+                cx,
+                move |s, window, cx| {
                     if window.is_window_active()
                         && cx.active_window() == Some(window.window_handle())
                     {
-                        s.start_review_import_check(&selection, &review, &plan, cx);
+                        s.start_review_import_check(&selection, &review, &plan, mode, cx);
                     }
-                })),
-            ),
-        )
+                },
+            ))
+        };
+        let mut actions = row().gap_2().flex_wrap().child(action(
+            "review-unity-import-check",
+            if comparison.unity.is_some() {
+                "Check again in Unity"
+            } else {
+                "Measure in Unity"
+            },
+            Check::Measure,
+        ));
+        if comparison.plan.files.first().is_some_and(|file| {
+            Path::new(&file.destination)
+                .extension()
+                .is_some_and(|ext| ext == "png")
+        }) {
+            actions = actions.child(action(
+                "review-unity-import-mips",
+                if b.importer_check.mips.is_some() {
+                    "Recapture Unity mips"
+                } else {
+                    "Capture Unity mips"
+                },
+                Check::Mips,
+            ));
+        }
+        Some(card.child(actions))
     }
 
     fn start_review_import_check(
@@ -310,6 +524,7 @@ impl StudioApp {
         selection: &std::sync::Weak<()>,
         review: &ReviewItem,
         plan: &ImportPlan,
+        mode: Check,
         cx: &mut Context<Self>,
     ) {
         let Some(scope) = OutputScope::capture(self) else {
@@ -326,7 +541,7 @@ impl StudioApp {
             return;
         }
         let b = &mut self.editor.outputs;
-        if b.importer_check.checking
+        if b.importer_check.checking.is_some()
             || b.loading
             || b.confirm
             || b.pending.is_some()
@@ -342,14 +557,14 @@ impl StudioApp {
         {
             return;
         }
-        b.importer_check.checking = true;
-        b.importer_check.error = None;
+        b.importer_check.clear(cx);
+        b.importer_check.checking = Some(mode);
         let selection = selection.clone();
         let plan = plan.clone();
         let task = self
             .backend
             .rt
-            .spawn(check(studio, review.clone(), plan.clone()));
+            .spawn(check(studio, review.clone(), plan.clone(), mode));
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |s, cx| {
@@ -360,20 +575,26 @@ impl StudioApp {
                 if !b.request.as_ref().is_some_and(|k| selection.ptr_eq(&Arc::downgrade(k))) {
                     return;
                 }
-                b.importer_check.checking = false;
+                b.importer_check.checking = None;
                 if let Some(comparison) = b.loaded.as_mut().and_then(|d| d.comparison.as_mut())
                     .filter(|c| c.plan == plan)
                 {
                     match result {
-                        Ok(Ok(report)) => comparison.unity = Some(report),
+                        Ok(Ok(CheckResult::Measured(report))) => comparison.unity = Some(report),
+                        Ok(Ok(CheckResult::Captured(mips))) => b.importer_check.mips = Some(mips),
                         Ok(Err(error)) => {
-                            comparison.unity = None;
+                            if matches!(mode, Check::Measure) || error.is::<evidence::ReviewChanged>() {
+                                comparison.unity = None;
+                            }
                             b.importer_check.error = Some(
                                 if error.is::<evidence::ReviewChanged>() {
                                     "The review or its importer changed. Refresh Review."
                                 } else {
-                                    tracing::warn!(%error, "Unity review import measurement failed");
-                                    "Unity could not measure this submission. Check the Studio log."
+                                    tracing::warn!(%error, "Unity review import check failed");
+                                    match mode {
+                                        Check::Measure => "Unity could not measure this submission. Check the Studio log.",
+                                        Check::Mips => "Unity could not capture exact mip levels for this submission. Check the Studio log.",
+                                    }
                                 }.into()
                             );
                         }
@@ -405,7 +626,10 @@ mod tests {
             (Some("7 mip levels".into()), Some("RGBA_DXT5_UNorm"))
         );
         let base_only = json!({"type":"Texture2D","mipLevels":1});
-        assert_eq!(texture_details(&base_only), (Some("1 mip level".into()), None));
+        assert_eq!(
+            texture_details(&base_only),
+            (Some("1 mip level".into()), None)
+        );
 
         let mesh = json!({"type":"GameObject","mipLevels":7,"graphicsFormat":"RGBA_DXT5_UNorm"});
         assert_eq!(texture_details(&mesh), (None, None));
@@ -436,7 +660,10 @@ mod tests {
         });
         assert_eq!(instance_triangles(&props), Some(360));
         assert_eq!(versions::triangle_margin(300, 360), "60 over");
-        props.as_object_mut().unwrap().remove("importedInstanceTriangles");
+        props
+            .as_object_mut()
+            .unwrap()
+            .remove("importedInstanceTriangles");
         assert_eq!(instance_triangles(&props), None);
         props["meshes"] = json!(1);
         assert_eq!(instance_triangles(&props), Some(120));

@@ -171,7 +171,34 @@ namespace Studio.AgentBridge
             result["importer"] = importer.GetType().FullName;
             result["package"] = package?.name;
             result["packageVersion"] = package?.version;
+            if (args["mipPreview"]?.Type == JTokenType.Boolean && (bool)args["mipPreview"])
+            {
+                if (ext != ".png" || !(AssetDatabase.LoadMainAssetAtPath(path) is Texture2D))
+                    throw new CliException("An imported PNG Texture2D is required for the mip preview.");
+                return CliAsync.Start<ForgeTextureMipJob>(new JObject { ["receipt"] = result });
+            }
             return result;
+        }
+
+        internal static Texture2D CheckScratchMipIdentity(JObject args, JObject receipt)
+        {
+            const string path = "Assets/_Project/forge/Candidate.png";
+            if (!Application.isBatchMode || (string)receipt["path"] != path ||
+                (string)receipt["token"] != BatchEntry.GetArg("-magsForgeScratch") ||
+                (string)receipt["token"] != (string)args["token"] ||
+                (string)receipt["sha256"] != (string)args["sha256"])
+                throw new CliException("The scratch mip capture no longer matches its request.");
+            CheckLocal(path);
+            CheckLocal(path + ".meta");
+            if (Hash(path) != (string)receipt["sha256"] ||
+                Hash(path + ".meta") != (string)receipt["metadata"] ||
+                GuidAt(path) != (string)receipt["guid"] ||
+                !(AssetDatabase.LoadMainAssetAtPath(path) is Texture2D texture) ||
+                texture.width != (int)receipt["width"] || texture.height != (int)receipt["height"] ||
+                texture.mipmapCount != (int)receipt["mipLevels"] ||
+                texture.graphicsFormat.ToString() != (string)receipt["graphicsFormat"])
+                throw new CliException("The imported texture changed while capturing mip levels.");
+            return texture;
         }
 
         static JObject CheckScratchResources(string candidate, JObject resources)

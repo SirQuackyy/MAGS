@@ -793,7 +793,7 @@ impl Browser {
         self.atlas = Default::default();
         self.sheet_install = Default::default();
         self.report = Default::default();
-        self.importer_check = Default::default();
+        self.importer_check.clear(cx);
         self.picked = None;
         self.probe = None;
         if let Some(viewer) = self.viewer.take() {
