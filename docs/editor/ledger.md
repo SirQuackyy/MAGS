@@ -4519,3 +4519,11 @@ Product `12b56b7d79d61d34c12bc73f208f577c38506fca` adds a read-only report to co
 - The ad hoc signed candidate pins the exact source diff at `b47ef6223575cc186d9f2d1092097198e29ba2cacd80f4274e05e87cebf3ae8d`. All 1,172 locked release desktop tests passed. Both shells at three sizes passed all 396 GPUI paints.
 - In a disposable Workflow seeded with the exact two local role audit responses from P403, window-targeted native input opened Activity and both reports in the signed macOS candidate. Current showed a failure at 2,048 px against the 1,024 px limit. Proposed showed a pass at 512 px. The labeled offline Scene stayed visible. The SQLite integrity check passed, and Git head, tracked status, 583 fixture files, and history, review and usage records matched. The initial foreground-only replay had stopped at a macOS SecurityAgent focus change.
 - Evidence in `pass100/saved-mesh-audit-p404/{payload.json,all-desktop.log,paint.log,verified.json,preview-current.png,preview-proposed.png}`. The checklist remains 133 of 175. UV and joint-selection overlays remain open.
+
+### Identify changed dependencies before approving a model · P405
+
+Product `fcbafb0e5d75b9a512ebc8e61b63fe1deceb5e9a` distinguishes shared dependencies whose bytes changed from shared dependencies whose bytes match. The summary counts verified references. Same-size changes still compare by digest.
+
+- In the signed macOS app, pointer input switched both lantern versions and scrolled the Review Inspector beside Scene. The shared `Lantern.bin` showed matching content and `Lantern.png` showed changed content. The offline Scene and the pending decision remained visible. All six source files retained their hashes, both worktrees were clean and the review stayed at pending revision 1.
+- All 1,173 locked release desktop tests and 396 GPUI paints passed. The earlier native attempt overlapped the paint test and lost window focus. The sequential replay used guarded native scrolling after window-targeted navigation. It passed on the exact signed build from source diff `6b1a37b7b68a427ff4803ced041428cc10f678fa952d3dff009da3a767cb1c08`.
+- Evidence in `pass100/model-link-change-p405/{verified.json,all-desktop.log,paint.log,scene-linked.png,final-replay.log}`. Coverage remains 133 of 175. Continue with Current-only dependencies in the exact role checkout.
