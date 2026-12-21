@@ -407,8 +407,9 @@ impl StudioApp {
             .rounded_md()
             .bg(rgb(0x202838))
             .child(label("Unity import comparison").text_xs());
-        if let Some(report) = &comparison.unity {
-            card = card
+        let measurements = comparison.unity.as_ref().map(|report| {
+            col()
+                .gap_1()
                 .child(
                     row()
                         .items_start()
@@ -448,8 +449,8 @@ impl StudioApp {
                         "Isolated Unity {SCRATCH_EDITOR} · project settings can differ"
                     ))
                     .text_xs(),
-                );
-        }
+                )
+        });
         let scope = OutputScope::capture(self);
         if let Some(pair) = &b.importer_check.mips {
             card = card.child(mip_pair(pair, b, &scope, cx));
@@ -462,17 +463,21 @@ impl StudioApp {
                         Check::Mips => "Capturing imported mip levels in isolated Unity…",
                     })
                     .text_xs(),
-                ),
+                )
+                .children(measurements),
             );
         }
         if let Some(error) = &b.importer_check.error {
             card = card.child(div().text_xs().text_color(rgb(WARN)).child(error.clone()));
         }
         if !can_check {
-            return Some(card.child(label("Local Unity batch checks are disabled.").text_xs()));
+            return Some(
+                card.child(label("Local Unity batch checks are disabled.").text_xs())
+                    .children(measurements),
+            );
         }
         if waiting || b.confirm || b.pending.is_some() || self.editor.lab.is_some() {
-            return Some(card);
+            return Some(card.children(measurements));
         }
         let selection = b.request.as_ref().map(Arc::downgrade)?;
         let action = |id, title, mode| {
@@ -492,15 +497,7 @@ impl StudioApp {
                 },
             ))
         };
-        let mut actions = row().gap_2().flex_wrap().child(action(
-            "review-unity-import-check",
-            if comparison.unity.is_some() {
-                "Check again in Unity"
-            } else {
-                "Measure in Unity"
-            },
-            Check::Measure,
-        ));
+        let mut actions = row().gap_2().flex_wrap();
         if comparison.plan.files.first().is_some_and(|file| {
             Path::new(&file.destination)
                 .extension()
@@ -516,7 +513,16 @@ impl StudioApp {
                 Check::Mips,
             ));
         }
-        Some(card.child(actions))
+        let actions = actions.child(action(
+            "review-unity-import-check",
+            if comparison.unity.is_some() {
+                "Check again in Unity"
+            } else {
+                "Measure in Unity"
+            },
+            Check::Measure,
+        ));
+        Some(card.child(actions).children(measurements))
     }
 
     fn start_review_import_check(
