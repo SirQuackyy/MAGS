@@ -78,7 +78,7 @@ Start from time box or prototype. Keep scope board and playable milestones in vi
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
-| `jam_status` | Time remaining, scope and milestone board → Backlog or Playtests |
+| `jam_status` | Saved time remaining, targets and milestone deadlines beside Scene → Game Jam or the same Workflow event. [P415](ledger.md#review-the-recorded-game-jam-schedule-beside-scene--p415) verified direct role execution and signed Mac input into a saved report, out to Game Jam and back. Scope cuts and the Playtests handoff remain open. |
 
 ### World
 
