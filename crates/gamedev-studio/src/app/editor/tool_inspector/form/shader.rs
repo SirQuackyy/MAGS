@@ -1,7 +1,10 @@
 //! Explicit Materials rendering in the attached Unity Editor.
 use super::*;
 use crate::app::editor::outputs::shader::Status;
-use studio_core::{editor_session::EditorSession, tool_preview::Asset};
+use studio_core::{
+    editor_session::{EditorSession, ShaderCapture},
+    tool_preview::Asset,
+};
 
 #[derive(Default)]
 pub(super) struct Draft {
@@ -22,6 +25,34 @@ struct Render {
 }
 
 impl Render {
+    fn from_capture(
+        capture: ShaderCapture,
+        peer: &Peer,
+        args: Value,
+        target: Option<&SceneTarget>,
+    ) -> Self {
+        let status = capture
+            .diagnostics
+            .as_ref()
+            .and_then(|report| Status::read(report, peer.epoch.as_deref()?));
+        Self {
+            asset: capture.asset,
+            status,
+            peer: peer.clone(),
+            args,
+            scene_mesh: capture.scene_mesh,
+            scene_name: target.map(|target| format!("Assigned material · {}", target.name)),
+        }
+    }
+
+    fn review_item(&self) -> (Asset, String, Option<Status>) {
+        (
+            self.asset.clone(),
+            self.source().to_owned(),
+            self.status.clone(),
+        )
+    }
+
     fn source(&self) -> &str {
         if self.args["useCurrent"] == true {
             self.scene_name.as_deref().unwrap_or("Assigned material")
@@ -52,6 +83,33 @@ fn same_scene_mesh(a: Option<&Value>, b: Option<&Value>) -> bool {
 struct SceneTarget {
     request: Value,
     name: String,
+}
+
+#[derive(Clone, Copy)]
+enum CaptureMode {
+    Candidate,
+    Assigned,
+    Compare,
+}
+
+impl CaptureMode {
+    fn requests(
+        self,
+        mut args: Value,
+        target: Option<&SceneTarget>,
+    ) -> Option<(Value, Option<Value>)> {
+        let Some(target) = target else {
+            return matches!(self, Self::Candidate).then_some((args, None));
+        };
+        args["sceneMesh"] = target.request.clone();
+        args["useCurrent"] = json!(matches!(self, Self::Assigned | Self::Compare));
+        let candidate = matches!(self, Self::Compare).then(|| {
+            let mut candidate = args.clone();
+            candidate["useCurrent"] = json!(false);
+            candidate
+        });
+        Some((args, candidate))
+    }
 }
 
 fn scene_target(state: &Value) -> Option<SceneTarget> {
@@ -171,7 +229,7 @@ impl Form {
         } else if let (Some(editor), Ok(expected)) = (editor, payload) {
             let action = |id: &'static str,
                           title: &'static str,
-                          mode,
+                          mode: CaptureMode,
                           target: Option<SceneTarget>,
                           cx: &mut Context<StudioApp>| {
                 let key = Arc::downgrade(&self.key);
@@ -197,28 +255,28 @@ impl Form {
                     },
                 ))
             };
-            controls = controls.child(action(
-                "form-shader-render",
-                "Render in Unity",
-                false,
-                None::<SceneTarget>,
-                cx,
-            ));
             if editor.shader_scene_mesh {
                 if let Some(target) = scene_target(&app.editor.state) {
                     controls = controls
                         .child(label(format!("Scene mesh · {}", target.name)).truncate())
                         .child(action(
+                            "form-shader-scene-compare",
+                            "Compare assigned and candidate",
+                            CaptureMode::Compare,
+                            Some(target.clone()),
+                            cx,
+                        ))
+                        .child(action(
                             "form-shader-render-current",
                             "Render assigned material",
-                            true,
+                            CaptureMode::Assigned,
                             Some(target.clone()),
                             cx,
                         ))
                         .child(action(
                             "form-shader-render-on-scene",
                             "Render candidate on Scene mesh",
-                            false,
+                            CaptureMode::Candidate,
                             Some(target),
                             cx,
                         ))
@@ -229,6 +287,13 @@ impl Form {
                     ));
                 }
             }
+            controls = controls.child(action(
+                "form-shader-render",
+                "Render in Unity",
+                CaptureMode::Candidate,
+                None::<SceneTarget>,
+                cx,
+            ));
         }
         if let Some(error) = &self.shader.error {
             controls = controls.child(label(error.clone()).text_color(rgb(WARN)));
@@ -278,16 +343,8 @@ impl Form {
                             })
                         {
                             app.inspect_shader_pair(
-                                (
-                                    baseline.asset.clone(),
-                                    baseline.source().to_owned(),
-                                    baseline.status.clone(),
-                                ),
-                                (
-                                    render.asset.clone(),
-                                    render.source().to_owned(),
-                                    render.status.clone(),
-                                ),
+                                baseline.review_item(),
+                                render.review_item(),
                                 cx,
                             );
                         }
@@ -330,7 +387,7 @@ impl Form {
         shown: &Peer,
         expected: &str,
         target: Option<&SceneTarget>,
-        use_current: bool,
+        mode: CaptureMode,
         cx: &mut Context<StudioApp>,
     ) -> bool {
         if app.editor.shader_pending
@@ -345,15 +402,14 @@ impl Form {
         {
             return false;
         }
-        let (Ok(mut args), Some(epoch)) =
+        let (Ok(args), Some(epoch)) =
             (serde_json::from_str::<Value>(expected), shown.epoch.clone())
         else {
             return false;
         };
-        if let Some(target) = target {
-            args["sceneMesh"] = target.request.clone();
-            args["useCurrent"] = json!(use_current);
-        }
+        let Some((args, candidate_args)) = mode.requests(args, target) else {
+            return false;
+        };
 
         app.editor.shader_pending = true;
         if let Some(form) = &mut app.editor.tool_form {
@@ -364,8 +420,16 @@ impl Form {
         let root = shown.project.clone();
         let pid = shown.pid;
         let request = args.clone();
+        let candidate_request = candidate_args.clone();
         let pending = app.backend.rt.spawn(async move {
-            EditorSession::render_shader_preview(&root, pid, &epoch, request).await
+            let first = EditorSession::render_shader_preview(&root, pid, &epoch, request).await?;
+            let second = match candidate_request {
+                Some(request) => {
+                    Some(EditorSession::render_shader_preview(&root, pid, &epoch, request).await?)
+                }
+                None => None,
+            };
+            Ok::<_, anyhow::Error>((first, second))
         });
         let key = key.clone();
         let shown = shown.clone();
@@ -396,18 +460,23 @@ impl Form {
                     return;
                 }
                 match result {
-                    Ok(Ok(capture)) => {
-                        let status = capture.diagnostics.as_ref()
-                            .and_then(|report| Status::read(report, shown.epoch.as_deref()?));
-                        form.shader.result = Some(Render {
-                            asset: capture.asset.clone(),
-                            status: status.clone(),
-                            peer: shown,
-                            args,
-                            scene_mesh: capture.scene_mesh,
-                            scene_name: target.map(|target| format!("Assigned material · {}", target.name)),
-                        });
-                        app.inspect_shader_render(capture.asset, status, cx);
+                    Ok(Ok((first, second))) => {
+                        let first = Render::from_capture(first, &shown, args, target.as_ref());
+                        if let Some((second, candidate_args)) = second.zip(candidate_args) {
+                            let second = Render::from_capture(second, &shown, candidate_args, target.as_ref());
+                            if !first.against(&second) {
+                                form.shader.error = Some("The selected Scene mesh changed between captures. Compare it again.".into());
+                                return;
+                            }
+                            let pair = (first.review_item(), second.review_item());
+                            form.shader.baseline = Some(first);
+                            form.shader.result = Some(second);
+                            app.inspect_shader_pair(pair.0, pair.1, cx);
+                        } else {
+                            let item = first.review_item();
+                            form.shader.result = Some(first);
+                            app.inspect_shader_render(item.0, item.2, cx);
+                        }
                     }
                     Ok(Err(error)) => {
                         tracing::warn!(error = %error, "Materials shader preview failed");
@@ -492,6 +561,31 @@ mod tests {
         let selected = json!({"sceneMesh":{"id":"target"},"mesh":"quad","rotation":42});
         assert_eq!(rig(&selected), rig(&json!({"sceneMesh":{"id":"target"}})));
         assert_ne!(rig(&selected), rig(&json!({"mesh":"sphere"})));
+    }
+
+    #[test]
+    fn direct_wipe_requests_hold_the_exact_target_revision_and_rig() {
+        let target = SceneTarget {
+            request: json!({"id":"lantern","scene":"Assets/Workshop.unity","revision":14}),
+            name: "Lantern".to_owned(),
+        };
+        let inputs = json!({"material":"Assets/Gold.mat","size":512,"lightAngle":[42,-27]});
+        let (mut assigned, candidate) = CaptureMode::Compare
+            .requests(inputs.clone(), Some(&target))
+            .unwrap();
+        let candidate = candidate.unwrap();
+        assert_eq!(assigned["sceneMesh"], target.request);
+        assert_eq!(assigned["useCurrent"], true);
+        assert_eq!(candidate["useCurrent"], false);
+        assigned["useCurrent"] = json!(false);
+        assert_eq!(assigned, candidate);
+        assert!(CaptureMode::Compare
+            .requests(inputs.clone(), None)
+            .is_none());
+        assert_eq!(
+            CaptureMode::Candidate.requests(inputs.clone(), None),
+            Some((inputs, None))
+        );
     }
 
     #[test]
