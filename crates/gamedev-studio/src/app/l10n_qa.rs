@@ -25,6 +25,7 @@ pub struct L10nQaUi {
     picked: BTreeSet<String>,
     last: Option<String>,
     dock_selection: Option<CaptureSelection>,
+    dock_canvas_index: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,7 +143,13 @@ fn capture_path(root: &Path, run: &QaRun, screen: &str, locale: &str, resolution
     (path.starts_with(shots) && path.is_file()).then_some(path)
 }
 
-fn capture_pane(title: String, path: Option<PathBuf>, res: &str, issues: &[&Issue]) -> Div {
+fn capture_pane(
+    title: String,
+    path: Option<PathBuf>,
+    res: &str,
+    issues: &[&Issue],
+    selected_rect: Option<[f32; 4]>,
+) -> Div {
     let (w, h) = res_dims(res);
     let display_height = SHOT_W * h / w;
     let mut frame = div().relative().w_full().aspect_ratio(w / h)
@@ -156,6 +163,12 @@ fn capture_pane(title: String, path: Option<PathBuf>, res: &str, issues: &[&Issu
                     .w(relative(width / SHOT_W)).h(relative(height / display_height))
                     .border_2().border_color(rgb(kind_color(issue.kind))));
             }
+        }
+        if let Some([x, y, width, height]) = selected_rect.and_then(|rect| overlay_box(rect, res)) {
+            frame = frame.child(div().absolute()
+                .left(relative(x / SHOT_W)).top(relative(y / display_height))
+                .w(relative(width / SHOT_W)).h(relative(height / display_height))
+                .border_2().border_color(rgb(ACCENT)));
         }
     } else {
         frame = frame.child(div().p_2().text_xs().text_color(rgb(MUTED))
@@ -243,6 +256,7 @@ impl StudioApp {
                                 == Some((expected.0.as_str(), expected.1.as_str(), expected.2.as_str()))
                         {
                             ui.dock_selection = Some(next);
+                            ui.dock_canvas_index = 0;
                             cx.notify();
                         }
                     },
@@ -256,9 +270,51 @@ impl StudioApp {
         let root = &owner.paths.root;
         let source = capture_path(root, run, screen, &run.source_locale, resolution);
         let localized = capture_path(root, run, screen, locale, resolution);
-        panel
-            .child(capture_pane(format!("Source · {}", run.source_locale), source, resolution, &[]).w_full())
-            .child(capture_pane(format!("{locale} · {} findings", issues.len()), localized, resolution, &issues).w_full())
+        let layouts: Vec<_> = run.canvas_text_layouts.iter().filter(|layout| {
+            localized.is_some() && run.mode == Mode::Unity
+                && layout.screen == screen && layout.locale == locale && layout.resolution == resolution
+        }).collect();
+        let index = ui.dock_canvas_index;
+        let layout = layouts.get(index);
+        panel = panel.child(capture_pane(format!("Source · {}", run.source_locale), source, resolution, &[], None).w_full());
+        if let Some(layout) = layout {
+            let mut controls = div().flex().flex_wrap().items_center().gap_1()
+                .child(chip(format!("Canvas text {} of {}", index + 1, layouts.len()), ACCENT));
+            for (label, step) in [("Previous text", -1), ("Next text", 1)] {
+                let Some(next) = index.checked_add_signed(step).filter(|next| *next < layouts.len()) else {
+                    continue;
+                };
+                let item_scope = scope.clone();
+                let owner = owner_ref.clone();
+                let run_id = run.id.clone();
+                let id = SharedString::from(format!("dock-l10n-qa-canvas-{step}"));
+                controls = controls.child(button(id, label, ACCENT).on_click(cx.listener(move |app, _, w, cx| {
+                    if !item_scope.current(app, w, cx) {
+                        return;
+                    }
+                    let ui = &mut app.l10n_qa_ui;
+                    if ui.dock_canvas_index == index && ui.dock_selection == previous
+                        && ui.owner.as_ref().is_some_and(|current| current.ptr_eq(&owner))
+                        && ui.run.as_ref().is_some_and(|current| current.id == run_id)
+                    {
+                        ui.dock_canvas_index = next;
+                        cx.notify();
+                    }
+                })));
+            }
+            let font = if layout.font.is_empty() { "Font unavailable" } else { &layout.font };
+            let unit = if layout.rendered_lines == 1 { "line" } else { "lines" };
+            panel = panel.child(div().flex().flex_col().gap_1().text_xs()
+                .child(controls)
+                .child(layout.element.clone())
+                .child(format!("{font} · {} rendered {unit}", layout.rendered_lines))
+                .child(div().text_color(rgb(MUTED)).child("Check the capture and findings for clipped text.")));
+        } else if selected_screen.kind == ScreenKind::Scene {
+            panel = panel.child(div().text_xs().text_color(rgb(MUTED))
+                .child("No Canvas font or line measurements for this capture."));
+        }
+        panel.child(capture_pane(format!("{locale} · {} findings", issues.len()),
+            localized, resolution, &issues, layout.map(|layout| layout.rect)).w_full())
     }
 
     fn refresh_l10n_qa(&mut self, force: bool) {
@@ -283,6 +339,7 @@ impl StudioApp {
             ui.resolution = None;
             ui.picked.clear();
             ui.dock_selection = None;
+            ui.dock_canvas_index = 0;
         }
         ui.run = run;
     }
@@ -303,6 +360,7 @@ impl StudioApp {
             app.l10n_qa_ui.resolution = None;
             app.l10n_qa_ui.picked.clear();
             app.l10n_qa_ui.dock_selection = None;
+            app.l10n_qa_ui.dock_canvas_index = 0;
             // A successful Editor capture completes after returning to Edit Mode.
             // Reattach the preview through the usual read-only handshake once.
             if let Some(origin) = preview.filter(|_| run.mode == Mode::Unity) {
@@ -510,8 +568,8 @@ impl StudioApp {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         out = out.child(div().flex().gap_2()
-            .child(capture_pane(format!("{title} · source ({})", run.source_locale), source, res, &[]).flex_1())
-            .child(capture_pane(format!("{locale} · {res} · {} issue(s)", issues.len()), localized, res, &issues).flex_1()));
+            .child(capture_pane(format!("{title} · source ({})", run.source_locale), source, res, &[], None).flex_1())
+            .child(capture_pane(format!("{locale} · {res} · {} issue(s)", issues.len()), localized, res, &issues, None).flex_1()));
         if issues.is_empty() {
             let (message, color) = if has_localized {
                 ("No findings at this resolution.", OK)

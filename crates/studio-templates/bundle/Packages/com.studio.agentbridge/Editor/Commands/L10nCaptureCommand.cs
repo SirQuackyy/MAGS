@@ -609,6 +609,12 @@ namespace Studio.AgentBridge
                     ["font"] = font is UnityEngine.Object fo && fo != null ? fo.name : "",
                     ["missing"] = L10nCaptureCommand.MissingGlyphs(font, text),
                 };
+                object layout = L10nCaptureCommand.Prop(c, isTmp ? "textInfo" : "cachedTextGenerator");
+                object lines = isTmp
+                    ? layout?.GetType().GetField("lineCount", BindingFlags.Public | BindingFlags.Instance)?.GetValue(layout)
+                    : L10nCaptureCommand.Prop(layout, "lineCount");
+                if (lines is int lineCount && lineCount > 0)
+                    e["renderedLines"] = lineCount;
                 if (isTmp) e["rtlSupport"] = L10nCaptureCommand.Prop(c, "isRightToLeftText") is bool rtl && rtl;
                 if (s_sceneSources != null && s_sceneSources.TryGetValue(c, out string src)) e["sourceText"] = src;
                 elements.Add(e);

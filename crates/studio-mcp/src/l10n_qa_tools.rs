@@ -174,6 +174,7 @@ mod tests {
             screens: vec![l10n_qa::Screen { path: "Assets/_Project/UI/Menu.uxml".into(), kind: l10n_qa::ScreenKind::Uxml, title: "Menu".into() }],
             shots: vec![l10n_qa::Shot { screen: "Assets/_Project/UI/Menu.uxml".into(), locale: "de".into(), resolution: "1920x1080".into(), png: shot.into() }],
             issues: l10n_qa::analyze(&cap, 1.0),
+            canvas_text_layouts: vec![],
             untranslated: Default::default(),
             warnings: vec![],
         };

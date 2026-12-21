@@ -303,6 +303,8 @@ pub struct ElementMetric {
     /// Shown with an ellipsis (text-overflow: ellipsis / TMP Ellipsis) because it did not fit.
     pub elided: bool,
     pub font: String,
+    /// Line count reported by the Canvas text renderer at capture time.
+    pub rendered_lines: Option<u32>,
     /// Characters the element's font (and its fallbacks) cannot draw.
     pub missing: Vec<String>,
     /// `Some(true)` when the text component shapes right-to-left text (TMP isRightToLeftText).
@@ -493,10 +495,47 @@ pub struct QaRun {
     pub screens: Vec<Screen>,
     pub shots: Vec<Shot>,
     pub issues: Vec<Issue>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub canvas_text_layouts: Vec<CanvasTextLayout>,
     /// Locale → source strings without a translation (shown as source text on screen).
     #[serde(default)]
     pub untranslated: BTreeMap<String, usize>,
     pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CanvasTextLayout {
+    pub screen: String,
+    pub locale: String,
+    pub resolution: String,
+    pub element: String,
+    pub rect: [f32; 4],
+    pub font: String,
+    pub rendered_lines: u32,
+}
+
+fn captured_canvas_layouts(capture: &CaptureResult, screens: &[Screen]) -> Vec<CanvasTextLayout> {
+    let scenes: BTreeSet<_> = screens.iter().filter(|screen| screen.kind == ScreenKind::Scene)
+        .map(|screen| screen.path.as_str()).collect();
+    let frames: BTreeSet<_> = capture.shots.iter()
+        .map(|shot| (shot.screen.as_str(), shot.locale.as_str(), shot.resolution.as_str())).collect();
+    capture.elements.iter().filter_map(|element| {
+        let lines = element.rendered_lines.filter(|lines| *lines > 0)?;
+        let frame = (element.screen.as_str(), element.locale.as_str(), element.resolution.as_str());
+        if !scenes.contains(frame.0) || !frames.contains(&frame) {
+            return None;
+        }
+        Some(CanvasTextLayout {
+            screen: element.screen.clone(),
+            locale: element.locale.clone(),
+            resolution: element.resolution.clone(),
+            element: element.element.clone(),
+            rect: element.rect,
+            font: element.font.clone(),
+            rendered_lines: lines,
+        })
+    }).collect()
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -942,6 +981,7 @@ pub async fn run(root: &Path, bridge: &UnityBridge, opts: &CallOptions, req: &Ru
         source_locale: l10n_st.source.clone(),
         locales,
         resolutions: resolutions.iter().map(|(w, h)| resolution_label(*w, *h)).collect(),
+        canvas_text_layouts: if mode == Mode::Unity { captured_canvas_layouts(&capture, &screens) } else { Vec::new() },
         screens,
         shots: capture.shots,
         issues,
@@ -1194,10 +1234,42 @@ mod tests {
                 Screen { path: "Assets/_Project/UI/Hud.uxml".into(), kind: ScreenKind::Uxml, title: "HUD".into() },
             ],
             shots: vec![],
+            canvas_text_layouts: vec![],
             issues,
             untranslated: BTreeMap::from([("ja".to_string(), 3)]),
             warnings: vec!["note".into()],
         }
+    }
+
+    #[test]
+    fn canvas_layouts_require_the_exact_saved_frame_and_support_old_reports() {
+        let element = ElementMetric {
+            screen: "Assets/Hud.unity".into(), locale: "en".into(), resolution: "1920x1080".into(),
+            element: "Text#Canvas/Subtitle".into(), font: "Test font".into(),
+            rect: [1.0, 2.0, 300.0, 40.0], rendered_lines: Some(2), ..Default::default()
+        };
+        let screens = vec![Screen { path: element.screen.clone(), kind: ScreenKind::Scene, title: "HUD".into() }];
+        let mut capture = CaptureResult {
+            shots: vec![Shot { screen: element.screen.clone(), locale: "en".into(), resolution: "1920x1080".into(), png: "capture.png".into() }],
+            elements: vec![
+                element.clone(),
+                ElementMetric { locale: "fr".into(), ..element.clone() },
+                ElementMetric { resolution: "900x600".into(), ..element.clone() },
+                ElementMetric { rendered_lines: None, ..element },
+            ],
+            ..Default::default()
+        };
+        let mut run = run_with(Vec::new());
+        let old = serde_json::to_value(&run).unwrap();
+        assert!(old.get("canvasTextLayouts").is_none());
+        assert!(serde_json::from_value::<QaRun>(old).unwrap().canvas_text_layouts.is_empty());
+        run.canvas_text_layouts = captured_canvas_layouts(&capture, &screens);
+        assert_eq!(run.canvas_text_layouts.len(), 1);
+        assert_eq!(run.canvas_text_layouts[0].rendered_lines, 2);
+        assert_eq!(run.canvas_text_layouts[0].font, "Test font");
+        assert_eq!(serde_json::from_value::<QaRun>(serde_json::to_value(&run).unwrap()).unwrap(), run);
+        capture.shots.clear();
+        assert!(captured_canvas_layouts(&capture, &screens).is_empty());
     }
 
     #[test]
