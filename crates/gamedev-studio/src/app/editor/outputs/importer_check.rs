@@ -233,7 +233,7 @@ fn budget_side(measurement: Option<&evidence::Measurement>, limit: u64) -> Div {
             .when(count > limit, |cell| cell.text_color(rgb(WARN)))
             .child(format!(
                 "{count} · {}",
-                versions::triangle_margin(limit, count)
+                versions::budget_margin(limit, count)
             )),
         None => cell.child(label("Recheck in Unity")),
     }
@@ -665,7 +665,7 @@ mod tests {
             "importedInstanceTriangles": 360
         });
         assert_eq!(instance_triangles(&props), Some(360));
-        assert_eq!(versions::triangle_margin(300, 360), "60 over");
+        assert_eq!(versions::budget_margin(300, 360), "60 over");
         props
             .as_object_mut()
             .unwrap()
@@ -673,6 +673,6 @@ mod tests {
         assert_eq!(instance_triangles(&props), None);
         props["meshes"] = json!(1);
         assert_eq!(instance_triangles(&props), Some(120));
-        assert_eq!(versions::triangle_margin(300, 120), "180 under");
+        assert_eq!(versions::budget_margin(300, 120), "180 under");
     }
 }

@@ -285,6 +285,15 @@ impl Scene {
         self.meshes.iter().map(Mesh::triangle_count).sum()
     }
 
+    /// Unique authored slot names in first-use order, as counted by the audit.
+    pub fn material_slot_names(&self) -> Vec<&str> {
+        let mut seen = std::collections::HashSet::new();
+        self.meshes.iter()
+            .flat_map(|mesh| mesh.material_slots.iter().map(String::as_str))
+            .filter(|name| seen.insert(*name))
+            .collect()
+    }
+
     /// Node whose translation drives root motion for `clip`: the shallowest
     /// node with a translation channel (ties → first joint).
     pub fn root_motion_node(&self, clip: usize) -> Option<usize> {

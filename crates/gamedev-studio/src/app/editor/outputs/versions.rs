@@ -132,6 +132,41 @@ impl Media {
         ])
     }
 
+    pub(super) fn resource_labels(&self) -> Option<[String; 2]> {
+        let [Some(current), Some(proposed)] = self.geometry else { return None };
+        let texture = |side| match side {
+            Some(0) => "none".to_owned(),
+            Some(px) => format!("{px} px"),
+            None => "unknown".to_owned(),
+        };
+        Some([
+            format!("Unique material slots · {} → {}", current.material_slots, proposed.material_slots),
+            format!("Largest source texture side · {} → {}", texture(current.largest_texture_side), texture(proposed.largest_texture_side)),
+        ])
+    }
+
+    pub(super) fn resource_budget_labels(
+        &self,
+        materials: Option<(u64, u64)>,
+        texture_px: Option<(u64, u64)>,
+    ) -> [Option<String>; 2] {
+        let [Some(current), Some(proposed)] = self.geometry else { return [None, None] };
+        let material_label = materials.and_then(|(limit, audited)| {
+            (proposed.material_slots as u64 == audited).then(|| format!(
+                "Material limit {limit} · {} → {}",
+                budget_margin(limit, current.material_slots as u64),
+                budget_margin(limit, audited),
+            ))
+        });
+        let texture_label = texture_px.and_then(|(limit, audited)| {
+            let before = u64::from(current.largest_texture_side?);
+            let after = u64::from(proposed.largest_texture_side?);
+            let margin = |side| if side == 0 { "no textures".to_owned() } else { budget_margin(limit, side) };
+            (after == audited).then(|| format!("Texture side limit {limit}px · {} → {}", margin(before), margin(after)))
+        });
+        [material_label, texture_label]
+    }
+
     pub(super) fn triangle_budget_label(&self, limit: u64, audited_proposed: u64) -> Option<String> {
         let [Some(current), Some(proposed)] = self.geometry else { return None };
         if !self.verified_proposed_triangles(audited_proposed) {
@@ -139,17 +174,17 @@ impl Media {
         }
         Some(format!(
             "Triangle limit {limit} · {} → {}",
-            triangle_margin(limit, current.triangles as u64),
-            triangle_margin(limit, proposed.triangles as u64),
+            budget_margin(limit, current.triangles as u64),
+            budget_margin(limit, proposed.triangles as u64),
         ))
     }
 }
 
-pub(super) fn triangle_margin(limit: u64, triangles: u64) -> String {
-    match limit.checked_sub(triangles) {
+pub(super) fn budget_margin(limit: u64, measured: u64) -> String {
+    match limit.checked_sub(measured) {
         Some(0) => "at limit".to_owned(),
         Some(n) => format!("{n} under"),
-        None => format!("{} over", triangles - limit),
+        None => format!("{} over", measured - limit),
     }
 }
 
@@ -358,13 +393,33 @@ mod tests {
 
     #[test]
     fn triangle_budget_requires_both_decoded_models_and_a_matching_audit_count() {
-        let geometry = |triangles| Some(ModelGeometry { triangles, meshes: 1, vertices: 100 });
+        let geometry = |triangles| Some(ModelGeometry {
+            triangles, meshes: 1, vertices: 100, material_slots: 1, largest_texture_side: Some(0),
+        });
         let mut media = Media { geometry: [geometry(350), geometry(280)], ..Default::default() };
         assert_eq!(media.triangle_budget_label(300, 280).as_deref(), Some("Triangle limit 300 · 50 over → 20 under"));
         assert_eq!(media.triangle_budget_label(280, 280).as_deref(), Some("Triangle limit 280 · 70 over → at limit"));
         assert_eq!(media.triangle_budget_label(300, 279), None);
         media.geometry[0] = None;
         assert_eq!(media.triangle_budget_label(300, 280), None);
+    }
+
+    #[test]
+    fn source_resource_budget_distinguishes_unknown_mismatch_and_no_texture() {
+        let geometry = |material_slots, largest_texture_side| Some(ModelGeometry {
+            triangles: 12, meshes: 1, vertices: 20, material_slots, largest_texture_side,
+        });
+        let mut media = Media { geometry: [geometry(4, Some(1024)), geometry(2, Some(512))], ..Default::default() };
+        let [materials, texture] = media.resource_budget_labels(Some((3, 2)), Some((512, 512)));
+        assert_eq!(materials.as_deref(), Some("Material limit 3 · 1 over → 1 under"));
+        assert_eq!(texture.as_deref(), Some("Texture side limit 512px · 512 over → at limit"));
+        assert_eq!(media.resource_budget_labels(Some((3, 1)), Some((512, 256))), [None, None]);
+        media.geometry[1] = geometry(0, None);
+        assert_eq!(media.resource_budget_labels(None, Some((512, 0))), [None, None]);
+        assert!(media.resource_labels().unwrap()[1].ends_with("1024 px → unknown"));
+        media.geometry[1] = geometry(0, Some(0));
+        let [_, texture] = media.resource_budget_labels(None, Some((512, 0)));
+        assert_eq!(texture.as_deref(), Some("Texture side limit 512px · 512 over → no textures"));
     }
     fn sample() -> (tempfile::TempDir, Item, ImportChange) {
         let d = tempfile::tempdir().unwrap();

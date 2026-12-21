@@ -2529,6 +2529,8 @@ impl StudioApp {
             {
                 info = info.child(section("REVIEW FEEDBACK")).child(feedback.to_owned());
             }
+            let comparison = b.loaded.as_ref().and_then(|l| l.comparison.as_ref());
+            info = info.children(comparison.and_then(|change| change.source_model_summary()));
             info = info.children(importer);
             if let Some(l) = &b.loaded {
                 info = info
@@ -2654,7 +2656,6 @@ impl StudioApp {
                     }
                 }
             }
-            let comparison = b.loaded.as_ref().and_then(|l| l.comparison.as_ref());
             if let Some(report) = comparison.and_then(|c| c.texture) {
                 info = info.child(report.panel(b, (w,h), cx));
             }

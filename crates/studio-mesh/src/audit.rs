@@ -209,14 +209,7 @@ pub fn audit_scene(scene: &Scene, budget: &AuditBudget) -> AuditReport {
     // Geometry
     let triangles = scene.triangle_count();
     let vertices: usize = scene.meshes.iter().map(|m| m.source_vertex_count).sum();
-    let mut materials: Vec<String> = Vec::new();
-    for m in &scene.meshes {
-        for s in &m.material_slots {
-            if !materials.contains(s) {
-                materials.push(s.clone());
-            }
-        }
-    }
+    let materials: Vec<String> = scene.material_slot_names().into_iter().map(str::to_owned).collect();
     if let Some(max) = budget.max_tris {
         if triangles as u64 > max as u64 {
             issue(

@@ -10,7 +10,7 @@ pub(super) struct Comparison {
     pub(super) plan: ImportPlan,
     pub(super) unity: Option<studio_core::review::unity_comparison::Report>,
     selected: usize,
-    triangle_budget: Option<(u64, u64)>,
+    budget: SourceBudget,
     pub(super) current: Option<Photo>,
     pub(super) texture: Option<texture_impact::Report>,
     pub(super) media: versions::Media,
@@ -80,9 +80,11 @@ impl Comparison {
             texture,
             plan,
             selected,
-            triangle_budget: (selected == 0)
-                .then(|| recorded_triangle_budget(&r.auto_report, &r.path))
-                .flatten(),
+            budget: if selected == 0 {
+                SourceBudget::recorded(&r.auto_report, &r.path)
+            } else {
+                SourceBudget::default()
+            },
             current,
             media,
         }))
@@ -93,12 +95,12 @@ impl Comparison {
     }
 
     pub(super) fn budget_label(&self) -> Option<String> {
-        let (limit, audited_proposed) = self.triangle_budget?;
+        let (limit, audited_proposed) = self.budget.triangles?;
         self.media.triangle_budget_label(limit, audited_proposed)
     }
 
     pub(super) fn verified_triangle_limit(&self) -> Option<u64> {
-        let (limit, audited_proposed) = self.triangle_budget?;
+        let (limit, audited_proposed) = self.budget.triangles?;
         self.media.verified_proposed_triangles(audited_proposed).then_some(limit)
     }
 
@@ -135,6 +137,26 @@ impl Comparison {
             }
         }
         Some(section)
+    }
+
+    pub(super) fn source_model_summary(&self) -> Option<Div> {
+        let rows = self.media.geometry_label()?;
+        Some(
+            col()
+                .flex_none()
+                .p_2()
+                .gap_1()
+                .rounded_md()
+                .bg(rgb(0x202838))
+                .child(label("Source model · Current → Proposed"))
+                .children(self.media.resource_labels().into_iter().flatten().map(|value| div().child(value)))
+                .children(self.media.resource_budget_labels(self.budget.materials, self.budget.texture_px)
+                    .into_iter().flatten().map(|budget| div().text_color(rgb(0x96bbff)).child(budget)))
+                .when_some(self.budget_label(), |panel, budget| {
+                    panel.child(div().text_color(rgb(0x96bbff)).child(budget))
+                })
+                .children(rows.map(|value| div().child(value))),
+        )
     }
 
     pub(super) fn details(&self) -> Div {
@@ -186,14 +208,6 @@ impl Comparison {
         if let Some(note) = &self.media.note {
             panel = panel.child(div().text_color(rgb(0x94c9ff)).child(note.clone()));
         }
-        if let Some(rows) = self.media.geometry_label() {
-            panel = panel
-                .child(label("Source geometry · Current → Proposed"))
-                .when_some(self.budget_label(), |d, budget| {
-                    d.child(div().text_color(rgb(0x96bbff)).child(budget))
-                })
-                .children(rows.map(|value| div().child(value)));
-        }
         if let Some(why) = self.media.warning {
             panel = panel.child(div().text_color(rgb(WARN)).child(why));
         }
@@ -210,15 +224,37 @@ impl Comparison {
     }
 }
 
-fn recorded_triangle_budget(report: &serde_json::Value, staged_path: &str) -> Option<(u64, u64)> {
-    if report.get("path")?.as_str()? != staged_path {
-        return None;
+#[derive(Default)]
+struct SourceBudget {
+    triangles: Option<(u64, u64)>,
+    materials: Option<(u64, u64)>,
+    texture_px: Option<(u64, u64)>,
+}
+
+impl SourceBudget {
+    fn recorded(report: &serde_json::Value, staged_path: &str) -> Self {
+        if report["path"].as_str() != Some(staged_path) {
+            return Self::default();
+        }
+        let audit = &report["audit"];
+        let limit = |name: &str, measured| audit["budget"][name].as_u64().zip(measured);
+        let materials = audit["materials"].as_array().and_then(|slots| {
+            let names = slots.iter().map(serde_json::Value::as_str).collect::<Option<std::collections::HashSet<_>>>()?;
+            (names.len() == slots.len()).then_some(names.len() as u64)
+        });
+        let texture_px = audit["textures"].as_array().and_then(|textures| {
+            textures.iter().try_fold(0, |largest: u64, texture| {
+                let width = texture["width"].as_u64()?;
+                let height = texture["height"].as_u64()?;
+                (width > 0 && height > 0).then_some(largest.max(width.max(height)))
+            })
+        });
+        Self {
+            triangles: limit("maxTris", audit["triangles"].as_u64()),
+            materials: limit("maxMaterials", materials),
+            texture_px: limit("maxTexturePx", texture_px),
+        }
     }
-    let audit = report.get("audit")?;
-    Some((
-        audit.get("budget")?.get("maxTris")?.as_u64()?,
-        audit.get("triangles")?.as_u64()?,
-    ))
 }
 
 #[cfg(test)]
@@ -230,10 +266,31 @@ mod tests {
     #[test]
     fn triangle_limit_is_only_taken_from_the_matching_submission_audit() {
         let mut audit = json!({"path":"_Staging/lamp.glb","audit":{"budget":{"maxTris":2000},"triangles":1250}});
-        assert_eq!(recorded_triangle_budget(&audit, "_Staging/lamp.glb"), Some((2000, 1250)));
-        assert_eq!(recorded_triangle_budget(&audit, "_Staging/lamp2.glb"), None);
+        assert_eq!(SourceBudget::recorded(&audit, "_Staging/lamp.glb").triangles, Some((2000, 1250)));
+        assert_eq!(SourceBudget::recorded(&audit, "_Staging/lamp2.glb").triangles, None);
         audit["audit"]["budget"]["maxTris"] = serde_json::Value::Null;
-        assert_eq!(recorded_triangle_budget(&audit, "_Staging/lamp.glb"), None);
+        assert_eq!(SourceBudget::recorded(&audit, "_Staging/lamp.glb").triangles, None);
+    }
+
+    #[test]
+    fn resource_limits_require_exact_audit_and_complete_measurements() {
+        let path = "_Staging/lamp.glb";
+        let mut audit = json!({"path":path,"audit":{
+            "budget":{"maxMaterials":3,"maxTexturePx":1024},
+            "materials":["glass","metal"],
+            "textures":[{"width":512,"height":1024},{"width":256,"height":256}]
+        }});
+        let result = SourceBudget::recorded(&audit, path);
+        assert_eq!(result.materials, Some((3, 2)));
+        assert_eq!(result.texture_px, Some((1024, 1024)));
+        let wrong = SourceBudget::recorded(&audit, "_Staging/other.glb");
+        assert_eq!((wrong.materials, wrong.texture_px), (None, None));
+        audit["audit"]["textures"][0]["width"] = json!(0);
+        audit["audit"]["materials"][1] = json!("glass");
+        let incomplete = SourceBudget::recorded(&audit, path);
+        assert_eq!((incomplete.materials, incomplete.texture_px), (None, None));
+        audit["audit"]["textures"] = json!([]);
+        assert_eq!(SourceBudget::recorded(&audit, path).texture_px, Some((1024, 0)));
     }
     #[test]
     fn staged_companion_compares_the_role_destination_and_never_a_same_named_project_file() {

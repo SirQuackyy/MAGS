@@ -28,6 +28,9 @@ pub(crate) struct ModelGeometry {
     pub meshes: usize,
     pub triangles: usize,
     pub vertices: usize,
+    pub material_slots: usize,
+    /// Zero means no source textures. Unknown dimensions make the maximum unknown.
+    pub largest_texture_side: Option<u32>,
 }
 
 pub struct MeshState {
@@ -101,6 +104,10 @@ impl AssetPreview {
             meshes: mesh.scene.meshes.len(),
             triangles: mesh.scene.triangle_count(),
             vertices: mesh.scene.meshes.iter().map(|mesh| mesh.source_vertex_count).sum(),
+            material_slots: mesh.scene.material_slot_names().len(),
+            largest_texture_side: mesh.scene.textures.iter().try_fold(0, |largest, texture| {
+                (texture.width > 0 && texture.height > 0).then_some(largest.max(texture.width.max(texture.height)))
+            }),
         })
     }
 
