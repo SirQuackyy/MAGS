@@ -7,6 +7,7 @@ use std::sync::{Arc, Weak};
 #[cfg(test)]
 mod tests;
 mod mesh_audit;
+mod readiness;
 mod shader;
 mod view;
 
@@ -342,6 +343,7 @@ pub(in crate::app) struct Document {
     tree: Value,
     shader: Option<shader::ShaderCheck>,
     mesh_audit: Option<mesh_audit::MeshAudit>,
+    readiness: Option<readiness::Readiness>,
     path: Vec<usize>,
     page: usize,
     json: Option<Vec<String>>,
@@ -407,6 +409,9 @@ impl Document {
         let mesh_audit = (tool == Some("mesh_budget_and_rig_auditor"))
             .then(|| mesh_audit::MeshAudit::read(&tree))
             .flatten();
+        let readiness = (tool == Some("doctor_quick"))
+            .then(|| readiness::Readiness::read(&tree))
+            .flatten();
         let mut hidden = 0;
         let mut remaining = MAX_NODES;
         sanitize(&mut tree, mode, false, 0, &mut remaining, &mut hidden)?;
@@ -414,6 +419,7 @@ impl Document {
             tree,
             shader,
             mesh_audit,
+            readiness,
             path: vec![],
             page: 0,
             json: None,
