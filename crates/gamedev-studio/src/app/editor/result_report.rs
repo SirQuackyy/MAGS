@@ -10,6 +10,7 @@ mod mesh_audit;
 mod readiness;
 mod shader;
 mod system_kits;
+mod usage;
 mod view;
 
 const BYTES: usize = 64 * 1024;
@@ -346,6 +347,7 @@ pub(in crate::app) struct Document {
     mesh_audit: Option<mesh_audit::MeshAudit>,
     readiness: Option<readiness::Readiness>,
     system_kits: Option<system_kits::KitList>,
+    usage: Option<usage::SavedUsage>,
     path: Vec<usize>,
     page: usize,
     json: Option<Vec<String>>,
@@ -417,6 +419,9 @@ impl Document {
         let system_kits = (tool == Some("system_kits_list"))
             .then(|| system_kits::KitList::read(&tree))
             .flatten();
+        let usage = (tool == Some("usage_report"))
+            .then(|| usage::SavedUsage::read(&tree))
+            .flatten();
         let mut hidden = 0;
         let mut remaining = MAX_NODES;
         sanitize(&mut tree, mode, false, 0, &mut remaining, &mut hidden)?;
@@ -426,6 +431,7 @@ impl Document {
             mesh_audit,
             readiness,
             system_kits,
+            usage,
             path: vec![],
             page: 0,
             json: None,

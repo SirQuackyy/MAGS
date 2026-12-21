@@ -104,6 +104,7 @@ impl Document {
                     .children(self.mesh_audit.as_ref().map(mesh_audit::MeshAudit::view))
                     .children(self.readiness.as_ref().map(readiness::Readiness::view))
                     .children(self.system_kits.as_ref().map(system_kits::KitList::view))
+                    .children(self.usage.as_ref().map(usage::SavedUsage::view))
             })
             .child(controls);
         if let Some(text) = &self.json {
