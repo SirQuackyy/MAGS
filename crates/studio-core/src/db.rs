@@ -416,7 +416,7 @@ impl Db {
         }
         let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
         enable_wal(&conn).context("enabling Studio database WAL")?;
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL").context("configuring Studio database synchronization")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
         // Only the very first upgrade can attest the incoming schema.
@@ -430,7 +430,7 @@ impl Db {
             conn.execute_batch(SCHEMA)?;
         }
         durable::configure(&conn)?;
-        crate::coordination::store::migrate(&conn)?;
+        crate::coordination::store::migrate(&conn).context("migrating Studio workflow history")?;
         conn.execute_batch(include_str!("db/scheduler.sql"))?;
         conn.execute_batch(include_str!("db/registration.sql"))?;
         conn.execute_batch(include_str!("db/phone_intake.sql"))?;
@@ -983,12 +983,14 @@ impl Db {
     /// Only the decision that actually releases the last review may announce
     /// completion. Account for another desktop/phone decision or cancellation
     /// between reading the DAG and trying to wake its dependents.
+    #[cfg(test)]
     pub(crate) fn finish_reviewed_task(&self, idea: &str, task: &str, role: Role, isolated: Option<&Path>) -> Result<bool> {
         self.finish_reviewed_delivery(idea, task, role, isolated, None)
     }
 
     /// Scope the final pending check and the verified output receipt to one
     /// transaction. A concurrent review must never leave an orphan receipt.
+    #[cfg(test)]
     pub(crate) fn finish_reviewed_delivery(&self, idea: &str, task: &str, role: Role,
         isolated: Option<&Path>, proof: Option<&str>) -> Result<bool> {
         self.with(|c| {

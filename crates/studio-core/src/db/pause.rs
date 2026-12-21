@@ -1183,6 +1183,9 @@ mod tests {
                 task.status = TaskStatus::AwaitingReview;
             }
         }
+        // Start the test with both synthetic producers awaiting review.
+        // Upsert intentionally preserves the fixture's previously completed t0.
+        db.set_task_status(&id, "t0", TaskStatus::AwaitingReview).unwrap();
         db.upsert_tasks(&id, &tasks).unwrap();
         let ready = || {
             let tasks = db
@@ -1330,6 +1333,10 @@ mod tests {
             .unwrap());
         assert_eq!(db.meta_get(&format!("output-v1:{id}:t0")).unwrap().as_deref(), Some("proof"));
         assert_eq!(status(&peer, &id, "t0"), TaskStatus::Done);
+        // A synthetic receipt without a plan correctly fails closed. Remove
+        // the test marker before exercising the legacy workflow's pause.
+        assert!(peer.reserve_task(&id, "t1").is_err());
+        db.meta_delete(&format!("output-v1:{id}:t0")).unwrap();
         assert!(!peer.reserve_task(&id, "t1").unwrap());
         db.change_pause(&id, None, false, None).unwrap().unwrap();
         let dag = Dag::from_nodes(

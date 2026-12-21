@@ -18,13 +18,16 @@ pub(crate) fn migrate(c: &Connection) -> Result<()> {
     }
     // Change the projection atomically for both new and reliability-v2 databases.
     // Read-only opens of an up-to-date project must not take a writer lock.
-    let projected = || c.query_row(
+    let projected = |conn: &Connection| conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='view' AND name='workflow_state_v2'
            AND instr(sql, 'repair-adopted-v1:')>0)", [], |r| r.get::<_, bool>(0),
     );
-    if !projected()? {
-        let tx = c.unchecked_transaction()?;
-        tx.execute_batch(include_str!("workflow_state.sql"))?;
+    if !projected(c)? {
+        // Another opener may have completed the upgrade while this one waited.
+        let tx = rusqlite::Transaction::new_unchecked(c, rusqlite::TransactionBehavior::Immediate)?;
+        if !projected(&tx)? {
+            tx.execute_batch(include_str!("workflow_state.sql"))?;
+        }
         tx.commit()?;
     }
     // Existing projects already carry the reliability-v2 marker. Add these

@@ -6,7 +6,7 @@ Status: **covered** (a tool existed), **added** (new in this pass), **human-only
 
 `crates/studio-mcp/src/tools.rs` tests keep this file honest: every public `impl Studio` method must appear below, no row may be missing a status, and every tool named must exist.
 
-Engine action rows total 293, including 37 added, 93 covered, 108 human-only and 55 marked n/a. The original surface table is retained. See [the editor inventory](editor/tool-workflows.md) for all 66 stable destinations.
+The inventories below cover editor surfaces and engine actions. See [the editor inventory](editor/tool-workflows.md) for all 66 stable destinations.
 
 ## Tabs and surfaces
 
@@ -76,6 +76,21 @@ Engine action rows total 293, including 37 added, 93 covered, 108 human-only and
 | Lane(role) tab — agent lane / steer | app/lane(role) | `report_progress` | n/a | steering is the user's |
 | Palette tab — command palette | app/palette | — | n/a | shortcuts to the tab actions above |
 | Unity Agent Studio window tab — prompts, quick edits, fix-console, bug reports, chat, record playtest | app/unity agent studio window | `backlog`, `unity_input_record` | covered | it is a human UI inside Unity |
+| Build a reviewed ability revision | `ability_build_reviewed` (abilities.rs) | `ability_build` | covered | The desktop checks the displayed revision before building. |
+| Build the selected behavior tree | `ai_tree_build_selected` (ai_tree/bridge.rs) | `ai_tree_build` | covered | The desktop checks the selected source. |
+| Build a camera set | `build_camera_set` (camera_rig.rs) | `camera_rig_build` | covered | Supports assigning a set to a scene. |
+| Delete a reviewed devlog draft | `devlog_delete_review` (engine/devlog.rs) | — | human-only | Requires the reviewed draft revision. |
+| Prepare devlog media and draft | `devlog_prepare` (engine/devlog.rs) | `studio_job` | covered | Use the devlog-draft job. Posting is manual. |
+| Save a reviewed devlog draft | `devlog_save_review` (engine/devlog.rs) | — | human-only | Checks the prior revision when overwriting. |
+| Repeat integration checks from Review | `check_finished_merge_from_review` (engine.rs) | — | human-only | Keeps completed task attempts and checks the integration candidate. |
+| Enqueue a crash fix | `enqueue_crash_bug` (engine.rs) | `crash_list`, `backlog` | covered | Agents inspect the signature and use the backlog, subject to approval. |
+| Revert a main merge | `main_merge_revert` (engine.rs) | — | human-only | Reverts a recorded integration on the project branch. |
+| Preview reviewed translations | `l10n_review` (l10n.rs) | — | n/a | Shows the proposed changes ahead of acceptance. |
+| Review license output | `license_review` (engine/licenses.rs) | `license_audit` | covered | The desktop additionally previews the credits output. |
+| Apply reviewed credits | `license_apply_review` (engine/licenses.rs) | — | human-only | Writes the reviewed outputs after checking the revision. |
+| Generate a tutorial draft | `tutorial_generate_draft` (tutorial/mod.rs) | `tutorial_mechanics` | covered | Agents use the project mechanics as input to drafting. |
+| Preview narrative playback | `narrative_playback` (narrative/playback.rs) | — | n/a | The editor presents the playable dialogue preview and uses prepared audio. |
+| Apply a checked tweak preset | `tweak_apply_preset_checked` (tweak.rs) | `tweak_set` | covered | The editor verifies the reviewed preset before applying. |
 
 ## Engine actions (`impl Studio`)
 

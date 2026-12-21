@@ -1639,8 +1639,9 @@ mod tests {
         let graph = bp.to_dag()?;
         let producer = graph.get("hook").unwrap();
         let consumer = graph.get("wire").unwrap();
-        studio.db.set_blueprint(&idea, &bp)?;
         assert!(studio.declared_task_outputs(&idea, producer)?.is_empty());
+        studio.db.set_blueprint(&idea, &bp)?;
+        assert!(studio.declared_task_outputs(&idea, producer).is_err());
         studio.worktrees.ensure_integration_branch(&idea)?;
         studio.bind_plan(&idea, &bp)?;
         assert!(studio.declared_task_outputs(&idea, producer).is_err());
