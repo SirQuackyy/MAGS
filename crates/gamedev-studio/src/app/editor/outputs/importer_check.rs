@@ -115,6 +115,10 @@ fn side(name: &str, photo: Option<&Photo>, report: Option<&evidence::Measurement
             let (mips, _) = texture_details(&measure.properties);
             d.child(div().text_xs().child(summary(measure)))
                 .when_some(mips, |d, text| d.child(label(text).text_xs()))
+                .when_some(
+                    measure.properties["nativeMemoryBytes"].as_u64(),
+                    |d, bytes| d.child(label(format!("Unity memory {bytes} B")).text_xs()),
+                )
                 .when_some(measure.properties["widthMetres"].as_f64(), |d, width| {
                     d.child(label(format!("X width {width:.3} m")).text_xs())
                 })

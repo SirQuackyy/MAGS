@@ -335,6 +335,9 @@ namespace Studio.AgentBridge
                 result["height"]=tex.height;
                 result["mipLevels"]=tex.mipmapCount;
                 result["graphicsFormat"]=tex.graphicsFormat.ToString();
+                long nativeMemory = UnityEngine.Profiling.Profiler.GetRuntimeMemorySizeLong(tex);
+                if (nativeMemory > 0)
+                    result["nativeMemoryBytes"] = nativeMemory;
                 result["usable"]=tex.width>0 && tex.height>0;
             }
             else if (ext == ".wav" && asset is AudioClip clip)

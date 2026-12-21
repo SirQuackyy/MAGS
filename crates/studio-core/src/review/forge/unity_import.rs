@@ -91,6 +91,9 @@ pub(in crate::review) fn measured_properties(path: &Path, reply: &Value) -> Opti
             if let Some(levels) = positive("mipLevels") {
                 out["mipLevels"] = json!(levels);
             }
+            if let Some(bytes) = positive("nativeMemoryBytes").filter(|bytes| i64::try_from(*bytes).is_ok()) {
+                out["nativeMemoryBytes"] = json!(bytes);
+            }
             if let Some(format) = reply["graphicsFormat"].as_str().filter(|format| {
                 !format.is_empty() && format.len() <= 64
                     && format.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')

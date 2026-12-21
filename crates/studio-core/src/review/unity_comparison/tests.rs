@@ -58,7 +58,8 @@ fn records_each_side_and_refuses_file_importer_and_revision_changes() -> Result<
         Some(b"proposed settings".as_slice())
     );
     let current_reply = reply(current, 16);
-    let proposed_reply = reply(&shot.proposed, 8);
+    let mut proposed_reply = reply(&shot.proposed, 8);
+    proposed_reply["nativeMemoryBytes"] = json!(1536);
     assert!(record(
         &db,
         &row,
@@ -76,15 +77,18 @@ fn records_each_side_and_refuses_file_importer_and_revision_changes() -> Result<
         Some(&current_reply),
         &proposed_reply,
     )?;
-    assert_eq!(report.current.unwrap().properties["width"], 16);
-    assert_eq!(report.proposed.properties["width"], 8);
-    assert_eq!(
-        read(&db, &row, &plan)?
-            .unwrap()
-            .proposed
-            .properties["width"],
-        8
-    );
+    let current_properties = report.current.unwrap().properties;
+    assert_eq!(current_properties["width"], 16);
+    assert!(current_properties.get("nativeMemoryBytes").is_none());
+
+    let saved = read(&db, &row, &plan)?.unwrap();
+    assert_eq!(saved.proposed.properties["width"], 8);
+    assert_eq!(saved.proposed.properties["nativeMemoryBytes"], 1536);
+    for unavailable in [json!(0), json!(-1), json!("1536"), json!(u64::MAX)] {
+        proposed_reply["nativeMemoryBytes"] = unavailable;
+        let report = record(&db, &row, &plan, &shot, Some(&current_reply), &proposed_reply)?;
+        assert!(report.proposed.properties.get("nativeMemoryBytes").is_none());
+    }
     assert_eq!(
         db.review_item(row.id)?.unwrap().status,
         ReviewStatus::Pending

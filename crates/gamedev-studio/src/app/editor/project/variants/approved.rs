@@ -60,6 +60,7 @@ fn measurement_table(selected: MeasurementColumn<'_>, peer: Option<MeasurementCo
         ("height", "Height (px)"),
         ("mipLevels", "Mip levels"),
         ("graphicsFormat", "Texture format"),
+        ("nativeMemoryBytes", "Unity memory (B)"),
         ("samples", "Samples"),
         ("rate", "Sample rate (Hz)"),
         ("channels", "Audio channels"),
