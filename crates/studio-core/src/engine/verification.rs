@@ -3,6 +3,8 @@
 use super::*;
 pub(super) mod storage;
 mod suite;
+mod review_fixture;
+pub(super) use review_fixture::{policy_for, review_policy};
 mod acceptance;
 mod archive;
 pub(super) use archive::cached_lfs;
@@ -16,9 +18,12 @@ mod hosted;
 mod handoff;
 pub(super) use handoff::{workflow_job, HostedProof};
 pub use hosted::{candidate_environment, fetch_hosted_candidate, run_hosted_candidate, CandidateEvidence, CandidateLease, HostedCandidate};
-pub use hosted::{HostedSession, VerifierKey, VerifierScope};
-// v5 seals Unity's console evidence at exit. Legacy failures can be
-// checked once on this verifier without re-running the producing tasks.
+pub use hosted::{run_hosted_unity_guardian, HostedSession, VerifierKey, VerifierScope, HOSTED_UNITY_GUARDIAN_ARG};
+// On macOS, recheck legacy executable failures once with the short Bee
+// IPC path. The regular revalidation gate preserves tasks and user decisions.
+#[cfg(target_os = "macos")]
+pub(super) const POLICY: &str = "unity-verified-v6";
+#[cfg(not(target_os = "macos"))]
 pub(super) const POLICY: &str = "unity-verified-v5";
 mod rejected;
 use anyhow::ensure;
@@ -54,12 +59,46 @@ pub(super) struct Run {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub(super) deferred: usize,
 }
+mod editor_temp;
+
+// Only a verifier-owned error can preserve a completed producer on retry.
+// Compiler and test failures must still allow a worker to repair the output.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum Interrupted {
+    #[error("Waiting for Unity verification. Enable batch validation to resume this revision.")]
+    BatchDisabled,
+    #[error("Waiting for a compatible Unity Editor to verify this revision")]
+    NoEditor,
+    #[error("Editor changed during verification")]
+    EditorChanged,
+    #[error("Verification paused or cancelled")]
+    Paused,
+    #[error("Unity IPC path exceeded the local socket limit. Use a shorter verification scratch path and recheck. See {0}")]
+    SocketLimit(String),
+}
+
+fn check_socket_path(text: &str, stream: &Path) -> Result<()> {
+    ensure!(!text.contains("invalid length for use with domain sockets"),
+        Interrupted::SocketLimit(stream.display().to_string()));
+    Ok(())
+}
+
+fn check_failed_runner(stream: &Path) -> Result<()> {
+    if archive::regular(stream).is_ok() && fs::metadata(stream).is_ok_and(|m| m.len() <= 32 * 1024 * 1024) {
+        if let Ok(text) = fs::read_to_string(stream) {
+            check_socket_path(&text, stream)?;
+        }
+    }
+    Ok(())
+}
+
 /// Unity's compiler and ILPP children may keep an inherited log descriptor
 /// after the editor exits. Preserve the complete live stream for diagnosis,
 /// but bind proof to exactly the bytes the verifier read at successful exit.
 fn seal_log(stream:&Path, archived:&Path) -> Result<String> {
     archive::regular(stream)?;
     let text=fs::read_to_string(stream)?;
+    check_socket_path(&text, stream)?;
     ensure!(!text.trim().is_empty() && !text.contains("error CS")
         && !text.contains("Scripts have compiler errors"),
         "Compiler failure or missing log in {}",stream.display());
@@ -93,6 +132,7 @@ impl Run {
 
 #[derive(Default)]
 struct Required {
+    review: Option<review_fixture::ReviewFixture>,
     external: BTreeSet<String>,
     attested: BTreeSet<(String, String)>,
     stages: BTreeSet<String>,
@@ -209,8 +249,9 @@ fn export_using_cache(
     root: &Path,
     head: &str,
     lfs_objects: Option<&Path>,
+    minimum_scratch: u64,
     fixture: bool,
-) -> Result<(tempfile::TempDir, BTreeMap<String, String>, u64)> {
+) -> Result<(storage::Scratch, BTreeMap<String, String>, u64)> {
     let repo = Repository::open(root)?;
     let files = project_graph::files(&repo, head, input_roots())?;
     ensure!(
@@ -232,10 +273,10 @@ fn export_using_cache(
         } else { len as u64 };
         bytes = bytes.saturating_add(expanded);
     }
-    let needed = storage::required_space(bytes, files.len());
+    let needed = storage::required_space(bytes, files.len()).max(minimum_scratch);
     // Synthetic verifier fixtures write only a few files and do not import Unity assets.
     let dir = if cfg!(test) && fixture {
-        tempfile::tempdir()?
+        storage::Scratch::pin(tempfile::tempdir()?, needed)?
     } else {
         storage::select_scratch(needed)?
     };
@@ -249,6 +290,7 @@ fn export_using_cache(
                         .all(|c| !matches!(c, "" | "." | ".." | ".git")),
                 "Invalid Unity input"
             );
+            dir.ensure_current()?;
             let target = dir.path().join(&path);
             fs::create_dir_all(target.parent().unwrap())?;
             let b = repo.find_blob(oid)?;
@@ -273,32 +315,8 @@ fn export_using_cache(
         }
         Ok(hashes)
     })();
+    dir.ensure_current()?;
     Ok((dir, write_files.map_err(|error| storage::classify_io(error, needed))?, needed))
-}
-
-const GIB: u64 = 1024 * 1024 * 1024;
-
-fn scratch_budget(checkout_bytes: u64) -> u64 {
-    // Checkout plus estimated imports, with headroom for logs and the OS.
-    checkout_bytes.saturating_mul(2).saturating_add(2 * GIB)
-}
-
-fn scratch_using_cache(root: &Path, head: &str, lfs_objects: Option<&Path>) -> Result<u64> {
-    let repo = Repository::open(root)?;
-    let odb = repo.odb()?;
-    let mut bytes = 0u64;
-    for (path, oid) in project_graph::files(&repo, head, input_roots())? {
-        let (length, _) = odb.read_header(oid)?;
-        let mut size = length as u64;
-        if length <= 1024 {
-            let blob = repo.find_blob(oid)?;
-            if let Some((_, _, pinned_size)) = cached_lfs_with_cache(repo.commondir(), lfs_objects, blob.content(), &path)? {
-                size = pinned_size;
-            }
-        }
-        bytes = bytes.saturating_add(size);
-    }
-    Ok(scratch_budget(bytes))
 }
 
 fn unchanged(dir: &Path, expected: &BTreeMap<String, String>) -> Result<()> {
@@ -463,7 +481,7 @@ fn suite_issue(text: &str) -> Option<String> {
 
 async fn run_stage(
     exe: &Path,
-    dir: &Path,
+    scratch: &storage::Scratch,
     hashes: &BTreeMap<String, String>,
     logs: &Path,
     stage: &str,
@@ -472,7 +490,11 @@ async fn run_stage(
     names: Option<&BTreeSet<String>>,
     _fixture: bool,
     active: Option<&(dyn Fn() -> bool + Sync)>,
+    guardian: Option<&mut hosted::guardian::Guardian>,
 ) -> Result<(String, String, Option<String>, Vec<String>)> {
+    scratch.ensure_current()?;
+    let dir = scratch.path();
+    let temp = editor_temp::EditorTemp::new(scratch)?;
     let stream = logs.join(format!("{stage}.runner.log"));
     let log = logs.join(format!("{stage}.log"));
     let xml = logs.join(format!("{stage}.xml"));
@@ -483,6 +505,9 @@ async fn run_stage(
     let mut cmd = tokio::process::Command::new(exe);
     cmd.kill_on_drop(true)
         .current_dir(dir)
+        .env("TMPDIR", &temp.path)
+        .env("TMP", &temp.path)
+        .env("TEMP", &temp.path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -504,22 +529,47 @@ async fn run_stage(
             .env("MAGS_FIXTURE_LOG", &stream)
             .env("MAGS_FIXTURE_XML", &xml);
     }
-    let mut child = cmd.spawn()?;
-    let status = tokio::select! {
-        biased;
-        _ = until_inactive(active) => {
-            child.kill().await?;
-            bail!("Hosted verification lease ended");
-        },
-        status = child.wait() => status?,
+    scratch.ensure_current()?;
+    let status = if let Some(guardian) = guardian {
+        guardian.start(&cmd).await?;
+        tokio::select! {
+            biased;
+            error = scratch.invalidated() => {
+                guardian.close().await?;
+                return Err(error);
+            },
+            _ = until_inactive(active) => {
+                guardian.close().await?;
+                return Err(hosted::EditorStopped.into());
+            },
+            status = guardian.wait() => status?,
+        }
+    } else {
+        let mut child = cmd.spawn()?;
+        tokio::select! {
+            biased;
+            error = scratch.invalidated() => {
+                let _ = child.kill().await;
+                return Err(error);
+            },
+            _ = until_inactive(active) => {
+                child.kill().await?;
+                return Err(hosted::EditorStopped.into());
+            },
+            status = child.wait() => status?.into(),
+        }
     };
+    scratch.ensure_current()?;
     if !status.success() {
+        check_failed_runner(&stream)?;
         let diagnosed_exit = status.code() == Some(if stage == "Compile" { 1 } else { 2 });
         if active.is_some() && diagnosed_exit {
             if let Ok(recorded) = archive_stage_failure(dir, hashes, stage, &stream, &log, &xml, names) {
+                scratch.ensure_current()?;
                 return Err(recorded.into());
             }
         }
+        scratch.ensure_current()?;
         let issue = archive::regular(&xml).ok()
             .and_then(|_| fs::read_to_string(&xml).ok())
             .as_deref()
@@ -550,6 +600,7 @@ async fn run_stage(
         )
     };
     unchanged(dir, hashes)?;
+    scratch.ensure_current()?;
     Ok((sealed_log, result, xml, deferred))
 }
 
@@ -653,6 +704,9 @@ impl Studio {
                 }
             }
             if task.is_none() || qa {
+                let parent = if task.is_none() && followup.is_none() && !qa {
+                    self.inherited_repair_plan(id, bp)?
+                } else { None };
                 for t in &bp.test_plan {
                     if matches!(t.kind.as_str(), "independent-peers" | "console" | "rendering" | "owner-review") {
                         ensure!(!t.name.trim().is_empty(), "Unnamed acceptance check");
@@ -694,11 +748,13 @@ impl Studio {
                     }
                     // Built-in upgrades request full suites; other explicit
                     // bindings still require the named case in the XML.
-                    if matches!(
-                        (t.kind.as_str(), t.name.as_str()),
-                        ("edit-mode", "EditMode tests") | ("play-mode", "PlayMode tests")
-                    ) {
+                    if t.full_unity_suite() {
                         required.full_suites.insert(t.kind.clone());
+                    } else if let Some(parent) = parent.as_ref() {
+                        // Run both inherited suite kinds. Record feature scenarios
+                        // against their owner, never as observed NUnit passes.
+                        // Reverification reconstructs this same scope from receipts.
+                        required.external.insert(format!("Parent {parent} · {} · {}", t.kind, t.name));
                     } else {
                         required
                             .names
@@ -757,6 +813,11 @@ impl Studio {
                 }
             }
         }
+        if task.is_none() && followup.is_none() && row.gate == crate::blueprint::GateState::Approved {
+            if let Some(bp) = bp.as_ref() {
+                review_fixture::ReviewFixture::for_final(self, id, bp, head, &mut required)?;
+            }
+        }
         Ok(required)
     }
     #[cfg(test)]
@@ -794,7 +855,7 @@ impl Studio {
         let cfg = self.config().unity;
         if !cfg.allow_batch {
             if task.is_none() { self.park_executable(id, base, head)?; }
-            bail!("Waiting for Unity verification. Enable batch validation to resume this revision.");
+            bail!(Interrupted::BatchDisabled);
         }
         let executable = self.verification_editor(id).and_then(|exe| {
             let hash = review::sha256_file(&exe)?;
@@ -804,20 +865,12 @@ impl Studio {
             Ok(value) => value,
             Err(error) => {
                 if task.is_none() { self.park_executable(id, base, head)?; }
-                return Err(error.context("Waiting for a compatible Unity Editor to verify this revision"));
+                return Err(error.context(Interrupted::NoEditor));
             }
         };
         if task.is_none() { self.db.meta_delete(&wait_key)?; }
         let mut runs = vec![];
-        let _lease = crate::unity::verification_slot().await?;
-        ensure!(
-            !self
-                .shutting_down
-                .load(std::sync::atomic::Ordering::Acquire)
-                && !self.db.manually_paused(id, task)?
-                && self.db.meta_get(&format!("mags-cancelled:{id}"))?.is_none(),
-            "Verification paused or cancelled"
-        );
+        let _lease = self.await_verification_slot(id, task).await?;
         // Cache only completed final validation for the exact candidate, plan,
         // engine, editor and host configuration. Executable proofs are checked
         // again under the batch lock. A partial task run can never fill it.
@@ -862,8 +915,12 @@ impl Studio {
         let root = self.paths.root.clone();
         let sha = head.to_string();
         let fixture = cfg!(test) && cfg.version == "fixture-runner";
-        let (dir, hashes, needed) =
-            tokio::task::spawn_blocking(move || export_using_cache(&root, &sha, None, fixture)).await??;
+        let (dir, mut hashes, needed) =
+            tokio::task::spawn_blocking(move || export_using_cache(&root, &sha, None, 0, fixture)).await??;
+        if let Some(review) = &required.review {
+            dir.ensure_current()?;
+            review.install(&self.paths.root, head, dir.path(), &mut hashes)?;
+        }
         if !fixture && !storage::archive_ready(&self.paths.root) {
             return Err(storage::Hold { needed }.into());
         }
@@ -883,18 +940,8 @@ impl Studio {
                 continue;
             }
             report.push(super::merge_checks::Stage::waiting(stage));
-            ensure!(
-                !self
-                    .shutting_down
-                    .load(std::sync::atomic::Ordering::Acquire)
-                    && !self.db.manually_paused(id, task)?
-                    && self.db.meta_get(&format!("mags-cancelled:{id}"))?.is_none(),
-                "Verification paused or cancelled"
-            );
-            ensure!(
-                review::sha256_file(&exe)? == editor,
-                "Editor changed during verification"
-            );
+            self.check_verification_request(id, task)?;
+            ensure!(review::sha256_file(&exe)? == editor, Interrupted::EditorChanged);
             self.log(
                 Level::Info,
                 "verification",
@@ -908,13 +955,13 @@ impl Studio {
                 "Existing results cannot authorize a new run"
             );
             let mut cmd = tokio::process::Command::new(&exe);
-            let temp = dir.path().join(".mags-temp");
-            fs::create_dir_all(&temp)?;
+            dir.ensure_current()?;
+            let temp = editor_temp::EditorTemp::new(&dir).map_err(|error| storage::classify_io(error, needed))?;
             cmd.kill_on_drop(true)
                 .current_dir(dir.path())
-                .env("TMPDIR", &temp)
-                .env("TMP", &temp)
-                .env("TEMP", &temp)
+                .env("TMPDIR", &temp.path)
+                .env("TMP", &temp.path)
+                .env("TEMP", &temp.path)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -937,9 +984,19 @@ impl Studio {
                     .env("MAGS_FIXTURE_LOG", &stream)
                     .env("MAGS_FIXTURE_XML", &xml);
             }
+            dir.ensure_current()?;
             let mut child=cmd.spawn().map_err(|error| storage::classify_io(error.into(), needed))?;
-            let status=self.await_unity_stage(&mut child,&stream,id,stage).await
-                .map_err(|error| storage::classify_io(error, needed))?;
+            let status = tokio::select! {
+                biased;
+                error = dir.invalidated() => {
+                    let _ = child.kill().await;
+                    return Err(error);
+                },
+                status = self.await_unity_stage(&mut child, &stream, id, stage) => {
+                    status.map_err(|error| storage::classify_io(error, needed))?
+                },
+            };
+            dir.ensure_current()?;
             if key == "compile"
                 && self.is_quick_edit(id)
                 && task.is_none_or(|task| task == blueprint::QUICK_EDIT_TASK)
@@ -983,6 +1040,7 @@ impl Studio {
                         .context(format!("{stage} ran out of storage. See {}", stream.display())));
 
                 }
+                check_failed_runner(&stream)?;
                 bail!("{stage} failed ({status}).{issue} See {}", stream.display());
             }
             archive::regular(&stream)?;
@@ -997,6 +1055,11 @@ impl Studio {
                 archive::regular(&xml)?;
                 let text = fs::read_to_string(&xml)
                     .map_err(|error| storage::classify_io(error.into(), needed))?;
+                if key == "edit-mode" {
+                    if let Some(review) = &required.review {
+                        review.check_titles(&text)?;
+                    }
+                }
                 let assessed = suite(&text, required.names.get(key)).with_context(|| {
                     format!("{stage} verification incomplete. See {}", xml.display())
                 })?;
@@ -1007,8 +1070,10 @@ impl Studio {
                 )
             };
             unchanged(dir.path(), &hashes)?;
+            dir.ensure_current()?;
             let compiler_context = if capture {
                 let (hash,graph)=context::capture(dir.path(),&logs)?;
+                dir.ensure_current()?;
                 if task.is_none(){
                     if let Some(report)=crate::code_health::guardrails::gate::check_context(&self.paths.root,base,head,&graph)? {
                         self.db.meta_set(&format!("architecture-context:{id}"),&serde_json::to_string(&report)?)?;
@@ -1045,6 +1110,9 @@ impl Studio {
             if key == "compile" && deferred.is_empty() {
                 if let Some(lease) = lease {
                     lease.compiled(head)?;
+                    // Give the woken scheduler a turn while this source lease
+                    // is still live, even when the next check returns at once.
+                    tokio::task::yield_now().await;
                 }
             }
             runs.push(Run {
@@ -1136,6 +1204,11 @@ impl Studio {
                 archive::regular(&xml)?;
                 let text = fs::read_to_string(&xml)
                     .with_context(|| format!("Missing {name} results. Recheck the merge."))?;
+                if key == "edit-mode" {
+                    if let Some(review) = &required.review {
+                        review.check_titles(&text)?;
+                    }
+                }
                 let assessed = suite(&text, required.names.get(key))?;
                 ensure!(
                     run.xml.as_deref() == Some(crate::phone_assets::digest(&text).as_str())
@@ -1162,6 +1235,11 @@ mod tests {
         let archive=dir.path().join("EditMode.log");
         fs::write(&source,"Editor passed\n")?;
         let mut child=fs::OpenOptions::new().append(true).open(&source)?;
+        let ipc=dir.path().join("bee.runner.log");
+        fs::write(&ipc, "invalid length for use with domain sockets on this platform. Scripts have compiler errors.")?;
+        let failure = check_failed_runner(&ipc).unwrap_err().context("Compile failed");
+        assert!(matches!(failure.downcast_ref::<Interrupted>(), Some(Interrupted::SocketLimit(_))));
+        assert!(seal_log(&ipc, &archive).unwrap_err().to_string().contains("IPC path"));
         let digest=seal_log(&source,&archive)?;
         writeln!(child,"VB/C# compiler server shut down successfully.")?;
         assert_eq!(review::sha256_file(&archive)?,digest);
@@ -1170,7 +1248,8 @@ mod tests {
         fs::write(&archive,"changed")?;
         assert_ne!(review::sha256_file(&archive)?,digest);
         fs::write(&source,"error CS1234: build failed")?;
-        assert!(seal_log(&source,&dir.path().join("failed.log")).is_err());
+        let failure = seal_log(&source,&dir.path().join("failed.log")).unwrap_err();
+        assert!(failure.downcast_ref::<Interrupted>().is_none());
         Ok(())
     }
     #[test]
@@ -1186,6 +1265,7 @@ mod tests {
         let pointer = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{hash}\nsize {}\n", data.len());
         let (_, actual, size) = cached_lfs(repo.commondir(), pointer.as_bytes(), "Assets/large.bin")?.unwrap();
         assert_eq!(actual, hash);
+        assert_eq!(size, data.len() as u64);
         fs::write(storage.join(&hash), b"wrong length")?;
         assert!(cached_lfs(repo.commondir(), pointer.as_bytes(), "Assets/large.bin").is_err());
         Ok(())
@@ -1218,7 +1298,7 @@ mod tests {
         fs::write(root.join(DEFINITION), r#"{"version":2}"#)?;
         fs::write(root.join("Tests/local.json"), "untracked")?;
 
-        let (dir, hashes, _) = export_using_cache(root, &head, None, true)?;
+        let (dir, hashes, _) = export_using_cache(root, &head, None, 0, true)?;
         let copy = dir.path();
         let replay = copy.join(REPLAY);
         assert_eq!(fs::read(&replay)?, b"pinned");
@@ -1257,14 +1337,14 @@ mod tests {
         fs::create_dir_all(root.join("Tests/Replays"))?;
         fs::write(root.join("Tests/Replays/a.json"), "recording")?;
         let head = crate::worktree::commit_all(root, "regular fixture")?.unwrap();
-        let (dir, hashes, _) = export_using_cache(root, &head, None, true)?;
+        let (dir, hashes, _) = export_using_cache(root, &head, None, 0, true)?;
         fs::remove_dir_all(dir.path().join("Tests"))?;
         symlink(root.join("Tests"), dir.path().join("Tests"))?;
         assert!(unchanged(dir.path(), &hashes).is_err());
 
         symlink("../../.git/config", root.join("Tests/Replays/link"))?;
         let linked = crate::worktree::commit_all(root, "linked fixture")?.unwrap();
-        assert!(export_using_cache(root, &linked, None, true).is_err());
+        assert!(export_using_cache(root, &linked, None, 0, true).is_err());
         Ok(())
     }
 
@@ -1359,6 +1439,77 @@ mod tests {
         std::os::unix::fs::symlink(root.path().join("other"), &writer)?;
         assert!(seal_log(&writer, &archive).is_err());
         assert!(!archive.exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn automatic_handback_keeps_feature_acceptance_on_the_parent() -> Result<()> {
+        use crate::blueprint::{TaskContract, TestSpec};
+        let dir = crate::worktree::tests::init_repo();
+        let (tx, _rx) = crate::events::channel();
+        let s = Studio::open(dir.path(), StudioConfig::default(), tx).await?;
+        let mut bp = crate::blueprint::tests::sample();
+        bp.assets.clear();
+        bp.tasks.truncate(1);
+        bp.tasks[0].contract = TaskContract {
+            targets: vec!["Assets/_Project/Scripts/A.cs".into()],
+            checks: vec!["edit-mode".into()], ..Default::default()
+        };
+        let mut review = bp.tasks[0].clone();
+        review.id = "review-core".into();
+        review.deps = vec!["core".into()];
+        review.contract = TaskContract { read_only: true, ..Default::default() };
+        let mut next = bp.tasks[0].clone();
+        next.id = "downstream".into();
+        next.deps = vec![review.id.clone()];
+        bp.tasks.extend([review, next]);
+        bp.test_plan = vec![TestSpec {
+            kind: "play-mode".into(), name: "Downstream scenario".into(), asserts: "Must run on parent".into()
+        }];
+        let parent = s.db.create_idea("Feature", "Test", "Full-Feature", None)?;
+        let id = s.db.create_idea("Repair", "Test", "Full-Feature", Some("producer-repair"))?;
+        let mut child = manifest::review_repair_fixture(&bp, "core", "review-core", "geometry")?;
+        assert!(child.test_plan.is_empty());
+        assert_eq!(child.tasks[0].contract, bp.tasks[0].contract);
+        assert_eq!(child.tasks[1].contract, bp.tasks[1].contract);
+        child.test_plan = bp.test_plan.clone(); // bytes saved by the old generator
+        for (key, plan) in [(&parent, &bp), (&id, &child)] {
+            s.db.set_blueprint(key, plan)?;
+            s.db.set_gate(key, GateState::Approved)?;
+            s.worktrees.ensure_integration_branch(key)?;
+            s.bind_plan(key, plan)?;
+        }
+        let base = Repository::open(dir.path())?.head()?.peel_to_commit()?.id().to_string();
+        let request = format!("review-repair-v1:{parent}:review-core:{base}");
+        let evidence = serde_json::json!({"producer":"core","review":"review-core","commit":base,
+            "plan":planning::digest(&bp)?, "finding":"geometry","heldDependents":{"downstream":5}}).to_string();
+        let revision = planning::digest(&child)?;
+        let link = serde_json::json!({"parent":parent,"review":"review-core","producer":"core",
+            "request":request,"commit":base,"blueprint":revision,"evidence":planning::digest(&evidence)?});
+        let approval = format!("repair-return-approval-v1:{id}");
+        s.db.meta_set(&request, &evidence)?;
+        s.db.meta_set(&format!("repair-draft-for:{request}"), &id)?;
+        s.db.meta_set(&format!("repair-draft-link:{id}"), &link.to_string())?;
+        s.db.meta_set(&approval, &format!("automatic:{revision}"))?;
+        let requirements = |key: &str| s.required_runs(key, None, &base, &base);
+        let handoff = requirements(&id)?;
+        assert!(handoff.names.is_empty());
+        assert!(handoff.external.contains(&format!("Parent {parent} · play-mode · Downstream scenario")));
+        assert_eq!(handoff.stages, BTreeSet::from(["compile".into(),"edit-mode".into(),"play-mode".into()]));
+        assert!(requirements(&parent)?.names["play-mode"].contains("Downstream scenario"));
+        assert!(s.require_upstream_merges(&id).is_err());
+        s.db.meta_set(&approval, &format!("manual:{revision}"))?;
+        assert!(requirements(&id)?.names["play-mode"].contains("Downstream scenario"));
+        s.db.meta_set(&approval, &format!("automatic:{revision}"))?;
+        s.db.meta_set(&request, &(evidence.clone() + " "))?;
+        assert!(requirements(&id).is_err());
+        s.db.meta_set(&request, &evidence)?;
+        bp.test_plan.clear();
+        s.db.set_blueprint(&parent, &bp)?;
+        assert!(requirements(&id).is_err());
+        s.db.meta_delete(&format!("repair-draft-link:{id}"))?;
+        assert!(s.require_upstream_merges(&id).is_err());
+        s.shutdown().await;
         Ok(())
     }
 
@@ -1674,7 +1825,9 @@ impl Studio {
             Ok(()) => Ok(TaskStatus::Done),
             Err(error) => {
                 let Some(hold) = error.downcast_ref::<storage::Hold>() else {
-                    self.db.meta_delete(&Self::saved_verification_key(idea, &node.id))?;
+                    if error.downcast_ref::<Interrupted>().is_none() {
+                        self.db.meta_delete(&Self::saved_verification_key(idea, &node.id))?;
+                    }
                     return Err(error);
                 };
                 self.db.defer_active_worker(idea, &node.id, &hold.to_string(), crate::db::now_ms(), node.status)?;

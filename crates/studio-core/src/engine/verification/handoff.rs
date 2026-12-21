@@ -89,7 +89,9 @@ impl Studio {
             "namedTests": required.names,
             "externalChecks": required.external,
         });
-        if !self.pending_hosted_repair(id)? && self.can_automate().is_ok_and(|policy| policy.auto_resolve_conflicts && !policy.stop_on_failure) {
+        // The worker can isolate a failing check even when applying a repair
+        // requires review. The handoff does not authorize edits or merges.
+        if !self.pending_hosted_repair(id)? {
             match self.isolation_handoff(id) {
                 Ok(Some(plan)) => document["isolation"] = plan,
                 Ok(None) => (),

@@ -9,8 +9,13 @@
 
 mod automatic;
 mod sidecars;
-pub(crate) use sidecars::resolve_dependency_index;
+pub(crate) use sidecars::{prepare_input, resolve_dependency_index};
+pub(crate) fn generated_input(path: &str) -> bool {
+    automatic::note(path) || (path.starts_with("Assets/") && path.ends_with(".cs.meta"))
+}
 mod semantic;
+#[cfg(target_os = "macos")]
+mod package_clones;
 
 use crate::roles::Role;
 use anyhow::{bail, Context, Result};
@@ -35,6 +40,10 @@ pub fn role_branch(idea: &str, role: Role) -> String {
 
 pub fn integration_branch(idea: &str) -> String {
     format!("studio/{idea}/integration")
+}
+
+pub fn candidate_branch(idea: &str) -> String {
+    format!("studio/{idea}/candidate")
 }
 
 #[derive(Debug, Clone)]
@@ -106,7 +115,7 @@ impl WorktreeManager {
     /// Private working ref. Only the verifier may promote it to integration.
     pub(crate) fn candidate(&self,idea:&str)->Result<WorktreeInfo>{
         let base=self.ensure_integration_branch(idea)?;
-        self.ensure_named(&format!("candidate-{idea}"),&format!("studio/{idea}/candidate"),Some(&base),idea)
+        self.ensure_named(&format!("candidate-{idea}"), &candidate_branch(idea), Some(&base), idea)
     }
     /// Worktree on the integration branch itself (used by the merge queue).
     pub fn ensure_integration(&self, idea: &str) -> Result<WorktreeInfo> {
@@ -157,6 +166,8 @@ impl WorktreeManager {
                 tracing::warn!(%error, worktree = %path.display(), "Could not restore cached Unity LFS files");
             }
         }
+        #[cfg(target_os = "macos")]
+        package_clones::reuse_archives(&self.repo_root, &path);
         let linked = self.link_package_cache(&path).unwrap_or(false);
         Ok(WorktreeInfo { name: name.into(), path, branch: branch.into(), created: true, package_cache_linked: linked })
     }
@@ -383,7 +394,9 @@ pub(crate) fn merge_task_branch(worktree:&Path,branch:&str,message:&str,allow_ge
         git(worktree,&["merge","--abort"])?;
         return Ok(MergeOutcome::Conflict(conflicts))
     }
-    if allow_generated && conflicts.iter().all(|p|p.ends_with(".cs.meta")) && !conflicts.is_empty() {
+    if allow_generated && conflicts.iter().any(|p| p.ends_with(".cs.meta"))
+        && conflicts.iter().all(|p| generated_input(p))
+    {
         match sidecars::adopt(worktree,&conflicts,message){
             Ok(true)=>return Ok(MergeOutcome::Merged),
             _=>{git(worktree,&["merge","--abort"])?;return Ok(MergeOutcome::Conflict(conflicts))}

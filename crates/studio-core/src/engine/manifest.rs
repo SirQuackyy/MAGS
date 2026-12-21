@@ -1,10 +1,17 @@
 //! Approved plans and exact delivery receipts. Metadata is local to the
 //! harness. Workers cannot add dependencies through their final response.
 mod rehearsal;
+mod retained;
+mod evidence_retry;
+mod inbox;
+pub(super) use inbox::requested as inbox_handoff;
 mod repair_draft;
+#[cfg(test)]
+pub(super) use repair_draft::draft as review_repair_fixture;
 mod continuity;
 pub(crate) use continuity::{can_reconcile, capture_legacy_cards, check_completion, is_bound};
 pub(super) use continuity::HOLD as PLAN_HOLD;
+pub(super) use continuity::owners::REVIEW as OWNER_REVIEW;
 mod dispatch_context;
 pub(super) use dispatch_context::{DispatchHold, Frozen};
 mod overlap;
@@ -39,6 +46,15 @@ pub(super) struct Plan {
     // Read only from the committed project before execution, never model output.
     fallbacks: BTreeMap<String, Fallback>,
 }
+pub(crate) fn output_reference(id: &str, task: &str, commit: &str) -> Result<String> {
+    Ok(format!("refs/mags/outputs/{}", planning::digest(&(id, task, commit))?))
+}
+
+impl Plan {
+    pub(super) fn matches_start(&self, base: &str, revision: &str) -> bool {
+        self.base == base && self.revision == revision
+    }
+}
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
 struct Input {
     plan: Plan,
@@ -47,6 +63,8 @@ struct Input {
     predecessors: BTreeMap<String, String>,
     assets: BTreeMap<String, Value>,
     snapshot: String,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    retained: Option<crate::db::retained::RetainedSource>,
     scope: blueprint::TaskContract,
     outputs: Vec<String>,
 }
@@ -80,9 +98,14 @@ pub(super) struct Delivery {
     changes: BTreeMap<String, Option<String>>,
     assets: BTreeMap<String, Value>,
     result: String,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    handoff: Option<inbox::Proof>,
     runs: Vec<verification::Run>,
 }
 impl Delivery {
+    pub(super) fn isolated_audit_base(&self) -> Option<&str> {
+        self.input.retained.as_ref().map(|_| self.input.snapshot.as_str())
+    }
     pub(super) fn predecessors(&self) -> &BTreeMap<String, String> {
         &self.input.predecessors
     }
@@ -227,6 +250,11 @@ impl Studio {
         } else {
             original
         };
+        if let Some(pin) = bp.execution_base() {
+            // A linked repair starts from its separately verified producer commit.
+            ensure!(pin == base.to_string() || self.db.meta_get(&format!("repair-draft-link:{id}"))?.is_some(),
+                "The execution checkout differs from the approved starting revision");
+        }
         let revision = planning::digest(bp)?;
         let tree = repo.find_commit(base)?.tree()?;
         let fallbacks = match tree.get_path(Path::new(".gamedev-agent/asset-fallbacks.json")) {
@@ -292,7 +320,9 @@ impl Studio {
             return Ok(None);
         };
         let d: Delivery = serde_json::from_str(&raw)?;
+        self.db.with(|c| Ok(inbox::verify(c, id, &d)))??;
         let repo = Repository::open(&self.paths.root)?;
+        ensure!(self.retained_source(id,task)? == d.input.retained, "Delivery source receipt changed");
         ensure!(
             d.input.task == task
                 && self.execution_plan(id)?.as_ref() == Some(&d.input.plan)
@@ -300,14 +330,27 @@ impl Studio {
             "Invalid output receipt for {task}"
         );
         ensure!(
-            repo.refname_to_id(&format!(
-                "refs/mags/outputs/{}",
-                planning::digest(&(id, task, &d.commit))?
-            ))?
+            repo.refname_to_id(&output_reference(id, task, &d.commit)?)?
             .to_string()
                 == d.commit,
             "Output pin changed for {task}"
         );
+        // A restored commit and its ref can survive even when a required Git
+        // or LFS object was omitted. Preserve the seal and hold its consumers.
+        let tree = repo.find_tree(d.tree.parse()?)?;
+        let required: BTreeSet<_> = d.input.scope.required_files.iter().map(String::as_str)
+            .chain(d.input.scope.outputs.iter().map(|output| output.path.as_str())).collect();
+        for path in required {
+            let entry = tree.get_path(Path::new(path))
+                .with_context(|| format!("Missing required output {path}"))?;
+            ensure!(matches!(entry.filemode(), 0o100644 | 0o100755),
+                "Invalid required output {path}");
+            let object = repo.find_blob(entry.id())
+                .with_context(|| format!("Missing output bytes: {path}"))?;
+            ensure!(object.size() > 0, "Empty required output {path}");
+            verification::cached_lfs(repo.commondir(), object.content(), path)
+                .with_context(|| format!("Unavailable required LFS output {path}"))?;
+        }
         let current = self.latest_assets(id)?;
         for (a, expected) in d.assets.iter().chain(&d.input.assets) {
             let rev = current.get(a).context("Asset approval missing")?;
@@ -570,10 +613,32 @@ impl Studio {
         let previous = self.db.meta_get(&key)?;
         let old: Option<Input> = previous.as_deref().map(serde_json::from_str)
             .transpose().context("The saved task input is unreadable. Preserve this checkout and restore its input receipt.")?;
+        let retained = self.retained_source(id, &n.id)?;
+        let mut checkout = n.id.clone();
+        let mut initial = plan.base.clone();
+        let mut refreshed_review = false;
+        if let Some(op) = &retained {
+            ensure!(isolated && assets.is_empty() && external.is_empty(), "Unexpected isolated repair inputs");
+            initial = self.retained_snapshot(op, &repo, n, &plan, &handoffs, &predecessors)?;
+            checkout = op.checkout(&n.id);
+            if let Some(prior) = &old {
+                ensure!(prior.plan == plan && prior.scope == spec.contract && prior.task == n.id
+                    && prior.role == n.role && prior.predecessors == predecessors && prior.assets == assets
+                    && prior.outputs == spec.produces_assets, "Retained input contract changed");
+                if prior.retained.is_none() {
+                    self.check_displaced_input(op, n, prior)?;
+                    refreshed_review = true;
+                } else {
+                    ensure!(prior.retained == retained && prior.snapshot == initial, "Retained snapshot changed");
+                }
+            }
+        } else {
+            ensure!(old.as_ref().is_none_or(|p| p.retained.is_none()), "Restore the retained source receipt before dispatch");
+        }
         let info = if isolated {
             let info = self
                 .worktrees
-                .ensure_task_at(n.role, id, &n.id, &plan.base)?;
+                .ensure_task_at(n.role, id, &checkout, &initial)?;
             self.db
                 .meta_set(&format!("task-tree:{id}:{}", n.id), &info.name)?;
             info
@@ -589,8 +654,17 @@ impl Studio {
             "Unexpected task checkout"
         );
         let start = r.head()?.peel_to_commit()?.id();
-        let mut refreshed_review = false;
-        let snapshot = if let Some(prior) = old {
+        let snapshot = if retained.is_some() {
+            let pin = initial.parse()?;
+            if old.is_none() || refreshed_review {
+                ensure!(start == pin && r.state() == git2::RepositoryState::Clean
+                    && git(&wt,&["status","--porcelain","--untracked-files=all"])?.is_empty(),
+                    "Unexpected existing work in the new isolated checkout");
+            } else {
+                ensure!(start == pin || r.graph_descendant_of(start,pin)?, "Isolated checkout moved");
+            }
+            initial
+        } else if let Some(prior) = old {
             let pin: Oid = prior.snapshot.parse()
                 .context("Invalid saved task snapshot. Restore the original input receipt before resuming.")?;
             let pinned = r.find_commit(pin)
@@ -662,6 +736,7 @@ impl Studio {
             // A conflicting final predecessor cannot leave a partial snapshot.
             let mut next = r.find_commit(start)?;
             let sig = git2::Signature::now("MAGS", "studio@localhost")?;
+            let mut prior = format!("checkout@{}", &start.to_string()[..12]);
             for dep in n.deps.iter().chain(external.keys()) {
                 let predecessor = r.find_commit(predecessors[dep].parse()?)?;
                 if predecessor.id() == next.id()
@@ -670,14 +745,12 @@ impl Studio {
                     continue;
                 }
                 let mut index = r.merge_commits(&next, &predecessor, None)?;
-                if index.has_conflicts() && self.can_automate().is_ok_and(|p|p.auto_resolve_conflicts){
-                    worktree::resolve_dependency_index(&wt,&r,&mut index,&next,&predecessor)?;
+                if index.has_conflicts() {
+                    let allow = self.can_automate().is_ok_and(|p| p.auto_resolve_conflicts);
+                    worktree::prepare_input(&wt, &r, &mut index, &next, &predecessor, allow,
+                        (&n.id, dep, &prior))?;
                 }
-                ensure!(
-                    !index.has_conflicts(),
-                    "Conflict preparing {} from {dep}. Both inputs retained.",
-                    n.id
-                );
+                prior = format!("{dep}@{}, {prior}", &predecessor.id().to_string()[..12]);
                 let tree = r.find_tree(index.write_tree_to(&r)?)?;
                 let oid = r.commit(
                     None,
@@ -717,6 +790,7 @@ impl Studio {
             predecessors,
             assets,
             snapshot,
+            retained,
             scope: spec.contract.clone(),
             outputs: spec.produces_assets.clone(),
         };
@@ -1006,8 +1080,17 @@ impl Studio {
             .meta_get(&format!("prepared-input:{id}"))?
             .as_deref()
             == Some(&input.plan.base);
+        let handoff = if inbox::candidate(n.role, &n.detail)
+            && input.scope == blueprint::TaskContract::default()
+            && !n.deps.is_empty() && input.outputs.is_empty() && n.consumes_assets.is_empty()
+        {
+            ensure!(head.id() == base.id() && changes.is_empty() && assets.is_empty(),
+                "An inbox-only design handoff changed the checkout or added assets");
+            Some(self.db.with(|c| Ok(inbox::capture(c, id, &input, summary)))??)
+        } else { None };
         if input.scope.checks.iter().any(|c| c == "changed-files")
             || !prepared
+                && handoff.is_none()
                 && !input.scope.read_only
                 && (n.role.needs_worktree()
                     || self.task_doc_checkout(id, n))
@@ -1039,6 +1122,7 @@ impl Studio {
             changes,
             assets,
             result: planning::digest(&summary)?,
+            handoff,
         };
         Ok((d, identities))
     }
@@ -1047,7 +1131,9 @@ impl Studio {
 #[cfg(test)]
 pub(super) use tests::{parked_hosted_workflow, parked_hosted_workflow_with_source};
 #[cfg(test)]
-pub(super) use tests::live_hosted_fixture::{prepare_hosted_fixture, verify_hosted_fixture, broker_with_timeout, NAMED_CASE};
+pub(super) use tests::live_hosted_fixture::{prepare_hosted_fixture, verify_hosted_fixture, NAMED_CASE};
+#[cfg(all(test, target_os = "macos"))]
+pub(super) use tests::live_hosted_fixture::broker_with_timeout;
 
 #[cfg(test)]
 mod tests {
@@ -1207,7 +1293,6 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(target_os = "macos")]
     pub(super) mod live_hosted_fixture;
 
     #[tokio::test]
@@ -1430,14 +1515,40 @@ mod tests {
             return Ok(());
         }
         if terminal {
+            let phase = || s.db.with(|c| c.query_row(
+                "SELECT phase FROM workflow_state_v2 WHERE idea=?1", [&repair_id],
+                |r| r.get::<_,String>(0)));
+            assert_eq!(phase()?, "return-pending");
+            assert!(!s.integration_candidates("merge-done")?.contains(&repair_id));
             let attempts: Vec<_> = s.db.tasks(&id)?.into_iter().map(|(node, _, _)| node.attempts).collect();
             assert!(s.adopt_verified_repair_return(&repair_id)?);
+            assert_eq!(phase()?, "adopted");
+            assert!(s.clone().check_finished_merge(&repair_id).await.is_err());
+            assert!(s.db.meta_get(&format!("merge-done:{repair_id}"))?.is_some());
+            assert!(s.db.meta_get(&format!("main-merge:{repair_id}"))?.is_none());
+            for task in ["core", "review-core"] {
+                assert_eq!(s.adopted_task_summary(&id, task)?.as_deref(), Some("Reviewed linked work"));
+            }
+            assert!(s.adopted_task_summary(&id, "after-review")?.is_none());
+            let key = format!("repair-adopted-v1:{repair_id}");
+            let target = s.db.meta_get(&key)?.unwrap();
+            s.db.meta_set(&key, "repair-return-v1:other:invalid")?;
+            assert!(s.adopted_task_summary(&id, "core").is_err());
+            assert_eq!(phase()?, "return-pending");
+            s.db.meta_set(&key, &target)?;
+            s.db.with(|c| c.execute_batch("DROP VIEW workflow_state_v2;
+                CREATE VIEW workflow_state_v2 AS SELECT id idea,'verifying' phase FROM ideas;"))?;
+            assert_eq!(phase()?, "verifying");
             assert!(s.db.meta_get(&format!("repair-adoption-recheck-v1:{id}"))?.is_some());
             assert!(s.db.meta_get(&format!("merge-done:{id}"))?.is_none());
             s.shutdown().await;
             drop(s);
             let (tx, _rx) = crate::events::channel();
             let s = Studio::open(dir.path(), StudioConfig::default(), tx).await?;
+            assert_eq!(s.db.with(|c| c.query_row(
+                "SELECT phase FROM workflow_state_v2 WHERE idea=?1", [&repair_id],
+                |r| r.get::<_,String>(0)))?, "adopted");
+            assert_eq!(s.adopted_task_summary(&id, "review-core")?.as_deref(), Some("Reviewed linked work"));
             assert_eq!(s.resume_incomplete()?, 1);
             tokio::time::timeout(Duration::from_secs(10), async {
                 loop {
@@ -1543,6 +1654,207 @@ mod tests {
         studio.db.set_blueprint(&idea, &bp)?;
         studio.db.set_gate(&idea, GateState::Approved)?;
         assert!(studio.declared_task_outputs(&idea, producer).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn evidence_repair_preserves_the_rejected_pin_and_rechecks_the_replacement() -> Result<()> {
+        let dir = init_repo();
+        let (tx, _rx) = crate::events::channel();
+        let s = Studio::open(dir.path(), StudioConfig::default(), tx).await?;
+        let id = s.db.create_idea("Evidence", "JSON", "Full-Feature", None)?;
+        let mut bp = crate::blueprint::tests::sample();
+        bp.assets.clear();
+        bp.test_plan.clear();
+        bp.tasks.truncate(1);
+        let folder = format!("_Staging/{id}/audio/evidence/core/");
+        let file = format!("{folder}events.json");
+        bp.tasks[0].role = Role::AudioSound;
+        bp.tasks[0].contract = blueprint::TaskContract {
+            targets: vec![folder.clone()],
+            required_files: vec![file.clone()],
+            checks: vec!["changed-files".into()],
+            ..Default::default()
+        };
+        let mut review = bp.tasks[0].clone();
+        review.id = "review-core".into();
+        review.deps = vec!["core".into()];
+        review.contract = blueprint::TaskContract { read_only: true, ..Default::default() };
+        bp.tasks.push(review);
+        s.db.set_blueprint(&id, &bp)?;
+        s.db.set_gate(&id, GateState::Approved)?;
+        let dag = bp.to_dag()?;
+        s.db.save_tasks(&id, &dag.nodes().cloned().collect::<Vec<_>>(), None)?;
+        s.worktrees.ensure_integration_branch(&id)?;
+        s.bind_plan(&id, &bp)?;
+        let plan = s.execution_plan(&id)?.unwrap();
+        let mut producer = dag.get("core").unwrap().clone();
+        let mut reviewer = dag.get("review-core").unwrap().clone();
+        producer.status = TaskStatus::Running;
+        reviewer.status = TaskStatus::Running;
+        assert!(s.db.reserve_task(&id, "core")?);
+        let work = s.snapshot(&id, &producer, &bp, plan.clone())?;
+        fs::create_dir_all(work.join(folder))?;
+        fs::write(work.join(&file), "[24]")?;
+        git(&work, &["add", "-f", "--", &file])?;
+        commit_all(&work, "initial evidence")?;
+        s.seal_delivery(&id, &producer, &work, "Initial").await?;
+        let old = s.delivery(&id,"core")?.unwrap();
+        assert!(s.db.reserve_task(&id, "review-core")?);
+        let check = s.snapshot(&id, &reviewer, &bp, plan.clone())?;
+        let finding = "NEEDS_REPAIR for core — measure the second interval independently";
+        s.db.with(|c| {
+            c.execute("UPDATE tasks SET thread_id='fixture',status='failed',summary=?2 WHERE idea_id=?1 AND task_id='review-core'",
+                rusqlite::params![id,finding])?;
+            c.execute("INSERT INTO thread_events(thread_id,kind,title,body,ts_ms) VALUES('fixture','agent-message','Review',?,1)",
+                [format!("STATUS: BLOCKED\nNOTES: {finding}")])
+        })?;
+        let repo = Repository::open(dir.path())?;
+        let run = |apply| s.db.retry_evidence_review(&repo,&id,"review-core",apply);
+        let preview = run(None)?;
+        assert!(run(Some(("retry","stale"))).is_err());
+        assert_eq!(s.delivery(&id,"core")?.unwrap().commit,old.commit);
+        let digest = preview["revision"].as_str().unwrap();
+        assert_eq!(run(Some(("retry",digest)))?,preview);
+        assert!(run(Some(("retry",digest))).is_err());
+        assert!(s.delivery(&id,"core")?.is_none());
+        assert!(s.db.meta_get(&format!("evidence-repair-history-v1:{id}:core:{}",old.commit))?.is_some());
+        assert!(s.db.reserve_task(&id, "core")?);
+        assert_eq!(s.snapshot(&id, &producer, &bp, plan.clone())?,work);
+        fs::write(work.join(&file), "[36]")?;
+        commit_all(&work, "corrected interval")?;
+        s.seal_delivery(&id, &producer, &work, "Corrected").await?;
+        assert!(s.db.reserve_task(&id, "review-core")?);
+        assert_eq!(s.snapshot(&id, &reviewer, &bp, plan)?,check);
+        assert_eq!(fs::read_to_string(check.join(file))?, "[36]");
+        s.seal_delivery(&id, &reviewer,&check,"Rechecked").await?;
+        s.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn inbox_handoff_requires_a_complete_pinned_report_and_its_own_peer_note() -> Result<()> {
+        let dir = init_repo();
+        let (tx, _rx) = crate::events::channel();
+        let s = Studio::open(dir.path(), StudioConfig::default(), tx).await?;
+        let id = s.db.create_idea("Design", "Design handoff", "Full-Feature", None)?;
+        let mut bp = crate::blueprint::tests::sample();
+        bp.assets.clear();
+        bp.test_plan.clear();
+        bp.tasks.truncate(1);
+        let mut design = bp.tasks[0].clone();
+        design.id = "design".into();
+        design.role = Role::UiDesign2d;
+        design.detail = "Deliver to implementation through the summary and peer inbox. No production files, generators or paid requests.".into();
+        design.deps = vec!["core".into()];
+        design.contract = Default::default();
+        assert!(inbox_handoff(&design));
+        let mut must_write = design.clone();
+        must_write.contract.checks.push("changed-files".into());
+        assert!(!inbox_handoff(&must_write));
+        must_write.contract = Default::default();
+        must_write.produces_assets.push("asset".into());
+        assert!(!inbox_handoff(&must_write));
+        bp.tasks.push(design);
+        s.db.set_blueprint(&id, &bp)?;
+        s.db.set_gate(&id, GateState::Approved)?;
+        let dag = bp.to_dag()?;
+        s.db.save_tasks(&id, &dag.nodes().cloned().collect::<Vec<_>>(), None)?;
+        s.worktrees.ensure_integration_branch(&id)?;
+        s.bind_plan(&id, &bp)?;
+        let plan = s.execution_plan(&id)?.unwrap();
+        let mut producer = dag.get("core").unwrap().clone();
+        let mut node = dag.get("design").unwrap().clone();
+        producer.status = TaskStatus::Running;
+        node.status = TaskStatus::Running;
+        assert!(s.db.reserve_task(&id, "core")?);
+        let work = s.snapshot(&id, &producer, &bp, plan.clone())?;
+        fs::create_dir_all(work.join(FILE).parent().unwrap())?;
+        fs::write(work.join(FILE), "class DesignInputs {}")?;
+        commit_all(&work, "inputs")?;
+        s.seal_delivery(&id, &producer, &work, "Inputs").await?;
+        assert!(s.db.reserve_task(&id, "design")?);
+        let checkout = s.snapshot(&id, &node, &bp, plan)?;
+        let head = git(&checkout, &["rev-parse", "HEAD"])?;
+        let pin = head.trim();
+        let summary = format!("Design for {pin}\n{}\nSTATUS: DONE", "Detailed specification. ".repeat(380));
+        let inspect = |text:&str| s.inspect_delivery(&id,&node,&checkout,text,pin,vec![]);
+        assert!(inspect(&summary).is_err());
+        s.db.publish_note(&id,"design",&format!("Incorrect revision {pin}abc"))?;
+        assert!(inspect(&summary).is_err());
+        s.db.publish_note(&id,"design",&format!("To implementation, sightline findings at {pin}"))?;
+        assert!(inspect("STATUS: DONE").is_err());
+        assert!(inspect(&format!("{summary}\nSTATUS: NEEDS_REPAIR")).is_err());
+        assert!(inspect(&format!("{summary}\nSTATUS: BLOCKED")).is_err());
+        s.seal_delivery(&id,&node,&checkout,&summary).await?;
+        let mut d = s.delivery(&id,"design")?.unwrap();
+        assert!(d.changes.is_empty() && d.handoff.is_some());
+        d.handoff = None;
+        assert!(s.db.with(|c|Ok(inbox::verify(c,&id,&d)))?.is_err());
+        s.db.set_task_summary(&id,"design","shortened")?;
+        assert!(s.delivery(&id,"design").is_err());
+        s.db.set_task_summary(&id,"design",&summary)?;
+        assert!(s.delivery(&id,"design")?.is_some());
+        s.db.with(|c|c.execute("UPDATE team_messages SET body=body||' edited' WHERE sender=?",[&id]))?;
+        assert!(s.delivery(&id,"design").is_err());
+        s.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn retry_after_interrupted_editor_reuses_saved_output_only() -> Result<()> {
+        let dir = init_repo();
+        fs::create_dir_all(dir.path().join("ProjectSettings"))?;
+        fs::write(dir.path().join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.0.0f1")?;
+        commit_all(dir.path(), "fixture project")?;
+        let (tx, _rx) = crate::events::channel();
+        let mut cfg = StudioConfig::default();
+        cfg.unity.version = "fixture-runner".into();
+        cfg.unity.allow_batch = false;
+        let s = Studio::open(dir.path(), cfg, tx).await?;
+        let id = s.db.create_idea("Receipt", "Snapshot", "Full-Feature", None)?;
+        let mut bp = crate::blueprint::tests::sample();
+        bp.assets.clear();
+        bp.test_plan.clear();
+        bp.tasks.truncate(1);
+        bp.tasks[0].contract = blueprint::TaskContract {
+            targets: vec![FILE.into()],
+            required_files: vec![FILE.into()],
+            checks: vec!["changed-files".into(), "compile".into()],
+            ..Default::default()
+        };
+        s.db.set_blueprint(&id, &bp)?;
+        s.db.set_gate(&id, GateState::Approved)?;
+        let dag = bp.to_dag()?;
+        s.db.save_tasks(&id, &dag.nodes().cloned().collect::<Vec<_>>(), None)?;
+        s.worktrees.ensure_integration_branch(&id)?;
+        s.bind_plan(&id, &bp)?;
+        let mut node = dag.get("core").unwrap().clone();
+        assert!(s.db.reserve_task(&id, &node.id)?);
+        node.status = TaskStatus::Running;
+        let wt = s.snapshot(&id, &node, &bp, s.execution_plan(&id)?.unwrap())?;
+        fs::write(wt.join(FILE), "class Declared {}\n")?;
+        let commit = commit_all(&wt, "delivered before interruption")?.unwrap();
+        let key = format!("saved-verification-v1:{id}:core");
+        let error = s.finish_or_wait_for_verification(&id, &node, &wt, "Ready").await.unwrap_err();
+        assert!(matches!(error.downcast_ref::<verification::Interrupted>(), Some(verification::Interrupted::BatchDisabled)));
+        let saved = s.db.meta_get(&key)?.context("Lost saved verification")?;
+        s.handle_interrupted_check(&id, "core", &error).await?;
+        let (failed, _, report) = s.db.tasks(&id)?.remove(0);
+        assert_eq!(failed.status, TaskStatus::Failed);
+        assert!(report.unwrap().contains("resumes verification at the saved commit"));
+        assert!(s.delivery(&id, "core")?.is_none());
+        assert_eq!(s.db.retry_failed_tasks(&id)?, 1);
+        assert!(s.db.reserve_task(&id, "core")?);
+        s.cfg.write().unity.allow_batch = true;
+        fs::write(wt.join(FILE), "altered")?;
+        assert!(s.resume_saved_verification(&id, &node).await.is_err());
+        assert_eq!(s.db.meta_get(&key)?, Some(saved));
+        fs::write(wt.join(FILE), "class Declared {}\n")?;
+        assert_eq!(s.resume_saved_verification(&id, &node).await?, Some(TaskStatus::Done));
+        assert_eq!(s.delivery(&id, "core")?.unwrap().commit, commit);
+        assert!(s.db.meta_get(&key)?.is_none());
+        s.shutdown().await;
         Ok(())
     }
 

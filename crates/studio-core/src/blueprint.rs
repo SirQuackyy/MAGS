@@ -109,9 +109,16 @@ pub struct AssetSpec {
 #[serde(rename_all = "camelCase")]
 pub struct TestSpec {
     pub name: String,
-    /// `play-mode` | `edit-mode` | `input-replay` | `profiler`
+    /// Unity suites bind by NUnit identity. Other kinds use a review or capture.
     pub kind: String,
     pub asserts: String,
+}
+
+impl TestSpec {
+    pub(crate) fn full_unity_suite(&self) -> bool {
+        matches!((self.kind.as_str(), self.name.as_str()),
+            ("edit-mode", "EditMode tests") | ("play-mode", "PlayMode tests"))
+    }
 }
 
 /// Declared before approval. A scope restricts the role's own guard and
@@ -119,6 +126,10 @@ pub struct TestSpec {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 pub struct TaskContract {
+    /// Whole-workflow start revision. Only the first root may declare it.
+    /// Empty is the historical current-project behavior and serializes identically.
+    #[serde(default, skip_serializing_if="String::is_empty")]
+    pub execution_base: String,
     #[serde(default,skip_serializing_if="Vec::is_empty")] pub methods:Vec<String>,
     #[serde(default,skip_serializing_if="Vec::is_empty")] pub steps:Vec<uuid::Uuid>,
     #[serde(default,skip_serializing_if="Vec::is_empty")] pub outputs:Vec<contracts::Output>,
@@ -241,9 +252,50 @@ pub mod contracts;
 pub mod methods;
 fn no(v:&bool)->bool{!*v}
 impl FeatureBlueprint {
+    /// Only check new agent drafts. Stored plans, built-in coverage jobs and
+    /// reviewed bindings keep their original evidence requirements.
+    pub(crate) fn validate_draft_tests(&self) -> anyhow::Result<()> {
+        for test in &self.test_plan {
+            anyhow::ensure!(!test.name.trim().is_empty(), "Give each testPlan check a name");
+            if !matches!(test.kind.as_str(), "edit-mode" | "play-mode") || test.full_unity_suite() {
+                continue;
+            }
+            // NUnit embeds display text in arguments. Only inspect the identity
+            // before them, as the XML verifier compares that to methodname.
+            let identity = test.name.split_once('(').map_or(test.name.as_str(), |(name, _)| name);
+            anyhow::ensure!(
+                identity.split('.').all(|part| !part.is_empty())
+                    && !identity.chars().any(char::is_whitespace)
+                    && !identity.contains(['—', '–', ':', '/']),
+                "testPlan entry {:?} needs an exact NUnit method for {}. Put the scenario in asserts. \
+                 Keep required executable checks. For static human review use owner-review and retain the review criteria.",
+                test.name, test.kind
+            );
+        }
+        Ok(())
+    }
+
+    /// The initial checkout for the entire workflow, fixed at approval.
+    pub(crate) fn execution_base(&self) -> Option<&str> {
+        self.tasks.first().map(|t| t.contract.execution_base.as_str()).filter(|s| !s.is_empty())
+    }
+
     /// Validate and convert the task list into a schedulable DAG.
     /// Also enforces that the QA role runs last and that asset ids exist.
     pub fn to_dag(&self) -> Result<Dag, DagError> {
+        if self.execution_base().is_some() && self.tasks.iter()
+            .flat_map(|t| &t.contract.wait_for).any(|edge| !edge.starts_with("read:"))
+        {
+            return Err(DagError::Asset("Exact checkouts allow only read-only workflow references".into()));
+        }
+        for (index, task) in self.tasks.iter().enumerate() {
+            let pin = &task.contract.execution_base;
+            if !pin.is_empty() && (index != 0 || !task.deps.is_empty() || pin.len() != 40
+                || !pin.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+            {
+                return Err(DagError::Asset("executionBase must be a full Git commit on the first root task only".into()));
+            }
+        }
         let asset_ids: std::collections::BTreeSet<&str> = self.assets.iter().map(|a| a.id.as_str()).collect();
         for t in &self.tasks {
             if !t.contract.validate() || t.consumes_assets.iter().any(|a|!asset_ids.contains(a.as_str())){
@@ -306,6 +358,9 @@ impl FeatureBlueprint {
             s += "\n";
         }
         s += "\n## Task contracts\n";
+        if let Some(pin) = self.execution_base() {
+            s += &format!("Workflow starting commit · `{pin}`\n\n");
+        }
         for t in &self.tasks {
             s += &format!("- **{}** · {} · {}\n",t.id,t.role.display_name(),t.title);
             if t.contract.read_only{s+="  - Read-only handoff review\n";}
@@ -429,7 +484,7 @@ pub fn blueprint_schema() -> Value {
     let task = strict_object(json!({
         "id": {"type":"string"}, "role": role_enum(), "title": {"type":"string"}, "detail": {"type":"string"},
         "deps": str_array(), "consumesAssets": str_array(), "producesAssets": str_array(),
-        "contract":strict_object(json!({"waitFor":str_array(),"handoffReview":{"type":"boolean"},
+        "contract":strict_object(json!({"executionBase":{"type":"string"},"waitFor":str_array(),"handoffReview":{"type":"boolean"},
             "rules":{"type":"array","items":strict_object(json!({"task":{"type":"string"},"kind":{"type":"string","enum":["conditional","optional","advisory"]},"all":str_array(),"none":str_array()}))},
             "steps":str_array(),"methods":str_array(),"targets":str_array(),"requiredFiles":str_array(),
             "outputs":{"type":"array","items":strict_object(json!({"id":{"type":"string"},"path":{"type":"string"},"media":{"type":"string","enum":contracts::TYPES},"version":{"type":"integer","minimum":1}}))},
@@ -535,6 +590,15 @@ pub fn drafting_prompt(request: &str, kind: TaskKind, suggested: &[Role], constr
          concepts, sprites, icons, UI layouts, localization and Effekseer to 2d-ui-design, music and SFX to audio-sound. \
          Give unity-systems the gameplay code, editor blockout and accepted runtime wiring. Use the orchestrator for design decisions. \
          Separate reusable contracts, early specialist preproduction, production, integration and final independent QA. \
+         When the request explicitly requires working on an exact Git revision, copy the requested commit ID (12-40 hex digits) \
+         into contract.executionBase on the first root task only. It fixes the starting checkout for the entire workflow. \
+         Use the empty string everywhere else, including comparisons to a historical reference on the current project. \
+         Never guess the ID or import another workflow's files into an exact baseline. \
+         For each edit-mode or play-mode testPlan entry use an exact NUnit method name, preferably fully qualified. \
+         Put the scenario and expected behavior in asserts. Identify the existing test or assign its implementation. \
+         For a full suite use exactly EditMode tests or PlayMode tests. Preserve every required named case. \
+         Use owner-review for static art or document reviews, and keep their criteria and evidence in QA. \
+         Keep console, rendering, independent-peers, input-replay and profiler checks under their own kinds. \
          Do not invent deliverables for code-only, reuse-only or greybox work. Explicitly honor exclusions. \
          Copy each requested module step UUID into contract.steps on one task. Only for explicit required-method steps, put the requested tool name in contract.methods and assign a role permitted to call it. Otherwise use [] for these fields. Give implementation tasks a contract with concrete writable targets (exact relative paths or directories ending in /), requiredFiles and changed-files. Use compile, edit-mode and play-mode for required executable checks. Use independent-peers, rendering, console and owner-review only when that evidence is required. Declare each required produced file in contract.outputs as {{id, path, media, version}}, also include path in requiredFiles. A consumer names producer task ID, output ID, identical media and positive integer version in contract.inputs. A required input adds a dependency. Optional inputs never block and may not replace required work. Use empty arrays for non-applicable fields. Never invent existing paths. \
          Assign producesAssets exactly once to the owning specialist task which actually calls submit_for_review, including when submission follows drafting and specialist review. Use consumesAssets only for accepted inputs. Earlier draft reviewers and the submit task depend on task IDs and check the same staged path and SHA-256, never consume or submit an unaccepted draft. Require a new review after any change. \
@@ -569,7 +633,8 @@ pub fn critique_prompt(role: Role, bp: &FeatureBlueprint) -> String {
     let focus = match role {
         Role::UnitySystems => "save-data compatibility breaks, physics/update-order race conditions, \
             MonoBehaviour coupling, missing event channels, asmdef cycles, serialization pitfalls, scope bloat",
-        Role::QaTelemetry => "untestable acceptance criteria, missing Play Mode / input-replay coverage, \
+        Role::QaTelemetry => "untestable acceptance criteria, scenario titles used as NUnit method names, \
+            static reviews incorrectly assigned to Unity test suites, missing Play Mode / input-replay coverage, \
             frame-time / draw-call / GC risks, flaky timing, missing localization keys, scope bloat",
         Role::Modeling3d => "geometry and reference readiness, scale, LOD, sockets, collision budgets, reuse and license provenance",
         Role::AnimationRigging => "rig and socket versions, root motion, timing and per-character clip ownership",
@@ -617,6 +682,43 @@ pub(crate) mod tests {
             "scope":{"scripts":3,"models":1,"animations":0,"uiScreens":0,"sfx":0}
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn draft_flags_review_titles_before_approval_without_changing_stored_plans() {
+        let mut bp = sample();
+        for (kind, name) in [
+            ("edit-mode", "Animation and socket handoff"),
+            ("play-mode", "E01 — Canonical hash and compatibility"),
+            ("edit-mode", "PlayMode tests"),
+            ("play-mode", "Fixture..Method"),
+            ("owner-review", "  "),
+        ] {
+            bp.test_plan[0].kind = kind.into();
+            bp.test_plan[0].name = name.into();
+            let saved = bp.clone();
+            assert!(bp.validate_draft_tests().is_err(), "{kind} {name}");
+            assert_eq!(bp.test_plan, saved.test_plan);
+            assert!(bp.to_dag().is_ok());
+        }
+    }
+
+    #[test]
+    fn draft_accepts_nunit_identities_suites_and_external_reviews() {
+        let mut bp = sample();
+        for (kind, name) in [
+            ("edit-mode", "EditMode tests"),
+            ("play-mode", "PlayMode tests"),
+            ("play-mode", "GrappleAttaches"),
+            ("edit-mode", "Game.Tests.Fixture+Cases.Rule(1, \"label with spaces\")"),
+            ("owner-review", "Animation and socket handoff"),
+            ("input-replay", "Existing combat input regression"),
+            ("independent-peers", "Recovery before timeout"),
+        ] {
+            bp.test_plan[0].kind = kind.into();
+            bp.test_plan[0].name = name.into();
+            bp.validate_draft_tests().unwrap();
+        }
     }
 
     #[test]

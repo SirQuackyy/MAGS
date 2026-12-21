@@ -13,6 +13,21 @@ All notable changes to this package are documented here. The format follows
 - Add an experimental local URP camera and Game stream on Unity 6 with asynchronous GPU readback. Input requires the new Input System.
 - Preserve protocol 1 control commands. Discover the optional features by command and stream capability.
 - Locate the compiler in the bundled Editor SDK on macOS.
+## [0.10.5]
+
+- Render named camera poses in one graphics batch. Validate every pose before rendering and restore the saved camera and scene roots after each image. Live Editors reject pose changes.
+
+## [0.10.4]
+
+- Capture a named saved scene with a graphics device. Validate the scene and camera before returning a PNG. Leave live Editor scene selection unchanged.
+
+## [0.10.3]
+
+- Wait for Unity Test Framework teardown before closing a batch Editor to prevent orphaned PlayMode test scenes.
+
+## [0.10.2]
+
+- Locate the C# compiler in Unity 6.5's bundled SDK for live evaluation on macOS.
 
 ## [0.10.1]
 

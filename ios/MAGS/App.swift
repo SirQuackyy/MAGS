@@ -70,10 +70,10 @@ private struct ActiveWorkspace:View {
                     if status != .satisfied {lost=true;continue}
                     guard lost else{continue}
                     lost=false
-                    // Refresh presence only. Do not replay a control request.
-                    async let devices:Void=studio.pollDesktops()
-                    try? await account.loadRunners()
-                    await devices
+                    // Refresh read-only views without replaying control requests.
+                    async let updates:Void=studio.networkRestored()
+                    try? await account.refreshRunnerPresence()
+                    await updates
                 }
             }
             .onAppear { studio.monitor(phase == .active) }

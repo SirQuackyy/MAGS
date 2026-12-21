@@ -25,13 +25,20 @@ use tokio::sync::{mpsc, watch};
 // suspend the idle alarm for known managed calls, never the cancellation path.
 fn verification_window(server: &str, tool: &str, args: &Value) -> Option<Duration> {
     if server != STUDIO_MCP_SERVER { return None; }
-    let seconds = match tool {
-        "unity_compile" => 360 + 2 * (630 + args["timeoutSec"].as_u64().unwrap_or(180).clamp(30, 1800)),
-        "unity_console" => 360 + 2 * 630,
-        "unity_run_tests" => 360 + 2400,
+    let (seconds, launches) = match tool {
+        "unity_compile" => (30 + args["timeoutSec"].as_u64().unwrap_or(180).clamp(30, 1800), 2),
+        "unity_console" => (30, 2),
+        "unity_run_tests" => (1800, 1),
+        "unity_input_replay" | "unity_profiler_gate" => (600, 1),
+        "unity_scene_graph" | "unity_screenshot" => (60, 1),
+        "unity_blockout" | "unity_prefab_wire" => (120, 1),
+        "unity_starter_scene" => (180, 1),
         _ => return None,
     };
-    Some(Duration::from_secs(seconds))
+    // The FIFO wait happens once, before the Editor's own deadline. Keep the
+    // watchdog bounded by the MCP transport even if a read check can retry.
+    let queue = crate::unity::batch_wait_budget(Duration::from_secs(seconds)).as_secs();
+    Some(Duration::from_secs((queue + 60 + launches * (600 + seconds)).min(5400)))
 }
 
 pub const STUDIO_MCP_SERVER: &str = "gamedev-studio";
@@ -354,18 +361,18 @@ pub struct TurnControl {
 // Each independent future (including a critic inside join_all) lends back
 // only its own slot. A sleeping turn keeps its thread and checkout exclusive.
 tokio::task_local! {
-    static CAPACITY: std::cell::RefCell<Option<tokio::sync::OwnedSemaphorePermit>>;
+    static CAPACITY: std::cell::RefCell<Option<crate::agent_capacity::AgentPermit>>;
 }
-pub(crate) async fn with_capacity<T>(permit:tokio::sync::OwnedSemaphorePermit,f:impl std::future::Future<Output=T>)->T{
+pub(crate) async fn with_capacity<T>(permit:crate::agent_capacity::AgentPermit,f:impl std::future::Future<Output=T>)->T{
     CAPACITY.scope(std::cell::RefCell::new(Some(permit)),f).await
 }
 async fn wait_with_capacity(gate:&RateLimitGate)->Result<()> {
     if matches!(gate.status(),resilience::GateStatus::Open){return Ok(())}
-    let pool=CAPACITY.try_with(|cell|cell.borrow_mut().take().map(|p|p.semaphore().clone())).ok().flatten();
+    let pool=CAPACITY.try_with(|cell|cell.borrow_mut().take().map(|p|p.pool())).ok().flatten();
     loop {
         gate.wait_open().await;
         let Some(pool)=&pool else{return Ok(())};
-        let permit=pool.clone().acquire_owned().await?;
+        let permit=pool.clone().acquire_owned().await;
         if matches!(gate.status(),resilience::GateStatus::Open){
             CAPACITY.with(|cell|*cell.borrow_mut()=Some(permit));
             return Ok(());
@@ -375,13 +382,13 @@ async fn wait_with_capacity(gate:&RateLimitGate)->Result<()> {
 #[cfg(test)]
 #[tokio::test]
 async fn subscription_wait_returns_the_only_slot_then_reacquires_it()->Result<()>{
-    let pool=Arc::new(tokio::sync::Semaphore::new(1));
+    let pool=Arc::new(crate::agent_capacity::AgentCapacity::new(1));
     let g=RateLimitGate::new();
     g.pause_manual("pause");
-    let permit=pool.clone().acquire_owned().await?;
+    let permit=pool.clone().acquire_owned().await;
     let gate=g.clone();
     let wait=tokio::spawn(async move{with_capacity(permit,wait_with_capacity(&gate)).await});
-    let other=tokio::time::timeout(Duration::from_secs(2),pool.clone().acquire_owned()).await??;
+    let other=tokio::time::timeout(Duration::from_secs(2),pool.clone().acquire_owned()).await?;
     g.resume_now();
     tokio::task::yield_now().await;
     assert!(!wait.is_finished());
@@ -1440,9 +1447,13 @@ mod tests {
 #[test]
 fn only_managed_verification_gets_bounded_quiet_time() {
     let window = |tool: &str, args: Value| verification_window(STUDIO_MCP_SERVER, tool, &args);
-    assert_eq!(window("unity_compile", json!({})), Some(Duration::from_secs(1980)));
-    assert_eq!(window("unity_compile", json!({"timeoutSec":99999})), Some(Duration::from_secs(5220)));
-    assert!(window("unity_run_tests", json!({})).unwrap().as_secs() > 2400);
+    assert_eq!(window("unity_compile", json!({})), Some(Duration::from_secs(4380)));
+    assert_eq!(window("unity_compile", json!({"timeoutSec":99999})), Some(Duration::from_secs(5400)));
+    assert_eq!(window("unity_run_tests", json!({})).unwrap().as_secs(), 5160);
+    assert_eq!(window("unity_screenshot", json!({})).unwrap().as_secs(), 3420);
+    assert_eq!(window("unity_blockout", json!({})).unwrap().as_secs(), 3480);
+    assert_eq!(window("unity_input_replay", json!({})).unwrap().as_secs(), 3960);
+    assert!(window("unity_build_player", json!({})).is_none());
     assert!(window("unity_console", json!({})).is_some());
     assert!(window("unity_live_eval", json!({})).is_none());
     assert!(verification_window("third-party", "unity_compile", &json!({})).is_none());

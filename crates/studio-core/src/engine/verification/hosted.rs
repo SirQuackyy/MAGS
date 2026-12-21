@@ -2,6 +2,20 @@
 use super::*;
 mod transfer;
 mod session;
+mod recovery;
+pub(super) mod guardian;
+pub use guardian::{run_hosted_unity_guardian, HOSTED_UNITY_GUARDIAN_ARG};
+
+#[derive(Debug)]
+pub(super) struct EditorStopped;
+
+impl std::fmt::Display for EditorStopped {
+    fn fmt(&self, format: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        format.write_str("Hosted verification lease ended and the Editor stopped")
+    }
+}
+
+impl std::error::Error for EditorStopped {}
 mod attestation;
 pub(super) mod failure;
 pub use attestation::{VerifierKey, VerifierScope};
@@ -186,6 +200,19 @@ pub async fn run_hosted_candidate(
     lfs_project: Option<&Path>,
     active: impl Fn() -> bool + Send + Sync,
 ) -> Result<CandidateEvidence> {
+    run_hosted_candidate_with_guardian(store, editor, evidence_root, lease, allow_batch, lfs_project, active, None).await
+}
+
+async fn run_hosted_candidate_with_guardian(
+    store: &Path,
+    editor: &Path,
+    evidence_root: &Path,
+    lease: &CandidateLease,
+    allow_batch: bool,
+    lfs_project: Option<&Path>,
+    active: impl Fn() -> bool + Send + Sync,
+    mut guardian: Option<&mut guardian::Guardian>,
+) -> Result<CandidateEvidence> {
     ensure!(allow_batch, "Enable Unity batch validation to run hosted checks");
     validate_pin(store, lease)?;
     let editor_digest = review::sha256_file(editor)?;
@@ -205,18 +232,11 @@ pub async fn run_hosted_candidate(
     let fixture = editor == std::env::current_exe()?;
     #[cfg(not(test))]
     let fixture = false;
-    if !fixture {
-        let path = store.to_owned();
-        let commit = lease.commit.clone();
-        let cache = lfs_objects.clone();
-        let needed = tokio::task::spawn_blocking(move || scratch_using_cache(&path, &commit, cache.as_deref())).await??;
-        let free = crate::doctor::free_bytes(&std::env::temp_dir()).await?;
-        ensure!(free >= needed.max(lease.scratch), "Out of storage for hosted Unity verification");
-    }
     let path = store.to_owned();
     let commit = lease.commit.clone();
-    let (exported, hashes, _) = tokio::task::spawn_blocking(
-        move || export_using_cache(&path, &commit, lfs_objects.as_deref(), fixture)
+    let minimum_scratch = lease.scratch;
+    let (exported, hashes, needed) = tokio::task::spawn_blocking(
+        move || export_using_cache(&path, &commit, lfs_objects.as_deref(), minimum_scratch, fixture)
     ).await??;
     let archive = tempfile::Builder::new().prefix("hosted-run-").tempdir_in(evidence_root)?.keep();
     let mut checks = BTreeMap::new();
@@ -224,15 +244,15 @@ pub async fn run_hosted_candidate(
         ensure!(active(), "Hosted verification lease ended");
         ensure!(review::sha256_file(editor)? == editor_digest, "Editor changed during hosted verification");
         let run = run_stage(
-            editor, exported.path(), &hashes, &archive, stage,
-            "Passed".into(), vec![], Some(&check.cases), fixture, Some(&active),
+            editor, &exported, &hashes, &archive, stage,
+            "Passed".into(), vec![], Some(&check.cases), fixture, Some(&active), guardian.as_deref_mut(),
         ).await;
         let (log, xml, diagnostic) = match run {
             Ok((log, _, xml, deferred)) => {
                 ensure!(deferred.is_empty(), "Hosted check contains deferred results");
                 (log, xml, None)
             }
-            Err(error) => match error.downcast::<failure::RecordedFailure>() {
+            Err(error) => match storage::classify_io(error, needed).downcast::<failure::RecordedFailure>() {
                 Ok(failed) => (failed.log, failed.xml, Some(failed.diagnostic)),
                 Err(error) => return Err(error).with_context(|| {
                     format!("Hosted {stage} evidence is in {}", archive.display())
@@ -251,6 +271,7 @@ pub async fn run_hosted_candidate(
     ensure!(active(), "Hosted verification lease ended");
     validate_pin(store, lease)?;
     ensure!(review::sha256_file(editor)? == editor_digest, "Editor changed during hosted verification");
+    exported.ensure_current()?;
     Ok(CandidateEvidence {
         candidate: lease.candidate.clone(),
         commit: lease.commit.clone(),

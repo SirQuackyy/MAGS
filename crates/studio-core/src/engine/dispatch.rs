@@ -53,7 +53,11 @@ impl Studio {
         let storage_reason = self.storage.state().reason();
         let gate_open = matches!(self.gate.status(),crate::resilience::GateStatus::Open);
         let capacity_waiting = self.capacity_waiting();
-        let plan_unavailable = !ready.is_empty() && self.execution_plan(idea).is_err();
+        // This is a single advisory pass. A wide fan-out should not reload the
+        // same plan and verify every shared Git/LFS output per consumer. Never
+        // carry results across passes or into wait_worker and the final claim.
+        let plan = if ready.is_empty() { Ok(None) } else { self.execution_plan(idea) };
+        let mut deliveries = HashMap::new();
         let mut reasons = BTreeMap::new();
         for n in dag
             .nodes()
@@ -79,14 +83,29 @@ impl Studio {
                 "Waiting for desktop reconnection".into()
             } else if view.held {
                 "Paused by owner".into()
-            } else if plan_unavailable {
-                manifest::PLAN_HOLD.into()
+            } else if let Err(error) = &plan {
+                if error.to_string() == manifest::OWNER_REVIEW {
+                    manifest::OWNER_REVIEW.into()
+                } else {
+                    manifest::PLAN_HOLD.into()
+                }
             } else if !deps.is_empty() {
                 format!("Waiting for {}", deps.join(", "))
             } else if !missing.is_empty() {
                 format!("Waiting for asset review · {}", missing.join(", "))
             } else if let Some(reason)=(view.has_links || view.pinned.contains(&n.id)).then(|| self.input_wait(idea,&n.id)).flatten() {
                 reason
+            } else if let Some(err) = n.deps.iter().find_map(|dep| {
+                if !matches!(plan, Ok(Some(_))) {
+                    return None;
+                }
+                deliveries.entry(dep.as_str()).or_insert_with(|| {
+                    self.require_local_delivery(idea, dep)
+                        .err()
+                        .map(|err| format!("Waiting for verified output · {err}"))
+                }).clone()
+            }) {
+                err
             } else if let Some(reason) = task_holds.get(&n.id) {
                 (*reason).into()
             } else if let Some(why) = storage_reason {
@@ -99,10 +118,10 @@ impl Studio {
                 "Waiting for the previous checkpoint to finish".into()
             } else if let Some((r, at)) = view.waits.get(&n.id) {
                 if now < *at || !self.resource_ready(idea, &n.id).unwrap_or(false) {
-                    if r == "desktop checkpoint storage"
-                        || super::verification::storage::needed_from_report(r).is_some()
-                    {
-                        "Waiting for disk space · automatic retry".into()
+                    if let Some(needed) = super::verification::storage::needed_from_report(r) {
+                        super::verification::storage::verification_wait(&self.paths.root, needed, now < *at)
+                    } else if r == "desktop checkpoint storage" {
+                        "Waiting for 2 GiB free for checkpoints · automatic retry".into()
                     } else {
                         format!("Waiting for {r} · automatic retry")
                     }

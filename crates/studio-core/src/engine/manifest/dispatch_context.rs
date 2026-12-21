@@ -1,7 +1,7 @@
 //! Bind exactly the data rendered into a worker's prompt to its launch.
 //! Never hold a SQLite transaction across Git, remote sync or an agent turn.
 use super::*;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 #[derive(Debug, thiserror::Error)]
 #[error("Waiting for prerequisite {0}. Resume or finish it to continue from the saved checkout.")]
@@ -58,8 +58,9 @@ impl Frozen {
             (Some(old), false) => old.clone(),
             _ => serde_json::to_string(&input)?,
         };
+        let history = if input.retained.is_some() { "retained" } else { "review" };
         let archive = previous.as_ref().filter(|_| refreshed_review)
-            .map(|old| planning::digest(old).map(|digest| format!("review-input-history-v1:{id}:{}:{digest}", input.task)))
+            .map(|old| planning::digest(old).map(|digest| format!("{history}-input-history-v1:{id}:{}:{digest}", input.task)))
             .transpose()?;
         // A prior receipt belongs to interrupted work. Never overwrite it,
         // even if a second writer arrived after we composed the checkout.
@@ -73,6 +74,9 @@ impl Frozen {
                     if changed {
                         tx.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)",
                             params![archive, old])?;
+                        if meta(&tx, archive)?.as_ref() != Some(old) {
+                            return Ok(Err(anyhow::anyhow!("Conflicting saved input history. Preserve both checkouts.")));
+                        }
                     }
                     changed
                 } else {
@@ -103,6 +107,9 @@ impl Frozen {
                 "tree":d.tree,"changedObjects":paths,"totalPaths":d.changes.len(),
                 "assets":d.assets,"actualRuns":d.runs}),
             )?);
+        }
+        if let Some(op)=&self.input.retained {
+            notes.push(format!("The scheduler isolated this repair on approved source {} tree {}. Sealed predecessors from the destination are projected with their exact before and after blobs. Verify the saved source and work only in this checkout. The original task checkout and destination stay separate. Ordinary integration and QA are still required.",op.source,op.tree));
         }
         let mut accepted = Vec::new();
         let mut waived = Vec::new();
@@ -156,6 +163,8 @@ impl Frozen {
 
     fn verify_rows(&self, tx: &Connection, id: &str) -> Result<()> {
         same_plan(tx, id, &self.input.plan)?;
+        ensure!(crate::db::retained::RetainedSource::read(tx,id,&self.input.task)?==self.input.retained,
+            "Isolated repair source changed before worker admission");
         ensure!(meta(tx,&format!("inputs-v1:{id}:{}",self.input.task))?.as_ref()==Some(&self.stored),
                 "The input snapshot changed during agent setup. Restore or revalidate this checkout before resuming.");
         for (node, d) in &self.producers {
@@ -292,7 +301,10 @@ impl Studio {
             self.check_live_inputs(id, &node.id)?;
         }
         self.db.with(|db| {
-            let tx=db.unchecked_transaction()?;
+            // Acquire the writer before reading the ownership and approval
+            // rows. A deferred WAL snapshot cannot upgrade after another
+            // process writes, even with a busy timeout configured.
+            let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
             let decision=(|| -> Result<bool> {
                 let owned=tx.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE idea_id=?1 AND task_id=?2
                     AND status='running' AND attempts=?3 AND thread_id IS ?4
@@ -383,7 +395,21 @@ mod tests {
         assert!(s.db.reserve_task(&id, "core")?);
         let core = task("core")?;
         let (a, producer) = s.prepare_dispatch(&id, &core, &bp, plan.clone())?;
-        assert!(s.admit_task_turn(
+        // A separate process can have a write in progress when admission
+        // checks the approved rows and binds its worker thread.
+        let db_path = s.db.path().to_owned();
+        let (writer_ready, wait_for_writer) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || -> Result<()> {
+            let mut other = Connection::open(db_path)?;
+            let tx = other.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute("INSERT INTO meta(key,value) VALUES('contending-writer','saved')", [])?;
+            writer_ready.send(())?;
+            std::thread::sleep(std::time::Duration::from_millis(350));
+            tx.commit()?;
+            Ok(())
+        });
+        wait_for_writer.recv_timeout(std::time::Duration::from_secs(5))?;
+        let admitted = s.admit_task_turn(
             &id,
             &core,
             &bp,
@@ -392,7 +418,10 @@ mod tests {
             &[],
             None,
             "core-thread"
-        )?);
+        );
+        writer.join().expect("contending writer panicked")?;
+        assert!(admitted?);
+        assert_eq!(s.db.meta_get("contending-writer")?.as_deref(), Some("saved"));
         std::fs::write(a.join(FILE), "class FrozenFixture {}\n")?;
         commit_all(&a, "deliver fixture")?;
         s.seal_delivery(&id, &core, &a, "One saved delivery")

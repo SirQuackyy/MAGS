@@ -23,6 +23,11 @@ use gpui::{prelude::*, px, size, App, Bounds, SharedString, TitlebarOptions, Win
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args_os().skip(1);
     let command = args.next();
+    if command.as_deref().is_some_and(|arg| arg == studio_core::engine::HOSTED_UNITY_GUARDIAN_ARG) {
+        anyhow::ensure!(args.next().is_none(), "Unexpected hosted Unity guardian argument");
+        return tokio::runtime::Builder::new_current_thread().enable_all().build()?
+            .block_on(studio_core::engine::run_hosted_unity_guardian());
+    }
     if command.as_deref().is_some_and(|arg| arg == toolchain_manager::update::recovery::COMMAND) {
         let directory = args.next().ok_or_else(|| anyhow::anyhow!("Missing update state folder"))?;
         anyhow::ensure!(args.next().is_none(), "Unexpected update watch argument");

@@ -100,6 +100,25 @@ import Foundation
         print("PASS non-file checks keep their diagnosis, offer recheck and suppress conflict actions")
         let edits=try verify(patch,stage:"review")
         precondition(edits.primaryAction=="review" && edits.approvalTitle=="Accept edits and recheck" && edits.draft?.rows.count==1)
+        var hosted = patch
+        hosted["reason"] = "hosted-checks"
+        hosted["role"] = "integration"
+        hosted["task"] = String(repeating:"1",count:40)
+        hosted["choices"] = ["core"]
+        hosted["qa"] = false
+        var unityFile = entry
+        unityFile["change"] = "modified"
+        unityFile["local"] = unityFile["committed"]
+        hosted["files"] = [unityFile]
+        let unity = try verify(hosted, stage:"review")
+        precondition(unity.hostedCheckRepair && unity.primaryAction=="review" && unity.showsRepairOptions)
+        precondition(unity.approvalDetail.contains("fresh Unity checks"))
+        hosted["stage"] = "inspected"
+        hosted["agent"] = ""
+        hosted["draft"] = nil
+        let inspectedUnity = try verify(hosted, stage:"inspected")
+        precondition(inspectedUnity.primaryAction=="repair-plan")
+
         proposal["rows"]=[];patch["draft"]=proposal
         precondition((try? verify(patch,stage:"review"))==nil)
         proposal["question"]="Keep both?";proposal["payload"]=""

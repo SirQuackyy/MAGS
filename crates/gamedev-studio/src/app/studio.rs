@@ -696,7 +696,9 @@ impl StudioApp {
         let mut line = div().flex().items_center().gap_2().flex_wrap()
             .child(title(pending.unwrap_or(status)));
         if !busy && total>0 {
-            line = line.child(chip(format!("{total} files  ·  {different} differ"),BLUE));
+            let count = if plan.reason=="hosted-checks" {format!("{total} affected files")}
+                else {format!("{total} files  ·  {different} differ")};
+            line = line.child(chip(count,BLUE));
         }
         if plan.qa { line = line.child(chip("QA failed",WARN)); }
         panel=panel.child(line);
@@ -709,7 +711,8 @@ impl StudioApp {
         if busy { return panel.child(hint("You can leave this view. Completed tasks stay saved.")); }
         panel=panel.child(hint(if reviewing {
             if plan.agent=="patch" {
-                if plan.reason=="edits" {"Compare the draft with the next task. Local files are backed up first. Approval updates the role branch only."}
+                if plan.reason=="hosted-checks" {"Approval stages the reviewed patch and requests fresh Unity checks. Completed tasks stay done."}
+                else if plan.reason=="edits" {"Compare the draft with the next task. Local files are backed up first. Approval updates the role branch only."}
                 else if plan.role=="integration" {"Approval updates only the integration branch. All role commits are kept and the merge checks will run again."}
                 else {"Compare the draft with the current role branch. Approval keeps both parents and rechecks the merge."}
             } else if plan.agent=="resolve" { "Check each proposed version. Both parent commits will be kept. Final merge requires separate approval." }
@@ -729,13 +732,13 @@ impl StudioApp {
         else if !plan.advice.is_empty(){panel=panel.child(hint(plan.advice.join(" · ")));}
         let mut buttons=div().flex().gap_2().flex_wrap().items_center();
         let manual = plan.agent=="question";
-        let diagnostic = plan.agent=="desktop" || !matches!(plan.reason.as_str(),"conflict"|"edits")
+        let diagnostic = plan.agent=="desktop" || !matches!(plan.reason.as_str(),"conflict"|"edits"|"hosted-checks")
             || (total==0 && !matches!(plan.stage.as_str(),"blocked"|"failed"|"interrupted"));
         if diagnostic {
             buttons=buttons.child(action("repair-recheck","Recheck after resolving",true,cx));
         } else if !reviewing && !manual {
             buttons=buttons.child(if matches!(plan.stage.as_str(),"blocked"|"failed"|"interrupted") {
-                action("repair-inspect","Inspect conflicts",true,cx)
+                action("repair-inspect",if plan.reason=="hosted-checks" {"Inspect failed check"} else {"Inspect conflicts"},true,cx)
             } else if plan.agent=="recheck" || (plan.stage=="remaining" && plan.reason=="rules" && total==0) {
                 action("repair-recheck","Recheck merge",true,cx)
             } else { action("repair-plan","Fix with agent",true,cx) });
@@ -753,7 +756,7 @@ impl StudioApp {
             buttons=buttons.child(action("repair-plan","Rebuild with remaining tasks",false,cx));
         }
         let editor=self.nav.repair_note.as_ref().filter(|(k,d,_)|k==id && d==&digest);
-        if plan.agent!="desktop" && total>0 && matches!(plan.reason.as_str(),"edits"|"conflict") {
+        if plan.agent!="desktop" && total>0 && matches!(plan.reason.as_str(),"edits"|"conflict"|"hosted-checks") {
             let (idea,revision)=(id.to_string(),digest.clone());
             let tag=SharedString::from(format!("draft-note-{id}"));
             let show=editor.is_none();
@@ -962,6 +965,31 @@ impl StudioApp {
                    })));
             }
         }
+        if v.nodes.iter().any(|n| matches!(n.status, TaskStatus::Pending | TaskStatus::Failed))
+            && !v.nodes.iter().any(|n| n.status == TaskStatus::Running)
+        {
+            if let Some((owner, (revision, assignments))) = self.backend.studio().and_then(|s| {
+                s.db.legacy_asset_owners(id).ok().flatten().map(|review| (s, review))
+            }) {
+                let idea = id.to_owned();
+                out = out.child(hint(format!("Existing submission assignments · {assignments}")))
+                    .child(hint("Confirming these owners lets queued work resume. Each asset still requires its own review."))
+                    .child(button("confirm-asset-owners", "Confirm existing asset owners", ACCENT)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.backend.studio().is_some_and(|s| std::sync::Arc::ptr_eq(&s, &owner)) {
+                                return;
+                            }
+                            match owner.db.confirm_legacy_asset_owners(&idea, &revision) {
+                                Ok(()) => this.backend.log(studio_core::events::Level::Info, "planning",
+                                    "Asset owners confirmed. Completed work is unchanged."),
+                                Err(e) => this.backend.log(studio_core::events::Level::Warn, "planning",
+                                    format!("Review the current assignments again. {e}")),
+                            }
+                            this.refresh_lists();
+                            cx.notify();
+                        })));
+            }
+        }
         if v.impact_v2.0>0 {
             out=out.child(div().child(format!("{} directly waiting · {} with no other known dependency · {} total downstream",v.impact_v2.0,v.impact_v2.1,v.impact_v2.2)));
         }
@@ -986,6 +1014,22 @@ impl StudioApp {
                         .child(hint(format!("{} · {} · {} recorded failures",task.id,task.role.display_name(),task.attempts)))
                         .child(div().text_sm().text_color(rgb(TEXT)).child(reason.to_owned()));
                     if !affected.is_empty(){report=report.child(hint(format!("Affected tasks · {}",affected.into_iter().collect::<Vec<_>>().join(", "))));}
+                    if task.status==TaskStatus::Failed && workflow::status(v).retry
+                        && tasks.iter().filter(|(n,_,_)| n.status==TaskStatus::Failed).nth(1).is_some() {
+                        if let Some((owner,plan)) = self.backend.studio().and_then(|s|
+                            s.db.branch_retry_plan(id,&task.id).ok().flatten().map(|p|(s,p))) {
+                            let idea=id.clone();
+                            let root=task.id.clone();
+                            let revision=plan.revision;
+                            report=report.child(hint(format!("Will retry only · {}",plan.tasks.join(", "))))
+                                .child(button(SharedString::from(format!("retry-only-{id}-{}",task.id)), "Retry this branch", ACCENT)
+                                    .on_click(cx.listener(move |this,_,_,cx| {
+                                        if !this.backend.studio().is_some_and(|s|std::sync::Arc::ptr_eq(&s,&owner)){return}
+                                        this.backend.spawn("retry",owner.clone().retry_branch(idea.clone(),root.clone(),revision.clone()));
+                                        cx.notify();
+                                    })));
+                        }
+                    }
                     out=out.child(report);
                 }
             }
@@ -1083,12 +1127,34 @@ impl StudioApp {
                         if let Some(stats)=&schedule{
                             block=block.child(hint(format!("{} · {} downstream tasks",studio_core::coordination::admission::pool(&n),stats.impacted.get(&n.id).copied().unwrap_or_default())));
                         }
+                        let previous=n.attempts>0 && matches!(n.status,TaskStatus::Pending|TaskStatus::Ready|TaskStatus::Running)
+                            && summary.as_deref().is_some_and(|v|!v.trim().is_empty() && !v.starts_with("Diagnosing failure") && !v.contains("Automatic retry"));
                         let result=summary.filter(|v|!v.trim().is_empty()).unwrap_or_else(||match n.status {
                             TaskStatus::Cancelled=>"Cancelled before completion.",TaskStatus::Paused=>"Paused. No result recorded yet.",
                             TaskStatus::Done|TaskStatus::Failed=>"No summary was saved for this task.",_=>"No result recorded yet."
                         }.into());
                         block=block.child(hint(format!("{} · {} · Recorded failures {} · Depends on {}",n.id,n.role.display_name(),n.attempts,if n.deps.is_empty(){"none".into()}else{n.deps.join(", ")})))
-                            .child(n.detail).child(title(match n.status {TaskStatus::Done=>"Completion summary",TaskStatus::Failed=>"Failure details",_=>"Latest result"})).child(result);
+                            .child(n.detail);
+                        let adopted = if n.status == TaskStatus::Done {
+                            studio.adopted_task_summary(id, &n.id)
+                        } else { Ok(None) };
+                        let heading = match adopted {
+                            Ok(Some(report)) => {
+                                block = block.child(title("Accepted repair")).child(report);
+                                "Before repair"
+                            }
+                            Err(_) => {
+                                block = block.child(hint("The accepted repair report could not be verified."));
+                                "Original attempt"
+                            }
+                            Ok(None) => match n.status {
+                                TaskStatus::Done => "Completion summary",
+                                TaskStatus::Failed => "Failure details",
+                                _ if previous => "Previous attempt",
+                                _ => "Latest result",
+                            },
+                        };
+                        block=block.child(title(heading)).child(result);
                         for cp in self.checkpoints.iter().filter(|c|c.idea_id==*id && c.task_id==n.id).take(8) {
                             block=block.child(hint(format!("{} · {}",cp.label,cp.commit_oid.chars().take(10).collect::<String>())));
                         }

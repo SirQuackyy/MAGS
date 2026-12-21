@@ -82,6 +82,7 @@ pub struct ReviewUi {
     model_view: model_compare::View,
     rotation: rotation_compare::View,
     confirm_revert: Option<String>,
+    merge_error: Option<String>,
     busy: bool,
     pub(super) applying: bool,
     previewing: bool,
@@ -90,6 +91,8 @@ pub struct ReviewUi {
     retryable: bool,
     /// Files can be reverted until the feature is merged into your project.
     can_revert: bool,
+    /// A blocked workflow previews the candidate ref without allowing changes.
+    inspect_candidate: bool,
     /// Read-only review of an arbitrary `(base, head)` commit pair (an agent turn from the
     /// timeline) instead of an idea's integration branch: no merge / revert buttons.
     range: Option<(String, String)>,
@@ -478,7 +481,14 @@ fn asset_panel(app: &StudioApp, rv: &ReviewUi, v: &AssetView, cx: &mut Context<S
 
 /// "🔍 Review changes" for the selected idea (feature card and Quick Edit card).
 pub(super) fn review_button(cx: &mut Context<StudioApp>) -> Stateful<gpui::Div> {
-    button("review-diff", "🔍 Review changes", ACCENT).on_click(cx.listener(|this, _, _, cx| {
+    review_button_with_label("Review changes", cx)
+}
+
+pub(super) fn review_button_with_label(
+    label: &'static str,
+    cx: &mut Context<StudioApp>,
+) -> Stateful<gpui::Div> {
+    button("review-diff", label, ACCENT).on_click(cx.listener(|this, _, _, cx| {
         if let Some(idea) = this.model.selected_idea.clone() {
             this.open_diff_review(idea, cx);
         }
@@ -499,7 +509,8 @@ impl StudioApp {
         let v = self.model.ideas.get(&idea);
         let title = v.and_then(|v| v.blueprint.as_ref().map(|b| b.title.clone())).filter(|t| !t.is_empty()).unwrap_or_else(|| idea.clone());
         let quick = self.backend.studio().is_some_and(|s| s.is_quick_edit(&idea));
-        let can_revert = v.is_some_and(|v| v.merged_commit.is_none() && v.merge_revert.is_none() && !v.discarded);
+        let inspect_candidate = v.and_then(|v| v.merge.as_ref()).is_some_and(|(_, ok)| !ok);
+        let can_revert = !inspect_candidate && v.is_some_and(|v| v.merged_commit.is_none() && v.merge_revert.is_none() && !v.discarded);
         self.diff_review = Some(ReviewUi {
             idea,
             title,
@@ -532,6 +543,7 @@ impl StudioApp {
             model_view: Default::default(),
             rotation: Default::default(),
             confirm_revert: None,
+            merge_error: None,
             busy: false,
             applying: false,
             previewing: false,
@@ -539,6 +551,7 @@ impl StudioApp {
             rechecking: false,
             retryable: false,
             can_revert,
+            inspect_candidate,
             range: None,
         });
         self.reload_diff_review(cx);
@@ -587,6 +600,7 @@ impl StudioApp {
             model_view: Default::default(),
             rotation: Default::default(),
             confirm_revert: None,
+            merge_error: None,
             busy: false,
             applying: false,
             previewing: false,
@@ -594,6 +608,7 @@ impl StudioApp {
             rechecking: false,
             retryable: false,
             can_revert: false,
+            inspect_candidate: false,
             range: Some((base, head)),
         });
     }
@@ -636,6 +651,7 @@ impl StudioApp {
         rv.target = None;
         rv.previous_compile = None;
         rv.inspected_run = None;
+        rv.merge_error = None;
         rv.full.clear();
         rv.image_mode = Default::default();
         rv.model_view = Default::default();
@@ -646,7 +662,8 @@ impl StudioApp {
         let idea = rv.idea.clone();
         let range = rv.range.clone();
         let generation = rv.generation;
-        let quick_preview = rv.quick && range.is_none();
+        let inspect_candidate = rv.inspect_candidate;
+        let quick_preview = rv.quick && range.is_none() && !inspect_candidate;
         let owner = rv.owner.clone();
         rv.loading_stage = if range.is_some() || quick_preview { "Comparing files and scene changes…" } else { "Checking the reviewed commit and verification records…" };
         let (progress, mut changes) = tokio::sync::mpsc::channel::<first_look::Progress>(3);
@@ -675,6 +692,13 @@ impl StudioApp {
             move || {
                 let (diff, target, history) = match range {
                     Some((base, head)) => (rd::review_diff(&s.paths.root, &base, &head, &rd::GuidIndex::lazy(&s.paths.root)), None, None),
+                    None if inspect_candidate => {
+                        let branch = studio_core::worktree::candidate_branch(&idea);
+                        let diff = rd::review_diff(&s.paths.root, "HEAD", &branch, &rd::GuidIndex::lazy(&s.paths.root));
+                        let reason = s.checked_merge_target(&idea).err().map(|err| err.to_string())
+                            .unwrap_or_else(|| "Refresh to review the newly checked integration.".into());
+                        (diff, Some(Err(reason)), None)
+                    }
                     None => {
                         // Do not wait for hashing the complete Editor binary to read a patch.
                         // Keep both independent proof checks around the authoritative diff.
@@ -789,7 +813,7 @@ impl StudioApp {
         }
         rv.assets.insert(i, Load::Loading);
         let root = s.paths.root.clone();
-        let checkout = rv.range.is_none().then(|| s.worktrees.path_for(&format!("integration-{}", rv.idea)));
+        let checkout = (rv.range.is_none() && !rv.inspect_candidate).then(|| s.worktrees.path_for(&format!("integration-{}", rv.idea)));
         self.review_task(cx, move || load_asset(&root, checkout, &d.base, &d.head, &f), move |rv, r| {
             rv.assets.insert(i, match r {
                 Ok(a) => Load::Ready(a.into_view()),
@@ -1054,7 +1078,7 @@ impl StudioApp {
                     f.path.rsplit('/').next().unwrap_or(&f.path).to_owned()
                 } else { f.display_path() }))
             .when(f.binary || f.kind.is_media(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} → {}", size(f.old_size), size(f.new_size)))))
-            .when(f.status != "deleted" && !rv.is_receipt_archive(), |d| {
+            .when(f.status != "deleted" && !rv.is_receipt_archive() && !rv.inspect_candidate, |d| {
                 d.child(button("rv-open", "Open in editor", ACCENT).on_click(cx.listener(move |this, _, _, cx| this.open_review_file(&p2, cx))))
             })
             .when(decision_open && rv.can_revert && !rv.confirm_discard && !confirm && !rv.busy && !rv.rechecking && matches!(&rv.target, Some(Ok(_))), |d| {
@@ -1214,7 +1238,7 @@ impl StudioApp {
         let merged = self.model.ideas.get(&rv.idea).is_some_and(|v| v.merged_commit.is_some());
         let reverted = self.model.ideas.get(&rv.idea).is_some_and(|v| v.merge_revert.is_some());
         let discarded = self.model.ideas.get(&rv.idea).is_some_and(|v| v.discarded);
-        let decision_open = !merged && !reverted && !discarded;
+        let decision_open = !merged && !reverted && !discarded && !rv.inspect_candidate;
         let headline = match &rv.diff {
             Load::Ready(d) => d.headline(),
             Load::Loading => "loading…".into(),
@@ -1260,6 +1284,7 @@ impl StudioApp {
             }))))
             .when(rv.range.is_some(), |d| d.child(chip(
                 if rv.is_receipt_archive() { "Quick Edit · read-only" } else { "one agent turn · read-only" }, MUTED)))
+            .when(rv.inspect_candidate, |d| d.child(chip("candidate preview · read-only", MUTED)))
             .when(rv.quick && decision_open && !rv.busy && !rv.rechecking && !rv.confirm_discard
                 && rv.confirm_revert.is_none() && rv.discard_error.is_none() && matches!(&rv.diff, Load::Ready(_)), |d|
                 d.child(measure_review(self, "rv-discard", button("rv-discard", "Discard edit…", ERR))
@@ -1345,7 +1370,7 @@ impl StudioApp {
                                 .on_click(cx.listener(|this, _, _, cx| this.cancel_diff_review(cx))))
                             .child(measure_review(self, "rv-discard-yes", primary("rv-discard-yes", "Discard Quick Edit", ERR))
                                 .on_click(cx.listener(move |this, _, _, cx| this.confirm_quick_discard(generation, cx))))))
-                    .when(decision_open && !rv.confirm_discard, |d| d.when_some(rv.target.as_ref(), |d, target| {
+                    .when(!merged && !reverted && !discarded && !rv.confirm_discard, |d| d.when_some(rv.target.as_ref(), |d, target| {
                         let row = div().flex().min_w_0().flex_wrap().items_center().gap_2().px_3().py_2().rounded_md().bg(rgb(BG)).text_xs();
                         d.child(match target {
                             Ok(t) => row

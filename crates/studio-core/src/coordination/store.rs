@@ -16,6 +16,26 @@ pub(crate) fn migrate(c: &Connection) -> Result<()> {
     if !current {
         c.execute_batch(include_str!("store.sql"))?;
     }
+    // Change the projection atomically for both new and reliability-v2 databases.
+    // Read-only opens of an up-to-date project must not take a writer lock.
+    let projected = || c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='view' AND name='workflow_state_v2'
+           AND instr(sql, 'repair-adopted-v1:')>0)", [], |r| r.get::<_, bool>(0),
+    );
+    if !projected()? {
+        let tx = c.unchecked_transaction()?;
+        tx.execute_batch(include_str!("workflow_state.sql"))?;
+        tx.commit()?;
+    }
+    // Existing projects already carry the reliability-v2 marker. Add these
+    // indexes after the artifact table exists on either migration path.
+    c.execute_batch(
+        "CREATE INDEX IF NOT EXISTS history_recent ON tasks(updated_ms DESC,idea_id,task_id)
+             WHERE status IN ('done','running');
+         CREATE INDEX IF NOT EXISTS history_task_id ON tasks(task_id COLLATE NOCASE,updated_ms DESC,idea_id)
+             WHERE status IN ('done','running');
+         CREATE INDEX IF NOT EXISTS history_revision ON artifacts(revision COLLATE NOCASE,stamp,idea,task);",
+    )?;
     Ok(())
 }
 pub(crate) fn history(c:&Connection) -> rusqlite::Result<BTreeMap<String,Vec<u64>>> {
@@ -95,7 +115,19 @@ impl Db {
     }
     pub fn decisions(&self, idea: &str) -> Result<BTreeMap<String, String>> {
         self.with(|c|{
-            let mut stmt=c.prepare("SELECT d.task,d.reason FROM dispatch_status d JOIN tasks t ON t.idea_id=d.idea AND t.task_id=d.task LEFT JOIN dispatch_heartbeat h ON h.idea=d.idea WHERE d.idea=? AND t.status IN ('pending','ready') AND d.at_ms>=t.updated_ms AND max(d.at_ms,coalesce(h.at_ms,0))>?")?;
+            // The incumbent stops renewing offers during a checkpoint drain.
+            // Overlay its actual admission barrier without refreshing a stale
+            // reservation or overwriting more specific prerequisite holds.
+            let mut stmt=c.prepare("WITH barrier AS (
+                SELECT EXISTS(SELECT 1 FROM meta WHERE key='service-drain-v2') AS active
+            )
+            SELECT d.task, CASE WHEN barrier.active AND d.reason GLOB 'Ready · *'
+                THEN 'Waiting for worker handoff · active tasks are finishing' ELSE d.reason END
+            FROM dispatch_status d
+            JOIN tasks t ON t.idea_id=d.idea AND t.task_id=d.task
+            LEFT JOIN dispatch_heartbeat h ON h.idea=d.idea CROSS JOIN barrier
+            WHERE d.idea=? AND t.status IN ('pending','ready') AND d.at_ms>=t.updated_ms
+             AND (max(d.at_ms,coalesce(h.at_ms,0))>? OR (barrier.active AND d.reason GLOB 'Ready · *'))")?;
             let values=stmt.query_map(params![idea,now_ms()-30_000],|r|Ok((r.get(0)?,r.get(1)?)))?.collect();
             values
         })

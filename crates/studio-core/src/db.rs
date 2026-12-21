@@ -19,6 +19,9 @@ mod phone_receipt;
 mod review_revision;
 pub(crate) use review_revision::worktree_has_revision;
 mod resource_wait;
+pub mod retained;
+pub(crate) mod retry_branch;
+pub use retry_branch::BranchRetry;
 mod reconcile;
 pub use reconcile::Reconciliation;
 mod planning;
@@ -880,12 +883,41 @@ impl Db {
         self.retry_failed_revision(idea, None)
     }
 
+    pub(crate) fn retry_revision(c: &Connection, idea: &str) -> rusqlite::Result<String> {
+        use sha2::{Digest, Sha256};
+        let state: String = c.query_row(
+            "SELECT COALESCE(group_concat(s,'|'),'') FROM (SELECT task_id||'.'||status||'.'||attempts||'.'||updated_ms AS s FROM tasks WHERE idea_id=? ORDER BY task_id)",
+            [idea], |r| r.get(0))?;
+        Ok(Sha256::digest(state.as_bytes()).iter().map(|b| format!("{b:02x}")).collect())
+    }
+
+    // A direct workflow (including a repair child) has no backlog row to wake
+    // its scheduler. Only rediscover explicit retries at their exact post-retry
+    // revision. A later transition automatically invalidates the wakeup.
+    pub(crate) fn pending_direct_retries(&self) -> Result<Vec<String>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT i.id,m.value FROM meta m JOIN ideas i ON i.id=substr(m.key,length(?1)+1)
+                 WHERE m.key GLOB 'direct-retry-v1:*' AND i.gate='approved'
+                   AND NOT EXISTS (SELECT 1 FROM backlog WHERE idea_id=i.id)
+                   AND EXISTS (SELECT 1 FROM tasks WHERE idea_id=i.id AND status IN ('pending','ready'))")?;
+            let rows = st.query_map(["direct-retry-v1:"], |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?)))?;
+            let mut ids = Vec::new();
+            for row in rows {
+                let (id, revision) = row?;
+                if Self::retry_revision(c, &id)? == revision {
+                    ids.push(id);
+                }
+            }
+            Ok(ids)
+        })
+    }
+
     pub fn retry_failed_revision(&self, idea: &str, request: Option<(&str, &str)>) -> Result<usize> {
         self.retry_checked(idea, request, None)
     }
 
     pub(crate) fn retry_checked(&self, idea: &str, request: Option<(&str, &str)>, review: Option<&RetryReview>) -> Result<usize> {
-        use sha2::{Digest, Sha256};
         let mut conn = self.conn.lock();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if tx.query_row("SELECT EXISTS(SELECT 1 FROM meta WHERE key='mags-deleted:'||?1 OR key='mags-cancelled:'||?1)",[idea],|r|r.get::<_,bool>(0))? {return Ok(0);}
@@ -896,10 +928,7 @@ impl Db {
         if let Some((id, expected)) = request {
             let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM meta WHERE key=?)",
                 [format!("mags-desktop-retry:{id}")], |r| r.get(0))?;
-            let state: String = tx.query_row(
-                "SELECT COALESCE(group_concat(s,'|'),'') FROM (SELECT task_id||'.'||status||'.'||attempts||'.'||updated_ms AS s FROM tasks WHERE idea_id=? ORDER BY task_id)",
-                [idea], |r| r.get(0))?;
-            if exists || Sha256::digest(state.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>() != expected { return Ok(0); }
+            if exists || Self::retry_revision(&tx, idea)? != expected { return Ok(0); }
         }
         let changed = tx.execute(
             &format!("{}
@@ -912,15 +941,24 @@ impl Db {
         if let Some(proof) = review {
             proof.record(&tx, changed)?;
         }
+        Self::record_retry(&tx,idea,request,changed)?;
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    pub(crate) fn record_retry(tx:&Connection,idea:&str,request:Option<(&str,&str)>,changed:usize)->Result<()> {
         if changed > 0 {
             tx.execute("UPDATE backlog SET status='running',finished_ms=NULL,note='Retrying unfinished tasks' WHERE idea_id=? AND status='failed'",[idea])?;
         }
         if let Some((id, expected)) = request.filter(|_| changed > 0) {
             tx.execute("INSERT INTO meta(key,value) VALUES(?,?)",
                 params![format!("mags-desktop-retry:{id}"), format!("{idea}:{expected}")])?;
+            tx.execute(
+                "INSERT OR REPLACE INTO meta(key,value)
+                 SELECT ?1,?2 WHERE NOT EXISTS (SELECT 1 FROM backlog WHERE idea_id=?3)",
+                params![format!("direct-retry-v1:{idea}"), Self::retry_revision(tx, idea)?, idea])?;
         }
-        tx.commit()?;
-        Ok(changed)
+        Ok(())
     }
 
     pub fn set_task_status(&self, idea: &str, task: &str, s: TaskStatus) -> Result<()> {
@@ -1028,7 +1066,6 @@ impl Db {
         anyhow::ensure!(matches!(expected,TaskStatus::Running|TaskStatus::AwaitingReview),"Task is no longer active");
         let mut conn=self.conn.lock();
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        crate::engine::manifest::check_completion(&tx,idea,task,receipt)?;
         for (path,guid) in assets {
             tx.execute("INSERT OR IGNORE INTO unity_identity_v2 VALUES(?,?,?,?,?)",params![base,path,guid,idea,task])?;
             let (other,owner,source,prior):(String,String,String,String)=tx.query_row(
@@ -1040,6 +1077,9 @@ impl Db {
                 AND NOT EXISTS (SELECT 1 FROM meta WHERE key IN ('mags-cancelled:'||?1,'mags-deleted:'||?1))",
                 params![idea,task,enum_str(&expected),summary,now_ms()])?;
             if count==1 {
+                // Validate the actual summary before publishing output-v1. A new receipt
+                // must never count as evidence of a pre-existing modern plan.
+                crate::engine::manifest::check_completion(&tx,idea,task,receipt)?;
                 tx.execute("DELETE FROM meta WHERE key=?1", [format!("saved-verification-v1:{idea}:{task}")])?;
                 tx.execute("DELETE FROM resource_wait WHERE idea_id=?1 AND task_id=?2", params![idea,task])?;
                 if let Some(proof)=receipt {

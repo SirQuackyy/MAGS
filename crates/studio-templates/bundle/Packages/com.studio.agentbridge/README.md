@@ -60,7 +60,7 @@ General > Interaction Mode = No Throttling** for millisecond round trips.
 | `build_player` | async | player build for `windows64`, `macos`, `linux64`, `android` (.apk/.aab, optional keystore), `ios` (Xcode project, Mac only) or `webgl` (static-server friendly compression); Development by default |
 | `compile` | async | refresh + recompile; structured compiler errors/warnings |
 | `console` | sync | recent console entries (ring of 2000, survives reloads) |
-| `screenshot` | sync/async | Game view (play mode), a camera, or the Scene view to PNG |
+| `screenshot` | sync/async | Game view (play mode), a camera, or the Scene view to PNG. For a batch capture pass `scenePath` under `Assets/` and optionally `cameraPath` from the root. A live Editor must already have that one saved scene open in Edit Mode. |
 | `play_mode` | sync/async | enter / exit / pause / resume / step / status |
 | `tweak_list` | sync | every `[Tweakable]` field (runtime attribute in `Studio.AgentBridge.Runtime`) with value, range and target key — live objects in Play Mode |
 | `tweak_set` | sync | set tweakable fields (clamped/snapped); live in Play Mode, Undo in Edit Mode |
@@ -120,7 +120,10 @@ domain.
    project does not already contain) into `Assets/Plugins/Editor/Roslyn/`, with
    the plugin importer limited to the **Editor** platform (NuGetForUnity works
    too). Only add assemblies that are missing; duplicates cause compile errors.
-2. **The compiler bundled with the Editor**: `Data/DotNetSdkRoslyn/csc.dll`
+2. **The compiler bundled with the Editor**. Unity 6.5 on macOS supplies
+   `Resources/Scripting/DotNetSdk/dotnet` and
+   `DotNetSdk/sdk/<version>/Roslyn/bincore/csc.dll`. Other layouts include
+   `Data/DotNetSdkRoslyn/csc.dll`
    run by `Data/NetCoreRuntime/dotnet`, or older `Tools/Roslyn/csc.exe` /
    `MonoBleedingEdge` `csc.exe`. The snippet is wrapped in a static method,
    compiled to `Library/AgentBridge/eval/<id>.dll` (~1–3 s), and loaded
@@ -143,6 +146,8 @@ the main thread; do not `await` inside them.
   Samples are taken once per Editor update (≈ once per player frame).
 * PlayMode `run_tests` refuses to start while open scenes are dirty (the Test
   Runner would block on a save dialog) unless `saveDirtyScenes: true`.
+  When the test framework exposes its active-run check, the bridge waits for
+  cleanup to finish before returning results or runner errors.
 * Batch mode: `Unity.exe -batchmode -projectPath <p> -executeMethod
   Studio.AgentBridge.BatchEntry.Run -agentbridgeRequest <req.json>
   -agentbridgeResponse <resp.json> -logFile <log>` (no `-quit`). Exit code 0 =

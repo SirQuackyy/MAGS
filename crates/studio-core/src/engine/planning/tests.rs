@@ -412,6 +412,60 @@ async fn agent_bug_reports_keep_their_own_queue_identity_without_rebinding_featu
 }
 
 #[tokio::test]
+async fn direct_retry_rejoins_without_inventing_a_backlog_item() -> Result<()> {
+    let (_dir, s) = fixture().await;
+    let (client, mut agent) = crate::codex::client::fake::pair();
+    s.inject_server(client).await;
+    let id = s.db.create_idea("Repair", "Repair producer", "full-feature", None)?;
+    let bp = sample();
+    let graph = Graph::load(&s, &[])?;
+    let deps = graph.inspect(&s, &graph.key(&id))?;
+    s.db.publish_blueprint(&id, &bp, &stamp(&bp, &deps)?)?;
+    s.db.set_gate(&id, GateState::Approved)?;
+    let mut nodes: Vec<_> = bp.to_dag()?.nodes().cloned().collect();
+    for t in &mut nodes {
+        t.status = if t.deps.is_empty() { TaskStatus::Failed } else { TaskStatus::Cancelled };
+    }
+    s.db.upsert_tasks(&id, &nodes)?;
+    let revision = s.db.with(|c| Db::retry_revision(c, &id))?;
+    assert!(s.db.pending_direct_retries()?.is_empty());
+    assert_eq!(s.db.retry_failed_revision(&id, Some(("retry", &revision)))?, nodes.len());
+    assert_eq!(s.db.pending_direct_retries()?, [id.clone()]);
+    assert!(s.db.backlog_items()?.is_empty());
+    let pause = format!("mags-pause:{id}");
+    s.db.meta_set(&pause, "yes")?;
+    s.clone().autopilot_tick().await?;
+    assert!(!s.executing.lock().contains(&id));
+    assert!(tokio::time::timeout(Duration::from_millis(50), agent.recv()).await.is_err());
+    s.db.meta_delete(&pause)?;
+    s.clone().autopilot_tick().await?;
+    let call = tokio::time::timeout(Duration::from_secs(10), agent.recv()).await?;
+    assert_eq!(call["method"], "thread/start");
+    assert!(s.db.pending_direct_retries()?.is_empty());
+    assert!(s.db.backlog_items()?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn retry_wakeup_rejects_changed_tasks_and_backlog_owners() -> Result<()> {
+    let (_dir, s) = fixture().await;
+    let (_, linked) = card(&s, "CODE-1 — linked", sample());
+    let direct = s.db.create_idea("Direct", "Direct", "full-feature", None)?;
+    for id in [&linked, &direct] {
+        s.db.set_gate(id, GateState::Approved)?;
+        let mut nodes: Vec<_> = sample().to_dag()?.nodes().cloned().collect();
+        for t in &mut nodes { t.status = TaskStatus::Failed; }
+        s.db.upsert_tasks(id, &nodes)?;
+        let revision = s.db.with(|c| Db::retry_revision(c, id))?;
+        assert_eq!(s.db.retry_failed_revision(id, Some((id, &revision)))?, nodes.len());
+    }
+    assert_eq!(s.db.pending_direct_retries()?, [direct.clone()]);
+    s.db.with(|c| c.execute("UPDATE tasks SET updated_ms=updated_ms+1 WHERE idea_id=?", [&direct]))?;
+    assert!(s.db.pending_direct_retries()?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn remote_requeue_only_reattaches_dormant_eligible_work() -> Result<()> {
     let (_dir,s)=fixture().await;
     let (_,id)=card(&s,"CODE-1 — dormant workflow",sample());
@@ -517,3 +571,88 @@ async fn reviewed_save_rejects_changed_plan_or_same_length_substitution_before_a
 }
 
 mod journey;
+
+#[tokio::test]
+async fn exact_checkout_uses_reviewed_commit_and_never_publishes_an_unmerged_base() -> Result<()> {
+    let (dir, s) = fixture().await;
+    let repo = git2::Repository::open(dir.path())?;
+    let original = repo.head()?.peel_to_commit()?;
+    let mut bp = sample();
+    let before = digest(&bp)?;
+    let mut raw = serde_json::to_value(&bp)?;
+    if raw["tasks"][0].get("contract").is_none() {
+        raw["tasks"][0]["contract"] = serde_json::json!({});
+    }
+    raw["tasks"][0]["contract"]["executionBase"] = serde_json::json!("");
+    assert_eq!(before, digest(&serde_json::from_value::<FeatureBlueprint>(raw)?)?);
+    let sig = git2::Signature::now("MAGS", "studio@localhost")?;
+    let mut tree = repo.treebuilder(Some(&original.tree()?))?;
+    tree.insert("fixture.txt", repo.blob(b"requested version")?, 0o100644)?;
+    let input = repo.commit(Some("refs/heads/studio/source/qa-telemetry"), &sig, &sig,
+        "exact reproduction", &repo.find_tree(tree.write()?)?, &[&original])?;
+    let short = input.to_string()[..12].to_owned();
+    let request = format!("Reproduce the failure on {short}.");
+    bp.tasks[0].contract.execution_base = short;
+    assert!(bp.to_dag().is_err());
+    assert!(s.resolve_draft_base("Use the current project", &mut bp).is_err());
+    s.resolve_draft_base(&request, &mut bp)?;
+    assert_eq!(bp.execution_base(), Some(input.to_string().as_str()));
+    bp.to_dag()?;
+    let (_, id) = card(&s, &request, bp);
+    let bp = s.db.idea(&id)?.unwrap().blueprint.unwrap();
+    s.checked_inputs(&id, false, &bp, None)?;
+    s.bind_plan(&id, &bp)?;
+    let plan = s.execution_plan(&id)?.unwrap();
+    assert!(plan.matches_start(&input.to_string(), &digest(&bp)?));
+    assert!(bp.to_markdown().contains(&input.to_string()));
+    let nodes = bp.to_dag()?;
+    let (checkout, _) = s.prepare_dispatch(&id, nodes.get("core").unwrap(), &bp, plan)?;
+    assert_eq!(std::fs::read(checkout.join("fixture.txt"))?, b"requested version");
+    assert!(!dir.path().join("fixture.txt").exists());
+    assert_eq!(repo.head()?.peel_to_commit()?.id(), original.id());
+    assert!(s.require_upstream_merges(&id).is_err());
+    assert!(s.seed_exact_base(&id, &original.id().to_string(), &original.id().to_string()).is_err());
+    repo.reference(&repo.head()?.name().unwrap().to_owned(), input, true, "merged reviewed base")?;
+    s.require_upstream_merges(&id)?;
+    let mut invalid = bp.clone();
+    invalid.tasks[1].contract.wait_for.push("source:#1/qa".into());
+    assert!(invalid.to_dag().is_err());
+    invalid.tasks[1].contract.wait_for[0] = "read:#1/qa".into();
+    invalid.to_dag()?;
+    invalid.tasks[1].contract.execution_base = input.to_string();
+    assert!(invalid.to_dag().is_err());
+    for bad in ["HEAD", "master~1", "d417ced", "ffffffffffffffffffffffffffffffffffffffff"] {
+        invalid.tasks[0].contract.execution_base = bad.into();
+        assert!(s.resolve_draft_base(bad, &mut invalid).is_err());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn branch_retry_stays_enrolled_until_an_independent_worker_can_start() -> Result<()> {
+    use crate::autopilot::{idea_outcome, Outcome};
+    use crate::db::BacklogStatus;
+    let (_dir, s) = fixture().await;
+    let (row, id) = card(&s, "CODE-1 — two failures", sample());
+    s.db.set_gate(&id, GateState::Approved)?;
+    let mut nodes = sample().to_dag()?.nodes().cloned().collect::<Vec<_>>();
+    for n in &mut nodes {
+        n.status = if n.deps.is_empty() { TaskStatus::Failed } else { TaskStatus::Cancelled };
+    }
+    s.db.upsert_tasks(&id, &nodes)?;
+    s.db.backlog_set_status(row, BacklogStatus::Failed, None, Some("two failures"))?;
+    let p = s.db.branch_retry_plan(&id, "core")?.unwrap();
+    assert_eq!(p.tasks, ["core"]);
+    assert_eq!(s.db.retry_failed_branch(&id, "core", "ticket", &p.revision, None)?, 1);
+    assert_eq!(s.db.backlog_item(row)?.unwrap().status, BacklogStatus::Running);
+    let mut actual = s.db.tasks(&id)?.into_iter().map(|r| r.0).collect::<Vec<_>>();
+    assert_eq!(idea_outcome(GateState::Approved, &actual, false, false), Outcome::InProgress);
+    assert!(s.can_reattach(&id, &actual)?);
+    s.db.meta_set(&format!("mags-pause:{id}/core"), "1")?;
+    assert!(!s.can_reattach(&id, &actual)?);
+    actual.iter_mut().find(|n| n.id=="core").unwrap().status = TaskStatus::Done;
+    assert!(matches!(idea_outcome(GateState::Approved, &actual, false, false), Outcome::Failed(_)));
+    actual.iter_mut().find(|n| n.id=="wire").unwrap().status = TaskStatus::Pending;
+    assert!(matches!(idea_outcome(GateState::Approved, &actual, false, false), Outcome::Failed(_)));
+    Ok(())
+}

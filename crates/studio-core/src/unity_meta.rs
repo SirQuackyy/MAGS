@@ -32,9 +32,46 @@ pub(crate) fn meta_for_folder(guid: &str) -> String {
     )
 }
 
-/// Write a minimal `.meta` (deterministic GUID) for every file and folder under
-/// `Assets/` that lacks one. Unity fills in importer settings on import and
-/// keeps the GUID. Returns the created meta paths (worktree-relative).
+/// A task must never assign an ID to a script already present in its input.
+/// Include assets committed by the worker during the turn as well as new files
+/// still waiting to be captured. Do not backfill missing metadata on old folders.
+pub(crate) fn ensure_added_metas(worktree: &Path, base: &str) -> Result<Vec<String>> {
+    let repo = git2::Repository::open(worktree)?;
+    let tree = repo.revparse_single(base)?.peel_to_tree()?;
+    let mut paths = std::collections::BTreeSet::new();
+    let added = crate::worktree::git(worktree, &[
+        "diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", base, "--", "Assets",
+    ])?;
+    let others = crate::worktree::git(worktree, &[
+        "ls-files", "--others", "--exclude-standard", "-z", "--", "Assets",
+    ])?;
+    for name in added.split_terminator('\0').chain(others.split_terminator('\0')) {
+        let path = Path::new(name);
+        if path.extension().is_some_and(|e| e == "meta") || name.contains(char::REPLACEMENT_CHARACTER)
+            || !path.starts_with("Assets") || path.components().any(|c| {
+                let part = c.as_os_str().to_string_lossy();
+                part.starts_with('.') || part.ends_with('~')
+            })
+        {
+            continue;
+        }
+        let absolute = worktree.join(path);
+        if !absolute.is_file() || absolute.is_symlink() {
+            continue;
+        }
+        for part in path.ancestors().take_while(|p| *p != Path::new("Assets")) {
+            match tree.get_path(part) {
+                Ok(_) => break,
+                Err(e) if e.code() == git2::ErrorCode::NotFound => (),
+                Err(e) => return Err(e.into()),
+            }
+            paths.insert(part.to_path_buf());
+        }
+    }
+    write_missing_metas(worktree, paths)
+}
+
+/// Explicit whole-project initialization for callers outside task execution.
 pub fn ensure_meta_files(worktree: &Path) -> Result<Vec<String>> {
     ensure_selected_meta_files(worktree, None)
 }
@@ -42,29 +79,42 @@ pub fn ensure_meta_files(worktree: &Path) -> Result<Vec<String>> {
 /// Keep review imports scoped to the files being accepted and their ancestor folders.
 pub(crate) fn ensure_selected_meta_files(worktree: &Path, files: Option<&[PathBuf]>) -> Result<Vec<String>> {
     let assets = worktree.join("Assets");
-    let mut created = vec![];
     if !assets.is_dir() {
-        return Ok(created);
+        return Ok(Vec::new());
     }
-    for e in walkdir::WalkDir::new(&assets).min_depth(1).into_iter().filter_entry(|e| {
+    let mut paths = vec![];
+    for entry in walkdir::WalkDir::new(&assets).min_depth(1).into_iter().filter_entry(|e| {
         let n = e.file_name().to_string_lossy();
-        !(n.starts_with('.') || n.ends_with('~'))
+        !(n.starts_with('.') || n.ends_with('~') || e.file_type().is_symlink())
             && files.is_none_or(|paths| paths.iter().any(|p| p.starts_with(e.path())))
     }) {
-        let e = e?;
-        let p = e.path();
-        if p.extension().and_then(|x| x.to_str()) == Some("meta") {
+        let entry = entry?;
+        if entry.path().extension().is_none_or(|x| x != "meta") {
+            paths.push(entry.path().strip_prefix(worktree)?.to_path_buf());
+        }
+    }
+    write_missing_metas(worktree, paths)
+}
+
+fn write_missing_metas(worktree: &Path, paths: impl IntoIterator<Item = PathBuf>) -> Result<Vec<String>> {
+    use std::io::Write;
+    let mut created = vec![];
+    for path in paths {
+        let p = worktree.join(&path);
+        if path.ancestors().any(|part| worktree.join(part).is_symlink()) {
             continue;
         }
-        let meta = PathBuf::from(format!("{}.meta", p.display()));
-        if meta.exists() {
-            continue;
-        }
-        let rel = p.strip_prefix(worktree).unwrap_or(p).to_string_lossy().replace('\\', "/");
+        let rel = path.to_string_lossy().replace('\\', "/");
+        let sidecar = format!("{rel}.meta");
+        let meta = worktree.join(&sidecar);
         let guid = deterministic_guid(&rel);
-        let body = if e.file_type().is_dir() { meta_for_folder(&guid) } else { meta_for_file(&guid) };
-        std::fs::write(&meta, body)?;
-        created.push(format!("{rel}.meta"));
+        let body = if p.is_dir() { meta_for_folder(&guid) } else { meta_for_file(&guid) };
+        match std::fs::File::create_new(&meta) {
+            Ok(mut f) => f.write_all(body.as_bytes())?,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+        created.push(sidecar);
     }
     Ok(created)
 }
@@ -310,6 +360,34 @@ mod tests {
         assert!(std::fs::read_to_string(a.path().join("Assets/_Project.meta")).unwrap().contains("folderAsset: yes"));
         assert!(ensure_meta_files(a.path()).unwrap().is_empty(), "idempotent");
         assert_eq!(deterministic_guid("Assets/x.png").len(), 32);
+    }
+
+    #[test]
+    fn turn_only_assigns_ids_to_added_assets() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let git = |args: &[&str]| crate::worktree::git(root, args);
+        git(&["init", "-q"])?;
+        git(&["config", "user.email", "test@example.invalid"])?;
+        git(&["config", "user.name", "Test"])?;
+        std::fs::create_dir_all(root.join("Assets/Existing"))?;
+        std::fs::write(root.join("Assets/Existing/Old.cs"), "old")?;
+        std::fs::write(root.join(".gitignore"), "*.ignore")?;
+        git(&["add", "."])?;
+        git(&["commit", "-qm", "baseline"])?;
+        let base = git(&["rev-parse", "HEAD"])?;
+        std::fs::create_dir_all(root.join("Assets/Existing/New"))?;
+        std::fs::write(root.join("Assets/Existing/New/Added.cs"), "new")?;
+        git(&["add", "."])?;
+        git(&["commit", "-qm", "worker commit"])?;
+        for name in ["Old.cs", "New/Other.cs", "Skip.ignore", "Saved.cs", "Saved.cs.meta"] {
+            std::fs::write(root.join("Assets/Existing").join(name), "saved")?;
+        }
+        let created = ensure_added_metas(root, base.trim())?;
+        assert_eq!(created, ["Assets/Existing/New.meta", "Assets/Existing/New/Added.cs.meta", "Assets/Existing/New/Other.cs.meta"]);
+        assert_eq!(std::fs::read_to_string(root.join("Assets/Existing/Saved.cs.meta"))?, "saved");
+        assert!(ensure_added_metas(root, base.trim())?.is_empty());
+        Ok(())
     }
 
     #[test]

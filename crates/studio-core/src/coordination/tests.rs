@@ -233,3 +233,42 @@ fn distinct_agent_outcomes_do_not_cross_identities() {
     assert_eq!(d.agent_history(&id,"c","first").unwrap().unwrap().0,60);
     assert!(d.agent_history(&id,"c","second").unwrap().is_none());
 }
+
+#[test]
+fn healthy_admission_follows_live_increases_and_recovers_during_idle_time() {
+    let mut queue = admission::Queue::default();
+    let now = admission::age_ms();
+    assert_eq!(queue.ceiling(now, 2), 2);
+    assert_eq!(queue.ceiling(now, 16), 16);
+    queue.pressure(now, 16);
+    assert_eq!(queue.ceiling(now + 1, 16), 8);
+    queue.pressure(now + 5_000, 16);
+    assert_eq!(queue.ceiling(now + 34_999, 16), 8);
+    assert_eq!(queue.ceiling(now + 95_100, 16), 11);
+    assert_eq!(queue.ceiling(now + 125_000, 16), 12);
+    assert_eq!(queue.ceiling(now + 245_000, 16), 16);
+    assert_eq!(queue.ceiling(now + 245_001, 32), 32);
+    queue.pressure(now + 245_002, 4);
+    assert_eq!(queue.ceiling(now + 245_003, 4), 2);
+    assert_eq!(queue.ceiling(now + 245_004, 1), 1);
+}
+
+#[test]
+fn pressure_wait_explains_actual_limit_and_disappears_after_recovery() {
+    let mut queue = admission::Queue::default();
+    let now = admission::age_ms();
+    queue.pressure_from(now, 2, "high CPU usage");
+    let dag = Dag::from_nodes(vec![task("read", &[])]).unwrap();
+    let costs = estimate(&dag, &Default::default());
+    for idea in ["first", "second"] {
+        queue.offer(idea, &dag, &["read".into()], &costs, 1, now);
+    }
+    let (winners, waiting) = queue.order(now, 2);
+    assert_eq!(winners.len(), 1);
+    let reason = waiting.values().next().unwrap();
+    assert!(reason.contains("1 of 2 slots after high CPU usage"), "{reason}");
+    for idea in ["first", "second"] {
+        queue.offer(idea, &dag, &["read".into()], &costs, 1, now + 30_000);
+    }
+    assert_eq!(queue.order(now + 30_000, 2).0.len(), 2);
+}

@@ -1,6 +1,11 @@
 //! Portable merge evidence. A UI timestamp is never authorization to apply.
 use super::*;
 mod recovery;
+mod journals;
+pub(super) mod phone_notes;
+pub(super) fn project_ready(root: &Path, base: Oid, head: Oid) -> Result<()> {
+    journals::plan(root, base, head).map(drop)
+}
 use anyhow::ensure;
 use git2::{Oid, Repository, RepositoryState};
 use serde::{Deserialize, Serialize};
@@ -412,6 +417,14 @@ impl Studio {
 /// Lock the actual branch, validate the expected value, perform a two-tree
 /// checkout and then commit the ref transaction. Git preserves unrelated edits.
 pub(super) fn advance(root: &Path, branch: &str, old: &str, new: &str) -> Result<()> {
+    advance_inner(root, branch, old, new, false)
+}
+
+pub(super) fn advance_project(root: &Path, branch: &str, old: &str, new: &str) -> Result<()> {
+    advance_inner(root, branch, old, new, true)
+}
+
+fn advance_inner(root: &Path, branch: &str, old: &str, new: &str, project: bool) -> Result<()> {
     let repo = Repository::open(root)?;
     let name = format!("refs/heads/{branch}");
     let mut tx = repo.transaction()?;
@@ -425,13 +438,14 @@ pub(super) fn advance(root: &Path, branch: &str, old: &str, new: &str) -> Result
             && (from == to || repo.graph_descendant_of(to, from)?),
         "Destination changed. Recheck the candidate."
     );
-    check_checkout(root,old,new)?;
+    let notes = prepare_checkout(root, old, new, project)?;
     let sig = git2::Signature::now("MAGS", "studio@localhost")?;
     tx.set_target(&name, to, Some(&sig), "MAGS verified candidate")?;
-    checkout(root, old, new)?;
+    install(root, old, new, &notes, false)?;
     if let Err(e) = tx.commit() {
         if repo.refname_to_id(&name)? == from {
-            checkout(root, new, old)?;
+            // Never remove text from a live role journal on rollback.
+            install(root, new, old, &notes, true)?;
         }
         return Err(e.into());
     }
@@ -442,7 +456,12 @@ pub(super) fn advance(root: &Path, branch: &str, old: &str, new: &str) -> Result
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn check_checkout(root: &Path, old: &str, new: &str) -> Result<()> {
+    prepare_checkout(root, old, new, false).map(drop)
+}
+
+fn prepare_checkout(root: &Path, old: &str, new: &str, project: bool) -> Result<Vec<journals::Append>> {
     let from: Oid = old.parse()?;
     let to: Oid = new.parse()?;
     // Editors may restore the original bytes with a new mtime. read-tree
@@ -450,7 +469,12 @@ pub(super) fn check_checkout(root: &Path, old: &str, new: &str) -> Result<()> {
     // staging content. The checks below still reject staged and overlapping
     // edits and read-tree rechecks for races while taking the index lock.
     git(root, &["update-index", "-q", "--refresh"])?;
-    gitops::preserve_worktree(root, from, to)?;
+    let notes = if project {
+        journals::plan(root, from, to)?
+    } else {
+        gitops::preserve_worktree(root, from, to)?;
+        Vec::new()
+    };
     for p in additions(root, old, new)?.split_terminator('\0') {
         ensure!(
             !p.contains('\u{fffd}')
@@ -459,7 +483,7 @@ pub(super) fn check_checkout(root: &Path, old: &str, new: &str) -> Result<()> {
             "Local or ignored file at {p} would be overwritten"
         );
     }
-    Ok(())
+    Ok(notes)
 }
 
 fn additions(root: &Path, old: &str, new: &str) -> Result<String> {
@@ -478,14 +502,14 @@ thread_local! {
 /// replace an ignored file created while another path is being verified.
 /// Never let the worktree-writing command see an added path. Materialize
 /// additions privately and install them with atomic no-replace links.
-pub(super) fn checkout(root: &Path, old: &str, new: &str) -> Result<()> {
+fn install(root: &Path, old: &str, new: &str, notes: &[journals::Append], rollback: bool) -> Result<()> {
     // An index-only installation (including a previous interrupted merge)
     // has no stat cache. Refresh it without staging any worktree contents.
     git(root, &["update-index", "-q", "--refresh"])?;
     ensure!(git(root,&["diff-index", "--cached", "--no-renames", "--ignore-submodules=none",
         "--name-only", "-z", old, "--"])?.is_empty(), "The staged checkout changed. Review the index first.");
     let paths = additions(root, old, new)?;
-    if paths.is_empty() {
+    if paths.is_empty() && notes.is_empty() {
         git(root, &["read-tree", "-m", "-u", old, new])?;
         return Ok(());
     }
@@ -505,8 +529,17 @@ pub(super) fn checkout(root: &Path, old: &str, new: &str) -> Result<()> {
     }
     let prefix = format!("--prefix={}/",files.to_str().context("Invalid staging path")?.replace(std::path::MAIN_SEPARATOR,"/"));
     private_index(root, &index, &["read-tree",new], "")?;
-    private_index(root, &index, &["checkout-index", &prefix, "-z", "--stdin"], &paths)?;
-    private_index(root, &index, &["update-index", "--force-remove", "-z", "--stdin"], &paths)?;
+    if !paths.is_empty() {
+        private_index(root, &index, &["checkout-index", &prefix, "-z", "--stdin"], &paths)?;
+        private_index(root, &index, &["update-index", "--force-remove", "-z", "--stdin"], &paths)?;
+    }
+    // Keep the old journal entries in the worktree-writing step. The final
+    // index-only step still installs exactly the verified candidate tree.
+    for note in notes {
+        let prior = repo.find_commit(old.parse()?)?.tree()?.get_path(Path::new(&note.name))?;
+        let entry = format!("100644,{},{}", prior.id(), note.name);
+        private_index(root, &index, &["update-index", "--cacheinfo", &entry], "")?;
+    }
     let tracked = private_index(root, &index, &["write-tree"], "")?;
     let tracked = tracked.trim();
     ensure!(tracked.parse::<Oid>().is_ok() && additions(root,old,tracked)?.is_empty(),
@@ -527,6 +560,11 @@ pub(super) fn checkout(root: &Path, old: &str, new: &str) -> Result<()> {
     let output=format!("--index-output={}",output.to_str().context("Invalid staging path")?);
     #[cfg(test)]
     if let Some(race)=BEFORE_INSTALL.take() {race(root);}
+    if !rollback {
+        for note in notes {
+            note.append(root).context(PARTIAL_CHECKOUT)?;
+        }
+    }
     for name in paths.split_terminator('\0') {
         let destination=root.join(name);
         let mut parent=root.to_owned();

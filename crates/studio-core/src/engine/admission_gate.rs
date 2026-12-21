@@ -30,6 +30,12 @@ impl AdmissionGate {
     pub(super) fn close(&self) -> bool {
         self.0.fetch_or(CLOSED, Ordering::AcqRel) & CLOSED == 0
     }
+    pub(super) fn idle(&self) -> bool {
+        self.0.load(Ordering::Acquire) == 0
+    }
+    pub(super) fn close_if_idle(&self) -> bool {
+        self.0.compare_exchange(0, CLOSED, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
     pub(super) fn begin_reopen(&self) -> bool {
         self.0
             .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {

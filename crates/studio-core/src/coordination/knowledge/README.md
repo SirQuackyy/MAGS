@@ -39,3 +39,17 @@ The initial two misses were both question 7. The vessel question returned compas
 The follow-up replay found the rotating page task through a shared normalized term. The vessel case returned no matches. The history supplies no shared content term or explicit relationship to ground that paraphrase. The project scores are now 8/9 with 0/14 stale rows for tidal-yard and 9/9 with 0/18 stale rows for paper-observatory. The labels were unchanged. Only the initial run was blind to these misses. Use a new independently labeled set to estimate future generalization.
 
 This is a small synthetic regression check. It does not estimate field reliability, first-pass QA acceptance, correction turns, token usage or cost per accepted output. The historical cutoff filters recorded timestamps. It cannot reconstruct bytes overwritten without a new timestamp.
+
+## Explicit references and project replay
+
+The corpus for similarity search stays at 512 eligible recent rows. When that window fills, a separate indexed lookup searches older eligible tasks by literal task identifier or the latest valid Git checkpoint at the cutoff. A summary repeating a checkpoint cannot take precedence over the actual checkpoint. Both channels share the five-row output budget, the exclusion rules and the final recheck. This does not expand fuzzy, path or symbol history beyond the similarity window.
+
+For a local, read-only check on an explicitly selected project, run the ignored test below from the client workspace. It reads a consistent SQLite snapshot. The test emits aggregate counts only.
+
+```sh
+MAGS_REFERENCE_REPLAY_DB=/path/to/project/.gamedev-studio/studio.db \
+  cargo test --locked --offline -p studio-core --lib \
+  coordination::knowledge::replay::project_literal_reference_replay -- --ignored --exact --nocapture
+```
+
+Each query uses a non-cancelled task in an approved workflow. The eligible sources must have last updated before the requesting workflow was created. A label is a literal hyphenated task ID in the current title or description that uniquely identifies a completed task in another eligible workflow. Ambiguous mentions are counted separately. The test compares the five ranked source identities with these labels, independently of the similarity window. The future-or-self counter checks timestamps and source workflow only. This retrospective check cannot reconstruct overwritten descriptions, infer whether a mention was necessary, assess natural-language paraphrases or measure QA acceptance.

@@ -115,7 +115,9 @@ fn verify_index(
     Ok(plan)
 }
 pub(super) fn adopt(root: &Path, paths: &[String], msg: &str) -> Result<bool> {
-    let plan = verify(root, paths)?;
+    let (journals, metadata): (Vec<_>, Vec<_>) =
+        paths.iter().cloned().partition(|path| super::automatic::note(path));
+    let plan = verify(root, &metadata)?;
     for (path, id) in &plan {
         git(root, &["checkout", "--ours", "--", path])?;
         git(root, &["add", "--", path])?;
@@ -123,6 +125,11 @@ pub(super) fn adopt(root: &Path, paths: &[String], msg: &str) -> Result<bool> {
             git(root, &["rev-parse", &format!(":{path}")])?.trim() == id.to_string(),
             "metadata changed"
         );
+    }
+    // The caller aborts the entire Git merge on any refusal. For a mixed
+    // set, only the existing journal verifier may commit the staged result.
+    if !journals.is_empty() {
+        return super::automatic::join_notes(root, &journals, msg);
     }
     git(
         root,
@@ -144,6 +151,101 @@ pub(super) fn adopt(root: &Path, paths: &[String], msg: &str) -> Result<bool> {
 mod tests {
     use super::*;
     use std::fs;
+    #[test]
+    fn preparation_reports_source_conflicts_before_generated_files() -> Result<()> {
+        let dir = crate::worktree::tests::init_repo();
+        let root = dir.path();
+        git(root, &["checkout", "-b", "parallel"])?;
+        for side in ["parallel", "main"] {
+            git(root, &["checkout", side])?;
+            for i in 0..8 {
+                fs::write(root.join(format!("Assets/Worker{i}.cs")), side)?;
+                if i < 5 {
+                    fs::write(root.join(format!("Assets/Worker{i}.cs.meta")), side)?;
+                }
+            }
+            commit_all(root, side)?;
+        }
+        let repo = Repository::open(root)?;
+        let a = repo.head()?.peel_to_commit()?;
+        let b = repo.revparse_single("parallel")?.peel_to_commit()?;
+        let mut index = repo.merge_commits(&a, &b, None)?;
+        let entries = |i: &git2::Index| i.iter().map(|e| (e.path, e.id, e.flags)).collect::<Vec<_>>();
+        let before = entries(&index);
+        for allow in [true, false] {
+            let error = prepare_input(root, &repo, &mut index, &a, &b, allow,
+                ("join-ownership", "capture", "published")).unwrap_err().to_string();
+            assert!(error.contains("13 conflicts") && error.contains("8 source"), "{error}");
+            for i in 0..8 {
+                assert!(error.contains(&format!("Assets/Worker{i}.cs")), "{error}");
+            }
+            assert_eq!(entries(&index), before);
+            assert_eq!(repo.head()?.target(), Some(a.id()));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn journal_and_script_id_are_accepted_or_refused_together() -> Result<()> {
+        for (referenced, edited) in [(false, false), (true, false), (false, true)] {
+            let dir = crate::worktree::tests::init_repo();
+            let root = dir.path();
+            let note = ".gamedev-agent/unity-systems/MEMORY.md";
+            let path = "Assets/_Project/Scripts/A.cs.meta";
+            fs::create_dir_all(root.join(note).parent().unwrap())?;
+            fs::write(root.join(note), "shared entry\n")?;
+            git(root, &["add", "-f", "--", note])?;
+            commit_all(root, "shared history")?;
+            git(root, &["checkout", "-b", "parallel"])?;
+            let incoming = "fileFormatVersion: 2\nguid: 123456789abcdeff123456789abcdeff\n";
+            fs::write(root.join(path), incoming)?;
+            fs::write(root.join(note), "shared entry\nsecond worker\n")?;
+            if referenced {
+                fs::write(root.join("Assets/ref.txt"), "link 123456789abcdeff123456789abcdeff")?;
+            }
+            commit_all(root, "import right")?;
+            git(root, &["checkout", "main"])?;
+            let primary = incoming.replace("12345678", "abcd0123");
+            fs::write(root.join(path), &primary)?;
+            let initial = if edited { "rewritten entry\nfirst worker\n" } else { "shared entry\nfirst worker\n" };
+            fs::write(root.join(note), initial)?;
+            commit_all(root, "import left")?;
+            let repo = Repository::open(root)?;
+            let left = repo.head()?.peel_to_commit()?;
+            let right = repo.revparse_single("parallel")?.peel_to_commit()?;
+            let refuse = referenced || edited;
+            let mut index = repo.merge_commits(&left, &right, None)?;
+            assert!(index.has_conflicts());
+            let result = prepare_input(root, &repo, &mut index, &left, &right, true,
+                ("join-ownership", "#33/integrate", "#3/project@12345678"));
+            assert_eq!(result.is_err(), refuse);
+            if let Err(err) = result {
+                let text = err.to_string();
+                assert!(text.starts_with("merge conflict preparing join-ownership"));
+                for part in ["#33/integrate", "#3/project@12345678", &right.id().to_string()[..12], path, note] {
+                    assert!(text.contains(part), "{text}");
+                }
+            }
+            assert_eq!(repo.head()?.target(), Some(left.id()));
+            assert_eq!(fs::read_to_string(root.join(note))?, initial);
+            let outcome = merge_task_branch(root, "parallel", "checked", true)?;
+            assert_eq!(matches!(outcome, MergeOutcome::Conflict(_)), refuse);
+            assert_eq!(fs::read_to_string(root.join(path))?, primary);
+            assert_eq!(repo.state(), git2::RepositoryState::Clean);
+            assert!(git(root, &["status", "--porcelain"])?.is_empty());
+            let head = repo.head()?.peel_to_commit()?;
+            if refuse {
+                assert_eq!(head.id(), left.id());
+                assert_eq!(fs::read_to_string(root.join(note))?, initial);
+            } else {
+                assert_eq!(head.parent_count(), 2);
+                assert_eq!(head.tree_id(), index.write_tree_to(&repo)?);
+                assert_eq!(fs::read_to_string(root.join(note))?, "shared entry\nfirst worker\nsecond worker\n");
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn default_add_add_requires_unchanged_unreferenced_script() {
         for referenced in [true, false] {
@@ -216,6 +318,66 @@ fn replay_import_in_disposable_repository() {
     );
     assert!(!copy.index().unwrap().has_conflicts());
     println!("PASS two-parent script import merge {}", head.id());
+}
+
+// Report original pinned inputs, not the temporary commit that combines
+// earlier inputs. Capture paths before the private index can be modified.
+pub(crate) fn prepare_input(
+    root: &Path,
+    repo: &Repository,
+    index: &mut git2::Index,
+    a: &git2::Commit,
+    b: &git2::Commit,
+    allow: bool,
+    (task, label, prior): (&str, &str, &str),
+) -> Result<()> {
+    if !index.has_conflicts() {
+        return Ok(());
+    }
+    let clip = |s: &str, limit| s.chars().flat_map(char::escape_default).take(limit).collect::<String>();
+    // Keep the diagnostic bounded even for a large import. A journal or
+    // generated sidecar must not crowd a source conflict out of the preview.
+    const MAX_PATHS: usize = 12;
+    let mut sources = Vec::new();
+    let mut auxiliary = Vec::new();
+    let mut total = 0;
+    let mut source_count = 0;
+    for conflict in index.conflicts()? {
+        let c = conflict?;
+        total += 1;
+        if let Some(entry) = c.our.or(c.their).or(c.ancestor) {
+            let path = String::from_utf8_lossy(&entry.path);
+            let group = if path.ends_with(".cs.meta") || super::automatic::note(&path) {
+                &mut auxiliary
+            } else {
+                source_count += 1;
+                &mut sources
+            };
+            if group.len() < MAX_PATHS {
+                group.push(clip(&path, 135));
+            }
+        }
+    }
+    let result = if allow {
+        resolve_dependency_index(root, repo, index, a, b)
+    } else {
+        Err(anyhow::anyhow!("automatic resolution disabled"))
+    };
+    if let Err(error) = result {
+        let mut paths = sources.into_iter().chain(auxiliary).take(MAX_PATHS).collect::<Vec<_>>();
+        if total > paths.len() {
+            paths.push(format!("{} more", total - paths.len()));
+        }
+        let count = if total == 1 {
+            "Conflicts in".to_owned()
+        } else {
+            format!("{total} conflicts ({source_count} source) in")
+        };
+        bail!("merge conflict preparing {} from {}@{} with {}. {}. {} {}. Both inputs retained.",
+            clip(task, 80), clip(label, 100), &b.id().to_string()[..12], clip(prior, 180),
+            clip(&error.to_string(), 150), count, paths.join(", "));
+    }
+    Ok(())
 }
 
 // A prerequisite can contain both generated .cs.meta sidecars and additive

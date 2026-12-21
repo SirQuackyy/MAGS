@@ -9,6 +9,7 @@ mod asset3d;
 mod extsrc_tools;
 mod assets;
 mod balance_tools;
+mod batch_wait;
 mod blender;
 mod blender_batch;
 mod design_tools;
@@ -51,7 +52,7 @@ use anyhow::Result;
 use clap::Parser;
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
 use studio_core::Role;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
@@ -135,7 +136,7 @@ pub async fn handle(ctx: Arc<Ctx>, msg: Value) -> Option<String> {
                     "capabilities": {"tools": {"listChanged": false}},
                     "serverInfo": {"name": "gamedev-studio", "title": "MAGS", "version": env!("CARGO_PKG_VERSION")},
                     "instructions": format!(
-                        "Studio tools for the {} agent. Paths are relative to your worktree. Raw .unity/.prefab/.mat/.anim/.controller/.asset YAML edits are forbidden: use unity_prefab_wire / unity_live_eval.",
+                        "Studio tools for the {} agent. Paths are relative to your worktree. Raw .unity/.prefab/.mat/.anim/.controller/.asset YAML edits are forbidden: use unity_prefab_wire / unity_live_eval. Unity batch requests share one FIFO slot. A queued tool can wait up to 45 minutes before creating its Editor log. Wait for its result and do not launch a duplicate.",
                         ctx.role.display_name()
                     ),
                 }),
@@ -191,6 +192,8 @@ async fn run_server() -> Result<()> {
             let _ = out.flush().await;
         }
     });
+    let mut pending = batch_wait::Pending::default();
+    let disconnected = Arc::new(AtomicBool::new(false));
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     while let Some(line) = lines.next_line().await? {
         if line.trim().is_empty() {
@@ -203,14 +206,30 @@ async fn run_server() -> Result<()> {
                 continue;
             }
         };
+        if msg["method"] == "notifications/cancelled" && msg.get("id").is_none() {
+            pending.cancel(&msg["params"]["requestId"]);
+            continue;
+        }
+        let cancelled = pending.register(&msg);
+        let closed = disconnected.clone();
         let ctx = ctx.clone();
         let tx = tx.clone();
         tokio::spawn(async move {
-            if let Some(resp) = handle(ctx, msg).await {
+            let reply = if let Some(cancelled) = cancelled {
+                let report = batch_wait::reporter(&msg, tx.clone());
+                // Do not start a delayed scene mutation after the worker has left.
+                let stop = move |queued: bool| cancelled.load(Ordering::Acquire)
+                    || (queued && closed.load(Ordering::Acquire));
+                studio_core::unity::observe_batch_wait(stop, report, handle(ctx, msg)).await
+            } else {
+                handle(ctx, msg).await
+            };
+            if let Some(resp) = reply {
                 let _ = tx.send(resp);
             }
         });
     }
+    disconnected.store(true, Ordering::Release);
     drop(tx);
     let _ = writer.await;
     Ok(())

@@ -2,6 +2,7 @@
 //! role may use; `tools/call` re-checks the role allowlist and resolves every
 //! path inside the agent's worktree (no traversal, no junction escapes).
 
+mod captures;
 use crate::Ctx;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
@@ -31,7 +32,7 @@ const TOOLS: &[ToolDef] = &[
     ToolDef { name: "unity_live_eval", description: "Execute a C# snippet inside the running Unity Editor without a domain reload (uses `unity command eval` if configured, else the bridge's Roslyn eval). Return a value with `return ...;`.", schema: || obj(json!({"code": {"type":"string"}, "timeoutSec": {"type":"integer"}}), &["code"]) },
     ToolDef { name: "unity_run_tests", description: "Run Unity Test Framework tests (PlayMode or EditMode) and return pass/fail with failure messages.", schema: || obj(json!({"mode": {"type":"string","enum":["PlayMode","EditMode"]}, "filter": {"type":"string"}, "assemblies": {"type":"array","items":{"type":"string"}}}), &["mode"]) },
     ToolDef { name: "unity_input_replay", description: "Replay a deterministic JSON input sequence (Tests/Replays/*.json) in Play Mode and return sampled position/velocity curves for game-feel verification.", schema: || obj(json!({"replayPath": {"type":"string"}, "scenePath": {"type":"string"}, "probeObjectPath": {"type":"string"}, "timeScale": {"type":"number"}}), &["replayPath"]) },
-    ToolDef { name: "unity_profiler_gate", description: "Run a headless Play Mode profiler capture (default 5 s) and gate frame time (< 16.6 ms p95), draw calls and GC allocations per frame.", schema: || obj(json!({"scenePath": {"type":"string"}, "seconds": {"type":"number"}, "maxFrameMsP95": {"type":"number"}, "maxDrawCalls": {"type":"number"}, "maxGcAllocBytesPerFrame": {"type":"number"}}), &[]) },
+    ToolDef { name: "unity_profiler_gate", description: "Run a headless Play Mode profiler capture (default 5 s) and gate frame time (default p95 budget 16.6 ms) and optional per-frame maxima for draw calls and GC allocation. Requested counters must be available.", schema: || obj(json!({"scenePath": {"type":"string"}, "seconds": {"type":"number"}, "maxFrameMsP95": {"type":"number"}, "maxDrawCalls": {"type":"number"}, "maxGcAllocBytesPerFrame": {"type":"number"}}), &[]) },
     ToolDef { name: "mesh_budget_and_rig_auditor", description: "Validate a .glb/.gltf/.fbx before import: triangles, UVs, materials, scale (1,1,1), bottom-center pivot, bones/humanoid map, clip durations and loop seams against a tier budget.", schema: || obj(json!({"path": {"type":"string"}, "tier": {"type":"string","enum":["prop","character","hero","environment","animation"]}, "budget": {"type":"object"}}), &["path"]) },
     ToolDef { name: "animation_contact_sheet_renderer", description: "Render multi-angle keyframe contact sheets (0/25/50/75/100%) for each selected clip in a GLB, glTF or FBX (headless wgpu with CPU fallback).", schema: || obj(json!({"path": {"type":"string"}, "clips": {"type":"array","items":{"type":"string"}}, "rootMotion": {"type":"boolean"}, "showSkeleton": {"type":"boolean"}}), &["path"]) },
     ToolDef { name: "style_bible_checker", description: "Heuristic style pre-check of an image or a rendered model preview against .gamedev-agent/style-bible (palette ΔE, value/saturation histograms, edge density). Not CLIP.", schema: || obj(json!({"path": {"type":"string"}, "threshold": {"type":"number"}}), &["path"]) },
@@ -47,7 +48,7 @@ const TOOLS: &[ToolDef] = &[
     ToolDef { name: "submit_for_review", description: "Submit a finished asset in _Staging/<idea-id>/<kind>/ to the human Tier-2 review queue. `assetId` must be the blueprint manifest id the file fulfils (wiring tasks wait for it). Runs the automated gate first (mesh audit, contact sheets, style check, UI matrix, loudness); failing assets are not queued.", schema: || obj(json!({"path": {"type":"string"}, "assetId": {"type":"string","description":"Blueprint asset manifest id (required when the idea has a blueprint)"}, "kind": {"type":"string","enum":["model","animation","sprite","ui","audio","vfx"]}, "tier": {"type":"string"}, "audioKind": {"type":"string","enum":["sfx","music","ui","ambience"]}, "spritePreview": {"type":"object","description":"Optional recorded sprite or animation sheet. Match the staged path and select its zero-based index.","additionalProperties":false,"required":["receipt","index"],"properties":{"receipt":{"type":"object","additionalProperties":false,"required":["kind","effect","capture","sha256"],"properties":{"kind":{"type":"string","enum":["sprite","animation_sheet"]},"effect":{"type":"string"},"capture":{"type":"string"},"sha256":{"type":"string"}}},"index":{"type":"integer","minimum":0,"maximum":63}}}, "notes": {"type":"string"}}), &["path", "assetId"]) },
     ToolDef { name: "unity_compile", description: "Refresh assets and compile scripts in Unity; returns every C# compiler error/warning with file:line. Run after every C# change and fix all errors before finishing.", schema: || obj(json!({"timeoutSec": {"type":"integer"}}), &[]) },
     ToolDef { name: "unity_console", description: "Recent Unity Console entries (logs, warnings, errors, exceptions with stack traces).", schema: || obj(json!({"sinceUtcMs": {"type":"integer"}, "limit": {"type":"integer"}, "minLevel": {"type":"string","enum":["log","warning","error"]}}), &[]) },
-    ToolDef { name: "unity_screenshot", description: "Capture the Game view (play mode), a camera, or the Scene view as a PNG and return it as an image you can look at.", schema: || obj(json!({"view": {"type":"string","enum":["game","scene","camera"]}, "cameraPath": {"type":"string"}, "width": {"type":"integer"}, "height": {"type":"integer"}}), &[]) },
+    ToolDef { name: "unity_screenshot", description: "Capture a PNG. For a saved scene pass scenePath (Assets/...unity) and view=camera. Required without a live Editor. Uses one active MainCamera or a root-relative cameraPath. Live Scene and Play Mode views omit scenePath. Use captures for a batch-only pose sequence returning PNG paths.", schema: || obj(json!({"view": {"type":"string","enum":["game","scene","camera"]}, "scenePath": {"type":"string"}, "cameraPath": {"type":"string"}, "captures":captures::schema(), "width": {"type":"integer"}, "height": {"type":"integer"}}), &[]) },
     ToolDef { name: "unity_play_mode", description: "Enter/exit/pause/resume/step Play Mode or read its status.", schema: || obj(json!({"action": {"type":"string","enum":["enter","exit","pause","resume","step","status"]}}), &["action"]) },
     ToolDef { name: "unity_create_asset", description: "Create a ScriptableObject asset (e.g. SoundBank, item data, event channel) of an existing C# type and set its serialized fields — never hand-write .asset YAML.", schema: || obj(json!({"type": {"type":"string"}, "path": {"type":"string","description":"Assets/_Project/.../Name.asset"}, "fields": {"type":"object"}, "overwrite": {"type":"boolean"}}), &["type", "path"]) },
     ToolDef { name: "unity_create_material", description: "Create a material for the active render pipeline (URP Lit / HDRP Lit / Standard) with colour, metallic/smoothness and texture maps.", schema: || obj(json!({"path": {"type":"string"}, "shader": {"type":"string"}, "color": {}, "metallic": {"type":"number"}, "smoothness": {"type":"number"}, "textures": {"type":"object"}, "emission": {}}), &["path"]) },
@@ -194,6 +195,31 @@ fn project_asset(ctx: &Ctx, a: &Value, key: &str, exts: &[&str]) -> Result<Strin
         bail!("`{rel}` must end with one of {exts:?}");
     }
     Ok(rel)
+}
+
+fn screenshot_scene(root: &std::path::Path, args: &mut Value) -> Result<Option<String>> {
+    let Some(scene) = args.get("scenePath") else { return Ok(None) };
+    let (abs, rel) = resolve_in_root(root, scene.as_str().context("scenePath must be a string")?)?;
+    if !rel.starts_with("Assets/") || !rel.to_ascii_lowercase().ends_with(".unity") || !abs.is_file() {
+        bail!("scenePath must name an existing scene under Assets/ with extension .unity");
+    }
+    if args["view"] == "scene" {
+        bail!("Omit scenePath for a live Scene view, or use view=camera for the saved scene.");
+    }
+    if args.get("view").is_none() {
+        args["view"] = json!("camera");
+    }
+    args["scenePath"] = json!(rel);
+    Ok(Some(rel))
+}
+
+fn verify_screenshot_scene(requested: Option<&str>, response: &Value) -> Result<()> {
+    if let Some(path) = requested {
+        if response["scenePath"].as_str() != Some(path) || !response["cameraPath"].as_str().is_some_and(|p| !p.is_empty()) {
+            bail!("Unity did not confirm a camera in {path}. Check the scene and update AgentBridge to 0.10.4 or newer.");
+        }
+    }
+    Ok(())
 }
 
 /// Compiler messages rendered like csc output so the stall watchdog can spot repeats.
@@ -604,7 +630,12 @@ async fn dispatch(ctx: Arc<Ctx>, name: &str, a: Value) -> Result<Value> {
                 args["width"] = json!(960);
                 args["height"] = json!(540);
             }
-            let mut r = ctx.bridge().call("screenshot", args, &ctx.bridge_opts(60)).await?.into_result()?;
+            let requested = screenshot_scene(&ctx.worktree, &mut args)?;
+            captures::validate(&args)?;
+            let seconds = if args.get("captures").is_some() { 300 } else { 60 };
+            let mut r = ctx.bridge().call("screenshot", args.clone(), &ctx.bridge_opts(seconds)).await?.into_result()?;
+            captures::verify(&args, &r)?;
+            verify_screenshot_scene(requested.as_deref(), &r)?;
             if let Some(p) = r.get("path").and_then(Value::as_str).map(str::to_owned) {
                 r["__image"] = json!(p);
             }
@@ -739,8 +770,6 @@ pub fn profiler_gate(r: &Value, a: &Value) -> Value {
     let max_dc = a.get("maxDrawCalls").and_then(Value::as_f64);
     let max_gc = a.get("maxGcAllocBytesPerFrame").and_then(Value::as_f64);
     let p95 = r.pointer("/frameTimeMs/p95").and_then(Value::as_f64);
-    let dc = r.pointer("/drawCalls/avg").and_then(Value::as_f64);
-    let gc = r.pointer("/gcAllocBytesPerFrame/avg").and_then(Value::as_f64);
     let mut failures = vec![];
     if r.get("frames").and_then(Value::as_u64) == Some(0) {
         failures.push("capture recorded 0 frames".to_string());
@@ -753,14 +782,22 @@ pub fn profiler_gate(r: &Value, a: &Value) -> Value {
         None => failures.push("frame time unavailable".to_string()),
         _ => {}
     }
-    if let (Some(v), Some(m)) = (dc, max_dc) {
-        if v > m {
-            failures.push(format!("draw calls avg {v:.0} > {m}"));
-        }
-    }
-    if let (Some(v), Some(m)) = (gc, max_gc) {
-        if v > m {
-            failures.push(format!("GC alloc/frame avg {v:.0} B > {m} B"));
+    for (metric, label, unit, budget) in [
+        ("drawCalls", "draw calls", "", max_dc),
+        ("gcAllocBytesPerFrame", "GC alloc/frame", " B", max_gc),
+    ] {
+        if let Some(limit) = budget {
+            let counter = &r[metric];
+            let maximum = counter["max"]
+                .as_f64()
+                .filter(|_| counter["available"].as_bool() != Some(false));
+            match maximum {
+                Some(value) if value > limit => {
+                    failures.push(format!("{label} max {value:.0}{unit} > {limit}{unit}"));
+                }
+                None => failures.push(format!("{label} unavailable")),
+                _ => {}
+            }
         }
     }
     json!({ "pass": failures.is_empty(), "failures": failures, "budgets": { "maxFrameMsP95": max_ms, "maxDrawCalls": max_dc, "maxGcAllocBytesPerFrame": max_gc } })
@@ -806,6 +843,17 @@ mod tests {
         Ok(())
     }
 
+
+    #[test]
+    fn screenshot_requires_the_requested_scene_and_a_confirmed_camera() {
+        let requested = Some("Assets/A.unity");
+        assert!(verify_screenshot_scene(None, &json!({})).is_ok());
+        for r in [json!({}), json!({"scenePath":"Assets/A.unity"}),
+                  json!({"scenePath":"Assets/B.unity","cameraPath":"Main Camera"})] {
+            assert!(verify_screenshot_scene(requested, &r).is_err());
+        }
+        assert!(verify_screenshot_scene(requested, &json!({"scenePath":"Assets/A.unity","cameraPath":"Main Camera"})).is_ok());
+    }
 
     /// Every tool the MCP server can serve (plugin tools are per-project and excluded).
     fn registry() -> Vec<&'static str> {
@@ -1021,7 +1069,7 @@ mod tests {
 
     #[test]
     fn profiler_budget() {
-        let r = json!({"frameTimeMs": {"p95": 18.2}, "drawCalls": {"avg": 900.0}, "gcAllocBytesPerFrame": {"avg": 0.0}});
+        let r = json!({"frameTimeMs": {"p95": 18.2}, "drawCalls": {"avg": 900.0, "max": 990.0}});
         let g = profiler_gate(&r, &json!({"maxDrawCalls": 1000}));
         assert_eq!(g["pass"], false);
         assert!(g["failures"][0].as_str().unwrap().contains("18.20"));
@@ -1029,5 +1077,35 @@ mod tests {
         assert_eq!(ok["pass"], true);
         let empty = profiler_gate(&json!({"frameTimeMs": {"p95": 0.0}, "frames": 0}), &json!({}));
         assert_eq!(empty["pass"], false, "an empty capture must not pass");
+    }
+
+    #[test]
+    fn profiler_maximum_budgets_reject_spikes_and_missing_counters() {
+        let budgets = json!({"maxDrawCalls": 1000, "maxGcAllocBytesPerFrame": 0});
+        let mut capture = json!({
+            "frames": 300,
+            "frameTimeMs": {"p95": 12.0},
+            "drawCalls": {"avg": 900, "max": 1100},
+            "gcAllocBytesPerFrame": {"avg": 0, "max": 8},
+        });
+        let gate = profiler_gate(&capture, &budgets);
+        assert_eq!(gate["pass"], false);
+        assert_eq!(
+            gate["failures"],
+            json!(["draw calls max 1100 > 1000", "GC alloc/frame max 8 B > 0 B"])
+        );
+
+        capture["drawCalls"] = json!({"avg": 0, "max": 0, "available": false});
+        capture.as_object_mut().unwrap().remove("gcAllocBytesPerFrame");
+        let gate = profiler_gate(&capture, &budgets);
+        assert_eq!(gate["pass"], false);
+        assert_eq!(
+            gate["failures"],
+            json!(["draw calls unavailable", "GC alloc/frame unavailable"])
+        );
+
+        capture["drawCalls"] = json!({"avg": 900, "max": 1000});
+        capture["gcAllocBytesPerFrame"] = json!({"avg": 0, "max": 0});
+        assert_eq!(profiler_gate(&capture, &budgets)["pass"], true);
     }
 }

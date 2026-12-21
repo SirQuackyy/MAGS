@@ -76,6 +76,8 @@ impl RepairView {
             "conflict"=>"Completed branches changed the same files. Compare the proposed resolutions before continuing.",
             "hosted-checks"=>"Unity reproduced the failure in these completed tasks. The repair requires fresh verification.",
             "plugins"=>"A project plugin failed. Fix its error before running checks again.",
+            "rules" if self.stage == "remaining" && self.files.is_empty() && !self.qa =>
+                "Merge approval is unavailable until the required checks pass on this candidate. Completed tasks stay saved.",
             "rules"=>"A required check blocked integration. Review the check results before rechecking the merge.",
             _=>"The merge queue needs attention. Check the desktop log and retry the checks."
         }
@@ -388,19 +390,100 @@ impl Studio {
             whole_files: Vec::new(),
         })
     }
-    pub fn repair_view(&self, id: &str) -> Result<RepairView> {
-        let seed = self.repair_seed(id)?;
-        let Some(raw) = self.db.meta_get(&format!("merge-repair:{id}"))? else {
-            return Ok(seed);
+    // A successful conflict repair can be followed by a failed executable
+    // check. Only reopen the exact diagnostic generated for this failure
+    // and these task attempts. Unknown fields may be newer review decisions.
+    pub(super) fn remaining_check_only(&self, id: &str, saved: &serde_json::Value) -> bool {
+        self.repair_seed(id).is_ok_and(|seed| Self::matches_check_note(seed, saved))
+    }
+
+    fn matches_check_note(mut seed: RepairView, saved: &serde_json::Value) -> bool {
+        let Some(at) = saved["at"].as_i64().filter(|at| *at > 0) else { return false };
+        if seed.reason != "rules" || seed.qa || seed.validation.len() != 1 {
+            return false;
+        }
+        seed.stage = "remaining".into();
+        seed.at = at;
+        if serde_json::to_value(&seed).is_ok_and(|value| value == *saved) {
+            return true;
+        }
+        // Existing releases used the same fixed text for both failing suites.
+        // Require an exact match including binding, unknown fields and timestamp.
+        if seed.validation[0].starts_with("EditMode failed.")
+            || seed.validation[0].starts_with("PlayMode failed.") {
+            seed.validation[0] = diagnostics::GENERIC_EXECUTABLE.to_owned();
+            return serde_json::to_value(seed).is_ok_and(|value| value == *saved);
+        }
+        false
+    }
+
+    // Keep an automatically generated diagnostic tied to the *current* failed
+    // gate. If we leave an obsolete binding behind, even a later verifier
+    // upgrade cannot revisit it. Never replace a draft or a concurrent review.
+    pub(super) fn pending_check_note(&self, id: &str) -> Option<String> {
+        let raw = self.db.meta_get(&format!("merge-repair:{id}")).ok()??;
+        let saved = serde_json::from_str(&raw).ok()?;
+        self.remaining_check_only(id, &saved).then_some(raw)
+    }
+
+    pub(super) fn refresh_check_note(&self, id: &str, old: &str) -> Result<()> {
+        let key = format!("merge-repair:{id}");
+        let blocked = format!("merge-blocked:{id}");
+        let Some(reason) = self.db.meta_get(&blocked)? else {
+            return self.db.with(|c| {
+                c.execute("DELETE FROM meta WHERE key=?1 AND value=?2
+                    AND EXISTS(SELECT 1 FROM meta WHERE key=?3)
+                    AND NOT EXISTS(SELECT 1 FROM meta WHERE key=?4)",
+                    [&key, old, &format!("merge-done:{id}"), &blocked])?;
+                Ok(())
+            });
         };
-        let mut v: RepairView = serde_json::from_str(&raw)?;
+        let mut next = self.repair_seed(id)?;
+        let prior: RepairView = serde_json::from_str(old)?;
+        if prior.binding == next.binding || next.qa || next.reason != "rules"
+            || next.validation.len() != 1 {
+            return Ok(());
+        }
+        next.at = prior.at.saturating_add(1).max(crate::db::now_ms());
+        next.stage = "remaining".into();
+        let value = serde_json::to_string(&next)?;
+        self.db.with(|c| {
+            c.execute("UPDATE meta SET value=?1 WHERE key=?2 AND value=?3
+                AND EXISTS(SELECT 1 FROM meta WHERE key=?4 AND value=?5)
+                AND NOT EXISTS(SELECT 1 FROM meta WHERE key=?6)",
+                [&value, &key, old, &blocked, &reason, &format!("merge-done:{id}")])?;
+            Ok(())
+        })
+    }
+
+    pub fn repair_view(&self, id: &str) -> Result<RepairView> {
+        let mut seed = self.repair_seed(id)?;
+        let raw = self.db.meta_get(&format!("merge-repair:{id}"))?;
+        let stored = raw.as_deref()
+            .map(serde_json::from_str::<RepairView>)
+            .transpose()?;
+        if seed.reason == "rules" || stored.as_ref().is_some_and(|view| view.reason == "hosted-checks") {
+            if let Ok(Some(mut hosted)) = self.hosted_repair_view(id) {
+                hosted.at = 0;
+                hosted.composer = true;
+                seed = hosted;
+            }
+        }
+        let Some((raw, mut v)) = raw.zip(stored) else { return Ok(seed) };
         if v.id != id || v.binding != seed.binding || v.qa != seed.qa {
             return Ok(seed);
         }
-        // Older clients inferred conflicts from quoted plugin or rule output.
-        // Never reuse a draft for another stage, even with the same message.
-        if v.reason != seed.reason {
+        // Never transfer a Unity draft or another recovery plan to new inputs.
+        if v.reason != seed.reason || (v.reason == "hosted-checks" && v.snapshot != seed.snapshot) {
             return Ok(RepairView { backup: v.backup, ..seed });
+        }
+        // Reuse the current safe suite name for an exact legacy diagnostic.
+        // Compare the original JSON so unknown review fields still prevent it.
+        if v.stage == "remaining" && v.validation == [diagnostics::GENERIC_EXECUTABLE]
+            && v.validation != seed.validation
+            && Self::matches_check_note(seed.clone(), &serde_json::from_str(&raw)?)
+        {
+            v.validation = seed.validation;
         }
         if matches!(v.stage.as_str(), "working" | "checking") && !self.executing.lock().contains(id)
         {
@@ -798,6 +881,11 @@ impl Studio {
                 "Proposal expired. Inspect the changes again."
             );
         }
+        if prior.reason == "hosted-checks" {
+            v = prior.clone();
+            v.draft = None;
+            v.agent.clear();
+        }
         v.backup = prior.backup.clone();
         v.mark(if op == "repair-dismiss" {
             "blocked"
@@ -835,16 +923,20 @@ impl Studio {
             if op == "repair-plan" {
                 scan.mark("working");
                 self.save_repair(&scan)?;
-                if matches!(scan.reason.as_str(), "edits" | "conflict") && !scan.files.is_empty() {
+                if matches!(scan.reason.as_str(), "edits" | "conflict" | "hosted-checks")
+                    && !scan.files.is_empty()
+                {
                     let planner = self.clone();
                     let mut candidate=scan.clone();
                     let outcome=async {
-                        scan=tokio::task::spawn_blocking(move || -> Result<_> {
-                            planner.expand_review(&mut candidate)?;
-                            Ok(candidate)
-                        }).await??;
-                        scan.mark("working");
-                        self.save_repair(&scan)?;
+                        if scan.reason != "hosted-checks" {
+                            scan=tokio::task::spawn_blocking(move || -> Result<_> {
+                                planner.expand_review(&mut candidate)?;
+                                Ok(candidate)
+                            }).await??;
+                            scan.mark("working");
+                            self.save_repair(&scan)?;
+                        }
                         self.propose(&mut scan, prior, feedback, automatic).await
                     }.await;
                     if outcome.is_err() || self.scan_repair(id)?.snapshot != scan.snapshot {
@@ -863,6 +955,7 @@ impl Studio {
                         bail!("Files changed during review")
                     }
                     if scan.agent == "patch"
+                        && scan.reason != "hosted-checks"
                         && self.paths.is_unity_project()
                         && (automatic || self.cfg.read().autopilot.validate_unity_drafts)
                     {
@@ -892,6 +985,13 @@ impl Studio {
                     },
                 );
                 return self.save_repair(&scan);
+            }
+            if scan.reason == "hosted-checks" && prior.agent == "patch" {
+                self.stage_hosted_repair(prior)?;
+                scan.mark("checking");
+                self.save_repair(&scan)?;
+                self.clone().merge_queue(id, false).await;
+                return Ok(());
             }
             if automatic {
                 self.authorize_auto(prior)?;

@@ -471,6 +471,21 @@ impl Studio {
         }
     }
 
+    pub(super) fn require_local_delivery(&self, id: &str, dep: &str) -> Result<()> {
+        self.delivery(id, dep)?.with_context(|| format!("Missing verified output from {dep}"))?;
+        Ok(())
+    }
+
+    pub(super) fn require_local_deliveries(&self, id: &str, deps: &[String]) -> Result<()> {
+        if deps.is_empty() || self.execution_plan(id)?.is_none() {
+            return Ok(());
+        }
+        for dep in deps {
+            self.require_local_delivery(id, dep)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn input_wait(&self, id: &str, task: &str) -> Option<String> {
         self.cross_inputs(id, task)
             .err()
@@ -504,21 +519,19 @@ impl Studio {
             let mut next = head.peel_to_commit()?;
             let start = next.id();
             let sig = git2::Signature::now("MAGS", "studio@localhost")?;
+            let mut prior = format!("checkout@{}", &start.to_string()[..12]);
             for (label, sha) in &self.source_pins(id, task)? {
                 let input = r.find_commit(sha.parse()?)?;
                 if next.id() == input.id() || r.graph_descendant_of(next.id(), input.id())? {
                     continue;
                 }
                 let mut index = r.merge_commits(&next, &input, None)?;
-                if index.has_conflicts()
-                    && self.can_automate().is_ok_and(|p| p.auto_resolve_conflicts)
-                {
-                    worktree::resolve_dependency_index(wt, &r, &mut index, &next, &input)?;
+                if index.has_conflicts() {
+                    let allow = self.can_automate().is_ok_and(|p| p.auto_resolve_conflicts);
+                    worktree::prepare_input(wt, &r, &mut index, &next, &input, allow,
+                        (task, label, &prior))?;
                 }
-                ensure!(
-                    !index.has_conflicts(),
-                    "Conflicting prerequisite {label}. Both outputs retained."
-                );
+                prior = format!("{label}@{}, {prior}", &input.id().to_string()[..12]);
                 let tree = r.find_tree(index.write_tree_to(&r)?)?;
                 let oid = r.commit(
                     None,

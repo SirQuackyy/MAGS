@@ -496,6 +496,12 @@ impl Studio {
             (vec![], String::new())
         } else {
             let (rows, _) = self.build_patch(v, &pair, &answer, None)?;
+            if v.reason == "hosted-checks" {
+                ensure!(
+                    rows.iter().zip(&v.files).any(|(row, file)| row.result != file.local),
+                    "Repair must change the failed candidate"
+                );
+            }
             let key = digest(&raw);
             self.db
                 .meta_set(&format!("repair-payload:{}:{}", v.id, key), &raw)?;

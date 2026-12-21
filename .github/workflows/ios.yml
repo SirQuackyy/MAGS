@@ -60,7 +60,7 @@ jobs:
           "$RUNNER_TEMP/ledger"
           swiftc -D JOB_RECOVERY_TEST MAGS/JobRecovery.swift MAGS/Project.swift MAGS/Transport.swift Tests/RecoveryContract.swift -o "$RUNNER_TEMP/recovery"
           "$RUNNER_TEMP/recovery"
-          swiftc -D COMPANION_TEST MAGS/Project.swift MAGS/Transport.swift MAGS/AgentRequest.swift MAGS/DeliveryLedger.swift MAGS/Studio.swift Tests/Sync.swift -o "$RUNNER_TEMP/sync"
+          swiftc -D COMPANION_TEST -D ACTIVITY_REDUCER_TEST MAGS/Project.swift MAGS/Transport.swift MAGS/AgentRequest.swift MAGS/DeliveryLedger.swift MAGS/LiveWorkflows.swift MAGS/Studio.swift Tests/Sync.swift -o "$RUNNER_TEMP/sync"
           "$RUNNER_TEMP/sync"
           swiftc -D COMPANION_TEST -D ALERT_BINDING_TEST MAGS/Project.swift MAGS/Transport.swift MAGS/Notifications.swift Tests/AlertBinding.swift -o "$RUNNER_TEMP/alerts"
           "$RUNNER_TEMP/alerts"

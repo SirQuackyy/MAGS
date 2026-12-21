@@ -2,13 +2,21 @@
 //! account names and tokens. Only fixed, actionable messages cross devices.
 use super::*;
 
+pub(super) const GENERIC_EXECUTABLE: &str = "An executable Unity check stopped. Inspect the test results and restore any required fixtures before checking the candidate again.";
+
 pub(super) fn explain(raw: &str) -> Option<&'static str> {
     let msg = raw.to_ascii_lowercase();
     let any = |terms: &[&str]| terms.iter().any(|t| msg.contains(t));
     Some(
-        // The fixture name in a structured hold is untrusted text. A path
-        // like "Tests/candidate moved.txt" is not a branch movement.
-        if msg.contains("cannot verify the approved execution plan") {
+        // The failed stage is authoritative. The rest may contain assertion
+        // text or paths that happen to include words like "compile failed".
+        if msg.contains("required executable checks: editmode failed (") {
+            "EditMode failed. Review the failing cases in the candidate’s EditMode results, correct them, and recheck."
+        } else if msg.contains("required executable checks: playmode failed (") {
+            "PlayMode failed. Review the failing cases in the candidate’s PlayMode results, correct them, and recheck."
+        } else if msg.contains("cannot verify the approved execution plan") {
+            // The fixture name in a structured hold is untrusted text. A path
+            // like "Tests/candidate moved.txt" is not a branch movement.
             if msg.contains("missing required test fixture") {
                 "A required test fixture is missing from the current candidate. Restore the approved plan and test input on the owning desktop, then recheck. Completed tasks are saved."
             } else if msg.contains("empty required test fixture") {
@@ -108,7 +116,7 @@ pub(super) fn explain(raw: &str) -> Option<&'static str> {
             "verification incomplete",
             "required executable checks",
         ]) {
-            "An executable Unity check stopped. Inspect the test results and restore any required fixtures before checking the candidate again."
+            GENERIC_EXECUTABLE
         } else if any(&["provider", "rate limit", "quota", "billing"]) {
             "A provider did not confirm the operation. Check the saved receipt and account status before submitting any paid work again."
         } else if any(&[
@@ -335,6 +343,66 @@ mod tests {
         );
         assert!(s.verified(&id).is_err());
         assert!(s.main_merge_commit(&id).is_none());
+        s.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_new_gate_replaces_only_the_exact_automatic_check_note() -> Result<()> {
+        let (_tmp, s, id, _role, _task) = fixture().await;
+        let key = format!("merge-repair:{id}");
+        let blocked = format!("merge-blocked:{id}");
+        s.db.meta_delete(&format!("merge-done:{id}"))?;
+        s.db.meta_set(&blocked, "merged 3 branch(es) into studio/example/candidate; merge-gate violations: Required executable checks: Compile failed (exit status: 1)")?;
+        let mut initial = s.repair_seed(&id)?;
+        initial.mark("remaining");
+        s.save_repair(&initial)?;
+        let raw = s.pending_check_note(&id).unwrap();
+        s.db.meta_set(&blocked, "merged 3 branch(es) into studio/example/candidate; merge-gate violations: Required executable checks: EditMode failed (exit status: 2). Failed · compile failed in /Users/private")?;
+        s.refresh_check_note(&id, &raw)?;
+        let updated = s.pending_check_note(&id).unwrap();
+        let next = s.repair_view(&id)?;
+        assert_eq!(next.stage, "remaining");
+        assert!(next.at > initial.at && next.binding != initial.binding);
+        assert!(next.validation[0].starts_with("EditMode failed"));
+        assert!(!updated.contains("private"));
+        let mut legacy: serde_json::Value = serde_json::from_str(&updated)?;
+        legacy["validation"][0] = GENERIC_EXECUTABLE.into();
+        assert!(s.remaining_check_only(&id, &legacy));
+        s.db.meta_set(&key, &legacy.to_string())?;
+        assert_eq!(s.repair_view(&id)?.digest(), next.digest());
+        let phone = s.phone_repairs().to_string();
+        assert!(phone.contains("EditMode failed.") && !phone.contains("private"));
+        assert_eq!(s.pending_check_note(&id), Some(legacy.to_string()));
+        legacy["extra"] = "preserve".into();
+        assert!(!s.remaining_check_only(&id, &legacy));
+        s.db.meta_set(&key, &legacy.to_string())?;
+        assert_eq!(s.repair_view(&id)?.validation[0], GENERIC_EXECUTABLE);
+        s.db.meta_set(&key, &updated)?;
+        s.db.meta_set(&blocked, "merged 3 branch(es) into studio/example/candidate; merge-gate violations: Required executable checks: PlayMode failed (exit status: 2)")?;
+        let mut play = s.repair_seed(&id)?;
+        play.mark("remaining");
+        play.validation[0] = GENERIC_EXECUTABLE.into();
+        s.save_repair(&play)?;
+        let shown = s.repair_view(&id)?;
+        assert!(shown.validation[0].starts_with("PlayMode failed."));
+        assert!(shown.explanation().contains("Merge approval is unavailable"));
+        assert!(s.main_merge_commit(&id).is_none());
+        assert_eq!(s.pending_check_note(&id), Some(serde_json::to_string(&play)?));
+        let mut reviewed: serde_json::Value = serde_json::from_str(&updated)?;
+        reviewed["reviewer"] = "keep".into();
+        s.db.meta_set(&key, &reviewed.to_string())?;
+        s.refresh_check_note(&id, &updated)?;
+        assert_eq!(s.db.meta_get(&key)?, Some(reviewed.to_string()));
+        s.db.meta_delete(&blocked)?;
+        s.refresh_check_note(&id, &updated)?;
+        assert!(s.db.meta_get(&key)?.is_some());
+        s.db.meta_set(&format!("merge-done:{id}"), "1")?;
+        s.refresh_check_note(&id, &updated)?;
+        assert_eq!(s.db.meta_get(&key)?, Some(reviewed.to_string()));
+        s.db.meta_set(&key, &updated)?;
+        s.refresh_check_note(&id, &updated)?;
+        assert!(s.db.meta_get(&key)?.is_none());
         s.shutdown().await;
         Ok(())
     }

@@ -465,6 +465,10 @@ struct RunEntry:Identifiable {
         switch source {
         case .desktop(let item,let saved):
             if let saved,item.row.stamp==saved.updated,saved.gate=="planning-failed",item.row.state=="failed" {return "Planning failed"}
+            if item.row.state=="approved",let saved,saved.gate=="approved",!saved.allDone,
+               saved.tasks.contains(where:{$0.status=="pending" || $0.status=="ready"}) {
+                return saved.stateLabel
+            }
             return Self.readable(item.row.state)
         case .cloud(let flow):return flow.value.stateLabel
         case .job(let job):return job.statusLabel
@@ -527,14 +531,17 @@ struct RunEntry:Identifiable {
     }
 }
 
-#if !ACTIVITY_REDUCER_TEST
-import SwiftUI
-
+#if !ACTIVITY_REDUCER_TEST || COMPANION_TEST
 extension Studio {
     var workflowSources:WorkflowSources {
         WorkflowSources(devices,index:liveIndex,liveChecked:liveChecked,deviceCheck:deviceCheck,delayed:liveDelayed,deviceError:deviceError,polledSessions:polledSessions)
     }
 }
+
+#endif
+
+#if !ACTIVITY_REDUCER_TEST
+import SwiftUI
 
 private func feed(_ studio:Studio,_ scope:String,run:String,after:Int64,cursor:LivePage.Stream?,taskRevision:String?=nil,taskPages:Bool=false) async throws -> LivePage {
     guard await studio.space?.scope==scope else { throw Issue.stale }
@@ -564,13 +571,13 @@ struct RunningStrip:View {
                     .foregroundStyle(Color.quiet)
             } else {
                 let confirmed=studio.confirmedDesktopCount
-                let delayed=confirmed==nil
+                let delayed=confirmed==nil && !studio.hasMacUpdates
                 let offline=runs.filter{!studio.onlineFeeds.contains($0.feed)}.count
                 HStack {
                     Label(delayed ? "Last known" : "Running",systemImage:delayed ? "clock" : "waveform")
                         .font(.subheadline.bold()).foregroundStyle(delayed ? Color.orange : Color.signal)
                     Spacer()
-                    Text((confirmed.map{"\($0) on desktop"} ?? (runs.isEmpty ? "Desktop pending" : "\(runs.count) last seen"))+" · \(studio.cloudRunning) in cloud").monospacedDigit().font(.footnote)
+                    Text((confirmed.map{"\($0) on desktop"} ?? (delayed ? "Desktop pending" : "\(runs.filter{studio.hasUpdate(for:$0)}.count) reported on Mac"))+" · \(studio.cloudRunning) in cloud").monospacedDigit().font(.footnote)
                 }
                 if delayed {
                     Text(studio.liveFailure ?? (studio.deviceError ? "Desktop connection unavailable" : "Waiting for current desktop status"))
@@ -692,6 +699,10 @@ struct LiveWorkflows:View {
     }
 }
 struct LiveRunView:View {
+    private struct RefreshKey:Equatable {
+        let context:LiveDetailContext?
+        let network:UUID
+    }
     @EnvironmentObject var studio:Studio
     @Environment(\.scenePhase) private var phase
     let initial:LiveRun
@@ -724,6 +735,7 @@ struct LiveRunView:View {
         return (feed,saved)
     }
     @State private var timeline=LiveTimeline()
+    @State private var detailRetry:(context:LiveDetailContext,until:ContinuousClock.Instant)?
     @State private var taskWindow=LiveTaskWindow()
     @State private var loadingTaskPage=false
     @State private var taskPageRequest:UUID?
@@ -923,7 +935,7 @@ struct LiveRunView:View {
         .onChange(of:nodes.map(\.id)) {_,ids in
             if let selected,!ids.contains(selected) { self.selected=nil }
         }
-        .task(id:phase == .active ? requestContext:nil){
+        .task(id:RefreshKey(context:phase == .active ? requestContext:nil,network:studio.networkEpoch)){
             let link=phase == .active ? requestContext:nil
             if timeline.context != link {
                 timeline.bind(link)
@@ -938,6 +950,12 @@ struct LiveRunView:View {
             } else {opened=link}
             let scope=link.scope
             repeat{
+                // Replacing the polling task must not bypass a service limit.
+                if let retry=detailRetry,retry.context==link {
+                    do {try await Task.sleep(until:retry.until,clock:.continuous)} catch {return}
+                    guard !Task.isCancelled,requestContext==link,phase == .active else{return}
+                }
+                detailRetry=nil
                 var full=false
                 do {
                     let requestedRevision=taskWindow.first?.revision
@@ -960,6 +978,13 @@ struct LiveRunView:View {
                     note=timeline.unavailable ? "No current activity record for this workflow.":nil
                 } catch {
                     guard !Task.isCancelled,requestContext==link,phase == .active else{return}
+                    switch error {
+                    case Issue.server(429),Issue.dailyLimit:
+                        detailRetry=(link,.now.advanced(by:.seconds(60)))
+                    case Issue.account,Issue.server(401),Issue.server(403):
+                        detailRetry=(link,.now.advanced(by:.seconds(30)))
+                    default:break
+                    }
                     if error is LiveDetailIssue {
                         timeline.bind(nil);timeline.bind(link)
                         taskWindow=LiveTaskWindow()

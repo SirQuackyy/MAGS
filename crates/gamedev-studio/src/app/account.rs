@@ -38,6 +38,18 @@ pub enum Next {
     SignedIn(Login),
 }
 pub struct Login(Value, Clock);
+
+#[derive(Debug)]
+pub(super) struct SignInRequired;
+
+impl std::fmt::Display for SignInRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Your saved sign-in expired or was revoked. Sign in again to reconnect.")
+    }
+}
+
+impl std::error::Error for SignInRequired {}
+
 fn field(data: &Value, key: &str) -> Result<String> {
     Ok(data[key]
         .as_str()
@@ -73,6 +85,9 @@ fn cognito(action: &str, body: Value) -> Result<Value> {
             .next_back()
             .unwrap_or("");
         match kind {
+            "NotAuthorizedException" if action == "GetTokensFromRefreshToken" => {
+                return Err(SignInRequired.into());
+            }
             "UserNotConfirmedException" => bail!("unverified"),
             "InvalidPasswordException" => bail!("policy"),
             "CodeMismatchException" | "ExpiredCodeException" => bail!("invalid-code"),
@@ -269,8 +284,21 @@ fn exchange(fields: &[(&str, &str)]) -> Result<Value> {
     let mut r = agent()
         .post(format!("{AUTH}/oauth2/token"))
         .header("Content-Type", "application/x-www-form-urlencoded")
+        .config()
+        .http_status_as_error(false)
+        .build()
         .send(body)?;
-    ensure!(r.status() == 200);
+    let status = r.status().as_u16();
+    if status != 200 {
+        if status == 400 {
+            let details = r.body_mut().with_config().limit(4096).read_to_string()?;
+            let error = serde_json::from_str::<Value>(&details).ok();
+            if error.as_ref().and_then(|v| v["error"].as_str()) == Some("invalid_grant") {
+                return Err(SignInRequired.into());
+            }
+        }
+        return Err(ureq::Error::StatusCode(status).into());
+    }
     Ok(serde_json::from_str(&r.body_mut().read_to_string()?)?)
 }
 fn call_once<T>(
@@ -574,9 +602,23 @@ fn renewed_ttl(token: &str, until: u64, observed: Clock, now: Clock) -> Result<D
 struct AccessCache {
     live: Option<(AccessGrant, Clock)>,
     blocked: Option<LeaseId>,
+    rejected_refresh: Option<String>,
 }
 
 impl AccessCache {
+    // Each probe still reads the shared store under the credential lock. A
+    // sign-in in another process can therefore unblock the very next probe.
+    fn renew(&mut self, saved: &str, send: impl FnOnce() -> Result<Value>) -> Result<Value> {
+        let digest = fingerprint(saved);
+        if self.rejected_refresh.as_ref() == Some(&digest) {
+            return Err(SignInRequired.into());
+        }
+        let result = send();
+        self.rejected_refresh = result.as_ref().is_err_and(|e| e.is::<SignInRequired>())
+            .then_some(digest);
+        result
+    }
+
     fn reject(&mut self, id: &LeaseId) {
         if self.live.as_ref().is_some_and(|(live, _)| &live.id == id) {
             self.live = None;
@@ -585,6 +627,9 @@ impl AccessCache {
     }
 
     fn reuse(&mut self, saved: &str, lease: &str, epoch: u64, now: Clock) -> Option<AccessGrant> {
+        if self.rejected_refresh.as_ref().is_some_and(|digest| *digest == fingerprint(saved)) {
+            return None;
+        }
         let id = LeaseId::new(lease, epoch);
         if self.blocked.as_ref() == Some(&id) {
             return None;
@@ -615,7 +660,13 @@ impl AccessCache {
 static ACCESS: std::sync::Mutex<AccessCache> = std::sync::Mutex::new(AccessCache {
     live: None,
     blocked: None,
+    rejected_refresh: None,
 });
+
+pub(super) fn sign_in_required() -> bool {
+    // A network request may hold this lock. Never wait for it on the UI thread.
+    ACCESS.try_lock().is_ok_and(|cache| cache.rejected_refresh.is_some())
+}
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn credential_lock() -> Result<(std::path::PathBuf, std::fs::File)> {
@@ -743,6 +794,7 @@ fn authorize(flow: Option<Login>, logout: bool) -> Result<(AccessGrant, String)>
     let session = epoch();
     if let (Some(refresh), Some(lease)) = (saved.as_deref(), lease.as_deref()) {
         if let Some(granted) = cache.reuse(refresh, lease, session, Clock::now()) {
+            cache.rejected_refresh = None;
             if logout {
                 *cache = AccessCache::default();
             }
@@ -754,17 +806,20 @@ fn authorize(flow: Option<Login>, logout: bool) -> Result<(AccessGrant, String)>
     // refresh is in flight. A rotated refresh grant must still be saved.
     let observed = flow.as_ref().map_or_else(Clock::now, |f| f.1);
     let grant = if let Some(flow) = flow {
+        cache.rejected_refresh = None;
         flow.0
-    } else if let Some(refresh) = saved.as_deref().and_then(|s| s.strip_prefix("native:")) {
-        normalize(&cognito(
-            "GetTokensFromRefreshToken",
-            json!({"ClientId":CLIENT,"RefreshToken":refresh}),
-        )?)?
     } else {
-        exchange(&[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", saved.as_deref().context("signed out")?),
-        ])?
+        let saved = saved.as_deref().context("signed out")?;
+        cache.renew(saved, || {
+            if let Some(refresh) = saved.strip_prefix("native:") {
+                normalize(&cognito(
+                    "GetTokensFromRefreshToken",
+                    json!({"ClientId":CLIENT,"RefreshToken":refresh}),
+                )?)
+            } else {
+                exchange(&[("grant_type", "refresh_token"), ("refresh_token", saved)])
+            }
+        })?
     };
     let token = field(&grant, "access_token")?;
     let next = grant["refresh_token"]
@@ -999,9 +1054,11 @@ fn check_project(me: &Value, a: &str, p: &str) -> Result<()> {
 pub fn verify(root: &Path) -> Result<()> {
     let session_epoch = epoch();
     let (a, p) = binding(root).context("Select a project on the Projects page")?;
-    let (token, _) = authorize(None, false)?;
-    check_project(&call(&token, "me", None)?, &a, &p)?;
-    let state = call(&token, &format!("projects/{p}/studio"), None)?;
+    let (token, _) = authorize(None, false).context("Renewing the saved MAGS sign-in")?;
+    let account = call(&token, "me", None).context("Reading the MAGS account")?;
+    check_project(&account, &a, &p).context("Checking the linked cloud project")?;
+    let state = call(&token, &format!("projects/{p}/studio"), None)
+        .context("Checking the project’s cloud connection")?;
     ensure!(state["projectId"] == p && epoch()==session_epoch && binding(root)==Some((a,p)));
     Ok(())
 }
@@ -1429,6 +1486,27 @@ pub(super) fn sync(_: Engine, _: tokio::runtime::Handle,
 mod wake_tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn rejected_refresh_waits_for_a_new_credential_while_transient_failures_retry() {
+        let mut cache = AccessCache::default();
+        for saved in ["legacy", "native:rotated"] {
+            let error = cache.renew(saved, || Err(ureq::Error::StatusCode(503).into())).unwrap_err();
+            assert!(transient(&error));
+            assert!(cache.rejected_refresh.is_none());
+            let rejected = cache.renew(saved, || Err(SignInRequired.into())).unwrap_err();
+            assert!(!transient(&rejected));
+            let repeated = cache.renew(saved, || panic!("replayed rejected refresh")).unwrap_err();
+            assert!(repeated.is::<SignInRequired>());
+            let stale = fixture(saved, "stale", 10_300);
+            assert!(cache.reuse(saved, &stale, 3, base()).is_none());
+            let replacement = fixture("replacement", "fresh", 10_300);
+            assert!(cache.reuse("replacement", &replacement, 3, base()).is_some());
+        }
+        let fresh = cache.renew("new-session", || Ok(json!({"expires_in": 3600}))).unwrap();
+        assert_eq!(fresh["expires_in"], 3600);
+        assert!(cache.rejected_refresh.is_none());
+    }
 
     #[test]
     fn task_admission_requires_primary_workspace_live_on_current_desktop() {

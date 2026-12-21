@@ -81,6 +81,23 @@ Engine action rows total 293, including 37 added, 93 covered, 108 human-only and
 
 | Action | Backing function | Agent tool(s) | Status | Notes |
 |---|---|---|---|---|
+| Inspect synced project reports | `companion_reports` (companion_reports.rs) | `usage_report`, `perf_history`, `crash_list`, `release_status`, `jam_status`, `scene_merge_status` | covered | Reports describe the last sync from the paired desktop. |
+| Start or approve a desktop workflow from Companion | `companion_request` (engine.rs) | — | human-only | A signed-in owner requests an action on a specific paired desktop. |
+| Open a project for review | `open_for_review` (engine.rs) | — | n/a | Loads project state for a review without taking scheduler ownership. |
+| Reconcile phone workflow intake | `pending_phone_launches`, `reserve_fenced_phone_workflow`, `reserve_phone_workflow` (cloud_dispatch.rs) | — | n/a | The paired host reads pending commands and reserves their identities to make retries safe. |
+| Start an authorized phone workflow plan | `plan_confirmed_phone_workflow`, `plan_fenced_phone_workflow` (engine.rs) | — | n/a | The paired host consumes a validated intake decision and keeps the Companion request tied to its reservation. |
+| Register linked repair adoption | `set_review_repair_adopter` (cloud_dispatch.rs) | — | n/a | The desktop binds its repair adoption callback. |
+| Retry a failed task branch | `retry_branch` (engine.rs) | — | human-only | The desktop passes the selected task and exact reviewed revision. |
+| Stage a verified QA follow-up | `stage_qa_followup` (followup.rs) | — | n/a | The integration helper validates the eligible merge hold and required QA bindings. |
+| Exchange hosted verification evidence | `hosted_verification_requests`, `record_hosted_verification`, `record_hosted_verification_if` (receipt.rs) | — | n/a | The host exchanges scoped receipts with the verification service and checks current ownership before applying results. |
+| Prepare a scheduler handoff | `checkpoint_ready`, `try_start_checkpoint_drain` (reliability.rs) | — | n/a | The current host can drain at an idle checkpoint. |
+| Show a linked repair task summary | `adopted_task_summary` (repair_draft.rs) | — | n/a | The desktop displays the summary associated with the adopted output. |
+| Open a project after acquiring the scheduler lock | `open_owned` (engine.rs) | — | n/a | Internal startup and recovery share the same project lock. |
+| Check integration again for a completed workflow | `check_finished_merge` (engine.rs) | — | human-only | The owner can repeat merge checks without repeating tasks. |
+| Pause or resume a workflow or task | `set_paused` (pause.rs) | — | human-only | The owner controls which tasks may run on the paired desktop. |
+| Cancel a workflow or remove it from the list | `end_workflow` (pause.rs) | — | human-only | The owner controls cancellation and removal of workflow history. |
+| Retry failed work from Companion | `retry_failed_request` (engine.rs) | — | human-only | A retry resumes a reviewed workflow on the paired desktop. |
+| Review a desktop merge from Companion | `phone_merges` (phone_merge.rs) | — | human-only | Bind the decision to the reviewed diff and both revisions. |
 | Abilities: build | `ability_build` (abilities.rs) | `ability_build` | covered |  |
 | Abilities tab | `ability_sets` (abilities.rs) | `ability_design`, `ability_balance` | covered |  |
 | Playtest with AI | `ai_playtest` (ai_playtest.rs) | `studio_job`, `unity_play_session`, `unity_play_step` | added | job ai-playtest |
@@ -147,6 +164,7 @@ Engine action rows total 293, including 37 added, 93 covered, 108 human-only and
 | Inspect Quick Edit compile history | `checked_merge_review` (verification.rs) | — | human-only | Read the checked target and any matching failed compile receipt. Prior failures cannot authorize a merge or replace the current check. |
 | Apply the reviewed candidate | `merge_reviewed_target` (engine.rs) | — | human-only | Revalidate approval and both revisions before calling local Git. |
 | discard / undo merge / merge into project / rewind / save point | `merge_to_main` (engine.rs) | — | human-only | destructive or commits on the user's branch |
+| Approve the displayed desktop merge | `merge_reviewed_to_main` (engine.rs) | — | human-only | Requires the base and head from the displayed diff and current merge evidence. |
 | engine plumbing (startup, config, sessions, reports) | `open` (engine.rs) | — | n/a | not a user action |
 | Open in Unity | `open_in_unity` (engine.rs) | — | n/a | opens the Editor GUI |
 | open PR / GitHub issues | `open_pr` (engine.rs) | — | human-only | GitHub writes with the user's auth |

@@ -16,7 +16,13 @@ An owner pause or budget hold still applies. Other pools, missing windows and st
 
 New approvals store a SHA-256 digest of the plan and the exact Git base. The task reads its approved predecessor commits in a private checkout when isolation is required. A sibling's current role branch cannot substitute for the declared predecessor. The handoff contains the task identity, selected artifacts, checks and output revision. A changed predecessor, unplanned history or a changed accepted asset stops the affected handoff for revalidation. MAGS keeps existing work for inspection.
 
-The optional blueprint field `contract` accepts these fields.
+### Reproducing a specific revision
+
+When an investigation must start on an exact commit, include its Git ID in the request. Review the full starting commit shown under **Task contracts**. The first root task carries it as `contract.executionBase`. An empty value keeps the usual project checkout. A reference to a historical failure alone does not select a checkout.
+
+MAGS resolves an unambiguous 12 to 40 digit hexadecimal ID from the request before review. Approval requires the full ID in the local project history or a local Studio branch. Every task starts from that revision plus its approved predecessor outputs. Read-only workflow references are allowed. An imported change, prepared overlay or existing branch at a different revision stops approval. A workflow cannot publish until the starting commit is part of the destination history. Existing approvals keep their original inputs.
+
+The optional blueprint field `contract` also accepts these fields.
 
 ```json
 {
@@ -57,6 +63,10 @@ Executable checks use a disposable export of the exact candidate, including trac
 ### What deferred means
 
 A deferred test could not run in this environment. For example, a multiplayer fixture might require independent players, or a headset test might need a physical device. MAGS reports deferred cases separately from passes. They do not stop tasks, merge reviews or automatic conflict repair. The desktop log lists the affected checks and their reasons. Companion shows the count in the merge review. A separate multiplayer or hardware run can still be necessary before shipping.
+
+A producer repair returns a pinned change and its independent review to the original workflow. New repair cards keep both task contracts. The original feature owns its test plan, including scenarios that depend on work still waiting for the repair. The repair cannot publish directly to main or open a publication path through a missing link.
+
+An older automatically approved handoff may contain a copy of the entire parent test plan. To recognize it, MAGS rebuilds the original two-task draft from the pinned review request and verifies both approved revisions, the original producer commit, the link and the evidence digest. Only an exact copy with held downstream tasks qualifies. The inherited Unity suites still run. The receipt lists the named feature scenarios under the parent as external checks. The parent must still satisfy every original binding. Manual approvals retain their literal names, and changed evidence stops verification.
 
 The Unity report must include the case and an explicit opt-in or a recognized unavailable prerequisite. Failures, unexplained skips, skipped known bugs, missing named tests and inconsistent reports still block. A test name containing “multiplayer” has no special status. Blueprint profiler captures and external input-replay scenarios are listed as deferred by the batch verifier. An executable NUnit replay, compilation failure or explicit QA hold keeps its normal requirements.
 

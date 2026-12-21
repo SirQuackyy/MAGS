@@ -1,6 +1,6 @@
 use super::*;
 use crate::worktree::tests::init_repo;
-use tokio::sync::OwnedSemaphorePermit;
+use crate::agent_capacity::AgentPermit;
 
 const OWNER: &str = "11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
 
@@ -55,7 +55,7 @@ fn offer(studio: &Studio, idea: &str) -> Result<String> {
     Ok(view.version.shape)
 }
 
-async fn request(studio: &Studio, idea: &str) -> Result<(OwnedSemaphorePermit, Version, Proof)> {
+async fn request(studio: &Studio, idea: &str) -> Result<(AgentPermit, Version, Proof)> {
     let shape = offer(studio, idea)?;
     studio
         .authorized_worker(idea, "candidate", &shape)
@@ -213,6 +213,119 @@ async fn pending_grant_leaves_capacity_free_and_disconnect_cancels_it() -> Resul
     );
     assert_eq!(s.db.tasks(&first)?[0].0.status, TaskStatus::Pending);
     assert_eq!(s.db.tasks(&second)?[0].0.status, TaskStatus::Running);
+    Ok(())
+}
+
+#[tokio::test]
+async fn completion_during_authorization_releases_a_sibling_without_polling() -> Result<()> {
+    let (_root, s) = fixture().await?;
+    let id = workflow(&s)?;
+    let candidate = s.db.tasks(&id)?.remove(0).0;
+    let mut source = candidate.clone();
+    source.id = "source".into();
+    source.status = TaskStatus::Running;
+    let mut child = candidate.clone();
+    child.id = "child".into();
+    child.deps = vec![source.id.clone()];
+    s.db.upsert_tasks(&id, &[candidate, source, child])?;
+    enroll(&s)?;
+    s.set_session_ready(true);
+    let (sent, mut calls) = tokio::sync::mpsc::unbounded_channel();
+    s.set_dispatch_authorizer(Some(Arc::new(move |intent| {
+        let (release, wait) = tokio::sync::oneshot::channel::<()>();
+        sent.send((intent.task, release)).unwrap();
+        Box::pin(async move {
+            wait.await.unwrap();
+            Err(DispatchError::Denied)
+        })
+    })));
+    let observe = async {
+        let (first, release) = calls.recv().await.unwrap();
+        assert_eq!(first, "candidate");
+        assert_eq!(s.parallel.available_permits(), 1);
+        s.db.set_task_status(&id, "source", TaskStatus::Done)?;
+        let start = Instant::now();
+        s.wake.notify_waiters();
+        release.send(()).unwrap();
+        // The fallback poll is three seconds. The completion must survive
+        // the time between the schedule snapshot and entering the wait.
+        let (second, finish) = tokio::time::timeout(Duration::from_secs(1), calls.recv())
+            .await?.unwrap();
+        assert_eq!(second, "child");
+        eprintln!("scheduler completion during authorization to sibling request {:?}", start.elapsed());
+        finish.send(()).unwrap();
+        tokio::task::yield_now().await;
+        s.wake.notify_waiters();
+        assert!(tokio::time::timeout(Duration::from_millis(60), calls.recv()).await.is_err());
+        assert_eq!(s.dispatch_holds(&id).1.len(), 2);
+        assert_eq!(s.parallel.available_permits(), 1);
+        for (node, _, _) in s.db.tasks(&id)? {
+            assert_eq!(node.attempts, 2);
+            assert_eq!(node.status, if node.id == "source" { TaskStatus::Done } else { TaskStatus::Pending });
+        }
+        Ok(())
+    };
+    tokio::select! {
+        _ = s.clone().execute(id.clone()) => panic!("workflow exited while its tasks were held"),
+        result = tokio::time::timeout(Duration::from_secs(5), observe) => result?,
+    }
+}
+
+#[tokio::test]
+#[ignore = "file-backed fan-out benchmark, run separately from parallel tests"]
+async fn fanout_commit_to_admission() -> Result<()> {
+    for (size, samples) in [(1_000, 30), (10_000, 3)] {
+        let (_root, s) = fixture().await?;
+        let id = workflow(&s)?;
+        let nodes: Vec<_> = (0..size).map(|i| {
+            let name = if i == 0 { "candidate".to_owned() } else { format!("task-{i:05}") };
+            let mut deps = Vec::new();
+            if i >= 6 {
+                deps.push("candidate".to_owned());
+                for j in 1..=if i < 36 { 5 } else { 4 } {
+                    deps.push(format!("task-{j:05}"));
+                }
+            }
+            crate::dag::TaskNode {
+                detail: format!("Write Assets/{name}.cs"),
+                title: name.clone(),
+                id: name,
+                role: Role::UnitySystems,
+                status: if i < 6 { TaskStatus::Done } else { TaskStatus::Pending },
+                consumes_assets: vec![],
+                attempts: 0,
+                deps,
+            }
+        }).collect();
+        assert_eq!(nodes.iter().map(|n| n.deps.len()).sum::<usize>(), size * 5);
+        s.db.upsert_tasks(&id, &nodes)?;
+        let mut frontier = Vec::new();
+        let mut decisions = Vec::new();
+        for _ in 0..samples {
+            s.db.set_task_status(&id, "candidate", TaskStatus::Running)?;
+            let before = s.db.scheduler_view(&id)?;
+            assert!(before.dag.ready(&BTreeSet::new()).is_empty());
+            drop(before);
+            s.db.set_task_status(&id, "candidate", TaskStatus::Done)?;
+            let start = Instant::now();
+            let view = s.db.scheduler_view(&id)?;
+            let assets = s.scheduler_assets(&id, &view)?;
+            let ready = view.dag.ready_workers(&assets, &HashSet::new());
+            frontier.push(start.elapsed());
+            assert_eq!(ready.len(), size - 6);
+            let selected = s.dispatch_view(&id, &view.dag, ready, &assets, false, &view);
+            decisions.push(start.elapsed());
+            assert_eq!(selected.len(), 1);
+            assert!(selected[0].starts_with("task-"));
+            assert!(view.dag.ready_worker(&selected[0], &assets, &HashSet::new()));
+            assert!(s.running.lock().is_empty());
+        }
+        frontier.sort_unstable();
+        decisions.sort_unstable();
+        let p95 = (samples * 95usize).div_ceil(100) - 1;
+        eprintln!("scheduler file-backed nodes={size} edges={} ready={} samples={samples} frontier_p95={:?} decision_p95={:?} first_and_warm_max={:?}",
+            size * 5, size - 6, frontier[p95], decisions[p95], decisions[samples - 1]);
+    }
     Ok(())
 }
 

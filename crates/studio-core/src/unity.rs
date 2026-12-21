@@ -188,6 +188,7 @@ fn signed_editor(exe: &Path) -> bool {
 
 // Independent worktrees have separate project locks but compete for the same
 // physical memory. Share a kernel lock across the Studio and its MCP processes.
+#[derive(Debug)]
 pub(crate) struct BatchSlot(std::fs::File);
 impl Drop for BatchSlot {
     fn drop(&mut self) {
@@ -199,19 +200,11 @@ impl Drop for BatchSlot {
     }
 }
 
+mod batch_queue;
+pub use batch_queue::observe_batch_wait;
+pub(crate) use batch_queue::wait_budget as batch_wait_budget;
 async fn batch_slot(path: &Path, wait: Duration) -> Result<BatchSlot> {
-    let f = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(path)?;
-    let start = Instant::now();
-    loop {
-        match f.try_lock() {
-            Ok(()) => return Ok(BatchSlot(f)),
-            Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < wait => {
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-            Err(std::fs::TryLockError::WouldBlock) => bail!("Unity batch queue busy after {wait:?}. Another verification is running. No second Editor was started."),
-            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
-        }
-    }
+    batch_queue::slot(path, wait).await
 }
 
 pub(crate) async fn verification_slot() -> Result<BatchSlot> {
@@ -222,14 +215,10 @@ pub(crate) async fn verification_slot() -> Result<BatchSlot> {
 pub(crate) fn batch_available() -> Result<bool> {
     let dir=crate::config::studio_data_dir().unwrap_or_else(std::env::temp_dir);
     std::fs::create_dir_all(&dir)?;
-    let file=std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join("unity-batch.lock"))?;
-    match file.try_lock() {
-        Ok(())=>Ok(true),
-        Err(std::fs::TryLockError::WouldBlock)=>Ok(false),
-        Err(std::fs::TryLockError::Error(e))=>Err(e.into()),
-    }
+    batch_queue::available(&dir.join("unity-batch.lock"))
 }
 
+mod shutdown;
 mod verification;
 mod workers;
 pub(crate) mod prewarm;
@@ -345,6 +334,14 @@ impl UnityBridge {
             self.require_camera_interpolation()?;
             return self.call_live(command, args, opts).await;
         }
+        if command == "screenshot" && args.get("captures").is_some() {
+            if !opts.allow_batch || args["view"] != "camera" || !args["scenePath"].as_str().is_some_and(|p| !p.trim().is_empty())
+                || self.is_online() || self.is_busy() || prewarm::starting(&self.project)
+                || self.project.join("Temp/UnityLockfile").exists() {
+                bail!("Capture sequences require a saved camera scene in an idle, batch-enabled worktree.");
+            }
+            return self.call_batch_graphics(command, args, opts).await;
+        }
         if self.is_online() {
             return self.call_live(command, args, opts).await;
         }
@@ -371,6 +368,16 @@ impl UnityBridge {
             bail!("The licensed Unity worker is starting for this checkout. Wait for AgentBridge to connect.");
         }
         if opts.allow_batch {
+            if command == "screenshot" {
+                if args["view"] == "scene" {
+                    bail!("The Scene view needs an open Unity Editor. Use view=camera with scenePath to capture a saved scene.");
+                }
+                if !args["scenePath"].as_str().is_some_and(|p| !p.trim().is_empty()) {
+                    bail!("No live Unity Editor. Supply scenePath (Assets/...unity) and optionally cameraPath for a batch screenshot.");
+                }
+                // The launch budget already includes an extra ten minutes for import.
+                return self.call_batch_graphics(command, args, opts).await;
+            }
             return self.call_batch(command, args, opts).await;
         }
         bail!(
@@ -576,14 +583,30 @@ impl UnityBridge {
         std::fs::create_dir_all(&dir)?;
         let lock_dir = crate::config::studio_data_dir().unwrap_or_else(std::env::temp_dir);
         std::fs::create_dir_all(&lock_dir)?;
-        let _slot = batch_slot(&lock_dir.join("unity-batch.lock"), Duration::from_secs(300)).await?;
-        let read_check = matches!(command, "compile" | "console") && nographics && env.is_empty() && extra_args.is_empty();
+        let plain_batch = nographics && env.is_empty() && extra_args.is_empty();
+        let read_check = matches!(command, "compile" | "console") && plain_batch;
+        let play_check = batch_queue::play_check(command, plain_batch);
+        let screenshot = command == "screenshot" && !nographics && env.is_empty() && extra_args.is_empty();
+        let wait = if read_check || play_check || screenshot || batch_queue::scene_check(command, plain_batch)
+            || (command == "run_tests" && env.is_empty() && extra_args.is_empty()) {
+            batch_queue::wait_budget(opts.timeout)
+        } else {
+            Duration::from_secs(300)
+        };
+        let _slot = batch_slot(&lock_dir.join("unity-batch.lock"), wait).await?;
         let budget = opts.timeout + Duration::from_secs(600);
         let mut first_kill = None;
         let mut recovered_reload = false;
         loop {
             // The Editor may have started while waiting. Only redirect safe
             // checks, and only to this exact worktree's own live mailbox.
+            if screenshot && (self.is_online() || self.is_busy() || prewarm::starting(&self.project)
+                || self.project.join("Temp/UnityLockfile").exists()) {
+                bail!("Unity became active while the screenshot was queued. No second Editor was started.");
+            }
+            if batch_queue::scene_check(command, plain_batch) && (self.is_online() || self.is_busy()) {
+                bail!("Unity became active while the scene request was queued. No second Editor was started. Check the worktree before requesting another edit.");
+            }
             if read_check && (self.is_online() || self.is_busy()) {
                 if self.is_online() { drop(_slot);return self.call_live(command, args, opts).await; }
                 bail!("Unity became busy while waiting for a batch slot. Wait for this worktree's Editor to finish importing.");
@@ -612,7 +635,7 @@ impl UnityBridge {
             let pid = child.id().unwrap_or(0);
             let verification = (read_check || command == "run_tests") && env.is_empty() && extra_args.is_empty();
             let status = if verification {
-                match verification::wait(&mut child,&log_path,&resp_path).await? {
+                match verification::wait(&mut child, &log_path, &resp_path, &id, verification::Check::Verification).await? {
                     Some(status) => status,
                     None if !recovered_reload && !resp_path.exists() => {
                         recovered_reload=true;
@@ -623,7 +646,17 @@ impl UnityBridge {
                     None => bail!("MAGS stalled Unity reload. Verification incomplete. See {}",log_path.display()),
                 }
             } else {
-                match tokio::time::timeout(budget, child.wait()).await {
+                // These checks run at most once, even on a failed shutdown.
+                let wait = async {
+                    if play_check {
+                        let check = verification::Check::Capture { project: &self.project, command };
+                        verification::wait(&mut child, &log_path, &resp_path, &id, check)
+                            .await?.with_context(|| format!("Unity {command} interrupted"))
+                    } else {
+                        Ok(child.wait().await?)
+                    }
+                };
+                match tokio::time::timeout(budget, wait).await {
                     Ok(r)=>r?,
                     Err(_)=>{
                         let _=child.kill().await;
@@ -830,6 +863,34 @@ pub(crate) mod tests {
         assert!(!marker.exists() && !status.exists());
         assert_eq!(std::fs::read_dir(inbox)?.count(), 1);
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn offline_screenshot_requires_a_saved_scene_before_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = UnityBridge::new(dir.path(), None);
+        for args in [json!({}), json!({"scenePath":" "}), json!({"view":"scene","scenePath":"Assets/A.unity"})] {
+            let err = bridge.call("screenshot", args, &CallOptions::default()).await.unwrap_err();
+            assert!(err.to_string().contains("scenePath"), "{err}");
+        }
+        assert!(!dir.path().join(".gamedev-studio/batch").exists());
+    }
+
+    #[tokio::test]
+    async fn capture_sequence_never_touches_a_busy_or_batch_disabled_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = UnityBridge::new(dir.path(), None);
+        let args = json!({"view":"camera","scenePath":"Assets/A.unity","captures":[{"id":"overview"}]});
+        for allow_batch in [false, true] {
+            if allow_batch {
+                std::fs::create_dir(dir.path().join("Temp")).unwrap();
+                std::fs::write(dir.path().join("Temp/UnityLockfile"), "busy").unwrap();
+            }
+            let options = CallOptions {allow_batch, ..Default::default()};
+            let err = bridge.call("screenshot", args.clone(), &options).await.unwrap_err();
+            assert!(err.to_string().contains("idle, batch-enabled"), "{err}");
+        }
+        assert!(!dir.path().join(".gamedev-studio/batch").exists());
     }
 
     #[test]

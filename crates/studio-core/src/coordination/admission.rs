@@ -27,10 +27,16 @@ pub struct Queue {
     workflow_limit: Option<usize>,
     yielding: Option<String>,
     serial: u64,
-    ceiling: usize,
+    reduction: Option<Reduction>,
     limits: BTreeMap<&'static str, usize>,
-    recover_at: i64,
 }
+
+struct Reduction {
+    slots: usize,
+    recover_at: i64,
+    cause: &'static str,
+}
+const RECOVERY_MS: i64 = 30_000;
 #[derive(Clone)]
 struct Bid {
     first: i64,
@@ -161,20 +167,39 @@ impl Drop for Lease {
 impl Queue {
     // AIMD only limits future claims, never interrupts existing workers.
     pub fn pressure(&mut self, now: i64, max: usize) {
-        if now >= self.recover_at {
-            self.ceiling = (if self.ceiling == 0 { max } else { self.ceiling } / 2).max(1);
-        }
-        self.recover_at = now.saturating_add(30_000);
+        self.pressure_from(now, max, "local resource pressure");
     }
+
+    pub(crate) fn pressure_from(&mut self, now: i64, max: usize, cause: &'static str) {
+        let cooling = self.reduction.as_ref().is_some_and(|r| now < r.recover_at);
+        let current = self.ceiling(now, max);
+        self.reduction = Some(Reduction {
+            slots: if cooling { current } else { (current / 2).max(1) },
+            recover_at: now.saturating_add(RECOVERY_MS),
+            cause,
+        });
+    }
+
     pub fn ceiling(&mut self, now: i64, max: usize) -> usize {
-        if self.ceiling == 0 {
-            self.ceiling = max;
+        let max = max.max(1);
+        // A configured limit is not a pressure sample. A healthy queue follows
+        // configuration immediately, including after a previous low setting.
+        let Some(reduction) = &mut self.reduction else { return max };
+        if now >= reduction.recover_at {
+            // The meter runs even when there are no bidders. Credit every
+            // elapsed interval since its last sustained high reading.
+            let periods = now.saturating_sub(reduction.recover_at) / RECOVERY_MS + 1;
+            reduction.slots = reduction.slots.saturating_add(
+                usize::try_from(periods).unwrap_or(usize::MAX),
+            );
+            if reduction.slots >= max {
+                self.reduction = None;
+                return max;
+            }
+            reduction.recover_at = reduction.recover_at
+                .saturating_add(periods.saturating_mul(RECOVERY_MS));
         }
-        if self.ceiling < max && now >= self.recover_at {
-            self.ceiling += 1;
-            self.recover_at = now.saturating_add(30_000);
-        }
-        self.ceiling.min(max).max(1)
+        reduction.slots.min(max)
     }
     pub fn set_pool_limits(&mut self, limits: &BTreeMap<String, usize>) {
         self.limits.clear();
@@ -440,15 +465,13 @@ impl Queue {
             if winners.len() + self.active.len() >= cap {
                 waits.insert(
                     key,
-                    format!(
-                        "Ready · waiting for an agent · {} slots{}",
-                        cap,
-                        if cap < max {
-                            " under reduced capacity"
-                        } else {
-                            ""
-                        }
-                    ),
+                    match &self.reduction {
+                        Some(r) if cap < max => format!(
+                            "Ready · waiting for an agent · {cap} of {max} slots after {} · recovery every 30s while healthy",
+                            r.cause,
+                        ),
+                        _ => format!("Ready · waiting for an agent · {cap} slots"),
+                    },
                 );
                 continue;
             }

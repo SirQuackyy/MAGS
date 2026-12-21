@@ -1,7 +1,6 @@
 //! Failure reports travel through the existing redacted task summary channel.
 //! Model advice is data, not permission to perform actions or change gates.
 use super::*;
-use sha2::{Digest, Sha256};
 
 #[derive(serde::Deserialize)]
 struct Advice {
@@ -9,6 +8,38 @@ struct Advice {
     repair: String,
     verify: String,
     needs_input: bool,
+}
+
+// One scratch directory is created per attempt. It must not make the
+// same failed stage on the same source look like a new failure. Reports
+// still contain the exact path so the original evidence remains accessible.
+fn incident_fingerprint(reason: &str) -> String {
+    static RUN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(\.gamedev-studio/verification/[a-f0-9]{40}/)run-[a-zA-Z0-9_-]+/((?:Compile|EditMode|PlayMode)\.runner\.log)\z",
+        ).unwrap()
+    });
+    let normalized = RUN.replace(reason, "${1}run/${2}");
+    crate::phone_assets::digest(&normalized)
+}
+
+#[test]
+fn repeated_runner_errors_ignore_only_the_random_log_directory() {
+    let rev = "a".repeat(40);
+    let line = format!("harness error: Compile failed (exit status: 1). See ~/.gamedev-studio/verification/{rev}/run-Abc1q9/Compile.runner.log");
+    let original = incident_fingerprint(&line);
+    assert_eq!(original, incident_fingerprint(&line.replace("Abc1q9", "QxfLDg")));
+    for other in [
+        line.replace(&rev, &"b".repeat(40)),
+        line.replace("Compile.runner", "PlayMode.runner"),
+        line.replace("status: 1", "status: 2"),
+        line.replace(".gamedev-studio", ".some-dir"),
+        format!("{line} other issue"),
+    ] {
+        assert_ne!(original, incident_fingerprint(&other));
+    }
+    let other = "harness error: unrelated failure";
+    assert_eq!(incident_fingerprint(other), "e88d953d00e0435778c12df844ab91325ed0cc756562c595cc78233d00245a2a");
 }
 
 fn protected(text: &str) -> bool {
@@ -138,12 +169,26 @@ impl Studio {
         Ok(plan)
     }
 
+    pub(super) async fn handle_interrupted_check(
+        &self, idea: &str, task: &str, error: &anyhow::Error,
+    ) -> Result<()> {
+        let saved = error.downcast_ref::<verification::Interrupted>().is_some()
+            && self.db.meta_get(&format!("saved-verification-v1:{idea}:{task}"))?.is_some();
+        self.diagnose_failure(idea, task, &format!("harness error: {error:#}"), "", saved).await
+    }
+
     pub(super) async fn handle_failure(
         &self,
         idea: &str,
         task: &str,
         why: &str,
         report: &str,
+    ) -> Result<()> {
+        self.diagnose_failure(idea, task, why, report, false).await
+    }
+
+    async fn diagnose_failure(
+        &self, idea: &str, task: &str, why: &str, report: &str, interrupted_check: bool,
     ) -> Result<()> {
         let active = || -> Result<bool> {
             Ok(!self
@@ -173,15 +218,13 @@ impl Studio {
         let reason = scrub.redact(why);
         let details = scrub.redact(report);
         let incident = format!("incident:{idea}/{task}");
-        let fingerprint = Sha256::digest(reason.as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>();
+        let fingerprint = incident_fingerprint(&reason);
         let previous = self.db.meta_get(&incident)?;
         let repeated = previous.as_deref() == Some(&fingerprint);
         self.db.meta_set(&incident, &fingerprint)?;
         self.note_capacity(&reason);
         let resource = resource_wait::resource(&reason);
+        let explicit_block = why.starts_with("Agent blocked — ") && resource.is_none();
         let mut advice = fallback(&reason);
         let mut source = "Suggested recovery";
         let policy = self.team_autopilot_policy(self.cfg.read().autopilot.clone());
@@ -200,7 +243,36 @@ impl Studio {
             };
             source="Project notes need review";
         }
-        let allow_agent = !journal && resource.is_none()
+        let input_conflict = reason.starts_with("harness error: merge conflict preparing ")
+            || reason.starts_with("harness error: merge conflict pulling ");
+        if input_conflict && !journal {
+            source = "Input merge needs review";
+            advice = Advice {
+                cause: "MAGS stopped before dispatch because the recorded input branches conflict. Repeating the same merge would leave the same conflict.".into(),
+                repair: "Compare the reported inputs and reconcile the disputed files in the consumer checkout. Preserve the producer commits, approved pins and any referenced Unity IDs.".into(),
+                verify: "Verify that the combined checkout includes both inputs and preserves their intended changes. Resume from the unfinished task.".into(),
+                needs_input: true,
+            };
+        }
+        if explicit_block && !input_conflict {
+            source = "Worker reported a blocker";
+            advice = Advice {
+                cause: "The worker stopped at a reported prerequisite.".into(),
+                repair: "Resolve the blocker shown under Reported error. Keep the saved work and required approvals.".into(),
+                verify: "Confirm that the prerequisite is satisfied before retrying the unfinished task.".into(),
+                needs_input: true,
+            };
+        }
+        if interrupted_check {
+            source = "Unity verification interrupted";
+            advice = Advice {
+                cause: "Unity could not finish verification. The producer commit and its input receipt are saved.".into(),
+                repair: "Resolve the reported Editor or scratch path problem, then select Retry failed tasks.".into(),
+                verify: "MAGS will recheck the saved checkout and run its required verification before releasing dependent work.".into(),
+                needs_input: true,
+            };
+        }
+        let allow_agent = !interrupted_check && !input_conflict && !explicit_block && !self.draining() && resource.is_none()
             && !protected(&reason)
             && !self.budget.blocks_idea(idea)
             && !matches!(
@@ -254,6 +326,8 @@ impl Studio {
             "MAGS will try the proposed fix in this task and verify it."
         } else if journal {
             "Review the conflicting notes on the owning Mac. Retry failed tasks resumes this step and its dependents."
+        } else if interrupted_check {
+            "Retry failed tasks resumes verification at the saved commit."
         } else if human {
             "Resolve the required decision or permission, then approve a retry."
         } else if !policy.enabled || policy.stop_on_failure {
@@ -277,8 +351,19 @@ impl Studio {
             })
             .unwrap_or_default();
         let clip = |v: &str, m: usize| scrub.redact(v).chars().take(m).collect::<String>();
+        // Keep the short reason for classification and retry decisions. The
+        // final NOTES continuation can name the prerequisite missing on screen.
+        let reported_error = match why.strip_prefix("Agent blocked — ") {
+            Some(primary) if explicit_block => {
+                let report = report.trim_end();
+                let notes = report.strip_suffix(&tail(why, 600)).unwrap_or(report);
+                let finding = super::recovery::repair_finding(notes, primary);
+                format!("Agent blocked — {finding}")
+            }
+            _ => reason.clone(),
+        };
         let full=format!("{source} · {} · {} recorded failure(s)\n{}\n\nReported error\n{}\n\nProposed fix\n{}\n\nVerification\n{}\n\nNext step\n{}\n{} completed tasks preserved{}\n{}",
-            n.role.display_name(),n.attempts+1,clip(&advice.cause,320),clip(&reason,580),clip(&advice.repair,560),clip(&advice.verify,350),next,done,cp,tail(&details,850));
+            n.role.display_name(),n.attempts+1,clip(&advice.cause,320),clip(&reported_error,580),clip(&advice.repair,560),clip(&advice.verify,350),next,done,cp,tail(&details,850));
         self.db.set_task_summary(idea, task, &full)?;
         let _=self.db.with(|c| c.execute("INSERT OR IGNORE INTO failure_history(idea,task,attempt,fingerprint,report,at_ms) VALUES(?,?,?,?,?,?)",rusqlite::params![idea,task,n.attempts+1,fingerprint,full,crate::db::now_ms()]));
         if auto {

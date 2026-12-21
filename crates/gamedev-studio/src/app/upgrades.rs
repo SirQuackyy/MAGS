@@ -70,6 +70,10 @@ pub fn newer_editors(installed: &[toolchain_manager::UnityEditor], project: Opti
 }
 
 impl StudioApp {
+    pub(super) fn invalidate_upgrade_snapshot(&mut self) {
+        self.upgrades_ui.cache = None;
+    }
+
     fn upgrades_snapshot(&mut self, force: bool) -> Option<&Snapshot> {
         let s = self.backend.studio()?;
         let owner = Arc::downgrade(&s);

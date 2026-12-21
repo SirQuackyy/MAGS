@@ -10,7 +10,7 @@ changelog in `crates/studio-templates/bundle/Packages/com.studio.agentbridge/CHA
 
 - Add an opt-in dockable GPUI editor for a local Unity project with Scene and Game views, context-aware shortcuts, workspace layouts and interactive tool panels. The classic editor remains the default.
 - Add staged asset and variant review, an animation sheet preview, Unity animation and Timeline tools, and explicit local drafts with ordered workflow steps.
-- Bring together desktop and iPhone changes for protected workflow review, verification receipts and retry recovery. Companion build 124 is included as source.
+- Bring together desktop and iPhone changes for protected workflow review, verification receipts and retry recovery. Companion build 137 is included as source.
 - Support local desktop release packages when the optional hosted Companion adapter is unavailable. The original hosted deployment is being retired.
 - Platform, physical device, hosted parity and sustained Scene performance evidence remain limited. The README describes what is verified and what needs a compatible environment.
 

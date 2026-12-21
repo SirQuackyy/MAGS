@@ -4,7 +4,62 @@ use super::*;
 use anyhow::ensure;
 use git2::{Oid, Repository};
 
+// Resolve only literal object IDs. A branch, tag or revision expression must
+// never change the meaning of a card between review and initial dispatch.
+fn requested_commit(repo: &Repository, request: &str, pin: &str) -> Result<Oid> {
+    ensure!((12..=40).contains(&pin.len()) && pin.bytes().all(|b| b.is_ascii_hexdigit()),
+        "executionBase needs a literal Git commit ID of 12 to 40 hex digits");
+    let odb = repo.odb()?;
+    let oid = odb.exists_prefix(Oid::from_str(pin)?, pin.len())
+        .context("Missing or ambiguous executionBase")?;
+    let full = oid.to_string();
+    ensure!(request.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| (12..=40).contains(&word.len()) && full.starts_with(&word.to_ascii_lowercase())
+            && Oid::from_str(word).is_ok_and(|prefix| odb.exists_prefix(prefix, word.len()).ok() == Some(oid))),
+        "executionBase must match an unambiguous commit ID in the original request");
+    repo.find_commit(oid).context("executionBase must identify a commit")?;
+    Ok(oid)
+}
+
 impl Studio {
+    pub(in crate::engine) fn resolve_draft_base(&self, request: &str, bp: &mut FeatureBlueprint) -> Result<()> {
+        if let Some(pin) = bp.execution_base() {
+            let repo = Repository::open(&self.paths.root)?;
+            let oid = requested_commit(&repo, request, pin)?;
+            bp.tasks[0].contract.execution_base = oid.to_string();
+        }
+        Ok(())
+    }
+
+    pub(super) fn seed_exact_base(&self, id: &str, request: &str, pin: &str) -> Result<()> {
+        let repo = Repository::open(&self.paths.root)?;
+        let oid = requested_commit(&repo, request, pin)?;
+        ensure!(oid.to_string() == pin, "Review the full starting revision before approving");
+        let head = repo.head()?.peel_to_commit()?.id();
+        // Allow an investigation of a pinned local Studio result before it
+        // lands. Do not import arbitrary objects from a fetch or a dangling ref.
+        let mut local = head == oid || repo.graph_descendant_of(head, oid)?;
+        if !local {
+            for reference in repo.references_glob("refs/heads/studio/*")? {
+                let Some(tip) = reference?.target() else { continue };
+                if tip == oid || repo.graph_descendant_of(tip, oid)? {
+                    local = true;
+                    break;
+                }
+            }
+        }
+        ensure!(local, "The requested base is unavailable in this project or its Studio branches");
+        let branch = worktree::integration_branch(id);
+        match repo.refname_to_id(&format!("refs/heads/{branch}")) {
+            Ok(existing) => ensure!(existing == oid, "Existing workflow has a different starting revision"),
+            Err(error) if error.code() == git2::ErrorCode::NotFound => {
+                repo.branch(&branch, &repo.find_commit(oid)?, false)?;
+            }
+            Err(error) => return Err(error.into()),
+        }
+        Ok(())
+    }
+
     pub(in crate::engine) fn task_input(&self, idea: &str, task: &str) -> Result<String> {
         let commit = self.direct_task_input(idea, task)?;
         if self.execution_plan(idea)?.is_some() {
@@ -189,8 +244,21 @@ impl Studio {
     }
 
     pub(in crate::engine) fn require_upstream_merges(&self, idea: &str) -> Result<()> {
-        ensure!(self.db.meta_get(&format!("repair-draft-link:{idea}"))?.is_none(),
+        ensure!(self.db.meta_get(&format!("repair-draft-link:{idea}"))?.is_none()
+            && !self.db.idea(idea)?.is_some_and(|row| row.source.as_deref() == Some("producer-repair")),
             "Transfer the verified repair to the original workflow before publishing it.");
+        if let Some(bp) = self.db.idea(idea)?.and_then(|row| row.blueprint) {
+            if let Some(pin) = bp.execution_base() {
+                let plan = self.execution_plan(idea)?.context("Missing exact execution plan")?;
+                ensure!(plan.matches_start(pin, &super::digest(&bp)?),
+                    "The approved starting revision changed");
+                let repo = Repository::open(&self.paths.root)?;
+                let head = repo.head()?.peel_to_commit()?.id();
+                let input = Oid::from_str(pin)?;
+                ensure!(input == head || repo.graph_descendant_of(head, input)?,
+                    "Waiting for the pinned starting revision {pin} to merge into the project");
+            }
+        }
         self.require_cross_merges(idea)?;
         let Some(raw) = self.db.meta_get(&format!("blueprint-inputs:{idea}"))? else {
             return Ok(());

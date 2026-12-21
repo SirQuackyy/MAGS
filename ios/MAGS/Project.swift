@@ -3185,7 +3185,8 @@ struct RepairOffer:Decodable,Equatable,Identifiable {
               value.snapshot.isEmpty || value.snapshot.isDigest,value.backup?.isRef != false,
               value.role.isEmpty || value.role.matches("[a-zA-Z0-9_-]{1,128}"),
               value.files.count<=256,Set(value.files.map(\.path)).count==value.files.count,
-              value.files.allSatisfy({$0.valid}),value.validDraft,value.validSelection,
+              value.files.allSatisfy({$0.valid && ($0.change != "modified" || value.hostedCheckRepair)}),
+              value.validDraft,value.validSelection,
               stage != "review" || (value.snapshot.isDigest && !value.files.isEmpty && (value.agent=="patch" || value.reason=="edits" && ["archive","owner"].contains(value.agent) ||
               (value.reason=="conflict" && value.agent=="resolve" && !value.task.isEmpty &&
                value.choices.count==value.files.count && value.choices.allSatisfy{["task","role"].contains($0)})))
@@ -3257,7 +3258,7 @@ struct RepairDetail:Decodable {
     let batch:TaskBatch?
     var validDraft:Bool {
         guard let draft else{return agent != "patch" && agent != "question"}
-        guard composer==true,["patch","question"].contains(agent),["edits","conflict"].contains(reason),
+        guard composer==true,["patch","question"].contains(agent),["edits","conflict","hosted-checks"].contains(reason),
               !task.isEmpty,draft.parent.isRef,draft.incoming.isRef,!draft.summary.isEmpty,draft.dialogue.count<=10 else{return false}
         if draft.userSelection==true && (agent != "patch" || stage != "review" || reason != "conflict" ||
             draft.rows.contains(where:{$0.choice=="combined"})) {return false}
@@ -3272,6 +3273,7 @@ struct RepairDetail:Decodable {
         files.count==1 ? "1 file compared":"\(files.count) files compared"
     }
     var comparisonCounts:String {
+        if hostedCheckRepair {return files.count==1 ? "1 affected file" : "\(files.count) affected files"}
         let matches=files.count-different
         return (different==1 ? "1 differs":"\(different) differ")+" · "+(matches==1 ? "1 matches":"\(matches) match")
     }
@@ -3285,6 +3287,9 @@ struct RepairDetail:Decodable {
         reason=="conflict" && files.isEmpty && ["inspected","manual","remaining","failed","interrupted"].contains(stage)
     }
     var approvalDetail:String {
+        if reason=="hosted-checks" {
+            return "MAGS will apply the reviewed patch to the verification candidate and request fresh Unity checks. Completed tasks stay done."
+        }
         if agent=="patch" && integrationConflict {
             return "Only the integration branch will change. MAGS keeps the original role commits and runs the merge checks again. Applying to your project is a separate step."
         }
@@ -3306,7 +3311,7 @@ struct RepairDetail:Decodable {
             !path.isEmpty && path.utf8.count<=300 && !path.hasPrefix("/") && !path.contains("\\") &&
             !path.contains(":") && !path.components(separatedBy:"/").contains("..") &&
             path.rangeOfCharacter(from:.controlCharacters)==nil && local?.isRef != false && committed?.isRef != false &&
-            ["new","edited","removed","same","diverged","overlap","conflict"].contains(change)
+            ["new","edited","removed","same","diverged","overlap","conflict","modified"].contains(change)
         }
         var label:String{
             switch change{
@@ -3314,6 +3319,7 @@ struct RepairDetail:Decodable {
             case "removed":return "Removed locally"
             case "new":return "New local file"
             case "edited":return "Edited locally"
+            case "modified":return "In the failed candidate"
             case "diverged":return "Multiple task versions"
             default:return "Versions differ"
             }
@@ -3330,8 +3336,9 @@ struct RepairDetail:Decodable {
     var different:Int {files.filter{$0.change != "same"}.count}
     // The desktop reports missing QA inputs, plugin failures and enforced
     // rules as checks, even when the workflow's broad state is "merge blocked".
-    // Only a conflict or local-edit report can offer file operations.
-    var checksOnly:Bool {reason != "conflict" && reason != "edits"}
+    // An isolated Unity failure can offer a repair with scoped file changes.
+    var hostedCheckRepair:Bool {reason=="hosted-checks"}
+    var checksOnly:Bool {reason != "conflict" && reason != "edits" && !hostedCheckRepair}
     var diagnostic:String? {
         guard checksOnly else{return nil}
         return validation?.first{!$0.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty} ?? explanation
@@ -3357,6 +3364,7 @@ struct RepairDetail:Decodable {
         case "edits":return "Local edits in "+(role.isEmpty ? "the workspace":role)+" need review before merging."
         case "conflict" where integrationConflict:return "The task merges are saved. Review where the completed roles disagree before applying the combined changes."
         case "conflict":return "Task branches changed the same files. Review the differences before continuing."
+        case "hosted-checks":return "Unity reproduced the failure in the listed implementation files. A fix requires fresh Unity checks."
         case "plugins":return "A project plugin failed. Check its output on the owning desktop."
         case "rules":return "A required project check failed. Review its findings on the owning desktop before checking again."
         case "qa":return "Review the failed QA check on the owning desktop and restore any missing test inputs."

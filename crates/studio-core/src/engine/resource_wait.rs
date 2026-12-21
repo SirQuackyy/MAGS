@@ -208,7 +208,7 @@ impl Studio {
     // A diagnosis is not evidence that an identical merge will succeed.
     // Rehearse the exact, approved predecessor against the current clean
     // consumer without writing either ref or touching the live checkout.
-    fn recoverable_notes(&self, idea: &str, node: &crate::dag::TaskNode, dep: &str) -> Result<String> {
+    fn recoverable_generated_inputs(&self, idea: &str, node: &crate::dag::TaskNode, dep: &str) -> Result<String> {
         let pin=self.task_input(idea,dep)?;
         let (wt,branch)=self.task_checkout(idea,node)?;
         let repo=git2::Repository::open(&wt)?;
@@ -219,19 +219,11 @@ impl Studio {
         let left=repo.head()?.peel_to_commit()?;
         let right=repo.find_commit(pin.parse()?)?;
         let mut index=repo.merge_commits(&left,&right,None)?;
-        let journals = crate::roles::ALL_ROLES
-            .iter().map(|role| format!(".gamedev-agent/{}/MEMORY.md", role.dir()))
-            .collect::<HashSet<_>>();
-        for conflict in index.conflicts()? {
-            let c = conflict?;
-            let ours = c.our.context("Missing journal input")?;
-            let theirs = c.their.context("Missing journal input")?;
-            anyhow::ensure!(ours.path == theirs.path
-                && journals.contains(std::str::from_utf8(&ours.path)?), "Unexpected conflict");
-        }
+        // Inspect the real merge, including GUID references in both trees.
+        // A filename in an old error is only a reason to probe the inputs.
         worktree::resolve_dependency_index(&wt,&repo,&mut index,&left,&right)?;
-        anyhow::ensure!(!index.has_conflicts(),"Journal still needs review");
-        planning::digest(&("journal-v3",left.id().to_string(),pin))
+        anyhow::ensure!(!index.has_conflicts(),"Dependency still needs review");
+        planning::digest(&("generated-input-v4",left.id().to_string(),pin))
     }
 
     pub(super) fn try_recover_backlog(self: &Arc<Self>, items: &[BacklogItem]) -> Result<()> {
@@ -299,14 +291,13 @@ impl Studio {
                     .map(|(_, v)| v.split("\n\nProposed fix").next().unwrap_or_default())
                     .unwrap_or_else(|| full.lines().last().unwrap_or_default())
                     .trim();
-                let queue = msg.starts_with("Agent blocked")
+                let queue = (msg.starts_with("Agent blocked") || msg.starts_with("Agent needs repair"))
                     && resource(msg) == Some("Unity verification slot");
-                let notes=policy.auto_resolve_conflicts && t.deps.iter().any(|dep| {
+                let generated = policy.auto_resolve_conflicts && t.deps.iter().any(|dep| {
                     let Some(paths) = msg.strip_prefix(&format!("harness error: merge conflict pulling {dep} into {}: ", t.id))
                         .and_then(|v| v.strip_suffix(". Both branches preserved.")) else { return false };
-                    if !paths.split(", ").all(|p| crate::roles::ALL_ROLES.iter().any(
-                        |role| p == format!(".gamedev-agent/{}/MEMORY.md", role.dir()))) { return false; }
-                    let Ok(proof)=self.recoverable_notes(idea,t,dep) else { return false };
+                    if !paths.split(", ").all(worktree::generated_input) { return false; }
+                    let Ok(proof) = self.recoverable_generated_inputs(idea, t, dep) else { return false };
                     journals.push((t.id.clone(),proof));
                     true
                 });
@@ -331,8 +322,6 @@ impl Studio {
                     });
                 let capacity =
                     msg.starts_with("harness error: thread/start failed") && file_pressure(msg);
-                let metadata=policy.auto_resolve_conflicts && t.deps.iter().any(|d|msg.strip_prefix(&format!("harness error: merge conflict pulling {d} into {}: ",t.id))
-                    .and_then(|v|v.strip_suffix(". Both branches preserved.")).is_some_and(|v|v.split(", ").all(|p|p.starts_with("Assets/")&&p.ends_with(".cs.meta"))));
                 let checkpoint_storage = msg.starts_with("harness error: ")
                     && (checkpoint_disk_full(msg) || legacy_checkpoint_disk_full(msg))
                     && !self.storage.blocked()
@@ -341,7 +330,7 @@ impl Studio {
                             "status", "--porcelain", "--untracked-files=all",
                         ]).is_ok_and(|status| status.is_empty())
                     });
-                if !(capacity || notes || metadata || repaired_input || checkpoint_storage || (queue && crate::unity::batch_available()?)) {
+                if !(capacity || generated || repaired_input || checkpoint_storage || (queue && crate::unity::batch_available()?)) {
                     safe = false;
                     break;
                 }
@@ -350,8 +339,8 @@ impl Studio {
                     t.id.clone(),
                     if capacity {
                         "capacity"
-                    } else if checkpoint_storage { "checkpoint-storage" } else if repaired_input { "reviewed-checkpoint" } else if metadata { "script-import" } else if notes {
-                        "notes"
+                    } else if checkpoint_storage { "checkpoint-storage" } else if repaired_input { "reviewed-checkpoint" } else if generated {
+                        "generated-input"
                     } else {
                         "unity"
                     },
@@ -398,7 +387,7 @@ impl Studio {
     pub(super) fn note_capacity(&self, why: &str) {
         if file_pressure(why) {
             let max=self.cfg.read().harness.max_parallel_agents.max(1);
-            self.admission.lock().pressure(crate::db::now_ms(),max);
+            self.admission.lock().pressure_from(crate::db::now_ms(),max,"file handle pressure");
             self.autopilot.lock().capacity_until = crate::db::now_ms() + 30_000;
             self.log(
                 Level::Warn,

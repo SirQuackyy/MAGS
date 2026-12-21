@@ -1,5 +1,7 @@
 //! Private worktrees for graph siblings, with a bounded, workflow-local mailbox.
 use super::*;
+mod rollup;
+pub(super) use rollup::prefer_integrated_input;
 use crate::dag::TaskNode;
 use std::fs;
 use std::io::Write;
@@ -49,10 +51,13 @@ impl Studio {
                 "Verified repair task checkout changed");
             return Ok((self.worktrees.path_for(&name),format!("studio/{repair}/{name}")));
         }
-        let name=WorktreeManager::task_name(idea,node.role,&node.id);
+        let retained=self.retained_source(idea,&node.id)?;
+        let checkout=retained.as_ref().map(|op|op.checkout(&node.id)).unwrap_or_else(||node.id.clone());
+        let name=WorktreeManager::task_name(idea,node.role,&checkout);
         if self.db.meta_get(&format!("task-tree:{idea}:{}",node.id))?.as_deref()==Some(&name) {
             return Ok((self.worktrees.path_for(&name),format!("studio/{idea}/{name}")));
         }
+        anyhow::ensure!(retained.is_none(), "Isolated task checkout is missing or changed");
         Ok((self.worktrees.path_for(&format!("{}-{idea}",node.role.dir())),worktree::role_branch(idea,node.role)))
     }
 
@@ -65,8 +70,12 @@ impl Studio {
             let node=dag.get(&id).context("Missing task")?;
             if !node.role.needs_worktree() && !self.task_doc_checkout(idea, node){continue}
             let (path,branch)=self.task_checkout(idea,node)?;
+            let mut audit_base=base.to_owned();
             if self.execution_plan(idea)?.is_some(){
                 let receipt=self.delivery(idea,&id)?.context("No immutable task output")?;
+                // Audit the worker's own commits after its immutable input. The
+                // saved QA history is independently pinned and checked at dispatch.
+                if let Some(snapshot)=receipt.isolated_audit_base(){audit_base=snapshot.to_owned();}
                 anyhow::ensure!(worktree::git(&path,&["rev-parse","HEAD"])?.trim()==receipt.commit &&
                     worktree::git(&path,&["status","--porcelain","--untracked-files=all"])?.is_empty(),
                     "Task {id} changed since verification. Review and revalidate its output.");
@@ -77,7 +86,7 @@ impl Studio {
             let head=worktree::git(&path,&["rev-parse","HEAD"])?.trim().to_owned();
             let guard=crate::guard::WriteGuard::new(node.role,Some(idea));
             let dirs=allowed.get(&node.role).map(Vec::as_slice).unwrap_or(&[]);
-            for f in forge::own_changes(&path,base)? {
+            for f in forge::own_changes(&path,&audit_base)? {
                 anyhow::ensure!(forge::gate_allows(&guard,idea,dirs,&f)||forge::saved_package_copy(&path,base,&f)?,
                     "{id} wrote outside its role: {f}");
             }
@@ -85,6 +94,9 @@ impl Studio {
             verified.push((node.role,id,head));
         }
         self.integrate_patch(idea,&verified,false)?;
+        if !self.approved_repair.lock().contains_key(idea) {
+            rollup::prefer_join(&self.paths.root, idea, &mut verified)?;
+        }
         for (role,id,head) in verified {
             let target=self.worktrees.ensure(role,idea)?;
             anyhow::ensure!(worktree::git(&target.path,&["symbolic-ref","--short","HEAD"])?.trim()==target.branch,"{role} branch changed");

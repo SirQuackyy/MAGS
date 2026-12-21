@@ -136,7 +136,7 @@ generated catalog of every studio capability, so plans use the right specialist 
 | 👀 | **Review** | You accept, reject or send back each asset with a note. |
 | ✅ | **Merge** | MAGS checks the integration candidate against the project’s required gates. If a repair changes the candidate or the destination advances, verification runs again before publication. |
 
-When a run is waiting, open its task or merge checks to see which dependency, resource or review it needs. If disk space interrupts verification after a task has saved a pinned output, MAGS can resume the check when storage is ready and keep the completed work. See the [storage and recovery guide](docs/storage-management.md).
+When a run is waiting, open its task or merge checks to see which dependency, resource or review it needs. MAGS can keep completed outputs and resume verification from their recorded revisions after a storage or worker interruption. Unity batch verification waits in a shared queue, and recovery keeps a held task visible with its next required action. See the [storage and recovery guide](docs/storage-management.md) and [execution evidence reference](docs/execution-evidence.md).
 
 For small tweaks, **⚡ Quick Edit** skips the blueprint: one agent, a compile-checked diff, *Apply* or *Discard*.
 

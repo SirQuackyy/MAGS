@@ -127,6 +127,13 @@ pub fn commit_paths(root: &Path, paths: &[&str], message: &str) -> Result<Option
 }
 
 pub(crate) fn preserve_worktree(root: &Path,base:git2::Oid,head:git2::Oid)->Result<()> {
+    inspect_worktree(root, base, head, |_| bail!("Overlapping local edits"))
+}
+
+pub(crate) fn inspect_worktree(
+    root: &Path, base: git2::Oid, head: git2::Oid,
+    mut modified: impl FnMut(&str) -> Result<()>,
+) -> Result<()> {
     // A fast-forward never commits the index. Still reject staged files and
     // protect tracked worktree changes, including case and directory collisions.
     // Use the CLI to respect the project's LFS clean filters.
@@ -157,23 +164,21 @@ pub(crate) fn preserve_worktree(root: &Path,base:git2::Oid,head:git2::Oid)->Resu
             !status.contains('\u{fffd}') && !affected.contains('\u{fffd}'),
             "Invalid Git path"
         );
-        let paths: Vec<_> = affected
-            .split_terminator('\0')
-            .map(str::to_lowercase)
-            .collect();
+        let paths: Vec<_> = affected.split_terminator('\0')
+            .map(|p| (p, p.to_lowercase())).collect();
         for row in status.split_terminator('\0') {
             anyhow::ensure!(row.starts_with(' '), "Staged changes");
-            let local = row
-                .get(3..)
-                .filter(|s| !s.is_empty())
-                .context("Invalid Git path")?
-                .to_lowercase();
-            anyhow::ensure!(
-                !paths.iter().any(|p| p == &local
-                    || local.starts_with(&format!("{p}/"))
-                    || p.starts_with(&format!("{local}/"))),
-                "Overlapping local edits"
-            );
+            let name = row.get(3..).filter(|s| !s.is_empty()).context("Invalid Git path")?;
+            let local = name.to_lowercase();
+            for (path, folded) in &paths {
+                if *path == name && row.starts_with(" M ") {
+                    modified(name)?;
+                } else {
+                    anyhow::ensure!(folded != &local
+                        && !local.starts_with(&format!("{folded}/"))
+                        && !folded.starts_with(&format!("{local}/")), "Overlapping local edits");
+                }
+            }
         }
     }
     Ok(())

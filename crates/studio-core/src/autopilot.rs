@@ -110,6 +110,15 @@ pub fn idea_outcome(gate: GateState, tasks: &[TaskNode], merge_done: bool, execu
                 .map(|t| t.id.as_str()).collect();
             let cancelled = tasks.iter().filter(|t| t.status == TaskStatus::Cancelled).count();
             if !tasks.iter().any(|t| t.status == TaskStatus::Running) && !executing {
+                // A selective retry can leave another failed root and its
+                // cancelled descendants in place. Keep a runnable sibling
+                // enrolled through the gap between commit and worker pickup.
+                if (!failed.is_empty() || cancelled > 0) && tasks.iter().any(|n|
+                    matches!(n.status, TaskStatus::Pending | TaskStatus::Ready)
+                        && n.deps.iter().all(|dep| tasks.iter().any(|d| d.id == *dep && d.status == TaskStatus::Done))
+                ) {
+                    return Outcome::InProgress;
+                }
                 if !failed.is_empty() {
                     let suffix = if cancelled > 0 {
                         format!(" · cancelled: {cancelled}")

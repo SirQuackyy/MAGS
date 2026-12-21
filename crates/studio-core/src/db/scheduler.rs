@@ -1056,6 +1056,28 @@ mod tests {
     }
 
     #[test]
+    fn transfer_explains_held_slots_without_reissuing_them() -> Result<()> {
+        let db = Db::open_in_memory()?;
+        let id = workflow(&db)?;
+        let reasons = BTreeMap::from([
+            ("a".into(), "Ready · waiting for an agent · 8 slots under reduced capacity".into()),
+            ("join".into(), "Waiting for a, b".into()),
+        ]);
+        db.explain_dispatch(&id, &reasons)?;
+        db.meta_set("service-drain-v2", "1")?;
+        let held = db.decisions(&id)?;
+        assert!(held["a"].contains("handoff"));
+        assert_eq!(held["join"], reasons["join"]);
+        db.with(|c| c.execute_batch("UPDATE dispatch_heartbeat SET at_ms=0; UPDATE tasks SET updated_ms=0; UPDATE dispatch_status SET at_ms=1"))?;
+        let held = db.decisions(&id)?;
+        assert_eq!(held.len(), 1);
+        assert!(held["a"].contains("handoff"));
+        db.meta_delete("service-drain-v2")?;
+        assert!(db.decisions(&id)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn indexes_and_heartbeats_do_not_rewrite_quiet_waits() -> Result<()> {
         let db = Db::open_in_memory()?;
         let id = workflow(&db)?;

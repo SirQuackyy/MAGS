@@ -711,6 +711,12 @@ impl StudioApp {
             }
             // MergeQueue is a live event. Its durable marker keeps completed work
             // actionable even if the app was closed before the user reviewed it.
+            if matches!(v.phase_v2.as_str(), "adopted" | "return-pending") {
+                v.merge = None;
+                v.diff = None;
+                v.main_merge = None;
+                continue;
+            }
             if s.rechecking_integration(&idea.id) {
                 v.phase_v2 = "rechecking".into();
                 v.merge = None;
@@ -1330,7 +1336,11 @@ impl StudioApp {
                     .child(div().text_xs().text_color(rgb(MUTED)).child("Enter adds the constraint and re-drafts the blueprint (with a fresh critique pass)."))
             })
                 .when_some(merge, |d, (msg, ok)| {
-                d.child(section("MERGE QUEUE")).child(div().text_xs().text_color(rgb(if ok { OK } else { ERR })).child(msg)).child(plugins::gate_results(&plugin_gates, !ok, cx)).when(ok, |d| {
+                d.child(section("MERGE QUEUE"))
+                    .child(div().text_xs().text_color(rgb(if ok { OK } else { ERR })).child(msg))
+                    .child(plugins::gate_results(&plugin_gates, !ok, cx))
+                    .when(!ok, |d| d.child(diff_view::review_button_with_label("Inspect candidate changes", cx)))
+                    .when(ok, |d| {
                     d.when_some(diff.clone(), |d, diff| d.child(diff_view(&diff)))
                         .child(
                             div()

@@ -8,6 +8,7 @@ use serde::Serialize;
 use std::path::Path;
 
 mod publication;
+mod preview;
 
 const LIMIT: usize = 1500000;
 
@@ -30,6 +31,8 @@ struct FileChange {
 struct Offer {
     #[serde(skip)]
     acceptance: verification::Accepted,
+    #[serde(skip)]
+    local_notes: Option<String>,
     id: String,
     title: String,
     branch: String,
@@ -62,13 +65,13 @@ fn branch_head(repo: &Repository, idea: &str) -> Result<String> {
         .to_string())
 }
 
-fn clean(root: &Path, repo: &Repository, base: git2::Oid, head: git2::Oid) -> Result<()> {
+fn clean(root: &Path, repo: &Repository, base: git2::Oid, head: git2::Oid) -> Result<Option<String>> {
     ensure!(
         repo.state() == RepositoryState::Clean && !repo.is_bare() && !repo.is_worktree(),
         "Finish the current Git operation on the desktop"
     );
     gitops::merge_hooks::check(root)?;
-    gitops::preserve_worktree(root, base, head)
+    evidence::phone_notes::snapshot(root, base, head)
 }
 
 // Mirror the relay's conservative assignment filter. Withhold values even
@@ -182,6 +185,7 @@ fn changes(
             ));
             continue;
         }
+        preview::path(path)?;
         let (patch, insertions, deletions, binary) = match git2::Patch::from_diff(&diff, i)? {
             Some(mut patch) if !patch.delta().flags().is_binary() => {
                 let (_, plus, minus) = patch.line_stats()?;
@@ -191,11 +195,11 @@ fn changes(
                 (
                     Some({
                         let raw = std::str::from_utf8(&bytes)?;
-                        let safe = preview_text(raw);
+                        let safe = preview::render(raw, preview::prose(path))?;
                         if safe != raw {
                             masked += 1;
                         }
-                        safe.into_owned()
+                        safe
                     }),
                     plus,
                     minus,
@@ -219,7 +223,7 @@ fn changes(
     ensure!(!files.is_empty(), "No public project changes");
     if masked > 0 {
         notices.push(format!(
-            "Private assignments hidden in {masked} file(s). Approval includes the full changes."
+            "Private assignments or local paths hidden in {masked} file(s). Approval includes the full changes."
         ));
     }
     Ok((files, notices))
@@ -236,6 +240,8 @@ impl Studio {
         let ids=self.db.with(|c|{
             let mut q=c.prepare("SELECT i.id FROM ideas i WHERE i.gate='approved'
                 AND EXISTS(SELECT 1 FROM meta WHERE key IN ('merge-done:'||i.id,'merge-recheck:'||i.id))
+                AND i.source IS NOT 'producer-repair'
+                AND NOT EXISTS(SELECT 1 FROM meta WHERE key='repair-draft-link:'||i.id)
                 AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('main-merge:'||i.id,'main-merge-undone:'||i.id,'merge-blocked:'||i.id,'mags-cancelled:'||i.id,'mags-deleted:'||i.id,'discarded:'||i.id))
                 ORDER BY i.seq DESC LIMIT 40")?;
             let ids=q.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -317,13 +323,17 @@ impl Studio {
 
     pub(super) fn phone_pin(&self, idea: &str) -> Result<String> {
         let repo = Repository::open(&self.paths.root)?;
+        Self::phone_pin_in(&repo, idea)
+    }
+
+    fn phone_pin_in(repo: &Repository, idea: &str) -> Result<String> {
         let branch = repo.head()?;
         ensure!(branch.is_branch(), "Detached HEAD");
         let base = branch.peel_to_commit()?.id().to_string();
         Ok(serde_json::to_string(&(
             branch.shorthand().context("Invalid branch")?,
             base,
-            branch_head(&repo, idea)?,
+            branch_head(repo, idea)?,
         ))?)
     }
 
@@ -417,8 +427,20 @@ impl Studio {
             repo.graph_descendant_of(h, b)?,
             "Resolve diverged branches on the desktop"
         );
-        clean(root, &repo, b, h)?;
-        let (files, notices) = changes(root, &repo, b, h)?;
+        let local_notes = clean(root, &repo, b, h)?;
+        let (files, mut notices) = changes(root, &repo, b, h)?;
+        if let Some(pin) = &local_notes {
+            notices.push(format!("Keep extra desktop journal entries unstaged · {pin}"));
+        }
+        let mut masked_qa = false;
+        for summary in &mut qa {
+            let safe = preview::render(summary, true)?;
+            masked_qa |= safe != *summary;
+            *summary = safe;
+        }
+        if masked_qa {
+            notices.push("Local paths or private assignments hidden in QA text.".to_owned());
+        }
         if !notices.is_empty() {
             let mut notice = notices.join("\n");
             if let Some(first) = qa.first_mut() {
@@ -436,8 +458,11 @@ impl Studio {
         );
         ensure!(head == target.head && branch == target.branch && base == target.base && checked == target.checked_ms.to_string(),
             "The merge changed during review");
+        preview::label(&title)?;
+        preview::label(&branch)?;
         Ok(Offer {
             acceptance,
+            local_notes,
             proof_record,
             pin_record: format!("{checked}:{pin}"),
             id: idea.to_owned(),
@@ -461,7 +486,7 @@ impl Studio {
             "Resolve diverged branches on the desktop" => "diverged",
             "Branches changed since the checks" => "changed",
             "Staged changes" => "staged",
-            "Overlapping local edits" => "overlap",
+            e if e.starts_with("Overlapping local edits") => "overlap",
             "An untracked or ignored file is in the way" => "untracked",
             "Team approval required" => "team",
             "Resolve pending reviews first" => "reviews",
@@ -479,16 +504,40 @@ impl Studio {
         let mut local = 0;
         let mut items = Vec::new();
         let mut remaining = 2200000;
-        let ideas=self.db.with(|c|{
-            let mut q=c.prepare("SELECT i.id FROM ideas i JOIN meta m ON m.key='merge-done:'||i.id WHERE i.gate='approved' AND NOT EXISTS (SELECT 1 FROM meta WHERE key IN ('main-merge:'||i.id,'discarded:'||i.id,'main-merge-undone:'||i.id)) ORDER BY i.seq DESC LIMIT 1000")?;
-            let ids=q.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok(ids)
+        // Keep unavailable reviews in the desktop count, but don't let them
+        // consume the limited Git/diff budget. This is only a scheduling hint.
+        // merge_offer rechecks the live inputs and all approval requirements.
+        let ideas = self.db.with(|c| {
+            let mut q = c.prepare(
+                "SELECT i.id, m.value, p.value,
+                    (p.value IS NOT NULL
+                     AND NOT EXISTS (SELECT 1 FROM meta WHERE key IN
+                        ('merge-blocked:'||i.id,'mags-pause:'||i.id,'mags-cancelled:'||i.id,'mags-deleted:'||i.id))
+                     AND EXISTS (SELECT 1 FROM tasks WHERE idea_id=i.id)
+                     AND NOT EXISTS (SELECT 1 FROM tasks WHERE idea_id=i.id AND status!='done')
+                     AND NOT EXISTS (SELECT 1 FROM review_items WHERE idea_id=i.id AND status IN ('pending','sent-back'))
+                    ) AS candidate
+                 FROM ideas i JOIN meta m ON m.key='merge-done:'||i.id
+                 LEFT JOIN meta p ON p.key='phone-merge-pin:'||i.id
+                 WHERE i.gate='approved' AND i.source IS NOT 'producer-repair'
+                   AND NOT EXISTS (SELECT 1 FROM meta WHERE key='repair-draft-link:'||i.id)
+                   AND NOT EXISTS (SELECT 1 FROM meta WHERE key IN
+                       ('main-merge:'||i.id,'discarded:'||i.id,'main-merge-undone:'||i.id))
+                 ORDER BY candidate DESC, i.seq DESC LIMIT 1000",
+            )?;
+            let rows = q.query_map([], |r| Ok((
+                r.get::<_, String>(0)?, r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?, r.get::<_, bool>(3)?,
+            )))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
         }).unwrap_or_default();
-        for (index, id) in ideas.into_iter().enumerate() {
-            if self.main_merge_commit(&id).is_some() {
-                continue;
-            }
-            if index < 16 && items.len() < 6 {
+        let mut attempts = 0;
+        let repo = ideas.first().and_then(|_| Repository::open(&self.paths.root).ok());
+        for (id, checked, saved, candidate) in ideas {
+            if candidate && attempts < 16 && items.len() < 6 && repo.as_ref().is_some_and(|repo| {
+                Self::phone_pin_in(repo, &id).is_ok_and(|pin| saved == Some(format!("{checked}:{pin}")))
+            }) {
+                attempts += 1;
                 if let Ok(body) = self.merge_offer(&id).and_then(|plan| encode(&plan)) {
                     let size = body.len();
                     if size <= remaining {
@@ -570,6 +619,11 @@ mod tests {
     const REMOVED: &str = "Assets/_Project/Scripts/Removed.cs";
     const SCRIPT: &str = "Assets/_Project/Scripts/A.cs";
     const EXTRA: &str = "Assets/_Project/Scripts/Orchard.cs";
+    const JOURNAL: &str = ".gamedev-agent/qa-telemetry/MEMORY.md";
+    const JOURNAL_BASE: &str = "## Findings\n- initially committed\n";
+    const JOURNAL_INCOMING: &str = "- incoming private journal\n";
+    const REVIEW_DOC: &str = "Docs/Execution.md";
+    const REVIEW_BODY: &str = "Checkout: /Users/fixture/Private Files/record\nVerified the orchard round.\n";
 
     async fn fixture() -> (tempfile::TempDir, Arc<Studio>, String) {
         fixture_with_qa(false).await
@@ -854,8 +908,21 @@ mod tests {
     }
 
     async fn fixture_variant(signed: bool, deletion: bool) -> (tempfile::TempDir, Arc<Studio>, String) {
+        fixture_with_review(signed, deletion, false).await
+    }
+
+    async fn fixture_with_review(
+        signed: bool,
+        deletion: bool,
+        journal: bool,
+    ) -> (tempfile::TempDir, Arc<Studio>, String) {
         let dir = init_repo();
         if deletion { fs::write(dir.path().join(REMOVED),"class Removed {}").unwrap(); }
+        if journal {
+            let path = dir.path().join(JOURNAL);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, JOURNAL_BASE).unwrap();
+        }
         fs::write(
             dir.path().join(".gitignore"),
             "/worktrees/\n/.gamedev-studio/\n/Library/\n/_Staging/\n",
@@ -909,6 +976,11 @@ mod tests {
         studio.worktrees.ensure(Role::QaTelemetry,&id).unwrap();
         let wt = studio.worktrees.ensure_integration(&id).unwrap();
         if deletion { fs::remove_file(wt.path.join(REMOVED)).unwrap(); }
+        if journal {
+            fs::write(wt.path.join(JOURNAL), format!("{JOURNAL_BASE}{JOURNAL_INCOMING}")).unwrap();
+            fs::create_dir_all(wt.path.join("Docs")).unwrap();
+            fs::write(wt.path.join(REVIEW_DOC), REVIEW_BODY).unwrap();
+        }
         fs::write(
             wt.path.join(SCRIPT),
             "class A { public const int Goal = 10; }\n",
@@ -923,6 +995,61 @@ mod tests {
         // but application still needs independent native verification.
         studio.db.meta_delete(&format!("merge-evidence:{id}")).unwrap();
         (dir, studio, id)
+    }
+
+    #[tokio::test]
+    async fn approval_keeps_local_journal_through_checkout_recovery() -> Result<()> {
+        let (dir, studio, id) = fixture_with_review(false, false, true).await;
+        let root = dir.path();
+        let journal = root.join(JOURNAL);
+        let base = git(root, &["rev-parse", "HEAD"])?;
+        let notes = format!("{JOURNAL_BASE}- local note one\n");
+        fs::write(&journal, &notes)?;
+
+        let review = encode(&studio.merge_offer(&id)?)?;
+        assert!(review.contains("[local path hidden]"));
+        assert!(review.contains("Verified the orchard round."));
+        for private in ["/Users/fixture", JOURNAL, "local note one", "incoming private journal"] {
+            assert!(!review.contains(private), "Private text in merge review");
+        }
+        let notes = notes + "- local note two\n";
+        fs::write(&journal, &notes)?;
+        let stale = "mags-desktop-run:old-notes";
+        studio.approve_phone_merge(&id, &crate::phone_assets::digest(&review), stale)?;
+        assert_eq!(studio.db.meta_get(stale)?.as_deref(), Some("stale"));
+        assert_eq!(git(root, &["rev-parse", "HEAD"])?, base);
+
+        let plan = studio.merge_offer(&id)?;
+        let digest = crate::phone_assets::digest(&encode(&plan)?);
+        let interrupted = "mags-desktop-run:journal-interrupted";
+        {
+            let _guard = studio.write_guard("project")?;
+            let intent = studio.prepare_phone_merge(&plan, &digest, interrupted)?
+                .context("Journal publication was not prepared")?;
+            publication::STOP.set(Some("checkout"));
+            let result = studio.apply_phone_publication(&intent);
+            publication::STOP.set(None);
+            assert_eq!(result.unwrap_err().to_string(), "interrupted after checkout");
+        }
+        studio.shutdown().await;
+        drop(studio);
+
+        let studio = reopen(root).await?;
+        assert!(studio.db.phone_publication()?.is_none());
+        assert_eq!(studio.db.meta_get(interrupted)?.as_deref(), Some("stale"));
+        assert_eq!(git(root, &["rev-parse", "HEAD"])?, base);
+        assert!(git(root, &["diff", "--cached", "--name-only"])?.is_empty());
+        let preserved = format!("{notes}{JOURNAL_INCOMING}");
+        assert_eq!(fs::read_to_string(&journal)?, preserved);
+        let fresh = crate::phone_assets::digest(&encode(&studio.merge_offer(&id)?)?);
+        studio.approve_phone_merge(&id, &fresh, "mags-desktop-run:journal-reviewed")?;
+        assert!(studio.main_merge_commit(&id).is_some());
+        let committed = git(root, &["show", &format!("HEAD:{JOURNAL}")])?;
+        assert_eq!(committed.trim_end(), format!("{JOURNAL_BASE}{JOURNAL_INCOMING}").trim_end());
+        assert_eq!(fs::read_to_string(journal)?, preserved);
+        assert_eq!(fs::read_to_string(root.join(REVIEW_DOC))?, REVIEW_BODY);
+        studio.shutdown().await;
+        Ok(())
     }
 
 
@@ -1029,6 +1156,73 @@ mod tests {
         assert!(s.finish_ready().unwrap());
         assert!(s.main_merge_commit(&id).is_some());
         assert!(!s.finish_ready().unwrap());
+        s.shutdown().await;
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn mac_rechecks_blocked_v5_compile_only_once() {
+        let (_dir,s,id)=fixture().await;
+        s.cfg.write().autopilot.enabled=true;
+        let blocked=format!("merge-blocked:{id}");
+        let version=format!("unity-verifier:{id}");
+        s.db.meta_delete(&format!("merge-done:{id}")).unwrap();
+        let failure="merge-gate violations: Required executable checks: Compile failed (exit status: 1). See Compile.runner.log";
+        s.db.meta_set(&blocked, failure).unwrap();
+        s.db.meta_set(&version,"unity-verified-v5").unwrap();
+        s.recheck_legacy_verification().await.unwrap();
+        assert!(s.db.meta_get(&blocked).unwrap().is_none());
+        assert!(s.db.meta_get(&format!("merge-done:{id}")).unwrap().is_some());
+        assert!(s.main_merge_commit(&id).is_none());
+        s.db.meta_delete(&format!("merge-done:{id}")).unwrap();
+        s.db.meta_set(&blocked, failure).unwrap();
+        s.db.meta_set(&version,super::super::verification::POLICY).unwrap();
+        s.recheck_legacy_verification().await.unwrap();
+        assert_eq!(s.db.meta_get(&blocked).unwrap().as_deref(),Some(failure));
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn updated_verifier_rechecks_only_the_matching_post_repair_diagnostic() {
+        let (_dir, s, id) = fixture().await;
+        s.cfg.write().autopilot.enabled = true;
+        let blocked = format!("merge-blocked:{id}");
+        let repair = format!("merge-repair:{id}");
+        let policy = format!("unity-verifier:{id}");
+        let failure = "merged 4 branch(es) into studio/example/candidate; merge-gate violations: Required executable checks: Compile failed (exit status: 1). See Compile.runner.log";
+        s.db.meta_delete(&format!("merge-done:{id}")).unwrap();
+        s.db.meta_set(&blocked, failure).unwrap();
+        s.db.meta_set(&policy, "unity-verified-v4").unwrap();
+        let mut seed = serde_json::to_value(s.repair_view(&id).unwrap()).unwrap();
+        seed["stage"] = "remaining".into();
+        seed["at"] = 123.into();
+        assert_eq!(seed["reason"], "rules");
+        for (field, value) in [
+            ("backup", serde_json::json!("saved")),
+            ("choices", serde_json::json!(["task"])),
+            ("sideSelection", serde_json::json!(true)),
+            ("snapshot", serde_json::json!("reviewed")),
+            ("binding", serde_json::json!("older-attempt")),
+            ("validation", serde_json::json!(["manual hold"])),
+            ("futureDecision", serde_json::json!("keep")),
+        ] {
+            let mut edited = seed.clone();
+            edited[field] = value;
+            s.db.meta_set(&repair, &edited.to_string()).unwrap();
+            s.recheck_legacy_verification().await.unwrap();
+            assert_eq!(s.db.meta_get(&repair).unwrap(), Some(edited.to_string()), "{field}");
+            assert_eq!(s.db.meta_get(&blocked).unwrap().as_deref(), Some(failure));
+        }
+        s.db.meta_set(&repair, &seed.to_string()).unwrap();
+        s.db.meta_set(&policy, super::super::verification::POLICY).unwrap();
+        s.recheck_legacy_verification().await.unwrap();
+        assert_eq!(s.db.meta_get(&repair).unwrap(), Some(seed.to_string()));
+        s.db.meta_set(&policy, "unity-verified-v4").unwrap();
+        s.recheck_legacy_verification().await.unwrap();
+        assert!(s.db.meta_get(&repair).unwrap().is_none());
+        assert!(s.db.meta_get(&blocked).unwrap().is_none());
+        assert!(s.verified(&id).is_ok());
+        assert!(s.main_merge_commit(&id).is_none());
         s.shutdown().await;
     }
 
@@ -1565,7 +1759,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn desktop_review_applies_the_displayed_commit_and_can_revert() {
+    async fn desktop_review_applies_the_displayed_commit_and_can_revert() -> Result<()> {
         let (dir, s, id) = fixture().await;
         let target = s.checked_merge_target(&id).unwrap();
         s.merge_reviewed_target(&id, &target).unwrap();
@@ -1588,6 +1782,37 @@ mod tests {
         assert_eq!(repo.head().unwrap().peel_to_commit().unwrap().id(), revert);
         assert!(!dir.path().join(EXTRA).exists());
         s.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn newer_unavailable_reviews_do_not_hide_a_checked_diff() -> Result<()> {
+        let (_dir, s, id) = fixture().await;
+        let expected = encode(&s.merge_offer(&id)?)?;
+        let checked = s.db.meta_get(&format!("merge-done:{id}"))?.unwrap();
+        let pin = s.db.meta_get(&format!("phone-merge-pin:{id}"))?.unwrap();
+        let tasks = s.db.tasks(&id)?;
+        for i in 0..32 {
+            let next = s.db.create_idea(&format!("Later review {i}"), "Review", "Full-Feature", None)?;
+            s.db.set_gate(&next, GateState::Approved)?;
+            s.db.meta_set(&format!("merge-done:{next}"), &checked)?;
+            s.db.save_tasks(&next, &[tasks[0].0.clone()], None)?;
+            if i % 4 != 0 {
+                s.db.meta_set(&format!("phone-merge-pin:{next}"), &pin)?;
+            }
+            match i % 4 {
+                1 => s.db.meta_set(&format!("merge-blocked:{next}"), "hold")?,
+                2 => s.db.meta_set(&format!("mags-pause:{next}"), "1")?,
+                _ => {} // Absent pin or no matching integration branch.
+            }
+        }
+        let feed = s.phone_merges();
+        assert_eq!(feed["items"], json!([{"id":id,"body":expected}]));
+        assert_eq!(feed["local"], 32);
+        s.db.meta_set(&format!("mags-pause:{id}"), "1")?;
+        assert_eq!(s.phone_merges(), json!({"items":[],"local":33}));
+        s.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test]
@@ -1695,7 +1920,15 @@ mod tests {
         git(root,&["update-ref",&green,&verified.head])?;
         git(root,&["update-ref",&project,&verified.inputs.base])?;
         *s.cfg.write()=initial;
-        s.merge_to_main(&id)?;
+        let target = s.checked_merge_target(&id)?;
+        let mut stale_head = target.clone();
+        stale_head.head = other.trim().to_owned();
+        assert!(s.merge_reviewed_target(&id, &stale_head).is_err());
+        let mut stale_base = target.clone();
+        stale_base.base = other.trim().to_owned();
+        assert!(s.merge_reviewed_target(&id, &stale_base).is_err());
+        assert_eq!(git(root, &["rev-parse", "HEAD"])?.trim(), verified.inputs.base);
+        s.merge_reviewed_target(&id, &target)?;
         assert_eq!(git(root,&["rev-parse","HEAD^{tree}"])?.trim(),verified.tree);
         Ok(())
     }

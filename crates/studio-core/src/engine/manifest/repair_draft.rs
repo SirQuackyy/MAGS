@@ -52,7 +52,7 @@ struct Link {
     review_result: Option<String>,
 }
 
-fn draft(bp: &FeatureBlueprint, producer: &str, review: &str, finding: &str) -> Result<FeatureBlueprint> {
+pub(in crate::engine) fn draft(bp: &FeatureBlueprint, producer: &str, review: &str, finding: &str) -> Result<FeatureBlueprint> {
     ensure!(super::super::recovery::review_producer(bp, review) == Some(producer),
         "Repair must refer to the approved handoff review");
     let mut repair = bp.tasks.iter().find(|task| task.id == producer).context("Missing producer")?.clone();
@@ -75,6 +75,10 @@ fn draft(bp: &FeatureBlueprint, producer: &str, review: &str, finding: &str) -> 
     card.title = repair.title.clone();
     card.summary = "Repair the pinned producer revision and independently recheck the result.".into();
     card.assets.clear();
+    // A return delivers two tasks to the parent. The parent alone owns
+    // feature acceptance, including cases its held tasks have yet to create.
+    // Keep both task contracts intact and never allow direct publication.
+    card.test_plan.clear();
     card.activated_agents = vec![repair.role];
     if check.role != repair.role {
         card.activated_agents.push(check.role);
@@ -156,6 +160,78 @@ fn valid_cloud_receipt(value: &str) -> bool {
 }
 
 impl Studio {
+    /// Read the accepted child report for display without rewriting the original
+    /// attempt, which is part of the review and repair history.
+    pub fn adopted_task_summary(&self, parent: &str, task: &str) -> Result<Option<String>> {
+        let row = self.db.with(|c| c.query_row(
+            "SELECT a.value, r.value, p.value, d.value, t.summary
+             FROM meta a
+             LEFT JOIN meta r ON r.key='repair-adopted-v1:'||a.value
+             LEFT JOIN meta p ON p.key=r.value
+             LEFT JOIN meta d ON d.key='output-v1:'||?1||':'||?2
+             LEFT JOIN tasks t ON t.idea_id=a.value AND t.task_id=?2 AND t.status='done'
+             WHERE a.key='adopted-repair-checkout-v1:'||?1||':'||?2",
+            params![parent, task], |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?,
+                r.get::<_,String>(2)?, r.get::<_,String>(3)?, r.get::<_,String>(4)?))
+        ).optional())?;
+        let Some((child, key, raw, delivery, summary)) = row else { return Ok(None) };
+        let proof: Value = serde_json::from_str(&raw)?;
+        let delivery: Value = serde_json::from_str(&delivery)?;
+        let kind = ["producer", "review"].into_iter().find(|k| proof[*k] == task)
+            .context("Task missing from adopted repair")?;
+        anyhow::ensure!(
+            key == format!("repair-return-v1:{child}:{}", crate::phone_assets::digest(&raw))
+                && proof["parent"] == parent && proof["workflow"] == child
+                && proof["parentDeliveries"][kind] == delivery
+                && !summary.trim().is_empty() && delivery["result"] == planning::digest(&summary)?,
+            "Repair report does not match the adopted delivery"
+        );
+        Ok(Some(summary))
+    }
+
+    /// Before repair drafts separated task and feature checks, an automatic
+    /// two-task handoff contained a verbatim copy of the entire parent's plan.
+    /// Recognize that generator by reconstruction, never by scenario wording.
+    /// Explicit approvals and any independently specified checks stay literal.
+    pub(in crate::engine) fn inherited_repair_plan(
+        &self, id: &str, card: &FeatureBlueprint,
+    ) -> Result<Option<String>> {
+        if card.test_plan.is_empty() { return Ok(None); }
+        let row = self.db.idea(id)?.context("Missing repair workflow")?;
+        if row.source.as_deref() != Some("producer-repair") { return Ok(None); }
+        let approval = self.db.meta_get(&format!("repair-return-approval-v1:{id}"))?;
+        let Some(revision) = approval.as_deref().and_then(|a| a.strip_prefix("automatic:"))
+            else { return Ok(None) };
+        let raw = self.db.meta_get(&format!("repair-draft-link:{id}"))?.context("Missing repair link")?;
+        let link: Link = serde_json::from_str(&raw)?;
+        let request = self.db.meta_get(&link.request)?.context("Missing original repair request")?;
+        let evidence: Value = serde_json::from_str(&request)?;
+        let parent = self.db.idea(&link.parent)?.context("Missing parent workflow")?;
+        let bp = parent.blueprint.context("Missing parent blueprint")?;
+        let parent_plan = self.execution_plan(&link.parent)?.context("Missing parent execution plan")?;
+        let child_plan = self.execution_plan(id)?.context("Missing repair execution plan")?;
+        ensure!(
+            row.gate == GateState::Approved && parent.gate == GateState::Approved
+                && parent.source.as_deref() != Some("producer-repair")
+                && link.request == format!("review-repair-v1:{}:{}:{}", link.parent, link.review, link.commit)
+                && self.db.meta_get(&format!("repair-draft-for:{}", link.request))?.as_deref() == Some(id)
+                && link.evidence == planning::digest(&request)?
+                && evidence["producer"] == link.producer && evidence["review"] == link.review
+                && evidence["commit"] == link.commit && evidence["plan"] == parent_plan.revision
+                && planning::digest(&bp)? == parent_plan.revision
+                && revision == link.blueprint && revision == child_plan.revision
+                && child_plan.base == link.commit && planning::digest(card)? == revision,
+            "Repair scope or parent approval changed"
+        );
+        let mut legacy = draft(&bp, &link.producer, &link.review,
+            evidence["finding"].as_str().context("Missing original review finding")?)?;
+        legacy.test_plan = bp.test_plan;
+        ensure!(planning::digest(&legacy)? == revision, "Repair was not an exact generated handoff");
+        // Only an intermediate return can be awaiting downstream feature tests.
+        Ok(evidence["heldDependents"].as_object().is_some_and(|held| !held.is_empty())
+            .then_some(link.parent))
+    }
+
     pub(in crate::engine) fn report_repair_return(self: &Arc<Self>, idea: &str, adopt: bool) {
         match self.record_verified_repair_return(idea) {
             Ok(true) => {

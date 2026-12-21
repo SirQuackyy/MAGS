@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEditor.TestTools.TestRunner.Api;
@@ -22,6 +23,14 @@ namespace Studio.AgentBridge
 
     internal sealed class RunTestsJob : ICliJob
     {
+        // RunFinished and exiting Play Mode both precede teardown. Batch completion
+        // exits Unity immediately, so use the same guard as Unity's command-line
+        // runner until it has restored the settings and removed the bootstrap scene.
+        // Older test packages without this internal API retain the play-state guard.
+        static readonly MethodInfo IsRunActive = typeof(TestRunnerApi).GetMethod(
+            "IsRunActive", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic,
+            null, Type.EmptyTypes, null);
+
         public void Tick(CliJobContext job)
         {
             switch (job.Phase)
@@ -48,14 +57,15 @@ namespace Studio.AgentBridge
                 case "waiting-for-editor":
                 {
                     string failure = (string)job.State["runnerError"];
+                    JToken result = job.State["result"];
+                    if (string.IsNullOrEmpty(failure) && JUtil.IsNull(result)) return;
+                    if (IsRunActive != null && (bool)IsRunActive.Invoke(null, null)) return;
                     if (!string.IsNullOrEmpty(failure))
                     {
                         job.Fail(failure);
                         return;
                     }
-                    JToken result = job.State["result"];
-                    if (JUtil.IsNull(result)) return;
-                    if (!PlayModeHelper.IsStopped) return; // wait until the runner has left play mode
+                    if (!PlayModeHelper.IsStopped) return;
                     job.Complete(result);
                     return;
                 }

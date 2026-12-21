@@ -189,6 +189,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("agent-tool-parity.md", "Agent tool parity"),
     ("automatic-integration.md", "Automatic integration, workflow recovery and retry limits"),
     ("merge-recovery.md", "Recover a blocked merge, compare files and review agent proposals"),
+    ("storage-management.md", "Storage limits, Unity verification scratch and recovery"),
     ("devlog-video.md", "Film a workflow and watch on your phone"),
     ("SHIPPING.md", "Shipping: builds, WebGL preview, publishing, GitHub sync"),
     ("RELEASING.md", "Releasing MAGS"),

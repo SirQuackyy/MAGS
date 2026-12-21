@@ -30,17 +30,32 @@ fn marker(root: &Path) -> Result<PathBuf> {
     Ok(dir.join(hex(&key)))
 }
 pub fn request_return(root: &Path) -> Result<()> {
-    let f = marker(root)?;
-    let Ok(bytes) = std::fs::read(&f) else {
+    let marker = marker(root)?;
+    let Ok(token) = std::fs::read(&marker) else {
         return Ok(());
     };
+    record_return(&marker, &token, "drain")
+}
+
+fn request_checkpoint_return(root: &Path) -> Result<()> {
+    let marker = marker(root)?;
+    if !marker.try_exists()? {
+        return Ok(());
+    }
+    let owner = pulse(root).context("Wait for the current desktop to report its handoff checkpoint")?;
+    record_return(&marker, owner.token.as_bytes(), owner.checkpoint_request()?)
+}
+
+fn record_return(marker: &Path, token: &[u8], request: &str) -> Result<()> {
     ensure!(
-        bytes.len() == 64 && bytes.iter().all(|c| c.is_ascii_hexdigit()),
+        token.len() == 64 && token.iter().all(|c| c.is_ascii_hexdigit()),
         "Invalid service identity"
     );
-    let target=f.with_extension("drain");
-    if std::fs::read(&target).ok().as_ref()==Some(&bytes){return Ok(())}
-    lifecycle::replace(&target, &bytes)
+    let target = marker.with_extension(request);
+    if std::fs::read(&target).ok().as_deref() == Some(token) {
+        return Ok(());
+    }
+    lifecycle::replace(&target, token)
 }
 
 fn binding_hash(root: &Path) -> Result<String> {
@@ -186,10 +201,35 @@ impl Drain {
                 b.engines.get(&s.paths.root).is_some_and(|current| Arc::ptr_eq(s, &current)))
     }
     pub async fn wait(b: &Backend) -> Result<Self> {
-        Self::wait_while(b, || true)
-            .await?
-            .context("Handoff cancelled")
+        loop {
+            if let Some(guard) = Self::checkpoint(b, || true).await? {
+                return Ok(guard);
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
     }
+
+    async fn checkpoint(b: &Backend, continue_waiting: impl Fn() -> bool) -> Result<Option<Self>> {
+        let loaded = b.engines.loaded();
+        if !continue_waiting() || !loaded.iter().all(|(_, studio, _, _)| studio.checkpoint_ready()) {
+            return Ok(None);
+        }
+        let mut guard = Self(Vec::new(), false);
+        for (_, studio, _, _) in loaded {
+            if !studio.try_start_checkpoint_drain()? {
+                return Ok(None);
+            }
+            guard.0.push(studio);
+        }
+        for _ in 0..3 {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if !continue_waiting() || !guard.still_drained(b) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(guard))
+    }
+
     async fn wait_while(
         b: &Backend,
         mut continue_waiting: impl FnMut() -> bool,
@@ -435,7 +475,9 @@ pub fn command() -> Result<bool> {
     }
     let root = ProjectPaths::new(&PathBuf::from(args.next().context("Project required")?)).root;
     if action == "--mags-worker-drain" {
-        request_return(&root)?;
+        // The release CLI leaves the current Companion publisher running
+        // until its worker reaches the same quiet gate as an in-app update.
+        request_checkpoint_return(&root)?;
         return Ok(true);
     }
     let b = Backend::new()?;
@@ -476,7 +518,8 @@ pub fn command() -> Result<bool> {
     }
     let pinned = SessionHost::identity(&root);
     b.rt.block_on(preflight(&b, &root))?;
-    b.rt.block_on(probe_companion(&root))?;
+    b.rt.block_on(probe_companion(&root))
+        .context("Checking the Companion connection")?;
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     if action == "--mags-verify-activity" {
         ensure!(args.next().is_none(), "Unexpected activity argument");
@@ -553,6 +596,7 @@ pub fn command() -> Result<bool> {
         let mut announced = false;
         let started = std::time::Instant::now();
         let mut verified = started;
+        let mut limits_read = started;
         let mut publication_failed=false;
         let mut blocked=false;
         loop {
@@ -565,12 +609,19 @@ pub fn command() -> Result<bool> {
             if let Some(owner) = b.studio() {
                 b.engines.desktop_events(&owner);
             }
+            if limits_read.elapsed() >= Duration::from_secs(6) {
+                b.refresh_worker_limits();
+                limits_read = std::time::Instant::now();
+            }
             if let Some(s) = b.studio() {
-                let status = (s.running_count(), b.sessions.connected(&root), s.draining());
+                let transfer = || lifecycle::takeover_pending(&f, &token);
+                let planned = || transfer() || std::fs::read(f.with_extension("checkpoint-drain"))
+                    .ok().as_deref() == Some(token.as_bytes());
+                let status = (s.running_count(), b.sessions.connected(&root), s.draining(), planned());
                 if !announced && !publication_failed {
                     // A previous process can have left a pulse. Publish the new
                     // generation before its identity becomes eligible for return.
-                    let written=lifecycle::write_pulse(&f,&token,&binding,status.0,status.1,status.2,std::time::SystemTime::now())
+                    let written=lifecycle::write_checkpoint_pulse(&f, &token, &binding, status, std::time::SystemTime::now())
                         .and_then(|()|lifecycle::replace(&f,token.as_bytes()));
                     if written.is_err() {
                         // Never unwind a live engine because the status volume is
@@ -585,14 +636,8 @@ pub fn command() -> Result<bool> {
                     }
                 }
                 if announced && (reported != Some(status) || last_pulse.elapsed() >= Duration::from_secs(6)) {
-                    if lifecycle::write_pulse(
-                        &f,
-                        &token,
-                        &binding,
-                        status.0,
-                        status.1,
-                        status.2,
-                        std::time::SystemTime::now(),
+                    if lifecycle::write_checkpoint_pulse(
+                        &f, &token, &binding, status, std::time::SystemTime::now(),
                     )
                     .is_ok()
                     {
@@ -605,7 +650,6 @@ pub fn command() -> Result<bool> {
                     || (supervised && !lifecycle::allowed(&f, &binding, inherited))
                     || std::fs::read(f.with_extension("drain")).ok().as_deref()
                         == Some(token.as_bytes());
-                let transfer = || lifecycle::takeover_pending(&f, &token);
                 // The normal account poller pauses during drain. Only a
                 // transient outage may use a separate read-only verification.
                 let retiring = permanent();
@@ -613,7 +657,7 @@ pub fn command() -> Result<bool> {
                     verified = std::time::Instant::now();
                 }
                 let offline = pinned.is_some() && verified.elapsed() >= Duration::from_secs(120);
-                if retiring || transfer() || offline {
+                if retiring || offline {
                     let waiting = Drain::wait_while(&b, || {
                         b.rx.discard_pending();
             if let Some(owner) = b.studio() {
@@ -631,7 +675,7 @@ pub fn command() -> Result<bool> {
                             );
                             last_pulse = std::time::Instant::now();
                         }
-                        retiring || permanent() || transfer() || offline
+                        retiring || permanent() || offline
                     });
                     let drain = if offline && !retiring {
                         let reconnect = verified_reconnect(
@@ -663,6 +707,16 @@ pub fn command() -> Result<bool> {
                             if retiring {s.set_session_ready(false);}
                         }
                     }
+                } else if status.3 {
+                    match Drain::checkpoint(&b, planned).await {
+                        Ok(Some(gate)) => { gate.commit(); break; }
+                        Ok(None) => {}
+                        Err(_) if !blocked => {
+                            tracing::warn!("Planned handoff deferred. Retaining the active desktop publisher.");
+                            blocked = true;
+                        }
+                        Err(_) => {}
+                    }
                 }
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -672,6 +726,7 @@ pub fn command() -> Result<bool> {
     if std::fs::read(&f).ok().as_deref() == Some(token.as_bytes()) {
         let _ = std::fs::remove_file(&f);
         let _ = std::fs::remove_file(f.with_extension("drain"));
+        let _ = std::fs::remove_file(f.with_extension("checkpoint-drain"));
         let _ = std::fs::remove_file(f.with_extension("pulse"));
     }
     b.shutdown();
@@ -831,7 +886,7 @@ fn supervise(inherited: bool) -> Result<bool> {
         },
     )?;
     let mut children = HashMap::<PathBuf, std::process::Child>::new();
-    let mut waiting = false;
+    let mut account_error = None;
     loop {
         children.retain(|_, child| matches!(child.try_wait(), Ok(None)));
         if let Ok(cfg) = StudioConfig::load(&config) {
@@ -855,12 +910,18 @@ fn supervise(inherited: bool) -> Result<bool> {
                 return Ok(true);
             }
             let inventory=SessionHost::inventory(&roots);
-            if waiting != inventory.is_err() {
-                waiting = inventory.is_err();
-                if waiting {
-                    tracing::warn!("Runner account unavailable. Retrying silently. Sign in to MAGS on this desktop if the session has expired.");
+            let issue = inventory.as_ref().err().map(|err| {
+                if SessionHost::requires_sign_in(err) {
+                    "Saved sign-in rejected. Sign in to MAGS on this desktop to reconnect the runner."
                 } else {
-                    tracing::info!("Runner account access restored");
+                    "Runner account unavailable. Retrying automatically."
+                }
+            });
+            if account_error != issue {
+                account_error = issue;
+                match issue {
+                    Some(message) => tracing::warn!("{message}"),
+                    None => tracing::info!("Runner account access restored"),
                 }
             }
             if let Ok(eligible)=inventory {

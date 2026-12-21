@@ -139,7 +139,7 @@ impl Studio {
         let critics = bp.review_roles();
         let results = futures::future::join_all(critics.into_iter().map(|role| async move {
             self.gate.wait_open().await;
-            let permit = self.parallel.clone().acquire_owned().await?;
+            let permit = self.parallel.clone().acquire_owned().await;
             self.ensure_open_workflow(id)?;
             let spec = self.spec(
                 role,
@@ -252,7 +252,7 @@ impl Studio {
                     ),
                 )?;
                 self.gate.wait_open().await;
-                let permit = self.parallel.clone().acquire_owned().await?;
+                let permit = self.parallel.clone().acquire_owned().await;
                 if session.is_none() {
                     let spec = self.spec(
                         Role::Orchestrator,
