@@ -8,6 +8,7 @@ use studio_media::player::timeline::{Builder, Mix, Peak, Sink};
 
 #[cfg(debug_assertions)]
 mod check;
+mod output;
 pub(super) mod peaks;
 struct Revision {
     root: PathBuf,
@@ -85,6 +86,7 @@ fn prepare(
 pub(super) struct Monitor {
     pub open: bool,
     silent: bool,
+    output: output::Route,
     pub(super) solo: Option<usize>,
     mix: Option<Mix>,
     receipt: Option<Arc<Revision>>,
@@ -194,11 +196,13 @@ impl Monitor {
                         return;
                     };
                     let now = Instant::now();
-                    let play = if m.solo.is_some() {
-                        buffer.play_solo(seconds, m.silent, now)
-                    } else {
-                        buffer.play(seconds, m.silent, now)
-                    };
+                    let play = buffer.play_on(
+                        seconds,
+                        m.solo.is_some(),
+                        m.silent,
+                        m.output.selected(),
+                        now,
+                    );
                     match play {
                         Ok(sink) => {
                             m.sink = Some(sink);
@@ -390,6 +394,7 @@ impl StudioApp {
             if !w.is_window_active() {
                 #[cfg(debug_assertions)]
                 s.cutscene_ui.transport.mix.note_focus_loss(w);
+                s.cutscene_ui.transport.mix.output.dismiss();
                 s.cutscene_ui.transport.pause_voice();
                 cx.notify();
             }
@@ -397,6 +402,7 @@ impl StudioApp {
         t.mix.focus = Some(cx.on_blur(&self.focus, w, |s, _w, cx| {
             #[cfg(debug_assertions)]
             s.cutscene_ui.transport.mix.note_focus_loss(_w);
+            s.cutscene_ui.transport.mix.output.dismiss();
             s.cutscene_ui.transport.pause_voice();
             cx.notify();
         }));

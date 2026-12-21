@@ -17,12 +17,17 @@ use anyhow::Result;
 #[cfg(any(windows, target_os = "macos"))]
 fn output_sink() -> Result<rodio::MixerDeviceSink> {
     rodio::DeviceSinkBuilder::from_default_device()
-        .and_then(|builder| {
-            builder
-                .with_buffer_size(rodio::cpal::BufferSize::Default)
-                .open_sink_or_fallback()
-        })
+        .and_then(open_output)
         .map_err(|e| anyhow::anyhow!("open default audio device: {e}"))
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn open_output(
+    builder: rodio::DeviceSinkBuilder,
+) -> std::result::Result<rodio::MixerDeviceSink, rodio::DeviceSinkError> {
+    builder
+        .with_buffer_size(rodio::cpal::BufferSize::Default)
+        .open_sink_or_fallback()
 }
 
 #[cfg(any(windows, target_os = "macos"))]

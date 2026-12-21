@@ -1001,6 +1001,7 @@ impl StudioApp {
                     .when(t.draft.is_none(), |d| {
                         d.child(div().flex_1())
                             .when(!t.mix.open, |d| d.child(t.camera_button(cx)))
+                            .when_some(t.mix.output_button(cx), |d, output| d.child(output))
                             .when(!plan.audio.is_empty(), |d| d.child(t.mix_button(cx)))
                     }),
             )
@@ -1012,6 +1013,7 @@ impl StudioApp {
                     .child(board)
                     .child(details),
             )
+            .when_some(t.mix.output_options(cx), |d, options| d.child(options))
             .child(if t.mix.open {
                 t.mix.status(plan, cx)
             } else {

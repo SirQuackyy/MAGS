@@ -14,6 +14,55 @@ pub const RATE: usize = 48_000;
 const MAX_SECONDS: usize = 120;
 const PEAK_BINS: usize = 160;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutputDevice {
+    name: String,
+    #[cfg(any(windows, target_os = "macos"))]
+    id: rodio::cpal::DeviceId,
+}
+
+impl OutputDevice {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    fn open(&self) -> Result<rodio::MixerDeviceSink> {
+        use rodio::cpal::traits::HostTrait;
+
+        let device = rodio::cpal::default_host()
+            .device_by_id(&self.id)
+            .ok_or_else(|| anyhow::anyhow!("Audio output disconnected · {}", self.name))?;
+        rodio::DeviceSinkBuilder::from_device(device)
+            .and_then(super::open_output)
+            .map_err(|e| anyhow::anyhow!("Open audio output {}: {e}", self.name))
+    }
+}
+
+pub fn output_devices() -> Result<Vec<OutputDevice>> {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        use rodio::cpal::traits::{DeviceTrait, HostTrait};
+
+        let mut outputs = Vec::new();
+        for device in rodio::cpal::default_host().output_devices()? {
+            let (Ok(id), Ok(description)) = (device.id(), device.description()) else {
+                continue;
+            };
+            if !outputs.iter().any(|output: &OutputDevice| output.id == id) {
+                outputs.push(OutputDevice {
+                    id,
+                    name: description.name().to_owned(),
+                });
+            }
+        }
+        outputs.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(outputs)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    anyhow::bail!("Audio outputs require macOS or Windows")
+}
+
 /// One stereo sample before the preview gain. `frame` is zero-based at RATE.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Peak {
@@ -184,28 +233,53 @@ impl Mix {
     }
 
     pub fn play(&self, position: f64, silent: bool, now: Instant) -> Result<Sink> {
-        ensure!(position.is_finite() && position >= 0., "Invalid playhead");
-        let frame = (position * RATE as f64).round() as usize;
-        self.play_frames(frame, self.frames(), silent, now)
+        self.play_on(position, false, silent, None, now)
     }
 
     /// Audition one prepared cue on the timeline clock. Prepare the buffer
     /// with only this cue so overlapping clips never contribute to the signal.
     pub fn play_solo(&self, position: f64, silent: bool, now: Instant) -> Result<Sink> {
-        ensure!(position.is_finite() && position >= 0., "Invalid playhead");
-        let [cue] = self.ranges.as_slice() else {
-            anyhow::bail!("Expected one prepared cue");
-        };
-        let frame = (position * RATE as f64).round() as usize;
-        let start = if cue.contains(&frame) {
-            frame
-        } else {
-            cue.start
-        };
-        self.play_frames(start, cue.end, silent, now)
+        self.play_on(position, true, silent, None, now)
     }
 
-    fn play_frames(&self, frame: usize, end: usize, silent: bool, now: Instant) -> Result<Sink> {
+    pub fn play_on(
+        &self,
+        position: f64,
+        solo: bool,
+        silent: bool,
+        device: Option<&OutputDevice>,
+        now: Instant,
+    ) -> Result<Sink> {
+        ensure!(position.is_finite() && position >= 0., "Invalid playhead");
+        ensure!(
+            !silent || device.is_none(),
+            "Silent preview cannot use an audio output"
+        );
+        let frame = (position * RATE as f64).round() as usize;
+        let (start, end) = if solo {
+            let [cue] = self.ranges.as_slice() else {
+                anyhow::bail!("Expected one prepared cue");
+            };
+            let start = if cue.contains(&frame) {
+                frame
+            } else {
+                cue.start
+            };
+            (start, cue.end)
+        } else {
+            (frame, self.frames())
+        };
+        self.play_frames(start, end, silent, device, now)
+    }
+
+    fn play_frames(
+        &self,
+        frame: usize,
+        end: usize,
+        silent: bool,
+        device: Option<&OutputDevice>,
+        now: Instant,
+    ) -> Result<Sink> {
         ensure!(frame < end, "End of audio");
         let clock = Arc::new(AtomicUsize::new(frame));
         let source = Stream {
@@ -225,7 +299,10 @@ impl Mix {
         } else {
             #[cfg(any(windows, target_os = "macos"))]
             {
-                let device = super::output_sink()?;
+                let device = match device {
+                    Some(device) => device.open()?,
+                    None => super::output_sink()?,
+                };
                 let player = rodio::Player::connect_new(device.mixer());
                 player.append(source);
                 Output::Device {
@@ -234,7 +311,10 @@ impl Mix {
                 }
             }
             #[cfg(not(any(windows, target_os = "macos")))]
-            anyhow::bail!("Voice playback requires macOS or Windows")
+            {
+                let _ = device;
+                anyhow::bail!("Voice playback requires macOS or Windows")
+            }
         };
         Ok(Sink { output, clock, end })
     }
