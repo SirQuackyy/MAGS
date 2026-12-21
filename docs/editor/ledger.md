@@ -4404,3 +4404,11 @@ Product `cfd6cf618b108021798dd416bac0a3fd0e4ccd65`. Narrative now runs the compi
 - Retired 120,197,792 bytes from the previous inactive signed lab executable after matching its hash. The previous receipts and images remain available. See `pass100/ink-story-p389/retired-p388-binary.json`.
 - Passed 1,165 locked offline desktop tests and 396 GPUI paint cases in both shells. See `pass100/ink-story-p389/{verified-desktop-tests.log,paint.log}`.
 - Coverage remains 131 of 175 groups. The next local step is to show the exact recording, speaker and line together while scrubbing a saved take. The project’s actual subtitle renderer still needs a separate typography check.
+
+### Scrub a saved voice take beside Scene · P390
+
+Product `a33ff642fa40f83b305a60d8f092d7c1fb731edb`. Find voice takes can open the exact scanned recording in the docked Review panel with the speaker, stable line ID, saved line text and available recording provenance. The clip clock and waveform use the reviewed recording. The displayed source line is context for the take.
+
+- Unity 6000.5.10f1 arm64 independently read the disposable mono recording as 29,630 samples at 22,050 Hz, or 1.34376419 seconds. The sample was created with the Mac's local Samantha voice without a provider job. Signed macOS input opened Narrative, scanned that take, showed matched provenance and clicked the waveform at 0.70 seconds. Loop playback displayed its running clock and Pause beside the live Scene. The fixture returned to the same Unity Editor and clean scene, with all 905 project hashes unchanged and zero Console errors. Audibility on a physical output device and speaker alignment with runtime subtitle cues still require verification.
+- See `pass100/speaker-timing-p390/{source.sha,payload.json,build.log,unity-audio-readback.json,native.log,native-verified.json,preview-voice-timing.png,preview-voice-scrub.png,preview-voice-playing.png}`. Retired the previous inactive signed executable after matching its digest, retaining its receipts and images. See `retired-p389-binary.json` (119,976,256 bytes).
+- Coverage remains 131 of 175 verified groups. Next measure actual font names and rendered line counts for the selected Canvas text in the exact Unity capture.

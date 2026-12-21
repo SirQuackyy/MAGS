@@ -92,6 +92,12 @@ into your project. The Audio & Sound agent's `voice_lines_generate` does the sam
 staging folder and submits the clips for Tier-2 review. A clip is regenerated only when the
 text, voice or model changed (hash in the sidecar); at most 300 lines per run.
 
+**Find voice takes** scans the selected story for saved project recordings. **Preview voice
+take** puts the speaker, line ID and line text above that exact recording's waveform beside
+Scene. The provenance label reports whether the saved take matched the line when scanned.
+Click the waveform to move the listening cue or use Play, Stop and Loop test. The clip clock
+shows recording time. Runtime subtitle cues use the project's own timing.
+
 ### Subtitles
 
 **Sync subtitles** (or `dialogue_lines {syncSubtitles:true}`) writes every line with an id
