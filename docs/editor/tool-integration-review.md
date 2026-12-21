@@ -360,7 +360,7 @@ Start from search term or project topic. Keep ranked passages and sources in vie
 
 #### Narrative · `narrative`
 
-Open Narrative beside Scene and choose the story by its project-relative path. Browse branches and references from the selected transcript and use Story start to return to the root. The map reads the script. Compare measured French uGUI and TextMeshPro overflow in Localization Visual QA beside Scene, then switch the same report to UI Toolkit. Executing Ink conditions, checking typography against the project’s subtitle layout and previewing speaker timing remain open.
+Open Narrative beside Scene and choose the story by its project-relative path. Browse branches and references from the selected transcript and use Story start to return to the root. The map reads the script. Compare measured French uGUI and TextMeshPro overflow in Localization Visual QA beside Scene, then switch the same report to UI Toolkit. Play Ink story runs the compiled Unity asset in memory and shows the resulting text, tags and choices. Signed macOS input verified both outcomes and restart beside Scene. Checking typography against the project’s subtitle layout and previewing speaker timing remain open.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|

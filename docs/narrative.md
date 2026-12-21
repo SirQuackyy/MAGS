@@ -7,8 +7,8 @@ Two studio panels and four MCP tools help with story-heavy games:
 | **Narrative** tab | ink dialogue lints, knot graph, line ids, character bibles, subtitles, voice lines, "Write dialogue…" | `Assets/_Project/Narrative/**/*.ink`, `Design/characters/*.md` |
 | **Progression** tab | quest / area / item / ability graph, soft-lock and reachability analysis, critical path, ability-gate order | `Design/progression.toml` |
 
-Nothing here needs the Unity Editor except **Sync subtitles** (string tables) and the
-optional ScriptableObject quest import.
+**Ink playthrough**, **Sync subtitles** and the optional ScriptableObject quest import
+use the Unity Editor. The branch map, transcript and dialogue lints work offline.
 
 ## ink
 
@@ -30,6 +30,17 @@ Conventions the tools rely on:
   never changed; choices and gathers that divert are listed for a manual id.
 * The id is the shared key: the voice clip is `<id>.wav`, the subtitle is the `Dialogue`
   string-table entry `<id>`.
+
+### Play through an imported story
+
+Open Narrative beside Scene, select the main Ink file and choose **Play Ink story**.
+Read the current passage and tags, then choose a branch or use **Continue** when available.
+**Restart story** clears the preview’s variables and begins a fresh run.
+
+Playthrough uses the compiled Ink asset in the attached Unity Editor. It requires the
+project’s Ink Unity Integration package and runs in memory with no game callback bindings.
+A changed import invalidates the current run. Restart after importing changes or losing
+the connection. The static branch map remains available when Unity is disconnected.
 
 ### Lints (`dialogue_check`)
 
