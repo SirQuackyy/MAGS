@@ -588,12 +588,15 @@ namespace Studio.AgentBridge
                 float lw = Mathf.Max(1f, rt.rect.width), lh = Mathf.Max(1f, rt.rect.height);
                 float kx = sx / lw, ky = sy / lh;
                 bool isTmp = c.GetType().FullName != "UnityEngine.UI.Text";
+                object layout = L10nCaptureCommand.Prop(c, isTmp ? "textInfo" : "cachedTextGenerator");
+                object lines = isTmp
+                    ? TmpLayoutField(layout, "lineCount")
+                    : L10nCaptureCommand.Prop(layout, "lineCount");
+                bool elided = isTmp && HasRenderedEllipsis(c, layout);
                 float pw = Convert.ToSingle(L10nCaptureCommand.Prop(c, "preferredWidth") ?? 0f);
                 float ph = Convert.ToSingle(L10nCaptureCommand.Prop(c, "preferredHeight") ?? 0f);
                 bool wrap = isTmp ? TmpWraps(c) : Equals(L10nCaptureCommand.Prop(c, "horizontalOverflow")?.ToString(), "Wrap");
                 object font = L10nCaptureCommand.Prop(c, "font");
-                bool overflowing = isTmp && L10nCaptureCommand.Prop(c, "isTextOverflowing") is bool ov && ov;
-                string overflowMode = isTmp ? L10nCaptureCommand.Prop(c, "overflowMode")?.ToString() : null;
                 var e = new JObject
                 {
                     ["screen"] = screen,
@@ -605,20 +608,42 @@ namespace Studio.AgentBridge
                     ["content"] = new JArray(Math.Round(sx, 1), Math.Round(sy, 1)),
                     ["preferred"] = new JArray(Math.Round(pw * kx, 1), Math.Round(ph * ky, 1)),
                     ["wrap"] = wrap,
-                    ["elided"] = overflowing && overflowMode == "Ellipsis",
+                    ["elided"] = elided,
                     ["font"] = font is UnityEngine.Object fo && fo != null ? fo.name : "",
                     ["missing"] = L10nCaptureCommand.MissingGlyphs(font, text),
                 };
-                object layout = L10nCaptureCommand.Prop(c, isTmp ? "textInfo" : "cachedTextGenerator");
-                object lines = isTmp
-                    ? layout?.GetType().GetField("lineCount", BindingFlags.Public | BindingFlags.Instance)?.GetValue(layout)
-                    : L10nCaptureCommand.Prop(layout, "lineCount");
                 if (lines is int lineCount && lineCount > 0)
                     e["renderedLines"] = lineCount;
                 if (isTmp) e["rtlSupport"] = L10nCaptureCommand.Prop(c, "isRightToLeftText") is bool rtl && rtl;
                 if (s_sceneSources != null && s_sceneSources.TryGetValue(c, out string src)) e["sourceText"] = src;
                 elements.Add(e);
             }
+        }
+
+        static object TmpLayoutField(object owner, string name)
+        {
+            return owner?.GetType().GetField(name, BindingFlags.Public | BindingFlags.Instance)?.GetValue(owner);
+        }
+
+        static bool HasRenderedEllipsis(Component text, object layout)
+        {
+            // TMP can insert a horizontal ellipsis without setting isTextOverflowing.
+            // Check the generated text before querying its preferred measurements.
+            if (!Equals(L10nCaptureCommand.Prop(text, "overflowMode")?.ToString(), "Ellipsis")
+                || !(L10nCaptureCommand.Prop(text, "isTextTruncated") is bool truncated) || !truncated
+                || !(TmpLayoutField(layout, "characterInfo") is Array characters)
+                || !(TmpLayoutField(layout, "characterCount") is int count))
+                return false;
+
+            // With a box too narrow for even the ellipsis, TMP truncates to an empty
+            // result. Skip terminators and spaces and require a visible ellipsis.
+            for (int index = Math.Min(count, characters.Length) - 1; index >= 0; index--)
+            {
+                object glyph = characters.GetValue(index);
+                if (TmpLayoutField(glyph, "isVisible") is bool visible && visible)
+                    return TmpLayoutField(glyph, "character") is char character && character == '\u2026';
+            }
+            return false;
         }
 
         static Dictionary<Component, string> s_sceneSources;
