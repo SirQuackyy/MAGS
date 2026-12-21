@@ -2,7 +2,7 @@
 
 **14–20 December 2026 · engine-redesign · local development**
 
-The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 132 locally verified and 43 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
+The approved backlog has **28 milestones**. All 28 have evidence. M01 has completed the local connection checks. Its failure cases use a synthetic peer. Cross-platform acceptance remains open. The 28 milestone sections below contain 133 locally verified and 42 open action groups. The page, profession and output sections cross-reference the same work from different perspectives. A partial milestone can have a single tested component or a working local flow. The count describes coverage only.
 
 The reference is the graphite and cobalt design. Keep Studio as the default layout inside the flagged editor and preserve the current shell until parity. Place the user’s current work in the center. Put navigation and inputs on the left, properties and decisions on the right, and related files, diagnostics or timing underneath. Use the same project, selection and revision when moving between them.
 
@@ -12,13 +12,13 @@ The table counts each action group once. A group can need several platform or de
 
 | Area | Milestones | Verified | Open | Coverage |
 | --- | --- | ---: | ---: | ---: |
-| Asset review, tools, Project and Timeline | M12, M14, M15, M16 | 49 of 57 | 8 | 86% |
+| Asset review, tools, Project and Timeline | M12, M14, M15, M16 | 50 of 57 | 7 | 88% |
 | Home, workflows, Merge and Quick Edit | M10, M11, M13 | 14 of 17 | 3 | 82% |
 | Workspace, conflicts, cloud and Companion | M17, M18, M19, M20, M21 | 19 of 26 | 7 | 73% |
 | Baseline, Unity connection, Scene transport and Play | M00, M01, M02, M03, M04 | 9 of 15 | 6 | 60% |
 | Editor state, layouts, authoring, keyboard and QA | M05, M05K, M06, M07, M08, M08K, M09, M09K | 32 of 46 | 14 | 70% |
 | Build Profiles, acceptance and rollout | M22, M23, M24 | 9 of 14 | 5 | 64% |
-| **Total** | **28 milestones** | **132 of 175** | **43** | **75.4%** |
+| **Total** | **28 milestones** | **133 of 175** | **42** | **76.0%** |
 
 ## Phone and desktop
 
@@ -856,7 +856,7 @@ The exact linked sun was reviewed with an existing intensity override, a separat
 - [x] Check a linked and unlinked marker on its first observed crossing. Verify the receipt after returning to Edit Mode without issuing a second test.
 The first source-length trim now preserves the artist clip while changing the Timeline clip. A separate Unity Timeline 1.8.13 fixture passed 125 EditMode cases with 56 scene rows and 186 protected files. The GPUI camera-cue fixture passed 14 observations including frame navigation without moving the selected key and discarding the local draft. See pass100/animation125/verified.json and pass100/frames-y.log.
 
-- [ ] Verify audible playback and bidirectional editing of supported tracks. Keep unsupported clips intact and preserve Codex history.
+- [x] Verify audible playback and bidirectional editing of supported tracks. Keep unsupported clips intact and preserve Codex history. See [P400](ledger.md#verify-both-saved-voice-stems-in-actual-unity-timeline-playmode--p400) and [P401](ledger.md#verify-cutscenes-stale-review-and-codex-history--p401).
 - [x] Open the selected output device with its supported buffer, advance a silent mix, change gains, stop and reopen it. Verify Space, pause, resume and release on focus change in GPUI.
 - [x] Check the mix with audible stems, changed files, alternate bindings and a physical output device. P160 verified play and resume on the Mac’s built-in CoreAudio output, Space pause and hold, focus loss without auto-resume, and same-size same-mtime source invalidation. See `pass100/story-voice-device-p160/verified.json`. P161 added Solo cue beside Scene and verified that the exact saved cue plays when a different clip is unavailable. Native Space replay began at 2.534 s, stopped at 6.534 s, and refused playback after a same-size, same-mtime source replacement. See `pass100/story-solo-p161/verified.json`. P162 replayed Shift+V on the signed Mac app, held the playhead under palette focus, and refused stale audio. See `pass100/story-solo-p161/remap/verified.json`. P399 measured both stems on the selected virtual output, verified the physical built-in route separately, and confirmed that changing devices pauses the audition without changing the default output. See [P399](ledger.md#choose-and-verify-a-cutscenes-audition-output--p399). Physical listening and other operating systems remain untested.
 
