@@ -179,9 +179,16 @@ namespace Studio.AgentBridge
                         JObject row = EditorInspector.Property(field);
                         // A collection summary can describe its size but cannot establish value equality.
                         string kind = (string)row["kind"];
-                        bool comparable = kind is "bool" or "int" or "float" or "enum" or
-                            "vector2" or "vector3" or "vector4" or "color";
+                        bool comparable = (kind is "bool" or "int" or "float" or "enum" or
+                            "vector2" or "vector3" or "vector4" or "color" or "string") ||
+                            field.propertyType == SerializedPropertyType.Hash128;
                         var value = row["value"];
+                        if (kind == "string" && value?.Type == JTokenType.String)
+                        {
+                            // Quotes distinguish empty text from an absent value.
+                            // Escape controls so multi-line text fits in the comparison row.
+                            value = new JValue(Newtonsoft.Json.JsonConvert.ToString((string)value));
+                        }
                         if (kind == "enum" && value?.Type == JTokenType.Integer)
                         {
                             // Include the serialized choice index so duplicate display names
@@ -193,8 +200,9 @@ namespace Studio.AgentBridge
                             value.Type == JTokenType.String ? (string)value :
                             value.ToString(Newtonsoft.Json.Formatting.None);
                         bool shortened = display.Length > 160;
+                        int end = shortened && char.IsHighSurrogate(display[159]) ? 159 : 160;
                         values.Add(new JObject {
-                            ["value"] = shortened ? display.Substring(0, 160) + "…" : display,
+                            ["value"] = shortened ? display.Substring(0, end) + "…" : display,
                             ["comparable"] = comparable && !shortened && value != null && value.Type != JTokenType.Null,
                             ["override"] = field.prefabOverride
                         });

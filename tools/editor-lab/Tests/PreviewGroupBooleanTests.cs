@@ -285,4 +285,28 @@ public sealed class PreviewGroupBooleanTests
         Reject(request);
     }
 
+    [UnityTest]
+    public IEnumerator FieldComparisonDistinguishesEmptyAndMultilineText()
+    {
+        first.AddComponent<TextMesh>().text = "";
+        second.AddComponent<TextMesh>().text = "North\nPier";
+        foreach (var item in Updates(4)) yield return item;
+
+        var request = Request(typeof(TextMesh), "unused", false);
+        request["stage"] = "compare";
+        request["assembly"] = typeof(TextMesh).Assembly.GetName().Name;
+        request["page"] = 0;
+        request.Remove("value");
+        request.Remove("field");
+
+        var result = Run(request);
+        var values = result["fields"].Single(row => (string)row["path"] == "m_Text")["values"];
+        for (int i = 0; i < 2; ++i)
+        {
+            Assert.That((bool)values[i]["comparable"]);
+            Assert.That((string)values[i]["value"], Is.EqualTo(
+                (string)request["expected"][i] == Id(first) ? "\"\"" : "\"North\\nPier\""));
+        }
+    }
+
 }
