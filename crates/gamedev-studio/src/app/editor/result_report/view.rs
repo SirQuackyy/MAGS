@@ -101,6 +101,7 @@ impl Document {
             )
             .when(self.path.is_empty() && fields, |d| {
                 d.children(self.shader.as_ref().map(shader::ShaderCheck::view))
+                    .children(self.mesh_audit.as_ref().map(mesh_audit::MeshAudit::view))
             })
             .child(controls);
         if let Some(text) = &self.json {

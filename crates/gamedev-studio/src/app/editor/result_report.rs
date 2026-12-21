@@ -6,6 +6,7 @@ use std::sync::{Arc, Weak};
 
 #[cfg(test)]
 mod tests;
+mod mesh_audit;
 mod shader;
 mod view;
 
@@ -340,6 +341,7 @@ impl Painted {
 pub(in crate::app) struct Document {
     tree: Value,
     shader: Option<shader::ShaderCheck>,
+    mesh_audit: Option<mesh_audit::MeshAudit>,
     path: Vec<usize>,
     page: usize,
     json: Option<Vec<String>>,
@@ -402,12 +404,16 @@ impl Document {
         let shader = (tool == Some("shader_check"))
             .then(|| shader::ShaderCheck::read(&tree))
             .flatten();
+        let mesh_audit = (tool == Some("mesh_budget_and_rig_auditor"))
+            .then(|| mesh_audit::MeshAudit::read(&tree))
+            .flatten();
         let mut hidden = 0;
         let mut remaining = MAX_NODES;
         sanitize(&mut tree, mode, false, 0, &mut remaining, &mut hidden)?;
         Ok(Self {
             tree,
             shader,
+            mesh_audit,
             path: vec![],
             page: 0,
             json: None,
