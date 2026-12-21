@@ -32,6 +32,21 @@ fn readiness_summary_is_scoped_to_managed_doctor_results() {
 }
 
 #[test]
+fn starter_kit_summary_is_scoped_to_managed_catalog_results() {
+    let value = json!({"kits": studio_core::system_kits::list(None)});
+    let encoded = value.to_string();
+    assert!(local(value).system_kits.is_none());
+    assert!(Document::history(&encoded, Some("doctor_quick"))
+        .unwrap()
+        .system_kits
+        .is_none());
+    assert!(Document::history(&encoded, Some("system_kits_list"))
+        .unwrap()
+        .system_kits
+        .is_some());
+}
+
+#[test]
 fn minified_and_nested_results_allow_reaching_the_final_partial_page_and_return() {
     let entries: Vec<_> = (0..43).map(|i| json!({"score":i,"active":i==42})).collect();
     let mut doc = local(json!({"entries":entries}));

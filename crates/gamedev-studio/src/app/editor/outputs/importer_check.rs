@@ -252,49 +252,61 @@ fn imported_budget(report: &evidence::Report, limit: u64) -> Div {
         )
 }
 
+fn linked_texture_text(side: Option<&evidence::Measurement>, name: &str) -> String {
+    let Some(side) = side else {
+        return "No prior model".into();
+    };
+    if !side.resources.contains_key(name) {
+        return "Not a linked resource".into();
+    }
+    let Some(texture) = side.properties["linkedTextures"].get(name) else {
+        return "Not measured".into();
+    };
+    match (
+        texture["type"].as_str(),
+        texture["width"].as_u64(),
+        texture["height"].as_u64(),
+        texture["bound"].as_bool(),
+    ) {
+        (Some("Texture2D"), Some(width), Some(height), Some(bound)) if width > 0 && height > 0 => {
+            let state = if bound { "Bound" } else { "Unbound" };
+            format!("{width} × {height} · {state}")
+        }
+        (Some("Cubemap"), _, _, _) => "Cubemap".into(),
+        _ => "Unavailable".into(),
+    }
+}
+
 fn linked_imports(report: &evidence::Report) -> Option<Div> {
-    let current = report
-        .current
-        .as_ref()
-        .and_then(|side| side.properties["linkedTextures"].as_object());
-    let proposed = report.proposed.properties["linkedTextures"].as_object();
+    let current = report.current.as_ref();
+    let proposed = Some(&report.proposed);
     let names: std::collections::BTreeSet<_> = [current, proposed]
         .into_iter()
         .flatten()
+        .filter_map(|side| side.properties["linkedTextures"].as_object())
         .flat_map(|textures| textures.keys())
         .collect();
     if names.is_empty() {
         return None;
     }
-    let side = |texture: Option<&Value>| {
-        let text = match texture {
-            Some(value) if value["type"] == "Texture2D" => format!(
-                "{} × {} · {}",
-                value["width"],
-                value["height"],
-                if value["bound"] == true {
-                    "Bound"
-                } else {
-                    "Unbound"
-                }
-            ),
-            Some(value) if value["type"] == "Cubemap" => "Cubemap".to_owned(),
-            Some(_) => "Unavailable".to_owned(),
-            None => "—".to_owned(),
-        };
-        div().flex_1().min_w_0().text_xs().child(text)
+    let side = |title: &'static str, model: Option<&evidence::Measurement>, name: &str| {
+        col()
+            .flex_1()
+            .min_w_0()
+            .child(label(title).text_xs())
+            .child(div().text_xs().child(linked_texture_text(model, name)))
     };
     Some(
         col()
-            .gap_1()
+            .gap_2()
             .child(label("Linked texture import").text_xs())
             .children(names.into_iter().map(|name| {
                 col().child(label(name.clone()).text_xs().truncate()).child(
                     row()
                         .items_start()
                         .gap_2()
-                        .child(side(current.and_then(|items| items.get(name))))
-                        .child(side(proposed.and_then(|items| items.get(name)))),
+                        .child(side("Current", current, name))
+                        .child(side("Proposed", proposed, name)),
                 )
             })),
     )
@@ -658,6 +670,44 @@ mod tests {
             ["Proposed: RGBA_DXT5_UNorm"]
         );
         assert!(texture_formats(None, None).is_empty());
+    }
+
+    #[test]
+    fn linked_texture_labels_distinguish_absence_from_old_or_incomplete_evidence() {
+        let recorded = evidence::Measurement {
+            properties: json!({"linkedTextures": {
+                "Shared.png": {"type":"Texture2D", "width":512, "height":128, "bound":true},
+                "Unused.png": {"type":"Texture2D", "width":64, "height":32, "bound":false},
+                "Broken.png": {"type":"Texture2D", "width":16, "height":16}
+            }}),
+            metadata_sha256: String::new(),
+            copied_metadata: false,
+            resources: ["Shared.png", "Unused.png", "Broken.png", "Legacy.png"]
+                .into_iter()
+                .map(|name| (name.into(), String::new()))
+                .collect(),
+        };
+        assert_eq!(
+            linked_texture_text(Some(&recorded), "Shared.png"),
+            "512 × 128 · Bound"
+        );
+        assert_eq!(
+            linked_texture_text(Some(&recorded), "Unused.png"),
+            "64 × 32 · Unbound"
+        );
+        assert_eq!(
+            linked_texture_text(Some(&recorded), "Broken.png"),
+            "Unavailable"
+        );
+        assert_eq!(
+            linked_texture_text(Some(&recorded), "Renamed.png"),
+            "Not a linked resource"
+        );
+        assert_eq!(
+            linked_texture_text(Some(&recorded), "Legacy.png"),
+            "Not measured"
+        );
+        assert_eq!(linked_texture_text(None, "Shared.png"), "No prior model");
     }
 
     #[test]
