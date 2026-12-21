@@ -106,6 +106,7 @@ impl Document {
                     .children(self.system_kits.as_ref().map(system_kits::KitList::view))
                     .children(self.usage.as_ref().map(usage::SavedUsage::view))
                     .children(self.jam_schedule.as_ref().map(jam_schedule::SavedSchedule::view))
+                    .children(self.backlog.as_ref().map(backlog::SavedBacklog::view))
             })
             .child(controls);
         if let Some(text) = &self.json {

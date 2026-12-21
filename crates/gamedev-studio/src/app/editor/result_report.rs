@@ -6,6 +6,7 @@ use std::sync::{Arc, Weak};
 
 #[cfg(test)]
 mod tests;
+mod backlog;
 mod jam_schedule;
 mod mesh_audit;
 mod readiness;
@@ -350,6 +351,7 @@ pub(in crate::app) struct Document {
     system_kits: Option<system_kits::KitList>,
     usage: Option<usage::SavedUsage>,
     jam_schedule: Option<jam_schedule::SavedSchedule>,
+    backlog: Option<backlog::SavedBacklog>,
     path: Vec<usize>,
     page: usize,
     json: Option<Vec<String>>,
@@ -427,6 +429,9 @@ impl Document {
         let jam_schedule = (tool == Some("jam_status"))
             .then(|| jam_schedule::SavedSchedule::read(&tree))
             .flatten();
+        let backlog = (tool == Some("backlog"))
+            .then(|| backlog::SavedBacklog::read(&tree))
+            .flatten();
         let mut hidden = 0;
         let mut remaining = MAX_NODES;
         sanitize(&mut tree, mode, false, 0, &mut remaining, &mut hidden)?;
@@ -438,6 +443,7 @@ impl Document {
             system_kits,
             usage,
             jam_schedule,
+            backlog,
             path: vec![],
             page: 0,
             json: None,
