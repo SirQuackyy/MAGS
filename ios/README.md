@@ -1,8 +1,18 @@
 # MAGS for iPhone and iPad
 
-Use **Sign in** or **Create account** in Companion, then select or create a project. No pairing file is required. See [account setup](../docs/aws-accounts.md) and [computers, workflow graphs and output](../docs/cloud-sync.md) for build 70.
+## Companion 1.0 · build 137
 
-Sign in directly on each device. Open **Computers** to see your account’s desktops and their availability.
+Use this checkout to build Companion in Xcode. Source, shared level generators and
+the host tool inventory are bundled in the repository. Installing on an iPhone or
+iPad requires Apple signing and provisioning. The 1.0 release includes the Companion
+source.
+
+Offline graybox and route playtesting can run on the device. The project's hosted
+AWS deployment is being retired. Account sign-in, synced files, remote tool jobs
+and desktop merge review require a compatible running service. For a self-managed
+deployment, see the [account setup](../docs/aws-accounts.md) and the [sync protocol
+and workspace guide](../docs/cloud-sync.md). Sign in separately on each device and
+open **Computers** to check the availability of connected desktops.
 
 ## Historical release notes
 

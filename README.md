@@ -38,7 +38,7 @@ MAGS is a local-first game studio for Unity. The desktop app connects to your Un
 **MAGS stands for _Multi Agent Game Studio_.** It's a native desktop app for Windows, macOS
 and Linux that turns your Codex subscription into a small game-dev crew for **Unity**.
 
-The [iPhone and iPad companion](ios/README.md) can generate and playtest levels offline. With a connected account and project, you can follow desktop and hosted runs, inspect task and merge checks, and send supported review and recovery actions. Merge approval requires a current, shareable review. GitHub provides Xcode source and a Simulator app. Installing on a physical device requires Apple signing.
+The [iPhone and iPad companion](ios/README.md) can generate and playtest levels offline. With a connected account and project, you can follow desktop and hosted runs, inspect task and merge checks, and send supported review and recovery actions. Merge approval requires a current, shareable review. The 1.0 checkout includes build 137 and its shared build inputs. Installing on a physical device requires Apple signing and provisioning. The Companion guide also links to historical Simulator downloads.
 
 You describe what you want — *"add a double jump with dust puffs and a sound"* — and a team of
 specialist AI agents plans it, writes the C#, makes the art and audio, tests it in your open
@@ -304,9 +304,12 @@ The illustrations above show the workflow. The [editor test ledger](docs/editor/
 
 ## 🚀 Quick start
 
-**Download** the desktop archives and their `SHA256SUMS` from [GitHub Releases](https://github.com/SirQuackyy/MAGS/releases)
-(`gamedev-studio-windows-x64.zip`, `gamedev-studio-macos-arm64.zip` with `MAGS.app` inside,
-`gamedev-studio-linux-x64.tar.gz`), or **build from source**:
+**Download** a desktop archive and its `SHA256SUMS` from [GitHub Releases](https://github.com/SirQuackyy/MAGS/releases).
+Check the release notes for the platforms available for that version. The 1.0 Windows
+installer was withheld after the Windows CI suite failed. The source includes the Windows
+build instructions below.
+
+**Build from source** with the helper for your platform.
 
 ```powershell
 # Windows 10/11 — installs prerequisites, builds, adds shortcuts, launches
