@@ -4376,3 +4376,11 @@ Product `51af37c36b37a4b4291bc8d8a5dc0539c6b896b4`. The Localization context pan
 - Passed 1,163 locked offline desktop tests and 396 GPUI paint checks across both shells. The project layout was seeded in disposable preferences to test the two panes and the persisted tab, so this run does not establish cross-dock pointer dragging. No golden test or capture was launched.
 - Signed executable SHA-256 `5eab9fd01f50f1eda1692a94342331975876fbbb12c0f8a9b8cabac8b6683560`. See `pass100/localization-dock-p386/{verified.json,retained-input.log,retained-preview-ocr.tsv,preview-pier.png,preview-market.png,preview-pier-360.png,desktop-tests.log,paint.log,payload.json,retired-p385-binary.json}`. Retired a 120,147,840-byte inactive P385 test executable and kept its evidence.
 - Coverage remains 131 of 175 groups. Next verify that the attached camera resumes automatically after a new Unity-backed QA run.
+
+### Recover Scene after Unity Visual QA · P387
+
+Product `5f3be2a6d5b0294b00c49ab70245703685e99f51`. A successful Visual QA capture can trigger one read-only reconnect to its original attached Editor. The captured project, Editor process and accepted connection must still match. Pending saves and gestures defer to the existing manual recovery controls.
+
+- Signed Mac pointer input started one attached Unity capture. Scene kept its previous frame during the capture and showed a fresh frame with Visual QA still open after Unity returned to Edit Mode. Verified one new report containing eight PNGs, all 498 input hashes unchanged, the same Unity process and zero Console errors. No Retry click was sent. The recovered frame was sampled after capture, so the evidence does not measure reconnect latency.
+- Passed 1,164 locked offline desktop tests and all 396 GPUI paint cases in both shells. See `pass100/localization-reconnect-p387/{payload.json,recovery-verified.json,native-unity-run.json,native-capture-console.json,preview-before.png,preview-recovered.png,desktop-tests.log,paint.log}`.
+- Coverage remains 131 of 175 verified groups. Live uGUI and TextMeshPro screenshots and review at the actual Game view size remain open.
