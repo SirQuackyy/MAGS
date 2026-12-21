@@ -529,9 +529,9 @@ namespace Studio.AgentBridge
                     throw new CliException("Final Game frame capture requires Unity 6 or newer. Text measurements are available.");
 #endif
                 }
-#if UNITY_6000_0_OR_NEWER
                 case "capture":
                 {
+#if UNITY_6000_0_OR_NEWER
                     SceneCapture capture = s_sceneCapture;
                     if (!capture.Complete && EditorApplication.timeSinceStartup < capture.Deadline) return;
                     if (capture.FirstElement < 0)
@@ -561,8 +561,10 @@ namespace Studio.AgentBridge
                     Cleanup();
                     job.State["next"] = JUtil.Int(job.State["next"], 0) + 1;
                     return;
-                }
+#else
+                    throw new CliException("Final Game frame capture requires Unity 6 or newer.");
 #endif
+                }
             }
         }
 
