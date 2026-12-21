@@ -559,6 +559,8 @@ namespace Studio.AgentBridge
                     throw new CliException("Animation clip inspection requires the attached desktop.");
                 if (req.Command=="cutscene_animator" && (req.Role!="studio" || exitOnComplete))
                     throw new CliException("Animator cue lookup requires the attached desktop.");
+                if (req.Command=="editor_ink_preview" && (req.Role!="studio" || exitOnComplete))
+                    throw new CliException("Ink story playback requires the attached desktop.");
                 if (req.Command=="forge_preflight" && (req.Role!="studio" || !exitOnComplete))
                     throw new CliException("Forge preflight requires a dedicated desktop scratch import.");
                 if (req.Command=="editor_objects" && (string)req.Args["action"]=="saveAs" &&

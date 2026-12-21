@@ -14,6 +14,7 @@ use studio_core::narrative::voice::{self, VoicePlan};
 use studio_core::narrative::{self, characters, NarrativeReport};
 
 mod line_ids;
+mod playback;
 #[cfg(debug_assertions)]
 mod replay;
 mod takes;
@@ -24,6 +25,7 @@ pub struct NarrativeUi {
     #[cfg(debug_assertions)]
     replay_started: bool,
     voice_take: takes::State,
+    playback: playback::State,
     report: Option<NarrativeReport>,
     loaded: bool,
     scanning: bool,
@@ -136,6 +138,7 @@ impl StudioApp {
                     let next = previous.and_then(|story| {
                         report.stories.iter().position(|s| s.main_file == story.main_file)
                     });
+                    if next.is_none() { ui.playback = Default::default(); }
                     ui.story = next.unwrap_or_default();
                     let node = next.and(ui.selected.take()).filter(|node| {
                         report.graphs.get(ui.story).is_some_and(|g| g.nodes.iter().any(|n| n.id == *node))
@@ -315,6 +318,7 @@ impl StudioApp {
                     .tab_index(0)
                     .on_click(cx.listener(move |app, _, _, cx| {
                         let ui = &mut app.narrative_ui;
+                        if ui.story != i { ui.playback = Default::default(); }
                         ui.story = i;
                         ui.selected = ui.report.as_ref()
                             .and_then(|r| r.graphs.get(i))
@@ -325,6 +329,9 @@ impl StudioApp {
                         cx.notify();
                     }))
             })));
+        }
+        if let Some(story) = story.filter(|_| self.editor_visible()) {
+            root = root.child(self.ink_preview(&story.main_file, cx));
         }
         if let (Some(story), Some(graph), Some(sel)) = (story, graph, selected.as_deref()) {
             let start = graph.nodes.first().map(|n| n.id.clone()).filter(|id| id != sel);
@@ -338,7 +345,7 @@ impl StudioApp {
             root = root
                 .child(div().text_xs().text_color(rgb(MUTED)).child(story.main_file.clone()))
                 .child(div().text_xs().text_color(rgb(ACCENT)).child(format!("{sel} · {line_count} script lines")))
-                .child(div().text_xs().text_color(rgb(MUTED)).child("Read-only branch map · Ink logic is not executed"))
+                .child(div().text_xs().text_color(rgb(MUTED)).child("Static script branch map"))
                 .when_some(selected_finding.as_ref().filter(|f| f.subject == sel), |d, finding| {
                     let exact_line = lines.clone().find(|line| {
                         finding.file.as_deref() == Some(line.file.as_str()) && finding.line == Some(line.line)
@@ -423,6 +430,7 @@ impl StudioApp {
                     }
                     let Some(story) = finding_story(report, &finding) else { return };
                     app.select_dialogue_node(finding.subject.clone());
+                    if app.narrative_ui.story != story { app.narrative_ui.playback = Default::default(); }
                     app.narrative_ui.story = story;
                     app.narrative_ui.selected_finding = Some(finding.clone());
                     if let Some(anchor) = app.nav.sections.anchor("Dialogue graph") {

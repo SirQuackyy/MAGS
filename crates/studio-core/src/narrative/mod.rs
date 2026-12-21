@@ -20,6 +20,7 @@ pub mod check;
 pub mod graph;
 pub mod ink;
 pub mod lines;
+pub mod playback;
 pub mod reviewed_ids;
 pub mod voice;
 

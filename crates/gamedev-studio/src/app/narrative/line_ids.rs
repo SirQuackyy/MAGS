@@ -34,6 +34,7 @@ impl StudioApp {
             ui.status = None;
             ui.generating = false;
             ui.voice_take = Default::default();
+            ui.playback = Default::default();
             self.narrative_ui.ids = State {
                 owner,
                 ..Default::default()
