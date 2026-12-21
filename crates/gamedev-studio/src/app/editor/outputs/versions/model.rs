@@ -19,10 +19,13 @@ fn link_labels(
             linked.insert(name.clone(), "Linked by Current");
         }
     }
-    for name in proposed.keys() {
+    for (name, proposed_file) in proposed {
         let label = match current {
-            Some(current) if current.contains_key(name) => "Linked by both versions",
-            Some(_) => "Linked by Proposed",
+            Some(current) => match current.get(name) {
+                Some(before) if before == proposed_file => "Linked by both · same content",
+                Some(_) => "Linked by both · content changed",
+                None => "Linked by Proposed",
+            },
             None => "Linked by Proposed · Current unverified",
         };
         linked.insert(name.clone(), label);
@@ -138,10 +141,17 @@ pub(super) fn prepare(
             active,
         ) {
             Ok(before) if old != &main.proposed || before.linked != new.linked => {
-                let linked = !new.linked.is_empty() || !before.linked.is_empty();
-                if linked {
+                if !new.linked.is_empty() || !before.linked.is_empty() {
+                    let shared = before.linked.iter().filter_map(|(name, original)| {
+                        new.linked.get(name).map(|proposed| original == proposed)
+                    });
+                    let (unchanged, replaced) = shared.fold((0, 0), |(unchanged, replaced), same| {
+                        if same { (unchanged + 1, replaced) } else { (unchanged, replaced + 1) }
+                    });
+                    let current_only = before.linked.len() - unchanged - replaced;
+                    let proposed_only = new.linked.len() - unchanged - replaced;
                     note = Some(format!(
-                        "Model + linked files · {} → {}\n{} → {} linked · each side verified",
+                        "Model + linked files · {} → {}\n{} → {} linked · each side verified\n{unchanged} unchanged · {replaced} changed · {current_only} Current only · {proposed_only} Proposed only",
                         size(before.bytes),
                         size(new.bytes),
                         before.linked.len(),

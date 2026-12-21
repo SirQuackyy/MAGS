@@ -72,7 +72,8 @@ fn same_document_with_different_buffers_previews_both_measured_shapes() {
     assert!(media.note.as_ref().unwrap().contains("1 → 1 linked"));
     let pair = media.pair.as_ref().unwrap();
     assert!(pair.linked_only);
-    assert_eq!(media.link_label("arch data.bin"), Some("Linked by both versions"));
+    assert!(media.note.as_ref().unwrap().contains("0 unchanged · 1 changed · 0 Current only · 0 Proposed only"));
+    assert_eq!(media.link_label("arch data.bin"), Some("Linked by both · content changed"));
     assert_eq!(media.link_label("unreviewed.png"), None);
     let path = pair.path(false).to_owned();
     fs::write(l.item.root.join("Staged/arch data.bin"), vec![0; 36]).unwrap();
@@ -84,6 +85,19 @@ fn same_document_with_different_buffers_previews_both_measured_shapes() {
     assert!(l.media().proposed().is_none());
     drop(media);
     assert!(!path.exists());
+}
+
+#[test]
+fn identical_linked_bytes_keep_the_shared_label_without_a_comparison() {
+    let mut l = lab("arch%20data.bin");
+    fs::copy(
+        l.item.root.join("Assets/arch data.bin"),
+        l.item.root.join("Staged/arch data.bin"),
+    ).unwrap();
+    l.rows[1].proposed = l.rows[1].current.clone().unwrap();
+    let media = l.media();
+    assert!(media.pair.is_none());
+    assert_eq!(media.link_label("arch data.bin"), Some("Linked by both · same content"));
 }
 
 #[test]
