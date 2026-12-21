@@ -10,6 +10,8 @@ P208 regenerated all eight roles’ tool lists in a disposable profile. All 191 
 
 P263 rechecked the 191 callable tools separately from 66 searchable destinations. P265–P266 verified exact asset selection and preview replacement beside Scene while preserving the originating panel. See [search and preview evidence](ledger.md#search-project-assets-without-blocking-the-palette--p263).
 
+P414 reconciled all 191 named rows in this review against the current desktop routes and checked-in role inventory. Each tool has one review row and a primary route. A separate read-only tools/list run on the existing local MCP executable reproduced the role, input and form inventories byte for byte. The four catalog verifier tests passed. Per-tool action and result coverage remains a separate check. See `pass100/group-text-native-p414/{tool-audit.json,inventory.log}`.
+
 P230 repeated the compiled inventory check for all eight roles, covering 444 grants and the original 66 destinations. P232 executed six network-disabled direct calls across Terrain, Accessibility, Model Audit and Localization with input hashes preserved. The audit continues to track preview navigation and direct execution independently. See [P232](ledger.md#run-four-specialist-tools-directly-with-codex-offline--p232).
 
 P210–P211 added [review guidance for each tool](../../crates/gamedev-studio/src/app/editor/tool-review.tsv). The palette checks IDs, names, aliases and destinations first. If those find no tool, it looks for words in the guides. Selecting a match opens its original panel. The Inspector gives a specific check for its output. The same guidance is available from the paired dock, favorites and recent tool tips. Nothing in a guide supplies evidence of execution or changes a role grant.

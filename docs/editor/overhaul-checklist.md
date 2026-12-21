@@ -369,6 +369,9 @@ Two same-named prefab lights can be reviewed together. A live nine-click replay 
 The Inspector now shows exact Hash128 values and edits eligible top-level script hash fields. Native input rejected an invalid value, applied a valid hash to the selected object, and used Unity's Undo, Redo and Save through MAGS. Reopening the disposable scene retained the same object and digest. See pass100/inspector-hash-p17/verified.json. Existing managed-reference fields are browsable in read-only mode. Native GPUI followed two references to the same value and stopped at an ancestor cycle. See pass100/inspector-managed-p18/verified.json.
 
 - [ ] Match the Unity Inspector across installed components and custom scripts. Verify ordered component and field pages, missing scripts, enable, edit, reset, add, remove, dependency checks, prefab overrides, multi-object editing, native drawers and one Undo per action. Preserve a labeled Unity handoff when a drawer cannot run in GPUI.
+
+The signed macOS Inspector used native input to compare the exact empty and multiline TextMesh values against an attached Unity 6000.5.10f1 arm64 Editor. The bridge independently confirmed both members and an unchanged scene. Scene stayed docked with streaming disabled for this check. A separate simulated bridge replay omitted the action when comparison support was absent. See [P414](ledger.md#verify-mixed-textmesh-values-in-the-native-inspector--p414).
+
 - [x] Cancel four real attached Move tokens before pointer release with V, Shift+V, Ctrl+Shift and Cmd+Shift. Recheck the original pose, revision, stream, scene and metadata.
 - [x] In separate GPUI and Unity tests, confirm one reviewed Hierarchy leaf and restore the exact saved item with one Editor Undo. Keep Project asset deletion disabled.
 - [x] Query the actual Unity camera for the lantern and board corners, deck surface and a sky miss at 1280 × 720 and 960 × 540. Require the same world coordinates, a single cancellation and no changes.
@@ -1176,7 +1179,7 @@ The old shell is retained. The isolated desktop passed the locked, role, Metal, 
 
 ## Design review across all 16 approved screens
 
-The observed state is distinguished from the proposed interaction and the remaining acceptance test. The demo game, example statuses and PDF navigation footer are excluded from the application.
+The recovered PDF was compared against archived macOS recordings for all 16 pages in [P309](ledger.md#compare-all-16-approved-editor-states-with-archived-mac-evidence--p309). That comparison spans multiple revisions. The same-build native acceptance remains open. The demo game, example statuses and PDF navigation footer are excluded from the application.
 
 ### 01 · Home · M10 · M17
 
@@ -1201,7 +1204,7 @@ The observed state is distinguished from the proposed interaction and the remain
 
 **Reference**  Target look, task owners, dependencies, acceptance criteria and review.
 
-**Current evidence**  Existing gate routing is retained. The new versioned approval surface still needs a complete rehearsal.
+**Current evidence**  Native macOS input submitted North Pier through the production router, revised its exact constraint next to Scene and reopened that revision after restart. SQLite had one pending idea and no tasks before explicit approval. The same disposable workflow subsequently passed native approval and ordered QA with a scripted provider. Multi-route rehearsal with the live provider remains open. See [P320](ledger.md#revise-and-reopen-a-real-desktop-blueprint--p320).
 
 - [ ] Lead with what changes, what stays untouched and which revision agents see. Put critique beside the affected task. Show changes since the prior draft and a concise list alternative to the graph.
 - [ ] Revise one constraint without losing notes. Both the new version and the invalidated old approval must be obvious to a keyboard-only reviewer.
@@ -1210,7 +1213,7 @@ The observed state is distinguished from the proposed interaction and the remain
 
 **Reference**  Work queue, DAG, activity and role-specific deliverable.
 
-**Current evidence**  A native fixture followed the same task through 19 table and graph states, including missing input, a local two-parent merge, refusal of a stale selection, QA ordering and return to its thread. Live dispatch, account limits, provider retries and restart recovery still need a combined run.
+**Current evidence**  A native fixture followed the same task through 19 table and graph states. P320 verified the same North Pier workflow across ordered role worktrees, stale merge refusal and cold History recovery. Separate Core runs exercised scoped Code Only and Asset Only delivery, with QA waiting for the seeded staged asset decision. The scheduler, Git and SQLite were local and provider responses were scripted. Live account limits, provider retries and all routes in a single native run stay open. See [P413](ledger.md#inspect-recorded-token-usage-beside-scene-and-repeat-local-workflow-journeys--p413).
 
 - [ ] Keep Graph, Timeline and Changes synchronized to one task. Show owner, input revision, blocking dependency, last receipt and one safe next action. Open artifacts without leaving the task.
 - [ ] Test failure, pause, restart and one eligible retry. Offer a readable list and preserve the selected task after recovery.
@@ -1284,7 +1287,7 @@ The observed state is distinguished from the proposed interaction and the remain
 
 **Reference**  Shot thumbnails, large monitor, Inspector, tracks, waveforms and playhead.
 
-**Current evidence**  Desktop checks placed and retimed camera keys, rejected collisions, preserved artist-authored content and exercised Undo. Local Unity tests covered Director playback, a 400 ms Cinemachine overlap and optional Animator links. Audible playback and full bidirectional track editing remain open.
+**Current evidence**  Desktop checks placed and retimed camera keys, rejected collisions, preserved artist-authored content and exercised Undo. Local Unity tests covered Director playback, a 400 ms Cinemachine overlap and optional Animator links. The local CoreAudio virtual route measured both exact audition tones. Actual Unity Timeline PlayMode verified the saved stems. Signed input exercised stale cue recovery and draft Undo/Redo beside Scene. Physical acoustic playback and full bidirectional track editing remain open. See [P399](ledger.md#choose-and-verify-a-cutscenes-audition-output--p399) and [P401](ledger.md#verify-cutscenes-stale-review-and-codex-history--p401).
 
 - [ ] Use one playhead for shots, camera, animation, dialogue, audio and signals. Let users scrub a waveform to an exact event. Distinguish an editable source from rendered output and Codex history.
 - [ ] Round-trip a timed cue through Unity. Exercise frame stepping, keyboard trim, mixed-rate clips and unsupported tracks without changing them.
@@ -1311,7 +1314,7 @@ The observed state is distinguished from the proposed interaction and the remain
 
 **Reference**  Preset thumbnails, dock targets, density, scale and restoration.
 
-**Current evidence**  A held drag lost pane focus while the pointer was over a valid drop edge. Refocusing and releasing at the old edge left the saved layout unchanged. Four subsequent drops and a fresh process restored Lighting below Scene. Native checks also cover keyboard tab order, layout Undo, named restore and stale backup refusal. Arbitrary placement and physical mixed-DPI recovery remain open.
+**Current evidence**  A held drag lost pane focus while the pointer was over a valid drop edge. Refocusing and releasing at the old edge left the saved layout unchanged. Four subsequent drops and a fresh process restored Lighting below Scene. Signed input moved Physics FX into a fifth dock beside Scene, cold-restored it, folded the dock at 780 points and restored all five tabs after widening. The saved layout and fixture files matched. Native checks also cover keyboard tab order, layout Undo, named restore and stale backup refusal. Physical monitor loss and mixed-DPI recovery remain open. See [P361](ledger.md#split-a-fifth-dock-beside-scene-and-restore-narrow-layouts--p361).
 
 - [ ] Add live drop previews, a keyboard Move Panel menu and a one-step restore. Provide optional task layouts using the same panels. Remember zoom, scroll, pin, draft and focus for each project.
 - [ ] Move each panel without a mouse. Unplug a display, change scaling, corrupt a layout and restore the last valid version without losing a draft.
