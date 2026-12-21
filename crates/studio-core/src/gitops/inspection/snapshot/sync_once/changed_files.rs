@@ -218,7 +218,7 @@ fn open(root: &Path, relative: &Path) -> io::Result<File> {
         options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
     }
     let file = options.open(&path)?;
-    if path.canonicalize()? != path {
+    if path.canonicalize()? != root.canonicalize()?.join(relative) {
         return Err(io::Error::other("Path changed"));
     }
     Ok(file)

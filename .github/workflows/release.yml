@@ -79,6 +79,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Test
         shell: bash
+        env:
+          GIT_AUTHOR_NAME: MAGS Test
+          GIT_AUTHOR_EMAIL: mags-test@example.invalid
+          GIT_COMMITTER_NAME: MAGS Test
+          GIT_COMMITTER_EMAIL: mags-test@example.invalid
         run: |
           set -o pipefail
           cargo test --locked --workspace --no-fail-fast 2>&1 | tee test.log || { python tools/ci/annotate_cargo.py test.log; exit 1; }
@@ -181,6 +186,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Test
         shell: bash
+        env:
+          GIT_AUTHOR_NAME: MAGS Test
+          GIT_AUTHOR_EMAIL: mags-test@example.invalid
+          GIT_COMMITTER_NAME: MAGS Test
+          GIT_COMMITTER_EMAIL: mags-test@example.invalid
         run: |
           set -o pipefail
           cargo test --locked --workspace --no-fail-fast 2>&1 | tee test.log || { python3 tools/ci/annotate_cargo.py test.log; exit 1; }
@@ -280,6 +290,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Test
         shell: bash
+        env:
+          GIT_AUTHOR_NAME: MAGS Test
+          GIT_AUTHOR_EMAIL: mags-test@example.invalid
+          GIT_COMMITTER_NAME: MAGS Test
+          GIT_COMMITTER_EMAIL: mags-test@example.invalid
         run: |
           set -o pipefail
           cargo test --locked --workspace --no-fail-fast --features gamedev-studio/linux-desktop 2>&1 | tee test.log || { python3 tools/ci/annotate_cargo.py test.log; exit 1; }

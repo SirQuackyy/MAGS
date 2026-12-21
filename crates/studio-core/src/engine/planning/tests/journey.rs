@@ -130,7 +130,7 @@ async fn scoped_routes_keep_their_blueprints_and_rejections_separate() {
 
 async fn scoped_routes() {
     let (dir, studio) = fixture().await;
-    let root = dir.path().canonicalize().unwrap();
+    let root = crate::guard::dunce_canonical(dir.path());
     crate::unity_meta::ensure_meta_files(&root).unwrap();
     worktree::commit_all(&root, "Save existing Unity metadata").unwrap();
     {
@@ -410,7 +410,7 @@ async fn code_only_delivers_the_reviewed_commit_without_an_asset_lane() {
         const FIX: &str = "public static class SaveManager { public static string SlotName(string value) => value ?? \"Slot 2\"; }\n";
 
         let (dir, studio) = fixture().await;
-        let root = dir.path().canonicalize().unwrap();
+        let root = crate::guard::dunce_canonical(dir.path());
         crate::unity_meta::ensure_meta_files(&root).unwrap();
         worktree::commit_all(&root, "Save existing Unity metadata").unwrap();
         {
@@ -518,7 +518,7 @@ async fn ideation_saves_only_completed_turns_in_the_active_project() {
 
 async fn ideation_journey() {
     let (dir, studio) = fixture().await;
-    let root = dir.path().canonicalize().unwrap();
+    let root = crate::guard::dunce_canonical(dir.path());
     let cfg = studio.cfg.read().clone();
     let (client, mut fake) = pair();
     studio.inject_server(client).await;
@@ -572,7 +572,7 @@ async fn ideation_finishes_after_switch_without_loading_into_the_new_project() {
         let (engines, _, events) = Engines::for_desktop();
         let [pier, foundry] = [init_repo(), init_repo()];
         let [pier_root, foundry_root] =
-            [&pier, &foundry].map(|dir| dir.path().canonicalize().unwrap());
+            [&pier, &foundry].map(|dir| crate::guard::dunce_canonical(dir.path()));
         let open = |root: PathBuf| {
             move |tx| async move {
                 let mut cfg = StudioConfig::default();
@@ -726,7 +726,7 @@ async fn north_pier_request_revision_qa_merge_and_recovery() {
 
 async fn exercise() {
     let (dir, studio, events) = fixture_with_events().await;
-    let root = dir.path().canonicalize().unwrap();
+    let root = crate::guard::dunce_canonical(dir.path());
     // A saved Unity checkout already has metadata for existing assets. Seed the
     // fixture's metadata before approval to keep it out of role deliveries.
     crate::unity_meta::ensure_meta_files(&root).unwrap();

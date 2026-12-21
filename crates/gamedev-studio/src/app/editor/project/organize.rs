@@ -50,9 +50,7 @@ fn destination(from: &Path, raw: &str) -> Result<PathBuf> {
     let dest = Path::new("Assets").join(name);
     ensure!(
         settings::allowed(&dest)
-            && !dest
-                .to_string_lossy()
-                .eq_ignore_ascii_case(&from.to_string_lossy()),
+            && !wire(&dest).eq_ignore_ascii_case(&wire(from)),
         "Choose a different name or folder."
     );
     ensure!(

@@ -118,7 +118,10 @@ fn source(root: &Path) -> Option<Source> {
 // Only hash the validated artifact itself. For standalone Windows/Linux
 // players this deliberately excludes arbitrary sibling files in the folder.
 fn footprint(output: &Path, limit: u64) -> Result<Footprint> {
-    ensure!(output.canonicalize()? == output);
+    let canonical = output.canonicalize()?;
+    ensure!(crate::guard::normalize_canonical_path(canonical.clone())
+        == crate::guard::normalize_canonical_path(output.to_owned()));
+    let output = canonical.as_path();
     let mut files = Vec::new();
     let mut bytes = 0u64;
     for (i, entry) in walkdir::WalkDir::new(output)

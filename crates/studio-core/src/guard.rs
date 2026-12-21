@@ -88,7 +88,12 @@ pub fn resolve_in_root(root: &Path, input: &str) -> Result<(PathBuf, String), Pa
 /// `canonicalize` without the `\\?\` prefix on Windows, falling back to the
 /// input when the path does not exist.
 pub fn dunce_canonical(p: &Path) -> PathBuf {
-    std::fs::canonicalize(p).map(normalize_canonical_path).unwrap_or_else(|_| p.to_owned())
+    canonical_local_path(p).unwrap_or_else(|_| p.to_owned())
+}
+
+/// Canonical path with a normalized Windows drive prefix, preserving resolution errors.
+pub fn canonical_local_path(path: &Path) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(path).map(normalize_canonical_path)
 }
 
 pub(crate) fn normalize_canonical_path(path: PathBuf) -> PathBuf {
