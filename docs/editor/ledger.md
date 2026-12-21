@@ -4430,3 +4430,11 @@ Product `2ba3f3536068d01b434dc94a13d4e6ff38204525`. Visual QA reads the TextMesh
 
 - The exact bridge source compiled in the attached Unity 6000.5.10f1 arm64 Editor. Captures verified the two normal locales, a one-line French subtitle with a generated ellipsis, and a one-line authored ellipsis without truncation. All 917 checked files matched before and after the capture, Unity returned to the same clean scene and the Console stayed clear. The same attached Test Framework passed two EditMode and two PlayMode cases with zero Console errors.
 - See `pass100/canvas-ellipsis-p392/{verified.json,capture.json,captured-fr-long.png,captured-fr-literal.png,console.json,framework.log,EditMode-framework.json,PlayMode-framework.json,framework-console.json}`. The signed desktop review in P391 used its earlier package. This P392 receipt covers the Unity package and returned metric. Coverage remains 131 of 175 groups.
+
+### Review, reopen and restore the shared build scene list · P393
+
+The signed Mac desktop from `1b718355bcad513b576437abd9cebd470d0a99e2` with bridge `2ba3f3536068d01b434dc94a13d4e6ff38204525` exercised the shared scene list in the attached Unity 6000.5.10f1 arm64 Editor. Build Profiles displayed the exact disabled asset and its place in the resulting build order, canceled the first review without changes, then included it after explicit confirmation. Live Scene stayed visible.
+
+- Independent Unity reads showed the same three ordered GUIDs with only the reviewed slot changed. Unity wrote its settings on clean exit. A new attached Editor reported the expected included scene and build index. Native input then reviewed and excluded the same scene. A second clean exit restored the exact original settings bytes.
+- All 916 unrelated project files matched and the Unity Console had zero errors at each checkpoint. No player build started. A disposable quit callback lost its registration after domain reload. The first exit was separately scoped to the verified Editor and did not repeat either inclusion write.
+- See `pass100/build-inclusion-p393/{verified.json,native.log,restore.log,restart.json,closed-restored.json,preview-include-review.png,preview-included.png,preview-exclude-review.png,preview-restored.png}`. Coverage remains 131 of 175 groups. Editable custom profiles, configured runners and distribution remain open.

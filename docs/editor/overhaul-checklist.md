@@ -1048,9 +1048,9 @@ A local native WebGL fixture checked the exact Git revision and manifest, then r
 
 A native Build history replay matched a disposable Git revision and synthetic SQLite WebGL artifact record. Replacing the manifest invalidated the visible receipt. It did not publish or sign a build.
 
-Build scene inclusion carries the selected scene GUID and the current order stamp. The simulated stale request was rejected. The normal run stopped on an inactive or clipped control, before acceptance. A live attached inclusion change and restoration are still due.
+Build scene inclusion carries the selected scene GUID and the current order stamp. The simulated stale request was rejected. The first native run stopped before acceptance. P393 verified native review, cancel, inclusion, clean restart and reversal in attached Unity, with the original settings bytes restored. See [P393](ledger.md#review-reopen-and-restore-the-shared-build-scene-list--p393).
 
-The managed inclusion exercise recorded the requested change, stale and wrong-GUID refusals and restoration. The final on-disk hash differed after quitting Unity, so startup persistence remains unresolved in this run. Do not repeat either write.
+The managed inclusion exercise recorded the requested change, stale and wrong-GUID refusals and restoration. The final on-disk hash differed after quitting Unity, so that run could only verify session state. P393 used a separate fixture replay and verified shared scene-list persistence across a clean restart.
 
 Build artifact inspection checked a synthetic historical receipt against a local checkout, detected replacement and verified restoration. No Build, Run or Publish action was issued.
 
@@ -1294,7 +1294,7 @@ The observed state is distinguished from the proposed interaction and the remain
 
 **Reference**  Platform, architecture, scene order, signing state, history and preflight.
 
-**Current evidence**  Build Profiles shows target, scene inclusion, support and signing. Native fixtures followed the active scene across pages and inspected changes in output size and file count. A changed artifact hid the comparison. The local macOS development build and independent Run showed the first rendered scene. Distribution signing and publication remain open.
+**Current evidence**  Build Profiles shows target, scene inclusion, support and signing. Native fixtures followed the active scene across pages and inspected changes in output size and file count. A changed artifact hid the comparison. The local macOS development build and independent Run showed the first rendered scene. Native inclusion review and reversal preserved order and GUIDs through a clean Unity restart. Distribution signing and publication remain open.
 
 - [ ] Show a single target summary and the first actionable blocker. Jump directly to missing module, license, scene or signing details. Keep build artifacts linked to their exact revision.
 - [ ] Build to a temporary folder. Separate Build, Build and Run, and Publish. Verify release actions cannot be triggered through a default selection.
