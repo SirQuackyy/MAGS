@@ -93,7 +93,7 @@ pub struct Report {
 }
 
 fn fingerprint(item: &ReviewItem, plan: &ImportPlan) -> Result<String> {
-    Ok(forge::digest(&serde_json::to_vec(&(
+    let identity = (
         item.id,
         item.revision,
         item.created_ms,
@@ -103,7 +103,13 @@ fn fingerprint(item: &ReviewItem, plan: &ImportPlan) -> Result<String> {
         plan.base(),
         &plan.files,
         &plan.retained_metadata,
-    ))?))
+    );
+    let encoded = if plan.current_model_links().is_empty() {
+        serde_json::to_vec(&identity)?
+    } else {
+        serde_json::to_vec(&(identity, plan.current_model_links(), &plan.current_model_importers))?
+    };
+    Ok(forge::digest(&encoded))
 }
 
 fn read_exact(root: &Path, rel: &Path, hash: &str, limit: u64) -> Result<Vec<u8>> {
@@ -229,18 +235,32 @@ fn collect_side(
             let mut matches = plan.files.iter().enumerate().filter(|(_, change)| {
                 change.proposed.name == name && Path::new(&change.destination) == target
             });
-            let (index, _) = matches
-                .next()
-                .with_context(|| format!("Missing reviewed linked file: {name}"))?;
-            ensure!(
-                matches.next().is_none(),
-                "Ambiguous reviewed linked file: {name}"
-            );
-            resources.insert(
-                name.to_owned(),
-                read_side(item, plan, index, current, &mut remaining)?,
-            );
-            if let Some(importer) = metadata(item, plan, index, current)? {
+            let (linked, importer) = if let Some((index, _)) = matches.next() {
+                ensure!(matches.next().is_none(), "Ambiguous reviewed linked file: {name}");
+                (
+                    read_side(item, plan, index, current, &mut remaining)?,
+                    metadata(item, plan, index, current)?,
+                )
+            } else {
+                ensure!(current, "Missing reviewed linked file: {name}");
+                let file = plan.current_model_links().get(name)
+                    .with_context(|| format!("Missing reviewed Current file: {name}"))?;
+                remaining = remaining.checked_sub(file.bytes)
+                    .context("Each Unity comparison side must fit within 16 MiB")?;
+                let data = read_exact(&item.worktree, &target, &file.sha256, file.bytes)?;
+                ensure!(data.len() as u64 == file.bytes, ReviewChanged);
+                let importer = plan.current_model_importers.get(name).map(|file| {
+                    let path = target.with_file_name(&file.name);
+                    let bytes = read_exact(&item.worktree, &path, &file.sha256, MAX_METADATA)?;
+                    ensure!(bytes.len() as u64 == file.bytes, ReviewChanged);
+                    Ok::<_, anyhow::Error>(bytes)
+                }).transpose()?.filter(|bytes| {
+                    !target.to_str().is_some_and(|path| crate::unity_meta::is_generated_file_meta(path, bytes))
+                });
+                (data, importer)
+            };
+            resources.insert(name.to_owned(), linked);
+            if let Some(importer) = importer {
                 remaining = remaining
                     .checked_sub(importer.len() as u64)
                     .context("Each Unity comparison side must fit within 16 MiB")?;

@@ -335,3 +335,52 @@ fn identical_models_bind_distinct_linked_sets_and_metadata() -> Result<()> {
     assert!(read(&db, &row, &plan)?.is_some());
     Ok(())
 }
+
+#[test]
+fn renamed_current_texture_keeps_its_own_importer_and_invalidates_stale_receipts() -> Result<()> {
+    let repo = crate::worktree::tests::init_repo();
+    let root = repo.path().canonicalize()?;
+    let db = Db::open_in_memory()?;
+    let current = root.join(IMPORTED_MODEL);
+    let staged = root.join(MODEL);
+    fs::create_dir_all(current.parent().unwrap())?;
+    fs::create_dir_all(staged.parent().unwrap())?;
+    let old = "OldLantern.png";
+    let new = "NewLantern.png";
+    let write_model = |path: &Path, resource: &str| -> Result<()> {
+        fs::write(path, json!({"asset":{"version":"2.0"},"images":[{"uri":resource}]}).to_string())?;
+        fs::write(path.with_file_name(resource), resource)?;
+        Ok(())
+    };
+    write_model(&current, old)?;
+    write_model(&staged, new)?;
+    let old_meta = current.with_file_name("OldLantern.png.meta");
+    fs::write(&old_meta, b"old texture importer")?;
+    let row = db.review_item(db.insert_review_item(
+        "fixture", Some("lantern"), AssetKind::Model, Role::Modeling3d, &root, MODEL,
+        &json!({}), true, "", &[], &sha256_file(&staged)?,
+    )?)?.unwrap();
+    let plan = import_plan(&row)?;
+    assert!(plan.files.iter().all(|file| file.proposed.name != old));
+    let snapshot = prepare(&db, &row, &plan)?;
+    let left = snapshot.current.as_ref().unwrap();
+    assert_eq!(left.resources[old], old.as_bytes());
+    assert_eq!(left.resources["OldLantern.png.meta"], b"old texture importer");
+    assert_eq!(snapshot.proposed.resources[new], new.as_bytes());
+    assert_eq!(left.resources.len(), 2);
+    assert_eq!(snapshot.proposed.resources.len(), 1);
+
+    let left_reply = model_reply(left, 1.);
+    let right_reply = model_reply(&snapshot.proposed, 2.);
+    record(&db, &row, &plan, &snapshot, Some(&left_reply), &right_reply)?;
+    assert!(read(&db, &row, &plan)?.is_some());
+
+    fs::write(&old_meta, b"new texture importer")?;
+    let refreshed = import_plan(&row)?;
+    assert!(read(&db, &row, &refreshed)?.is_none());
+    assert!(snapshot.verify_current(&db, &row, &plan).is_err());
+    assert!(accept_compared(&db, row.id, &plan).is_err());
+    assert_eq!(fs::read(old_meta)?, b"new texture importer");
+    assert_eq!(db.review_item(row.id)?.unwrap().status, ReviewStatus::Pending);
+    Ok(())
+}

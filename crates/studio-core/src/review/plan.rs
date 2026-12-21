@@ -1,13 +1,16 @@
 //! Read-only snapshot for a human import decision. The current version lives
 //! in the role worktree, which can differ from the main project or HEAD.
 use super::*;
+use std::collections::BTreeMap;
+use std::io::Read;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportPlan {
     pub files: Vec<ImportChange>,
     pub recovery: Option<Recovery>,
     // Read-only resources referenced by the Current model and absent from the submission.
-    current_model_links: std::collections::BTreeMap<String, IncludedFile>,
+    current_model_links: BTreeMap<String, IncludedFile>,
+    pub(super) current_model_importers: BTreeMap<String, IncludedFile>,
     id: i64,
     revision: i64,
     worktree: PathBuf,
@@ -54,7 +57,7 @@ impl ImportPlan {
         }
     }
 
-    pub fn current_model_links(&self) -> &std::collections::BTreeMap<String, IncludedFile> {
+    pub fn current_model_links(&self) -> &BTreeMap<String, IncludedFile> {
         &self.current_model_links
     }
 
@@ -116,19 +119,48 @@ fn current_file(root: &Path, relative: &str, name: &str) -> Result<Option<Includ
     }))
 }
 
-/// Record paths named by Current, independently of the files the importer
-/// will touch. A missing or unsupported preview leaves the old import flow
-/// available. A recorded preview dependency takes part in the plan equality
-/// check when the user accepts, but never becomes an import operation.
+fn bounded_current_file(
+    root: &Path,
+    destination: &str,
+    name: &str,
+    remaining: &mut u64,
+) -> Result<Option<IncludedFile>> {
+    let Some((path, bytes)) = current_path(root, destination)? else {
+        return Ok(None);
+    };
+    *remaining = remaining.checked_sub(bytes).context("Current model resources exceed 128 MiB")?;
+    let mut input = std::fs::File::open(path)?.take(bytes + 1);
+    let mut digest = sha2::Sha256::new();
+    let mut buf = [0; 65536];
+    let mut read = 0u64;
+    loop {
+        let count = input.read(&mut buf)?;
+        if count == 0 {
+            break;
+        }
+        read += count as u64;
+        digest.update(&buf[..count]);
+    }
+    anyhow::ensure!(read == bytes, "Current resource changed");
+    let sha256 = digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(Some(IncludedFile { name: name.to_owned(), bytes, sha256 }))
+}
+
+/// Capture the old model's dependencies for inspection. Comparison requires
+/// exact bytes, including existing importer settings, until the user decides.
+#[derive(Default)]
+struct CurrentModelResources {
+    links: BTreeMap<String, IncludedFile>,
+    importers: BTreeMap<String, IncludedFile>,
+}
+
 fn current_model_links(
     root: &Path,
     primary: &ImportChange,
     files: &[ImportChange],
-) -> Result<std::collections::BTreeMap<String, IncludedFile>> {
-    use std::io::Read;
-
-    let mut links = std::collections::BTreeMap::new();
-    let Some(current) = &primary.current else { return Ok(links) };
+) -> Result<CurrentModelResources> {
+    let mut resources = CurrentModelResources::default();
+    let Some(current) = &primary.current else { return Ok(resources) };
     let mut remaining = (128_u64 * 1024 * 1024).checked_sub(current.bytes)
         .context("Current model is too large")?;
     let (model, length) = current_path(root, &primary.destination)?.context("Current model missing")?;
@@ -140,29 +172,20 @@ fn current_model_links(
         if files.iter().any(|file| file.destination == destination) {
             continue;
         }
+        let folded = destination.to_lowercase();
         anyhow::ensure!(
-            files.iter().all(|file| !file.destination.eq_ignore_ascii_case(&destination)),
+            files.iter().all(|file| file.destination.to_lowercase() != folded),
             "Ambiguous current resource name"
         );
-        let (path, bytes) = current_path(root, &destination)?.context("Current resource missing")?;
-        remaining = remaining.checked_sub(bytes).context("Current model resources exceed 128 MiB")?;
-        let mut input = std::fs::File::open(path)?.take(bytes + 1);
-        let mut digest = sha2::Sha256::new();
-        let mut buf = [0; 65536];
-        let mut read = 0u64;
-        loop {
-            let count = input.read(&mut buf)?;
-            if count == 0 {
-                break;
-            }
-            read += count as u64;
-            digest.update(&buf[..count]);
+        let link = bounded_current_file(root, &destination, &name, &mut remaining)?
+            .context("Current resource missing")?;
+        let meta = format!("{name}.meta");
+        if let Some(importer) = bounded_current_file(root, &format!("{folder}/{meta}"), &meta, &mut remaining)? {
+            resources.importers.insert(name.clone(), importer);
         }
-        anyhow::ensure!(read == bytes, "Current resource changed");
-        let sha256 = digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
-        links.insert(name.clone(), IncludedFile { name, bytes, sha256 });
+        resources.links.insert(name, link);
     }
-    Ok(links)
+    Ok(resources)
 }
 
 pub fn import_plan(item: &ReviewItem) -> Result<ImportPlan> {
@@ -202,7 +225,7 @@ pub fn import_plan(item: &ReviewItem) -> Result<ImportPlan> {
             retained_metadata.insert(path, file.sha256);
         }
     }
-    let current_model_links = if mesh_file(&item.path) && src.extension()
+    let current_resources = if mesh_file(&item.path) && src.extension()
         .and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("gltf") || ext.eq_ignore_ascii_case("glb"))
     {
         current_model_links(&item.worktree, &files[0], &files).unwrap_or_default()
@@ -211,7 +234,8 @@ pub fn import_plan(item: &ReviewItem) -> Result<ImportPlan> {
     };
     let mut plan = ImportPlan {
         files,
-        current_model_links,
+        current_model_links: current_resources.links,
+        current_model_importers: current_resources.importers,
         retained_metadata,
         recovery: None,
         id: item.id,
