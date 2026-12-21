@@ -740,6 +740,8 @@ P342 verified independent camera drafts, stale-source refusal, reload and attach
 
 P411 verified the saved Doctor Quick checks and Setup handoff beside the offline Scene from a signed Mac Workflow, with exact role-scoped local results and no Codex. See [P411](ledger.md#read-a-saved-setup-diagnostic-from-workflow-beside-scene--p411).
 
+P412 verified saved starter-kit folder and dependency checks, Setup handoff and return to the recorded Workflow event beside the offline Scene. Its separate Review replay showed per-texture Current and Proposed labels bound to the saved Unity import measurements. See [P412](ledger.md#identify-texture-variants-and-review-saved-starter-kit-checks--p412).
+
 ### M15 · Project browser and Asset Forge
 
 **Partial** · Depends on M08 M12 M14 · Reference pages 05,10

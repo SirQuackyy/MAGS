@@ -713,7 +713,7 @@ Start from selected project or starter kit. Keep readiness checks and proposed f
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
 | `doctor_quick` | Saved project, bridge, Git/LFS and disk outcomes with follow-through guidance → Setup and Doctor Quick inputs. Signed Mac and separate local role calls verified in [P411](ledger.md#read-a-saved-setup-diagnostic-from-workflow-beside-scene--p411). |
-| `system_kits_list` | Supported kit versions, needs and sources → inspect kit |
+| `system_kits_list` | Saved folder observations and requirements → Setup and the matching tool. Signed Mac input opened the result beside Scene and returned to the same Workflow event. Four permitted roles and a denied role were checked locally in [P412](ledger.md#identify-texture-variants-and-review-saved-starter-kit-checks--p412). |
 | `unity_setup_project` | Project creation plan with Unity version and output path → review creation |
 | `unity_starter_kit_install` | Starter kit manifest and detected target collisions → review install |
 | `unity_starter_scene` | Scene graph and estimated references before creation → inspect generated scene |
