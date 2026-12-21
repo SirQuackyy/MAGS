@@ -139,7 +139,7 @@ namespace Studio.AgentBridge
 #if UNITY_6000_5_OR_NEWER
             string handle = scene.handle.GetRawData().ToString(System.Globalization.CultureInfo.InvariantCulture);
 #else
-            string handle = scene.handle.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            string handle = ((int)scene.handle).ToString(System.Globalization.CultureInfo.InvariantCulture);
 #endif
             return new { editorEpoch = Bridge.Epoch, activeScene = new JObject { ["path"] = scene.path, ["handle"] = handle } };
         }

@@ -428,11 +428,11 @@ namespace Studio.AgentBridge
             CinemachineBrain brain = main != null ? main.GetComponent<CinemachineBrain>() : null;
             if (main == null)
             {
-                var output = new GameObject(OutputCameraName);
-                output.transform.SetParent(camerasGo.transform, false);
-                Camera oc = output.AddComponent<Camera>();
+                var outputCamera = new GameObject(OutputCameraName);
+                outputCamera.transform.SetParent(camerasGo.transform, false);
+                Camera oc = outputCamera.AddComponent<Camera>();
                 oc.depth = 100;
-                brain = output.AddComponent<CinemachineBrain>();
+                brain = outputCamera.AddComponent<CinemachineBrain>();
                 warnings.Add("no MainCamera in the scene: added Cutscene/" + CamerasName + "/" + OutputCameraName + " (active during the cutscene only)");
             }
             else if (brain == null)

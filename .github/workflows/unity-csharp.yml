@@ -110,8 +110,11 @@ jobs:
           --dotnet "$(command -v dotnet)" --registry --manifest full --out build/steam
           --assets crates/studio-templates/starter/Steam
           --dep-package build/steamworks/com.rlabrecque.steamworks.net
-      - name: Static API check (documented Unity 6000.7 API; #if-gated code is not evaluated, so newest editor only)
+      # This heuristic scans mutually exclusive branches and can miss managed APIs absent
+      # from documentation. Keep its diagnostics visible. The compiler steps above are required.
+      - name: Advisory static API check (documented Unity 6000.7 API)
         if: always() && matrix.version == '6000.7.0f1'
+        continue-on-error: true
         run: |
           ref=$(ls -d "$DOTNET_ROOT"/packs/Microsoft.NETCore.App.Ref/*/ref/net8.0 | tail -1)
           mkdir -p build/docs && tar -xzf unity/Editor/Data/Resources/PackageManager/Editor/com.unity.nuget.newtonsoft-json-*.tgz -C build/docs package/Runtime/Newtonsoft.Json.xml || true
