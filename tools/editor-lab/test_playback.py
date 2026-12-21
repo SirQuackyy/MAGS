@@ -22,6 +22,12 @@ def observed(ticket, take):
     return row
 
 
+def observed_voices(ticket):
+    return dict(ticket=ticket, take=playback.VOICES, rate=48000, silentBefore=14,
+                bellAlone=4, bothVoices=17, silentAfter=11, bellStart=2.517, bellEnd=3.517,
+                replyStart=2.917, replyEnd=3.667, bellPeak=.043, replyPeak=.045, quietPeak=0.)
+
+
 class Playback(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
@@ -67,7 +73,8 @@ class Playback(unittest.TestCase):
             (self.evidence / stamp).write_text(ticket)
         for case in playback.CASES:
             (self.evidence / (case + ".json")).write_text(json.dumps(observed(ticket, case)))
-        return dict(mode="PlayMode", passed=len(playback.CASES), failed=0, skipped=0, inconclusive=0)
+        (self.evidence / (playback.VOICES + ".json")).write_text(json.dumps(observed_voices(ticket)))
+        return dict(mode="PlayMode", passed=len(playback.CASES) + 1, failed=0, skipped=0, inconclusive=0)
 
     def test_fixture_sources_and_original_assets_survive_one_submission(self):
         playback.prepare(self.root)
@@ -81,6 +88,16 @@ class Playback(unittest.TestCase):
         self.assertEqual([case["dimmed"] for case in report["cases"]], [True, False, True])
         for name, data in self.files.items():
             self.assertEqual((self.root / name).read_bytes(), data)
+
+    def test_voice_receipt_requires_silence_exact_times_and_both_tones(self):
+        row = observed_voices("run")
+        playback.verify_voices(row, "run")
+        for name, value in (("ticket", "different"), ("bothVoices", 0), ("bellAlone", True),
+                            ("replyStart", 2.817), ("bellPeak", float("nan")),
+                            ("replyPeak", 0.0), ("quietPeak", .01), ("silentAfter", 0)):
+            with self.subTest(name=name):
+                with self.assertRaises(RuntimeError):
+                    playback.verify_voices(dict(row, **{name: value}), "run")
 
     def test_blended_case_does_not_accept_a_state_jump(self):
         row = observed("id", "Blended")
@@ -113,6 +130,21 @@ class Playback(unittest.TestCase):
             playback.run(self.root, 51)
             slept.assert_called_once_with(.25)
         self.assertEqual(1, self.calls.count("run_tests"))
+
+    def test_wait_for_editmode_scene_restore_without_replaying(self):
+        playback.prepare(self.root)
+
+        def restoring(root, name, args, timeout):
+            result = self.fake_call(root, name, args, timeout)
+            if name == "editor_objects" and self.calls.count(name) == 2:
+                return dict(activeScene="", dirty=False, rows=[])
+            return result
+
+        with patch.object(playback, "call", restoring), patch.object(playback.time, "sleep") as slept:
+            playback.run(self.root, 51)
+            slept.assert_called_once_with(.5)
+        self.assertEqual(1, self.calls.count("run_tests"))
+        self.assertEqual(3, self.calls.count("editor_objects"))
 
     def test_reconcile_checks_live_identity_and_never_reissues(self):
         playback.prepare(self.root)

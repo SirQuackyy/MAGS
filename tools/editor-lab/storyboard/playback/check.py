@@ -22,7 +22,8 @@ TICK_TOLERANCE, FRAME_TOLERANCE, MAX_STEP = 1e-7, .0001, .100
 MAX_TRANSITION_FRAMES = 3
 BLEND_DURATION = .25
 CASES = ("Triggered", "Control", "Blended")
-TESTS = (ASSEMBLY + ".asmdef", "TimelinePlaybackTests.cs")
+VOICES = "Voices"
+TESTS = (ASSEMBLY + ".asmdef", "TimelinePlaybackTests.cs", "TimelineVoicePlayback.cs")
 DEST = "Assets/MagsTimelinePlaybackTests"
 EVIDENCE = "Library/MagsTimelinePlayback"
 BRIDGE = "Packages/com.studio.agentbridge/Editor/Commands/CutsceneCommands.cs"
@@ -69,11 +70,19 @@ def session(root, pid, *, returning=False):
          and ping["unityVersion"] == "6000.5.10f1" and Path(ping["projectPath"]).resolve() == root
          and {"cutscene_build", "editor_objects", "run_tests"} <= set(ping["commands"]),
          "Incorrect Unity version, session or bridge capabilities")
-    state = send("editor_objects", {"action": "snapshot", "editorEpoch": ping["epoch"]})
-    names = [row["name"] for row in state["rows"]]
-    need(state["activeScene"] == SCENE and state["dirty"] is False and names.count("Player") == 1
-         and names.count("Pier Lantern") == 2 and names.count("Cutscene_MagsPierCues") == 1,
-         "Open the clean North Pier fixture with its existing Timeline")
+    # Unity's PlayMode receipt and scratch cleanup can arrive before the
+    # runner finishes restoring the original EditMode hierarchy.
+    deadline = time.monotonic() + 12
+    while True:
+        state = send("editor_objects", {"action": "snapshot", "editorEpoch": ping["epoch"]})
+        names = [row["name"] for row in state["rows"]]
+        if (state["activeScene"] == SCENE and state["dirty"] is False and names.count("Player") == 1
+                and names.count("Pier Lantern") == 2 and names.count("Cutscene_MagsPierCues") == 1):
+            break
+        need(returning and time.monotonic() < deadline,
+             f"Open the clean North Pier fixture with its existing Timeline "
+             f"(expected scene: {state['activeScene'] == SCENE}, dirty: {state['dirty']}, rows: {len(names)})")
+        time.sleep(.5)
     return send
 
 
@@ -107,7 +116,7 @@ def prepare(root):
             stream.write((HERE / file).read_bytes())
     with (evidence / "prepared.json").open("x") as stream:
         json.dump(dict(ticket=ticket, inputs=before), stream)
-    print("Installed three isolated Timeline playback tests. Open the saved North Pier lab scene.")
+    print("Installed four isolated Timeline playback tests. Open the saved North Pier lab scene.")
 
 
 def verify_case(row, ticket, take):
@@ -155,6 +164,23 @@ def verify_case(row, ticket, take):
          f"Premature, late or unexpected state transition in {take}")
 
 
+def verify_voices(row, ticket):
+    need(row["ticket"] == ticket and row["take"] == VOICES, "Wrong voice playback session")
+    need(type(row["rate"]) is int and 22050 <= row["rate"] <= 192000,
+         "Wrong output sample rate")
+    for name in ("silentBefore", "bellAlone", "bothVoices", "silentAfter"):
+        need(type(row[name]) is int and row[name] >= 2, f"Missing voice observation {name}")
+    expected = dict(bellStart=2.517, bellEnd=3.517, replyStart=2.917, replyEnd=3.667)
+    for name, time in expected.items():
+        need(type(row[name]) in (int, float) and abs(row[name] - time) <= TICK_TOLERANCE,
+             f"Wrong audio track time {name}")
+    for name in ("bellPeak", "replyPeak"):
+        need(type(row[name]) in (int, float) and .008 < row[name] <= 1.,
+             f"Missing fixture tone {name}")
+    need(type(row["quietPeak"]) in (int, float) and 0 <= row["quietPeak"] < .0015,
+         "Unexpected signal outside the dialogue cues")
+
+
 def run(root, pid, *, reconcile=False):
     evidence = checked(root, EVIDENCE)
     prepared = json.loads(checked(evidence, "prepared.json").read_text())
@@ -188,9 +214,9 @@ def run(root, pid, *, reconcile=False):
         result = send("run_tests", {"mode": "PlayMode", "assemblies": [ASSEMBLY]})
         with (evidence / "tests.json").open("x") as stream:
             json.dump(result, stream, indent=2)
-    need(result["mode"] == "PlayMode" and result["passed"] == len(CASES)
+    need(result["mode"] == "PlayMode" and result["passed"] == len(CASES) + 1
          and result["failed"] == result["skipped"] == result["inconclusive"] == 0,
-         "Inspect the three PlayMode cases in Library/MagsTimelinePlayback/tests.json")
+         "Inspect the four PlayMode cases in Library/MagsTimelinePlayback/tests.json")
     # Test completion can precede post-build cleanup and the runner's scene restore.
     deadline = time.monotonic() + 40
     while not checked(evidence, "cleaned").is_file():
@@ -203,9 +229,11 @@ def run(root, pid, *, reconcile=False):
         row = json.loads(checked(evidence, take + ".json").read_text())
         verify_case(row, ticket, take)
         cases.append(row)
+    voices = json.loads(checked(evidence, VOICES + ".json").read_text())
+    verify_voices(voices, ticket)
     session(root, pid, returning=True)
     verify_clean()
-    report = dict(scope="attached Editor PlayMode", passed=len(CASES), assembly=ASSEMBLY, cases=cases,
+    report = dict(scope="attached Editor PlayMode", passed=len(CASES) + 1, assembly=ASSEMBLY, cases=cases, voices=voices,
                   originalSceneAndTimelineUnchanged=True, scratchAssetsRemoved=True,
                   bridgeSha256=prepared["inputs"][BRIDGE])
     with (evidence / "result.json").open("x") as stream:

@@ -19,7 +19,7 @@ using Object = UnityEngine.Object;
 // Editor-hosted PlayMode only. The test runner calls Setup after creating
 // its bootstrap scene, then Cleanup after leaving PlayMode. No production
 // scene or controller is opened, modified or used as the playback fixture.
-public sealed class TimelinePlaybackTests : IPrebuildSetup, IPostBuildCleanup
+public sealed partial class TimelinePlaybackTests : IPrebuildSetup, IPostBuildCleanup
 {
     const string Evidence = "Library/MagsTimelinePlayback/";
     const string Ownership = "Pier.Timeline.Playback.Owner";
