@@ -1564,7 +1564,10 @@ impl StudioApp {
             Command::Cancel if e.drag.is_none() && e.panel==Panel::Project && e.project.selected().is_some() => e.project.close_preview(cx),
             Command::Cancel if e.drag.is_none() && e.tree.search.is_some() => e.tree.close_search(),
             Command::Cancel => e.finish(false),
-            Command::Retry if !e.busy => e.retry_at = Some(Instant::now()),
+            Command::Retry if !e.busy => {
+                e.retry_pid = None;
+                e.retry_at = Some(Instant::now());
+            }
             Command::Refresh => e.object("snapshot", json!({})),
             Command::FocusGame if playing => e.object("focusGame", json!({})),
             Command::Find | Command::FindBelow

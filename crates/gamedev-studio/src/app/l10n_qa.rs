@@ -265,6 +265,7 @@ impl StudioApp {
         }
         let req = RunRequest { pseudo: self.l10n_qa_ui.pseudo, offline, ..Default::default() };
         let owner = Arc::downgrade(&s);
+        let preview = (!offline).then(|| self.editor.capture_preview_origin(&s.paths.root)).flatten();
         self.run_bg("l10n-qa", s.l10n_qa_run(req), cx, move |app, run: QaRun| {
             if !app.backend.studio().is_some_and(|studio| owner.ptr_eq(&Arc::downgrade(&studio))) {
                 return;
@@ -273,6 +274,11 @@ impl StudioApp {
             app.l10n_qa_ui.resolution = None;
             app.l10n_qa_ui.picked.clear();
             app.l10n_qa_ui.dock_selection = None;
+            // A successful Editor capture completes after returning to Edit Mode.
+            // Reattach the preview through the usual read-only handshake once.
+            if let Some(origin) = preview.filter(|_| run.mode == Mode::Unity) {
+                app.editor.recover_after_capture(origin);
+            }
             app.l10n_qa_ui.run = Some(run);
         });
     }

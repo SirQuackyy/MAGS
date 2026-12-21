@@ -212,6 +212,11 @@ enum Reply {
     Legacy(Value, Value),
 }
 
+pub(super) struct CapturePreviewOrigin {
+    session: std::sync::Weak<AtomicU8>,
+    pid: u32,
+}
+
 struct Connection {
     root: PathBuf,
     send: async_channel::Sender<(Operation, Instant)>,
@@ -222,6 +227,7 @@ struct Connection {
 
 async fn work(
     root: PathBuf,
+    expected_pid: Option<u32>,
     rx: async_channel::Receiver<(Operation, Instant)>,
     tx: async_channel::Sender<Reply>,
     pixels: async_channel::Sender<Picture>,
@@ -241,7 +247,19 @@ async fn work(
         return Ok(());
     }
     let project = root.canonicalize()?;
-    let editor = history.observe("Connect", Instant::now(), EditorSession::attach(&project)).await?;
+    let editor = history.observe("Connect", Instant::now(), async {
+        if let Some(pid) = expected_pid {
+            let bridge = studio_core::unity::UnityBridge::new(&project, None);
+            ensure!(bridge.heartbeat().is_some_and(|h| h.pid == pid && !h.is_playing),
+                "The original Unity Editor is no longer in Edit Mode");
+        }
+        let editor = EditorSession::attach(&project).await?;
+        if let Some(pid) = expected_pid {
+            ensure!(editor.pid == pid && !editor.validate()?.is_playing,
+                "The original Unity Editor is no longer in Edit Mode. Select Retry to connect.");
+        }
+        Ok(editor)
+    }).await?;
     tx.send(Reply::Connected(Peer {
         project,
         version: editor.version.clone(),
@@ -799,6 +817,7 @@ pub(super) struct Editor {
     resizing: Option<usize>,
     last_refresh: Option<Instant>,
     retry_at: Option<Instant>,
+    retry_pid: Option<u32>,
     missed: u64,
     last_tests: Option<String>,
 }
@@ -1530,6 +1549,51 @@ fn dialog_freezes_the_last_picture_and_keeps_an_uncertain_save_visible() {
 }
 
 #[test]
+fn completed_preview_capture_recovers_only_its_original_link() {
+    let root = PathBuf::from("disposable");
+    let (send, pending) = async_channel::bounded(1);
+    let mut editor = Editor {
+        connected: true,
+        state: json!({"playing": false}),
+        peer: Some(Peer {
+            project: root.clone(),
+            version: "fixture".into(),
+            pid: 42,
+            epoch: Some("before-capture".into()),
+            screenshot: true,
+            shader_preview: false,
+        }),
+        link: Some(Connection {
+            root: root.clone(),
+            send,
+            updates: async_channel::bounded(1).1,
+            frames: async_channel::bounded(1).1,
+            game: async_channel::bounded(1).1,
+        }),
+        ..Default::default()
+    };
+    assert!(editor.capture_preview_origin(Path::new("another-project")).is_none());
+    let retired = editor.capture_preview_origin(&root).unwrap();
+    editor.keys = Arc::new(AtomicU8::new(0));
+    editor.recover_after_capture(retired);
+    assert!(editor.retry_at.is_none());
+
+    let pending_save = editor.capture_preview_origin(&root).unwrap();
+    editor.save_unconfirmed = true;
+    editor.recover_after_capture(pending_save);
+    assert!(editor.retry_at.is_none());
+
+    editor.save_unconfirmed = false;
+    let origin = editor.capture_preview_origin(&root).unwrap();
+    editor.received(Reply::Lost("Test capture restarted the bridge".into()));
+    editor.recover_after_capture(origin);
+    assert!(!editor.connected);
+    assert_eq!(editor.retry_pid, Some(42));
+    assert!(editor.retry_at.is_some());
+    assert!(matches!(pending.try_recv(), Err(async_channel::TryRecvError::Empty)));
+}
+
+#[test]
 fn rejected_inspector_action_cannot_restore_the_previous_payload_on_tick() {
     let mut e = Editor {
         connected: true,
@@ -1565,6 +1629,29 @@ fn save_uses_the_selected_scene_before_the_active_scene() {
     assert!(!Editor::untitled_scene(
         &json!({"activeScene": "Assets/Main.unity"})
     ));
+}
+
+impl Editor {
+    pub(super) fn capture_preview_origin(&self, root: &Path) -> Option<CapturePreviewOrigin> {
+        let peer = self.peer.as_ref()?;
+        (self.connected && !self.legacy && !self.busy && !self.save_unconfirmed
+            && self.state["playing"] == false
+            && self.link.as_ref().is_some_and(|link| link.root == root))
+            .then(|| CapturePreviewOrigin { session: Arc::downgrade(&self.keys), pid: peer.pid })
+    }
+
+    pub(super) fn recover_after_capture(&mut self, origin: CapturePreviewOrigin) {
+        if !origin.session.ptr_eq(&Arc::downgrade(&self.keys))
+            || self.legacy || self.busy || self.save_unconfirmed || self.retry_at.is_some()
+            || self.drag.is_some() || self.camera_drag.is_some()
+        {
+            return;
+        }
+        self.release();
+        self.connected = false;
+        self.retry_pid = Some(origin.pid);
+        self.retry_at = Some(Instant::now() + Duration::from_millis(900));
+    }
 }
 
 impl StudioApp {
@@ -1782,6 +1869,9 @@ impl StudioApp {
                 .is_some_and(|l| Some(&l.root) == root.as_ref())
             {
                 next.preview_size = e.preview_size;
+                if visible {
+                    next.retry_pid = e.retry_pid.take();
+                }
                 next.diagnostics = e.diagnostics.reconnect();
                 next.last_tests = e.last_tests.take();
                 e.release();
@@ -1908,6 +1998,7 @@ impl StudioApp {
             })
             .detach();
             let keys = e.keys.clone();
+            let expected_pid = e.retry_pid.take();
             let activity = e.activity.clone();
             let preview_size = e.preview_size;
             e.journal.bind_project(&root, studio.as_ref().filter(|_| e.lab.is_none()));
@@ -1953,6 +2044,7 @@ impl StudioApp {
             self.backend.rt.spawn(async move {
                 if let Err(error) = work(
                     root,
+                    expected_pid,
                     rx,
                     tx.clone(),
                     pixels,
