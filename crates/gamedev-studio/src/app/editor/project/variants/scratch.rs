@@ -1,6 +1,7 @@
 //! Inspect one exact pending asset with the bundled bridge and a separate
 //! Unity project. No source project code, metadata, or packages are copied.
 use super::*;
+use crate::app::editor::scratch_import;
 use anyhow::Context as _;
 
 use forge::{ScratchImportMeasurement, SCRATCH_EDITOR};
@@ -12,7 +13,7 @@ async fn verify(
 ) -> Result<ScratchImportMeasurement> {
     let ext = pending.scratch_extension().context("Choose one supported staged asset up to 16 MiB.")?;
     let bytes = forge::staged_preview(&root, &pending)?;
-    let result = crate::app::editor::scratch_import::measure(
+    let result = scratch_import::measure(
         &bytes, None, &Default::default(), ext, &pending.item.sha256, editor_path,
     ).await?;
     let relative = format!("Assets/_Project/forge/Candidate.{ext}");
@@ -161,6 +162,9 @@ impl StudioApp {
                             "The staged review changed during the Unity check. Reload Forge to see the current revision."
                                 .into(),
                         );
+                    }
+                    Ok(Err(error)) if scratch_import::is_storage_full(&error) => {
+                        v.scratch_error = Some(scratch_import::STORAGE_FULL_MESSAGE.into());
                     }
                     Ok(Err(error)) => {
                         tracing::warn!(error = %error, "Forge scratch import could not be verified");

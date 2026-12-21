@@ -13,6 +13,9 @@ use std::{
 use studio_core::review::forge::{self, SCRATCH_EDITOR};
 use studio_core::unity::{CallOptions, UnityBridge};
 
+mod failure;
+pub(super) use failure::{is_storage_full, STORAGE_FULL_MESSAGE};
+
 pub(super) struct MipPreview {
     pub level: u32,
     pub width: u32,
@@ -149,17 +152,19 @@ async fn import_asset(
         "token": token, "path": relative, "sha256": sha256, "resources": hashes,
     });
     let flags = ["-magsForgeScratch", &token, "-job-worker-count", "2"];
-    let mut result = if capture_mips {
+    let response = if capture_mips {
         args["mipPreview"] = true.into();
         bridge
             .call_batch_graphics_env("forge_preflight", args, &opts, &child_env, &flags)
-            .await?
+            .await
     } else {
         bridge
             .call_batch_env("forge_preflight", args, &opts, &child_env, &flags)
-            .await?
-    }
-    .into_result()?;
+            .await
+    };
+    let mut result = response
+        .and_then(|response| response.into_result())
+        .map_err(|error| failure::classify(error, &scratch))?;
 
     let meta = scratch.join(format!("{relative}.meta"));
     let guid = super::project::settings::identity(&scratch, Path::new(&relative));

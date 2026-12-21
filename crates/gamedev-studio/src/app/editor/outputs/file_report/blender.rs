@@ -56,12 +56,13 @@ impl ReviewCopy {
 
     pub(super) fn command(&self, executable: &Path) -> tokio::process::Command {
         let mut command = studio_proc::tokio_command(executable);
+        let directory = self.directory.path();
         command
-            .current_dir(self.directory.path())
-            .env(
-                "BLENDER_USER_RESOURCES",
-                self.directory.path().join("preferences"),
-            )
+            .current_dir(directory)
+            .env("TMPDIR", directory)
+            .env("TMP", directory)
+            .env("TEMP", directory)
+            .env("BLENDER_USER_RESOURCES", directory.join("preferences"))
             .env_remove("BLENDER_USER_CONFIG")
             .env_remove("BLENDER_USER_SCRIPTS")
             .env_remove("BLENDER_USER_EXTENSIONS")

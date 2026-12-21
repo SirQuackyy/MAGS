@@ -248,11 +248,19 @@ fn blender_preview_opens_a_verified_copy_with_automatic_scripts_disabled() -> Re
     let copy = PathBuf::from(args.next().unwrap());
     assert!(args.next().is_none());
     assert_ne!(copy, original);
+    let directory = copy.parent().unwrap();
+    let env: std::collections::BTreeMap<_, _> = command.as_std().get_envs().collect();
+    for variable in ["TMPDIR", "TMP", "TEMP"] {
+        assert_eq!(env[std::ffi::OsStr::new(variable)], Some(directory.as_os_str()));
+    }
+    let recovery = directory.join("quit.blend");
+    fs::write(&recovery, b"review recovery fixture")?;
     assert_eq!(fs::read(&copy)?, b"BLENDER-v301");
     fs::write(&original, b"BLENDER-v300")?;
     assert!(blender::ReviewCopy::prepare(&item, &original, source.bytes, &source.sha, || true).is_err());
     assert_eq!(fs::read(&copy)?, b"BLENDER-v301");
     drop(review);
     assert!(!copy.exists());
+    assert!(!recovery.exists());
     Ok(())
 }

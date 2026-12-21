@@ -595,6 +595,8 @@ impl StudioApp {
                             b.importer_check.error = Some(
                                 if error.is::<evidence::ReviewChanged>() {
                                     "The review or its importer changed. Refresh Review."
+                                } else if scratch_import::is_storage_full(&error) {
+                                    scratch_import::STORAGE_FULL_MESSAGE
                                 } else {
                                     tracing::warn!(%error, "Unity review import check failed");
                                     match mode {
