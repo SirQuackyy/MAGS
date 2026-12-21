@@ -698,7 +698,7 @@ Start from account, run or date range. Keep cost and token history in view. Insp
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
-| `usage_report` | Filterable measured usage by source/currency with period → inspect job |
+| `usage_report` | Saved token counts and role breakdown → Usage & budgets and return to the exact recorded event. Signed Mac input and role-scoped local calls passed in [P413](ledger.md#inspect-recorded-token-usage-beside-scene-and-repeat-local-workflow-journeys--p413). Account, billing and individual job inspection remain separate. |
 
 #### Settings · `settings`
 

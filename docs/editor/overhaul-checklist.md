@@ -491,6 +491,8 @@ The P307 local Studio fixture submitted separate Code Only and Asset Only reques
 
 P312 switched between two disposable desktop Studios while a scripted Ideation turn was active. The original project recovered the completed reply and pitch. The active destination showed neither, and no workflow started. See [P312](ledger.md#keep-an-in-flight-ideation-turn-with-its-project-after-switching--p312).
 
+P413 repeated these fixture routes, the exact Full Feature merge and revert, and Quick Edit Apply, Undo and Discard with the production router and scripted provider. The scoped Code Only rejection and Asset Only revision were verified before dispatch. Separate accepted runs verified Code Only delivery and that Asset Only waits for staged review before QA and merges the checked candidate after approval. The Asset Only fixture seeds the pending review at submission. Native input and provider delivery remain open. See [P413](ledger.md#inspect-recorded-token-usage-beside-scene-and-repeat-local-workflow-journeys--p413).
+
 **Acceptance**  Route all five task classes. Change projects during a turn. Reopen in-progress thread without double submit.
 
 **Evidence**  pass100/resume-av.log · pass100/resume-az.log · pass100/projects-af/verified.json · pass100/home-test-af/observations.json · pass100/home-test-ad/observations.json · pass100/thread-switch-ad/verified.json · pass100/thread-switch-ac/verified.json · pass100/home-test-ac/input.log · pass100/home-test-z/input.log · matrix5.log · role-inventory.json
@@ -741,6 +743,8 @@ P342 verified independent camera drafts, stale-source refusal, reload and attach
 P411 verified the saved Doctor Quick checks and Setup handoff beside the offline Scene from a signed Mac Workflow, with exact role-scoped local results and no Codex. See [P411](ledger.md#read-a-saved-setup-diagnostic-from-workflow-beside-scene--p411).
 
 P412 verified saved starter-kit folder and dependency checks, Setup handoff and return to the recorded Workflow event beside the offline Scene. Its separate Review replay showed per-texture Current and Proposed labels bound to the saved Unity import measurements. See [P412](ledger.md#identify-texture-variants-and-review-saved-starter-kit-checks--p412).
+
+P413 verified the recorded usage totals by role beside the offline Scene, opened Usage & budgets and returned to the selected Workflow event. A separate direct local call verified the allowed and denied role cases. See [P413](ledger.md#inspect-recorded-token-usage-beside-scene-and-repeat-local-workflow-journeys--p413).
 
 ### M15 · Project browser and Asset Forge
 

@@ -131,9 +131,12 @@ async fn scoped_routes_keep_their_blueprints_and_rejections_separate() {
 async fn scoped_routes() {
     let (dir, studio) = fixture().await;
     let root = dir.path().canonicalize().unwrap();
+    crate::unity_meta::ensure_meta_files(&root).unwrap();
+    worktree::commit_all(&root, "Save existing Unity metadata").unwrap();
     {
         let mut config = studio.cfg.write();
         config.autopilot.enabled = false;
+        config.unity.allow_batch = false;
         config.codex.path = Some(root.join("no-provider-executable"));
     }
     let cfg = studio.cfg.read().clone();
@@ -182,7 +185,14 @@ async fn scoped_routes() {
         let mut card = sample();
         card.tasks
             .retain(|task| matches!(task.id.as_str(), "hook" | "qa"));
+        card.architecture.modules.clear();
+        card.architecture.event_channels.clear();
+        card.architecture.integration_points.clear();
+        card.scope.scripts = 0;
+        card.test_plan.clear();
         card.tasks[0].produces_assets = vec![card.assets[0].id.clone()];
+        card.tasks[1].contract.targets = vec![QA_REPORT.into()];
+        card.tasks[1].contract.required_files = vec![QA_REPORT.into()];
         card.tasks[1].deps = vec!["hook".into()];
         let turn = accept_turn(&mut fake, &request).await;
         complete(&mut fake, &turn, &serde_json::to_string(&card).unwrap()).await;
@@ -268,11 +278,223 @@ async fn scoped_routes() {
     let asset = restored.db.idea(&asset).unwrap().unwrap();
     assert_eq!(code.gate, GateState::Rejected);
     assert_eq!(asset.gate, GateState::AwaitingApproval);
-    assert_eq!(asset.blueprint.unwrap().constraints, [constraint]);
+    assert_eq!(asset.blueprint.as_ref().unwrap().constraints, [constraint]);
     assert_eq!(restored.db.ideas().unwrap().len(), 2);
     assert!(restored.db.tasks(&code.id).unwrap().is_empty());
     assert!(restored.db.tasks(&asset.id).unwrap().is_empty());
     assert!(restored.worktrees.list().unwrap().is_empty());
+
+    // Follow the revised route through the actual scheduler. The fake provider
+    // seeds a staged submission at the same durable boundary as the role tool.
+    restored
+        .clone()
+        .decide_gate(asset.id.clone(), GateDecision::Approve)
+        .await
+        .unwrap();
+    let mut model_checkout = None;
+    start(&mut fake, "asset-delivery", |path| {
+        assert!(path.starts_with(root.join("worktrees")));
+        model_checkout = Some(path.to_path_buf());
+    })
+    .await;
+    let model_checkout = model_checkout.unwrap();
+    let request = fake.recv().await;
+    let turn = accept_turn(&mut fake, &request).await;
+    let staged = format!("_Staging/{}/models/hook.obj", asset.id);
+    const MESHDATA: &str = "o Hook\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+    put(&model_checkout, &staged, MESHDATA);
+    let submitted = restored
+        .db
+        .insert_review_item(
+            &asset.id,
+            Some("hook-model"),
+            crate::blueprint::AssetKind::Model,
+            Role::Modeling3d,
+            &model_checkout,
+            &staged,
+            &json!({}),
+            true,
+            "",
+            &[],
+            &crate::review::sha256_file(&model_checkout.join(&staged)).unwrap(),
+        )
+        .unwrap();
+    complete(&mut fake, &turn, "STATUS: DONE").await;
+    while restored
+        .load_dag(&asset.id)
+        .unwrap()
+        .get("hook")
+        .unwrap()
+        .status
+        == TaskStatus::Running
+    {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let graph = restored.load_dag(&asset.id).unwrap();
+    assert_eq!(
+        graph.get("hook").unwrap().status,
+        TaskStatus::AwaitingReview
+    );
+    assert_eq!(graph.get("qa").unwrap().status, TaskStatus::Pending);
+    assert!(timeout(Duration::from_millis(150), fake.recv())
+        .await
+        .is_err());
+
+    let item = restored.db.review_item(submitted).unwrap().unwrap();
+    let compared = crate::review::import_plan(&item).unwrap();
+    restored
+        .clone()
+        .accept_reviewed_output(submitted, compared.clone())
+        .await
+        .unwrap();
+    assert!(restored
+        .clone()
+        .accept_reviewed_output(submitted, compared)
+        .await
+        .is_err());
+    let imported = restored.db.review_item(submitted).unwrap().unwrap();
+    let imported_path = imported.destination.unwrap();
+    assert!(!root.join(&imported_path).exists());
+
+    let mut qa_checkout = None;
+    start(&mut fake, "asset-qa", |path| {
+        assert!(path.starts_with(root.join("worktrees")));
+        assert_ne!(path, model_checkout);
+        assert_eq!(
+            fs::read_to_string(path.join(&imported_path)).unwrap(),
+            MESHDATA
+        );
+        qa_checkout = Some(path.to_path_buf());
+    })
+    .await;
+    let request = fake.recv().await;
+    let turn = accept_turn(&mut fake, &request).await;
+    put(
+        &qa_checkout.unwrap(),
+        QA_REPORT,
+        "The imported mesh matches the accepted bytes.\n",
+    );
+    complete(&mut fake, &turn, "STATUS: DONE").await;
+
+    wait_for_candidate(&restored, &asset.id).await;
+    let checked = restored.checked_merge_target(&asset.id).unwrap();
+    let tasks = restored.db.tasks(&asset.id).unwrap();
+    assert_eq!(tasks.len(), 2);
+    for (node, thread, _) in tasks {
+        let expected = match node.role {
+            Role::Modeling3d => "asset-delivery",
+            Role::QaTelemetry => "asset-qa",
+            other => panic!("unexpected Asset-Only role: {other}"),
+        };
+        assert_eq!(thread.as_deref(), Some(expected));
+        assert_eq!(node.status, TaskStatus::Done);
+        assert_eq!(node.attempts, 0);
+    }
+    restored.merge_reviewed_target(&asset.id, &checked).unwrap();
+    let merged = restored.main_merge_commit(&asset.id).unwrap();
+    let parents = worktree::git(&root, &["show", "-s", "--format=%P", &merged]).unwrap();
+    assert_eq!(parents.trim(), format!("{} {}", checked.base, checked.head));
+    assert_eq!(
+        fs::read_to_string(root.join(&imported_path)).unwrap(),
+        MESHDATA
+    );
+    assert!(root.join(QA_REPORT).is_file());
+    restored.shutdown().await;
+}
+
+#[tokio::test]
+async fn code_only_delivers_the_reviewed_commit_without_an_asset_lane() {
+    timeout(Duration::from_secs(25), async {
+        const PROMPT: &str = "Fix the NullReferenceException in SaveManager when loading slot 2";
+        const CODE: &str = "Assets/_Project/Scripts/SaveManager.cs";
+        const FIX: &str = "public static class SaveManager { public static string SlotName(string value) => value ?? \"Slot 2\"; }\n";
+
+        let (dir, studio) = fixture().await;
+        let root = dir.path().canonicalize().unwrap();
+        crate::unity_meta::ensure_meta_files(&root).unwrap();
+        worktree::commit_all(&root, "Save existing Unity metadata").unwrap();
+        {
+            let mut cfg = studio.cfg.write();
+            cfg.autopilot.enabled = false;
+            cfg.unity.allow_batch = false;
+            cfg.codex.path = Some(root.join("no-provider-executable"));
+        }
+        let (client, mut fake) = pair();
+        studio.inject_server(client).await;
+
+        let mut card = blueprint(false);
+        card.title = "Save Manager slot fallback".into();
+        card.summary = "Handle a missing save slot name.".into();
+        card.activated_agents = vec![Role::UnitySystems, Role::QaTelemetry];
+        card.architecture.event_channels.clear();
+        card.scope.scripts = 1;
+        card.tasks[0].title = "Handle a missing save slot name".into();
+        card.tasks[0].contract.targets = vec![CODE.into()];
+        card.tasks[0].contract.required_files = vec![CODE.into()];
+        card.tasks[1].title = "Verify the slot fallback in the delivered code".into();
+
+        let (submitted, ()) = tokio::join!(studio.clone().submit(PROMPT.into(), vec![], None), async {
+            start(&mut fake, "code-plan", |path| assert_eq!(path, root)).await;
+            let request = fake.recv().await;
+            assert!(request["params"]["input"][0]["text"]
+                .as_str().unwrap().contains("classified as Code-Only"));
+            let turn = accept_turn(&mut fake, &request).await;
+            complete(&mut fake, &turn, &serde_json::to_string(&card).unwrap()).await;
+            review(&mut fake, &root, "code-only", [Role::UnitySystems, Role::QaTelemetry]).await;
+        });
+        let id = submitted.unwrap().unwrap();
+        assert_eq!(studio.db.idea(&id).unwrap().unwrap().gate, GateState::AwaitingApproval);
+        assert!(studio.db.tasks(&id).unwrap().is_empty());
+        studio.clone().decide_gate(id.clone(), GateDecision::Approve).await.unwrap();
+
+        let mut systems = None;
+        start(&mut fake, "code-worker", |path| {
+            assert!(path.starts_with(root.join("worktrees")));
+            assert!(!path.join(CODE).exists());
+            systems = Some(path.to_path_buf());
+        }).await;
+        let request = fake.recv().await;
+        let turn = accept_turn(&mut fake, &request).await;
+        let systems = systems.unwrap();
+        put(&systems, CODE, FIX);
+        complete(&mut fake, &turn, "STATUS: DONE").await;
+
+        let mut qa = None;
+        start(&mut fake, "code-qa", |path| {
+            assert!(path.starts_with(root.join("worktrees")));
+            assert_ne!(path, systems);
+            assert_eq!(fs::read_to_string(path.join(CODE)).unwrap(), FIX);
+            assert!(!root.join(CODE).exists());
+            qa = Some(path.to_path_buf());
+        }).await;
+        let request = fake.recv().await;
+        let turn = accept_turn(&mut fake, &request).await;
+        put(&qa.unwrap(), QA_REPORT, "The delivered source contains the missing-name fallback.\n");
+        complete(&mut fake, &turn, "STATUS: DONE").await;
+
+        wait_for_candidate(&studio, &id).await;
+        let tasks = studio.db.tasks(&id).unwrap();
+        assert_eq!(tasks.len(), 2);
+        for (node, thread, _) in tasks {
+            let expected = match node.role {
+                Role::UnitySystems => "code-worker",
+                Role::QaTelemetry => "code-qa",
+                other => panic!("unexpected Code-Only role: {other}"),
+            };
+            assert_eq!(thread.as_deref(), Some(expected));
+            assert_eq!(node.status, TaskStatus::Done);
+            assert_eq!(node.attempts, 0);
+        }
+        let checked = studio.checked_merge_target(&id).unwrap();
+        assert!(studio.db.review_items(None).unwrap().is_empty());
+        studio.merge_reviewed_target(&id, &checked).unwrap();
+        let merged = studio.main_merge_commit(&id).unwrap();
+        let verified_parents = worktree::git(&root, &["show", "-s", "--format=%P", &merged]).unwrap();
+        assert_eq!(verified_parents.trim(), format!("{} {}", checked.base, checked.head));
+        assert_eq!(fs::read_to_string(root.join(CODE)).unwrap(), FIX);
+        assert!(root.join(QA_REPORT).is_file());
+        studio.shutdown().await;
+    }).await.expect("Code-Only delivery fixture timed out");
 }
 
 fn put(root: &Path, path: &str, text: &str) {
