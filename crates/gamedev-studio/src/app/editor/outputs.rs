@@ -47,6 +47,33 @@ pub(in crate::app) use motion::MotionNotes;
 pub(in crate::app::editor) use motion::RecordedMotionReturn;
 const BLUE: u32 = 0x305ece;
 const LINE: u32 = 0x121519;
+const NARRATIVE_VOICE: &str = "Narrative voice take";
+
+struct DialogueTake {
+    speaker: Option<String>,
+    line_id: String,
+    text: String,
+    text_match: studio_core::narrative::voice::preview::Match,
+}
+
+impl DialogueTake {
+    fn panel(&self) -> Div {
+        use studio_core::narrative::voice::preview::Match;
+        let match_label = match self.text_match {
+            Match::CurrentText => "Recording matched this line at scan",
+            Match::EarlierText => "Recording was made for different text",
+            Match::Unverified => "Recording text match unverified",
+        };
+        col().gap_1().p_2().rounded_md().bg(rgb(PANEL))
+            .child(label(format!(
+                "{} · {}",
+                self.speaker.as_deref().unwrap_or("Speaker unspecified"),
+                self.line_id
+            )))
+            .child(div().text_sm().child(self.text.clone()))
+            .child(label(format!("{match_label} · Clip time below")))
+    }
+}
 
 fn adjacent_output(index: usize, count: usize, next: bool) -> usize {
     (index + if next { 1 } else { count - 1 }) % count
@@ -651,6 +678,7 @@ pub(super) struct Browser {
     reference: Option<Photo>,
     shader_pair: Option<ShaderPair>,
     shader_capture_status: Option<shader::Status>,
+    dialogue_take: Option<DialogueTake>,
     repeat: repeat::Repeat,
     channels: channels::Channels,
     crisp: bool,
@@ -3008,6 +3036,12 @@ impl StudioApp {
                     div()
                         .mx_auto()
                         .w(px(if model { viewer.read(cx).model_review_width(w, h) } else { (w - 26.).max(340.) }))
+                        .when_some(
+                            b.dialogue_take.as_ref().filter(|_| entry.is_some_and(|item| {
+                                item.source == NARRATIVE_VOICE && item.category() == "Audio"
+                            })),
+                            |panel, take| panel.child(take.panel().mb_2()),
+                        )
                         .child(viewer.clone()),
                 )
                 .into_any_element()
@@ -4087,6 +4121,35 @@ impl StudioApp {
         }).collect();
         if let Some(first) = list.first().cloned() {
             self.open_tool_set(root, list, first, cx);
+        }
+    }
+
+    pub(in crate::app) fn inspect_dialogue_take(
+        &mut self,
+        line: &studio_core::narrative::lines::DialogueLine,
+        take: &studio_core::narrative::voice::preview::Take,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(line_id) = line.id.clone() else { return };
+        let Some(root) = self.output_root().filter(|_| self.editor_visible()) else { return };
+        let list: Vec<_> = std::iter::once(&take.clip)
+            .chain(take.provenance.as_ref())
+            .map(|file| Item {
+                root: root.clone(),
+                rel: file.path.clone(),
+                source: NARRATIVE_VOICE,
+                review: None,
+                expected_sha: Some(file.sha256.clone()),
+            })
+            .collect();
+        if let Some(first) = list.first().cloned() {
+            self.open_tool_set(root, list, first, cx);
+            self.editor.outputs.dialogue_take = Some(DialogueTake {
+                speaker: line.speaker.clone(),
+                line_id,
+                text: line.text.clone(),
+                text_match: take.status,
+            });
         }
     }
 

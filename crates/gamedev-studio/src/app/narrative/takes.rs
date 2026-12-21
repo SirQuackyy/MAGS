@@ -4,7 +4,6 @@ use crate::app::nav::Tab;
 use std::sync::{Arc, Weak};
 use studio_core::engine::Studio;
 use studio_core::narrative::{lines::DialogueLine, voice::preview};
-use studio_core::tool_preview::Asset;
 
 #[derive(Default)]
 pub(super) struct State {
@@ -215,7 +214,7 @@ impl StudioApp {
                             ))),
                     )
                     .child(
-                        button(("nv-inspect-take", index), "Inspect and play", ACCENT)
+                        button(("nv-inspect-take", index), "Preview voice take", ACCENT)
                             .tab_index(0)
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 let state = &app.narrative_ui.voice_take;
@@ -236,20 +235,15 @@ impl StudioApp {
                                 {
                                     return;
                                 }
+                                let Some(line) = state.line.clone() else { return };
                                 if let Some(take) = state
                                     .takes
                                     .as_ref()
                                     .and_then(|r| r.as_ref().ok())
                                     .and_then(|t| t.get(index))
                                 {
-                                    let files = std::iter::once(&take.clip)
-                                        .chain(take.provenance.as_ref())
-                                        .map(|file| Asset {
-                                            relative: file.path.clone(),
-                                            sha256: file.sha256.clone(),
-                                        })
-                                        .collect();
-                                    app.inspect_saved_capture(files, "Narrative voice take", cx);
+                                    let take = take.clone();
+                                    app.inspect_dialogue_take(&line, &take, cx);
                                 }
                             })),
                     ),

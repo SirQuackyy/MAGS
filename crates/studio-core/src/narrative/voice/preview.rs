@@ -11,11 +11,13 @@ pub enum Match {
     Unverified,
 }
 
+#[derive(Clone)]
 pub struct Asset {
     pub path: PathBuf,
     pub sha256: String,
 }
 
+#[derive(Clone)]
 pub struct Take {
     pub clip: Asset,
     pub provenance: Option<Asset>,
