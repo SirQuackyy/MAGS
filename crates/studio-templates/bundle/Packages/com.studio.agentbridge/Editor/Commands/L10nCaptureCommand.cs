@@ -520,7 +520,9 @@ namespace Studio.AgentBridge
                 {
                     if (Time.frameCount < s_readyFrame) return;
                     var elements = (JArray)job.State["elements"];
-                    string res = Screen.width + "x" + Screen.height;
+                    int firstElement = elements.Count;
+                    int width = Screen.width, height = Screen.height;
+                    string res = width + "x" + height;
                     var corners = new Vector3[4];
                     foreach (Component c in TextComponents())
                     {
@@ -564,26 +566,98 @@ namespace Studio.AgentBridge
                         if (s_sceneSources != null && s_sceneSources.TryGetValue(c, out string src)) e["sourceText"] = src;
                         elements.Add(e);
                     }
-                    Texture2D shot = ScreenCapture.CaptureScreenshotAsTexture(1);
-                    if (shot != null)
+#if UNITY_6000_0_OR_NEWER
+                    s_sceneCapture = new SceneCapture(width, height, firstElement, EditorApplication.timeSinceStartup + 5);
+                    s_stage = "capture";
+                    CaptureSceneAtEndOfFrame(s_sceneCapture);
+#else
+                    throw new CliException("Final Game frame capture requires Unity 6 or newer. Text measurements are available.");
+#endif
+                    return;
+                }
+#if UNITY_6000_0_OR_NEWER
+                case "capture":
+                {
+                    SceneCapture capture = s_sceneCapture;
+                    if (!capture.Complete && EditorApplication.timeSinceStartup < capture.Deadline) return;
+                    if (!capture.Complete)
+                        throw new CliException("Timed out waiting for the final Game frame. Open Unity's Game view and retry.");
+                    if (capture.Frame == null)
+                        throw new CliException(capture.Error ?? "No final Game frame was available. Open Unity's Game view and retry.");
+                    string resolution = capture.Frame.width + "x" + capture.Frame.height;
+                    WriteShot(job, screen, locale, resolution, capture.Frame);
+                    // Game view layout coordinates can be logical pixels on high-DPI displays.
+                    // Store bounds and measurements in the same pixel space as the PNG.
+                    var elements = (JArray)job.State["elements"];
+                    double scaleX = (double)capture.Frame.width / capture.Width;
+                    double scaleY = (double)capture.Frame.height / capture.Height;
+                    for (int index = capture.FirstElement; index < elements.Count; index++)
                     {
-                        try
+                        JToken element = elements[index];
+                        element["resolution"] = resolution;
+                        foreach (string key in new[] { "rect", "content", "preferred" })
                         {
-                            WriteShot(job, screen, locale, res, shot);
-                        }
-                        finally
-                        {
-                            UnityEngine.Object.Destroy(shot);
+                            var values = (JArray)element[key];
+                            for (int axis = 0; axis < values.Count; axis++)
+                                values[axis] = Math.Round((double)values[axis] * (axis % 2 == 0 ? scaleX : scaleY), 1);
                         }
                     }
-                    s_sceneSources = null;
+                    Cleanup();
                     job.State["next"] = JUtil.Int(job.State["next"], 0) + 1;
                     return;
                 }
+#endif
             }
         }
 
         static Dictionary<Component, string> s_sceneSources;
+
+#if UNITY_6000_0_OR_NEWER
+        sealed class SceneCapture
+        {
+            public readonly int Width;
+            public readonly int Height;
+            public readonly int FirstElement;
+            public readonly double Deadline;
+            public Texture2D Frame;
+            public string Error;
+            public bool Complete;
+
+            public SceneCapture(int width, int height, int firstElement, double deadline)
+            {
+                Width = width;
+                Height = height;
+                FirstElement = firstElement;
+                Deadline = deadline;
+            }
+        }
+
+        static SceneCapture s_sceneCapture;
+
+        static async void CaptureSceneAtEndOfFrame(SceneCapture capture)
+        {
+            try
+            {
+                await Awaitable.EndOfFrameAsync();
+                if (s_sceneCapture != capture || !EditorApplication.isPlaying) return;
+                if (capture.Width <= 0 || capture.Height <= 0 ||
+                    capture.Width != Screen.width || capture.Height != Screen.height)
+                {
+                    capture.Error = "The Game view changed size during capture. Keep the Game view size fixed and retry.";
+                    return;
+                }
+                capture.Frame = ScreenCapture.CaptureScreenshotAsTexture(1);
+            }
+            catch (Exception e)
+            {
+                capture.Error = "Could not capture the final Game frame. " + e.Message;
+            }
+            finally
+            {
+                capture.Complete = true;
+            }
+        }
+#endif
 
         static IEnumerable<Component> TextComponents()
         {
@@ -625,6 +699,11 @@ namespace Studio.AgentBridge
             s_panel = null;
             s_rt = null;
             s_sources = null;
+            s_sceneSources = null;
+#if UNITY_6000_0_OR_NEWER
+            if (s_sceneCapture?.Frame != null) UnityEngine.Object.Destroy(s_sceneCapture.Frame);
+            s_sceneCapture = null;
+#endif
             s_task = -1;
         }
 

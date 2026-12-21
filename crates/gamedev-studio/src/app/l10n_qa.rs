@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use studio_core::engine::Studio;
 use studio_core::engine::l10n_qa::l10n_qa_running;
-use studio_core::l10n_qa::{self, Issue, IssueKind, Mode, QaAction, QaRun, RunRequest, Severity};
+use studio_core::l10n_qa::{self, Issue, IssueKind, Mode, QaAction, QaRun, RunRequest, Screen, ScreenKind, Severity};
 
 #[derive(Default)]
 pub struct L10nQaUi {
@@ -50,9 +50,15 @@ impl CaptureAxis {
         }
     }
 
-    fn select(self, mut pick: CaptureSelection, index: usize) -> CaptureSelection {
+    fn select(self, run: &QaRun, mut pick: CaptureSelection, index: usize) -> CaptureSelection {
         match self {
-            Self::Screen => pick.screen = index,
+            Self::Screen => {
+                let prior = pick.items(run).map(|(_, _, resolution)| resolution);
+                pick.screen = index;
+                pick.resolution = run.screens.get(index)
+                    .and_then(|screen| review_resolutions(run, screen).iter().position(|resolution| Some(*resolution) == prior))
+                    .unwrap_or(0);
+            }
             Self::Locale => pick.locale = index,
             Self::Resolution => pick.resolution = index,
         }
@@ -70,12 +76,29 @@ impl CaptureSelection {
     }
 
     fn items<'a>(self, run: &'a QaRun) -> Option<(&'a str, &'a str, &'a str)> {
+        let screen = run.screens.get(self.screen)?;
         Some((
-            &run.screens.get(self.screen)?.path,
+            &screen.path,
             run.locales.get(self.locale)?,
-            run.resolutions.get(self.resolution)?,
+            *review_resolutions(run, screen).get(self.resolution)?,
         ))
     }
+}
+
+/// Scene captures use the actual Game view size. A UXML panel uses the requested render sizes.
+fn review_resolutions<'a>(run: &'a QaRun, screen: &Screen) -> Vec<&'a str> {
+    if screen.kind == ScreenKind::Scene {
+        let actual: BTreeSet<_> = run.shots.iter().filter(|shot| shot.screen == screen.path)
+            .map(|shot| shot.resolution.as_str())
+            .chain(run.issues.iter().filter(|issue| issue.screen == screen.path)
+                .map(|issue| issue.resolution.as_str()))
+            .filter(|resolution| l10n_qa::parse_resolution(resolution).is_some())
+            .collect();
+        if !actual.is_empty() {
+            return actual.into_iter().collect();
+        }
+    }
+    run.resolutions.iter().map(String::as_str).collect()
 }
 
 /// Display width of a capture in the side-by-side view.
@@ -178,10 +201,16 @@ impl StudioApp {
             return panel.child(div().text_xs().text_color(rgb(MUTED))
                 .child("This report has no complete screen, locale and resolution selection."));
         };
+        let selected_screen = &run.screens[selection.screen];
+        if selected_screen.kind == ScreenKind::Scene {
+            panel = panel.child(div().text_xs().text_color(rgb(MUTED))
+                .child("Scene captures use the Unity Game view size."));
+        }
+        let resolution_count = review_resolutions(run, selected_screen).len();
         for (axis, value, index, len) in [
             (CaptureAxis::Screen, screen, selection.screen, run.screens.len()),
             (CaptureAxis::Locale, locale, selection.locale, run.locales.len()),
-            (CaptureAxis::Resolution, resolution, selection.resolution, run.resolutions.len()),
+            (CaptureAxis::Resolution, resolution, selection.resolution, resolution_count),
         ] {
             let name = axis.label();
             let mut row = div().flex().items_center().flex_wrap().gap_1()
@@ -191,7 +220,7 @@ impl StudioApp {
                 let Some(index) = index.checked_add_signed(step).filter(|index| *index < len) else {
                     continue;
                 };
-                let next = axis.select(selection, index);
+                let next = axis.select(run, selection, index);
                 let Some((expected_screen, expected_locale, expected_resolution)) = next.items(run) else {
                     continue;
                 };
@@ -396,6 +425,7 @@ impl StudioApp {
                 .children(run.locales.iter().map(|l| div().w(px(78.)).text_xs().text_color(rgb(MUTED)).child(l.clone()))),
         );
         for (si, sc) in run.screens.iter().enumerate() {
+            let resolutions = review_resolutions(&run, sc);
             let repeated_title = run.screens.iter().any(|other| other.title == sc.title && other.path != sc.path);
             let mut row = div().flex().gap_1().items_center().child(
                 div().w(px(170.)).text_xs().text_color(rgb(TEXT))
@@ -409,7 +439,7 @@ impl StudioApp {
                     (format!("✖ {}", c.errors + c.warnings), ERR)
                 } else if c.warnings > 0 {
                     (format!("⚠ {}", c.warnings), WARN)
-                } else if !run.resolutions.is_empty() && run.resolutions.iter().all(|res| {
+                } else if !resolutions.is_empty() && resolutions.iter().all(|res| {
                     l10n_qa::shot_for(&run, &sc.path, l, Some(res)).is_some()
                 }) {
                     ("No findings".into(), OK)
@@ -444,18 +474,26 @@ impl StudioApp {
         let Some((screen, locale)) = ui.sel.clone() else {
             return out.child(div().text_xs().text_color(rgb(MUTED)).child("Click a cell to compare the source and the locale and act on its issues."));
         };
-        let Some(res) = ui.resolution.as_ref().filter(|res| run.resolutions.contains(res))
-            .or_else(|| run.resolutions.first())
+        let Some(screen_record) = run.screens.iter().find(|record| record.path == screen) else {
+            return out.child(div().text_xs().text_color(rgb(MUTED)).child("Select a screen from the current run."));
+        };
+        let resolutions = review_resolutions(&run, screen_record);
+        let Some(res) = ui.resolution.as_deref().filter(|res| resolutions.contains(res))
+            .or_else(|| resolutions.first().copied())
         else {
             return out.child(div().text_xs().text_color(rgb(MUTED)).child("No resolutions recorded for this run."));
         };
         let issues: Vec<&Issue> = run.issues.iter()
-            .filter(|i| i.screen == screen && i.locale == locale && &i.resolution == res)
+            .filter(|i| i.screen == screen && i.locale == locale && i.resolution == res)
             .collect();
+        if screen_record.kind == ScreenKind::Scene {
+            out = out.child(div().text_xs().text_color(rgb(MUTED))
+                .child("Scene captures use the Unity Game view size."));
+        }
         out = out.child(div().flex().flex_wrap().gap_1()
-            .children(run.resolutions.iter().enumerate().map(|(index, candidate)| {
+            .children(resolutions.into_iter().enumerate().map(|(index, candidate)| {
                 let selected = candidate == res;
-                let candidate = candidate.clone();
+                let candidate = candidate.to_owned();
                 button(("l10nqa-resolution", index as u64), candidate.clone(), if selected { MUTED } else { ACCENT })
                     .when(!selected, |button| button.on_click(cx.listener(move |app, _, _, cx| {
                         app.l10n_qa_ui.resolution = Some(candidate.clone());
@@ -580,6 +618,29 @@ mod tests {
             Some(("Assets/UI/Market/Hud.uxml", "fr", "360x240")),
         );
         assert!(CaptureSelection { resolution: 2, ..pick }.items(&run).is_none());
+    }
+
+    #[test]
+    fn mixed_report_uses_the_scene_capture_size_when_switching_screens() {
+        let run: QaRun = serde_json::from_value(serde_json::json!({
+            "id": "fixture", "startedMs": 1, "finishedMs": 2, "mode": "unity",
+            "sourceLocale": "en", "locales": ["en", "fr"], "resolutions": ["640x360", "360x240"],
+            "screens": [
+                {"path": "Assets/Hud.uxml", "title": "Toolkit", "kind": "uxml"},
+                {"path": "Assets/Hud.unity", "title": "Canvas", "kind": "scene"}
+            ],
+            "shots": [
+                {"screen": "Assets/Hud.unity", "locale": "en", "resolution": "1212x578", "png": "en.png"},
+                {"screen": "Assets/Hud.unity", "locale": "fr", "resolution": "1212x578", "png": "fr.png"}
+            ],
+            "issues": [], "warnings": []
+        })).unwrap();
+        let toolkit = CaptureSelection { resolution: 1, ..CaptureSelection::initial(&run) };
+        let canvas = CaptureAxis::Screen.select(&run, toolkit, 1);
+        assert_eq!(canvas.items(&run), Some(("Assets/Hud.unity", "fr", "1212x578")));
+        assert_eq!(review_resolutions(&run, &run.screens[1]), vec!["1212x578"]);
+        let toolkit = CaptureAxis::Screen.select(&run, canvas, 0);
+        assert_eq!(toolkit.items(&run), Some(("Assets/Hud.uxml", "fr", "640x360")));
     }
 
     fn issue(kind: IssueKind) -> Issue {
