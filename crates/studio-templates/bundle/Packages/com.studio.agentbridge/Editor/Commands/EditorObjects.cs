@@ -153,14 +153,17 @@ namespace Studio.AgentBridge
             };
         }
 
-        internal static GameObject AnimationRig(string id, long expected)
+        internal static GameObject AnimationRig(string id, long expected) =>
+            SavedPreviewObject(id, expected, "Select the same saved rig again and refresh the pose.");
+
+        internal static GameObject SavedPreviewObject(string id, long expected, string message)
         {
             var state = State();
             var go = Selection.activeGameObject;
             if (Selection.count != 1 || !go || lastProtected || revision != expected ||
                 (string)state["selection"]?["id"] != id || !GlobalObjectId.TryParse(id, out var stable) ||
                 stable.targetObjectId == 0 || GlobalObjectId.GlobalObjectIdentifierToObjectSlow(stable) != go)
-                throw new CliException("Select the same saved rig again and refresh the pose.");
+                throw new CliException(message);
             return go;
         }
 

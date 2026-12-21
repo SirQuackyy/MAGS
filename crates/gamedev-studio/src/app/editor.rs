@@ -178,6 +178,7 @@ struct Peer {
     epoch: Option<String>,
     screenshot: bool,
     shader_preview: bool,
+    shader_scene_mesh: bool,
 }
 
 enum Reply {
@@ -267,6 +268,7 @@ async fn work(
         epoch: editor.epoch.clone(),
         screenshot: editor.supports("screenshot"),
         shader_preview: editor.supports("shader_preview"),
+        shader_scene_mesh: editor.supports("shader_scene_mesh_preview"),
     })).await?;
     let modern = editor.supports("editor_objects") && editor.epoch.is_some();
     if modern {
@@ -1562,6 +1564,7 @@ fn completed_preview_capture_recovers_only_its_original_link() {
             epoch: Some("before-capture".into()),
             screenshot: true,
             shader_preview: false,
+            shader_scene_mesh: false,
         }),
         link: Some(Connection {
             root: root.clone(),

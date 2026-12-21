@@ -23,6 +23,7 @@ fn stopped() -> Editor {
             epoch: Some("before".into()),
             screenshot: false,
             shader_preview: false,
+            shader_scene_mesh: false,
         }),
         ..Default::default()
     };

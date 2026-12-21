@@ -111,17 +111,26 @@ namespace Studio.AgentBridge
         }
 
         [CliCommand("shader_preview", Description = "Render a shader or material on a sphere/cube/quad/project mesh in a temporary preview scene to a PNG.")]
-        public static object Preview(JObject args)
+        public static object Preview(JObject args) => Render(args, false);
+
+        [CliCommand("shader_scene_mesh_preview", Description = "Compare materials on one selected saved MeshRenderer in an isolated preview camera.")]
+        public static object PreviewSceneMesh(JObject args) => Render(args, true);
+
+        static object Render(JObject args, bool useSceneMesh)
         {
             // An epoch identifies an explicit desktop request. Managed role previews
             // retain their established execution and fallback policy.
-            if (args["editorEpoch"] != null)
+            if (useSceneMesh || args["editorEpoch"] != null)
             {
-                if (args["editorEpoch"].Type != JTokenType.String || (string)args["editorEpoch"] != Bridge.Epoch)
+                if (args["editorEpoch"]?.Type != JTokenType.String || (string)args["editorEpoch"] != Bridge.Epoch)
                     throw new CliException("Editor session changed. Refresh before continuing.");
                 if (Application.isBatchMode || EditorApplication.isPlayingOrWillChangePlaymode)
                     throw new CliException("Stop Play Mode before rendering a Materials preview.");
             }
+            if (useSceneMesh && args["useCurrent"]?.Type != JTokenType.Boolean)
+                throw new CliException("Choose the assigned material or a candidate material.");
+            bool useCurrent = useSceneMesh && (bool)args["useCurrent"];
+            var sceneMesh = useSceneMesh ? new ShaderSceneMesh(args["sceneMesh"] as JObject) : null;
 
             int size = Mathf.Clamp(CliArgs.Int(args, "size", 512), 64, 2048);
             string background = CliArgs.Str(args, "background", "#2B2D31");
@@ -142,7 +151,12 @@ namespace Studio.AgentBridge
             Shader previewShader = null;
             string materialPath = CliArgs.Str(args, "material");
             string shaderArg = CliArgs.Str(args, "shader");
-            if (!string.IsNullOrEmpty(materialPath))
+            if (useCurrent)
+            {
+                material = sceneMesh.Current;
+                materialPath = AssetDatabase.GetAssetPath(material);
+            }
+            else if (!string.IsNullOrEmpty(materialPath))
             {
                 materialPath = ProjectPaths.NormalizeAssetPath(materialPath);
                 material = AssetDatabase.LoadAssetAtPath<Material>(materialPath);
@@ -160,8 +174,8 @@ namespace Studio.AgentBridge
                 throw new CliException("pass material (Assets/...mat) or shader (Assets/...shader or a shader name)");
             }
 
-            string meshArg = CliArgs.Str(args, "mesh", "sphere");
-            Mesh mesh = PreviewMeshes.Get(meshArg);
+            string meshArg = useSceneMesh ? "selected Scene mesh" : CliArgs.Str(args, "mesh", "sphere");
+            Mesh mesh = sceneMesh?.Mesh ?? PreviewMeshes.Get(meshArg);
             if (mesh == null)
             {
                 string meshPath = ProjectPaths.NormalizeAssetPath(meshArg);
@@ -198,7 +212,10 @@ namespace Studio.AgentBridge
                 target.GetComponent<MeshFilter>().sharedMesh = mesh;
                 var renderer = target.GetComponent<MeshRenderer>();
                 renderer.sharedMaterials = Enumerable.Repeat(material, Math.Max(1, mesh.subMeshCount)).ToArray();
-                target.transform.rotation = Quaternion.Euler(0, meshYaw, 0);
+                if (sceneMesh != null)
+                    sceneMesh.Place(target.transform, name => Make(name));
+                else
+                    target.transform.rotation = Quaternion.Euler(0, meshYaw, 0);
 
                 Light key = Make("PreviewKeyLight", typeof(Light)).GetComponent<Light>();
                 key.type = LightType.Directional;
@@ -245,6 +262,8 @@ namespace Studio.AgentBridge
             result["mesh"] = meshArg;
             if (args["editorEpoch"] != null)
                 result["shaderStatus"] = CachedStatus(renderedShader);
+            if (sceneMesh != null)
+                result["sceneMesh"] = sceneMesh.Receipt(useCurrent);
             return result;
         }
     }

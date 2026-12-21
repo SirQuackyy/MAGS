@@ -31,6 +31,7 @@ pub struct EditorSession {
 pub struct ShaderCapture {
     pub asset: crate::tool_preview::Asset,
     pub diagnostics: Option<Value>,
+    pub scene_mesh: Option<Value>,
 }
 
 fn check(root: &Path, h: &Heartbeat, now: i64) -> Result<()> {
@@ -216,23 +217,46 @@ impl EditorSession {
         let session = Self::attach(project).await?;
         ensure!(!epoch.is_empty() && session.pid == pid && session.epoch.as_deref() == Some(epoch),
             "Unity connection changed. Refresh before rendering.");
-        ensure!(session.supports("shader_preview"), "Shader rendering requires a newer AgentBridge.");
         ensure!(!session.validate()?.is_playing, "Stop Play Mode before rendering.");
         ensure!(args.is_object(), "Invalid shader preview inputs");
+        let target = args.get("sceneMesh").cloned();
+        let command = if target.is_some() { "shader_scene_mesh_preview" } else { "shader_preview" };
+        ensure!(session.supports(command), "Shader rendering requires a newer AgentBridge.");
+        let source = match args["useCurrent"].as_bool() {
+            Some(true) => "current",
+            _ => "candidate",
+        };
         args["editorEpoch"] = json!(epoch);
         let options = CallOptions {
             timeout: Duration::from_secs(45),
             allow_batch: false,
             ..Default::default()
         };
-        let reply = session.bridge.call_interactive("shader_preview", args, &options).await?;
+        let reply = session.bridge.call_interactive(command, args, &options).await?;
         let id = reply.id.clone();
         let result = reply.into_result()?;
+        let scene_mesh = if let Some(target) = target {
+            let receipt = &result["sceneMesh"];
+            ensure!(
+                target["id"].is_string() && target["scene"].is_string()
+                    && target["revision"].as_u64().is_some_and(|n| n > 0)
+                    && ["id", "scene", "revision"].iter().all(|field| target[*field] == receipt[*field])
+                    && receipt["source"] == source
+                    && receipt["fingerprint"].as_str().is_some_and(|hash| {
+                        hash.len() == 32 && hash.bytes().all(|c| c.is_ascii_hexdigit())
+                    }),
+                "Unity did not verify the selected Scene mesh"
+            );
+            Some(receipt.clone())
+        } else {
+            None
+        };
         let shot = Path::new(result["path"].as_str().context("Unity returned no shader image")?);
         let asset = crate::tool_preview::direct_shader_preview(&session.bridge.project, &id, shot)?;
         Ok(ShaderCapture {
             asset,
             diagnostics: result.get("shaderStatus").filter(|status| status.is_object()).cloned(),
+            scene_mesh,
         })
     }
 

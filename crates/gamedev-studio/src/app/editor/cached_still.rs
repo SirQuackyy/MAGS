@@ -261,6 +261,7 @@ mod tests {
             epoch: modern.then(|| "epoch".into()),
             screenshot,
             shader_preview: false,
+            shader_scene_mesh: false,
         }));
         if modern {
             e.received(Reply::Snapshot(

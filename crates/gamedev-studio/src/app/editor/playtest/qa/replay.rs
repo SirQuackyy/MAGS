@@ -73,6 +73,7 @@ fn examples(root: &Path, head: &str, prior: &str) -> Journal {
             epoch: None,
             screenshot: false,
             shader_preview: false,
+            shader_scene_mesh: false,
         }),
         state: json!({"activeScene":"Assets/Fixture.unity","playing":false,"dirty":false}),
         ..Default::default()

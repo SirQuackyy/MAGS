@@ -341,6 +341,7 @@ fn legacy_handoff_rejects_a_changed_process_project_or_version_before_ping() {
         epoch: None,
         screenshot: false,
         shader_preview: false,
+        shader_scene_mesh: false,
     };
     std::fs::create_dir_all(b.mailbox()).unwrap();
     assert!(!expected_heartbeat(&b, &peer));

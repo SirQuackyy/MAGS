@@ -17,18 +17,69 @@ struct Render {
     status: Option<Status>,
     peer: Peer,
     args: Value,
+    scene_mesh: Option<Value>,
+    scene_name: Option<String>,
 }
 
 impl Render {
     fn source(&self) -> &str {
-        material_or_shader(&self.args)
+        if self.args["useCurrent"] == true {
+            self.scene_name.as_deref().unwrap_or("Assigned material")
+        } else {
+            material_or_shader(&self.args)
+        }
     }
 
     fn against(&self, candidate: &Self) -> bool {
         self.peer == candidate.peer
             && self.asset.relative != candidate.asset.relative
+            && same_scene_mesh(self.scene_mesh.as_ref(), candidate.scene_mesh.as_ref())
             && rig(&self.args).is_some_and(|a| rig(&candidate.args).as_ref() == Some(&a))
     }
+}
+
+fn same_scene_mesh(a: Option<&Value>, b: Option<&Value>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => ["id", "scene", "fingerprint"]
+            .iter()
+            .all(|key| a[*key].is_string() && a[*key] == b[*key]),
+        _ => false,
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct SceneTarget {
+    request: Value,
+    name: String,
+}
+
+fn scene_target(state: &Value) -> Option<SceneTarget> {
+    let selection = &state["selection"];
+    let id = selection["id"]
+        .as_str()?
+        .strip_prefix("GlobalObjectId_V1-")?;
+    if !selection["hierarchyIssue"].is_null()
+        || state["selectionGroup"].is_object()
+        || id.is_empty()
+        || id.len() > 128
+        || !id
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+    {
+        return None;
+    }
+    let scene = crate::app::editor::draft_context::scene_path(selection["scene"].as_str()?)?;
+    let revision = state["revision"].as_u64().filter(|n| *n > 0)?;
+    Some(SceneTarget {
+        request: json!({"id": selection["id"], "scene": scene, "revision": revision}),
+        name: selection["name"]
+            .as_str()?
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(96)
+            .collect(),
+    })
 }
 
 fn material_or_shader(args: &Value) -> &str {
@@ -40,11 +91,14 @@ fn material_or_shader(args: &Value) -> &str {
 }
 
 fn rig(args: &Value) -> Option<Value> {
-    let mesh = args["mesh"]
-        .as_str()
-        .unwrap_or("sphere")
-        .to_ascii_lowercase();
-    if !matches!(mesh.as_str(), "sphere" | "cube" | "quad") {
+    let bound = args["sceneMesh"].is_object();
+    let mesh = if bound {
+        "scene"
+    } else {
+        args["mesh"].as_str().unwrap_or("sphere")
+    }
+    .to_ascii_lowercase();
+    if !bound && !matches!(mesh.as_str(), "sphere" | "cube" | "quad") {
         return None;
     }
     let light = match &args["lightAngle"] {
@@ -57,7 +111,7 @@ fn rig(args: &Value) -> Option<Value> {
         "mesh": mesh,
         "background": args["background"].as_str().unwrap_or("#2B2D31").to_ascii_uppercase(),
         "light": light,
-        "rotation": args["rotation"].as_f64().unwrap_or(0.0),
+        "rotation": if bound { 0.0 } else { args["rotation"].as_f64().unwrap_or(0.0) },
         "size": args["size"].as_i64().unwrap_or(512).clamp(64, 2048),
     }))
 }
@@ -115,26 +169,66 @@ impl Form {
         if let Some(explanation) = explanation {
             controls = controls.child(label(explanation));
         } else if let (Some(editor), Ok(expected)) = (editor, payload) {
-            let key = Arc::downgrade(&self.key);
-            let expected = expected.clone();
-            let shown = editor.clone();
-            controls = controls.child(
-                routes::measure_tool(
-                    "form-shader-render",
-                    true,
-                    button("tool-shader-render", "Render in Unity", ACCENT),
-                    cx,
-                )
-                .on_click(cx.listener(move |app, _, w, cx| {
-                    if w.is_window_active()
-                        && app.editor.windows.main == Some(w.window_handle())
-                        && w.pending_input().is_none()
-                        && Self::render_shader(app, &key, &shown, &expected, cx)
-                    {
-                        w.focus(&app.pane_focus(w), cx);
-                    }
-                })),
-            );
+            let action = |id: &'static str,
+                          title: &'static str,
+                          mode,
+                          target: Option<SceneTarget>,
+                          cx: &mut Context<StudioApp>| {
+                let key = Arc::downgrade(&self.key);
+                let expected = expected.clone();
+                let shown = editor.clone();
+                routes::measure_tool(id, true, button(id, title, ACCENT), cx).on_click(cx.listener(
+                    move |app, _, w, cx| {
+                        if w.is_window_active()
+                            && app.editor.windows.main == Some(w.window_handle())
+                            && w.pending_input().is_none()
+                            && Self::render_shader(
+                                app,
+                                &key,
+                                &shown,
+                                &expected,
+                                target.as_ref(),
+                                mode,
+                                cx,
+                            )
+                        {
+                            w.focus(&app.pane_focus(w), cx);
+                        }
+                    },
+                ))
+            };
+            controls = controls.child(action(
+                "form-shader-render",
+                "Render in Unity",
+                false,
+                None::<SceneTarget>,
+                cx,
+            ));
+            if editor.shader_scene_mesh {
+                if let Some(target) = scene_target(&app.editor.state) {
+                    controls = controls
+                        .child(label(format!("Scene mesh · {}", target.name)).truncate())
+                        .child(action(
+                            "form-shader-render-current",
+                            "Render assigned material",
+                            true,
+                            Some(target.clone()),
+                            cx,
+                        ))
+                        .child(action(
+                            "form-shader-render-on-scene",
+                            "Render candidate on Scene mesh",
+                            false,
+                            Some(target),
+                            cx,
+                        ))
+                        .child(label("Both use a fixed preview camera and lighting."));
+                } else {
+                    controls = controls.child(label(
+                        "Select one saved Scene mesh to compare its materials.",
+                    ));
+                }
+            }
         }
         if let Some(error) = &self.shader.error {
             controls = controls.child(label(error.clone()).text_color(rgb(WARN)));
@@ -155,7 +249,11 @@ impl Form {
                         if current_render(app, w, &review_key, &review_payload, &shown, cx)
                             .is_some()
                         {
-                            app.inspect_shader_render(shown.asset.clone(), shown.status.clone(), cx);
+                            app.inspect_shader_render(
+                                shown.asset.clone(),
+                                shown.status.clone(),
+                                cx,
+                            );
                         }
                     },
                 )),
@@ -180,8 +278,16 @@ impl Form {
                             })
                         {
                             app.inspect_shader_pair(
-                                (baseline.asset.clone(), baseline.source().to_owned(), baseline.status.clone()),
-                                (render.asset.clone(), render.source().to_owned(), render.status.clone()),
+                                (
+                                    baseline.asset.clone(),
+                                    baseline.source().to_owned(),
+                                    baseline.status.clone(),
+                                ),
+                                (
+                                    render.asset.clone(),
+                                    render.source().to_owned(),
+                                    render.status.clone(),
+                                ),
                                 cx,
                             );
                         }
@@ -193,7 +299,7 @@ impl Form {
                 .as_ref()
                 .is_some_and(|a| a.asset.relative != render.asset.relative)
             {
-                controls = controls.child(label("Match the baseline’s Editor, mesh, lighting, background, rotation and size to compare."));
+                controls = controls.child(label("Match the baseline’s Editor, mesh, lighting, background, camera and size to compare."));
             }
             if rig(&render.args).is_some() {
                 let render = render.clone();
@@ -223,10 +329,15 @@ impl Form {
         key: &Weak<()>,
         shown: &Peer,
         expected: &str,
+        target: Option<&SceneTarget>,
+        use_current: bool,
         cx: &mut Context<StudioApp>,
     ) -> bool {
         if app.editor.shader_pending
             || peer(app, &shown.project) != Some(shown)
+            || target.is_some_and(|target| {
+                !shown.shader_scene_mesh || scene_target(&app.editor.state).as_ref() != Some(target)
+            })
             || !Self::current(app, key).is_some_and(|form| {
                 form.scope.root.as_ref() == Some(&shown.project)
                     && form.payload(cx).as_deref() == Ok(expected)
@@ -234,11 +345,15 @@ impl Form {
         {
             return false;
         }
-        let (Ok(args), Some(epoch)) =
+        let (Ok(mut args), Some(epoch)) =
             (serde_json::from_str::<Value>(expected), shown.epoch.clone())
         else {
             return false;
         };
+        if let Some(target) = target {
+            args["sceneMesh"] = target.request.clone();
+            args["useCurrent"] = json!(use_current);
+        }
 
         app.editor.shader_pending = true;
         if let Some(form) = &mut app.editor.tool_form {
@@ -255,6 +370,7 @@ impl Form {
         let key = key.clone();
         let shown = shown.clone();
         let expected = expected.to_owned();
+        let target = target.cloned();
         cx.spawn(async move |this, cx| {
             let result = pending.await;
             let _ = this.update(cx, |app, cx| {
@@ -267,9 +383,16 @@ impl Form {
                     return;
                 }
                 let same_editor = peer(app, &shown.project) == Some(&shown);
+                let same_target = target.as_ref().is_none_or(|target| {
+                    scene_target(&app.editor.state).as_ref() == Some(target)
+                });
                 let Some(form) = &mut app.editor.tool_form else { return };
                 if !same_editor {
                     form.shader.error = Some("Unity changed during rendering. Reconnect to try again.".into());
+                    return;
+                }
+                if !same_target {
+                    form.shader.error = Some("Scene selection changed. Render it again to compare.".into());
                     return;
                 }
                 match result {
@@ -281,6 +404,8 @@ impl Form {
                             status: status.clone(),
                             peer: shown,
                             args,
+                            scene_mesh: capture.scene_mesh,
+                            scene_name: target.map(|target| format!("Assigned material · {}", target.name)),
                         });
                         app.inspect_shader_render(capture.asset, status, cx);
                     }
@@ -354,5 +479,35 @@ mod tests {
             material_or_shader(&json!({"shader":"Old","material":"Assets/New.mat"})),
             "Assets/New.mat"
         );
+    }
+
+    #[test]
+    fn scene_material_compare_requires_the_same_receipted_mesh_and_transform() {
+        let assigned = json!({"id":"target","scene":"Assets/Workshop.unity","fingerprint":"same","revision":9,"source":"current"});
+        let mut candidate = json!({"id":"target","scene":"Assets/Workshop.unity","fingerprint":"same","revision":10,"source":"candidate"});
+        assert!(same_scene_mesh(Some(&assigned), Some(&candidate)));
+        assert!(!same_scene_mesh(Some(&assigned), None));
+        candidate["fingerprint"] = json!("changed");
+        assert!(!same_scene_mesh(Some(&assigned), Some(&candidate)));
+        let selected = json!({"sceneMesh":{"id":"target"},"mesh":"quad","rotation":42});
+        assert_eq!(rig(&selected), rig(&json!({"sceneMesh":{"id":"target"}})));
+        assert_ne!(rig(&selected), rig(&json!({"mesh":"sphere"})));
+    }
+
+    #[test]
+    fn scene_target_rejects_temporary_grouped_and_protected_objects() {
+        let mut state = json!({"revision":1,"selection":{
+            "id":"GlobalObjectId_V1-2-0123456789abcdef0123456789abcdef-42-0",
+            "scene":"Assets/Workshop.unity","name":"Lantern"
+        }});
+        assert_eq!(scene_target(&state).unwrap().name, "Lantern");
+        state["selectionGroup"] = json!({"count":2});
+        assert!(scene_target(&state).is_none());
+        state["selectionGroup"] = Value::Null;
+        state["selection"]["hierarchyIssue"] = json!("Prefab isolation");
+        assert!(scene_target(&state).is_none());
+        state["selection"]["hierarchyIssue"] = Value::Null;
+        state["selection"]["id"] = json!("session-42");
+        assert!(scene_target(&state).is_none());
     }
 }

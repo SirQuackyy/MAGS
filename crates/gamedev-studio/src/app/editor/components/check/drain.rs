@@ -254,6 +254,7 @@ mod tests {
                 epoch: Some("first".into()),
                 screenshot: false,
                 shader_preview: false,
+                shader_scene_mesh: false,
             }),
             ..Default::default()
         };

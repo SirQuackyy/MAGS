@@ -365,6 +365,7 @@ mod tests {
                 epoch: Some("current".into()),
                 screenshot: false,
                 shader_preview: false,
+                shader_scene_mesh: false,
             }),
             state: json!({"epoch":"current","activeScene":"Assets/Pier.unity","dirty":false,"playing":false}),
             ..Default::default()
